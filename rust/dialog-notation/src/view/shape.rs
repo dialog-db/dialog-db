@@ -50,6 +50,7 @@ use crate::syntax::{Parameters, Syntax};
 
 mod placed;
 mod said;
+mod seen;
 mod ways;
 pub(super) use placed::placed;
 use ways::Ways;
@@ -713,18 +714,22 @@ pub(crate) enum For {
 /// either has no value, in whatever order the premises stand and the members
 /// of a record are named.
 ///
+/// What such an element shows tells the rows of a set apart only where it is
+/// there ([`seen`]).
+///
 /// What it gives last are the variables of the reads it made required. Such a
 /// read says which elements are drawn, and nothing of the rows they stand in
 /// ([`assign`]).
 pub(crate) fn elided(
+    subject: &Syntax,
     value: &Syntax,
     mut premises: Vec<Syntax>,
     to: For,
-) -> (Syntax, Vec<Syntax>, BTreeSet<String>) {
+) -> Result<(Syntax, Vec<Syntax>, BTreeSet<String>), Error> {
     let mut value = value.clone();
     let mut needed = BTreeSet::new();
     let written = premises.clone();
-    let again = read_again(&value, &written, to);
+    let again = read_again(subject, &value, &written, to);
     let none = BTreeMap::new();
     for (at, premise) in written.iter().enumerate() {
         for read in Optional::of(premise) {
@@ -757,7 +762,17 @@ pub(crate) fn elided(
             needed.insert(variable.clone());
         }
     }
-    (laid(&value, to), premises, needed)
+    let told = names(subject).into_iter().collect();
+    let optional = missing(&premises);
+    let (value, seen) = seen::told_apart(&laid(&value, to), &told, &premises, &optional)?;
+    premises.extend(seen);
+    Ok((value, premises, needed))
+}
+
+/// The variables that a read of `premises` may find nothing for.
+fn missing(premises: &[Syntax]) -> BTreeSet<String> {
+    let read = premises.iter().flat_map(Optional::of);
+    read.map(|read| read.variable).collect()
 }
 
 /// The variables of `value` whose optional read is needed as it is written:
@@ -767,7 +782,7 @@ pub(crate) fn elided(
 /// read again for all it may lack or for none of it ([`assign`]). A part that
 /// is no element is always read again: the row it stands in holds what it
 /// shows, missing or not.
-fn read_again(value: &Syntax, written: &[Syntax], to: For) -> BTreeSet<String> {
+fn read_again(subject: &Syntax, value: &Syntax, written: &[Syntax], to: For) -> BTreeSet<String> {
     let mut elements = Vec::new();
     let mut again = BTreeSet::new();
     elements_of(value, true, !is_view(value), to, &mut elements, &mut again);
@@ -795,6 +810,14 @@ fn read_again(value: &Syntax, written: &[Syntax], to: For) -> BTreeSet<String> {
             read.insert(optional.variable);
         }
     }
+    // What keeps an element out keeps what else it shows from its row.
+    let mut whole = value.clone();
+    for variable in &read {
+        let none = BTreeMap::new();
+        whole = Lift::of(variable, &none, to, value).taken(&whole, true).0;
+    }
+    let told = names(subject).into_iter().collect();
+    again.extend(seen::needed(&laid(&whole, to), &told, written, &read));
     again.retain(|name| read.contains(name));
     for shown in &mut elements {
         shown.retain(|name| read.contains(name));
@@ -3728,10 +3751,12 @@ fn assign(
     // shows nothing alone, the one it stands in. What another element shows
     // beside that is of the row too. The page is one whatever it shows.
     let mut row_of: Vec<usize> = Vec::new();
-    let mut shows: Vec<Vec<String>> = Vec::new();
+    let mut shows: Vec<Vec<(String, String)>> = Vec::new();
+    // Each beside what tells the row by it, itself or what is seen of it.
+    let plainly = |name: &String| (name.clone(), name.clone());
     for (at, part) in parts.iter().enumerate() {
         let holes: Vec<String> = part.holes.iter().map(as_written).collect();
-        shows.push(holes.clone());
+        shows.push(holes.iter().map(plainly).collect());
         let row = part.parent.map(|parent| row_of[parent]);
         let Some(row) = row.filter(|_| spread::is_element(&written[at])) else {
             row_of.push(at);
@@ -3748,7 +3773,10 @@ fn assign(
         });
         row_of.push(if own.is_empty() { row } else { at });
         if of > 0 || own.is_empty() {
-            shows[of].extend(its);
+            shows[of].extend(its.iter().map(|name| {
+                let seen = spread::seen(&written[at], name);
+                (name.clone(), seen.unwrap_or(name).to_string())
+            }));
         }
     }
     let rows: Vec<usize> = (0..parts.len()).filter(|at| row_of[*at] == *at).collect();
@@ -3760,7 +3788,7 @@ fn assign(
         if is_set
             && parts[*at].holes.is_empty()
             && !shows[*at].is_empty()
-            && shows[*at].iter().all(|name| missing.contains(name))
+            && shows[*at].iter().all(|(name, _)| missing.contains(name))
         {
             return Err(ShapeError::Unread(spread::said(&written[*at])));
         }
@@ -3770,7 +3798,8 @@ fn assign(
         shown(&parts[*at].row, &element, &mut order);
         let order: Vec<String> = order.iter().map(as_written).collect();
         let mut holes = shows[*at].clone();
-        holes.sort_by_key(|name| order.iter().position(|written| written == name));
+        holes.sort_by_key(|(name, _)| order.iter().position(|written| written == name));
+        let mut holes: Vec<String> = holes.into_iter().map(|(_, told)| told).collect();
         let mut seen = BTreeSet::new();
         holes.retain(|name| seen.insert(name.clone()));
         read.push(Part {

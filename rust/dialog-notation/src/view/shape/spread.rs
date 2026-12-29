@@ -45,6 +45,38 @@ pub(super) const ELEMENT: &str = "spread element";
 /// outside the list does not tell from another.
 const PLACED: &str = "placed";
 
+/// The term of the node of an element that says what the row it stands in is
+/// told by of what the element shows, each variable beside that
+/// ([`super::seen`]).
+const SEEN: &str = "seen";
+
+/// `element`, the node of an element, that shows each of `shown` as the
+/// variable beside it.
+pub(super) fn seeing(element: Syntax, shown: Vec<(Syntax, Syntax)>) -> Syntax {
+    match element {
+        Syntax::Application(operator, mut operand) if !shown.is_empty() => {
+            operand.terms.insert(SEEN.into(), Syntax::Map(shown));
+            Syntax::Application(operator, operand)
+        }
+        other => other,
+    }
+}
+
+/// The variable a row is told by for `name`, which the element `tree` in it
+/// shows, where that is not `name` itself.
+pub(super) fn seen<'t>(tree: &'t Syntax, name: &str) -> Option<&'t str> {
+    let Syntax::Application(_, operand) = tree else {
+        return None;
+    };
+    let Some(Syntax::Map(shown)) = operand.terms.get(SEEN).filter(|_| is_rows(tree)) else {
+        return None;
+    };
+    shown.iter().find_map(|entry| match entry {
+        (Syntax::Variable(of), Syntax::Variable(seen)) if of == name => Some(seen.as_str()),
+        _ => None,
+    })
+}
+
 /// `tree`, a call's value to stand for `name` in it, which has a list or a
 /// gathering in it: each set whose row shows `name` keeps `subject`, whose
 /// value the row is ([`PLACED`]).
@@ -268,7 +300,12 @@ pub(crate) fn parts(tree: &Syntax) -> Option<(&Syntax, Option<&str>)> {
     let Syntax::Application(operator, operand) = tree else {
         return None;
     };
-    if !rows(operator) || operand.terms.keys().any(|term| term != PLACED) {
+    if !rows(operator)
+        || operand
+            .terms
+            .keys()
+            .any(|term| term != PLACED && term != SEEN)
+    {
         return None;
     }
     match operand.items.as_slice() {

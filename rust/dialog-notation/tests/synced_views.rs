@@ -122,6 +122,15 @@ impl<'a, E: Writer> Program<'a, E> {
         values(&rows)
     }
 
+    async fn rows(&self, text: &str) -> Result<Vec<Syntax>> {
+        let checked = self.check(text).await?;
+        let mut rows = Vec::new();
+        for form in answer(self.branch, &checked, self.env).await.forms {
+            rows.extend(form.answered?);
+        }
+        Ok(rows)
+    }
+
     /// What `text`, a select, answers, with whether it is drawn and what is
     /// said of it.
     async fn ask(&self, text: &str) -> Result<(Vec<String>, bool, Vec<String>)> {
@@ -2075,41 +2084,170 @@ async fn it_stops_warning_of_a_view_that_went_before_the_first_poll() -> Result<
     Ok(())
 }
 
+/// The rows of the one list that `rows`, the answer of a select of a view,
+/// holds, each as text.
+fn listed(rows: &[Syntax]) -> Result<Vec<String>> {
+    fn list(tree: &Syntax) -> Option<&[Syntax]> {
+        match tree {
+            Syntax::Tuple(items) => match items.first() {
+                Some(tag) if tag.to_string() == ":ul" => Some(&items[1..]),
+                _ => items.iter().find_map(list),
+            },
+            Syntax::Map(entries) => entries.iter().find_map(|(_, entry)| list(entry)),
+            Syntax::Application(_, operand) => operand
+                .items
+                .iter()
+                .chain(operand.terms.values())
+                .find_map(list),
+            _ => None,
+        }
+    }
+    let [row] = rows else {
+        bail!("one page: {rows:?}");
+    };
+    let rows = list(row).with_context(|| format!("a list: {row}"))?;
+    Ok(rows.iter().map(ToString::to_string).collect())
+}
+
+/// What an element shows tells no row apart while the element is left out: a
+/// set holds what a list with a row for each item holds, each row once. So for
+/// the program that wrote the view, for one that synced it and for one that
+/// only reads what is stored, after every one of a run of writes, on a page
+/// kept as on one opened now.
 #[dialog_common::test]
-async fn zz_undrawn() -> Result<()> {
+async fn it_tells_no_row_apart_by_what_is_not_drawn() -> Result<()> {
+    const NOTED: &str = "
+(concept :z/o :the app.z/o :as text) (concept :z/p :the app.z/p :as text)
+(concept :z/q :the app.z/q :as text) (concept :z/tag :the app.z/tag :as text)
+(concept :z/set :the app.z/set :as {:html any}) (concept :z/each :the app.z/each :as {:html any})";
+    const READS: &str = "(?l :list/name _) (?i :item/list ?l) (?i :item/title ?t)
+  (?i :z/o (option ?o)) (?i :z/p (option ?p)) (?i :z/q (option ?q))";
+    let rows = [
+        "[:li ?t (option [:em ?o ?p])]",
+        "[:li (option [:em ?p ?o]) ?t]",
+        "[:li ?t (option [:em ?o (option [:b ?p])])]",
+        "[:li ?t (option [:em ?o (option [:b ?p (option [:i ?q])])])]",
+        "[:li ?t (option [:em ?o (option ?p)])]",
+        "[:li ?t (option [:em {:class ?p} ?o])]",
+        "[:li ?t (option [:em {:title (option [\"by \" ?p ?q])} ?o])]",
+        "[:li {:title (option [\"by \" ?o ?p])} ?t]",
+        "[:li ?t (option [:i {:title ?i} [:em ?o]])]",
+        "[:li ?t (option [:button {:onclick (:item/check! {:item ?i})} ?o])]",
+        "[:li ?t [:button {:onclick (option (:item/remark! {:item ?i :note ?o}))} \"x\"]]",
+        "[:li ?t (option [:em ?o ?p]) (option [:b ?p ?q])]",
+        "[:li ?t (option [:em ?o ?p]) (option ?p)]",
+        "[:li (option [:em ?o ?p]) ?t (option [:b ?q])]",
+        "[:li ?t [:i {:title ?i} (option [:em ?o ?p])]]",
+    ];
     let (env, peer) = test_session_with_peer().await;
     let repo = test_repo(&env, &peer).await;
-    let text = std::fs::read_to_string(std::env::var("ZZ")?)?;
-    for (at, block) in text.split("\n\n").enumerate() {
-        println!("\n# {block}");
-        let branch = repo.branch(format!("un{at}")).open().perform(&env);
+    let mut wrong = Vec::new();
+    for (at, row) in rows.into_iter().enumerate() {
+        let branch = repo.branch(format!("undrawn{at}")).open().perform(&env);
         let branch = branch.await?;
         let mut author = Program::open(&branch, &env).await?;
-        author
-            .write("(concept :z/o :the app.z/o :as text) (concept :z/p :the app.z/p :as text)")
-            .await?;
+        author.write(NOTED).await?;
         author
             .write(
-                r#"(assert (l:9 :list/name "Shop"))
-(assert (e:1 :item/list l:9 :item/title "Tea")) (assert (e:2 :item/list l:9 :item/title "Tea"))
-(assert (e:2 :z/p "p"))"#,
+                "(concept :item/check :the app.item/check :as {:item entity})
+(concept :item/remark :the app.item/remark :as {:item entity :note text})",
             )
             .await?;
-        if let Err(error) = author
+        author
             .write(&format!(
-                "(view/html (?l :list/view [:ul ... (distinct {block})])
-  (?l :list/name _) (?i :item/list ?l) (?i :item/title ?t) (?i :z/o (option ?o)) (?i :z/p (option ?p)))"
+                "(view/html (?l :z/set [:ul ... (distinct {row})]) {READS})
+(view/html (?l :z/each [:ul ... (distinct [:p {{:id ?i}} {row}])]) {READS})
+(assert (l:9 :list/name \"Shop\"))
+(assert (e:1 :item/list l:9 :item/title \"T0\" :z/o \"a\" :z/p \"a\"))
+(assert (e:2 :item/list l:9 :item/title \"T0\" :z/p \"b\" :z/q \"a\"))
+(assert (e:3 :item/list l:9 :item/title \"T0\"))"
             ))
             .await
-        {
-            println!("  REFUSED {error:#}");
-            continue;
+            .with_context(|| row.to_string())?;
+        let mut reader = Program::open(&branch, &env).await?;
+        reader.write(NOTED).await?;
+        // One with no page to draw on is answered what is stored.
+        let mut plain = Program {
+            branch: &branch,
+            analyzer: Analyzer::new()?,
+            env: &env,
+        };
+        plain.write(CLAIMS).await?;
+        plain.write(NOTED).await?;
+        let set = "(select (l:9 :z/set ?v))";
+        let mut kept = [
+            Page::open(&author, set).await?,
+            Page::open(&reader, set).await?,
+        ];
+        let mut state = at as u64 + 1;
+        let mut next = |below: u64| {
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (state >> 33) % below
+        };
+        for step in 0..8 {
+            let item = next(3) + 1;
+            let field = ["z/o", "z/p", "z/q", "item/title", "item/list"][next(5) as usize];
+            let value = match field {
+                "item/list" => "l:9".to_string(),
+                "item/title" => format!("\"T{}\"", next(2)),
+                _ => format!("\"{}\"", ["a", "b"][next(2) as usize]),
+            };
+            let word = match next(3) == 0 {
+                true => "retract",
+                false => "assert",
+            };
+            // What is there first is read before anything is written.
+            let write = format!("({word} (e:{item} :{field} {value}))");
+            if step > 0 {
+                author.write(&write).await?;
+            }
+            let mut answers = Vec::new();
+            for program in [&author, &reader, &plain] {
+                let each = listed(&program.rows("(select (l:9 :z/each ?v))").await?)?;
+                // Each without what names its item.
+                let inner = |held: &String| {
+                    let row = held
+                        .split_once("} ")
+                        .and_then(|(_, row)| row.strip_suffix(']'));
+                    row.map(|row| row.replace("'(", "("))
+                        .with_context(|| format!("a row of an item: {held}"))
+                };
+                let mut expected = each.iter().map(inner).collect::<Result<Vec<_>>>()?;
+                expected.sort();
+                expected.dedup();
+                // A handler is stored as the form it sends, quoted.
+                let shown = listed(&program.rows(set).await?)?;
+                let shown: Vec<String> = shown.iter().map(|row| row.replace("'(", "(")).collect();
+                let mut held = shown.clone();
+                held.sort();
+                if held != expected {
+                    wrong.push(format!(
+                        "{row}, step {step} {write}: {shown:?}, not {expected:?}"
+                    ));
+                }
+                answers.push(shown);
+            }
+            if answers[0] != answers[1] || answers[0] != answers[2] {
+                wrong.push(format!(
+                    "{row}, step {step} {write}: programs differ, {answers:?}"
+                ));
+            }
+            let mut fresh = Page::open(&reader, set).await?;
+            fresh.poll(&env).await?;
+            let fresh = fresh.html();
+            for page in &mut kept {
+                page.poll(&env).await?;
+                if page.html() != fresh {
+                    let html = page.html();
+                    wrong.push(format!(
+                        "{row}, step {step} {write}: kept {html}, now {fresh}"
+                    ));
+                }
+            }
         }
-        let reader = Program::open(&branch, &env).await?;
-        let select = "(select (l:9 :list/view ?v))";
-        println!("  author {:?}", author.ask(select).await?.0);
-        println!("  reader {:?}", reader.ask(select).await?.0);
-        println!("  whole  {:?}", reader.whole(select).await);
     }
+    assert!(wrong.is_empty(), "{}: {}", wrong.len(), wrong.join("\n"));
     Ok(())
 }

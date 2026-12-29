@@ -129,6 +129,49 @@ impl Firsts {
     }
 }
 
+/// The record `of` where it holds every key the list `with` names, and the
+/// empty record where it lacks one: what is there together or not at all.
+/// `{:note "ripe" :unit "kg"}` with `["note" "unit"]` is itself, and `{:unit
+/// "kg"}` with the same is `{}`. No row where `of` is no record, or `with` no
+/// list.
+#[derive(Debug, Clone, Formula)]
+pub struct Whole {
+    /// The record.
+    pub of: Value,
+    /// The keys it has to hold.
+    pub with: Value,
+    /// The record, or the empty one.
+    #[output]
+    pub is: Value,
+}
+
+impl Whole {
+    /// The record whole, or nothing of it.
+    pub fn compute(input: Input<Self>) -> Vec<Self> {
+        let Value::Composite(record) = &input.of else {
+            return Vec::new();
+        };
+        let Some(with) = list(&input.with).filter(|_| record.is_map()) else {
+            return Vec::new();
+        };
+        let held: BTreeSet<Vec<u8>> = record
+            .entries()
+            .map(|(key, _)| key.identity_key())
+            .collect();
+        let is = match with.items().all(|key| held.contains(&key.identity_key())) {
+            true => Some(record.clone()),
+            false => Composite::map(Vec::new()).ok(),
+        };
+        is.map(|is| Whole {
+            of: input.of.clone(),
+            with: input.with.clone(),
+            is: is.into(),
+        })
+        .into_iter()
+        .collect()
+    }
+}
+
 /// `value` where it is a list: a set and a map have no order of their own.
 fn list(value: &Value) -> Option<&Composite> {
     match value {
@@ -151,6 +194,40 @@ mod tests {
 
     fn text(text: &str) -> Value {
         Value::String(text.into())
+    }
+
+    /// A record is itself where it has every key asked of it, whatever else it
+    /// has, and is empty where one is missing.
+    #[dialog_common::test]
+    fn it_keeps_a_record_whole_or_nothing_of_it() -> anyhow::Result<()> {
+        let record = |entries: &[(&str, &str)]| -> anyhow::Result<Value> {
+            let entries = entries.iter().map(|(key, value)| (text(key), text(value)));
+            Ok(Composite::map(entries)?.into())
+        };
+        let with = |keys: &[&str]| -> anyhow::Result<Value> {
+            Ok(Composite::tuple(keys.iter().map(|key| text(key)))?.into())
+        };
+        let whole = |of: &Value, with: &Value| {
+            let input = WholeInput {
+                of: of.clone(),
+                with: with.clone(),
+            };
+            let rows = Whole::compute(input);
+            rows.into_iter().map(|row| row.is).collect::<Vec<_>>()
+        };
+        let both = record(&[("note", "ripe"), ("unit", "kg")])?;
+        let one = record(&[("unit", "kg")])?;
+        let empty = record(&[])?;
+        let asked = with(&["note", "unit"])?;
+        assert_eq!(whole(&both, &asked), [both.clone()]);
+        assert_eq!(whole(&one, &asked), [empty.clone()]);
+        assert_eq!(whole(&empty, &asked), [empty.clone()]);
+        assert_eq!(whole(&both, &with(&["note"])?), [both.clone()]);
+        assert_eq!(whole(&one, &with(&[])?), [one.clone()]);
+        // What is no record, or no list of keys, has no row.
+        assert_eq!(whole(&text("ripe"), &asked), []);
+        assert_eq!(whole(&both, &text("note")), []);
+        Ok(())
     }
 
     /// The members the formula gives for `of`, with `is` as `is` says.

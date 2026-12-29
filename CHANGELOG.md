@@ -1407,7 +1407,13 @@ What this changes for you:
   last item are drawn twice there, which is a limit and not the rule ([#2332](https://github.com/dialog-db/dialog-db/issues/2332)).
 - `(count ?name)` beside `[... (distinct ?name)]` is the list's length.
 - What may be left out, `[:li ?name (option [:em ?note])]`, tells its row apart
-  by the note, as before. Two items of one name and no note are one row.
+  by the note, as before. Two items of one name and no note are one row, and an
+  element that is not there tells nothing: in `(option [:em ?note ?unit])` a
+  unit without a note is not seen, and makes no second row. A handler that is
+  left out sends nothing, and its item tells no row apart either.
+- `({:of ?record :with ["note" "unit"]} collection-whole ?whole)`, which such
+  views are stored with, is new: the record where it has each of those keys,
+  and `{}` where it lacks one.
 
 Why: one word means one thing in every place. The maintainer decided it for
 data and for pages on 2026-12-28.

@@ -167,7 +167,10 @@ say which rows there are:
    the same are one (the maintainer, 2026-12-28, #2306: "it must be a set not
    list", and in pages too). What a row shows is what it writes outside the
    lists inside it, what a handler sends and what an element shows that may be
-   left out with it. A list inside the row holds everything that belongs to
+   left out with it. An element that is left out shows nothing, and tells
+   nothing: in `[:li ?n (option [:em ?o ?p])]` a `?p` with no `?o` is not seen,
+   so the row is told by `?p` as it is seen, which is nothing without `?o`
+   (`view/shape/seen.rs`). A list inside the row holds everything that belongs to
    what the row shows, within the page and the rows around it. Over `(?p :p/has* ?s)
    (?s :s/has* ?m) (?m :m/by ?w) (?w :w/name ?n)`, in `... (distinct [:li ?n ...
    (distinct [:p ?m])])`, an author stands once, with their messages of every
