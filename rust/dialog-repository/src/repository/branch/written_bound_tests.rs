@@ -633,7 +633,8 @@ async fn it_holds_a_bound_of_a_value_used_nowhere_else() -> Result<()> {
 /// A bound on a value read under `unless` is of what is denied: a thing whose
 /// other value lies outside it is kept. So it is however many things are asked
 /// (a few are each looked up, many are joined with one read of the relation),
-/// as a blank, as a variable, tied to a constant or not, and live.
+/// as a blank, as a variable, tied to a constant or typed outside or not, and
+/// live.
 #[dialog_common::test]
 async fn it_denies_by_a_value_within_the_bound_alone() -> Result<()> {
     let (session, peer) = test_session_with_peer().await;
@@ -656,6 +657,12 @@ async fn it_denies_by_a_value_within_the_bound_alone() -> Result<()> {
         "where": { "this": { "?": { "name": "value" } }, "is": 3 }
     }]);
     let tied = keeping(None, None, tied)?;
+    // The variable is typed outside too, and both types are every number.
+    let number = serde_json::to_value(Kind::from(Primitive::NUMBERS))?;
+    let bounded = Kind::from(Primitive::NUMBERS).with_interval(&Value::from(5u64), true, true);
+    let bounded = serde_json::to_value(bounded.context("a bound")?)?;
+    let bounded = denying(json!({ "?": { "name": "value", "type": bounded } }));
+    let numbers = keeping(None, Some(number), bounded)?;
     for count in [4u128, 40] {
         // Each thing's own value and its other: one alike and one not, each
         // on either side of the bound.
@@ -685,6 +692,11 @@ async fn it_denies_by_a_value_within_the_bound_alone() -> Result<()> {
             (
                 "a variable",
                 &named,
+                kept(&|value, other| !(within(other) && other == Some(value))),
+            ),
+            (
+                "a variable of every number",
+                &numbers,
                 kept(&|value, other| !(within(other) && other == Some(value))),
             ),
             ("a tied variable", &tied, kept(&|value, _| value == 3)),
