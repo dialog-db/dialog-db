@@ -7714,17 +7714,38 @@ impl<'a> QueryEnv<'a> {
                 }
                 return Ok(());
             }
-            let read = env
+            let (read, underived) = env
                 .asking_derives(|derives| {
+                    let underived = RefCell::new(BTreeSet::new());
+                    let derives = |name: &str| {
+                        let derived = derives(name);
+                        if !derived {
+                            underived.borrow_mut().insert(name.to_string());
+                        }
+                        derived
+                    };
                     let derived = |the: &The| derives_name(the).is_some_and(|name| derives(&name));
-                    bundle
+                    let read = bundle
                         .installed()
                         .iter()
-                        .flat_map(|rule| ProgramAnalysis::reads(rule, derives, &derived, &known))
-                        .collect::<Vec<_>>()
+                        .flat_map(|rule| ProgramAnalysis::reads(rule, &derives, &derived, &known))
+                        .collect::<Vec<_>>();
+                    (read, underived.into_inner())
                 })
                 .await?;
             queue.extend(read);
+            // The first rule that derives one of these may close a cycle, and
+            // be left out for it. So its key is rule demand, though the body
+            // may stop before it reads the relation. A commit's verdict keeps
+            // no rule set and is no live query.
+            if env.verdict_on().is_none() && !underived.is_empty() {
+                let manifest = &env.format().await?.manifest;
+                for name in &underived {
+                    if let Ok(on) = format!("on:{name}").parse() {
+                        env.read_rules(&Index::Deriving.selector(&on), manifest);
+                    }
+                }
+            }
             Ok(())
         }
 
