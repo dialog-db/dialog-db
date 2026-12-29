@@ -1115,9 +1115,8 @@ async fn marks<S: PeerSpace>(branch: &Branch, session: &Peer<S, Session>) -> Res
 }
 
 /// A rule a peer wrote: `probe/parts` of an entity is the list of its
-/// `probe/part`, by its `probe/place`, which fails a read of it where a
-/// part nests as deep as a value may: the list would nest one deeper. A
-/// fold reads every entity, so it fails whichever is read.
+/// `probe/part`, by its `probe/place`. Where a part nests as deep as a value
+/// may, the list would nest one deeper, and its row is left out.
 fn listing() -> Result<DeductiveRule> {
     let parts: DeduceDescriptor = serde_json::from_value(json!({
         "deduce": [{
@@ -1174,13 +1173,15 @@ fn listed_read() -> Json {
 /// stored, and a commit pings for a mark of each, one match of one rule for
 /// either. The good mark lands. The match writing the bad one is set aside
 /// alone, and the rule that made it is reported. A write of the bad mark by
-/// the commit itself lands, and the deduction is reported.
+/// the commit itself lands, and the deduction is reported. Where the read
+/// leaves out a row and raises nothing (no `why`), the marks land alike, and
+/// neither rule is set aside.
 async fn succession_evaluation_scenario<S: PeerSpace>(
     session: &Peer<S, Session>,
     peer: &Peer<S>,
     (raising, read): (Vec<DeductiveRule>, Json),
     mut data: Changes,
-    why: &str,
+    why: Option<&str>,
 ) -> Result<()> {
     let rule = marking_entries()?;
     let deduction = marked(read)?;
@@ -1241,9 +1242,9 @@ async fn succession_evaluation_scenario<S: PeerSpace>(
     let said = reasons(&own(&stack), &deduction.this());
     assert_eq!(said, Vec::<String>::new());
     let said = reasons(&own(&stack), &rule.this());
-    assert_eq!(said.len(), 1, "{said:?}");
+    assert_eq!(said.len(), usize::from(why.is_some()), "{said:?}");
     assert!(
-        said[0].contains("succession") && said[0].contains(why),
+        why.is_none_or(|why| said[0].contains("succession") && said[0].contains(why)),
         "{said:?}"
     );
     // The commit writes the mark stored, which asks the rules, and then
@@ -1262,8 +1263,8 @@ async fn succession_evaluation_scenario<S: PeerSpace>(
         );
     }
     let said = reasons(&own(&stack), &deduction.this());
-    assert_eq!(said.len(), 1, "{said:?}");
-    assert!(said[0].contains(why), "{said:?}");
+    assert_eq!(said.len(), usize::from(why.is_some()), "{said:?}");
+    assert!(why.is_none_or(|why| said[0].contains(why)), "{said:?}");
     assert_eq!(stored(&branch, session, "doc/note").await?, unrelated);
     Ok(())
 }
@@ -1472,7 +1473,7 @@ macro_rules! cases {
             }
 
             #[dialog_common::test]
-            async fn it_sets_aside_the_match_whose_succession_fails()
+            async fn it_lands_the_match_whose_succession_leaves_a_row_out()
             -> Result<()> {
                 let $root = $make;
                 let (session, peer) = $session;
@@ -1481,7 +1482,7 @@ macro_rules! cases {
                     &peer,
                     (vec![listing()?], listed_read()),
                     parts()?,
-                    "nest at most",
+                    None,
                 )
                 .await
             }
@@ -1496,7 +1497,7 @@ macro_rules! cases {
                     &peer,
                     (climbing()?.into(), climbed_read()),
                     climbers(),
-                    "did not converge",
+                    Some("did not converge"),
                 )
                 .await
             }

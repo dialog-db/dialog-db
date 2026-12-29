@@ -2,7 +2,7 @@
 //! and the effect fires once the layer reads (#1598).
 
 use dialog_corpus::{Composite, DialogCorpusError, MAX_DEPTH, Selector};
-use dialog_query::rule::DeduceDescriptor;
+use dialog_query::DeductiveRule;
 
 use dialog_effects::archive::prelude::ArchiveScope;
 use dialog_query::rule::InduceDescriptor;
@@ -13,7 +13,7 @@ use dialog_query::unmade::ValueLimit;
 use super::behind::{LOG, commit_without, root};
 use super::once::{NEXT, go_on, minted_as};
 use super::*;
-use crate::helpers::Interposing;
+use crate::helpers::{Interposing, fail_recursion};
 use crate::repository::archive::erased;
 use crate::rules::error::set_aside_attr;
 use crate::rules::source_attr;
@@ -245,54 +245,55 @@ async fn derived<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> Res
     Ok(())
 }
 
-/// [`effect`], which reads `probe/parts` of its document too.
-fn listing_effect() -> Result<InductiveRule> {
+/// [`effect`], which reads `probe/climb` of its document too.
+fn climbing_effect() -> Result<InductiveRule> {
     let mut rule = serde_json::to_value(effect(None, None)?)?;
     let when = rule["when"].as_array_mut().context("premises")?;
-    when.push(json!({
-        "assert": { "with": { "parts": { "the": "probe/parts", "cardinality": "one" } } },
-        "where": {
-            "this": { "?": { "name": "this" } },
-            "parts": { "?": { "name": "parts" } }
-        }
-    }));
+    when.push(climb("probe/climb", "n"));
     let rule: InductiveRule = serde_json::from_value(rule)?;
     Ok(rule.labeled(Label {
         trigger: Some("cmd/done".into()),
     })?)
 }
 
-/// What makes every read of `probe/parts` raise: a rule that folds each
-/// `probe/part` into a list, and one that nests as deep as a value may.
-fn parts() -> Result<Changes> {
-    let var = |name: &str| json!({ "?": { "name": name } });
-    let read = |the: &str, is: &str| {
-        json!({
-            "assert": { "the": { "symbol:": the }, "cardinality": "one" },
-            "where": { "of": var("this"), "is": var(is) }
-        })
-    };
-    let rule: DeduceDescriptor = serde_json::from_value(json!({
-        "deduce": [{
-            "attribute": { "the": "probe/parts", "cardinality": "one" },
-            "of": var("this"),
-            "is": var("part"),
-            "fold": { "apply": "list", "by": var("place") }
-        }],
-        "when": [read("probe/part", "part"), read("probe/place", "place")]
+/// The read of the whole numbers `the` of `?this` as `?is`.
+fn climb(the: &str, is: &str) -> serde_json::Value {
+    json!({
+        "assert": { "with": {
+            "n": { "the": the, "as": "integer:", "cardinality": "many" }
+        } },
+        "where": {
+            "this": { "?": { "name": "this" } },
+            "n": { "?": { "name": is } }
+        }
+    })
+}
+
+/// A recursion that makes one more `probe/climb` of each that has a
+/// `probe/step`, and `doc:1`, which has one of the first and none of the other.
+/// A test can have it raise ([`fail_recursion`]).
+fn climbs() -> Result<Changes> {
+    let rule: DeductiveRule = serde_json::from_value(json!({
+        "deduce": { "with": {
+            "next": { "the": "probe/climb", "as": "integer:", "cardinality": "many" }
+        } },
+        "when": [
+            climb("probe/climb", "n"),
+            climb("probe/step", "n"),
+            {
+                "assert": "math/sum",
+                "where": {
+                    "of": { "?": { "name": "n" } },
+                    "with": 1,
+                    "is": { "?": { "name": "next" } }
+                }
+            }
+        ]
     }))?;
     let mut changes = Changes::new();
-    rule.compile()?.assert(&mut changes);
-    let mut deepest = Value::UnsignedInt(1);
-    for _ in 0..MAX_DEPTH {
-        deepest = Value::Composite(Composite::list([deepest])?);
-    }
-    for (the, is) in [
-        ("probe/part", deepest),
-        ("probe/place", Value::UnsignedInt(1)),
-    ] {
-        changes.associate(the.parse()?, "id:d".parse()?, is, Cardinality::Many);
-    }
+    rule.assert(&mut changes);
+    let (the, one) = ("probe/climb".parse()?, Value::UnsignedInt(1));
+    changes.associate(the, "doc:1".parse()?, one, Cardinality::Many);
     Ok(changes)
 }
 
@@ -309,7 +310,7 @@ async fn settles<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> Res
         for whose in ["own", "peers", "raises"] {
             let case = &format!("{at}-{whose}");
             let rule = match whose {
-                "raises" => listing_effect()?,
+                "raises" => climbing_effect()?,
                 _ => effect(None, None)?,
             };
             let held = match whose {
@@ -317,7 +318,7 @@ async fn settles<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> Res
                 _ => vec![rule.clone()],
             };
             let branch = holding(&repo, &operator, case, held, &minted).await?;
-            stacked!(branch, &operator, parts()?);
+            stacked!(branch, &operator, climbs()?);
             stacked!(branch, &operator, copied("doc/state", "doc/draft", None)?);
             if whose == "peers" {
                 let mut saved = Changes::new();
@@ -345,6 +346,9 @@ async fn settles<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> Res
 
             HeldCaches::of(&operator).clear();
             let branch = repo.branch(case).open().perform(&operator).await?;
+            if whose == "raises" {
+                fail_recursion(&branch, "probe/climb");
+            }
             assert_eq!(fired(&branch, &operator).await?, NONE, "{case}: before");
             let stack = branch.stack().perform(&operator).await?;
             stack.assert(note("doc:60")?).perform(&operator).await?;

@@ -6811,10 +6811,9 @@ What this changes for you:
 - A rule deriving what is written stops no write. Rules are asked only where
   the value written is the newest its layer stores already, since a rule may
   conclude a newer one over it. A rule that never settles is left out of that
-  as of any read (#1375). Where evaluating one raises an error (it folds a
-  value nested as deep as a value may be into a list, say), what a read answers
-  is not known, and the write lands. `dialog.rule/set-aside` of the rule that
-  raised says why in `session:`. Before, a write of an attribute such a rule
+  as of any read (#1375). Where evaluating one raises an error,
+  what a read answers is not known, and the write lands.
+  `dialog.rule/set-aside` of the rule that raised says why in `session:`. Before, a write of an attribute such a rule
   derives failed with `CommitError::Read`. A block or a layer that cannot be
   read still fails the commit. Where an inductive rule makes the write, the
   match that makes it is set aside, as before.
