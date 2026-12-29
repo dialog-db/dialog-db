@@ -592,6 +592,7 @@ pub struct Query {
     /// The rules that build what it reads, where this program defined them.
     /// What it answers comes of the rules the store holds: these only tell
     /// what those will read, so it is asked for beside them and not after.
+    #[cfg_attr(not(feature = "repository"), allow(dead_code))]
     pub(crate) known: Vec<DeductiveRule>,
 }
 

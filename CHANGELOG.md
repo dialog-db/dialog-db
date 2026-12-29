@@ -14,6 +14,105 @@ says how to cut a release.
 
 ## Unreleased
 
+### Breaking: a list says `(option ?x)` of a last part that may be missing, and ends before it
+
+[#2330](https://github.com/dialog-db/dialog-db/pull/2330), for [#2211](https://github.com/dialog-db/dialog-db/issues/2211) and
+[#2308](https://github.com/dialog-db/dialog-db/issues/2308), rows 1 and 2.
+
+A list may end before its last part:
+
+```clj
+; ["Milk" "oat"], and ["Eggs"] for an item with no note.
+(rule (deduce (?item :grocery/line [?name (option ?note)]))
+  (?item :grocery/name ?name)
+  (?item :grocery/note (option ?note)))
+```
+
+What this changes for you:
+
+- The marked list used to be accepted, and the item with no note was lost from
+  the answer. It is now there with the shorter list. This holds in a fact, in
+  `distinct`, in the rows after `...`, in a list built with `=`, and in what a
+  rule asserts.
+- A plain `[?name ?note]` is refused there with `Error::WritesUnmarked`, which
+  says to write the mark, or to add `(text ?note)`.
+- Only the last part takes the mark. `[(option ?note) ?name]`, and a list with
+  `...` rows beside such a part, are refused with `Error::PartMissing`, code
+  `part-missing`, also where a rule or a select reads them. The error says which
+  record to write instead.
+- Read as `[?name (option ?note)]`, a list of one or of two parts is found. Read
+  as `[?name ?note]`, only one of two.
+- An element of a page, `[:li ?name ?note]`, is as before.
+
+Why: a list in which another part is missing would move what stands behind it
+into its place. A row was lost and nothing said so.
+
+#### Compatibility and migration
+
+- Nothing is rewritten. A rule stored with `[?name (option ?note)]` keeps its
+  entity and now gives the shorter list too. An older release that reads it
+  still loses that row.
+- In the rows after `...`, a row with a list in it that marks a value, at any
+  depth, is stored as another rule than before: `(distinct [?n (option ?o)])`,
+  `(distinct {:n ?n :o [:k (option ?o)]})`, `{?n [:v (option ?o)]}`. The stored
+  one runs on and loses the row, so uninstall it when you submit its text again.
+  Rows that hold no list keep their entity.
+- A rule stored with a plain variable there, or with the mark on another part,
+  runs and answers as before: the list is there where all its parts are.
+
+### A rule may conclude or write one value that may be missing
+
+[#2330](https://github.com/dialog-db/dialog-db/pull/2330), for
+[#2308](https://github.com/dialog-db/dialog-db/issues/2308), row 10.
+
+`(rule (deduce (?item :grocery/copy (option ?note))) …)` concludes nothing for an
+item with no note.
+
+What this changes for you:
+
+- Such a rule was refused, with the mark and without. So was one that writes or
+  retracts one such value, or several facts of the same one. With the mark they
+  are accepted now.
+- A plain `?note` there is still refused, now with `Error::WritesUnmarked`, which
+  says what to write. Facts of several values, any of which may be missing, are
+  refused as before.
+- The concept has to allow it: under one typed `text` the error says to ask for
+  the items that have a note.
+
+Why: `(option ?x)` means one thing wherever it stands.
+
+#### Compatibility and migration
+
+- Nothing is rewritten. Such a rule is stored as one that reads a note that is
+  always there, `(?item :grocery/note ?note)`, which an older release reads.
+- One such rule was accepted before: an effect that asserts and retracts the
+  same marked value, on a command. Its text is stored as another rule now. The
+  stored one runs on, and both do the same, so nothing has to be uninstalled.
+
+### A page that draws one of two views says that a read may answer the other
+
+[#2376](https://github.com/dialog-db/dialog-db/pull/2376), part of
+[#2149](https://github.com/dialog-db/dialog-db/issues/2149)
+
+Where two rules conclude one view's relation, a page draws the view stored
+last for every subject. A read of the relation as data elects a rule for
+each subject: the one whose facts were written last, and where none were, one
+chosen by a hash of the value. The two can differ, also where both views read
+the same facts. The warning
+the page already got named the rules and which is drawn. It now also says
+that a read may answer another of them for some subjects, or a subject the
+drawn view leaves out.
+
+What this changes for you:
+
+- The warning's text is longer. It still names the rule that is drawn and
+  the `(uninstall rule:…)` that leaves one view.
+- Nothing is drawn or answered differently.
+
+Why: the difference was known and nothing told a page that draws a view it
+did not define. With one view the page and a read agree, and the warning says
+how to get there. A program that defines one of the views is still told
+nothing, and the difference itself is not cured (#2149).
 ### Breaking: a list or a record a rule builds reads alike on every device
 
 For [#2314](https://github.com/dialog-db/dialog-db/issues/2314),

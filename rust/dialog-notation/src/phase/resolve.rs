@@ -258,7 +258,8 @@ pub(crate) fn resolve_written_whole(
         let unbound = super::optional::unbound(&premises, &keys);
         let mut refused: Vec<Refusal> = unbound.into_iter().map(premise).collect();
         if let Some(error) = super::optional::writes_nothing(present) {
-            refused.push((present.assert[0].written(&[]), error));
+            let first = present.assert.iter().chain(&present.retract).next();
+            refused.push((first.map_or(Vec::new(), |fact| fact.written(&[])), error));
         }
         Refusals::gathered(refused)?;
     }
