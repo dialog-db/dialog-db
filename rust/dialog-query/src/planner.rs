@@ -364,11 +364,13 @@ impl Planner {
             Some(proved) => entry_keys(&self.premises, proved, &types),
             None => Vec::new(),
         };
-        let negated = self
-            .premises
-            .iter()
-            .any(|premise| matches!(premise, Premise::Unless(_)));
-        let tied = match negated {
+        let asks = self.premises.iter().any(|premise| {
+            matches!(
+                premise,
+                Premise::Unless(_) | Premise::Assert(Proposition::Formula(_))
+            )
+        });
+        let tied = match asks {
             true => plan::tied_numbers(&self.premises, &types),
             false => Vec::new(),
         };
@@ -376,7 +378,7 @@ impl Planner {
         for premise in self.premises.drain(..) {
             let premise = match tied.is_empty() {
                 true => premise,
-                false => plan::unless_tied(premise, &tied),
+                false => plan::operands_tied(plan::unless_tied(premise, &tied), &tied),
             };
             match within_keys(apply_types(premise, &types), &keys) {
                 Premise::Assert(Proposition::Attribute(query))

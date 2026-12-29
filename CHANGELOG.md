@@ -1757,8 +1757,13 @@ What this changes for you:
   number past 64 bits concludes what a select of the same premises answers.
 - **Results differ**: arithmetic under `unless` that makes a whole number past 64
   bits leaves out the rows the same premise takes.
-- A number written into a `float` claim, or into arithmetic, is still the float
-  nearest it, and `1e400` is still refused there. Under `any` it is stored, and a
+- **Results differ**: a sum, a difference and a product of whole numbers written
+  out are exact up to 128 bits, with a point or without.
+  `({:of 18446744073709551617.0 :with 0} math-sum ?x)` makes that number, where
+  it made the float 18446744073709552000, so a `float` read does not meet it.
+  Past 128 bits they are floats. A quotient is a float, as before.
+- A number written into a `float` claim, or a fraction into arithmetic, is still
+  the float nearest it, and `1e400` is still refused there. Under `any` it is stored, and a
   read as `float` does not see it.
 - **Refused**: a number Dialog does not hold, such as `1e999999999` or one of more
   than 271,291 places, by name and before anything of that size is built.

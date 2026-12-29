@@ -472,3 +472,207 @@ async fn it_takes_a_big_number_inside_a_value_in_a_rule() -> Result<()> {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     Ok(())
 }
+
+/// A whole number past 2^53 stands as each operand and each result of
+/// arithmetic over a float, and the same premise under `unless` leaves out
+/// just the rows it holds of. Beside a float, and in a quotient, it is the
+/// float nearest it. A sum, a difference and a product of written numbers
+/// alone are of whole numbers and exact, so they make no float but one that
+/// prints as they do; past 128 bits they are of floats too.
+/// Past 64 bits a rule holds the number by its digits, which changes nothing,
+/// and a variable tied to the number asks what the number written there asks.
+#[dialog_common::test]
+async fn it_computes_with_a_big_number_over_a_float() -> Result<()> {
+    // Each with whether what it makes is made of written numbers alone.
+    const PREMISES: [(&str, bool); 13] = [
+        ("({:of N :by 1} math-quotient ?x)", false),
+        ("({:of N :by ?x} math-quotient 1)", false),
+        ("({:of ?x :by 1} math-quotient N)", false),
+        ("({:of N :with 0} math-sum ?x)", true),
+        ("({:of 0 :with N} math-sum ?x)", true),
+        ("({:of ?x :with 0} math-sum N)", false),
+        ("({:of N :subtract 0} math-difference ?x)", true),
+        ("({:of ?x :subtract 0} math-difference N)", false),
+        ("({:of ?x :subtract N} math-difference 0)", false),
+        ("({:of N :times 1} math-product ?x)", true),
+        ("({:of ?x :times 1} math-product N)", false),
+        ("({:of N :by ?x} math-modulo 0)", false),
+        ("({:of ?x :by N} math-modulo 0)", false),
+    ];
+    let mut wrong = Vec::new();
+    // Each with the float nearest it, and whether what is made of it alone is
+    // that float.
+    for (number, near, same) in [
+        ("9007199254740993", "9007199254740992.0", false),
+        ("18446744073709551615", "18446744073709552000.0", false),
+        ("18446744073709551616", "18446744073709552000.0", false),
+        ("18446744073709551617", "18446744073709552000.0", false),
+        ("-18446744073709551616", "-18446744073709552000.0", false),
+        (
+            "1000000000000000000000000000000",
+            "1000000000000000000000000000000.0",
+            true,
+        ),
+        (
+            "170141183460469231731687303715884105729",
+            "170141183460469230000000000000000000000.0",
+            false,
+        ),
+        (
+            "340282366920938463463374607431768211455",
+            "340282366920938460000000000000000000000.0",
+            false,
+        ),
+        (
+            "340282366920938463463374607431768211456",
+            "340282366920938460000000000000000000000.0",
+            true,
+        ),
+    ] {
+        let mut notebook = Notebook::open().await?;
+        notebook.submit(CLAIMS).await?;
+        notebook
+            .submit(&format!(
+                "(assert (x:1 :s/v {number})) (assert (x:2 :s/v {near})) (assert (x:3 :s/v 7))"
+            ))
+            .await?;
+        for (at, (premise, alone)) in PREMISES.iter().enumerate() {
+            let tied = premise.replace('N', "?k");
+            let premise = premise.replace('N', number);
+            let (holds, rest) = match *alone && !same {
+                true => (vec![], vec!["x:1", "x:2", "x:3"]),
+                false => (vec!["x:1", "x:2"], vec!["x:3"]),
+            };
+            for (way, body, found) in [
+                (0, format!("(?p :s/f ?x) {premise}"), holds.clone()),
+                (1, format!("(?p :s/f ?x) (unless {premise})"), rest.clone()),
+                (2, format!("(?p :s/f ?x) (?k = {number}) {tied}"), holds),
+                (
+                    3,
+                    format!("(?p :s/f ?x) (?k = {number}) (unless {tied})"),
+                    rest,
+                ),
+            ] {
+                let made = format!("o{at}{way}/v");
+                let map = format!("m{at}{way}/v");
+                let mut answers = Vec::new();
+                for (step, ask) in [
+                    (None, format!("(select {body})")),
+                    (
+                        Some(format!(
+                            "(concept :{made} :the xyz.{made} :as any) \
+                             (rule (deduce (?p :{made} 1)) {body})"
+                        )),
+                        format!("(select (?p :{made} ?v))"),
+                    ),
+                    (
+                        Some(format!(
+                            "(concept :{map} :the xyz.{map} :as any) \
+                             (deduce {{:when #{{{body}}} :assert #{{(?p :{map} 1)}}}})"
+                        )),
+                        format!("(select (?p :{map} ?v))"),
+                    ),
+                ] {
+                    if let Some(step) = step
+                        && let Err(error) = notebook.submit(&step).await
+                    {
+                        answers.push(Err(error.to_string()));
+                        continue;
+                    }
+                    answers.push(match notebook.submit(&ask).await {
+                        Ok((mut rows, _)) => {
+                            rows.sort();
+                            Ok(rows)
+                        }
+                        Err(error) => Err(error.to_string()),
+                    });
+                }
+                for answer in answers {
+                    let right = matches!(&answer, Ok(rows) if rows.len() == found.len()
+                        && rows.iter().zip(&found)
+                            .all(|(row, found)| row.starts_with(&format!("({found} "))));
+                    if !right {
+                        wrong.push(format!("{body}: {answer:?}, not {found:?}"));
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    Ok(())
+}
+
+/// A number tied to a variable that arithmetic is computed of is the number
+/// written there, `1.0` beside a natural too: each row is taken by a premise
+/// or by the same premise under `unless`, never by both and never by neither
+/// (#2169).
+#[dialog_common::test]
+async fn it_parts_the_rows_of_a_tied_operand_past_2_to_the_53() -> Result<()> {
+    const FIRST: u64 = 9007199254740990;
+    let facts: Vec<String> = (0..8)
+        .map(|at| format!("(assert (x:{at} :s/n {}))", FIRST + at))
+        .collect();
+    let mut wrong = Vec::new();
+    // Each with the row it holds of.
+    for (tie, formula, found) in [
+        (
+            "1.0",
+            "({:of ?n :with ?r} math-sum 9007199254740993)",
+            "x:2",
+        ),
+        (
+            "1.0",
+            "({:of ?n :subtract ?r} math-difference 9007199254740991)",
+            "x:2",
+        ),
+        (
+            "1.0",
+            "({:of ?n :times ?r} math-product 9007199254740993)",
+            "x:3",
+        ),
+        (
+            "9007199254740993.0",
+            "({:of ?r :with 1} math-sum ?n)",
+            "x:4",
+        ),
+        (
+            "9007199254740993.0",
+            "({:of ?r :subtract 1} math-difference ?n)",
+            "x:2",
+        ),
+        (
+            "9007199254740993.0",
+            "({:of ?r :times 1} math-product ?n)",
+            "x:3",
+        ),
+    ] {
+        for number in [tie, tie.trim_end_matches(".0")] {
+            for premise in [formula.to_string(), format!("(unless {formula})")] {
+                for body in [
+                    format!("(?p :s/n ?n) (?r = {number}) {premise}"),
+                    format!("(?r = {number}) (?p :s/n ?n) {premise}"),
+                ] {
+                    for rule in [
+                        format!("(rule (deduce (?p :o/v 1)) {body})"),
+                        format!("(deduce {{:when #{{{body}}} :assert #{{(?p :o/v 1)}}}})"),
+                    ] {
+                        let rows =
+                            after(&[&facts.join("\n"), &rule], "(select (?p :o/v ?v))").await?;
+                        let right = match premise.contains("unless") {
+                            false => rows == [format!("({found} :o/v 1)")],
+                            true => {
+                                rows.len() == 7
+                                    && !rows.iter().any(|row| row.contains(&format!("({found} ")))
+                            }
+                        };
+                        if !right {
+                            wrong.push(format!("{rule}: {rows:?}"));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    Ok(())
+}

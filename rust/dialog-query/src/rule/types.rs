@@ -2272,7 +2272,7 @@ impl TypeEnv {
                         (false, false) => scheme.operands.push(var),
                     }
                 } else if let Term::Constant(value) = param
-                    && let Ok(value) = Numeric::try_from(value.clone())
+                    && let Some(value) = Numeric::literal(value)
                 {
                     // A numeric constant is a polymorphic literal: `1` is
                     // of whichever type its scheme is, `1.5` a float. (At

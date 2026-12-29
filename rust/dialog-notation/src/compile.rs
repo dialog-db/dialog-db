@@ -3566,13 +3566,15 @@ impl Scope {
         self.arithmetic(QUOTIENT, vec![("of".into(), of), ("by".into(), by)], is)
     }
 
-    /// The number `is`, written `text`, where a formula takes or makes a
-    /// `kind`. A whole number past 64 bits, which a rule holds by its digits
-    /// ([`decimal`]), is tied to a variable there, as `(?k = 1.0e30)` ties it,
-    /// so the formula computes with it as a number of its type: the tie stands
-    /// among what must hold, where the formula is under `unless` too, since it
-    /// is of a constant. A fraction of more digits than a float holds flows
-    /// into arithmetic as it does into any float, as the float nearest it.
+    /// The number `is`, written `text`, where a formula takes a number or
+    /// makes a `kind`. Arithmetic computes with a whole number past 64 bits,
+    /// which a rule holds by its digits ([`decimal`]), as it does with a
+    /// smaller one. A formula that makes the one type `kind` holds no number
+    /// so: there it is tied to a variable, as `(?k = 1.0e30)` ties it, and the
+    /// tie stands among what must hold, where the formula is under `unless`
+    /// too, since it is of a constant. A fraction of more digits than a float
+    /// holds flows into arithmetic as it does into any float, as the float
+    /// nearest it.
     fn number_given(&mut self, is: &Term, text: &str, kind: Option<&str>) -> Result<Json, Error> {
         let written = self.term(is, kind)?;
         if !is_decimal(&written) {
@@ -3586,6 +3588,9 @@ impl Scope {
                     "{text} is past every number a formula computes with"
                 ))),
             };
+        }
+        if kind.is_none() {
+            return Ok(written);
         }
         let place = self.fresh();
         self.when.push(json!({

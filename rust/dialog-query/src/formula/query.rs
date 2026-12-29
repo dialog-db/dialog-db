@@ -236,8 +236,27 @@ impl FormulaQuery {
     /// by value. Data values are never touched —
     /// only literals adapt, which is the strict-data /
     /// polymorphic-literal split (see notes/formula-schemes.md).
+    ///
+    /// A literal held by its digits, a whole number past 64 bits, is first
+    /// read as the number arithmetic computes with ([`Numeric::literal`]), so
+    /// it adapts as a smaller one does.
     fn adapt_literals(&self, row: &Match) -> Parameters {
         let mut parameters = self.parameters();
+        let digits: Vec<(String, Term<Any>)> = self
+            .cells()
+            .iter()
+            .filter(|(_, cell)| cell.computes())
+            .filter_map(|(slot, _)| match parameters.get(slot) {
+                Some(Term::Constant(value @ Value::Decimal(_))) => {
+                    let number = Numeric::literal(value)?;
+                    Some((slot.to_string(), Term::Constant(Value::from(number))))
+                }
+                _ => None,
+            })
+            .collect();
+        for (slot, number) in digits {
+            parameters.insert(slot, number);
+        }
         let mut instantiation: HashMap<&str, (u8, ValueType)> = HashMap::new();
 
         // First pass: the row's instantiation per scheme group, from
