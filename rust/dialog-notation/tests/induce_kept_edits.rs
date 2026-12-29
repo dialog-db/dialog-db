@@ -440,7 +440,12 @@ async fn fills_at_the_first_commit<S: PeerSpace + 'static>(
 where
     Peer<S, Session>: Writer,
 {
-    for ((reads, body), asks) in RULES.iter().flat_map(|rule| [(rule, false), (rule, true)]) {
+    // After how many of the two pulls the device asks, if it does.
+    let asking = [None, Some(1), Some(2)];
+    let runs = RULES
+        .iter()
+        .flat_map(|rule| asking.map(|asks| (rule, asks)));
+    for ((reads, body), asks) in runs {
         let mut ruled = notebook(&operator, &repository).await?;
         ruled.submit(&labels(body)).await?;
         ruled.submit(&item("i:oats", "Oats")).await?;
@@ -455,21 +460,34 @@ where
         // It knows the relations, with nothing written.
         assert!(new.check(CONCEPTS).refusals().next().is_none());
         bring(&mut new, &ruled).await?;
-        if asks {
+        if asks == Some(1) {
             let oats = label(&mut new, "i:oats").await?;
-            assert_eq!(oats, [r#"(i:oats :g/label* "Rolled oats")"#], "{reads}");
+            assert_eq!(
+                oats,
+                [r#"(i:oats :g/label* "Rolled oats")"#],
+                "{reads}, {asks:?}"
+            );
         }
         bring(&mut new, &plain).await?;
-        if asks {
-            assert!(label(&mut new, "i:milk").await?.is_empty(), "{reads}");
+        if asks == Some(2) {
+            let oats = label(&mut new, "i:oats").await?;
+            assert_eq!(
+                oats,
+                [r#"(i:oats :g/label* "Rolled oats")"#],
+                "{reads}, {asks:?}"
+            );
         }
         new.submit(&item("i:eggs", "Eggs")).await?;
         let milk = label(&mut new, "i:milk").await?;
-        assert_eq!(milk, [r#"(i:milk :g/label* "Milk")"#], "{reads}");
+        assert_eq!(milk, [r#"(i:milk :g/label* "Milk")"#], "{reads}, {asks:?}");
         let eggs = label(&mut new, "i:eggs").await?;
-        assert_eq!(eggs, [r#"(i:eggs :g/label* "Eggs")"#], "{reads}");
+        assert_eq!(eggs, [r#"(i:eggs :g/label* "Eggs")"#], "{reads}, {asks:?}");
         let oats = label(&mut new, "i:oats").await?;
-        assert_eq!(oats, [r#"(i:oats :g/label* "Rolled oats")"#], "{reads}");
+        assert_eq!(
+            oats,
+            [r#"(i:oats :g/label* "Rolled oats")"#],
+            "{reads}, {asks:?}"
+        );
     }
     Ok(())
 }
