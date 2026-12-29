@@ -918,7 +918,7 @@ where
 
 #[cfg(test)]
 mod tests {
-    use dialog_search_tree::helpers::test_subject;
+    use dialog_search_tree::helpers::{canonical, test_subject};
     #[cfg(target_arch = "wasm32")]
     wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
@@ -1776,8 +1776,8 @@ mod tests {
             ]
         }
 
-        // The canonical reference: data through the canonical edit path, then
-        // the record through the canonical `record` surface.
+        // The reference: data through the canonical edit path, then the
+        // record, which stays buffered until the comparison drains it.
         let direct_store = store();
         let mut direct = Corpus::empty_in(test_subject());
         let mut direct_delta = ArchiveDelta::zero();
@@ -1809,9 +1809,10 @@ mod tests {
         assert!(batch.changed(), "the data writes change the indexes");
         let batch = batch.record(&batch_store, entries()).await?;
         let sealed = batch.seal(&batch_store, &mut delta, true).await?;
+        direct_delta.flush_into(&direct_store);
         assert_eq!(
-            sealed.root(),
-            direct.root(),
+            *sealed.root(),
+            canonical(&direct, &direct_store).await?,
             "the batch-carried record must land on the canonical root"
         );
         assert_eq!(

@@ -1249,27 +1249,17 @@ async fn reconcile<'a, Env: ResolveEnv>(
                         settling.push(covered_by(record, &stitched, tree, &tree_store));
                     }
                     let covered = try_join_all(settling).await?;
+                    let mut repairs = Vec::new();
                     for (key, surviving) in merge::surviving(covered.into_iter().flatten()) {
                         // A claim whose key does not parse is left as it
                         // is: its other orderings cannot be read off it.
                         let Some(keys) = merge::covered_keys(&key) else {
                             continue;
                         };
-                        for key in keys {
-                            stitched = match &surviving {
-                                None => stitched.delete(&key, &tree_store).await?,
-                                Some(datum) => {
-                                    stitched
-                                        .insert(
-                                            key,
-                                            dialog_corpus::State::Added(datum.clone()),
-                                            &tree_store,
-                                        )
-                                        .await?
-                                }
-                            };
-                        }
+                        let surviving = surviving.map(dialog_corpus::State::Added);
+                        repairs.extend(keys.into_iter().map(|key| (key, surviving.clone())));
                     }
+                    stitched = stitched.buffer(repairs, &tree_store).await?;
                 }
 
                 let mut delta = ArchiveDelta::zero();

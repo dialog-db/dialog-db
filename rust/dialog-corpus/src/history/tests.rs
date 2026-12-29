@@ -1,7 +1,7 @@
 //! Tests reproducing the scenarios illustrated in `notes/version-control.md`
 
 use dialog_effects::archive::prelude::ArchiveScope;
-use dialog_search_tree::helpers::test_subject;
+use dialog_search_tree::helpers::{canonical, test_subject};
 use std::str::FromStr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -1716,9 +1716,9 @@ async fn it_unions_contended_claim_versions_in_either_direction() -> Result<()> 
     delta.flush_into(&store);
 
     assert_eq!(
-        a.root(),
-        b.root(),
-        "opposite integration directions must land on byte-identical roots"
+        canonical(&a, &storage).await?,
+        canonical(&b, &storage).await?,
+        "opposite integration directions must land on byte-identical canonical roots"
     );
 
     let data = a.select_data(store.clone(), &entity, &the).await?;

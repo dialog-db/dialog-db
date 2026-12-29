@@ -3228,7 +3228,7 @@ mod tests {
     use super::{Change, TreeDifference};
     use crate::helpers::Blocks;
     use crate::helpers::{
-        JournaledBlocks, NodeStream as _, TestStorage, Traversable as _, TraversalOrder,
+        JournaledBlocks, NodeStream as _, TestStorage, Traversable as _, TraversalOrder, canonical,
     };
     use crate::{
         Buffer, Delta, Entry, Link, Manifest, NoveltyEntry, NoveltyOp, PersistentNode,
@@ -3944,8 +3944,8 @@ mod tests {
             );
         }
         assert_eq!(
-            merged.root(),
-            target.root(),
+            canonical(&merged, &storage).await?,
+            *target.root(),
             "integrating the differential must produce the target tree"
         );
 
@@ -4432,8 +4432,8 @@ mod tests {
         }
 
         assert_eq!(
-            merged_ours.root(),
-            merged_theirs.root(),
+            canonical(&merged_ours, &storage).await?,
+            canonical(&merged_theirs, &storage).await?,
             "replicas must converge regardless of integration order"
         );
 
@@ -6249,8 +6249,16 @@ mod tests {
             .await?
             .persist(&mut delta)?;
 
+        for (_, node) in delta.flush() {
+            storage.store(
+                node.buffer()
+                    .expect("a node built from its block has one")
+                    .clone(),
+            );
+        }
+
         // Root hash should match after integration (canonical form)
-        assert_eq!(start.root(), &target_root);
+        assert_eq!(canonical(&start, &storage).await?, target_root);
 
         Ok(())
     }
