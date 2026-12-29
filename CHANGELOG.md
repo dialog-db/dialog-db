@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### Breaking: `(some ?x)` skips what has no value, and a plain `?x` that may have none is refused wherever it is used
 
-For [#2325](https://github.com/dialog-db/dialog-db/issues/2325) and
+[#2361](https://github.com/dialog-db/dialog-db/pull/2361), for [#2325](https://github.com/dialog-db/dialog-db/issues/2325) and
 [#2308](https://github.com/dialog-db/dialog-db/issues/2308), rows 6 and 11.
 
 A variable read with `(option ?x)` may have no value. Each place that uses it
