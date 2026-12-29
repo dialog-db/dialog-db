@@ -200,9 +200,9 @@ async fn most(
 }
 
 /// The leaves that say each document's kind say whether it was seen, so the
-/// `unless` asks for nothing, also one fact of two relations: from the number of rows on where it would read
-/// its relation once, as below it. Reading the relation once takes 1 to 2
-/// trips more.
+/// `unless` asks for nothing, one fact of two relations as well: from the
+/// number of rows on where it would read its relation once, as below it.
+/// Reading the relation once takes 1 to 2 trips more.
 #[dialog_common::test]
 async fn it_asks_an_unless_of_what_it_holds() -> Result<()> {
     for budget in [FetchBudget::ZERO, FetchBudget::default()] {
