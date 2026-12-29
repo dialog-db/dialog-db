@@ -45,11 +45,12 @@ check() {
   echo "ok: $what"
 }
 
-rest=(
-  'Lint Nix=success' 'Lint Rust=success' 'Lints=success' 'Perf gate=success'
-  'Replication gate=success' 'Delta report=success' 'Baseline guard=success'
+others=(
+  'Lint Nix=success' 'Lint Rust=success' 'Lints=success' 'Delta report=success'
   'Build Site=success' 'Deploy Site=skipped'
 )
+gates=('Perf gate=success' 'Replication gate=success')
+rest=("${others[@]}" "${gates[@]}" 'Baseline guard=success')
 draft=('Tests=skipped' 'Tests not run: this is a draft=success')
 ready=('Tests not run: this is a draft=skipped')
 four=(
@@ -77,5 +78,17 @@ check "one that passed after it had failed" "$yes" \
 check "a run cancelled before its tests began" "$yes" "${rest[@]}" 'Tests=cancelled' "${all[@]}"
 check "tests asked for again and not begun" "$(no '1 of 15 checks are not green')" \
   "${rest[@]}" "${all[@]}" 'Tests=cancelled'
-check "a red gate beside green tests" "$(no '1 of 14 checks are not green')" \
+check "a draft's run that is newer than the tests" "$yes" \
+  "${rest[@]}" "${ready[@]}" "${all[@]}" "${draft[@]}"
+check "a check whose name only begins like the draft's" "$(no '1 of 15 checks are not green')" \
+  "${rest[@]}" "${all[@]}" 'Tests not run: the runner was lost=failure'
+check "neither gate, though the site's checks fill the count" "$(no 'Perf gate has not passed on this head')" \
+  "${others[@]}" 'Baseline guard=success' "${all[@]}"
+check "one gate missing" "$(no 'Replication gate has not passed on this head')" \
+  "${others[@]}" 'Perf gate=success' 'Baseline guard=success' "${all[@]}"
+check "no guard of the baselines" "$(no 'Baseline guard has not passed on this head')" \
+  "${others[@]}" "${gates[@]}" "${all[@]}"
+check "a red gate beside green tests" "$(no 'Perf gate has not passed on this head')" \
   "${rest[@]}" "${all[@]}" 'Perf gate=failure'
+check "a red lint beside green tests and gates" "$(no '1 of 14 checks are not green')" \
+  "${rest[@]}" "${all[@]}" 'Lint Rust=failure'
