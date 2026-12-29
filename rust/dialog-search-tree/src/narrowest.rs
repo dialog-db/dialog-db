@@ -172,6 +172,9 @@ impl Extents {
     ///   known then: no more, where that is what it holds at most, and no more
     ///   than half, where it is an estimate.
     ///
+    /// Where the first is through and found no more than `together`, another is
+    /// chosen only where the nodes held already tell that it finds nothing.
+    ///
     /// Two that hold alike are estimated to differ by a little, and of no more
     /// than `together` a smaller number saves no round trip: neither is a
     /// reason to leave the first. Once the first is read the others are waited
@@ -221,7 +224,9 @@ impl Extents {
             }
             // All that came in by now is taken in before it is decided.
             let next = match read.next().now_or_never().flatten() {
-                None if self.finds_few(together) => return Ok(Some(0)),
+                None if self.finds_few(together) => {
+                    return Ok(Some(self.empty_at_hand(storage).await.unwrap_or(0)));
+                }
                 None if !others.is_empty() => {
                     told.append(&mut others);
                     continue;
@@ -280,6 +285,39 @@ impl Extents {
             let trees = &self.reads[*at];
             trees.iter().all(RangeExtent::is_through) && self.most(*at) == 0
         })
+    }
+
+    /// The first read that what is held here tells to find nothing. Nothing
+    /// is asked for, so a read whose nodes are not all held is passed over.
+    async fn empty_at_hand<K, V, Env>(&self, storage: &Env) -> Option<usize>
+    where
+        K: Key,
+        V: Value,
+        V::Archived: for<'a> CheckBytes<
+            Strategy<Validator<ArchiveValidator<'a>, SharedValidator>, rkyv::rancor::Error>,
+        >,
+        Env: Provider<Read<PersistentNode<K, V>>>
+            + Provider<Preload<PersistentNode<K, V>>>
+            + ConditionalSync,
+    {
+        'reads: for (at, trees) in self.reads.iter().enumerate().skip(1) {
+            for range in trees {
+                let mut range = range.clone();
+                range.reading = range.reading.locally();
+                while range.least == 0 && range.is_open() {
+                    // A node that is not held is no answer here, and one that
+                    // cannot be read is met, and reported, by the scan of it.
+                    if range.descend::<K, V, Env>(storage).await.is_err() {
+                        continue 'reads;
+                    }
+                }
+                if range.most() > 0 {
+                    continue 'reads;
+                }
+            }
+            return Some(at);
+        }
+        None
     }
 
     /// The read that finds fewest as far as is known, where the first finds
@@ -389,6 +427,9 @@ mod tests {
     #[dialog_capability::provider]
     impl Provider<Load> for Remote {
         async fn execute(&self, load: Load) -> Result<Option<Buffer>, ArchiveError> {
+            if load.local && !self.state.lock().held.contains(&load.digest) {
+                return Ok(None);
+            }
             poll_fn(|context| {
                 let mut state = self.state.lock();
                 if state.held.contains(&load.digest) {
@@ -590,6 +631,27 @@ mod tests {
         let ranges = [first, 9_000..9_001];
         let (at, took) = chosen(&trees, &ranges, &remote).await?;
         assert_eq!((at, took.trips), (Some(0), 0), "{took:?}");
+        Ok(())
+    }
+
+    /// Where the first is held and finds few, another that is known to find
+    /// nothing by what is held is begun with: what the first found is then
+    /// not looked up. One that finds something, or is not held, is not.
+    #[dialog_common::test]
+    async fn it_begins_with_a_read_that_is_held_and_finds_nothing() -> Result<()> {
+        let remote = Remote::default();
+        let trees = [tree_of((0..20_000).map(|at| at * 2), &remote).await?];
+        let (first, none) = (30_000..30_020, 9_001..9_002);
+        let ranges = [first.clone(), none.clone()];
+        assert_eq!(scanned(&trees, &first, &remote).await?.0, 10);
+        let (at, took) = chosen(&trees, &ranges, &remote).await?;
+        assert_eq!((at, took.trips), (Some(0), 0), "not held: {took:?}");
+        assert_eq!(scanned(&trees, &none, &remote).await?.0, 0);
+        let (at, took) = chosen(&trees, &ranges, &remote).await?;
+        assert_eq!((at, took.trips), (Some(1), 0), "held: {took:?}");
+        let ranges = [first, 9_000..9_001];
+        let (at, took) = chosen(&trees, &ranges, &remote).await?;
+        assert_eq!((at, took.trips), (Some(0), 0), "it finds one: {took:?}");
         Ok(())
     }
 
