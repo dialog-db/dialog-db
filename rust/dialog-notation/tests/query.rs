@@ -51,7 +51,7 @@ const TODOS: &str = r#"
 /// The cards of the to-dos, each with the whole of its tags.
 const CARD: &str = r#"
     (concept :todo/card :the xyz.todo/card :as {:tags any :title text})
-    (rule (deduce (?t :todo/card {:title ?title :tags (distinct ?g)}))
+    (rule (deduce (?t :todo/card {:tags (distinct ?g) :title ?title}))
       (?t :todo/title ?title)
       (?t :todo/tag* ?g))
 "#;
@@ -95,14 +95,14 @@ async fn it_collects_the_whole_of_a_field_as_a_set() -> Result<()> {
     assert_eq!(
         report(&mut notebook, "(select (?t :todo/card ?card))").await?,
         vec![
-            r#"(todo:1 :todo/card {:title "Buy milk" :tags #{"errand" "home"}})"#,
-            r#"(todo:2 :todo/card {:title "Call mum" :tags #{}})"#,
+            r#"(todo:1 :todo/card {:tags #{"errand" "home"} :title "Buy milk"})"#,
+            r#"(todo:2 :todo/card {:tags #{} :title "Call mum"})"#,
         ]
     );
     // The subject given narrows the read to it.
     assert_eq!(
         report(&mut notebook, "(select (todo:2 :todo/card ?card))").await?,
-        vec![r#"(todo:2 :todo/card {:title "Call mum" :tags #{}})"#]
+        vec![r#"(todo:2 :todo/card {:tags #{} :title "Call mum"})"#]
     );
     Ok(())
 }
@@ -199,13 +199,9 @@ impl Watched {
         let analyzer = dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies());
         let checked =
             dialog_notation::compiler::check(&analyzer, &format!("{definitions}\n{select}"));
-        let subscription = checked
-            .steps()
-            .iter()
-            .find_map(|step| match step {
-                dialog_notation::Step::Subscribed(subscription) => Some((**subscription).clone()),
-                _ => None,
-            })
+        let subscription = dialog_notation::view::shape::Subscription::edits(&analyzer, &checked)?
+            .into_iter()
+            .next()
             .ok_or_else(|| anyhow::anyhow!("{select} is subscribed: {:?}", checked.steps()))?;
         let leveled =
             dialog_notation::live::Live::new(notebook.branch.clone()).watch(&subscription)?;
@@ -336,11 +332,11 @@ async fn it_keeps_a_selection_standing_through_the_driver() -> Result<()> {
         );
     }
     assert_eq!(watched.recomputes(), evaluated);
-    assert_eq!(watched.values(), [r#"{:title "Call mum" :tags #{}}"#]);
+    assert_eq!(watched.values(), [r#"{:tags #{} :title "Call mum"}"#]);
     assert!(
         report(&mut notebook, asked)
             .await?
-            .contains(&r#"(todo:2 :todo/card {:title "Call mum" :tags #{}})"#.to_string())
+            .contains(&r#"(todo:2 :todo/card {:tags #{} :title "Call mum"})"#.to_string())
     );
     Ok(())
 }
@@ -361,8 +357,8 @@ async fn it_counts_what_was_collected() -> Result<()> {
     assert_eq!(
         report(&mut notebook, "(select (?t :todo/counted ?card))").await?,
         vec![
-            r#"(todo:1 :todo/counted {:title "Buy milk" :tags 2})"#,
-            r#"(todo:2 :todo/counted {:title "Call mum" :tags 0})"#,
+            r#"(todo:1 :todo/counted {:tags 2 :title "Buy milk"})"#,
+            r#"(todo:2 :todo/counted {:tags 0 :title "Call mum"})"#,
         ]
     );
     let summed = refused(
@@ -437,8 +433,8 @@ async fn it_folds_a_collected_read_through_several_definitions() -> Result<()> {
     assert_eq!(
         report(&mut notebook, "(select (?t :item/card ?card))").await?,
         vec![
-            r#"(item:1 :item/card {:title "One" :tags #{"a" "b"}})"#,
-            r#"(item:2 :item/card {:title "Two" :tags #{}})"#,
+            r#"(item:1 :item/card {:tags #{"a" "b"} :title "One"})"#,
+            r#"(item:2 :item/card {:tags #{} :title "Two"})"#,
         ]
     );
     Ok(())
@@ -521,8 +517,8 @@ async fn it_gathers_a_term_its_gathered_premise_binds_alone() -> Result<()> {
     assert_eq!(
         report(&mut notebook, "(select (?t :todo/loose ?v))").await?,
         vec![
-            r#"(todo:1 :todo/loose {:title "Buy milk" :tags #{"errand" "home"}})"#,
-            r#"(todo:2 :todo/loose {:title "Call mum" :tags #{"errand" "home"}})"#,
+            r#"(todo:1 :todo/loose {:tags #{"errand" "home"} :title "Buy milk"})"#,
+            r#"(todo:2 :todo/loose {:tags #{"errand" "home"} :title "Call mum"})"#,
         ]
     );
     Ok(())
