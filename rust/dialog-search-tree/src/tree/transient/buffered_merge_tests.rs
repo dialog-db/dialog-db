@@ -74,17 +74,18 @@ async fn it_writes_the_root_alone_for_a_few_changes() -> Result<()> {
 }
 
 /// The changes of a merge that overfill the root are flushed into the nodes
-/// they were resolved against. What another writer left in the buffer over
+/// they were resolved against, which are those the same merge reads when
+/// nothing is flushed. What another writer left in the buffer over
 /// another part of the tree stays there, however heavy: flushing it would
 /// read nodes the merge has no other use for. Nor is the start of the tree
 /// read to tell whether it is small enough to be built anew.
 #[dialog_common::test]
 async fn it_flushes_into_the_nodes_the_changes_were_read_from() -> Result<()> {
     let storage = ObservingBlocks::new();
-    let tree = base(&storage).await?;
+    let unbuffered = base(&storage).await?;
 
     // The heaviest buffer in the root is one over the end of the tree.
-    let mut buffered = HitchhikerTree::open(&tree);
+    let mut buffered = HitchhikerTree::open(&unbuffered);
     for key in HELD - 200..HELD {
         buffered = buffered
             .insert(key.to_be_bytes(), vec![1; 100], &storage)
@@ -100,10 +101,16 @@ async fn it_flushes_into_the_nodes_the_changes_were_read_from() -> Result<()> {
     let changes = replacing(keys.clone(), b"new");
     storage.reset();
     let cold = Holding::new(&storage);
-    for key in keys.clone() {
-        tree.get(&key.to_be_bytes(), &cold).await?;
-    }
-    let resolving: HashSet<_> = storage.read_log().into_iter().collect();
+    let mut delta = Nodes::zero();
+    unbuffered
+        .edit()
+        .integrate(stream::iter(changes.clone().into_iter().map(Ok)), &cold)
+        .await?
+        .persist(&mut delta)?;
+    assert_eq!(delta.flush().count(), 1, "nothing is flushed");
+    let mut resolving: HashSet<_> = storage.read_log().into_iter().collect();
+    assert!(resolving.remove(unbuffered.root()));
+    resolving.insert(tree.root().clone());
 
     storage.reset();
     let cold = Holding::new(&storage);
