@@ -99,10 +99,12 @@ impl DeductiveRule {
     /// twice, an optional value and a fold each add to the head's body what
     /// the rule was never asked. A body that reads what may be missing is
     /// asked too: a head requires fewer variables than the rule does, and
-    /// what is required decides there what is present.
+    /// what is required decides there what is present. So is one that writes a
+    /// number into fields of several types, which the rule reads as none does.
     pub(super) fn splits_by_renaming(&self) -> bool {
         self.is_attribute_headed()
             || self.reduce().is_empty()
+                && self.analysis().several.is_none()
                 && self.writes().is_some_and(|writes| {
                     writes
                         .assert
