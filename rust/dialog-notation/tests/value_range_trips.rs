@@ -488,8 +488,10 @@ async fn a_range_waits_for_no_more_than_the_relation() -> Result<()> {
                         // The range's own leaves, at most two to a layer.
                         assert!(cost.blocks <= whole.blocks + 2 * layers as u64, "{said}");
                     }
+                    // Its three blocks, and the one that says whether a rule
+                    // derives the relation too.
                     if rows == 1 {
-                        assert!(cost.blocks <= 3 * layers as u64, "{said}");
+                        assert!(cost.blocks <= 4 * layers as u64, "{said}");
                     }
                 }
             }
@@ -498,7 +500,9 @@ async fn a_range_waits_for_no_more_than_the_relation() -> Result<()> {
     Ok(())
 }
 
-/// So it is for one value that many entities have.
+/// So it is for one value that many entities have, but that the first of them
+/// are asked for before the rest: a round trip more, and at most a block of
+/// the value's own.
 #[tokio::test(start_paused = true)]
 async fn a_value_of_many_waits_for_no_more_than_the_relation() -> Result<()> {
     let _alone = simulation::counting().await;
@@ -508,7 +512,7 @@ async fn a_value_of_many_waits_for_no_more_than_the_relation() -> Result<()> {
         let open = "(select (?p :v/state \"open\"))";
         let open = cold(&site, ahead, open, SIZE / 2).await?;
         assert!(
-            open.trips <= whole.trips && open.blocks <= whole.blocks,
+            open.trips <= whole.trips + 1 && open.blocks <= whole.blocks + 1,
             "{open:?} {whole:?}"
         );
     }
@@ -629,6 +633,62 @@ async fn a_range_read_with_a_derived_relation_waits_for_no_leaf_it_can_do_withou
             trips.push(replica.read(asked).await?.1.trips);
         }
         assert_eq!(trips, most, "{layers} {asked}");
+    }
+    Ok(())
+}
+
+/// `:m/size` numbers two thousand entities, and a rule derives `:m/kind` of
+/// what is written as `:m/sort`, one of seven.
+const KINDS: &str = "
+(concept :m/size :the eg.m/size :as natural)
+(concept :m/sort :the eg.m/sort :as natural)
+(concept :m/kind :the eg.m/kind :as natural)
+(rule (deduce (?x :m/kind ?a)) (?x :m/sort ?a))
+";
+
+/// A read of the main layer of three looks its rows up there. The other
+/// layers are not asked for each of them at the same time, which would fetch
+/// what all three hold of the entities, thrice the blocks, and wait for it.
+#[tokio::test(start_paused = true)]
+async fn a_read_of_one_layer_asks_little_of_the_others() -> Result<()> {
+    const FACTS: usize = 2_000;
+    let _alone = simulation::counting().await;
+    let site = site_of(Seed::new(1_697), KINDS, 3, |own, at| {
+        for number in (at..FACTS).step_by(3) {
+            for (the, is) in [("eg.m/size", number), ("eg.m/sort", number % 7)] {
+                let is = Value::UnsignedInt(is as u128);
+                let (layer, the) = (layer(at)?, the.parse()?);
+                own.associate_in(layer, the, entity(number)?, is, Cardinality::Many);
+            }
+            // Other facts of the entity, so that few entities share a leaf.
+            for text in 0..8 {
+                let (layer, the) = (layer(at)?, format!("eg.m/text{text}").parse()?);
+                let is = Value::String(format!("{number} {}", "x".repeat(200)));
+                own.associate_in(layer, the, entity(number)?, is, Cardinality::Many);
+            }
+        }
+        Ok(())
+    })
+    .await?;
+    let asked = "(select (?x :m/size ?k) (?k < 200) (?x :m/kind 3))";
+    let rows = (0..200).step_by(3).filter(|number| number % 7 == 3).count();
+    let cost = cold(&site, false, asked, rows).await?;
+    assert!(cost.trips <= 5 && cost.blocks <= 45, "{cost:?}");
+    Ok(())
+}
+
+/// A value that nothing holds is known to be missing once the leaf it would
+/// be in is read, however the relation would be read for one that is there.
+#[tokio::test(start_paused = true)]
+async fn a_value_nothing_holds_waits_for_its_leaf_alone() -> Result<()> {
+    let _alone = simulation::counting().await;
+    for layers in [1, 3] {
+        let site = site(layers).await?;
+        for ahead in [false, true] {
+            let asked = format!("(select (?p :v/far {} :in _))", SIZE * 2);
+            let cost = cold(&site, ahead, &asked, 0).await?;
+            assert!(cost.trips <= 1, "{layers} {ahead} {cost:?}");
+        }
     }
     Ok(())
 }

@@ -57,7 +57,7 @@ use crate::{
     Term, try_stream,
 };
 use dialog_capability::Provider;
-use dialog_corpus::{Fetches, Holding, LayerId, Lookahead, encode_value_owned, memory_layer};
+use dialog_corpus::{Fetches, Holding, LayerId, Lookahead, encode_value_owned};
 use exit::{Exit, Exiting};
 use futures_util::future::{Either, try_join};
 use futures_util::{Stream, StreamExt, TryStreamExt, stream};
