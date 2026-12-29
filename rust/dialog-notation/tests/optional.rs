@@ -21,8 +21,9 @@
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::Result;
+use dialog_notation::Analyzer;
+use dialog_notation::compiler::check;
 use dialog_notation::view::mount::Edit;
-use dialog_notation::{Analyzer, check};
 
 #[path = "support/session.rs"]
 mod session;
@@ -32,10 +33,10 @@ use session::Notebook;
 /// `retired-at`, an optional `noted-at`, and a required label, as the
 /// concept `RECORD` reads them.
 const FIELDS: &str = r#"
-    (claim (:account/name text) :xyz.account/name)
-    (claim (:account/retired-at text) :xyz.account/retired-at)
-    (claim (:account/noted-at text) :xyz.account/noted-at)
-    (claim (:account/label text) :xyz.account/label)"#;
+    (concept :account/name :the xyz.account/name :as text)
+    (concept :account/retired-at :the xyz.account/retired-at :as text)
+    (concept :account/noted-at :the xyz.account/noted-at :as text)
+    (concept :account/label :the xyz.account/label :as text)"#;
 
 /// Two accounts of `FIELDS`. Alice retired in 2026 and is labelled 2026;
 /// bob has not retired, is written without the field, and is labelled x.
@@ -47,7 +48,8 @@ const ACCOUNTS: &str = r#"
 /// An account's record: its required name and label, and its optional
 /// `retired-at` and `noted-at`.
 const RECORD: &str =
-    "(concept (?a :account/record {:name ?n :retired-at ?r :noted-at ?t :label ?l})
+    "(concept :account/record :the xyz.account/record :as {:label text :name text :noted-at (option text) :retired-at (option text)})
+     (rule (deduce (?a :account/record {:name ?n :retired-at (option ?r) :noted-at (option ?t) :label ?l}))
       (?a :account/name ?n)
       (?a :account/retired-at (option ?r))
       (?a :account/noted-at (option ?t))
@@ -67,7 +69,7 @@ async fn named(premises: &str) -> Result<Vec<String>> {
     let mut notebook = accounts().await?;
     Ok(notebook
         .submit(&format!(
-            "(concept (?a :account/named ?n) (?a :account/name ?n) {premises})\n(select (?a :account/named ?n))"
+            "(concept :account/named :the app.account/named :as text)\n(rule (deduce (?a :account/named ?n)) (?a :account/name ?n) {premises})\n(select (?a :account/named ?n))"
         ))
         .await?
         .0)
@@ -129,8 +131,8 @@ async fn it_reads_an_absent_variable_again_as_the_engine_does() -> Result<()> {
 }
 
 /// A `deduce` whose head says `?r`, which only an optional premise binds.
-const RETIRED_RULE: &str = "(claim (:account/retired text) :xyz.account/retired)
-     (deduce (?a :account/retired ?r)
+const RETIRED_RULE: &str = "(concept :account/retired :the xyz.account/retired :as text)
+     (rule (deduce (?a :account/retired ?r))
        (?a :account/name _)
        (?a :account/retired-at (option ?r)))";
 
@@ -179,11 +181,11 @@ fn it_refuses_a_head_saying_what_only_an_optional_field_binds_in_the_authors_ter
 #[dialog_common::test]
 fn it_counts_what_a_view_template_says_as_read() {
     let text = format!(
-        "{FIELDS}{ACCOUNTS}\n(claim (:account/row {{:html any}}) :xyz.account/row)\n\
+        "{FIELDS}{ACCOUNTS}\n(concept :account/row :the xyz.account/row :as {{:html any}})\n\
          (view/html (?a :account/row ?row)\n  \
          (?a :account/name ?n)\n  \
          (?a :account/retired-at (option ?r))\n  \
-         (?row = [:li {{:title ?r}} ?n]))\n"
+         (?row = [:li {{:title (option ?r)}} ?n]))\n"
     );
     let checked = check(
         &Analyzer::new()
@@ -200,7 +202,7 @@ fn it_counts_what_a_view_template_says_as_read() {
 
 /// A concept of each account's `retired-at`, a field only an optional
 /// premise binds, the account itself bound by its required name.
-const RETIRED: &str = "(concept (?a :account/retired {:is ?r})\n  \
+const RETIRED: &str = "(rule (deduce (?a :app.account/retired {:is (option ?r)}))\n  \
     (?a :account/name _)\n  \
     (?a :account/retired-at (option ?r)))";
 
@@ -213,18 +215,19 @@ async fn it_keeps_the_answer_of_a_concept_saying_an_absent_value() -> Result<()>
     let mut notebook = accounts().await?;
     assert_eq!(
         notebook
-            .submit(&format!("{RETIRED}\n(select (?a :account/retired ?v))"))
+            .submit(&format!("{RETIRED}\n(select (?a :app.account/retired ?v))"))
             .await?
             .0,
         vec![
-            r#"(account:alice :account/retired {:is "2026"})"#,
-            "(account:bob :account/retired {})",
+            r#"(account:alice :app.account/retired {:is "2026"})"#,
+            "(account:bob :app.account/retired {})",
         ]
     );
     assert_eq!(
         notebook
             .submit(
-                "(concept (?a :account/same {:is ?r})\n  \
+                "(concept :account/same :the xyz.account/same :as {:is text})
+                 (rule (deduce (?a :account/same {:is ?r}))\n  \
                    (?a :account/retired-at (option ?r))\n  \
                    (?a :account/label ?r))\n\
                  (select (?a :account/same ?v))"
@@ -247,8 +250,8 @@ async fn it_matches_no_said_value_to_an_absent_answer_of_a_concept() -> Result<(
     assert_eq!(
         notebook
             .submit(
-                "(concept (?a :account/old ?a) (?a :account/retired {:is \"1999\"}))\n\
-                 (select (?a :account/old ?a))"
+                "(rule (deduce (?a :app.account/old ?a)) (?a :app.account/retired {:is \"1999\"}))\n\
+                 (select (?a :app.account/old ?a))"
             )
             .await?
             .0,
@@ -257,22 +260,22 @@ async fn it_matches_no_said_value_to_an_absent_answer_of_a_concept() -> Result<(
     assert_eq!(
         notebook
             .submit(
-                "(concept (?a :account/then ?a) (?a :account/retired {:is \"2026\"}))\n\
-                 (select (?a :account/then ?a))"
+                "(rule (deduce (?a :app.account/then ?a)) (?a :app.account/retired {:is \"2026\"}))\n\
+                 (select (?a :app.account/then ?a))"
             )
             .await?
             .0,
-        vec!["(account:alice :account/then account:alice)"]
+        vec!["(account:alice :app.account/then account:alice)"]
     );
     assert_eq!(
         notebook
             .submit(
-                "(concept (?a :account/match ?l) (?a :account/label ?l) (?a :account/retired {:is ?l}))\n\
-                 (select (?a :account/match ?l))"
+                "(rule (deduce (?a :app.account/match ?l)) (?a :account/label ?l) (?a :app.account/retired {:is ?l}))\n\
+                 (select (?a :app.account/match ?l))"
             )
             .await?
             .0,
-        vec![r#"(account:alice :account/match "2026")"#]
+        vec![r#"(account:alice :app.account/match "2026")"#]
     );
     Ok(())
 }
@@ -280,12 +283,12 @@ async fn it_matches_no_said_value_to_an_absent_answer_of_a_concept() -> Result<(
 /// Blocks with a name and an optional tag, a command that may leave the
 /// tag out and one that may not.
 const BLOCKS: &str = r#"
-(claim (:app/name text) :app.app/name)
-(claim (:blk/name text) :app.blk/name)
-(claim (:blk/tag text) :app.blk/tag)
-(claim (:blk/untag {:block entity :tag (option text)}) :app.blk/untag)
-(claim (:blk/strict {:block entity :tag text}) :app.blk/strict)
-(claim (:app/blocks {:html any}) :app.app/blocks)
+(concept :app/name :the app.app/name :as text)
+(concept :blk/name :the app.blk/name :as text)
+(concept :blk/tag :the app.blk/tag :as text)
+(concept :blk/untag :the app.blk/untag :as {:block entity :tag (option text)})
+(concept :blk/strict :the app.blk/strict :as {:block entity :tag text})
+(concept :app/blocks :the app.app/blocks :as {:html any})
 (assert (app:main :app/name "main"))
 (assert (blk:1 :blk/name "one"))
 (assert (blk:1 :blk/tag "red"))
@@ -298,7 +301,7 @@ fn blocks(row: &str) -> String {
              (app:main :app/name _)
              (?b :blk/name ?l)
              (?b :blk/tag (option ?t))
-             (?h = [:ul ... #{{{row}}}]))"#
+             (?h = [:ul ... (distinct {row})]))"#
     )
 }
 
@@ -311,7 +314,7 @@ fn blocks(row: &str) -> String {
 /// handler.
 #[dialog_common::test]
 async fn it_leaves_out_only_the_element_showing_an_absent_field_a_handler_sends() -> Result<()> {
-    let row = r#"[:li ?l [:small ?t] [:button {:onclick (:blk/untag! {:block ?b :tag ?t})} "x"]]"#;
+    let row = r#"[:li ?l (option [:small ?t]) [:button {:onclick (:blk/untag! {:block ?b :tag (option ?t)})} "x"]]"#;
     let mut notebook = Notebook::open().await?;
     let (_, said) = notebook
         .submit(&format!("{BLOCKS}\n{}", blocks(row)))
@@ -384,7 +387,7 @@ async fn it_leaves_out_only_the_element_showing_an_absent_field_a_handler_sends(
 /// would have no value to send where the field is absent.
 #[dialog_common::test]
 async fn it_refuses_a_handler_sending_an_absent_field_to_a_required_one() -> Result<()> {
-    let row = r#"[:li ?l [:small ?t] [:button {:onclick (:blk/strict! {:block ?b :tag ?t})} "x"]]"#;
+    let row = r#"[:li ?l (option [:small ?t]) [:button {:onclick (:blk/strict! {:block ?b :tag ?t})} "x"]]"#;
     let analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
     let checked = check(&analyzer, &format!("{BLOCKS}\n{}", blocks(row)));
     let refused: Vec<_> = checked
@@ -402,15 +405,17 @@ async fn it_refuses_a_handler_sending_an_absent_field_to_a_required_one() -> Res
     Ok(())
 }
 
-/// A row whose own element shows the optional field, `[:li ?t [:small
-/// ?t]]`, has no row where the field is absent (the element that shows
-/// it is the row's own), and no repeat the author did not write is
-/// refused: the second block has no row.
+/// A premise that needs the optional field, `(text ?t)`, leaves out the rows
+/// where it is absent, so the row's own element shows it without a mark, `[:li
+/// ?t [:small ?t]]`: the second block has no row.
 #[dialog_common::test]
-async fn it_leaves_out_a_row_whose_own_element_shows_an_absent_field() -> Result<()> {
+async fn it_leaves_out_a_row_whose_premises_need_an_absent_field() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     let (_, said) = notebook
-        .submit(&format!("{BLOCKS}\n{}", blocks("[:li ?t [:small ?t]]")))
+        .submit(&format!(
+            "{BLOCKS}\n{}",
+            blocks("[:li ?t [:small ?t]]").replace("(option ?t))", "(option ?t)) (text ?t)")
+        ))
         .await?;
     assert!(said.is_empty(), "{said:?}");
     let select = "(select (app:main :app/blocks {:html ?h}))";

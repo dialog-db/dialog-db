@@ -40,11 +40,13 @@ use crate::helpers::filesystem_session_with_peer;
 use crate::helpers::{arrive, test_repo};
 use crate::{Branch, CommitError, Download, Entry, RuleError};
 
+mod asks;
 mod caused;
 mod deepens;
 mod effects;
 mod graph;
 mod installs;
+mod itself;
 mod left_out;
 #[cfg(not(target_arch = "wasm32"))]
 mod offline;
@@ -52,6 +54,8 @@ mod offline;
 mod reach;
 #[cfg(not(target_arch = "wasm32"))]
 mod remote;
+#[cfg(not(target_arch = "wasm32"))]
+mod saved;
 mod told;
 mod unread;
 mod verdicts;

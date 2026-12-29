@@ -3,11 +3,12 @@
 //! place and every place above.
 
 use anyhow::Result;
+use dialog_notation::compiler::check;
 use dialog_notation::view::lower::{
     LowerError, Nested, collected, column, grouped, level_query, nest,
 };
 use dialog_notation::view::shape::Shaped;
-use dialog_notation::{Analyzer, Step, check};
+use dialog_notation::{Analyzer, Step};
 use dialog_query::Application;
 
 #[cfg(target_arch = "wasm32")]
@@ -18,13 +19,13 @@ const LISTS: &str = include_str!("fixtures/paged-query-lists.clj");
 
 /// Two places under one `li` each hold the author: two sibling repeats.
 const APART: &str = r#"
-    (claim (:todo/title text) :xyz.todo/title)
-    (claim (:todo/author* text) :xyz.todo/author)
-    (claim (:todo/apart {:html any}) :xyz.todo/apart)
+    (concept :todo/title :the xyz.todo/title :as text)
+    (concept :todo/author :the xyz.todo/author :as text)
+    (concept :todo/apart :the xyz.todo/apart :as {:html any})
     (view/html (?t :todo/apart ?line)
       (?t :todo/title ?title)
       (?t :todo/author* ?name)
-      (?line = [:li {:title ?title} ... #{[:b ?name]} ... #{[:i ?name]}]))"#;
+      (?line = [:li {:title ?title} ... (distinct [:b ?name]) ... (distinct [:i ?name])]))"#;
 
 /// A tree of nodes, `depth` levels deep: a view of a node whose markup
 /// repeats its children, each repeating theirs, each shown by its own
@@ -32,11 +33,11 @@ const APART: &str = r#"
 fn tree(depth: usize) -> String {
     let mut markup = format!("[:li {{:data-id ?n{depth}}}]");
     for level in (1..depth).rev() {
-        markup = format!("[:li {{:data-id ?n{level}}} [:ul ... #{{{markup}}}]]");
+        markup = format!("[:li {{:data-id ?n{level}}} [:ul ... (distinct {markup})]]");
     }
     let mut text = String::from(
-        r#"(claim (:node/parent entity) :xyz.node/parent)
-           (claim (:tree/view {:html any}) :xyz.tree/view)
+        r#"(concept :node/parent :the xyz.node/parent :as entity)
+           (concept :tree/view :the xyz.tree/view :as {:html any})
            (view/html (?n1 :tree/view ?v)
              (?n1 :node/parent ?p)"#,
     );

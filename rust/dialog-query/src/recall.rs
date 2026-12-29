@@ -23,12 +23,15 @@ use crate::Entity;
 use crate::attribute::The;
 use crate::concept::descriptor::ConceptDescriptor;
 use crate::concept::query::ConceptQuery;
+use crate::concept::query::exit::{Exit, Exiting};
+use crate::concept::query::fixpoint::Folded;
 use crate::concept::query::nesting::Descent;
 use crate::corpus::Value;
 use crate::error::EvaluationError;
 use crate::parameters::Parameters;
 use crate::planner::Conjunction;
 use crate::selection::{Match, Selection};
+use crate::session::ProgramAnalysis;
 use crate::term::Term;
 use crate::try_stream;
 use crate::types::Any;
@@ -46,6 +49,15 @@ pub struct Memo {
     /// path asks this once per evaluation of a concept, and a query
     /// evaluates the same concept many times.
     stored: Mutex<HashMap<Vec<u8>, bool>>,
+    /// The folded rows of each reducing rule, by the rule and the
+    /// groups a read names by a constant. A fold reads every row of a
+    /// group whatever its caller binds, so every read of one rule for
+    /// the same groups folds the same rows: a premise evaluated row by
+    /// row, as an optional read is, folds them once and not once a row.
+    folded: Mutex<HashMap<Vec<u8>, Arc<Folded>>>,
+    /// What this query read out of each cycle of rules, once for each way it
+    /// was read.
+    cycles: Mutex<Vec<Arc<Exit>>>,
 }
 
 /// What one rule's body yielded so far in this query.
@@ -180,6 +192,46 @@ impl Memo {
         }
     }
 
+    /// The rows a reducing rule folded to earlier in this query, under
+    /// `key`: the rule and the groups asked for.
+    pub(crate) fn folded(&self, key: &[u8]) -> Option<Arc<Folded>> {
+        self.folded.lock().expect("memo lock").get(key).cloned()
+    }
+
+    /// Remember `rows` as what the reducing rule and groups `key` names
+    /// fold to.
+    pub(crate) fn remember_folded(&self, key: Vec<u8>, rows: Arc<Folded>) {
+        self.folded.lock().expect("memo lock").insert(key, rows);
+    }
+
+    /// What `reading` read of `concept`, on a cycle of rules, by `analysis`
+    /// earlier in this query.
+    pub(crate) fn exit(
+        &self,
+        concept: &ConceptDescriptor,
+        analysis: &Arc<ProgramAnalysis>,
+        reading: &Exiting,
+    ) -> Option<Arc<Exit>> {
+        let cycles = self.cycles.lock().expect("memo lock");
+        cycles
+            .iter()
+            .find(|exit| exit.answers(concept, analysis, reading))
+            .cloned()
+    }
+
+    /// Remember `exit` for the rest of the query, or until the same is read
+    /// by another analysis.
+    pub(crate) fn remember_exit(&self, exit: Arc<Exit>) {
+        Exit::keep(&mut self.cycles.lock().expect("memo lock"), exit);
+    }
+
+    /// How many rows are held of each reading of a cycle.
+    #[cfg(test)]
+    pub(crate) fn exits(&self) -> Vec<usize> {
+        let cycles = self.cycles.lock().expect("memo lock");
+        cycles.iter().map(|exit| exit.len()).collect()
+    }
+
     /// Whether `attribute` was found to have nothing stored under it
     /// earlier in this query, if it was looked at.
     pub fn stored_absent(&self, attribute: &[u8]) -> Option<bool> {
@@ -265,6 +317,13 @@ impl Recall {
         Env: crate::Scope<'a>,
     {
         self.rows_for_within(this, env, &Descent::default()).await
+    }
+
+    /// The entity a read of `asked` evaluates the body for. A head whose
+    /// entity is a constant reads the free run, and keeps the rows of the
+    /// entity asked for.
+    pub(crate) fn seeded<'v>(&self, asked: Option<&'v Value>) -> Option<&'v Value> {
+        asked.filter(|_| self.entity.name().is_some())
     }
 
     /// [`rows_for`](Self::rows_for), the reads of the body polled on
@@ -421,7 +480,7 @@ impl Recall {
                             _ => continue,
                         }
                     }
-                    extension.adopt_citations(row);
+                    extension.adopt_citations(row, None);
                     yield extension;
                 }
             }
@@ -449,6 +508,48 @@ pub(crate) mod evaluations {
     /// The evaluations noted since the last take.
     pub(crate) fn take() -> usize {
         COUNT.with(|count| count.replace(0))
+    }
+
+    thread_local! {
+        static FOLDS: Cell<usize> = const { Cell::new(0) };
+    }
+
+    /// Note that a reducing rule's body was evaluated and folded.
+    pub(crate) fn note_fold() {
+        FOLDS.with(|count| count.set(count.get() + 1));
+    }
+
+    /// The folds noted since the last take.
+    pub(crate) fn take_folds() -> usize {
+        FOLDS.with(|count| count.replace(0))
+    }
+
+    thread_local! {
+        static FOLDED_ROWS: Cell<usize> = const { Cell::new(0) };
+    }
+
+    /// Note that a read looked at one folded row as a candidate.
+    pub(crate) fn note_folded_row() {
+        FOLDED_ROWS.with(|count| count.set(count.get() + 1));
+    }
+
+    /// The folded rows looked at since the last take.
+    pub(crate) fn take_folded_rows() -> usize {
+        FOLDED_ROWS.with(|count| count.replace(0))
+    }
+
+    thread_local! {
+        static SETTLED: Cell<usize> = const { Cell::new(0) };
+    }
+
+    /// Note that a cycle of rules was evaluated to its fixpoint.
+    pub(crate) fn note_settled() {
+        SETTLED.with(|count| count.set(count.get() + 1));
+    }
+
+    /// The fixpoints evaluated since the last take.
+    pub(crate) fn take_settled() -> usize {
+        SETTLED.with(|count| count.replace(0))
     }
 }
 

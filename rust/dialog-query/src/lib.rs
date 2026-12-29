@@ -109,6 +109,9 @@ pub mod supplied;
 /// Term types for pattern matching with variables and constants.
 pub mod term;
 
+/// What an evaluation left out because a value would be past a limit.
+pub mod unmade;
+
 mod matching;
 mod memo;
 
@@ -142,6 +145,10 @@ mod type_name_tests;
 /// pinned as tests.
 #[cfg(test)]
 mod succession_tests;
+
+/// Typing a rule ends for every rule, pinned as tests.
+#[cfg(test)]
+mod typing_ends_tests;
 
 /// The order `max` and `min` pick numbers in, pinned as tests.
 #[cfg(test)]
@@ -178,6 +185,10 @@ mod equality_number_tests;
 /// The range predicates over numbers of several types, pinned as tests.
 #[cfg(test)]
 mod range_order_tests;
+
+/// Two reads of one variable of different number types, pinned as tests.
+#[cfg(test)]
+mod read_apart_tests;
 
 /// A read of a deduced relation whose value is bound to a number
 /// constant, pinned as tests.
@@ -239,7 +250,10 @@ pub use formula::*;
 pub use negation::*;
 pub use optional::OptionalAttributeQuery;
 pub use parameters::*;
-pub use pattern::{ListPattern, MapPattern, MapPatternError, Pattern, Shape};
+pub use pattern::{
+    ListPattern, MapPattern, MapPatternError, Pattern, SetPart, SetPattern, SetPatternError, Shape,
+    Specificity, Unordered, Why,
+};
 pub use planner::*;
 pub use predicate::*;
 pub use premise::*;

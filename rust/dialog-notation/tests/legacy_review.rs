@@ -9,26 +9,27 @@
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::Result;
-use dialog_notation::{Analyzer, Error, check};
+use dialog_notation::compiler::check;
+use dialog_notation::{Analyzer, Error};
 
 #[path = "support/session.rs"]
 mod session;
 use session::Notebook;
 
 const CLAIMS: &str = r#"
-(claim (:src/n natural) :xyz.src/n)
-(claim (:src/i integer) :xyz.src/i)
-(claim (:src/f float) :xyz.src/f)
-(claim (:src/any any) :xyz.src/any)
-(claim (:dst/n natural) :xyz.dst/n)
-(claim (:dst/i integer) :xyz.dst/i)
-(claim (:dst/f float) :xyz.dst/f)
-(claim (:dst/f32 float32) :xyz.dst/f32)
-(claim (:dst/t text) :xyz.dst/t)
-(claim (:app/title text) :xyz.app/title)
-(claim (:app/page {:html any}) :xyz.app/page)
-(claim (:app/n {:n natural}) :xyz.app/n)
-(claim (:app/t {:t text}) :xyz.app/t)"#;
+(concept :src/n :the xyz.src/n :as natural)
+(concept :src/i :the xyz.src/i :as integer)
+(concept :src/f :the xyz.src/f :as float)
+(concept :src/any :the xyz.src/any :as any)
+(concept :dst/n :the xyz.dst/n :as natural)
+(concept :dst/i :the xyz.dst/i :as integer)
+(concept :dst/f :the xyz.dst/f :as float)
+(concept :dst/f2 :the xyz.dst/f2 :as float)
+(concept :dst/t :the xyz.dst/t :as text)
+(concept :app/title :the xyz.app/title :as text)
+(concept :app/page :the xyz.app/page :as {:html any})
+(concept :app/n :the xyz.app/n :as {:n natural})
+(concept :app/t :the xyz.app/t :as {:t text})"#;
 
 fn refusals(document: &str) -> Vec<Error> {
     let analyzer = Analyzer::new()
@@ -66,17 +67,17 @@ fn mistyped(refused: &[Error], declared: &str) -> bool {
     matches!(refused, [Error::Mistyped(m)] if m.variable == "?r" && m.declared == declared)
 }
 
-/// Ruling (2026-12-15): `({:of ?x :with 1.0} math/sum ?n)` with `?x`
+/// Ruling (2026-12-15): `({:of ?x :with 1.0} math-sum ?n)` with `?x`
 /// natural flowing into a natural field is accepted, and it must run:
 /// the natural field reads the sum.
 #[dialog_common::test]
 async fn it_accepts_and_runs_a_sum_with_a_whole_float_literal_into_a_natural() -> Result<()> {
-    let rule = "(deduce (?p :dst/n ?r) (?p :src/n ?x) ({:of ?x :with 1.0} math/sum ?r))";
+    let rule = "(rule (deduce (?p :dst/n ?r)) (?p :src/n ?x) ({:of ?x :with 1.0} math-sum ?r))";
     let refused = refusals(rule);
     assert!(refused.is_empty(), "{refused:?}");
     let send = sending(
         "(:app/n! {:n ?r})",
-        "(?p :src/n ?x) ({:of ?x :with 1.0} math/sum ?r)",
+        "(?p :src/n ?x) ({:of ?x :with 1.0} math-sum ?r)",
     );
     let refused = refusals(&send);
     assert!(refused.is_empty(), "send: {refused:?}");
@@ -91,7 +92,7 @@ async fn it_accepts_and_runs_a_sum_with_a_whole_float_literal_into_a_natural() -
 /// types it `float` (a literal with a point wins) and refuses it.
 #[dialog_common::test]
 async fn it_accepts_a_sum_of_literals_into_a_natural() -> Result<()> {
-    let rule = "(deduce (?p :dst/n ?r) (?p :src/n ?x) ({:of 2 :with 1.0} math/sum ?r))";
+    let rule = "(rule (deduce (?p :dst/n ?r)) (?p :src/n ?x) ({:of 2 :with 1.0} math-sum ?r))";
     let refused = refusals(rule);
     assert!(refused.is_empty(), "{refused:?}");
     let rows = run(rule, "(assert (e:1 :src/n 9))", "(select (?p :dst/n ?v))").await?;
@@ -103,12 +104,12 @@ async fn it_accepts_a_sum_of_literals_into_a_natural() -> Result<()> {
 /// and reads `5`; `2.5` into an integer is refused.
 #[dialog_common::test]
 async fn it_types_a_literal_in_a_rule_head_by_where_it_flows() -> Result<()> {
-    let refused = refusals("(deduce (?p :dst/i 2.5) (?p :src/n ?x))");
+    let refused = refusals("(rule (deduce (?p :dst/i 2.5)) (?p :src/n ?x))");
     assert!(
         matches!(refused.as_slice(), [Error::Refused(why)] if why.contains("`2.5` is no integer")),
         "2.5 into an integer head: {refused:?}"
     );
-    let rule = "(deduce (?p :dst/n 5.0) (?p :src/n ?x))";
+    let rule = "(rule (deduce (?p :dst/n 5.0)) (?p :src/n ?x))";
     assert!(refusals(rule).is_empty(), "{:?}", refusals(rule));
     let rows = run(rule, "(assert (e:1 :src/n 9))", "(select (?p :dst/n ?v))").await?;
     assert_eq!(rows, ["(e:1 :dst/n 5)"]);
@@ -118,14 +119,13 @@ async fn it_types_a_literal_in_a_rule_head_by_where_it_flows() -> Result<()> {
 /// Ruling (the maintainer, 2026-12-15): a literal flowing into a float
 /// type takes the nearest value of that type and is refused only past
 /// the type's range; a natural or an integer field keeps the exact rule.
-/// So `16777217` and `0.1` into `float32` are accepted, each read back as
-/// the `float32` nearest it: `16777216`, and `0.1`'s nearest `float32`,
-/// printed as the 64-bit float it is, `0.10000000149011612`; `1e39`, past
-/// `float32`'s range, is refused; `7` into a float and `5.0` into a
-/// natural are accepted, and `2.5` into an integer is refused.
+/// So `9007199254740993`, 2^53 + 1, into `float` is accepted, and read back
+/// as the float nearest it, `9007199254740992`; `0.1` reads back as it is
+/// written; `7` into a float and `5.0` into a natural are accepted, and
+/// `2.5` into an integer is refused.
 ///
 /// What the reader cannot write: a whole number past 64 bits, `2^128 -
-/// 1` (within a 64-bit float's range) or `2^128` (past `float32`'s), is
+/// 1` (within a 64-bit float's range) or `2^128`, is
 /// refused as it is read ("past what 64 bits hold", d8d807cb3), before
 /// any field's type is asked, so `u64::MAX` stands for a whole number a
 /// float holds only to its nearest value; and a literal past a 64-bit
@@ -134,11 +134,12 @@ async fn it_types_a_literal_in_a_rule_head_by_where_it_flows() -> Result<()> {
 #[dialog_common::test]
 async fn it_takes_the_nearest_float_of_a_literal_within_the_types_range() -> Result<()> {
     for (write, refused_expected) in [
-        ("(assert (x:1 :dst/f32 16777217))", false),
-        ("(assert (x:1 :dst/f32 16777216))", false),
-        ("(assert (x:1 :dst/f32 0.1))", false),
-        ("(assert (x:1 :dst/f32 1e39))", true),
-        ("(assert (x:1 :dst/f32 -1e39))", true),
+        ("(assert (x:1 :dst/f2 9007199254740993))", false),
+        ("(assert (x:1 :dst/f2 9007199254740992))", false),
+        ("(assert (x:1 :dst/f2 0.1))", false),
+        ("(assert (x:1 :dst/f2 1e39))", false),
+        ("(assert (x:1 :dst/f2 -1e39))", false),
+        ("(assert (x:1 :dst/f2 -1e309))", true),
         ("(assert (x:1 :dst/f 7))", false),
         ("(assert (x:1 :dst/f 18446744073709551615))", false),
         ("(assert (x:1 :dst/f 1e308))", false),
@@ -150,7 +151,7 @@ async fn it_takes_the_nearest_float_of_a_literal_within_the_types_range() -> Res
             true,
         ),
         (
-            "(assert (x:1 :dst/f32 340282366920938463463374607431768211456))",
+            "(assert (x:1 :dst/f2 340282366920938463463374607431768211456))",
             true,
         ),
     ] {
@@ -166,14 +167,14 @@ async fn it_takes_the_nearest_float_of_a_literal_within_the_types_range() -> Res
     }
     for (write, read, expected) in [
         (
-            "(assert (x:1 :dst/f32 16777217))",
-            "(select (?p :dst/f32 ?v))",
-            "(x:1 :dst/f32 16777216.0)",
+            "(assert (x:1 :dst/f2 9007199254740993))",
+            "(select (?p :dst/f2 ?v))",
+            "(x:1 :dst/f2 9007199254740992.0)",
         ),
         (
-            "(assert (x:1 :dst/f32 0.1))",
-            "(select (?p :dst/f32 ?v))",
-            "(x:1 :dst/f32 0.10000000149011612)",
+            "(assert (x:1 :dst/f2 0.1))",
+            "(select (?p :dst/f2 ?v))",
+            "(x:1 :dst/f2 0.1)",
         ),
     ] {
         let mut notebook = Notebook::open_with(dialog_html::policies()).await?;
@@ -236,8 +237,8 @@ async fn it_narrows_a_read_of_any_through_an_alias() -> Result<()> {
 /// declaration").
 #[dialog_common::test]
 fn it_accepts_an_inductive_assert_of_a_command_into_a_named_channel() {
-    let document = "(claim (:mail/send {:to text}) :xyz.mail/send)
-(claim (:mail/relay {:to text}) :xyz.mail/relay)
+    let document = "(concept :mail/send :the xyz.mail/send :as {:to text})
+(concept :mail/relay :the xyz.mail/relay :as {:to text})
 (induce {:when   #{(?i :mail/send! {:to ?t})}
          :assert #{(?i :mail/relay {:to ?t} :in channel:outbox)}})";
     let refused = refusals(document);
@@ -250,10 +251,13 @@ fn it_accepts_an_inductive_assert_of_a_command_into_a_named_channel() {
 #[dialog_common::test]
 fn it_refuses_every_neighbour_of_a_self_held_value_as_circular() {
     for (head, close) in [
-        ("(concept (?p :app/page {:html ?h})", ")"),
+        ("(rule (deduce (?p :app/page {:html ?h}))", ")"),
         ("(view/html (?p :app/page ?h)", ")"),
         ("(select", ")"),
-        ("(deduce (?p :app/page {:html ?h})", ")"),
+        (
+            "(deduce {:assert #{(?p :app/page {:html ?h})} :when #{",
+            "}})",
+        ),
         (
             "(induce {:assert #{(?p :app/page {:html ?h})} :when #{",
             "}})",
@@ -263,7 +267,7 @@ fn it_refuses_every_neighbour_of_a_self_held_value_as_circular() {
             "}})",
         ),
         (
-            "(effect (?p :app/title ?t) @name :app/page",
+            "(rule (?p :app/title ?t) @name :app/page",
             " (assert (?p :app/page {:html ?h})))",
         ),
     ] {
@@ -307,12 +311,12 @@ fn it_takes_lists_differing_only_by_how_a_number_is_written_as_no_conflict() {
 #[dialog_common::test]
 fn it_refuses_inexact_literals_and_mixed_kinds_in_a_formula_as_mistyped() {
     for rule in [
-        "(deduce (?p :dst/n ?r) (?p :src/n ?x) ({:of ?x :with 1.5} math/sum ?r))",
-        "(deduce (?p :dst/n ?r) (?p :src/n ?x) ({:of ?x :with -1} math/sum ?r))",
-        "(deduce (?p :dst/n ?r) (?p :src/n ?x) ({:of ?x :times -1} math/product ?r))",
-        "(deduce (?p :dst/i ?r) (?p :src/i ?x) ({:of ?x :times 0.5} math/product ?r))",
-        "(deduce (?p :dst/n ?r) (?p :src/n ?x) (?p :src/i ?y) ({:of ?x :with ?y} math/sum ?r))",
-        "(deduce (?p :dst/n ?r) (?p :src/n ?x) (?p :src/f ?y) ({:of ?x :with ?y} math/sum ?r))",
+        "(rule (deduce (?p :dst/n ?r)) (?p :src/n ?x) ({:of ?x :with 1.5} math-sum ?r))",
+        "(rule (deduce (?p :dst/n ?r)) (?p :src/n ?x) ({:of ?x :with -1} math-sum ?r))",
+        "(rule (deduce (?p :dst/n ?r)) (?p :src/n ?x) ({:of ?x :times -1} math-product ?r))",
+        "(rule (deduce (?p :dst/i ?r)) (?p :src/i ?x) ({:of ?x :times 0.5} math-product ?r))",
+        "(rule (deduce (?p :dst/n ?r)) (?p :src/n ?x) (?p :src/i ?y) ({:of ?x :with ?y} math-sum ?r))",
+        "(rule (deduce (?p :dst/n ?r)) (?p :src/n ?x) (?p :src/f ?y) ({:of ?x :with ?y} math-sum ?r))",
     ] {
         let refused = refusals(rule);
         assert!(
@@ -322,7 +326,7 @@ fn it_refuses_inexact_literals_and_mixed_kinds_in_a_formula_as_mistyped() {
     }
 }
 
-/// Regression from aee5b96bf: there `math/sum` was `Bound::Number`, which
+/// Regression from aee5b96bf: there `math-sum` was `Bound::Number`, which
 /// fit only a number or `any` field, so a sum sent into a text field was
 /// refused at the check. Now a sum with an operand read from `any` is
 /// untyped (`arithmetic` returns `None`), and the text field accepts it;
@@ -330,10 +334,10 @@ fn it_refuses_inexact_literals_and_mixed_kinds_in_a_formula_as_mistyped() {
 /// refuses. The same sum concluded into a text relation is accepted too.
 #[dialog_common::test]
 fn it_refuses_a_sum_sent_or_concluded_into_text() {
-    let binds = "(?p :src/any ?x) ({:of ?x :with 1} math/sum ?r)";
+    let binds = "(?p :src/any ?x) ({:of ?x :with 1} math-sum ?r)";
     let refused = refusals(&sending("(:app/t! {:t ?r})", binds));
     assert!(mistyped(&refused, "text"), "send: {refused:?}");
-    let rule = "(deduce (?p :dst/t ?r) (?p :src/any ?x) ({:of ?x :with 1} math/sum ?r))";
+    let rule = "(rule (deduce (?p :dst/t ?r)) (?p :src/any ?x) ({:of ?x :with 1} math-sum ?r))";
     let refused = refusals(rule);
     assert!(mistyped(&refused, "text"), "{rule}: {refused:?}");
 }

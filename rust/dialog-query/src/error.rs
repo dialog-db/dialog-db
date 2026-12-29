@@ -12,11 +12,14 @@ use crate::premise::Premise;
 pub use crate::proposition::Proposition;
 use crate::reduce::Aggregator;
 pub use crate::rule::Rule;
+use crate::rule::collected::CollectedError;
 pub use crate::rule::deductive::DeductiveRule;
+use crate::rule::unsettled::UnsettledError;
 use crate::selective::Selective;
 use crate::term::Term;
 use crate::type_system::Type as Kind;
 use crate::types::Any;
+use crate::unmade::ValueLimit;
 pub use thiserror::Error;
 
 /// Errors that occur before query execution: during rule compilation, schema
@@ -374,6 +377,18 @@ pub enum TypeError {
         concept: String,
     },
 
+    /// A premise under `unless` that is more than one: a read or a formula
+    /// that holds a pattern, or a read by a key it binds, runs as a read and
+    /// what takes its value apart, and a negation is of one premise.
+    #[error(
+        "{premise} is negated: a read or a formula holding a pattern, or a read by a key it \
+         binds, is more than one premise, and a negation is of one"
+    )]
+    NegatedPattern {
+        /// The premise, as the engine writes one.
+        premise: String,
+    },
+
     /// Type inference over a rule's premises produced a
     /// contradiction (a variable appears in slots with conflicting
     /// kinds). The planner cannot proceed because the rule has no
@@ -401,6 +416,17 @@ pub enum TypeError {
         formula: String,
     },
 
+    /// A rule reads what a run of a set pattern took of each member
+    /// anywhere but under a run of a set in what it concludes: see
+    /// [`CollectedError`].
+    #[error(transparent)]
+    Collected(#[from] CollectedError),
+
+    /// Two optional reads of a rule share a variable for the layer they read,
+    /// and no other premise binds it: see [`UnsettledError`].
+    #[error(transparent)]
+    Unsettled(#[from] UnsettledError),
+
     /// An inductive rule has a premise that reads an attribute directly
     /// through a relation that is not a constant relation: a variable,
     /// or a constant of another type. A commit wakes an inductive rule
@@ -414,6 +440,17 @@ pub enum TypeError {
     UnnamedRelation {
         /// The premise, as it is displayed.
         premise: String,
+    },
+
+    /// A premise writes a map, a list or a set that is no value whatever its
+    /// variables are bound to: it is past a limit one value is held to.
+    #[error(
+        "A premise writes a value {limit}, which no value may be: whatever its variables are \
+         bound to, nothing would match it"
+    )]
+    Outgrown {
+        /// The limit.
+        limit: ValueLimit,
     },
 
     /// A premise query selects a variable none of its premises binds.
@@ -572,6 +609,21 @@ pub enum TypeError {
     UnconstrainedRead {
         /// The premise, as the rule is analyzed.
         premise: Box<Premise>,
+    },
+
+    /// A constraint needs a value where its premise holds a blank, which
+    /// binds none: a side of a comparison, `?a > _`, a blank in both sides of
+    /// an equality, `[_ 1] = _`, or the source of a `coalesce`. No other
+    /// premise can give it one, in any order.
+    #[error(
+        "The premise {premise} can never run: it needs a value for `{input}`, \
+         and a blank has none"
+    )]
+    BlankInput {
+        /// The premise, as the rule is analyzed.
+        premise: Box<Premise>,
+        /// The slot of the constraint the blank stands in.
+        input: &'static str,
     },
 
     /// A rule's variables are too symmetric for its canonical spelling
@@ -1091,11 +1143,12 @@ pub enum EvaluationError {
         cycle: Vec<crate::Entity>,
     },
 
-    /// A recursion that makes new values, through a formula say, went on
-    /// making them about the same things, and would do so without end or
-    /// past the bound its rules compare them with
-    /// ([`growth`](crate::concept::query::growth)). One that only passes on
-    /// the values facts hold ends by itself, and is never refused.
+    /// A recursion that makes new values, through a formula say, made or
+    /// joined more rows than a read may
+    /// ([`growth`](crate::concept::query::growth)), and which of its rules to
+    /// leave out cannot be told, as one that makes values is none the store
+    /// names. One that only passes on the values facts hold ends by itself,
+    /// and is never refused.
     #[error("Fixpoint for {concept} did not converge after {rounds} rounds")]
     FixpointDivergence {
         /// The queried recursive concept.
@@ -1106,8 +1159,7 @@ pub enum EvaluationError {
 
     /// A rule the query was given to read with, laid over it by the
     /// caller (`query().with(rule)`), is no rule the store reads: one
-    /// concluding into a channel, say, since a deduced fact is in no
-    /// layer. A rule a peer synced is set aside and reported; one the
+    /// concluding into a channel, say, whose facts last one invocation. A rule a peer synced is set aside and reported; one the
     /// caller lays is refused, where the caller can act: at the first
     /// select or poll, before anything is read and whatever is reached.
     #[error("the rule {rule} laid over this query is refused: {reason}")]
@@ -1115,19 +1167,6 @@ pub enum EvaluationError {
         /// The rule's entity.
         rule: String,
         /// Why it is no rule, as the store says it.
-        reason: String,
-    },
-
-    /// A rule deriving a concept read `:in` a layer could not be
-    /// evaluated within that layer (`DeductiveRule::within_layer`): the
-    /// read fails rather than answer with the rule evaluated across every
-    /// layer, which is another answer.
-    #[error("the rule {rule} cannot be evaluated within the layer read: {reason}")]
-    UnlayeredRule {
-        /// The rule's entity, or its concept's for a rule with no
-        /// identity.
-        rule: String,
-        /// Why its rewriting failed.
         reason: String,
     },
 }

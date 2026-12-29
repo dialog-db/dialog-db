@@ -13,12 +13,12 @@ mod session;
 use session::Notebook;
 
 /// What the rules read, and the relations they conclude.
-const CLAIMS: &str = "(claim (:n/z* integer) :app.n/z)
-    (claim (:n/v* integer) :app.n/v)
-    (claim (:h/i* integer) :demo.h/i)
-    (claim (:h/f* float) :demo.h/f)
-    (claim (:h/a* any) :demo.h/a)
-    (claim (:h/r* {:n integer}) :demo.h/r)";
+const CLAIMS: &str = "(concept :n/z :the app.n/z :as integer)
+    (concept :n/v :the app.n/v :as integer)
+    (concept :h/i :the demo.h/i :as integer)
+    (concept :h/f :the demo.h/f :as float)
+    (concept :h/a :the demo.h/a :as any)
+    (concept :h/r :the demo.h/r :as {:n integer})";
 
 /// A fact each of the two rules reads.
 const FACTS: &str = "(assert (n:3 :n/z* 7)) (assert (n:3 :n/v* 4))";
@@ -37,7 +37,7 @@ const HEADS: [(&str, &str, &str); 4] = [
 
 /// The rule concluding `head` of `number` from what `body` reads.
 fn rule(head: &str, number: &str, body: &str) -> String {
-    format!("(deduce {} {body})", head.replace('N', number))
+    format!("(rule (deduce {}) {body})", head.replace('N', number))
 }
 
 /// The two rules of `head`, one of a negative number and one of a natural.
@@ -155,8 +155,10 @@ async fn it_elects_among_numbers_of_either_sign() -> Result<()> {
             FACTS,
             &rules[0],
             &rules[1],
-            "(concept (?t :h/least {:n (min ?x)}) (?t :n/z* _) (?t :h/i* ?x))
-             (concept (?t :h/most {:n (max ?x)}) (?t :n/z* _) (?t :h/i* ?x))",
+            "(concept :h/least :the demo.h/least :as {:n any})
+             (rule (deduce (?t :h/least {:n (min ?x)})) (?t :n/z* _) (?t :h/i* ?x))
+             (concept :h/most :the demo.h/most :as {:n any})
+             (rule (deduce (?t :h/most {:n (max ?x)})) (?t :n/z* _) (?t :h/i* ?x))",
         ] {
             notebook.submit(document).await?;
         }

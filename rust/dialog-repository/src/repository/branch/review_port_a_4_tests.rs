@@ -75,8 +75,8 @@ fn deducing(attribute: &str, from: &str) -> Result<DeductiveRule> {
 }
 
 /// A deduction concluding `attribute`'s text from `doc/title`, its head
-/// in `layer`.
-fn placed(layer: &str, attribute: &str) -> Result<DeductiveRule> {
+/// in `layer`, a constant or a variable.
+fn placed(layer: serde_json::Value, attribute: &str) -> Result<DeductiveRule> {
     Ok(serde_json::from_value(serde_json::json!({
         "deduce": { "with": { "text": { "the": attribute, "as": "text:", "in": layer } } },
         "when": [reading("doc/title")]
@@ -635,9 +635,9 @@ async fn upgrade_mix_scenario<S: PeerSpace>(
     let subject = deducing("mail/subject", "doc/title")?;
     let body = deducing("mail/body", "doc/title")?;
     let report = deducing(REPORT, "doc/title")?;
-    let into_session = placed("session:x", "mail/note")?;
-    let into_channel = placed("channel:", "mail/sent")?;
-    for rule in [&subject, &body, &report, &into_session, &into_channel] {
+    let into_text = placed(serde_json::json!({ "?": { "name": "text" } }), "mail/note")?;
+    let into_channel = placed("channel:".into(), "mail/sent")?;
+    for rule in [&subject, &body, &report, &into_text, &into_channel] {
         stored_earlier(&branch, operator, peer, rule).await?;
     }
     branch.refresh(operator).await?;
@@ -645,7 +645,7 @@ async fn upgrade_mix_scenario<S: PeerSpace>(
     let upgraded = branch.upgrade_rules().perform(operator).await?;
     let mut set_aside = upgraded.set_aside.clone();
     set_aside.sort();
-    let mut expected = vec![report.this(), into_session.this(), into_channel.this()];
+    let mut expected = vec![report.this(), into_text.this(), into_channel.this()];
     expected.sort();
     assert_eq!(set_aside, expected, "set aside: {upgraded:?}");
 
@@ -654,7 +654,7 @@ async fn upgrade_mix_scenario<S: PeerSpace>(
     for rule in [&subject, &body] {
         assert_eq!(answered(&branch, operator, rule, &[], None).await?, hello);
     }
-    for rule in [&report, &into_session, &into_channel] {
+    for rule in [&report, &into_text, &into_channel] {
         assert_eq!(
             answered(&branch, operator, rule, &[], None).await?,
             Vec::new()
@@ -667,13 +667,13 @@ async fn upgrade_mix_scenario<S: PeerSpace>(
         .collect();
     let mut wanted = vec![
         (report.this(), "reserved"),
-        (into_session.this(), "placed"),
+        (into_text.this(), "placed"),
         (into_channel.this(), "channel-conclusion"),
     ];
     wanted.sort();
     assert_eq!(reasons, wanted, "{errors:?}");
 
-    for rule in [&report, &into_session, &into_channel] {
+    for rule in [&report, &into_text, &into_channel] {
         branch
             .transaction()
             .retract(rule)

@@ -9,7 +9,8 @@
 use anyhow::Result;
 use dialog_html::StringHost;
 use dialog_notation::apply::Writer;
-use dialog_notation::{Analyzer, apply, check};
+use dialog_notation::compiler::check;
+use dialog_notation::{Analyzer, apply};
 use dialog_peer::helpers::{test_repo, test_session_with_peer};
 use dialog_repository::Branch;
 
@@ -21,13 +22,13 @@ const DEPTH: usize = 200;
 
 /// The relation the chain starts from, and the fact it holds.
 const BASE: &str = r#"
-(claim (:chain/base text) :xyz.chain/base)
+(concept :chain/base :the xyz.chain/base :as text)
 (assert (node:a :chain/base "one"))
 "#;
 
 /// A relation nothing in the chain touches.
 const UNRELATED: &str = r#"
-(claim (:note/body text) :xyz.note/body)
+(concept :note/body :the xyz.note/body :as text)
 (assert (note:a :note/body "kept"))
 "#;
 
@@ -41,7 +42,8 @@ fn chain() -> String {
             _ => format!("(?x :chain/c{}* {{:v ?v}})", at - 1),
         };
         text.push_str(&format!(
-            "(concept (?x :chain/c{at}* {{:v ?v}})\n  {premise})\n"
+            "(concept :chain/c{at} :the xyz.chain/c{at} :as {{:v any}})
+             (rule (deduce (?x :chain/c{at}* {{:v ?v}}))\n  {premise})\n"
         ));
     }
     text
@@ -102,8 +104,8 @@ async fn answers_however_deep<E: Writer>(
         branch,
         operator,
         &format!(
-            r#"(claim (:chain/shown {{:html any}}) :xyz.chain/shown)
-               (view/html (?x :chain/shown [:ul ... #{{[:li ?v]}}])
+            r#"(concept :chain/shown :the xyz.chain/shown :as {{:html any}})
+               (view/html (?x :chain/shown [:ul ... (distinct [:li ?v])])
                  (?x :chain/base _)
                  (?x :chain/c{}* {{:v ?v}}))"#,
             DEPTH - 1

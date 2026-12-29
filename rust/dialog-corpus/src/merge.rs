@@ -61,7 +61,9 @@ use dialog_search_tree::{
 use futures_util::future::try_join_all;
 
 use crate::Value;
-use crate::history::{Context, REVISION_ATTRIBUTE, RevisionRecord, VERSION_LENGTH, Version};
+use crate::history::{
+    Context, Edition, Origin, REVISION_ATTRIBUTE, RevisionRecord, VERSION_LENGTH, Version,
+};
 use crate::key::ValueReference;
 use crate::key::varkey::{ValueRef, build_key, parse_key, parse_key_ref, record_cell, unparsed};
 use crate::model::decode_value;
@@ -111,6 +113,27 @@ fn top_key() -> Key {
 /// coverage work.
 pub fn history_scope() -> [RangeInclusive<Key>; 2] {
     [tag_span(HISTORY_KEY_TAG), tag_span(COVERAGE_KEY_TAG)]
+}
+
+/// The key range of the history records that `origin` wrote after its edition
+/// `after`, or from its first one, up to its edition `last` inclusive.
+///
+/// Two trees that both hold these revisions of one writer hold the same
+/// records in it.
+pub fn written_scope(
+    origin: &Origin,
+    after: Option<Edition>,
+    last: Edition,
+) -> RangeInclusive<Key> {
+    let bound = |edition| {
+        let mut key = vec![HISTORY_KEY_TAG];
+        key.extend(version_prefix(&Version::new(*origin, edition)));
+        key
+    };
+    let lo = bound(after.map_or(Edition::GENESIS, |after| after.successor()));
+    let mut hi = bound(last);
+    hi.extend(repeat_n(u8::MAX, KEY_SPAN_FILLER));
+    Key::from(lo)..=Key::from(hi)
 }
 
 /// The entire key space as one range, for computing an unscoped tree
@@ -545,26 +568,29 @@ where
     use futures_util::future::{Either, ready};
     use futures_util::{StreamExt as _, TryStreamExt as _, stream};
 
-    changes
-        .map(move |change| match change {
-            Ok(Change::Add(entry)) if covers(&entry) => {
-                let local = local.clone();
-                let storage = storage.clone();
-                Either::Right(Box::pin(async move {
-                    screen_record(entry, &local, &storage).await
-                }))
-            }
-            // A history key vanishing from the upstream would mean history
-            // was rewritten; the guarded remove makes it a no-op unless our
-            // copy matches theirs byte for byte.
-            change => Either::Left(ready(change.map(Screened::plain))),
-        })
-        .buffered(SCREEN_LOOKAHEAD)
-        .map_ok({
-            let mut retired = Retired::default();
-            move |screened| stream::iter(retired.settle(screened).into_iter().map(Ok))
-        })
-        .try_flatten()
+    // Boxed, as what it reads is (`PersistentTree::compare_within`).
+    Box::pin(
+        changes
+            .map(move |change| match change {
+                Ok(Change::Add(entry)) if covers(&entry) => {
+                    let local = local.clone();
+                    let storage = storage.clone();
+                    Either::Right(Box::pin(async move {
+                        screen_record(entry, &local, &storage).await
+                    }))
+                }
+                // A history key vanishing from the upstream would mean history
+                // was rewritten; the guarded remove makes it a no-op unless our
+                // copy matches theirs byte for byte.
+                change => Either::Left(ready(change.map(Screened::plain))),
+            })
+            .buffered(SCREEN_LOOKAHEAD)
+            .map_ok({
+                let mut retired = Retired::default();
+                move |screened| stream::iter(retired.settle(screened).into_iter().map(Ok))
+            })
+            .try_flatten(),
+    )
 }
 
 /// Whether `entry` is a record that covers claims: one of the history
@@ -752,7 +778,8 @@ where
     C: Differential<Key, State<Datum>> + 'a,
 {
     let context: Arc<Context> = context.into();
-    async_stream::try_stream! {
+    // Boxed, as what it reads is (`PersistentTree::compare_within`).
+    Box::pin(async_stream::try_stream! {
         futures_util::pin_mut!(changes);
         // The remove just read, until the change after it says whether the
         // upstream dropped the entry or changed it.
@@ -796,7 +823,7 @@ where
         if let Some(removed) = held {
             yield Change::Remove(removed);
         }
-    }
+    })
 }
 
 /// What of an entry the upstream holds is news to the receiver.
@@ -885,7 +912,8 @@ where
     C: Differential<Key, State<Datum>> + 'a,
     S: Provider<blob::Load> + ConditionalSync + 'a,
 {
-    async_stream::try_stream! {
+    // Boxed, as what it reads is (`PersistentTree::compare_within`).
+    Box::pin(async_stream::try_stream! {
         futures_util::pin_mut!(changes);
         while let Some(change) = futures_util::StreamExt::next(&mut changes).await {
             let change = change?;
@@ -943,7 +971,7 @@ where
             }
             yield change;
         }
-    }
+    })
 }
 
 /// Which source a key span of a three-way merge is taken from.

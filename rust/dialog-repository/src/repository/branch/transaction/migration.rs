@@ -23,7 +23,7 @@ use dialog_corpus::{Entity, Relation as CorpusRelation, Selector, Value};
 use dialog_peer::helpers::test_session_with_peer;
 use dialog_query::attribute::Relation;
 use dialog_query::query::Output as _;
-use dialog_query::rule::statement::RuleFact;
+use dialog_query::rule::statement::{RuleFact, index_attrs};
 use dialog_query::rule::{DeductiveRule, InductiveRule};
 use dialog_query::types::Any;
 use dialog_query::{
@@ -509,6 +509,152 @@ async fn retracting_an_upgraded_rule_uninstalls_it() -> Result<()> {
     Ok(())
 }
 
+/// Withdraw every index fact stored on `of`, as an uninstall does.
+async fn uninstall(branch: &Branch, operator: &Operator, of: &Entity) -> Result<()> {
+    let mut transaction = branch.transaction();
+    for the in index_attrs() {
+        for is in stored(branch, operator, the.as_str(), of).await? {
+            transaction = transaction.retract(RuleFact {
+                the: the.clone(),
+                of: of.clone(),
+                is,
+            });
+        }
+    }
+    transaction.commit().publish().perform(operator).await?;
+    branch.refresh(operator).await?;
+    Ok(())
+}
+
+/// A rule the previous release stored and this one uninstalled stays out of
+/// force through an upgrade: its body, which the upgrade would install again,
+/// goes with its index facts. So does the copy beside a rule uninstalled under
+/// its identity, which keeps its own body.
+#[dialog_common::test]
+async fn an_upgrade_installs_no_rule_uninstalled_before_it() -> Result<()> {
+    let (operator, profile) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &profile).await;
+    let name = "salary_from_bonus";
+    let earlier = stored_by_main(name);
+    let rule = DeductiveRule::decode(&source_from_main(name)).map_err(anyhow::Error::msg)?;
+    for (at, moved) in [("alone", false), ("beside", true)] {
+        let branch = repo.branch(at).open().perform(&operator).await?;
+        install(&branch, &operator, installed_by_main(name)).await?;
+        if moved {
+            upgrade(&branch, &operator).await?;
+            install(&branch, &operator, installed_by_main(name)).await?;
+            uninstall(&branch, &operator, &rule.this()).await?;
+            let body = stored(&branch, &operator, "dialog.rule/source", &rule.this()).await?;
+            assert_eq!(body, vec![Value::Bytes(rule.encode())]);
+        } else {
+            uninstall(&branch, &operator, &earlier).await?;
+        }
+        let bodies = stored(&branch, &operator, "dialog.rule/source", &earlier).await?;
+        assert!(bodies.is_empty(), "{at}");
+        let upgraded = upgrade(&branch, &operator).await?;
+        assert!(upgraded.reinstalled.is_empty(), "{at}");
+        assert!(upgraded.rewritten.is_empty(), "{at}");
+        let alice: Entity = "id:alice".parse()?;
+        let bonus = unsigned("org/bonus", &alice, 500, Cardinality::Many);
+        commit(&branch, &operator, bonus).await?;
+        let read = salary(&branch, &operator, &alice, "many").await?;
+        assert_eq!(read, Vec::<u64>::new(), "{at}");
+    }
+    Ok(())
+}
+
+/// An uninstall holds whatever is stored beside the rule's own body, and takes
+/// it: bytes that are no rule, and the body of another rule, which stays
+/// installed where it belongs with every fact of it.
+#[dialog_common::test]
+async fn an_uninstall_takes_what_is_beside_a_rule_and_leaves_other_rules() -> Result<()> {
+    let (operator, profile) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &profile).await;
+    let name = "salary_from_bonus";
+    let rule = DeductiveRule::decode(&source_from_main(name)).map_err(anyhow::Error::msg)?;
+    let own = Value::Bytes(rule.encode());
+    let mut spelled = serde_json::to_value(&rule)?.to_string();
+    spelled = spelled.replace("org/bonus", "org/award");
+    let other: DeductiveRule = serde_json::from_str(&spelled)?;
+    assert_ne!(other.this(), rule.this());
+    let copied = Value::Bytes(other.encode());
+    for (at, beside) in [
+        ("bytes", Value::Bytes(b"no rule".to_vec())),
+        ("another", copied),
+    ] {
+        let branch = repo.branch(at).open().perform(&operator).await?;
+        for rule in [&rule, &other] {
+            let installs = branch.transaction().assert(rule);
+            installs.commit().publish().perform(&operator).await?;
+        }
+        branch.refresh(&operator).await?;
+        let stray = statement("dialog.rule/source", &rule.this(), beside.clone());
+        install(&branch, &operator, vec![stray]).await?;
+        let bodies = stored(&branch, &operator, "dialog.rule/source", &rule.this()).await?;
+        assert_eq!(bodies.len(), 2, "{at}");
+        let mut held = Vec::new();
+        for the in index_attrs() {
+            held.push(stored(&branch, &operator, the.as_str(), &other.this()).await?);
+        }
+
+        uninstall(&branch, &operator, &rule.this()).await?;
+        let bodies = stored(&branch, &operator, "dialog.rule/source", &rule.this()).await?;
+        assert_eq!(bodies, vec![own.clone()], "{at}");
+        let mut left = Vec::new();
+        for the in index_attrs() {
+            let of = stored(&branch, &operator, the.as_str(), &rule.this()).await?;
+            assert!(of.is_empty(), "{at}: {the}");
+            left.push(stored(&branch, &operator, the.as_str(), &other.this()).await?);
+        }
+        assert_eq!(left, held, "{at}");
+        let alice: Entity = "id:alice".parse()?;
+        for (relation, pays) in [("org/bonus", vec![]), ("org/award", vec![700])] {
+            let paid = unsigned(relation, &alice, 700, Cardinality::Many);
+            commit(&branch, &operator, paid).await?;
+            let read = salary(&branch, &operator, &alice, "many").await?;
+            assert_eq!(read, pays, "{at}: {relation}");
+        }
+    }
+    Ok(())
+}
+
+/// A commit that takes one of a rule's index facts and leaves others, as to
+/// clear one a peer wrote, uninstalls nothing: the body the previous release
+/// stored stays, and the upgrade installs it.
+#[dialog_common::test]
+async fn a_rule_that_loses_one_index_fact_of_two_is_not_uninstalled() -> Result<()> {
+    let (operator, profile) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &profile).await;
+    let branch = repo.branch("main").open().perform(&operator).await?;
+    let name = "salary_from_bonus";
+    let earlier = stored_by_main(name);
+    let beside = Value::Entity("concept:peer".parse()?);
+    let mut facts = installed_by_main(name);
+    facts.push(statement(
+        "dialog.rule/conclusion",
+        &earlier,
+        beside.clone(),
+    ));
+    install(&branch, &operator, facts).await?;
+    let clears = branch.transaction().retract(RuleFact {
+        the: "dialog.rule/conclusion".parse()?,
+        of: earlier.clone(),
+        is: beside,
+    });
+    clears.commit().publish().perform(&operator).await?;
+    branch.refresh(&operator).await?;
+    for the in ["dialog.rule/conclusion", "dialog.rule/source"] {
+        let left = stored(&branch, &operator, the, &earlier).await?;
+        assert_eq!(left.len(), 1, "{the}");
+    }
+    assert_eq!(upgrade(&branch, &operator).await?.reinstalled.len(), 1);
+    let alice: Entity = "id:alice".parse()?;
+    let bonus = unsigned("org/bonus", &alice, 500, Cardinality::Many);
+    commit(&branch, &operator, bonus).await?;
+    assert_eq!(salary(&branch, &operator, &alice, "many").await?, [500]);
+    Ok(())
+}
+
 /// A concept `main` marked transient stays transient once upgraded:
 /// `main` keyed the marker by the concept's earlier identity, and the
 /// upgrade moves it to the identity of the concept the rule concludes.
@@ -632,7 +778,7 @@ fn the_previous_release_identities_are_reproduced_for_migration() -> Result<()> 
 /// path, as on the commit path.
 #[dialog_common::test]
 async fn rule_facts_under_an_entity_that_is_not_their_address_derive_nothing() -> Result<()> {
-    use dialog_corpus::{Change, Changes};
+    use dialog_corpus::Changes;
     use dialog_query::Statement as _;
 
     let (operator, profile) = test_session_with_peer().await;
@@ -646,9 +792,9 @@ async fn rule_facts_under_an_entity_that_is_not_their_address_derive_nothing() -
     (&rule).assert(&mut changes);
     let facts: Vec<AttributeStatement> = changes
         .iter()
-        .filter_map(|(_, the, change)| match change {
-            Change::Assert(value, _) => Some(statement(the.as_str(), &forged, value.clone())),
-            Change::Retract(_) => None,
+        .filter_map(|(_, the, change)| {
+            let value = change.asserted()?;
+            Some(statement(the.as_str(), &forged, value.clone()))
         })
         .collect();
     install(&branch, &operator, facts).await?;

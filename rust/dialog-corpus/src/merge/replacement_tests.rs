@@ -36,6 +36,9 @@ enum Cell {
     SameBytes,
     /// Three numbers, two of them of the same bytes.
     Numbers,
+    /// Three numbers, of which a read through the type of whole numbers takes
+    /// the first two for one.
+    Rounded,
 }
 use Cell::*;
 
@@ -53,7 +56,21 @@ impl Cell {
                 Value::UnsignedInt(u128::MAX),
                 Value::Float(4.0),
             ],
+            Rounded => [
+                Value::UnsignedInt(4),
+                Value::Float(4.3),
+                Value::UnsignedInt(5),
+            ],
         })
+    }
+
+    /// Every write to it that is tried.
+    fn writes(self) -> Vec<Write> {
+        let mut writes = EVERY.to_vec();
+        if let Rounded = self {
+            writes.extend([Through(0), Through(2)]);
+        }
+        writes
     }
 }
 
@@ -71,11 +88,13 @@ enum Read {
 enum Write {
     Add(usize),
     Replace(usize),
+    /// [`Replace`], of a number through the type of whole numbers.
+    Through(usize),
     Retract(usize),
 }
 use Write::*;
 
-/// Every write there is.
+/// Every write of a value as it is.
 const EVERY: [Write; 9] = [
     Add(0),
     Add(1),
@@ -121,6 +140,9 @@ async fn with(
             Ok(match write {
                 Add(value) => Instruction::Assert(tag(cell, *value)?, Cardinality::Many),
                 Replace(value) => Instruction::Assert(tag(cell, *value)?, Cardinality::One),
+                Through(value) => {
+                    Instruction::AssertThrough(tag(cell, *value)?, ValueDataType::UnsignedInt)
+                }
                 Retract(value) => Instruction::Retract(tag(cell, *value)?),
             })
         })
@@ -219,16 +241,16 @@ async fn merged(
     Ok(merged)
 }
 
-/// Every commit of up to `most` writes.
-fn commits(most: usize) -> Vec<Vec<Write>> {
+/// Every commit of up to `most` writes, each one of `every`.
+fn commits(every: &[Write], most: usize) -> Vec<Vec<Write>> {
     let mut all: Vec<Vec<Write>> = vec![Vec::new()];
     let mut from = 0;
     for _ in 0..most {
         let until = all.len();
         for at in from..until {
-            for write in EVERY {
+            for write in every {
                 let mut longer = all[at].clone();
-                longer.push(write);
+                longer.push(*write);
                 all.push(longer);
             }
         }
@@ -244,7 +266,8 @@ async fn takes_out_what_the_commit_took_out(
     cell: Cell,
     read: Read,
     most: usize,
-) -> anyhow::Result<usize> {
+) -> anyhow::Result<()> {
+    let every = cell.writes();
     let (first, second) = (commit(1, 1), commit(2, 1));
     let (ours, theirs) = (commit(3, 2), commit(4, 2));
     let seen = [first, second];
@@ -260,7 +283,7 @@ async fn takes_out_what_the_commit_took_out(
         let base = with(cell, &Corpus::empty_in(test_subject()), first, one, &store).await?;
         let base = with(cell, &base, second, two, &store).await?;
         let stood = held(cell, &base, &store).await?;
-        for writes in commits(most) {
+        for writes in commits(&every, most) {
             let meanwhile: &[&[Write]] = match writes.len() {
                 3 => &[&[]],
                 _ => &[&[], &[Add(0)], &[Replace(2)], &[Retract(1)]],
@@ -289,14 +312,24 @@ async fn takes_out_what_the_commit_took_out(
             }
         }
     }
-    Ok(tried)
+    // Beside each commit of one or two writes four others are tried, beside
+    // one of three none.
+    let some = every.len();
+    let of_three = if most == 3 { some.pow(3) } else { 0 };
+    assert_eq!(tried, 4 * ((some + some.pow(2)) * 4 + of_three));
+    Ok(())
 }
 
 #[dialog_common::test]
 async fn a_merge_takes_out_what_the_commit_took_out() -> anyhow::Result<()> {
-    let tried = takes_out_what_the_commit_took_out(Texts, Read::History, 3).await?;
-    assert_eq!(tried, 4 * (90 * 4 + 729));
-    Ok(())
+    takes_out_what_the_commit_took_out(Texts, Read::History, 3).await
+}
+
+/// The same of numbers, some written through their type: a write that finds
+/// its number held already by another takes out nothing, there and here.
+#[dialog_common::test]
+async fn a_merge_takes_out_the_numbers_the_commit_took_out() -> anyhow::Result<()> {
+    takes_out_what_the_commit_took_out(Rounded, Read::History, 3).await
 }
 
 /// The same where a merge reads the coverage records alone, and where values
@@ -309,9 +342,9 @@ async fn a_merge_tells_values_of_the_same_bytes_apart() -> anyhow::Result<()> {
         (SameBytes, Read::Coverage),
         (Numbers, Read::History),
         (Numbers, Read::Coverage),
+        (Rounded, Read::Coverage),
     ] {
-        let tried = takes_out_what_the_commit_took_out(cell, read, 2).await?;
-        assert_eq!(tried, 4 * 90 * 4);
+        takes_out_what_the_commit_took_out(cell, read, 2).await?;
     }
     Ok(())
 }

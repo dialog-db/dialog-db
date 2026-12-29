@@ -9,7 +9,8 @@ use anyhow::Result;
 use dialog_capability::{Command, Provider, Resume};
 use dialog_common::{ConditionalSend, ConditionalSync, Held, Holds};
 use dialog_effects::memory::MemoryError;
-use dialog_notation::{Analyzer, apply, check};
+use dialog_notation::compiler::check;
+use dialog_notation::{Analyzer, apply};
 use dialog_peer::helpers::{test_repo, test_session_with_peer};
 use dialog_repository::CommitError;
 
@@ -76,7 +77,7 @@ async fn it_gives_what_it_applied_where_the_branch_is_not_read_again() -> Result
     let mut analyzer = Analyzer::new()?;
     let checked = check(
         &analyzer,
-        r#"(claim (:todo/title text) :app.todo/title)
+        r#"(concept :todo/title :the app.todo/title :as text)
            (assert (todo:1 :todo/title "Buy milk"))
            (select (?t :todo/title ?x))"#,
     );

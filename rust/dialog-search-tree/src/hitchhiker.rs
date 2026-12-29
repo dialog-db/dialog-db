@@ -1090,6 +1090,17 @@ struct EnqueueConfig {
     settle: bool,
 }
 
+/// Puts `ops` after those of `deferred`. Where it has none it takes the list
+/// as it is: the writes of a flush pass through one list a level, and copying
+/// each into the next would cost all of them again at every level.
+fn hand_over<Value>(deferred: &mut Vec<NoveltyEntry<Value>>, ops: Vec<NoveltyEntry<Value>>) {
+    if deferred.is_empty() {
+        *deferred = ops;
+    } else {
+        deferred.extend(ops);
+    }
+}
+
 /// Routes `msgs` into the subtree rooted at `node`, cascading one level on
 /// overflow, collecting leaf-bound ops into `deferred`.
 ///
@@ -1131,7 +1142,7 @@ where
         let index = match &mut node {
             // A leaf buffers nothing: defer its ops to the canonical edit path.
             TransientNode::Segment(_) => {
-                deferred.extend(msgs);
+                hand_over(deferred, msgs);
                 return Ok(node);
             }
             TransientNode::Index(index) => index,
@@ -1268,7 +1279,7 @@ where
         // In the order they were shed, whichever is read first.
         for (at, (updated, landed)) in shed.into_iter().zip(try_join_all(cascades).await?) {
             index.children[at] = Node::Transient(updated);
-            deferred.extend(landed);
+            hand_over(deferred, landed);
         }
 
         Ok(node)

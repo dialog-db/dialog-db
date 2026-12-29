@@ -42,7 +42,7 @@ use futures_util::stream::FuturesUnordered;
 use futures_util::{Stream, StreamExt as _};
 
 use dialog_common::Blake3Hash as NodeHash;
-use dialog_corpus::tree::selector_range;
+use dialog_corpus::tree::{UnderAttribute, selector_range};
 use dialog_search_tree::{DialogSearchTreeError, Traversable as _};
 
 use crate::repository::archive::TreeEnv;
@@ -112,7 +112,7 @@ pub(crate) struct Driven<'a, S> {
     sources: Vec<Source>,
     /// The env's routes, read when the first job starts.
     routes: Option<Routes>,
-    env: &'a Erased,
+    env: &'a Erased<'a>,
     budget: FetchBudget,
     /// The lookups of rows the stream's own evaluation holds. Whatever the
     /// budget, they are made, up to [`NEEDED_LIMIT`] at once: the
@@ -135,7 +135,7 @@ where
     pub(crate) fn new(
         stream: S,
         sources: Vec<Source>,
-        env: &'a Erased,
+        env: &'a Erased<'a>,
         queue: Arc<PreloadQueue>,
         ahead: Arc<Ahead>,
     ) -> Self {
@@ -319,7 +319,7 @@ where
 async fn warm_source(
     source: Source,
     routes: &Routes,
-    env: &Erased,
+    env: &Erased<'_>,
     selector: &Selector<Constrained>,
     likelihood: Likelihood,
 ) -> Result<(), DialogSearchTreeError> {
@@ -344,7 +344,7 @@ async fn warm_source(
     let range = selector_range(selector, &manifest);
     let scope = [range.start().as_ref().to_vec()..=range.end().as_ref().to_vec()];
 
-    let visits = tree.traverse_available_within(&storage, &scope);
+    let visits = tree.traverse_available_for(&storage, &scope, UnderAttribute::of(selector));
     futures_util::pin_mut!(visits);
     while let Some(visit) = visits.next().await {
         // A present node has landed in the caches, which is the whole
@@ -1597,7 +1597,7 @@ mod tests {
         hint(&env, "b/name").await;
 
         let queue = Provider::<Speculation>::execute(&env, ()).await;
-        let erased: &Erased = &env;
+        let erased: &Erased<'_> = &env;
         let mut driver = Driven::new(
             stream::pending::<()>(),
             vec![Source::from(replica.clone())],
@@ -1631,7 +1631,7 @@ mod tests {
         hint(&env, "b/name").await;
 
         let queue = Provider::<Speculation>::execute(&env, ()).await;
-        let erased: &Erased = &env;
+        let erased: &Erased<'_> = &env;
         let sources = vec![Source::from(replica.clone())];
 
         // One poll: the driver takes the hint and starts the walk, whose

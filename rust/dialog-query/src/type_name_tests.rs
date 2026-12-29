@@ -578,6 +578,7 @@ fn it_reads_an_infinity_a_release_before_stored_as_no_bound() {
     use crate::corpus::encode_value_owned;
     use crate::type_system::{Interval, IntervalBound, Refinement};
     let bound = |value: f64, inclusive: bool| IntervalBound {
+        value_type: Type::Float,
         encoded: encode_value_owned(&Value::Float(value)),
         inclusive,
     };
@@ -585,11 +586,7 @@ fn it_reads_an_infinity_a_release_before_stored_as_no_bound() {
         legacy(&Kind::Refined(
             Primitive::from(Type::SignedInt),
             Refinement {
-                interval: Some(Box::new(Interval {
-                    value_type: Type::Float,
-                    lower,
-                    upper,
-                })),
+                interval: Some(Box::new(Interval { lower, upper })),
                 ..Refinement::default()
             },
         ))
@@ -1054,4 +1051,35 @@ fn it_identifies_a_constant_written_whole_or_as_a_float_by_one_body() {
     let float = reading_constant(json!(5.0));
     assert_eq!(whole.this(), float.this(), "one identity");
     assert_eq!(whole.encode(), float.encode(), "one body");
+}
+
+/// A type built in code may be bounded by a whole number and a fraction. A
+/// body holds two bounds of one type, so it writes both as floats and reads
+/// back as the rule. Where no float is the whole number, no body holds the
+/// two, and the rule is refused when it compiles.
+#[dialog_common::test]
+fn it_writes_a_whole_bound_beside_a_fraction_as_a_float() {
+    let bounded = |low: u128| {
+        Kind::from(Primitive::NUMBERS)
+            .with_interval(&Value::UnsignedInt(low), true, true)
+            .and_then(|kind| kind.with_interval(&Value::Float(9.5), true, false))
+            .expect("numbers are bounded by numbers")
+    };
+    let rule = demanding_kind(bounded(5)).expect("the rule compiles");
+    let written = encode(&constraint_type(&rule.encode()));
+    assert_eq!(
+        (&written[">="], &written["<="]),
+        (&json!(5.0), &json!(9.5)),
+        "{written}"
+    );
+    let read = DeductiveRule::decode(&rule.encode()).expect("the body reads back");
+    assert_eq!(read.this(), rule.this());
+    assert_eq!(read.encode(), rule.encode());
+
+    let refused = demanding_kind(bounded((1 << 60) + 1));
+    assert!(
+        matches!(&refused, Err(TypeError::UnencodableConstant { .. })),
+        "{:?}",
+        refused.map(|rule| rule.this())
+    );
 }

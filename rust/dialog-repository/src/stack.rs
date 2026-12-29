@@ -171,6 +171,7 @@
 
 pub mod arrivals;
 pub mod backup;
+pub mod chain;
 pub(crate) mod durable;
 pub mod effect;
 pub mod holdings;
@@ -180,13 +181,16 @@ pub(crate) mod registry;
 pub mod subscribe;
 pub mod sync;
 pub mod transaction;
+mod waiting;
 
 pub use arrivals::Arrivals;
 pub use backup::{Backup, LayerBackup};
 pub use subscribe::{QueryHash, Subscriber};
 pub use sync::{SyncEnv, SyncError, SyncStack};
 pub use transaction::{StackBatch, StackBatchPublish, StackCommit, StackPublish, StackTransaction};
+pub use waiting::{WaitingEffect, WaitingEffects};
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use dialog_capability::{Fork, Provider};
@@ -211,9 +215,10 @@ use crate::repository::branch::session::Composite;
 use crate::repository::branch::transaction::{DurableLayer, StackContext};
 use crate::repository::source::Source;
 use crate::schema::Replica;
+use crate::untyped::Untyped;
 use crate::{Branch, Channel, CommitError, Ephemeral, QueryLayer, RemoteSite, Transaction};
 pub use durable::Durable;
-use durable::Durables;
+use durable::{Durables, Noted, noted};
 use layout::{Layout, Resolved};
 use subscribe::Subscriptions;
 
@@ -354,10 +359,13 @@ impl OpenStack {
             self.declared,
             subscriptions.scheduled(),
         );
-        layout.open(head.as_ref(), crate::erased(env)).await?;
+        let opening: Untyped<'_, _> = Box::pin(layout.open(head.as_ref(), crate::erased(env)));
+        opening.await?;
         // A durable layer is where the primary, as the stack read it,
         // points it.
-        layout.durables().refresh(primary.revision(), env).await?;
+        let durables = layout.durables();
+        let refreshing: Untyped<'_, _> = Box::pin(durables.refresh(primary.revision(), env));
+        refreshing.await?;
         // A restored stack starts from the rows the backup holds, and
         // from where the backup saw the primary; a fresh one from
         // nothing, and from the primary's head.
@@ -635,6 +643,9 @@ impl Stack {
     /// made by a write or an open, and the record creates nothing. One
     /// declaring a layer under another scheme's name is listed by
     /// [`legacy_layers`](Self::legacy_layers) instead.
+    ///
+    /// The effects that wait for a layer to read are
+    /// [`waiting`](Self::waiting).
     pub fn set_aside(&self) -> Vec<crate::SetAsideLayer> {
         self.inner.layout.set_aside()
     }
@@ -722,20 +733,61 @@ impl Stack {
 
     /// Read again what `head`, a head of the primary, and the primary's
     /// session store declare (see [`layout`]), and where `head` points
-    /// the durable layers, when the stack last read either elsewhere.
-    /// Answers whether a pointer moved. Schedules nothing for a pointer:
-    /// a poll that reads the layers again is already polling.
+    /// the durable layers, when the stack last read either elsewhere, or a
+    /// layer did not read. Answers whether a pointer moved. Schedules
+    /// nothing for a pointer: a poll that reads the layers again is
+    /// already polling.
     pub(crate) async fn repoint_at<Env: OpenStackEnv>(
         &self,
         head: Option<&crate::Revision>,
         env: &Env,
     ) -> Result<bool, CommitError> {
         let durables = self.resolve_at(head, env).await?.durables;
-        if !durables.stale(head) {
+        if !durables.stale(head) && !durables.is_blocked() {
             return Ok(false);
         }
         let (_, moved) = durables.at(head, crate::erased(env)).await?;
         Ok(moved)
+    }
+
+    /// The durable layers `head`, a head of the primary, declares, each
+    /// where `head` points it, by name and in the stack's order: what a
+    /// read at `head` reads, wherever another reader of the stack points
+    /// them meanwhile. Reads what [`repoint_at`](Self::repoint_at) reads.
+    pub(crate) async fn durables_at<Env: OpenStackEnv>(
+        &self,
+        head: Option<&crate::Revision>,
+        env: &Env,
+    ) -> Result<Vec<(Entity, Source)>, CommitError> {
+        let durables = self.resolve_at(head, env).await?.durables;
+        let mut pinned = durables.pinned();
+        let moved = pinned.at != head.map(|head| head.tree.clone());
+        if !durables.layers().is_empty() && (moved || durables.is_blocked()) {
+            (pinned, _) = durables.at(head, crate::erased(env)).await?;
+        }
+        Ok(durables
+            .lines(&pinned)
+            .iter()
+            .map(|line| (line.layer.clone(), line.source()))
+            .collect())
+    }
+
+    /// What `head`, a head of the primary, says of each durable layer it
+    /// declares without the layer being read ([`Noted`]); a layer it points
+    /// nowhere and holds no note of is left out.
+    pub(crate) async fn noted_at<Env: OpenStackEnv>(
+        &self,
+        head: Option<&crate::Revision>,
+        env: &Env,
+    ) -> Result<HashMap<Entity, Noted>, CommitError> {
+        let durables = self.resolve_at(head, env).await?.durables;
+        let Some(head) = head.filter(|_| !durables.layers().is_empty()) else {
+            return Ok(HashMap::new());
+        };
+        let archive = durables.archive();
+        let mut held = noted(&archive, &head.tree, crate::erased(env)).await?;
+        held.retain(|layer, _| durables.layers().contains(layer));
+        Ok(held)
     }
 
     /// Read again what `head`, a head of the primary, and the primary's
@@ -912,6 +964,9 @@ impl Stack {
 }
 
 #[cfg(test)]
+mod chain_tests;
+
+#[cfg(test)]
 mod session_rules_tests;
 
 #[cfg(test)]
@@ -947,6 +1002,12 @@ pub(crate) mod merge_history_tests;
 #[cfg(test)]
 mod merge_order_tests;
 
+#[cfg(test)]
+mod layer_merge_tests;
+
+#[cfg(test)]
+mod cold_layer_merge_tests;
+
 // Native only: each replica is a peer with a store of its own and they
 // meet at a remote, which is a directory the filesystem remote serves;
 // no remote a browser reaches is provisioned for these tests. On wasm
@@ -979,6 +1040,9 @@ mod layout_race_tests;
 mod late_answers_tests;
 
 #[cfg(test)]
+mod layer_stands_tests;
+
+#[cfg(test)]
 mod withdrawn_layers_tests;
 
 #[cfg(test)]
@@ -986,6 +1050,25 @@ mod layer_change_tests;
 
 #[cfg(test)]
 mod typed_write_tests;
+#[cfg(test)]
+mod written_through_tests;
+
+#[cfg(test)]
+mod rule_notes_tests;
+
+#[cfg(test)]
+mod one_head_tests;
+
+#[cfg(test)]
+pub(crate) mod sync_race_tests;
+
+// Native only: a browser gives no thread a stack of a chosen size. The
+// comment of `depth_tests` names what covers the web.
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod depth_tests;
+
+#[cfg(test)]
+mod whole_landing_tests;
 
 #[cfg(test)]
 mod tests {

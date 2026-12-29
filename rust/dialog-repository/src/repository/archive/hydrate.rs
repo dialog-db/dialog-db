@@ -19,6 +19,7 @@ use dialog_common::{Blake3Hash, Buffer, ConditionalSync, Priority};
 use dialog_effects::archive::prelude::ArchiveExt;
 use dialog_effects::archive::{ArchiveError, Get, Put};
 use dialog_effects::blob::{BlobError, BlobWriter, Import as BlobImport, Read as BlobRead};
+use futures_util::future::{join, join_all};
 use std::fmt::Display;
 
 use dialog_capability::Did;
@@ -30,6 +31,7 @@ use crate::ConnectedReplica;
 use dialog_common::Holds;
 use dialog_corpus::tree::{CorpusCache, CorpusNode};
 use dialog_effects::MethodExt as _;
+use dialog_effects::Rejection;
 use dialog_effects::archive::Load;
 use dialog_effects::archive::prelude::{ArchiveScope, CatalogScope};
 use dialog_search_tree::DialogSearchTreeError;
@@ -283,6 +285,7 @@ where
     let registry = Routes::of(env);
     let routes = registry.to(catalog.subject());
     let mut unavailable = None;
+    let mut unanswered = None;
     let mut failure = None;
     for route in routes {
         let (address, subject) = match route {
@@ -309,15 +312,32 @@ where
             Ok(Some(bytes)) => return Ok(Some(Buffer::from(bytes.as_ref().clone()))),
             Ok(None) => {}
             Err(error) => {
-                failure.get_or_insert(ArchiveError::Storage(format!(
+                let said = format!(
                     "block {hash} is not in the local archive and could not hydrate on \
                      lane {lane:?}: {error}"
-                )));
+                );
+                // A remote that did not answer is told from one that did, so
+                // that a caller can tell a read to be made again later: that
+                // one may hold the block, so it is what is said, whichever
+                // route was tried first. A storage error is no such thing:
+                // the store here fails with one, and so does a remote that
+                // answers with a failure of its own.
+                match error {
+                    ArchiveError::Rejected(rejection) if rejection.is_transient() => {
+                        unanswered.get_or_insert(said);
+                    }
+                    _ => {
+                        failure.get_or_insert(said);
+                    }
+                }
             }
         }
     }
+    if let Some(unanswered) = unanswered {
+        return Err(ArchiveError::Rejected(Rejection::unavailable(unanswered)));
+    }
     if let Some(failure) = failure {
-        return Err(failure);
+        return Err(ArchiveError::Storage(failure));
     }
     // The block is not local and a remote it could hydrate from could not
     // be loaded: fail with the cause rather than read as absent.
@@ -437,18 +457,9 @@ where
         return Ok(Some(Arc::new(blob.into_vec())));
     }
 
-    let remote_blob = subject
-        .clone()
-        .reader()
-        .archive()
-        .blob()
-        .read(digest.clone())
-        .fork(&address)
-        .perform(env)
-        .await;
-    let bytes = match remote_blob {
-        Ok(reader) => read_all(reader).await.map_err(archive_error)?,
-        Err(BlobError::NotFound(_)) => {
+    let bytes = match remote_blob(env, &address, &subject, &digest).await? {
+        Some(bytes) => bytes,
+        None => {
             match subject
                 .reader()
                 .archive()
@@ -462,9 +473,34 @@ where
                 None => return Ok(None),
             }
         }
-        Err(error) => return Err(archive_error(error)),
     };
+    keep_blob(env, &catalog.archive(), &digest, &bytes).await;
+    Ok(Some(Arc::new(bytes)))
+}
 
+/// The blob `digest` that `subject` has at `address`: `None` where it has none.
+async fn remote_blob<Env>(
+    env: &Env,
+    address: &NetworkAddress,
+    subject: &Did,
+    digest: &Blake3Hash,
+) -> Result<Option<Vec<u8>>, ArchiveError>
+where
+    Env: Provider<Fork<RemoteSite, BlobRead>> + ConditionalSync + 'static,
+{
+    let blob = subject.clone().reader().archive().blob();
+    match blob.read(digest.clone()).fork(address).perform(env).await {
+        Ok(reader) => Ok(Some(read_all(reader).await.map_err(archive_error)?)),
+        Err(BlobError::NotFound(_)) => Ok(None),
+        Err(error) => Err(archive_error(error)),
+    }
+}
+
+/// Keep `bytes`, fetched as the blob `digest`, in the local blob store.
+async fn keep_blob<Env>(env: &Env, archive: &ArchiveScope, digest: &Blake3Hash, bytes: &[u8])
+where
+    Env: Provider<BlobImport> + ConditionalSync + 'static,
+{
     tracing::debug!(
         target: "dialog::sync::hydrate",
         blob = %digest,
@@ -474,7 +510,7 @@ where
     // The import verifies the bytes against the digest; a failed write-back
     // is not a failed read (the reader verifies what it loads), only a
     // future remote round trip, so it is traced rather than raised.
-    if let Err(error) = write_blob(env, &catalog.archive(), &digest, &bytes).await {
+    if let Err(error) = write_blob(env, archive, digest, bytes).await {
         tracing::debug!(
             target: "dialog::sync::hydrate",
             blob = %digest,
@@ -482,7 +518,50 @@ where
             "failed to cache hydrated spilled value locally"
         );
     }
-    Ok(Some(Arc::new(bytes)))
+}
+
+/// Fetch the block `digest` of `archive` from the remotes `routes` lead to, all
+/// asked at once, and keep it here: one round trip, whether any has it or
+/// none does. Where it is a spilled `value`, the blob stores are asked beside
+/// the block catalogs, which hold those spilled before values moved to blobs.
+///
+/// Nobody waits to read it, so what fails or is not there is left.
+pub(crate) async fn fetch_from<Env>(
+    env: &Env,
+    routes: &[HydrationRoute],
+    archive: &ArchiveScope,
+    digest: &Blake3Hash,
+    value: bool,
+) where
+    Env: Provider<Put>
+        + Provider<Fork<RemoteSite, Get>>
+        + Provider<BlobImport>
+        + Provider<Fork<RemoteSite, BlobRead>>
+        + Holds
+        + ConditionalSync
+        + 'static,
+{
+    let catalog = archive.index();
+    let asked = routes.iter().map(async |route| {
+        let HydrationRoute::Remote { address, subject } = route else {
+            return;
+        };
+        let blob = async {
+            if value && let Ok(Some(bytes)) = remote_blob(env, address, subject, digest).await {
+                keep_blob(env, archive, digest, &bytes).await;
+            }
+        };
+        let block = async {
+            let index = subject.clone().reader().archive().catalog("index");
+            let block = index.get(digest.clone()).fork(address).perform(env);
+            if let Ok(Some(bytes)) = block.await {
+                let kept = catalog.clone().put(Buffer::from(bytes));
+                let _ = kept.perform(env).await;
+            }
+        };
+        join(blob, block).await;
+    });
+    join_all(asked).await;
 }
 
 /// Write `bytes` into `catalog`'s archive's blob store under `digest`,
@@ -534,8 +613,11 @@ mod tests {
     use std::sync::Arc;
 
     use anyhow::Result;
+    use base58::ToBase58;
     use dialog_capability::{Command, Provider, Subject};
-    use dialog_common::{Buffer, ConditionalSend, ConditionalSync, Held, Holds, Priority};
+    use dialog_common::{
+        Blake3Hash, Buffer, ConditionalSend, ConditionalSync, Held, Holds, Priority,
+    };
     use dialog_credentials::Credential;
     use dialog_effects::archive::{ArchiveError, Get, Load, Put};
     use dialog_effects::credential::prelude::*;
@@ -550,8 +632,11 @@ mod tests {
 
     use super::{Hydrate, HydrationRequest, RemoteFallback};
     use crate::{Branch, Index, Repository, Resolved, Route, SiteAddress, Tracking};
+    use dialog_corpus::{Cardinality, Fact, Instruction, Value};
     use dialog_effects::blob::Load as BlobLoad;
     use dialog_search_tree::DialogSearchTreeError;
+    use dialog_storage::DialogStorageError;
+    use futures_util::stream;
 
     /// An env that answers every hydration with "not found" and keeps the
     /// priority each request carried, answering a load the way a peer
@@ -729,6 +814,64 @@ mod tests {
         Ok(())
     }
 
+    /// Bytes a remote answers that are not the block asked for are refused by
+    /// their hash, and the local archive does not hold the block after: it is
+    /// one that could not be fetched, not one that is damaged here. Once the
+    /// remote answers the block, it reads.
+    #[dialog_common::test]
+    async fn it_does_not_hold_a_block_a_remote_answers_wrongly() -> Result<()> {
+        let Tracked {
+            env, branch, site, ..
+        } = tracked().await?;
+        let (other, profile) = test_session_with_peer().await;
+        let theirs = test_repo(&other, &profile).await;
+        let theirs = theirs.branch("main").open().perform(&other).await?;
+        theirs
+            .commit(stream::iter(vec![Instruction::Assert(
+                Fact {
+                    the: "user/name".parse()?,
+                    of: "user:alice".parse()?,
+                    is: Value::String("Alice".into()),
+                },
+                Cardinality::Many,
+            )]))
+            .perform(&other)
+            .await?;
+        theirs.refresh(&other).await?;
+        let head = theirs.revision().expect("a head");
+        let root = Blake3Hash::from(*head.tree.hash());
+        let block = theirs.archive().index().get(root.clone());
+        let block = block.perform(&other).await?.expect("its root is held");
+
+        let served = site.archive()?.resolve("index")?;
+        let served = served.resolve(&root.as_bytes().to_base58())?;
+        let read = async || {
+            let tree = Index::at(branch.subject(), root.clone());
+            tree.manifest(&env).await
+        };
+        let index = branch.archive().index();
+
+        for wrong in [&b"not the block"[..], &block[..block.len() - 1], &[]] {
+            served.write(wrong).await?;
+            let answered = read().await;
+            assert!(
+                matches!(
+                    answered,
+                    Err(DialogSearchTreeError::Storage(
+                        DialogStorageError::Verification(_)
+                    ))
+                ),
+                "{answered:?}"
+            );
+            assert_eq!(index.get(root.clone()).perform(&env).await?, None);
+        }
+
+        served.write(&block).await?;
+        read().await?;
+        assert_eq!(index.get(root.clone()).perform(&env).await?, Some(block));
+        Ok(())
+    }
+
     /// A `Get` reads only the local archive, whatever the branches of its
     /// subject track: the block the remote holds is not fetched, and
     /// nothing is written locally by asking.
@@ -892,6 +1035,96 @@ mod tests {
             Some(block)
         );
         let _ = Subject::from(repo.did());
+        Ok(())
+    }
+
+    /// A remote that cannot be connected to, and one that hangs up on the
+    /// request, are both said to be unavailable by a load through the peer,
+    /// and one that answers is not: with a failure of its own, or with a
+    /// refusal, 401 or 403. Nor is a remote this device has no credential for,
+    /// which is asked nothing. Native only: it
+    /// listens on a socket. In a browser every request that gets no answer is
+    /// the second case.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[dialog_common::test]
+    async fn it_tells_a_remote_that_does_not_answer_from_one_that_fails() -> Result<()> {
+        use dialog_effects::Rejection;
+        use dialog_remote_s3::S3Credential;
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        use tokio::net::TcpListener;
+
+        let status = |line: &str| {
+            Some(format!(
+                "HTTP/1.1 {line}\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
+            ))
+        };
+        for (case, answer) in [
+            ("no listener", None),
+            ("hangs up", Some(String::new())),
+            ("fails", status("500 Internal Server Error")),
+            ("asks who", status("401 Unauthorized")),
+            ("refuses", status("403 Forbidden")),
+            ("no credential", status("200 OK")),
+        ] {
+            let listener = TcpListener::bind("127.0.0.1:0").await?;
+            let endpoint = format!("http://{}", listener.local_addr()?);
+            let serving = answer.map(|answer| {
+                tokio::spawn(async move {
+                    while let Ok((mut stream, _)) = listener.accept().await {
+                        let mut request = [0; 4096];
+                        let _ = stream.read(&mut request).await;
+                        let _ = stream.write_all(answer.as_bytes()).await;
+                    }
+                })
+            });
+
+            let (operator, profile) = test_session_with_peer().await;
+            let repo = test_repo(&operator, &profile).await;
+            let address = dialog_remote_s3::Address::builder(&endpoint)
+                .region("us-east-1")
+                .bucket("blocks")
+                .path_style(true)
+                .build()?;
+            if case != "no credential" {
+                profile
+                    .secrets()
+                    .site(&address)
+                    .save(S3Credential::new("id", "secret"))
+                    .perform(&profile)
+                    .await?;
+            }
+            let origin = connect("origin", address, repo.did(), &operator).await?;
+            let branch = repo.branch("main").open().perform(&operator).await?;
+            let remote = origin.branch("main").open().perform(&operator).await?;
+            branch.set_upstream(remote).perform(&operator).await?;
+
+            let digest = Buffer::from(b"held nowhere".to_vec()).blake3_hash().clone();
+            let named = digest.to_string();
+            let loaded = Load::new(branch.archive().index(), digest)
+                .perform(&operator)
+                .await;
+            if let Some(serving) = serving {
+                serving.abort();
+            }
+            // A save finds by this name the layer that lacks the block, so that
+            // the effect that asked for it waits (`Durables::missing_block`).
+            let said = loaded.as_ref().err().map(ToString::to_string);
+            assert!(named.starts_with("blake3#"), "{named}");
+            assert!(said.is_some_and(|said| said.contains(&named)), "{case}");
+            match case {
+                "no listener" | "hangs up" => assert!(
+                    matches!(
+                        &loaded,
+                        Err(ArchiveError::Rejected(Rejection::Unavailable { .. }))
+                    ),
+                    "{case}: {loaded:?}"
+                ),
+                _ => assert!(
+                    matches!(&loaded, Err(ArchiveError::Storage(_))),
+                    "{case}: {loaded:?}"
+                ),
+            }
+        }
         Ok(())
     }
 }

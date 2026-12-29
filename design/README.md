@@ -1,5 +1,18 @@
 # Design
 
+This folder holds the design of Dialog. It follows the conventions of the
+[design skills](https://github.com/dialog-db/skills).
+
+- [Specifications](specification/README.md) state what an implementation must
+  do. Specification 000 holds the conventions that every later one follows.
+- The [glossary](glossary.md) lists every term in use, with its meaning.
+
+A specification records what an exploration decided, and names the
+exploration in its header. The topics below predate this layout. They stay as
+they are, and they move in on their own schedule.
+
+## Topics in the older layout
+
 How we get from a complaint, a bug or a feature request to a problem worth
 solving and an approach worth building, with the reasons written down.
 Each topic is one file, `<topic>.md`: the top story, with its title,

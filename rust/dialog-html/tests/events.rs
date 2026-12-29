@@ -10,12 +10,13 @@ use anyhow::Result;
 use dialog_corpus::Value;
 use dialog_html::wire::{WireHost, WireOp};
 use dialog_html::{Datum, Field, Fired, HtmlMount, HtmlNode, Read, Refused};
+use dialog_notation::compiler::check;
 use dialog_notation::view::mount::{
     Broadcast, Holes, LevelBatch, LevelChange, LevelRow, LevelSnapshot, Mount, RowKey,
 };
 use dialog_notation::view::places::Places;
 use dialog_notation::view::shape::Subscription;
-use dialog_notation::{Analyzer, Step, check};
+use dialog_notation::{Analyzer, Step};
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
@@ -24,10 +25,10 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 /// row, a number and an entity written in the binding, and what the
 /// button holds read off the event.
 const CARDS: &str = r#"
-    (claim (:card/title text) :xyz.card/title)
-    (claim (:card/item {:html any}) :xyz.card/item)
-    (claim (:card/rate {:card entity :title text :stars natural :tag entity :said text})
-      :xyz.card/rate)
+    (concept :card/title :the xyz.card/title :as text)
+    (concept :card/item :the xyz.card/item :as {:html any})
+    (concept :card/rate :the xyz.card/rate
+      :as {:card entity :title text :stars natural :tag entity :said text})
     (view/html (?c :card/item ?item)
       (?c :card/title ?title)
       (?item = [:button {:title ?title

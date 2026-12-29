@@ -22,14 +22,14 @@ use session::Notebook;
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
-const CLAIMS: &str = r#"(claim (:t/name text) :xyz.t/name)
-    (claim (:t/num integer) :xyz.t/num)
-    (claim (:t/deep any) :xyz.t/deep)
-    (claim (:t/erm* {text any}) :xyz.t.erm)
-    (claim (:t/lr any) :xyz.t/lr)
-    (claim (:t/rec {:name text :a integer :c (option text)}) :xyz.t/rec)
-    (claim (:t/recs* {:n text :v integer}) :xyz.t/recs)
-    (claim (:t/tag* text) :xyz.t/tag)"#;
+const CLAIMS: &str = r#"(concept :t/name :the xyz.t/name :as text)
+    (concept :t/num :the xyz.t/num :as integer)
+    (concept :t/deep :the xyz.t/deep :as any)
+    (concept :t/erm :the xyz.t.erm :as {text any})
+    (concept :t/lr :the xyz.t/lr :as any)
+    (concept :t/rec :the xyz.t/rec :as {:name text :a integer :c (option text)})
+    (concept :t/recs :the xyz.t/recs :as {:n text :v integer})
+    (concept :t/tag :the xyz.t/tag :as text)"#;
 
 const HELD: &[&str] = &[
     r#"(assert (x:1 :t/name "A"))"#,
@@ -206,7 +206,7 @@ async fn a_peers_fact_under_a_selects_report_does_not_change_its_answer() -> Res
     let (rows, _) = notebook.submit(select).await?;
     assert_eq!(rows, expected, "before");
     let analyzer = dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies());
-    let checked = dialog_notation::check(&analyzer, &format!("{CLAIMS} {select}"));
+    let checked = dialog_notation::compiler::check(&analyzer, &format!("{CLAIMS} {select}"));
     let rule = checked
         .steps()
         .iter()

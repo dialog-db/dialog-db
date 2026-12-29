@@ -12,9 +12,12 @@
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::Result;
+use dialog_corpus::Value;
+use dialog_notation::compiler::check;
 use dialog_notation::phase::{self, Core, Relations};
 use dialog_notation::view::shape::ShapeError;
-use dialog_notation::{Analyzer, Error, Segment, Step, Syntax, check};
+use dialog_notation::{Analyzer, Error, Segment, Step, Syntax};
+use dialog_query::{AttributeStatement, Cardinality, DeductiveRule};
 
 #[path = "support/session.rs"]
 mod session;
@@ -66,7 +69,7 @@ fn uses(resolved: &phase::Resolved) -> Vec<String> {
                 .to_string()
                 .split_whitespace()
                 .map(|word| match word.split_once(':') {
-                    Some((kind @ ("claim" | "concept"), _)) => format!("{kind}:‹›"),
+                    Some((kind @ ("concept" | "inferred"), _)) => format!("{kind}:‹›"),
                     _ => word.to_string(),
                 })
                 .collect::<Vec<_>>()
@@ -105,14 +108,15 @@ fn it_expands_and_resolves_the_row_view_and_its_handler() -> Result<()> {
     assert_eq!(step.rule, "view/html");
     let [lowered] = step.forms().try_into().expect("one form");
     assert_eq!(
-        lowered,
-        one(r#"(concept (?item :grocery/row {:html ?view})
+        lowered.to_string(),
+        one(r#"(rule (deduce (?item :grocery/row {:html ?view}))
                  :description "An item as a line of the list."
                  (?item :grocery/item {:name ?name :done ?done})
                  (?view = [:li
                            [:input {:type "checkbox" :checked ?done
-                                    :on/change (grocery/toggle! item: ?item)}]
+                                    :on/change (grocery/toggle! {:item ?item})}]
                            ?name]))"#)
+        .to_string()
     );
     let core = phase::expand(&view)
         .map_err(|(_, error)| error)?
@@ -121,11 +125,11 @@ fn it_expands_and_resolves_the_row_view_and_its_handler() -> Result<()> {
         core.form(),
         core_form(
             r#"(deduce
-                 {:when        #{(?item :grocery/item {:name ?name :done ?done})}
+                {:when        #{(?item :grocery/item {:name ?name :done ?done})}
                   :assert      #{(?item :grocery/row
                                    {:html [:li
                                            [:input {:type "checkbox" :checked ?done
-                                                    :on/change (grocery/toggle! item: ?item)}]
+                                                    :on/change (grocery/toggle! {:item ?item})}]
                                            ?name]})}
                   :name        :grocery/row
                   :description "An item as a line of the list."})"#
@@ -136,14 +140,14 @@ fn it_expands_and_resolves_the_row_view_and_its_handler() -> Result<()> {
         resolved.primitive.form(),
         core_form(
             r#"(deduce
-                 {:when   #{(_ claim/one
+                 {:when   #{(:memory claim-one
                               {:the :demo.grocery/item :of ?item
                                :is {:name (text ?name) :done (boolean ?done) ... _}})}
-                  :assert #{(_ claim/one 
+                  :assert #{(_ claim-one 
                               {:the :demo.grocery/row :of ?item
                                :is {:html [:li
                                            [:input {:type "checkbox" :checked ?done
-                                                    :on/change (grocery/toggle! item: ?item)}]
+                                                    :on/change (grocery/toggle! {:item ?item})}]
                                            ?name]}})}
                   :name        :grocery/row
                   :description "An item as a line of the list."})"#
@@ -152,8 +156,8 @@ fn it_expands_and_resolves_the_row_view_and_its_handler() -> Result<()> {
     assert_eq!(
         uses(&resolved),
         [
-            "{:name :grocery/item :refers claim:‹› :produced [:when 0]}",
-            "{:name :grocery/row :refers claim:‹› :produced [:assert 0]}",
+            "{:name :grocery/item :refers concept:‹› :produced [:when 0]}",
+            "{:name :grocery/row :refers concept:‹› :produced [:assert 0]}",
         ]
     );
     // The primitive form reads back as itself.
@@ -182,7 +186,15 @@ fn rules(claims: &str, text: &str) -> Result<Vec<String>> {
         .filter_map(|step| match step {
             Step::Induce(rule) => Some(format!("induce {}", rule.this())),
             Step::Deduce(rule) => Some(format!("deduce {}", rule.this())),
-            Step::Shaped(shaped) => Some(format!("shaped {shaped:?}")),
+            Step::Shaped(shaped) => {
+                // The rules it is stored as by their entities: a compiled
+                // rule holds variables numbered as it was compiled.
+                let stored: Vec<_> = shaped.stored.iter().map(DeductiveRule::this).collect();
+                let mut shape = (**shaped).clone();
+                shape.stored.clear();
+                shape.source = None;
+                Some(format!("shaped {shape:?} stored {stored:?}"))
+            }
             _ => None,
         })
         .collect())
@@ -194,7 +206,7 @@ fn rules(claims: &str, text: &str) -> Result<Vec<String>> {
 fn it_compiles_the_primitive_row_view_to_the_shape_of_the_written_one() -> Result<()> {
     let claims: String = phase::read(GROCERY)?
         .iter()
-        .filter(|form| matches!(form.applies(), Some("claim" | "command")))
+        .filter(|form| matches!(form.applies(), Some("concept" | "command")))
         .map(ToString::to_string)
         .collect::<Vec<_>>()
         .join("\n");
@@ -204,14 +216,14 @@ fn it_compiles_the_primitive_row_view_to_the_shape_of_the_written_one() -> Resul
     let primitive = rules(
         &claims,
         r#"(deduce
-             {:when   #{(_ claim/one
+             {:when   #{(:memory claim-one
                           {:the :demo.grocery/item :of ?item
                            :is {:name (text ?name) :done (boolean ?done) ... _}})}
-              :assert #{(_ claim/one 
+              :assert #{(_ claim-one 
                           {:the :demo.grocery/row :of ?item
                            :is {:html [:li
                                        [:input {:type "checkbox" :checked ?done
-                                                :on/change (grocery/toggle! item: ?item)}]
+                                                :on/change (grocery/toggle! {:item ?item})}]
                                        ?name]}})}})"#,
     )?;
     assert_eq!(primitive, written);
@@ -392,7 +404,7 @@ fn it_refuses_a_handler_whose_entity_its_payload_does_not_derive() -> Result<()>
 }
 
 /// A handler is a command: what a handler record writes is in the
-/// channel, through `claim/one`, under the attribute its entity
+/// channel, through `claim-one`, under the attribute its entity
 /// is derived from. A handler record edited to write into another layer,
 /// through another selector, or another attribute, its entity left as
 /// built, is refused where it is sent, and nothing is written.
@@ -447,7 +459,7 @@ async fn it_refuses_a_handler_edited_to_another_layer_selector_or_attribute() ->
 #[dialog_common::test]
 fn it_resolves_a_handler_of_a_renamed_command_to_the_same_attribute() -> Result<()> {
     let renamed = GROCERY.replace(":grocery/toggle", ":grocery/check");
-    assert!(renamed.contains("(claim (:grocery/check {:item entity})"));
+    assert!(renamed.contains("(concept :grocery/check :the "));
     assert!(renamed.contains(":onchange (:grocery/check! {:item ?item})"));
     let resolve = |text: &str, form: &Syntax| -> Result<phase::Resolved> {
         let core = phase::expand(form)
@@ -460,7 +472,7 @@ fn it_resolves_a_handler_of_a_renamed_command_to_the_same_attribute() -> Result<
         view.primitive
             .form()
             .to_string()
-            .contains(":on/change (grocery/check! item: ?item)"),
+            .contains(":on/change (grocery/check! {:item ?item})"),
         "{}",
         view.primitive.form()
     );
@@ -470,7 +482,7 @@ fn it_resolves_a_handler_of_a_renamed_command_to_the_same_attribute() -> Result<
     assert!(
         uses(&after)
             .iter()
-            .any(|used| used.starts_with("{:name :grocery/check! :refers claim:‹›")),
+            .any(|used| used.starts_with("{:name :grocery/check! :refers concept:‹›")),
         "{:?}",
         uses(&after)
     );
@@ -479,9 +491,9 @@ fn it_resolves_a_handler_of_a_renamed_command_to_the_same_attribute() -> Result<
 
 /// Claims a view of the grocery list may conclude into, and a note an
 /// item may have.
-const MORE: &str = r#"(claim (:grocery/note text) {:the :demo.grocery/note :cardinality :one})
-(claim (:grocery/card {:html any}) {:the :demo.grocery/card})
-(claim (:grocery/listing {:html any}) {:the :demo.grocery/listing})"#;
+const MORE: &str = r#"(concept :grocery/note :the demo.grocery/note :as text)
+(concept :grocery/card :the demo.grocery/card :as {:html any})
+(concept :grocery/listing :the demo.grocery/listing :as {:html any})"#;
 
 /// `text`'s one form expanded, then resolved through the grocery list's
 /// claims and `MORE`'s.
@@ -494,7 +506,7 @@ fn phases(text: &str) -> Result<(Syntax, Syntax)> {
     Ok((core.form(), resolved.primitive.form()))
 }
 
-/// A view whose markup repeats, `... #{X}`, is one rule whose head holds
+/// A view whose markup repeats, `... (distinct X)`, is one rule whose head holds
 /// its markup (`prelude.clj`, `repeat`; the list end to end is
 /// `tests/lists.rs`), each handler in it the event a page posts, and the
 /// analyzer keeps it as the shape of its value. A view whose subject only
@@ -511,8 +523,8 @@ fn it_puts_the_markup_of_a_view_that_repeats_in_its_head_and_refuses_one_it_cann
             r#"(view/html (?item :grocery/listing ?view)
                  {outside}
                  (?item :grocery/name ?name)
-                 (?view = [:ul ... #{{[:li [:button {{:onclick (:grocery/toggle! {{:item ?item}})}}]
-                                         ?name]}}]))"#
+                 (?view = [:ul ... (distinct [:li [:button {{:onclick (:grocery/toggle! {{:item ?item}})}}]
+                                         ?name])]))"#
         )
     };
     let view = listing("(?item :grocery/done _)");
@@ -528,8 +540,8 @@ fn it_puts_the_markup_of_a_view_that_repeats_in_its_head_and_refuses_one_it_cann
                  {:when   #{(?item :grocery/done _)
                             (?item :grocery/name ?name)}
                   :assert #{(?item :grocery/listing
-                              {:html [:ul ... #{[:li [:button {:on/click (grocery/toggle! item: ?item)}]
-                                                    ?name]}]})}
+                              {:html [:ul ... (distinct [:li [:button {:on/click (grocery/toggle! {:item ?item})}]
+                                                    ?name])]})}
                   :name   :grocery/listing})"#
         )
         .to_string()]
@@ -558,13 +570,13 @@ fn it_puts_the_markup_of_a_view_that_repeats_in_its_head_and_refuses_one_it_cann
         "{inside}: {refused:?}"
     );
     let primitive = r#"(deduce
-         {:when   #{(_ claim/one {:the :demo.grocery/name :of ?item :is (text ?name)})
-                    (?view = [:ul ... #{[:li ?name]}])}
-          :assert #{(_ claim/one {:the :demo.grocery/listing :of ?item :is {:html ?view}})}})"#;
+         {:when   #{(_ claim-one {:the :demo.grocery/name :of ?item :is (text ?name)})
+                    (?view = [:ul ... (distinct [:li ?name])])}
+          :assert #{(_ claim-one {:the :demo.grocery/listing :of ?item :is {:html ?view}})}})"#;
     let refused = refusals(&format!("{MORE}\n{primitive}"))?;
     assert!(
         matches!(refused.as_slice(), [(_, Error::Unsupported(message))]
-            if message.starts_with("... #{[:li") && message.contains("in the rule's head")),
+            if message.starts_with("... (distinct [:li") && message.contains("in the rule's head")),
         "{primitive}: {refused:?}"
     );
     Ok(())
@@ -584,7 +596,7 @@ fn it_puts_the_markup_of_a_view_that_repeats_in_its_head_and_refuses_one_it_cann
 async fn it_expands_and_resolves_a_view_with_an_optional_element() -> Result<()> {
     let view = r#"(view/html (?item :grocery/card ?view)
                    (?item :grocery/name ?name :grocery/note (option ?note))
-                   (?view = [:li ?name [:small ?note]]))"#;
+                   (?view = [:li ?name (option [:small ?note])]))"#;
     let (expanded, resolved) = phases(view)?;
     assert_eq!(
         expanded,
@@ -592,22 +604,22 @@ async fn it_expands_and_resolves_a_view_with_an_optional_element() -> Result<()>
             r#"(deduce
                  {:when   #{(?item :grocery/name ?name)
                             (?item :grocery/note (option ?note))}
-                  :assert #{(?item :grocery/card {:html [:li ?name [:small ?note]]})}
+                  :assert #{(?item :grocery/card {:html [:li ?name (option [:small ?note])]})}
                   :name   :grocery/card})"#
         )
     );
     let primitive = r#"(deduce
-         {:when   #{(_ claim/one {:the :demo.grocery/name :of ?item :is (text ?name)})
-                    (_ claim/one {:the :demo.grocery/note :of ?item :is (option (text ?note))})}
-          :assert #{(_ claim/one {:the :demo.grocery/card :of ?item
-                                  :is {:html [:li ?name [:small ?note]]}})}})"#;
+         {:when   #{(:memory claim-one {:the :demo.grocery/name :of ?item :is (text ?name)})
+                    (:memory claim-one {:the :demo.grocery/note :of ?item :is (option (text ?note))})}
+          :assert #{(_ claim-one {:the :demo.grocery/card :of ?item
+                                  :is {:html [:li ?name (option [:small ?note])]}})}})"#;
     assert_eq!(
         resolved,
         core_form(&primitive.replace("]}})}})", "]}})}\n :name :grocery/card})"))
     );
     let claims: String = phase::read(&format!("{GROCERY}\n{MORE}"))?
         .iter()
-        .filter(|form| matches!(form.applies(), Some("claim" | "command")))
+        .filter(|form| matches!(form.applies(), Some("concept" | "command")))
         .map(ToString::to_string)
         .collect::<Vec<_>>()
         .join("\n");
@@ -649,7 +661,7 @@ async fn it_expands_and_resolves_a_view_with_an_optional_element() -> Result<()>
     Ok(())
 }
 
-/// A handler field filled by an optional read, `?note` of `(?item
+/// A handler field marked `(option ?note)`, read by `(?item
 /// :grocery/note (option ?note))`, sends the command without that field
 /// where the read finds nothing, so the command declares it optional,
 /// `:note (option text)`: an item with no note sends `{:item item:2}`,
@@ -661,11 +673,11 @@ async fn it_sends_a_handler_field_an_optional_read_leaves_empty_only_where_its_c
 -> Result<()> {
     let view = r#"(view/html (?item :grocery/card ?view)
                    (?item :grocery/name ?name :grocery/note (option ?note))
-                   (?view = [:li {:onclick (:grocery/annotate! {:item ?item :note ?note})} ?name]))"#;
-    let optional = "(claim (:grocery/annotate {:item entity :note (option text)}) \
-                    :demo.grocery/annotate)";
-    let required = "(claim (:grocery/annotate {:item entity :note text}) \
-                    :demo.grocery/annotate)";
+                   (?view = [:li {:onclick (:grocery/annotate! {:item ?item :note (option ?note)})} ?name]))"#;
+    let optional = "(concept :grocery/annotate :the demo.grocery/annotate
+                      :as {:item entity :note (option text)})";
+    let required = "(concept :grocery/annotate :the demo.grocery/annotate
+                      :as {:item entity :note text})";
 
     let refused = refusals(&format!("{MORE}\n{required}\n{view}"))?;
     assert!(
@@ -741,8 +753,8 @@ async fn it_sends_a_required_field_a_required_read_binds_though_another_reads_it
                    (?item :grocery/name ?name :grocery/note (option ?note))
                    (?item :grocery/note ?note)
                    (?view = [:li {:onclick (:grocery/annotate! {:item ?item :note ?note})} ?name]))"#;
-    let required = "(claim (:grocery/annotate {:item entity :note text}) \
-                    :demo.grocery/annotate)";
+    let required = "(concept :grocery/annotate :the demo.grocery/annotate
+                      :as {:item entity :note text})";
     let refused = refusals(&format!("{MORE}\n{required}\n{view}"))?;
     assert!(refused.is_empty(), "{refused:?}");
 
@@ -768,6 +780,275 @@ async fn it_sends_a_required_field_a_required_read_binds_though_another_reads_it
     Ok(())
 }
 
+/// Every name a type has is an attribute's name too, `:entity` of
+/// `<tonk-display>` or `:text` of `<tab-title>`: it draws a constant, a
+/// row's value and a list of both as any other name does, and changes with
+/// the row (#2100).
+#[dialog_common::test]
+async fn it_draws_an_attribute_named_as_a_type_is() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    notebook
+        .submit(
+            "(concept :page/title :the xyz.page/title :as text)
+             (concept :page/size :the xyz.page/size :as natural)
+             (concept :page/head :the xyz.page/head :as {:html any})",
+        )
+        .await?;
+    let types = [
+        "text",
+        "natural",
+        "integer",
+        "float",
+        "boolean",
+        "entity",
+        "bytes",
+        "symbol",
+        "natural8",
+        "integer128",
+        "keyword",
+        "any",
+        "position",
+    ];
+    assert!(types.iter().all(|name| phase::is_type_word(name)));
+    let (mut attributes, mut drawn) = (String::new(), String::new());
+    for (at, name) in types.into_iter().enumerate() {
+        let (written, shown) = match at % 4 {
+            0 => ("\"fixed\"", "fixed"),
+            1 => ("?page", "page:1"),
+            2 => ("?size", "3"),
+            _ => ("[?title \" – \" ?size]", "Home – 3"),
+        };
+        attributes += &format!(" :{name} {written}");
+        drawn += &format!(" {name}=\"{shown}\"");
+    }
+    let view = format!(
+        "(view/html (?page :page/head ?head)
+           (?page :page/title ?title)
+           (?page :page/size ?size)
+           (?head = [:div [:page-head {{{attributes}}}] [:p {{:text ?title}} ?title]]))"
+    );
+    notebook.submit(&view).await?;
+    notebook
+        .submit("(assert (page:1 :page/title \"Home\")) (assert (page:1 :page/size 3))")
+        .await?;
+    let mut page = notebook
+        .page(
+            "(select (page:1 :page/head {:html ?head}))",
+            dialog_html::StringHost::default(),
+        )
+        .await?;
+    notebook.frame(&mut page).await?;
+    let html = |drawn: &str, title: &str| {
+        format!("<div><page-head{drawn}></page-head><p text=\"{title}\">{title}</p></div>")
+    };
+    assert_eq!(page.html.host().html(), html(&drawn, "Home"));
+
+    notebook
+        .submit("(assert (page:1 :page/title \"Away\"))")
+        .await?;
+    notebook.frame(&mut page).await?;
+    assert_eq!(
+        page.html.host().html(),
+        html(&drawn.replace("Home", "Away"), "Away")
+    );
+    Ok(())
+}
+
+/// An attribute's name is a keyword still: text or a variable is none.
+#[dialog_common::test]
+fn it_refuses_an_attribute_named_by_no_keyword() -> Result<()> {
+    for name in ["\"text\"", "?name", "3"] {
+        let refused = refusals(&format!(
+            "(view/html (?item :grocery/row ?view)
+               (?item :grocery/item {{:name ?name :done ?done}})
+               (?view = [:li {{{name} ?done}} ?name]))"
+        ))?;
+        assert!(
+            matches!(
+                refused.as_slice(),
+                [(_, Error::Refused(said))]
+                    if said.contains("an attribute's name is a keyword")
+            ),
+            "{name}: {refused:?}"
+        );
+    }
+    Ok(())
+}
+
+/// A view that places another's whole record, `(?t :page/part ?part)`, in
+/// its markup is told which premise and variable, and what to read in its
+/// place, in the author's words (#2103); what it is told to write draws.
+#[dialog_common::test]
+async fn it_says_which_whole_record_markup_places() -> Result<()> {
+    let caller = |read: &str| {
+        // What may be missing is marked where it is shown too.
+        let shown = if read == "(option ?part)" {
+            read
+        } else {
+            "?part"
+        };
+        format!(
+            "(view/html (?page :page/whole ?whole)
+               (?page :page/title ?title)
+               (?page :page/part {read})
+               (?whole = [:div ?title {shown}]))"
+        )
+    };
+    let mut notebook = Notebook::open().await?;
+    notebook
+        .submit(
+            "(concept :page/title :the xyz.page/title :as text)
+             (concept :page/part :the xyz.page/part :as {:html any})
+             (concept :page/whole :the xyz.page/whole :as {:html any})",
+        )
+        .await?;
+    notebook
+        .submit(
+            "(view/html (?page :page/part ?part)
+               (?page :page/title ?title)
+               (?part = [:p {:title ?title} ?title]))",
+        )
+        .await?;
+    for read in ["?part", "(option ?part)"] {
+        // `submit` also asserts that the message names no variable the
+        // compiler made.
+        let Err(refused) = notebook.submit(&caller(read)).await else {
+            anyhow::bail!("{read} is accepted");
+        };
+        assert!(
+            matches!(
+                refused.downcast_ref::<Error>(),
+                Some(Error::Shape(ShapeError::WholeInMarkup { premise, variable, member }))
+                    if *premise == format!("(?page :page/part {read})")
+                        && variable == "part"
+                        && member == "{:html ?part}"
+            ),
+            "{read}: {refused:?}"
+        );
+    }
+    notebook.submit(&caller("{:html ?part}")).await?;
+    notebook
+        .submit("(assert (page:1 :page/title \"Home\"))")
+        .await?;
+    let mut page = notebook
+        .page(
+            "(select (page:1 :page/whole {:html ?whole}))",
+            dialog_html::StringHost::default(),
+        )
+        .await?;
+    notebook.frame(&mut page).await?;
+    assert_eq!(
+        page.html.host().html(),
+        "<div>Home<p title=\"Home\">Home</p></div>"
+    );
+    Ok(())
+}
+
+/// A handler that sends another view's whole record or its markup is told
+/// which premise and variable, and the member to read in its place, in the
+/// author's words and with none of the other view's template (#2103); what
+/// it is told to write is accepted, and so is a member of one value.
+#[dialog_common::test]
+async fn it_says_which_whole_record_a_handler_sends() -> Result<()> {
+    let caller = |read: &str| {
+        format!(
+            "(view/html (?page :page/whole ?whole)
+               (?page :page/part {read})
+               (?whole = [:button {{:onclick (:page/pick! {{:part ?part}})}} \"Pick\"]))"
+        )
+    };
+    let mut notebook = Notebook::open().await?;
+    notebook
+        .submit(
+            "(concept :page/title :the xyz.page/title :as text)
+             (concept :page/pick :the xyz.page/pick :as {:part any})
+             (concept :page/part :the xyz.page/part :as {:html any :title text})
+             (concept :page/whole :the xyz.page/whole :as {:html any})",
+        )
+        .await?;
+    notebook
+        .submit(
+            "(rule (deduce (?page :page/part {:html [:p {:title ?title} ?title] :title ?title}))
+               (?page :page/title ?title))",
+        )
+        .await?;
+    for (read, instead) in [("?part", Some("{:title ?part}")), ("{:html ?part}", None)] {
+        let Err(refused) = notebook.submit(&caller(read)).await else {
+            anyhow::bail!("{read} is accepted");
+        };
+        assert!(
+            matches!(
+                refused.downcast_ref::<Error>(),
+                Some(Error::Shape(ShapeError::WholeSent { premise, variable, member }))
+                    if *premise == format!("(?page :page/part {read})")
+                        && variable == "part"
+                        && member.as_deref() == instead
+            ),
+            "{read}: {refused:?}"
+        );
+        let said = refused.to_string();
+        assert!(!said.contains("[:p"), "{said}");
+    }
+    notebook.submit(&caller("{:title ?part}")).await?;
+
+    // Where the markup shows the variable too, that is refused first, and the
+    // handler once there is markup to show.
+    let both = |read: &str| caller(read).replace("\"Pick\"", "?part");
+    let Err(refused) = notebook.submit(&both("?part")).await else {
+        anyhow::bail!("a record drawn and sent is accepted");
+    };
+    assert!(
+        matches!(
+            refused.downcast_ref::<Error>(),
+            Some(Error::Shape(ShapeError::WholeInMarkup { premise, variable, member }))
+                if premise == "(?page :page/part ?part)"
+                    && variable == "part"
+                    && member == "{:html ?part}"
+        ),
+        "{refused:?}"
+    );
+    let Err(refused) = notebook.submit(&both("{:html ?part}")).await else {
+        anyhow::bail!("markup drawn and sent is accepted");
+    };
+    assert!(
+        matches!(
+            refused.downcast_ref::<Error>(),
+            Some(Error::Shape(ShapeError::WholeSent { premise, variable, member: None }))
+                if premise == "(?page :page/part {:html ?part})" && variable == "part"
+        ),
+        "{refused:?}"
+    );
+    Ok(())
+}
+
+/// A view read under `unless` is a filter as any relation is: the page is
+/// there where the other view concludes nothing.
+#[dialog_common::test]
+async fn it_filters_by_a_view_read_under_unless() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    let documents = [
+        "(concept :page/title :the xyz.page/title :as text)
+         (concept :page/draft :the xyz.page/draft :as boolean)
+         (concept :page/part :the xyz.page/part :as {:html any :title text})
+         (concept :page/bare :the xyz.page/bare :as {:html any})",
+        "(rule (deduce (?page :page/part {:html [:p ?title] :title ?title}))
+           (?page :page/title ?title) (?page :page/draft true))",
+        "(view/html (?page :page/bare ?bare) (?page :page/title ?title)
+           (unless (?page :page/part _)) (?bare = [:p ?title]))",
+        r#"(assert (page:1 :page/title "Milk" :page/draft true))
+           (assert (page:2 :page/title "Eggs" :page/draft false))"#,
+    ];
+    for document in documents {
+        notebook.submit(document).await?;
+    }
+    let (rows, _) = notebook
+        .submit("(select (?page :page/bare {:html ?html}))")
+        .await?;
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert!(rows[0].contains("Eggs"), "{rows:?}");
+    Ok(())
+}
+
 /// A handler is the event a page posts, a send of a declared command:
 /// one of a command no claim declares is refused at the handler as
 /// written, `[:input {:onchange …}]`'s attribute,
@@ -789,7 +1070,7 @@ fn it_refuses_what_a_handler_or_a_view_may_not_say() -> Result<()> {
     let refused = refusals(&view("(:grocery/untoggle {:item ?item})"))?;
     assert!(
         matches!(refused.as_slice(), [(path, Error::Refused(message))]
-            if message.contains("grocery/untoggle") && message.contains("no claim in the channel")
+            if message.contains("grocery/untoggle") && message.contains("no concept in the channel")
                 && *path == [at.clone(), vec![Segment::Item(1), Segment::Item(1),
                                               Segment::Item(1), Segment::Value(0)]].concat()),
         "{refused:?}"
@@ -810,13 +1091,112 @@ fn it_refuses_what_a_handler_or_a_view_may_not_say() -> Result<()> {
            (?view = [:li ?name]))";
     assert!(refusals(line)?.is_empty());
     let refused = refusals(&format!(
-        "(claim (:grocery/line {{:text text}}) {{:the :demo.grocery/line}})
+        "(concept :grocery/line :the demo.grocery/line :as {{:text text}})
          {line}"
     ))?;
     assert!(
         matches!(refused.as_slice(), [(_, Error::Refused(message))]
-            if message.contains(":grocery/line") && message.contains("no claim")),
+            if message.contains(":grocery/line") && message.contains("no concept")),
         "{refused:?}"
     );
+    Ok(())
+}
+
+/// A page draws bytes as a select answers them, `[1 2]`, as an element's
+/// child, as an attribute's value and as one part of a list of them. It
+/// drew the program's own debug text, `Bytes([1, 2])` (#1428). Bytes have no
+/// written form, so they are stored as a program stores them.
+#[dialog_common::test]
+async fn it_draws_bytes_as_an_answer_writes_them() -> Result<()> {
+    for value in [Value::Bytes(vec![1, 2]), Value::Record(vec![1, 2])] {
+        let mut notebook = Notebook::open().await?;
+        notebook
+            .submit(
+                r#"(concept :st/v :the xyz.st/v :as any)
+                   (concept :st/card :the xyz.st/card :as {:html any})
+                   (view/html (?t :st/card ?view)
+                     (?t :st/v ?v)
+                     (?view = [:p {:title ?v :class ["is " ?v]} ?v]))"#,
+            )
+            .await?;
+        let fact = AttributeStatement {
+            the: "xyz.st/v".parse::<dialog_corpus::Relation>()?.into(),
+            of: "s:1".parse()?,
+            is: value.clone(),
+            cardinality: Some(Cardinality::One),
+        };
+        notebook
+            .branch
+            .transaction()
+            .assert(fact)
+            .commit()
+            .publish()
+            .perform(&notebook.operator)
+            .await?;
+        notebook.branch.refresh(&notebook.operator).await?;
+        let answered = notebook.submit("(select (s:1 :st/v ?v))").await?.0;
+        assert_eq!(answered, ["(s:1 :st/v [1 2])"], "{value:?}");
+        let mut shown = notebook
+            .page(
+                "(select (s:1 :st/card {:html ?h}))",
+                dialog_html::StringHost::default(),
+            )
+            .await?;
+        notebook.frame(&mut shown).await?;
+        assert_eq!(
+            shown.html.host().html(),
+            r#"<p title="[1 2]" class="is [1 2]">[1 2]</p>"#,
+            "{value:?}"
+        );
+    }
+    Ok(())
+}
+
+/// What a page draws of each kind of value, as an element's child, as an
+/// attribute's value and as one part of a list of them: text as it is, a
+/// case of a listing by its name, and a record or a collection as an answer
+/// writes it. Never the program's own debug text, which a record was drawn
+/// as before (#1428). A truth as an attribute's value is the attribute
+/// there with nothing in it, or not there.
+#[dialog_common::test]
+async fn it_draws_each_kind_of_value_as_it_is_written() -> Result<()> {
+    let page = r#"
+        (concept :st/v :the xyz.st/v :as any)
+        (concept :st/card :the xyz.st/card :as {:html any})
+        (view/html (?t :st/card ?view)
+          (?t :st/v ?v)
+          (?view = [:p {:title ?v :class ["is " ?v]} ?v]))"#;
+    let titled = |said: &str| format!(r#"<p title="{said}" class="is {said}">{said}</p>"#);
+    for (value, drawn) in [
+        (r#""a <b>""#, titled("a &lt;b&gt;")),
+        ("3", titled("3")),
+        ("-3", titled("-3")),
+        ("2.5", titled("2.5")),
+        ("true", r#"<p title="" class="is true">true</p>"#.into()),
+        ("false", r#"<p class="is false">false</p>"#.into()),
+        (":done", titled("done")),
+        (":app/done", titled("app/done")),
+        ("item:1", titled("item:1")),
+        (r#"{:a "good"}"#, titled("{:a &quot;good&quot;}")),
+        ("{:a 1 :b {:c [1 2]}}", titled("{:a 1 :b {:c [1 2]}}")),
+        ("[1 2]", titled("[1 2]")),
+        ("'(1 2)", titled("&#39;(1 2)")),
+        ("#{2 1}", titled("#{1 2}")),
+        ("{}", titled("{}")),
+    ] {
+        let mut notebook = Notebook::open().await?;
+        notebook.submit(page).await?;
+        notebook
+            .submit(&format!("(assert (s:1 :st/v {value}))"))
+            .await?;
+        let mut shown = notebook
+            .page(
+                "(select (s:1 :st/card {:html ?h}))",
+                dialog_html::StringHost::default(),
+            )
+            .await?;
+        notebook.frame(&mut shown).await?;
+        assert_eq!(shown.html.host().html(), drawn, "{value}");
+    }
     Ok(())
 }

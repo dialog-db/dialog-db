@@ -19,54 +19,57 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 /// The collection, the concept reading it at every key, a to-do and the
 /// rule reading the collection into `todo/done`.
 const READER: &str = r#"
-(claim (:list/item* {text entity}) :xyz.list.item)
-(claim (:todo/title text) :xyz.todo/title)
-(concept (?l :list/keyed* {:key ?k :member ?r})
+(concept :list/item :the xyz.list.item :as {text entity})
+(concept :todo/title :the xyz.todo/title :as text)
+(concept :list/keyed :the xyz.list/keyed :as {:key text :member entity})
+(rule (deduce (?l :list/keyed* {:key ?k :member ?r}))
   (?l :list/item* {?k ?r}))
-(claim (:todo/done text) :xyz.todo/done)
+(concept :todo/done :the xyz.todo/done :as text)
 (assert (todo:b :todo/title "b"))
-(deduce (?t :todo/done "y")
+(rule (deduce (?t :todo/done "y"))
   (?l :list/item* {?k ?t}))
 "#;
 
 /// The rule concluding entries of the collection from what `todo/done`
 /// does not hold, which closes the cycle through the negation.
 const CONCLUDER: &str = r#"
-(deduce (list:todos :list/item* {?x ?t})
+(rule (deduce (list:todos :list/item* {?x ?t}))
   (?t :todo/title ?x)
   (unless (?t :todo/done _)))
 "#;
 
 /// [`READER`] reading the collection by a text key.
 const READER_AT_KEY: &str = r#"
-(claim (:list/item* {text entity}) :xyz.list.item)
-(claim (:todo/title text) :xyz.todo/title)
-(concept (?l :list/keyed* {:key ?k :member ?r})
+(concept :list/item :the xyz.list.item :as {text entity})
+(concept :todo/title :the xyz.todo/title :as text)
+(concept :list/keyed :the xyz.list/keyed :as {:key text :member entity})
+(rule (deduce (?l :list/keyed* {:key ?k :member ?r}))
   (?l :list/item* {?k ?r}))
-(claim (:todo/done text) :xyz.todo/done)
+(concept :todo/done :the xyz.todo/done :as text)
 (assert (todo:b :todo/title "b"))
-(deduce (?t :todo/done "y")
+(rule (deduce (?t :todo/done "y"))
   (?l :list/item* {"b" ?t}))
 "#;
 
 /// [`READER`] reading the collection optionally.
 const READER_OPTIONAL: &str = r#"
-(claim (:list/item* {text entity}) :xyz.list.item)
-(claim (:todo/title text) :xyz.todo/title)
-(concept (?l :list/keyed* {:key ?k :member ?r})
+(concept :list/item :the xyz.list.item :as {text entity})
+(concept :todo/title :the xyz.todo/title :as text)
+(concept :list/keyed :the xyz.list/keyed :as {:key text :member entity})
+(rule (deduce (?l :list/keyed* {:key ?k :member ?r}))
   (?l :list/item* {?k ?r}))
-(claim (:todo/done text) :xyz.todo/done)
-(claim (:todo/seen text) :xyz.todo/seen)
+(concept :todo/done :the xyz.todo/done :as text)
+(concept :todo/seen :the xyz.todo/seen :as text)
 (assert (todo:b :todo/title "b"))
 (assert (todo:b :todo/seen "s"))
-(deduce (?t :todo/done "y")
+(rule (deduce (?t :todo/done "y"))
   (?t :todo/seen _)
   (list:todos :list/item* {"b" (option ?t)}))
 "#;
 
 /// A relation nothing in the cycle touches, written beside it.
 const UNRELATED: &str = r#"
-(claim (:note/body text) :xyz.note/body)
+(concept :note/body :the xyz.note/body :as text)
 (assert (note:a :note/body "kept"))
 "#;
 
@@ -122,7 +125,7 @@ async fn set_aside(notebook: &mut Notebook) -> Result<String> {
     }
     let quarantined = answers(
         notebook,
-        "(claim (:rule/quarantined entity) :dialog.rule/quarantined)
+        "(concept :rule/quarantined :the dialog.rule/quarantined :as entity)
          (select (?r :rule/quarantined ?c))",
     )
     .await?;
@@ -177,9 +180,9 @@ async fn a_negation_cycle_closed_by_a_reader_after_the_concluder_is_set_aside() 
     submitted(&mut notebook, UNRELATED).await?;
     submitted(
         &mut notebook,
-        r#"(claim (:list/item* {text entity}) :xyz.list.item)
-           (claim (:todo/title text) :xyz.todo/title)
-           (claim (:todo/done text) :xyz.todo/done)"#,
+        r#"(concept :list/item :the xyz.list.item :as {text entity})
+           (concept :todo/title :the xyz.todo/title :as text)
+           (concept :todo/done :the xyz.todo/done :as text)"#,
     )
     .await?;
     submitted(&mut notebook, CONCLUDER).await?;
@@ -203,9 +206,9 @@ async fn a_negation_cycle_a_peer_closes_through_a_keyed_read_is_set_aside() -> R
     submitted(&mut main, READER).await?;
     submitted(
         &mut other,
-        r#"(claim (:list/item* {text entity}) :xyz.list.item)
-           (claim (:todo/title text) :xyz.todo/title)
-           (claim (:todo/done text) :xyz.todo/done)"#,
+        r#"(concept :list/item :the xyz.list.item :as {text entity})
+           (concept :todo/title :the xyz.todo/title :as text)
+           (concept :todo/done :the xyz.todo/done :as text)"#,
     )
     .await?;
     submitted(&mut other, CONCLUDER).await?;
@@ -246,20 +249,21 @@ async fn a_negation_cycle_through_a_named_relation_is_set_aside() -> Result<()> 
     submitted(&mut notebook, UNRELATED).await?;
     submitted(
         &mut notebook,
-        r#"(claim (:list/item* {text entity}) :xyz.list.item)
-           (claim (:list/next* entity) :xyz.list/next)
-           (claim (:todo/title text) :xyz.todo/title)
-           (concept (?l :list/keyed* {:key ?k :member ?r})
+        r#"(concept :list/item :the xyz.list.item :as {text entity})
+           (concept :list/next :the xyz.list/next :as entity)
+           (concept :todo/title :the xyz.todo/title :as text)
+           (concept :list/keyed :the xyz.list/keyed :as {:key text :member entity})
+           (rule (deduce (?l :list/keyed* {:key ?k :member ?r}))
              (?l :list/item* {?k ?r}))
-           (claim (:todo/done text) :xyz.todo/done)
+           (concept :todo/done :the xyz.todo/done :as text)
            (assert (todo:b :todo/title "b"))
-           (deduce (?t :todo/done "y")
+           (rule (deduce (?t :todo/done "y"))
              (?l :list/next* ?t))"#,
     )
     .await?;
     submitted(
         &mut notebook,
-        r#"(deduce (list:todos :list/next* ?t)
+        r#"(rule (deduce (list:todos :list/next* ?t))
              (?t :todo/title ?x)
              (unless (?t :todo/done _)))"#,
     )
@@ -275,8 +279,8 @@ async fn a_recursion_through_a_named_relation_reaches_its_fixpoint() -> Result<(
     let mut notebook = Notebook::open().await?;
     submitted(
         &mut notebook,
-        r#"(claim (:list/member* entity) :xyz.list/member)
-           (claim (:list/next entity) :xyz.list/next)
+        r#"(concept :list/member :the xyz.list/member :as entity)
+           (concept :list/next :the xyz.list/next :as entity)
            (assert (list:a :list/member* todo:a))
            (assert (list:a :list/next list:b))
            (assert (list:b :list/next list:c))
@@ -285,7 +289,7 @@ async fn a_recursion_through_a_named_relation_reaches_its_fixpoint() -> Result<(
     .await?;
     submitted(
         &mut notebook,
-        r#"(deduce (?after :list/member* ?r)
+        r#"(rule (deduce (?after :list/member* ?r))
              (?l :list/member* ?r)
              (?l :list/next ?after))"#,
     )
@@ -316,7 +320,7 @@ async fn identities(notebook: &mut Notebook) -> Result<[Vec<String>; 3]> {
         let rows = answers(
             notebook,
             &format!(
-                "(claim (:rule/{name} {kind}) :dialog.rule/{name})
+                "(concept :rule/{name} :the dialog.rule/{name} :as {kind})
                  (select (?r :rule/{name} _))"
             ),
         )
@@ -335,19 +339,19 @@ async fn identities(notebook: &mut Notebook) -> Result<[Vec<String>; 3]> {
 #[dialog_common::test]
 async fn it_reports_a_rule_set_aside_under_its_stored_identity() -> Result<()> {
     const CLAIMS: &str = r#"
-(claim (:doc/tags* {text text}) :xyz.doc.tags)
-(claim (:doc/label text) :xyz.doc/label)
-(claim (:doc/key text) :xyz.doc/key)
-(claim (:doc/seen* text) {:the :xyz.doc/seen :cardinality :many})
+(concept :doc/tags :the xyz.doc.tags :as {text text})
+(concept :doc/label :the xyz.doc/label :as text)
+(concept :doc/key :the xyz.doc/key :as text)
+(concept :doc/seen :the xyz.doc/seen :as text)
 "#;
     const A: &str = r#"
-(deduce (?d :doc/tags* {?key ?label})
+(rule (deduce (?d :doc/tags* {?key ?label}))
   (?d :doc/label ?label)
   (?d :doc/key ?key)
   (unless (?d :doc/seen* ?label)))
 "#;
     const B: &str = r#"
-(deduce (?d :doc/seen* ?tag)
+(rule (deduce (?d :doc/seen* ?tag))
   (?d :doc/tags* {"a" ?tag}))
 "#;
     for [first, last] in [[A, B], [B, A]] {

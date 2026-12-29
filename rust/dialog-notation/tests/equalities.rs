@@ -6,22 +6,25 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::{Result, anyhow};
 use dialog_corpus::Entity;
-use dialog_notation::{Analyzer, Checked, Error, Step, check};
+use dialog_notation::compiler::check;
+use dialog_notation::{Analyzer, Checked, Error, Step};
 use dialog_query::{DeductiveRule, InductiveRule};
 
 #[path = "support/spellings.rs"]
 mod spellings;
 use spellings::spellings;
 
-const CLAIMS: &str = "(claim (:c/any* any) :xyz.c/any)
-    (claim (:c/other* any) :xyz.c/other)
-    (claim (:c/entity* entity) :xyz.c/entity)
-    (claim (:c/natural* natural) :xyz.c/natural)
-    (claim (:c/float* float) :xyz.c/float)
-    (claim (:c/float32* float32) :xyz.c/single)
-    (claim (:c/r* {:m any}) :xyz.c/r)
-    (claim (:out/v* any) :xyz.out/v)
-    (claim (:out/w* any) :xyz.out/w)";
+const CLAIMS: &str = "(concept :c/any :the xyz.c/any :as any)
+    (concept :c/other :the xyz.c/other :as any)
+    (concept :c/go :the xyz.c/go :as any)
+    (concept :c/entity :the xyz.c/entity :as entity)
+    (concept :c/natural :the xyz.c/natural :as natural)
+    (concept :c/float :the xyz.c/float :as float)
+    (concept :c/integer :the xyz.c/integer :as integer)
+    (concept :c/r :the xyz.c/r :as {:m any})
+    (concept :out/v :the xyz.out/v :as any)
+    (concept :out/w :the xyz.out/w :as any)
+    (concept :k/v :the xyz.k/v :as {:v any})";
 
 /// Check `text` and tell `analyzer` it is on the branch, as a host does once
 /// it is applied: a later document is read beside what it defines.
@@ -68,9 +71,9 @@ fn rules(text: &str) -> Result<Result<Vec<String>, Option<Error>>> {
 
 /// What a rule is written as, its premises at `%`.
 const FORMS: [&str; 4] = [
-    "(deduce (?t :out/v* ?v) %)",
-    "(concept (?t :k/v* {:v ?v}) %)",
-    "(effect (?t :c/other* ?o) @name :app/e % (assert (?t :out/v* ?v)))",
+    "(deduce {:when #{%} :assert #{(?t :out/v* ?v)}})",
+    "(rule (deduce (?t :k/v* {:v ?v})) %)",
+    "(rule (?t :c/go! ?o) @name :app/e % (assert (?t :out/v* ?v)))",
     "(induce {:when #{%} :assert #{(?t :out/v* ?v)}})",
 ];
 
@@ -91,7 +94,7 @@ fn it_is_one_rule_whichever_side_is_written_first() -> Result<()> {
             ("(?t :c/any* ?v)", "?v", "true"),
             ("(?t :c/natural* ?v)", "?v", "1"),
             ("(?t :c/float* ?v)", "?v", "0.5"),
-            ("(?t :c/float32* ?v)", "?v", "0.5"),
+            ("(?t :c/integer* ?v)", "?v", "-1"),
             ("(?t :c/r* {:m ?v})", "?v", "1"),
             ("(?t :c/any* ?v) (?t :c/natural* ?w)", "?v", "?w"),
             ("(?t :c/any* ?v) (?t :c/other* ?w)", "?w", "[?v 1]"),
@@ -147,7 +150,7 @@ fn it_holds_an_equality_written_both_ways_once() -> Result<()> {
     for (one, other) in [("?v", "1"), ("?v", "?w"), ("?v", "\"a\"")] {
         let of = |ties: &str| {
             rules(&format!(
-                "(deduce (?t :out/v* ?v) (?t :c/any* ?v) (?t :c/other* ?w) (?t :out/w* ?w) {ties})"
+                "(rule (deduce (?t :out/v* ?v)) (?t :c/any* ?v) (?t :c/other* ?w) (?t :out/w* ?w) {ties})"
             ))
         };
         let once = of(&format!("(unless ({one} = {other}))"))?;
@@ -210,7 +213,7 @@ fn it_tells_apart_rules_that_compare_other_things() -> Result<()> {
     ];
     let mut found = std::collections::BTreeSet::new();
     for body in bodies {
-        match rules(&format!("(deduce (?t :out/v* [?v ?w ?n]) {body})"))? {
+        match rules(&format!("(rule (deduce (?t :out/v* [?v ?w ?n])) {body})"))? {
             Ok(rules) => found.extend(rules),
             Err(why) => panic!("{body}: {why:?}"),
         }

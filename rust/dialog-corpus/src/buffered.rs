@@ -1541,7 +1541,9 @@ mod tests {
                     }
                     let values = standing(tree.clone(), blocks).await?;
                     match last {
-                        Instruction::Assert(fact, _) => assert!(values.contains(&fact.is)),
+                        Instruction::Assert(fact, _) | Instruction::AssertThrough(fact, _) => {
+                            assert!(values.contains(&fact.is))
+                        }
                         Instruction::Retract(fact) => assert!(!values.contains(&fact.is)),
                     }
                     left.push((tree.root().clone(), values));
@@ -2091,6 +2093,7 @@ mod tests {
             "dialog.rule/quarantined",
             "dialog.rule/error",
             "dialog.rule/dormant",
+            "dialog.rule/warning",
             "dialog.rule/set-aside",
             "dialog.attribute/revoked",
             "dialog.rulex/source",

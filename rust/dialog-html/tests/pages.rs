@@ -24,10 +24,10 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 /// Items with a title, a list of them with a field to rename each, a
 /// list of the done ones, and a page that holds both.
 const NOTEBOOK: &str = r#"
-(claim (:app/name text) :app.app/name)
-(claim (:item/title text) :app.item/title)
-(claim (:item/done boolean) :app.item/done)
-(claim (:item/rename {:item entity :title text}) :app.item/rename)
+(concept :app/name :the app.app/name :as text)
+(concept :item/title :the app.item/title :as text)
+(concept :item/done :the app.item/done :as boolean)
+(concept :item/rename :the app.item/rename :as {:item entity :title text})
 (induce {:when   #{(_ :item/rename! {:item ?item :title ?title})}
          :assert #{(?item :item/title ?title)}})
 (assert (app:main :app/name "Items"))
@@ -36,16 +36,16 @@ const NOTEBOOK: &str = r#"
   (app:main :app/name _)
   (?item :item/title ?title)
   (?html = [:ul {:class "items"}
-             ... #{[:li {:data-item ?item}
+             ... (distinct [:li {:data-item ?item}
                     [:span {:class "title"} ?title]
-                    [:input {:onchange (:item/rename! {:item ?item :title .target.value})}]]}]))
+                    [:input {:onchange (:item/rename! {:item ?item :title .target.value})}]])]))
 
 (view/html (app:main :app/done ?html)
   (app:main :app/name _)
   (?item :item/done true)
   (?item :item/title ?title)
   (?html = [:ol {:class "done"}
-             ... #{[:li {:data-item ?item} ?title]}]))
+             ... (distinct [:li {:data-item ?item} ?title])]))
 
 (view/html (app:main :app/page ?html)
   (app:main :app/list {:html ?list})
@@ -56,8 +56,13 @@ const NOTEBOOK: &str = r#"
 type Operator =
     dialog_peer::Peer<dialog_storage::provider::storage::VolatileSpace, dialog_peer::Session>;
 
-fn checked(analyzer: &Analyzer, text: &str) -> Result<Checked> {
-    let checked = check(analyzer, text);
+async fn checked(
+    analyzer: &Analyzer,
+    branch: &dialog_repository::Branch,
+    text: &str,
+    operator: &Operator,
+) -> Result<Checked> {
+    let checked = check(analyzer, branch, text, operator).await?;
     if let Some(refused) = checked.refusals().next() {
         anyhow::bail!("refused: {} {:?}", refused.message, refused.path);
     }
@@ -89,9 +94,10 @@ impl Drawn {
         let repository = dialog_peer::helpers::test_repo(&operator, &peer).await;
         let branch = repository.branch("main").open().perform(&operator).await?;
         let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
-        let notebook = checked(&analyzer, notebook)?;
+        let notebook = checked(&analyzer, &branch, notebook, &operator).await?;
         dialog_notation::apply(&mut analyzer, &branch, &notebook, &operator).await?;
-        let select = checked(&analyzer, "(select (?page :app/page {:html ?html}))")?;
+        let select = "(select (?page :app/page {:html ?html}))";
+        let select = checked(&analyzer, &branch, select, &operator).await?;
         let subscription: Subscription = select
             .steps()
             .iter()
@@ -123,7 +129,7 @@ impl Drawn {
 
     /// `text` written to the branch.
     async fn write(&mut self, text: &str) -> Result<()> {
-        let checked = checked(&self.analyzer, text)?;
+        let checked = checked(&self.analyzer, &self.branch, text, &self.operator).await?;
         let stack = self.branch.stack().perform(&self.operator).await?;
         let (transaction, _) = stage(
             stack.transaction(),
@@ -317,7 +323,9 @@ async fn a_fired_read_that_does_not_convert_is_refused_naming_the_field() -> Res
         data: vec![Datum::Number(3.0)],
     })?;
     let send = command.send()?;
-    let checked = dialog_notation::check_trees(&drawn.analyzer, vec![send]);
+    let checked =
+        dialog_notation::check_trees(&drawn.analyzer, &drawn.branch, vec![send], &drawn.operator)
+            .await?;
     let refused: Vec<_> = checked
         .refusals()
         .filter_map(|refused| refused.refusal.clone())
@@ -340,9 +348,9 @@ async fn a_fired_read_that_does_not_convert_is_refused_naming_the_field() -> Res
 /// only prevents the default, which a drop needs, and posts nothing;
 /// `drop` posts a rename, prevents the default and stops the event.
 const DROPPABLE: &str = r#"
-(claim (:app/name text) :app.app/name)
-(claim (:item/title text) :app.item/title)
-(claim (:item/rename {:item entity :title text}) :app.item/rename)
+(concept :app/name :the app.app/name :as text)
+(concept :item/title :the app.item/title :as text)
+(concept :item/rename :the app.item/rename :as {:item entity :title text})
 (induce {:when   #{(_ :item/rename! {:item ?item :title ?title})}
          :assert #{(?item :item/title ?title)}})
 (assert (app:main :app/name "Items"))
@@ -351,12 +359,12 @@ const DROPPABLE: &str = r#"
   (app:main :app/name _)
   (?item :item/title ?title)
   (?html = [:ul
-             ... #{[:li {:data-item ?item
+             ... (distinct [:li {:data-item ?item
                          :ondragover {:prevent-default true}
                          :ondrop {:assert (:item/rename! {:item ?item :title "dropped"})
                                   :prevent-default true
                                   :stop-propagation true}}
-                    ?title]}]))
+                    ?title])]))
 "#;
 
 /// The bindings of each `<li>` the ops create.
@@ -429,7 +437,7 @@ fn an_event_that_posts_and_does_nothing_is_refused() -> Result<()> {
         let text = DROPPABLE.replace("{:prevent-default true}\n", &format!("{options}\n"));
         assert_ne!(text, DROPPABLE, "{options} put in");
         let analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
-        let checked = check(&analyzer, &text);
+        let checked = dialog_notation::compiler::check(&analyzer, &text);
         let refusal = checked
             .refusals()
             .find_map(|diagnostic| diagnostic.refusal.clone());

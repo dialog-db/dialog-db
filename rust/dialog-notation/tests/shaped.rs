@@ -3,24 +3,33 @@
 //! (`design/views/differential-subscriptions.md`, stage 2).
 
 use anyhow::{Result, bail};
+use dialog_notation::compiler::check;
 use dialog_notation::view::shape::ShapeError;
-use dialog_notation::{Analyzer, Checked, Error, Step, answer, check, stage};
+use dialog_notation::{Analyzer, Checked, Error, Step, answer, stage};
 use dialog_repository::Stack;
+
+#[path = "support/session.rs"]
+mod session;
+use session::Notebook;
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 /// Boards and their lists.
 const BOARDS: &str = r#"
-(claim (:board/name text) :app.board/name)
-(claim (:list/board entity) :app.list/board)
-(claim (:list/name text) :app.list/name)
-(claim (:board/view any) :app.board/view)
-(claim (:board/busy boolean) :app.board/busy)
-(deduce (?b :board/view {:name ?bn :lists [... #{{:name ?ln}}]})
+(concept :board/name :the app.board/name :as text)
+(concept :list/board :the app.list/board :as entity)
+(concept :list/name :the app.list/name :as text)
+(concept :board/view :the app.board/view :as any)
+(concept :board/busy :the app.board/busy :as boolean)
+(rule (deduce (?b :board/view {:name ?bn :lists [... (distinct {:name ?ln})]}))
   (?b :board/name ?bn)
   (?l :list/board ?b) (?l :list/name ?ln))
 "#;
+
+/// The boards with lists, read from their views.
+const BUSY: &str =
+    "(rule (deduce (?b :board/busy true)) (?b :board/view {:lists ?l}) (unless (?l = [])))";
 
 /// Two boards, one with two lists, which stand in the order of their
 /// entities: `l:1`, "To do", before `l:2`, "Done".
@@ -122,40 +131,124 @@ async fn it_answers_a_select_of_a_pattern_with_the_values_it_matches() -> Result
     Ok(())
 }
 
-/// A rule that reads a shaped value for a filter is refused: nothing of a
-/// shaped rule is stored for it to read, and it would read nothing.
+/// A rule that reads a shaped value to filter by reads what the shape is
+/// stored as: board b:2 has no lists.
 #[dialog_common::test]
-async fn it_refuses_a_rule_that_reads_a_shaped_value_for_a_filter() -> Result<()> {
-    let mut analyzer = Analyzer::new()?;
-    checked(&mut analyzer, BOARDS)?;
-    let refused = check(
-        &analyzer,
-        "(deduce (?b :board/busy true) (?b :board/view {:lists ?l}) (unless (?l = [])))",
-    );
-    let refusal = refused
-        .refusals()
-        .next()
-        .and_then(|diagnostic| diagnostic.refusal.clone());
-    assert!(
-        matches!(&refusal, Some(Error::Unsupported(why)) if why.contains("kept as a shape")),
-        "{refusal:?}"
-    );
-    assert!(
-        refused.steps().is_empty(),
-        "a refused rule installs nothing"
-    );
+async fn it_reads_a_shaped_value_for_a_filter() -> Result<()> {
+    let (env, peer) = dialog_peer::helpers::test_session_with_peer().await;
+    let repo = dialog_peer::helpers::test_repo(&env, &peer).await;
+    let main = repo.branch("main").open().perform(&env).await?;
+    let stack = main.stack().perform(&env).await?;
+    let mut analyzer = boards(&env, &stack).await?;
+    let busy = accepted(&analyzer, BUSY)?;
+    let (transaction, _) = stage(stack.transaction(), &analyzer, &busy, &env).await?;
+    transaction.commit().publish().perform(&env).await?;
+    analyzer.applied(&busy);
+    let select = accepted(&analyzer, "(select (?b :board/busy ?v))")?;
+    let mut said = Vec::new();
+    for form in answer(&stack, &select, &env).await.forms {
+        said.extend(form.answered?.iter().map(ToString::to_string));
+    }
+    assert_eq!(said, ["(b:1 :board/busy true)"]);
+    Ok(())
+}
+
+/// A premise joins on what a concept gathers in its head, in a select and in
+/// a rule, and reads what a rule of each value and a premise that gathers
+/// them read, whether what is gathered is the value of a premise, its
+/// subject, a member of its record or a key of its entries (#1568).
+#[dialog_common::test]
+async fn it_joins_a_premise_on_a_count() -> Result<()> {
+    const HELD: &str =
+        "(concept :k/on :the app.k/on :as boolean) (concept :k/m :the app.k/m :as natural)
+        (concept :k/held :the app.k/held :as any) (concept :k/board :the app.k/board :as entity)
+        (concept :k/r :the app.k/r :as {:n natural :s text})
+        (concept :k/e :the app.k.e :as {text natural}) (concept :k/size :the app.k/size :as {:n any})
+        (concept :k/one :the app.k/one :as any) (concept :k/each :the app.k/each :as any)
+        (concept :k/two :the app.k/two :as {:n any})";
+    const FACTS: &str = r#"(assert (x:1 :k/on true)) (assert (x:2 :k/on false))
+        (assert (x:1 :k/m* 1)) (assert (x:1 :k/m* 5)) (assert (x:2 :k/m* 1))
+        (assert (t:1 :k/board x:1)) (assert (t:2 :k/board x:1)) (assert (t:3 :k/board x:2))
+        (assert (x:1 :k/r* {:n 1 :s "a"})) (assert (x:1 :k/r* {:n 5 :s "a"}))
+        (assert (x:1 :k/e* {"a" 1})) (assert (x:1 :k/e* {"b" 1}))
+        (assert (x:3 :k/on true))"#;
+    for (reads, values) in [
+        ("(?x :k/m* ?v)", ["1", "5"]),
+        ("(?v :k/board ?x)", ["t:1", "t:2"]),
+        ("(?x :k/r* {:n ?v :s _})", ["1", "5"]),
+        ("(?x :k/e* {?v _})", ["\"a\"", "\"b\""]),
+    ] {
+        for word in ["count", "distinct"] {
+            let gathers =
+                format!("(rule (deduce (?x :k/size {{:n ({word} ?v)}})) (?x :k/on _) {reads})");
+            let each = format!("(rule (deduce (?x :k/each* ?v)) {reads})");
+            let instead = format!("(?x :k/on true) (?x :k/each* ({word} ?n))");
+            for (rules, select) in [
+                (
+                    each.clone(),
+                    format!("(select (?x :k/each* ({word} ?n)) (?x :k/on true))"),
+                ),
+                (
+                    format!("{each} (rule (deduce (?x :k/held* ?n)) {instead})"),
+                    "(select (?x :k/held* ?n))".into(),
+                ),
+                (
+                    gathers.clone(),
+                    "(select (?x :k/size {:n ?n}) (?x :k/on true))".into(),
+                ),
+                (
+                    format!(
+                        "{gathers} (rule (deduce (?x :k/held* ?n)) (?x :k/on true) (?x :k/size {{:n ?n}}))"
+                    ),
+                    "(select (?x :k/held* ?n))".into(),
+                ),
+                (
+                    format!(
+                        "{gathers} (rule (deduce (?x :k/one* ?n)) (?x :k/on true) (?x :k/size {{:n ?n}}))"
+                    ),
+                    "(select (?x :k/one* ?n))".into(),
+                ),
+                (
+                    format!(
+                        "{gathers} (rule (deduce (?x :k/two {{:n ?n}})) (?x :k/on true) (?x :k/size {{:n ?n}}))"
+                    ),
+                    "(select (?x :k/two {:n ?n}))".into(),
+                ),
+            ] {
+                let mut notebook = Notebook::open().await?;
+                notebook.submit(&format!("{HELD} {rules}")).await?;
+                notebook.submit(FACTS).await?;
+                let (rows, _) = notebook.submit(&select).await?;
+                let of = |subject: &str| rows.iter().find(|row| row.starts_with(subject));
+                assert_eq!(rows.len(), 2, "{rules} {select}: {rows:?}");
+                let (Some(two), Some(none)) = (of("(x:1 "), of("(x:3 ")) else {
+                    panic!("{rules} {select}: {rows:?}");
+                };
+                let (found, empty) = match word {
+                    "count" => (two.contains('2'), none.contains('0')),
+                    _ => (
+                        values.iter().all(|value| two.contains(value)),
+                        none.contains("#{}"),
+                    ),
+                };
+                assert!(found && empty, "{rules} {select}: {rows:?}");
+            }
+        }
+    }
     Ok(())
 }
 
 /// `BOARDS` with `before` written before the shaped rule.
 fn boards_with(before: &str) -> String {
-    let at = BOARDS.find("(deduce").expect("the shaped rule");
+    let at = BOARDS
+        .find("(rule (deduce (?b :board/view")
+        .expect("the shaped rule");
     format!("{}{before}\n{}", &BOARDS[..at], &BOARDS[at..])
 }
 
 /// What a form means does not hang on where it is written: a select of
 /// a shaped rule's relation written before the rule is its subscription,
-/// as one after it is, and a rule reading it for a filter is refused
+/// as one after it is, and a rule reading it for a filter is accepted
 /// there as after.
 #[dialog_common::test]
 fn it_reads_a_shape_whatever_its_place_in_the_document() -> Result<()> {
@@ -177,74 +270,18 @@ fn it_reads_a_shape_whatever_its_place_in_the_document() -> Result<()> {
     assert_eq!(subscribed, 1, "the select is the shape's subscription");
     assert!(select < shaped, "and stands where it is written");
 
-    let analyzer = Analyzer::new()?;
-    let refused = check(
-        &analyzer,
-        &boards_with(
-            "(deduce (?b :board/busy true) (?b :board/view {:lists ?l}) (unless (?l = [])))",
-        ),
-    );
-    let refusal = refused
-        .refusals()
-        .next()
-        .and_then(|diagnostic| diagnostic.refusal.clone());
-    assert!(
-        matches!(&refusal, Some(Error::Unsupported(why)) if why.contains("kept as a shape")),
-        "{refusal:?}"
-    );
-    assert!(
-        refused.steps().is_empty(),
-        "a refused document installs nothing"
-    );
-    Ok(())
-}
-
-/// A relation a rule kept on the branch reads as stored is not kept as
-/// a shape by a later document: nothing of a shape is stored, so the
-/// kept rule would read nothing. The later document is refused with
-/// `ShapeError::Stored`, and the analyzer keeps no shape of it.
-#[dialog_common::test]
-fn it_refuses_a_shape_of_a_relation_a_kept_rule_reads_as_stored() -> Result<()> {
-    let mut analyzer = Analyzer::new()?;
-    let at = BOARDS.find("(deduce").expect("the shaped rule");
-    let claims = &BOARDS[..at];
-    checked(
-        &mut analyzer,
-        &format!("{claims}\n(deduce (?b :board/busy true) (?b :board/view ?v))"),
-    )?;
-    let refused = check(&analyzer, &BOARDS[at..]);
-    analyzer.applied(&refused);
-    let refusal = refused
-        .refusals()
-        .next()
-        .and_then(|diagnostic| diagnostic.refusal.clone());
-    assert!(
-        matches!(
-            &refusal,
-            Some(Error::Shape(ShapeError::Stored { relation })) if relation == "app.board/view"
-        ),
-        "{refusal:?}"
-    );
-    assert!(refused.steps().is_empty(), "nothing is installed");
-    let select = check(&analyzer, "(select (b:1 :board/view ?v))");
-    assert!(
-        !select
-            .steps()
-            .iter()
-            .any(|step| matches!(step, Step::Subscribed(_))),
-        "no shape of it is kept"
-    );
+    accepted(&Analyzer::new()?, &boards_with(BUSY))?;
     Ok(())
 }
 
 /// Todos, for what tells a repeat's rows apart.
 const TODOS: &str = r#"
-(claim (:board/name text) :app.board/name)
-(claim (:board/tag text) :app.board/tag)
-(claim (:todo/board entity) :app.todo/board)
-(claim (:todo/title text) :app.todo/title)
-(claim (:board/titles any) :app.board/titles)
-(claim (:board/tags any) :app.board/tags)
+(concept :board/name :the app.board/name :as text)
+(concept :board/tag :the app.board/tag :as text)
+(concept :todo/board :the app.todo/board :as entity)
+(concept :todo/title :the app.todo/title :as text)
+(concept :board/titles :the app.board/titles :as any)
+(concept :board/tags :the app.board/tags :as any)
 "#;
 
 /// A repeat over an entity and a value read of it is told apart by the
@@ -256,7 +293,7 @@ fn it_tells_a_repeat_apart_by_its_entity() -> Result<()> {
     checked(&mut analyzer, TODOS)?;
     let titles = checked(
         &mut analyzer,
-        "(deduce (?b :board/titles {:titles [... #{{:title ?title}}]})
+        "(rule (deduce (?b :board/titles {:titles [... (distinct {:title ?title})]}))
            (?b :board/name _) (?t :todo/board ?b) (?t :todo/title ?title))",
     )?;
     assert!(
@@ -271,16 +308,37 @@ fn it_tells_a_repeat_apart_by_its_entity() -> Result<()> {
     Ok(())
 }
 
-/// A repetition is a spread of rows: `...` before a map that is no
-/// spread of rows is refused as malformed, and the removed `(... ROW)`
-/// form is refused by the ordinary value rule; nothing is installed.
+/// A repetition is a spread of rows: `...` before a map that two
+/// variables key is no spread of rows and is refused as malformed, and
+/// the removed `(... ROW)` form is refused by the ordinary value rule;
+/// nothing is installed. `...` before a record, a map whose keys are
+/// written out, is no spread either: it is what each item of a list is,
+/// so one that names what holds a title and no list of them is refused
+/// as any rule whose types disagree is.
 #[dialog_common::test]
 fn it_refuses_a_repeat_that_is_no_spread() -> Result<()> {
     let mut analyzer = Analyzer::new()?;
     checked(&mut analyzer, TODOS)?;
     let refused = check(
         &analyzer,
-        "(deduce (?b :board/titles {:titles [... {:title ?title}]})
+        "(rule (deduce (?b :board/titles {:titles [... {?t {:title ?title} ?u {:title ?title}}]}))
+           (?b :board/name _) (?t :todo/board ?b) (?t :todo/title ?title) (?u :todo/board ?b))",
+    );
+    let refusal = refused
+        .refusals()
+        .next()
+        .and_then(|diagnostic| diagnostic.refusal.clone());
+    assert!(
+        matches!(&refusal, Some(Error::Shape(ShapeError::Malformed(_)))),
+        "two keys: {refusal:?}"
+    );
+    assert!(refused.steps().is_empty(), "nothing is installed");
+
+    let mut analyzer = Analyzer::new()?;
+    checked(&mut analyzer, TODOS)?;
+    let refused = check(
+        &analyzer,
+        "(rule (deduce (?b :board/titles {:titles [... {:title ?title}]}))
            (?b :board/name _) (?t :todo/board ?b) (?t :todo/title ?title))",
     );
     analyzer.applied(&refused);
@@ -289,22 +347,22 @@ fn it_refuses_a_repeat_that_is_no_spread() -> Result<()> {
         .next()
         .and_then(|diagnostic| diagnostic.refusal.clone());
     assert!(
-        matches!(&refusal, Some(Error::Shape(ShapeError::Malformed(_)))),
+        matches!(&refusal, Some(Error::Refused(why)) if why.contains("?title")),
         "[... {{:title ?title}}]: {refusal:?}"
     );
     assert!(refused.steps().is_empty(), "nothing is installed");
 
     for repeat in [
         "(... {:title ?title})",
-        "(... {:title ?title} key: ?t)",
-        "(... {:title ?title} by: ?title)",
+        "(... {:title ?title} {:key ?t})",
+        "(... {:title ?title} {:by ?title})",
     ] {
         let mut analyzer = Analyzer::new()?;
         checked(&mut analyzer, TODOS)?;
         let refused = check(
             &analyzer,
             &format!(
-                "(deduce (?b :board/titles {{:titles {repeat}}})
+                "(rule (deduce (?b :board/titles {{:titles {repeat}}}))
                    (?b :board/name _) (?t :todo/board ?b) (?t :todo/title ?title))"
             ),
         );
@@ -334,7 +392,7 @@ fn it_refuses_a_keyed_spread_whose_key_is_no_entrys() -> Result<()> {
         let refused = check(
             &analyzer,
             &format!(
-                "(deduce (?b :board/titles {{:titles [... {{?{key} {{:title ?title}}}}]}})
+                "(rule (deduce (?b :board/titles {{:titles [... {{?{key} {{:title ?title}}}}]}}))
                    (?b :board/name ?name) (?t :todo/board ?b) (?t :todo/title ?title))"
             ),
         );
@@ -361,7 +419,7 @@ fn it_accepts_a_keyed_spread_by_a_value_the_rows_entity_holds() -> Result<()> {
     checked(&mut analyzer, TODOS)?;
     let accepted = checked(
         &mut analyzer,
-        "(deduce (?b :board/titles {:titles [... {?title {:title ?title}}]})
+        "(rule (deduce (?b :board/titles {:titles [... {?title {:title ?title}}]}))
            (?b :board/name _) (?t :todo/board ?b) (?t :todo/title ?title))",
     )?;
     assert!(!accepted.steps().is_empty(), "the rule is installed");
@@ -375,7 +433,7 @@ fn it_says_nothing_of_a_repeat_over_values_alone() -> Result<()> {
     checked(&mut analyzer, TODOS)?;
     let values = checked(
         &mut analyzer,
-        "(deduce (?b :board/tags {:tags [... #{?tag}]}) (?b :board/name _) (?b :board/tag ?tag))",
+        "(rule (deduce (?b :board/tags {:tags [... (distinct ?tag)]})) (?b :board/name _) (?b :board/tag ?tag))",
     )?;
     assert!(
         values.diagnostics().is_empty(),

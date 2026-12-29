@@ -13,14 +13,14 @@ use session::Notebook;
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
-const CLAIMS: &str = r#"(claim (:t/name text) :xyz.t/name)
-    (claim (:t/num integer) :xyz.t/num)
-    (claim (:t/tag* text) :xyz.t/tag)
-    (claim (:t/rec {:name text :a integer :c (option text)}) :xyz.t/rec)
-    (claim (:t/nest {:inner any}) :xyz.t/nest)
-    (claim (:t/tags any) :xyz.t/tags)
-    (claim (:t/at* {text entity}) :xyz.t.at)
-    (claim (:t/kv* {text any}) :xyz.t.kv)"#;
+const CLAIMS: &str = r#"(concept :t/name :the xyz.t/name :as text)
+    (concept :t/num :the xyz.t/num :as integer)
+    (concept :t/tag :the xyz.t/tag :as text)
+    (concept :t/rec :the xyz.t/rec :as {:name text :a integer :c (option text)})
+    (concept :t/nest :the xyz.t/nest :as {:inner any})
+    (concept :t/tags :the xyz.t/tags :as any)
+    (concept :t/at :the xyz.t.at :as {text entity})
+    (concept :t/kv :the xyz.t.kv :as {text any})"#;
 
 const HELD: &[&str] = &[
     r#"(assert (x:1 :t/name "A"))"#,
@@ -163,7 +163,7 @@ async fn whatever_the_check_accepts_of_several_relations_answers() -> Result<()>
     let mut answered = 0;
     for select in &selects {
         let mut analyzer = dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies());
-        let checked = dialog_notation::check(&analyzer, &format!("{CLAIMS} {select}"));
+        let checked = dialog_notation::compiler::check(&analyzer, &format!("{CLAIMS} {select}"));
         // Every shape here is one an author may write: the check accepts
         // it, never refusing it for a reason of the notation's own.
         if let Some(refusal) = checked.refusals().next() {

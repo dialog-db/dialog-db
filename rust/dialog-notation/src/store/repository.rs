@@ -1,11 +1,15 @@
 //! [`Read`] for the repository's branch, stack and transactions.
 
+use std::pin::pin;
+
 use dialog_capability::Pending;
 use dialog_common::ConditionalSend;
 use dialog_query::DeductiveRule;
+use dialog_query::attribute::query::all::AttributeQueryAll;
 use dialog_query::error::EvaluationError;
 use dialog_query::query::Application;
 use dialog_repository::{Branch, Entry, Report, Stack, StackTransaction, Transaction};
+use futures_util::StreamExt;
 
 use super::{LeftOut, Read, Rows};
 use crate::live::Reader;
@@ -31,6 +35,12 @@ impl<E: Reader> Read<E> for Branch {
             Ok(rows_of(rows, &report))
         })
     }
+
+    fn begin<'a>(&'a self, query: AttributeQueryAll, env: &'a E) -> Pending<'a, ()> {
+        Box::pin(async move {
+            let _ = pin!(self.query().select(query).perform(env)).next().await;
+        })
+    }
 }
 
 /// A stack as it stands: its primary and every layer it holds.
@@ -52,6 +62,12 @@ impl<E: Reader> Read<E> for Stack {
             }
             let (rows, report) = layer.select(query).perform(env).try_report().await?;
             Ok(rows_of(rows, &report))
+        })
+    }
+
+    fn begin<'a>(&'a self, query: AttributeQueryAll, env: &'a E) -> Pending<'a, ()> {
+        Box::pin(async move {
+            let _ = pin!(self.query().select(query).perform(env)).next().await;
         })
     }
 }
@@ -77,6 +93,16 @@ impl<E: Reader> Read<E> for Transaction<&Branch> {
             Ok(rows_of(rows, &report))
         })
     }
+
+    fn begin<'a>(&'a self, query: AttributeQueryAll, env: &'a E) -> Pending<'a, ()> {
+        Box::pin(async move {
+            let _ = pin!(self.query().select(query).perform(env)).next().await;
+        })
+    }
+
+    fn begin_commit<'a>(&'a self, env: &'a E) -> Pending<'a, ()> {
+        Box::pin(self.read_ahead(env))
+    }
 }
 
 /// A transaction through a stack, read with what it stages.
@@ -99,6 +125,16 @@ impl<E: Reader> Read<E> for StackTransaction<&Branch> {
             let (rows, report) = layer.select(query).perform(env).try_report().await?;
             Ok(rows_of(rows, &report))
         })
+    }
+
+    fn begin<'a>(&'a self, query: AttributeQueryAll, env: &'a E) -> Pending<'a, ()> {
+        Box::pin(async move {
+            let _ = pin!(self.query().select(query).perform(env)).next().await;
+        })
+    }
+
+    fn begin_commit<'a>(&'a self, env: &'a E) -> Pending<'a, ()> {
+        Box::pin(self.read_ahead(env))
     }
 }
 
@@ -129,11 +165,25 @@ pub(crate) fn left_out_of(entries: Vec<Entry>) -> Vec<LeftOut> {
                 ),
                 reason: reason.to_string(),
             },
-            Entry::Unplaced(unplaced) => LeftOut::Other(unplaced.to_string()),
             // The rule itself is said beside it, in its stored names.
             Entry::NamesUnread { rule, error } => LeftOut::Other(format!(
                 "the names the author of `{rule}` wrote could not be read: {error}"
             )),
+            Entry::LayerUnread { layer, reason, .. } => LeftOut::Other(format!(
+                "the rules of the layer `{layer}`, which could not be read here: {reason}"
+            )),
+            // Which rule, by its entity: its relation is not said.
+            Entry::RowsLeftOut { rule, limit } => LeftOut::Other(match rule {
+                Some(rule) => format!(
+                    "rows of the rule `{rule}`, each for a value {limit}, which no value may be"
+                ),
+                None => format!(
+                    "rows of the read itself, each for a value {limit}, which no value may be"
+                ),
+            }),
+            Entry::PassedOver { of, why } => {
+                LeftOut::Other(format!("the definition `{of}`: {why}"))
+            }
             other => LeftOut::Other(format!("{other:?}")),
         })
         .collect()

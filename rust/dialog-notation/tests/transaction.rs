@@ -6,7 +6,8 @@
 #![allow(deprecated)]
 
 use anyhow::Result;
-use dialog_notation::{Analyzer, Step, check};
+use dialog_notation::compiler::check;
+use dialog_notation::{Analyzer, Step};
 use dialog_peer::helpers::{test_repo, test_session_with_peer};
 use dialog_query::ConceptConclusion;
 use dialog_query::query::Output as _;
@@ -15,9 +16,10 @@ use dialog_repository::{Branch, Transaction};
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
-const CLAIMS: &str = r#"(claim (:r/o text) :xyz.r/o)
-(claim (:d/v text) :xyz.d/v)
-(concept (?t :r/item {:o ?o}) (?t :r/o ?o))"#;
+const CLAIMS: &str = r#"(concept :r/o :the xyz.r/o :as text)
+(concept :d/v :the xyz.d/v :as text)
+(concept :r/item :the xyz.r/item :as {:o text})
+(rule (deduce (?t :r/item {:o ?o})) (?t :r/o ?o))"#;
 
 /// The steps of `text`, refused if any form of it is.
 fn steps(analyzer: &mut Analyzer, text: &str) -> Vec<Step> {
@@ -140,7 +142,7 @@ async fn it_reads_through_a_transaction_what_its_commit_holds() -> Result<()> {
             "(x:1 :r/o ?v)",
         ),
         (
-            r#"(deduce (?t :d/v ?v) (?t :r/o ?v)) (assert (x:1 :r/o "C"))"#,
+            r#"(rule (deduce (?t :d/v ?v)) (?t :r/o ?v)) (assert (x:1 :r/o "C"))"#,
             "(x:1 :d/v ?v)",
         ),
     ] {

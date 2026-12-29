@@ -17,9 +17,11 @@ use crate::planner::{Conjunction, Planner};
 use crate::premise::Premise;
 use crate::proposition::{Proposition, shaped};
 use crate::rule::types::TypeEnv;
+use crate::rule::{refuse_blank_inputs, refuse_outgrown};
 use crate::selection::{self, Match};
 use crate::term::Term;
 use crate::types::Any;
+use crate::unmade::Maker;
 use serde::ser::SerializeStruct as _;
 use serde::{Serialize, Serializer};
 
@@ -60,6 +62,10 @@ const UNKEYED: &str = "premises:";
 pub struct PremiseQuery {
     plan: Arc<Conjunction>,
     premises: Arc<Vec<Premise>>,
+    /// The premises as the planner lowers them: a read by key, or one
+    /// holding a pattern, as the attribute reads it is run by. A changed
+    /// fact is bound into these.
+    lowered: Arc<Vec<Premise>>,
     types: Arc<TypeEnv>,
     this: Option<String>,
     select: Vec<String>,
@@ -91,25 +97,27 @@ impl PremiseQuery {
     ) -> Result<Self, TypeError> {
         let select: Vec<String> = select.into_iter().map(Into::into).collect();
         if let Some(premise) = shaped::negated(&premises) {
-            return Err(TypeError::TypeInference {
-                reason: format!(
-                    "{premise} is negated: a read or a formula holding a pattern, or a read by \
-                     key, is more than one premise, and a negation is of one"
-                ),
-            });
+            return Err(TypeError::NegatedPattern { premise });
         }
         // Inferred over the premises as the planner lowers them, which is
         // what planning without types infers over, so the plan is the one
         // it would make.
-        let types = Arc::new(TypeEnv::infer(&pattern::lower(premises.clone())).map_err(
-            |error| TypeError::TypeInference {
-                reason: error.to_string(),
-            },
-        )?);
-        let plan = Planner::with_types(premises.clone(), types.clone()).plan(&Environment::new())?;
+        let lowered = pattern::lower(premises.clone());
+        let types =
+            Arc::new(
+                TypeEnv::infer(&lowered).map_err(|error| TypeError::TypeInference {
+                    reason: error.to_string(),
+                })?,
+            );
+        refuse_blank_inputs(&lowered)?;
+        refuse_outgrown(&lowered)?;
+        let plan = Planner::with_types(premises.clone(), types.clone())
+            .plan(&Environment::new())?
+            .made_by(|| Maker::new([], lowered.clone(), types.clone()));
         let query = Self {
             plan: Arc::new(plan),
             premises: Arc::new(premises),
+            lowered: Arc::new(lowered),
             types,
             this: None,
             select,
@@ -124,6 +132,11 @@ impl PremiseQuery {
         Ok(query)
     }
 
+    /// Whose the premises are: the query's own.
+    fn maker(&self) -> Maker {
+        Maker::new([], (*self.lowered).clone(), self.types.clone())
+    }
+
     /// This query, its rows carrying also the entity `variable` binds:
     /// a row whose `variable` is bound to another value than an entity
     /// fails the query as it is answered.
@@ -132,6 +145,8 @@ impl PremiseQuery {
         if !self.binds(&variable) {
             return Err(TypeError::UnselectedVariable { variable });
         }
+        let plan = (*self.plan).clone();
+        self.plan = Arc::new(plan.made_by(|| self.maker().about(&variable)));
         self.this = Some(variable);
         self.pinned = None;
         self.scoped = Arc::new(OnceLock::new());
@@ -274,7 +289,7 @@ impl Application for PremiseQuery {
             Planner::with_types((*self.premises).clone(), self.types.clone())
                 .plan(&scope)
                 .ok()
-                .map(Arc::new)
+                .map(|plan| Arc::new(plan.made_by(|| self.maker().about(this))))
         });
         let Some(plan) = scoped.clone() else {
             return Restriction::Unsupported;
@@ -296,7 +311,7 @@ impl Application for PremiseQuery {
         if self.pinned.is_some() || self.resolves() {
             return None;
         }
-        Some(Body::new(&self.premises, &self.types, this))
+        Some(Body::new(&self.lowered, &self.types, this))
     }
 
     fn realize(&self, input: Match) -> Result<PremiseRow, EvaluationError> {

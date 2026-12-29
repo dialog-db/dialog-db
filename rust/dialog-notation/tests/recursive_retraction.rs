@@ -47,7 +47,7 @@ impl Replica {
     }
 
     async fn write(&mut self, text: &str) -> Result<()> {
-        let checked = check(&self.analyzer, text);
+        let checked = check(&self.analyzer, &self.branch, text, &self.operator).await?;
         if let Some(refused) = checked.refusals().next() {
             bail!("{text}: {}", refused.message);
         }
@@ -70,7 +70,7 @@ impl Replica {
 
     /// The rows `select` answers asked anew, sorted.
     async fn rows(&self, select: &str) -> Result<Vec<String>> {
-        let checked = check(&self.analyzer, select);
+        let checked = check(&self.analyzer, &self.branch, select, &self.operator).await?;
         let mut rows = Vec::new();
         for form in dialog_notation::answer(&self.stack, &checked, &self.operator)
             .await
@@ -83,8 +83,8 @@ impl Replica {
     }
 
     /// `select`, kept current.
-    fn keep(&self, select: &str) -> Result<Standing> {
-        let checked = check(&self.analyzer, select);
+    async fn keep(&self, select: &str) -> Result<Standing> {
+        let checked = check(&self.analyzer, &self.branch, select, &self.operator).await?;
         if let Some(refused) = checked.refusals().next() {
             bail!("{select}: {}", refused.message);
         }
@@ -129,15 +129,15 @@ impl Random {
 async fn a_retracted_number_leaves_a_standing_recursion() -> Result<()> {
     for (kind, value) in [("integer", "2"), ("natural", "2"), ("float", "2.0")] {
         let mut replica = Replica::open(&format!(
-            "(claim (:n/w* {kind}) :app.n/w)
-(claim (:n/z* {kind}) :app.n/z)
-(claim (:n/next* entity) :app.n/next)
-(claim (:h/r* {kind}) :demo.h/r)
-(deduce (?t :h/r* ?x) (?t :n/w* ?x :in _))
-(deduce (?t :h/r* ?x) (?t :n/next* ?u :in _) (?u :h/r* ?x :in _) (?u :n/z* _ :in _))"
+            "(concept :n/w :the app.n/w :as {kind})
+(concept :n/z :the app.n/z :as {kind})
+(concept :n/next :the app.n/next :as entity)
+(concept :h/r :the demo.h/r :as {kind})
+(rule (deduce (?t :h/r* ?x)) (?t :n/w* ?x :in _))
+(rule (deduce (?t :h/r* ?x)) (?t :n/next* ?u :in _) (?u :h/r* ?x :in _) (?u :n/z* _ :in _))"
         ))
         .await?;
-        let mut kept = replica.keep(READ)?;
+        let mut kept = replica.keep(READ).await?;
         let mut held = Vec::new();
         replica.poll(&mut kept, &mut held).await?;
         let fact = format!("(n:3 :n/w* {value} :in :memory)");
@@ -168,38 +168,38 @@ async fn a_standing_recursion_of_numbers_holds_what_is_read_anew() -> Result<()>
             _ => value.to_string(),
         };
         let mut rules = vec![
-            "(deduce (?t :h/r* ?x) (?t :n/w* ?x :in _))".to_string(),
+            "(rule (deduce (?t :h/r* ?x)) (?t :n/w* ?x :in _))".to_string(),
             [
-                "(deduce (?t :h/r* ?x) (?t :n/next* ?u :in _) (?u :h/r* ?x :in _))",
-                "(deduce (?t :h/r* ?x) (?t :n/next* ?u :in _) (?u :h/r* ?x :in _) (?u :n/z* _ :in _))",
+                "(rule (deduce (?t :h/r* ?x)) (?t :n/next* ?u :in _) (?u :h/r* ?x :in _))",
+                "(rule (deduce (?t :h/r* ?x)) (?t :n/next* ?u :in _) (?u :h/r* ?x :in _) (?u :n/z* _ :in _))",
             ][random.below(2)]
             .to_string(),
         ];
         if random.below(2) == 0 {
             rules.push(format!(
-                "(deduce (?t :h/r* {}) (?t :n/v* {} :in _))",
+                "(rule (deduce (?t :h/r* {})) (?t :n/v* {} :in _))",
                 spell(3),
                 spell(1)
             ));
         }
         if random.below(3) == 0 {
             rules.push(format!(
-                "(deduce (?t :h/r* {}) (?t :n/z* _ :in _) (unless (?t :n/v* {} :in _)))",
+                "(rule (deduce (?t :h/r* {})) (?t :n/z* _ :in _) (unless (?t :n/v* {} :in _)))",
                 spell(4),
                 spell(1)
             ));
         }
         let text = format!(
-            "(claim (:n/w* {kind}) :app.n/w)
-(claim (:n/v* {kind}) :app.n/v)
-(claim (:n/z* {kind}) :app.n/z)
-(claim (:n/next* entity) :app.n/next)
-(claim (:h/r* {kind}) :demo.h/r)
+            "(concept :n/w :the app.n/w :as {kind})
+(concept :n/v :the app.n/v :as {kind})
+(concept :n/z :the app.n/z :as {kind})
+(concept :n/next :the app.n/next :as entity)
+(concept :h/r :the demo.h/r :as {kind})
 {}",
             rules.join("\n")
         );
         let mut replica = Replica::open(&text).await?;
-        let mut kept = replica.keep(READ)?;
+        let mut kept = replica.keep(READ).await?;
         let mut held = Vec::new();
         replica.poll(&mut kept, &mut held).await?;
         let mut facts: Vec<String> = Vec::new();

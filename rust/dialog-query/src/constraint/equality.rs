@@ -12,16 +12,17 @@
 use std::fmt;
 
 use crate::corpus::Type as ValueType;
-use crate::pattern::Pattern;
-use crate::planner::as_stored;
+use crate::pattern::{Made, Pattern};
 use crate::rule::types::TypeEnv;
 use crate::selection::Match;
-use crate::type_system::Type as Kind;
+use crate::type_system::{Primitive, Type as Kind};
 use crate::types::Any;
+use crate::unmade::ValueLimit;
 pub use crate::{
     Binding, Cardinality, Environment, EvaluationError, Field, Parameters, Requirement, Schema,
     Selection, Term, Value, try_stream,
 };
+use dialog_common::ConditionalSend;
 use std::fmt::Display;
 
 /// Cost for evaluating an equality constraint (simple comparison operation)
@@ -83,8 +84,7 @@ fn read(bound: Result<(), EvaluationError>) -> Result<bool, EvaluationError> {
 
 /// `value` read as a value of `kind`, the type of the variable an
 /// equality carries it into: through its lens where `kind` holds
-/// `value`'s own type (a `float:32` reads a peer's `0.1` as its own
-/// `0.1`), and only as the number it is where `kind` holds another
+/// `value`'s own type (a `natural:8` reads a peer's `300` as nothing), and only as the number it is where `kind` holds another
 /// number type, as a join of a read of one number type with a read of
 /// another matches by exact value (#1078): the float `3.0` is the
 /// integer `3`, the float `3.5` is no integer. `None` for a value
@@ -102,10 +102,24 @@ fn read_in(meet: &Kind, value: &Value) -> Option<Value> {
 /// the rule meets by value (#1078); then the number `into`'s type holds
 /// exactly (the float `3.0` into an integer is `3`), or none (the float
 /// `3.5` is no integer), as `Equality::holds` compares the two when both
-/// are bound. A constant `from` is read at planning (`read_literals`).
+/// are bound. A number written out is carried as the number it is, or not
+/// at all where `into`'s type does not hold it ([`Kind::holds_written`]):
+/// `?x = 1.5` gives a natural `?x` no value, and not `1`.
+///
+/// The operand of a quotient ([`Primitive::FRACTIONAL`]) is no join but the
+/// value read as a float, so a whole number is the float nearest it there,
+/// `9007199254740993` too, which no float holds exactly.
 fn propagated(from: &Term<Any>, into: &Term<Any>, value: Value) -> Option<Value> {
     match (from, into.kind()) {
+        (_, Some(Kind::Primitive(Primitive::FRACTIONAL)))
+            if matches!(value, Value::UnsignedInt(_) | Value::SignedInt(_)) =>
+        {
+            value.viewed_as(ValueType::Float)
+        }
         (Term::Variable { .. }, Some(kind)) if from.kind().is_some() => read_in(&kind, &value),
+        (Term::Constant(_), Some(kind)) if value.data_type().is_number() => {
+            kind.holds_written(&value)
+        }
         _ => Some(value),
     }
 }
@@ -117,25 +131,45 @@ impl Equality {
     /// holds where the equality binds the variable too. So a member of a
     /// record bound by an optional field is of a kind that may be absent,
     /// and the record is built without it where it is.
+    ///
+    /// The shapes of a variable are left out. They say what a read of it
+    /// elects among, while the equality itself decides what is equal to the
+    /// map or the list: one it builds, as for a head, is of the values it is
+    /// built from, whatever type a member is read through.
     pub(crate) fn typed(self, types: &TypeEnv) -> Self {
+        let equal = |pattern| Self::typed_as(pattern, types, Kind::without_shapes);
+        Self {
+            this: equal(self.this),
+            is: equal(self.is),
+        }
+    }
+
+    /// `pattern`, a side of an equality, with each variable that declares no
+    /// type of all that `types` infers of it, its shapes among it: what a
+    /// variable equal to `pattern` is read by.
+    pub(crate) fn typed_side(pattern: Pattern, types: &TypeEnv) -> Pattern {
+        Self::typed_as(pattern, types, Kind::clone)
+    }
+
+    /// `pattern` with each variable that declares no type of what `said`
+    /// makes of the one `types` infers.
+    fn typed_as(pattern: Pattern, types: &TypeEnv, said: impl Fn(&Kind) -> Kind) -> Pattern {
         let leaf = |term: &Term<Any>| match term.name().and_then(|name| types.get(name)) {
             Some(kind) if term.kind().is_none() => {
-                Term::typed_var(term.name().unwrap_or_default().to_string(), kind.clone())
+                let name = term.name().unwrap_or_default();
+                // Reads that round in different ways meet by value, so the
+                // equality carries the number as it is.
+                let kind = match types.reads_apart(name) {
+                    true => kind.reading_every_number(),
+                    false => said(kind),
+                };
+                Term::typed_var(name.to_string(), kind)
             }
             _ => term.clone(),
         };
-        // A member beside a read that rounds is the number the record holds,
-        // as a read of `any` gives it (`as_stored`).
-        let member = |term: &Term<Any>| match (term.name(), leaf(term).kind()) {
-            (Some(name), Some(kind)) if term.kind().is_none() && types.meets_number(name) => {
-                let kind = as_stored(None, &kind).unwrap_or(kind);
-                Term::typed_var(name.to_string(), kind)
-            }
-            _ => leaf(term),
-        };
         // A side that is one term is typed as it is; a map or a list is
         // rebuilt only where it holds a term to type.
-        let side = |pattern: Pattern| match pattern {
+        match pattern {
             Pattern::Term(term) => Pattern::Term(leaf(&term)),
             composite
                 if composite.terms().into_iter().any(|term| {
@@ -143,13 +177,9 @@ impl Equality {
                         && term.name().is_some_and(|name| types.get(name).is_some())
                 }) =>
             {
-                composite.map_terms(&member)
+                composite.map_terms(&leaf)
             }
             composite => composite,
-        };
-        Self {
-            this: side(self.this),
-            is: side(self.is),
         }
     }
 
@@ -170,11 +200,14 @@ impl Equality {
     /// compared as each was read ([`Self::holds`]), as a join of the two
     /// reads meets them: `4.3` read as `any` is not the natural `4` (#1081),
     /// and `!=`, the absence of this, keeps exactly the rows the join leaves
-    /// out. Two other values of variables of declared types, and two numbers
-    /// where one is read through a sized float, are compared through the meet of their types ([`Kind::intersect`]): one the meet
+    /// out. Two other values of variables of declared types are compared
+    /// through the meet of their types ([`Kind::intersect`]): one the meet
     /// does not read is no value of the joined variable, so it equals
     /// nothing.
     fn read_as_one(this: &Term<Any>, is: &Term<Any>, this_val: &Value, is_val: &Value) -> bool {
+        if this_val.data_type().is_number() && is_val.data_type().is_number() {
+            return Self::holds(this_val, is_val);
+        }
         let meet = match (this, is) {
             (Term::Variable { .. }, Term::Variable { .. }) => this
                 .kind()
@@ -182,9 +215,7 @@ impl Equality {
                 .and_then(|(this, is)| this.intersect(&is)),
             _ => None,
         };
-        let numbers = this_val.data_type().is_number() && is_val.data_type().is_number();
         match meet {
-            Some(meet) if numbers && meet.float_view().is_none() => Self::holds(this_val, is_val),
             Some(meet) => match (meet.view(this_val.clone()), meet.view(is_val.clone())) {
                 (Some(this_val), Some(is_val)) => Self::holds(&this_val, &is_val),
                 _ => false,
@@ -242,7 +273,11 @@ impl Equality {
     /// Returns `Some(cost)` if the constraint can be evaluated (at least one term is bound).
     /// Returns `None` if the constraint cannot be evaluated yet (neither term is bound).
     pub fn estimate(&self, env: &Environment) -> Option<usize> {
-        if self.this.is_bound(env) | self.is.is_bound(env) {
+        // A side that is only ever built, the set of what its parts
+        // are, is no way to bind its variables from the other side.
+        let ready = |side: &Pattern| side.is_bound(env) || !side.builds_only();
+        if (self.this.is_bound(env) | self.is.is_bound(env)) && ready(&self.this) && ready(&self.is)
+        {
             Some(EQUALITY_COST)
         } else {
             None
@@ -272,6 +307,16 @@ impl Equality {
     /// A stream of matches that satisfy the constraint, with any necessary
     /// variable bindings added through inference.
     pub fn evaluate<M: Selection>(self, selection: M) -> impl Selection {
+        self.evaluate_telling(selection, |_, _| {})
+    }
+
+    /// [`evaluate`](Self::evaluate), telling `outgrown` of each row left
+    /// out because a side is no value for the limit it would be past.
+    pub(crate) fn evaluate_telling<M: Selection>(
+        self,
+        selection: M,
+        outgrown: impl Fn(ValueLimit, &Match) + ConditionalSend,
+    ) -> impl Selection {
         try_stream! {
             for await candidate in selection {
                 let base = candidate?;
@@ -345,7 +390,7 @@ impl Equality {
                         }
                     }
                     (this, is) => {
-                        if let Some(extension) = Self::unify(base, this, is)? {
+                        if let Some(extension) = Self::unify(base, this, is, &outgrown)? {
                             yield extension;
                         }
                     }
@@ -360,8 +405,17 @@ impl Equality {
     /// with one, the other side takes it apart, binding its variables,
     /// and a value it does not match filters the row. A side that is
     /// bound to nothing has no value of any shape, so the row is
-    /// filtered. With neither, the equality has nothing to work with.
-    fn unify(base: Match, this: &Pattern, is: &Pattern) -> Result<Option<Match>, EvaluationError> {
+    /// filtered, also where the other side holds a blank and is no value. With neither, the equality has nothing to work with.
+    ///
+    /// A side past a limit is no value either. Where the other side is one,
+    /// the two are not equal, and nothing is left out. Where neither is,
+    /// the row would have held the value: `outgrown` is told.
+    fn unify(
+        base: Match,
+        this: &Pattern,
+        is: &Pattern,
+        outgrown: impl Fn(ValueLimit, &Match),
+    ) -> Result<Option<Match>, EvaluationError> {
         // A term absent in the row filters it, unless the term is of a
         // kind that may be absent: as a member of a map, the record is
         // built without it (see [`Pattern::build`]).
@@ -373,21 +427,29 @@ impl Equality {
         if absent(this) || absent(is) {
             return Ok(None);
         }
-        let (value, other) = match (this.build(&base), is.build(&base)) {
+        let (value, other) = match (this.make(&base)?, is.make(&base)?) {
             // Two numbers of one value are equal whatever types they
             // were read as (see [`Value::same_number`]); a pair of one
             // type compares as it did.
-            (Some(this_val), Some(is_val)) => {
+            (Made::Value(this_val), Made::Value(is_val)) => {
                 return Ok(Self::holds(&this_val, &is_val).then_some(base));
             }
-            (Some(value), None) => (value, is),
-            (None, Some(value)) => (value, this),
-            (None, None) => {
-                // A side whose variables all have values and which
-                // still is no value (a rest that is not a map) equals
+            (Made::Value(value), _) => (value, is),
+            (_, Made::Value(value)) => (value, this),
+            (Made::Outgrown(limit), _) | (_, Made::Outgrown(limit)) => {
+                outgrown(limit, &base);
+                return Ok(None);
+            }
+            (Made::Nothing, Made::Nothing) => {
+                // A side whose variables are all decided, each a value or
+                // missing, and which still is no value (a rest that is not
+                // a map, a missing value and no member of a map) equals
                 // nothing.
-                let environment = base.environment();
-                if this.is_bound(&environment) || is.is_bound(&environment) {
+                let decided = |side: &Pattern| {
+                    let mut terms = side.terms().into_iter();
+                    !side.has_blank() && terms.all(|term| base.lookup(term).is_ok())
+                };
+                if decided(this) || decided(is) {
                     return Ok(None);
                 }
                 return Err(EvaluationError::ConstraintViolation {
@@ -415,6 +477,35 @@ mod tests {
     use crate::corpus::Composite;
     use crate::corpus::Type as ValueType;
     use futures_util::TryStreamExt;
+
+    /// The operand of a quotient reads any whole number, as the float nearest
+    /// it (#2154), where a variable that is a float is joined with the exact
+    /// number only.
+    #[dialog_common::test]
+    async fn it_reads_a_whole_number_as_the_nearest_float_for_a_quotient()
+    -> Result<(), EvaluationError> {
+        let beyond = Value::UnsignedInt(9_007_199_254_740_993);
+        let nearest = Value::Float(9_007_199_254_740_992.0);
+        let natural = Term::typed_var("n", Kind::from(ValueType::UnsignedInt));
+        for (kind, carried) in [
+            (Kind::from(Primitive::FRACTIONAL), vec![nearest]),
+            (Kind::from(ValueType::Float), vec![]),
+        ] {
+            let read = Term::typed_var("read", kind);
+            let mut candidate = Match::new();
+            candidate.bind(&Term::var("n"), beyond.clone())?;
+            let rows: Vec<Match> = Equality::new(read.clone(), natural.clone())
+                .evaluate(candidate.seed())
+                .try_collect()
+                .await?;
+            let found = rows
+                .iter()
+                .map(|row| row.lookup(&read).and_then(|binding| binding.content()))
+                .collect::<Result<Vec<_>, _>>()?;
+            assert_eq!(found, carried);
+        }
+        Ok(())
+    }
 
     /// Two integer variables, one bound to a float a read of another
     /// number type gave it (#1078): the float is carried into the
@@ -445,6 +536,43 @@ mod tests {
                 carried.into_iter().collect::<Vec<_>>(),
                 "{float} into y"
             );
+        }
+        Ok(())
+    }
+
+    /// A side decided to be missing, alone or as an item of a list,
+    /// equals no composite, though its type admits absence and the other
+    /// side holds a blank and so is no value either. A side nothing
+    /// decided is still an error.
+    #[dialog_common::test]
+    async fn it_equates_a_missing_value_with_no_composite() -> Result<(), EvaluationError> {
+        let missing = Term::<Any>::typed_var("x", Kind::from(Primitive::ALL).optional());
+        let open =
+            Pattern::map([(Value::String("m".into()), Term::<Any>::blank())]).expect("a map");
+        let mut row = Match::new();
+        row.bind_absent(&missing)?;
+        for side in [
+            Pattern::from(missing.clone()),
+            Pattern::list([missing.clone()]),
+            Pattern::tuple([Term::Constant(Value::from(1u32)), missing.clone()]),
+            Pattern::map([(Value::String("n".into()), Pattern::tuple([missing.clone()]))])
+                .expect("a map"),
+        ] {
+            for equality in [
+                Equality::between(side.clone(), open.clone()),
+                Equality::between(open.clone(), side.clone()),
+            ] {
+                let evaluated = equality.clone().evaluate(row.clone().seed());
+                let rows: Vec<Match> = evaluated.try_collect().await?;
+                assert!(rows.is_empty(), "{equality}: {rows:?}");
+
+                let undecided = equality.evaluate(Match::new().seed());
+                let error = undecided.try_collect::<Vec<Match>>().await.err();
+                assert!(
+                    matches!(error, Some(EvaluationError::ConstraintViolation { .. })),
+                    "{side:?}: {error:?}"
+                );
+            }
         }
         Ok(())
     }

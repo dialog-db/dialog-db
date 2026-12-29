@@ -3,7 +3,7 @@
 //! [`print()`] writes each token of a tree where the mapping says it was,
 //! in the order the mapping says the parts were written. A node the
 //! mapping does not know is written the one way a printer writes it:
-//! the parts with no parameter name, then the named parts by parameter name, a space
+//! the parts, then the fields of its struct by name, a space
 //! between tokens.
 
 use crate::Syntax;
@@ -124,8 +124,8 @@ impl Printer<'_> {
     }
 
     /// A node, with the comments above it that stand after `label`, the
-    /// place of its label: the ones before it are written with the
-    /// parameter name.
+    /// place of the key it is under: the ones before it are written with the
+    /// key.
     fn part(&mut self, tree: &Syntax, path: &mut Path, key: bool, label: Option<Point>) {
         let note = self.written.note(path);
         let span = note.map(|note| note.span);
@@ -145,15 +145,34 @@ impl Printer<'_> {
         let mut told = 0;
         match tree {
             // `'x`, where it was written so: the reader's sugar for
-            // `(quote x)`.
+            // `(quote x)`. A backtick before a form likewise, its sugar
+            // for `(quasiquote form)`.
             Syntax::Application(_, operand)
-                if note.is_some_and(|note| note.spelling.as_deref() == Some("'"))
+                if note.is_some_and(|note| matches!(note.spelling.as_deref(), Some("'" | "`")))
                     && operand.items.len() == 1
                     && operand.terms.is_empty()
                     && said.is_empty() =>
             {
-                self.token(start, "'");
+                let mark = match note.and_then(|note| note.spelling.as_deref()) {
+                    Some("`") => "`",
+                    _ => "'",
+                };
+                self.token(start, mark);
                 self.tight = true;
+                path.push(Segment::Item(0));
+                self.node(&operand.items[0], path, false);
+                path.pop();
+            }
+            // `... form`, where it was written so or is no text at all:
+            // the reader's one node for `...` and the form it applies
+            // to. `...` written with nothing after it is written so.
+            Syntax::Application(_, operand)
+                if crate::pattern::rest_of(tree).is_some()
+                    && note.is_none_or(|note| {
+                        note.spelling.as_deref() == Some(crate::pattern::REST)
+                    }) =>
+            {
+                self.token(start, crate::pattern::REST);
                 path.push(Segment::Item(0));
                 self.node(&operand.items[0], path, false);
                 path.pop();
@@ -168,6 +187,13 @@ impl Printer<'_> {
                 let record = note
                     .and_then(|note| note.record.as_deref())
                     .filter(|_| operand.items.len() <= 1);
+                // A struct the mapping knows nothing of is written as one all
+                // the same: after the other parts, where there are any.
+                let struct_at = match operand.terms.is_empty() || record.is_some() {
+                    true => None,
+                    false if operand.items.len() > 1 => Some(operand.items.len()),
+                    false => Some(0),
+                };
                 if let Some(record) = record {
                     self.said(said, note, &mut told, Some(record.span.start), path);
                     for comment in &record.comments {
@@ -208,7 +234,10 @@ impl Printer<'_> {
                 }
                 let known = |at: Point| (at != nowhere).then_some(at);
                 let mut next = 0;
-                for slot in &slots {
+                for (written, slot) in slots.iter().enumerate() {
+                    if struct_at == Some(written) {
+                        self.token(None, "{");
+                    }
                     match slot {
                         Slot::Item { at, of } => {
                             path.push(Segment::Item(*at));
@@ -219,8 +248,8 @@ impl Printer<'_> {
                                 path.extend(at);
                             }
                             self.closing(closing, &mut next, starts);
-                            if let Some(of) = of {
-                                self.labelled("of", Some(*of), path, record.is_some());
+                            if of.is_some() || struct_at == Some(0) {
+                                self.keyed("of", *of, path);
                             }
                             self.part(&operand.items[*at], path, false, *of);
                             path.pop();
@@ -231,11 +260,14 @@ impl Printer<'_> {
                             }
                             path.push(Segment::Term(label.clone()));
                             self.closing(closing, &mut next, known(*at));
-                            self.labelled(label, known(*at), path, record.is_some());
+                            self.keyed(label, known(*at), path);
                             self.part(&operand.terms[label], path, false, known(*at));
                             path.pop();
                         }
                     }
+                }
+                if struct_at.is_some() {
+                    self.token(None, "}");
                 }
                 if let Some(record) = record {
                     for comment in &record.closing {
@@ -343,19 +375,14 @@ impl Printer<'_> {
         }
     }
 
-    /// A parameter name, after the comments of the part under it that stand
-    /// above the parameter name. The part writes the rest of them.
-    fn labelled(&mut self, label: &str, at: Option<Point>, path: &Path, record: bool) {
+    /// A key of a call's struct, after the comments of what is under it that
+    /// stand above the key. What is under it writes the rest of them.
+    fn keyed(&mut self, name: &str, at: Option<Point>, path: &Path) {
         if let (Some(at), Some(note)) = (at, self.written.note(path)) {
             for comment in note.comments.iter().filter(|comment| comment.at < at) {
                 self.comment(comment);
             }
         }
-        let key = if record {
-            format!(":{label}")
-        } else {
-            format!("{label}:")
-        };
-        self.token(at, &key);
+        self.token(at, &format!(":{name}"));
     }
 }

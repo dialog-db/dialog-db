@@ -5,40 +5,34 @@
 ; declared for it, which the chapter's listing leaves out.
 
 ; A grocery item's name.
-(claim (:grocery/name text)
-  {:the :demo.grocery/name :cardinality :one})
+(concept :grocery/name :the demo.grocery/name :as text)
 
 ; Whether it has been picked up.
-(claim (:grocery/done boolean)
-  {:the :demo.grocery/done :cardinality :one})
+(concept :grocery/done :the demo.grocery/done :as boolean)
 
 ; Labels. An item can have several.
-(claim (:grocery/tag* text)
-  {:the :demo.grocery/tag :cardinality :many})
+(concept :grocery/tag :the demo.grocery/tag :as text)
 
 ; Toggling an item. A command: sent, its entity is derived from what
 ; it says, and it wakes rules and is not kept.
-(claim (:grocery/toggle {:item entity})
-  {:the :demo.grocery/toggle})
+(concept :grocery/toggle :the demo.grocery/toggle :as {:item entity})
 
 ; An item of the list, as one record.
-(claim (:grocery/item {:name text :done boolean})
-  {:the :demo.grocery/item})
+(concept :grocery/item :the demo.grocery/item :as {:name text :done boolean})
 
 ; An item as a line of the list: its markup.
-(claim (:grocery/row {:html any})
-  {:the :demo.grocery/row})
+(concept :grocery/row :the demo.grocery/row :as {:html any})
 
 ; Something on the list.
-(concept (?item :grocery/item {:name ?name :done ?done})
+(rule (deduce (?item :grocery/item {:name ?name :done ?done}))
   (?item :grocery/name ?name :grocery/done ?done))
 
 ; Toggling an item flips whether it is done.
-(effect (_ :grocery/toggle! {:item ?item})
+(rule (_ :grocery/toggle! {:item ?item})
   @name :grocery/flip
 
   (?item :grocery/item {:done ?done})
-  (?done boolean/not ?flipped)
+  (?done boolean-not ?flipped)
   (assert (?item :grocery/done ?flipped)))
 
 ; An item as a line of the list.

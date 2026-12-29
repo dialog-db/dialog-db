@@ -38,7 +38,7 @@ impl Replica {
     }
 
     async fn write(&mut self, text: &str) -> Result<()> {
-        let checked = check(&self.analyzer, text);
+        let checked = check(&self.analyzer, &self.branch, text, &self.operator).await?;
         if let Some(refused) = checked.refusals().next() {
             bail!("{text}: {}", refused.message);
         }
@@ -49,7 +49,7 @@ impl Replica {
     /// The rows `select` answers asked anew, sorted.
     async fn rows(&self, select: &str) -> Result<Vec<String>> {
         let mut analyzer = self.analyzer.clone();
-        let checked = check(&analyzer, select);
+        let checked = check(&analyzer, &self.branch, select, &self.operator).await?;
         let applied = apply(&mut analyzer, &self.branch, &checked, &self.operator).await?;
         let mut rows = Vec::new();
         for form in applied.answers.forms {
@@ -60,8 +60,9 @@ impl Replica {
     }
 
     /// `select`, kept current.
-    fn keep(&self, select: &str) -> Result<Standing> {
-        let query = check(&self.analyzer, select)
+    async fn keep(&self, select: &str) -> Result<Standing> {
+        let query = check(&self.analyzer, &self.branch, select, &self.operator)
+            .await?
             .steps()
             .iter()
             .find_map(|step| match step {
@@ -152,22 +153,22 @@ async fn it_answers_a_recursion_over_derived_relations_in_every_order() -> Resul
                 .flat_map(|one| orders(&base).into_iter().map(move |two| (one.clone(), two)))
             {
                 programs.push(format!(
-                    "(claim (:n/w* natural) :app.n/w)
-                     (claim (:n/one natural) :app.n/one)
-                     (claim (:n/v* natural) :app.n/v)
-                     (claim (:h/i{many} natural) :demo.h/i)
-                     (claim (:h/j* natural) :demo.h/j)
-                     (claim (:h/r* natural) :demo.h/r)
-                     (deduce (?a :h/i{many} ?x) (?a :n/{weight} ?x) (?a :n/v* (option ?y)))
-                     (deduce (?a :h/j* ?x) (?a :n/w* ?x))
-                     (deduce (?a :h/r* ?x) {recursion})
-                     (deduce (?a :h/r* ?x) {base})"
+                    "(concept :n/w :the app.n/w :as natural)
+                     (concept :n/one :the app.n/one :as natural)
+                     (concept :n/v :the app.n/v :as natural)
+                     (concept :h/i :the demo.h/i :as natural)
+                     (concept :h/j :the demo.h/j :as natural)
+                     (concept :h/r :the demo.h/r :as natural)
+                     (rule (deduce (?a :h/i{many} ?x)) (?a :n/{weight} ?x) (?a :n/v* (option ?y)))
+                     (rule (deduce (?a :h/j* ?x)) (?a :n/w* ?x))
+                     (rule (deduce (?a :h/r* ?x)) {recursion})
+                     (rule (deduce (?a :h/r* ?x)) {base})"
                 ));
             }
         }
     }
     for program in programs {
-        let many = if program.contains(":h/i* natural") {
+        let many = if program.contains("(rule (deduce (?a :h/i* ") {
             "*"
         } else {
             ""
@@ -181,7 +182,7 @@ async fn it_answers_a_recursion_over_derived_relations_in_every_order() -> Resul
             .map(|premises| format!("(select {premises})"));
         let mut kept = Vec::new();
         for select in paired {
-            let standing = replica.keep(&select)?;
+            let standing = replica.keep(&select).await?;
             kept.push((select, standing, Vec::new()));
         }
         // Entities `:h/i` is written of, and ones it is derived of, among
@@ -227,9 +228,9 @@ async fn it_answers_the_entries_of_a_collection_whatever_keys_others_hold() -> R
     for keys in [["b", "a"], ["a", "b"]] {
         let [mine, other] = keys;
         let replica = Replica::open(&format!(
-            r#"(claim (:a/k* {{text text}}) :xyz.ka)
-               (claim (:a/b* text) :xyz.q/b)
-               (claim (:a/o text) :xyz.q/o)
+            r#"(concept :a/k :the xyz.ka :as {{text text}})
+               (concept :a/b :the xyz.q/b :as text)
+               (concept :a/o :the xyz.q/o :as text)
                (assert (x:2 :a/k* {{"{mine}" "t"}}))
                (assert (x:3 :a/k* {{"{other}" "t"}}))
                (assert (x:2 :a/b* "t"))
@@ -243,7 +244,7 @@ async fn it_answers_the_entries_of_a_collection_whatever_keys_others_hold() -> R
                 let rows = replica.rows(&select).await?;
                 assert_eq!(rows.len(), 1, "{keys:?} {select}: {rows:?}");
                 assert!(rows[0].contains("x:2"), "{keys:?} {select}: {rows:?}");
-                let mut kept = replica.keep(&select)?;
+                let mut kept = replica.keep(&select).await?;
                 let mut held = Vec::new();
                 replica.poll(&mut kept, &mut held).await?;
                 assert_eq!(held, rows, "live: {keys:?} {select}");

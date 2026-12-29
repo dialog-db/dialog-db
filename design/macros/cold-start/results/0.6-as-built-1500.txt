@@ -1,0 +1,120 @@
+%% 30 macros, 131553 bytes as debug text
+%% refused 0
+%% e1000 r1500 m30 none      cards                  trips   9 blocks   23 kB    890 ms      9
+%% e1000 r1500 m30 none      open                   trips  12 blocks   35 kB   1797 ms     12
+%% e1000 r1500 m30 none      check                  trips   4 blocks    5 kB    190 ms      4
+%% e1000 r1500 m30 none      check+cards            trips  10 blocks   25 kB    937 ms     10
+%% e1000 r1500 m30 none      check+open             trips  12 blocks   36 kB   1814 ms     12
+%% e1000 r1500 m30 none      check.deep+open        trips  13 blocks   37 kB   1938 ms     13
+%% e1000 r1500 m30 none      check.nest+cards       trips  10 blocks   25 kB    937 ms     10
+%% e1000 r1500 m30 none      check.nest+open        trips  12 blocks   36 kB   1814 ms     12
+%% 30 macros, 131553 bytes as debug text
+%% refused 0
+%% e1000 r1500 m30 broadband cards                  trips   6 blocks   61 kB   2278 ms    579
+%% e1000 r1500 m30 broadband open                   trips  10 blocks   73 kB   3185 ms    910
+%% e1000 r1500 m30 broadband check                  trips   4 blocks    5 kB    190 ms    338
+%% e1000 r1500 m30 broadband check+cards            trips   7 blocks   63 kB   2325 ms    674
+%% e1000 r1500 m30 broadband check+open             trips  10 blocks   74 kB   3202 ms   1011
+%% e1000 r1500 m30 broadband check.deep+open        trips  11 blocks   75 kB   3326 ms   1026
+%% e1000 r1500 m30 broadband check.nest+cards       trips   7 blocks   63 kB   2325 ms    681
+%% e1000 r1500 m30 broadband check.nest+open        trips  10 blocks   74 kB   3202 ms    952
+%% 30 macros, 131553 bytes as debug text
+%% refused 0
+%% e1000 r1500 m30 mobile    cards                  trips   6 blocks   61 kB   2278 ms   1893
+%% e1000 r1500 m30 mobile    open                   trips  10 blocks   73 kB   3185 ms   3085
+%% e1000 r1500 m30 mobile    check                  trips   4 blocks    5 kB    190 ms    880
+%% e1000 r1500 m30 mobile    check+cards            trips   7 blocks   63 kB   2325 ms   2155
+%% e1000 r1500 m30 mobile    check+open             trips  10 blocks   74 kB   3202 ms   2891
+%% e1000 r1500 m30 mobile    check.deep+open        trips  11 blocks   75 kB   3326 ms   3280
+%% e1000 r1500 m30 mobile    check.nest+cards       trips   7 blocks   63 kB   2325 ms   2155
+%% e1000 r1500 m30 mobile    check.nest+open        trips  10 blocks   74 kB   3202 ms   2891
+%% 300 macros, 1129193 bytes as debug text
+%% refused 0
+%% e1000 r1500 m300 none      cards                  trips   9 blocks   23 kB    894 ms      9
+%% e1000 r1500 m300 none      open                   trips  12 blocks   35 kB   1837 ms     12
+%% e1000 r1500 m300 none      check                  trips   4 blocks    5 kB    281 ms      4
+%% e1000 r1500 m300 none      check+cards            trips  10 blocks   25 kB   1028 ms     10
+%% e1000 r1500 m300 none      check+open             trips  12 blocks   36 kB   1905 ms     12
+%% e1000 r1500 m300 none      check.deep+open        trips  13 blocks   37 kB   1964 ms     13
+%% e1000 r1500 m300 none      check.nest+cards       trips  12 blocks   27 kB   1180 ms     12
+%% e1000 r1500 m300 none      check.nest+open        trips  14 blocks   38 kB   2057 ms     14
+%% 300 macros, 1129193 bytes as debug text
+%% refused 0
+%% e1000 r1500 m300 broadband cards                  trips   6 blocks   61 kB   2423 ms    591
+%% e1000 r1500 m300 broadband open                   trips  10 blocks   73 kB   3366 ms    931
+%% e1000 r1500 m300 broadband check                  trips   4 blocks    5 kB    281 ms    346
+%% e1000 r1500 m300 broadband check+cards            trips   7 blocks   63 kB   2557 ms    693
+%% e1000 r1500 m300 broadband check+open             trips  10 blocks   74 kB   3434 ms    954
+%% e1000 r1500 m300 broadband check.deep+open        trips  11 blocks   75 kB   3494 ms   1022
+%% e1000 r1500 m300 broadband check.nest+cards       trips   9 blocks   65 kB   2709 ms    867
+%% e1000 r1500 m300 broadband check.nest+open        trips  12 blocks   76 kB   3586 ms   1114
+%% 300 macros, 1129193 bytes as debug text
+%% refused 0
+%% e1000 r1500 m300 mobile    cards                  trips   6 blocks   61 kB   2423 ms   1945
+%% e1000 r1500 m300 mobile    open                   trips  10 blocks   73 kB   3366 ms   2959
+%% e1000 r1500 m300 mobile    check                  trips   4 blocks    5 kB    281 ms    918
+%% e1000 r1500 m300 mobile    check+cards            trips   7 blocks   63 kB   2557 ms   2251
+%% e1000 r1500 m300 mobile    check+open             trips  10 blocks   74 kB   3434 ms   2986
+%% e1000 r1500 m300 mobile    check.deep+open        trips  11 blocks   75 kB   3494 ms   3211
+%% e1000 r1500 m300 mobile    check.nest+cards       trips   9 blocks   65 kB   2709 ms   2715
+%% e1000 r1500 m300 mobile    check.nest+open        trips  12 blocks   76 kB   3586 ms   3450
+%% 30 macros, 131553 bytes as debug text
+%% refused 0
+%% e8000 r1500 m30 none      cards                  trips  10 blocks  133 kB   6097 ms     10
+%% e8000 r1500 m30 none      open                   trips  23 blocks  252 kB  12831 ms     23
+%% e8000 r1500 m30 none      check                  trips   4 blocks    5 kB    253 ms      4
+%% e8000 r1500 m30 none      check+cards            trips  11 blocks  135 kB   6135 ms     11
+%% e8000 r1500 m30 none      check+open             trips  24 blocks  254 kB  12869 ms     24
+%% e8000 r1500 m30 none      check.deep+open        trips  25 blocks  255 kB  12992 ms     25
+%% e8000 r1500 m30 none      check.nest+cards       trips  12 blocks  136 kB   6138 ms     12
+%% e8000 r1500 m30 none      check.nest+open        trips  25 blocks  255 kB  12872 ms     25
+%% 30 macros, 131553 bytes as debug text
+%% refused 0
+%% e8000 r1500 m30 broadband cards                  trips   7 blocks  171 kB   7485 ms   1010
+%% e8000 r1500 m30 broadband open                   trips  20 blocks  290 kB  14219 ms   2014
+%% e8000 r1500 m30 broadband check                  trips   4 blocks    5 kB    253 ms    343
+%% e8000 r1500 m30 broadband check+cards            trips   8 blocks  173 kB   7523 ms   1100
+%% e8000 r1500 m30 broadband check+open             trips  21 blocks  292 kB  14256 ms   2081
+%% e8000 r1500 m30 broadband check.deep+open        trips  22 blocks  293 kB  14380 ms   2168
+%% e8000 r1500 m30 broadband check.nest+cards       trips   9 blocks  174 kB   7526 ms   1201
+%% e8000 r1500 m30 broadband check.nest+open        trips  22 blocks  293 kB  14260 ms   2166
+%% 30 macros, 131553 bytes as debug text
+%% refused 0
+%% e8000 r1500 m30 mobile    cards                  trips   7 blocks  171 kB   7485 ms   4006
+%% e8000 r1500 m30 mobile    open                   trips  20 blocks  290 kB  14219 ms   7467
+%% e8000 r1500 m30 mobile    check                  trips   4 blocks    5 kB    253 ms    906
+%% e8000 r1500 m30 mobile    check+cards            trips   8 blocks  173 kB   7523 ms   4285
+%% e8000 r1500 m30 mobile    check+open             trips  21 blocks  292 kB  14256 ms   7683
+%% e8000 r1500 m30 mobile    check.deep+open        trips  22 blocks  293 kB  14380 ms   7948
+%% e8000 r1500 m30 mobile    check.nest+cards       trips   9 blocks  174 kB   7526 ms   4487
+%% e8000 r1500 m30 mobile    check.nest+open        trips  22 blocks  293 kB  14260 ms   7885
+%% 300 macros, 1129193 bytes as debug text
+%% refused 0
+%% e8000 r1500 m300 none      cards                  trips  10 blocks  133 kB   6098 ms     10
+%% e8000 r1500 m300 none      open                   trips  23 blocks  252 kB  12832 ms     23
+%% e8000 r1500 m300 none      check                  trips   4 blocks    5 kB    337 ms      4
+%% e8000 r1500 m300 none      check+cards            trips  11 blocks  135 kB   6219 ms     11
+%% e8000 r1500 m300 none      check+open             trips  24 blocks  254 kB  12953 ms     24
+%% e8000 r1500 m300 none      check.deep+open        trips  25 blocks  255 kB  13025 ms     25
+%% e8000 r1500 m300 none      check.nest+cards       trips  13 blocks  137 kB   6370 ms     13
+%% e8000 r1500 m300 none      check.nest+open        trips  26 blocks  256 kB  13104 ms     26
+%% 300 macros, 1129193 bytes as debug text
+%% refused 0
+%% e8000 r1500 m300 broadband cards                  trips   7 blocks  171 kB   7627 ms   1016
+%% e8000 r1500 m300 broadband open                   trips  20 blocks  290 kB  14361 ms   2023
+%% e8000 r1500 m300 broadband check                  trips   4 blocks    5 kB    337 ms    350
+%% e8000 r1500 m300 broadband check+cards            trips   8 blocks  173 kB   7748 ms   1118
+%% e8000 r1500 m300 broadband check+open             trips  21 blocks  292 kB  14482 ms   2105
+%% e8000 r1500 m300 broadband check.deep+open        trips  22 blocks  293 kB  14554 ms   2180
+%% e8000 r1500 m300 broadband check.nest+cards       trips  10 blocks  175 kB   7900 ms   1292
+%% e8000 r1500 m300 broadband check.nest+open        trips  23 blocks  294 kB  14633 ms   2277
+%% 300 macros, 1129193 bytes as debug text
+%% refused 0
+%% e8000 r1500 m300 mobile    cards                  trips   7 blocks  171 kB   7627 ms   4064
+%% e8000 r1500 m300 mobile    open                   trips  20 blocks  290 kB  14361 ms   7539
+%% e8000 r1500 m300 mobile    check                  trips   4 blocks    5 kB    337 ms    941
+%% e8000 r1500 m300 mobile    check+cards            trips   8 blocks  173 kB   7748 ms   4377
+%% e8000 r1500 m300 mobile    check+open             trips  21 blocks  292 kB  14482 ms   7776
+%% e8000 r1500 m300 mobile    check.deep+open        trips  22 blocks  293 kB  14554 ms   8057
+%% e8000 r1500 m300 mobile    check.nest+cards       trips  10 blocks  175 kB   7900 ms   4841
+%% e8000 r1500 m300 mobile    check.nest+open        trips  23 blocks  294 kB  14633 ms   8240
