@@ -236,6 +236,21 @@ static GET_LEDGER: std::sync::Mutex<Option<std::collections::HashMap<String, Get
 /// Record one `archive.get` outcome: `bytes` is `Some(len)` when the
 /// remote returned the block and `None` when it did not hold it.
 pub(crate) fn record_get(key: String, bytes: Option<usize>) {
+    // A tool, not for landing: which code asks for each block.
+    if std::env::var("TRACE_GETS").is_ok() {
+        let trace = std::backtrace::Backtrace::force_capture().to_string();
+        let frames: Vec<&str> = trace
+            .lines()
+            .map(str::trim)
+            .filter(|line| {
+                ["dialog_repository::", "dialog_query::", "dialog_notation::"]
+                    .iter()
+                    .any(|name| line.contains(name))
+                    || line.starts_with("at ") && line.contains("rust/dialog-")
+            })
+            .collect();
+        eprintln!("GOT {key} {bytes:?}\n{}\nENDGOT", frames.join("\n"));
+    }
     let mut ledger = GET_LEDGER.lock().expect("get ledger lock poisoned");
     let record = ledger.get_or_insert_default().entry(key).or_default();
     record.requests += 1;
