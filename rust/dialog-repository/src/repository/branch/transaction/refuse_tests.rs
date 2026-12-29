@@ -230,7 +230,7 @@ async fn it_refuses_a_rule_body_whose_spelling_does_not_plan() -> Result<()> {
             Err(CommitError::InvalidRule {
                 reason: RuleError::IllTyped { reason },
                 ..
-            }) if reason.contains("math/sum")
+            }) if reason.contains(r#"Required binding "of" can not be blank"#)
         ),
         "{refused:?}"
     );
@@ -400,7 +400,7 @@ fn unreadable() -> Result<[(&'static str, DeductiveRule); 3]> {
     let label = json!({ "the": "doc/label", "as": "text:" });
     Ok([
         (
-            "ill-typed",
+            "stored",
             reading(json!({ "n": { "the": "doc/n", "as": "natural:", "pick": "max" } }))?,
         ),
         (
@@ -431,6 +431,12 @@ async fn it_stores_no_rule_whose_body_does_not_read_back() -> Result<()> {
             .publish()
             .perform(&operator)
             .await;
+        if kind == "stored" {
+            refused?;
+            assert!(set_aside(&branch, &operator).await?.is_empty());
+            assert_eq!(DeductiveRule::restore(&rule.stored())?, rule);
+            continue;
+        }
         let Err(CommitError::InvalidRule {
             rule: named,
             reason,

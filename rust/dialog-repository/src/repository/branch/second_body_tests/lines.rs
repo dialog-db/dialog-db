@@ -340,7 +340,8 @@ async fn it_fires_a_withdrawn_rule_asserted_again_in_any_layer() -> Result<()> {
 }
 
 /// A rule held in an older format is withdrawn whole here once it is upgraded:
-/// neither its body nor a row that names it is left, under either entity.
+/// neither its body nor a row that names it is left, under either entity. The
+/// upgrade puts the rule in force, so an effect fires on what came meanwhile.
 #[dialog_common::test]
 async fn it_withdraws_a_rule_held_in_an_older_format_whole() -> Result<()> {
     let (session, peer) = test_session_with_peer().await;
@@ -352,12 +353,12 @@ async fn it_withdraws_a_rule_held_in_an_older_format_whole() -> Result<()> {
         let upgraded = branch.upgrade_rules().perform(&session).await?;
         assert_eq!(upgraded.reinstalled, [(earlier.clone(), entity.clone())]);
         branch.refresh(&session).await?;
-        assert_eq!(fired(&branch, &session, "Bob").await?, ["Bob"]);
+        assert_eq!(fired(&branch, &session, "Bob").await?, ["Alice", "Bob"]);
         withdraw(&branch, &session, tested).await?;
         for rule in [&entity, &earlier] {
             assert_eq!(left(&branch, &session, rule).await?, 0, "{tested:?}");
         }
-        assert_eq!(fired(&branch, &session, "Carol").await?, ["Bob"]);
+        assert_eq!(fired(&branch, &session, "Carol").await?, ["Alice", "Bob"]);
     }
     Ok(())
 }

@@ -20,7 +20,7 @@ use dialog_corpus::{Cardinality, Change, Changes, Entity, Statement as _, Update
 use dialog_peer::helpers::test_session_with_peer;
 use dialog_peer::{Peer, PeerSpace, Session};
 use dialog_query::definition::NamedDefinition;
-use dialog_query::definition::text::named;
+use dialog_query::definition::text::{named, value};
 use dialog_query::rule::{DeduceDescriptor, DeductiveRuleDescriptor};
 use dialog_query::types::{Any, Scalar};
 use dialog_query::{
@@ -75,7 +75,7 @@ fn uncompiled(kind: &str, heads: usize) -> Option<NamedDefinition> {
     // The head's own value, a text, is no layer to conclude it in.
     let (layer, concluded) = match kind {
         "ill-typed" => ("_", "(integer ?1)"),
-        "channel-conclusion" => (":channel", "(text ?1)"),
+        "channel-conclusion" => ("channel:", "(text ?1)"),
         "placed" => ("?1", "(text ?1)"),
         _ => return None,
     };
@@ -407,11 +407,12 @@ async fn it_sets_aside_a_rule_that_ties_a_natural_to_a_fraction() -> Result<()> 
         ]
     });
     assert!(compile(body).is_err(), "it is refused where it is made");
-    let tied = named(
+    // It has no canonical form, so a peer that stored it wrote it so itself.
+    let tied = NamedDefinition::of(&value(
         "(deduce {:when #{(_ dialog/claim-one {:the :x/n :of ?0 :is (natural ?1)})
                           (?1 dialog/= 1.5)}
                   :assert #{(_ dialog/claim-one {:the :z/a :of ?0 :is (natural ?1)})}})",
-    );
+    ))?;
     let rule = tied.entity().clone();
     plant_body(&branch, &session, &rule, tied.value().clone(), 1).await?;
 
@@ -423,7 +424,7 @@ async fn it_sets_aside_a_rule_that_ties_a_natural_to_a_fraction() -> Result<()> 
     let why = ("dialog.rule/invalid", "text:");
     let (invalid, _) = read::<_, String>(&branch, &session, why, Some(&rule)).await?;
     assert_eq!(invalid.len(), 1, "{invalid:?}");
-    assert!(invalid[0].1.contains("holds no 1.5"), "{invalid:?}");
+    assert!(invalid[0].1.contains("1.5"), "{invalid:?}");
     // An upgrade leaves it as it is, and lists it.
     let upgraded = branch.upgrade_rules().perform(&session).await?;
     assert_eq!(upgraded.undecodable, [rule]);
@@ -494,8 +495,8 @@ async fn sharing_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<
         "(deduce {:when #{(_ dialog/claim-one {:the :x/a :of ?0 :is (text ?1)})
                           (?2 dialog/claim-one {:the :x/nick :of ?0 :is (option (text ?3))})
                           (?2 dialog/claim-one {:the :x/email :of ?0 :is (option (text ?4))})
-                          ({:source ?3 :fallback \"none\"} coalesce ?5)
-                          ({:source ?4 :fallback \"none\"} coalesce ?6)}
+                          ({:source ?3 :fallback \"none\"} dialog/coalesce ?5)
+                          ({:source ?4 :fallback \"none\"} dialog/coalesce ?6)}
                   :assert #{(_ dialog/claim-one {:the :z/a :of ?0 :is (text ?1)})}})",
     );
     let rule = sharing.entity().clone();

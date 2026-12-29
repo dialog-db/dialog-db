@@ -1327,7 +1327,7 @@ mod tests {
                         read(var("value"), var("at")),
                         { "assert": "==", "where": { "this": var("at"), "is": named } },
                         { "assert": "==", "where": { "this": var("value"), "is": "control:" } },
-                        { "assert": "starts-with", "where": { "of": var("at"), "prefix": prefix } },
+                        { "assert": "starts-with", "where": { "of": var("at"), "prefix": { "text:": prefix } } },
                         { "assert": "coalesce", "where": { "source": var("at"), "fallback": "memory:", "is": named } },
                         // A bound is left as it is, whatever the rest.
                         { "assert": ">=", "where": { "of": var("at"), "with": "control:" } }

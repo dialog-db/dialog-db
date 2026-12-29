@@ -291,7 +291,9 @@ async fn it_stores_a_concepts_own_rule_on_a_filesystem_branch() -> Result<()> {
 /// in an earlier format is rewritten first, as `upgrade_rules` reads it.
 /// A body that is no rule here is named apart: a read through a chain
 /// of relations, which `upgrade_rules` reports unmapped, and a head
-/// typed past what its body binds (`head_type_tests`).
+/// typed past what its body binds (`head_type_tests`). So is a rule that no
+/// definition says: one that keeps the cases of a concept in the order they
+/// are ranked in.
 #[dialog_common::test]
 fn it_stores_every_rule_the_fixtures_hold_that_compiles() {
     let mut stored = Vec::new();
@@ -323,7 +325,6 @@ fn it_stores_every_rule_the_fixtures_hold_that_compiles() {
     assert_eq!(
         stored,
         [
-            "v0.4.0 flag_from_ranked_state",
             "v0.4.0 salary_from_bonus",
             "v0.4.0 state_from_raw",
             "v0.4.0 tag_from_label",
@@ -482,8 +483,10 @@ fn it_reads_no_stored_concept_application_as_an_attribute_read() {
 /// Every fixture body decodes to the rule it decoded to before rule
 /// bodies in the current formats were read strictly: the same entity,
 /// pinned here, so the same premises. The entities were re-pinned when a
-/// rule's head became a set of writes, which moved every rule's
-/// identity. The two that are no rule here are refused as they were.
+/// rule's head became a set of writes, and again when a rule was named by its
+/// definition, each of which moved every rule's identity. Three are no rule
+/// here: the two that were none before, and one that keeps ranked cases, which
+/// no definition says.
 #[dialog_common::test]
 fn every_fixture_body_decodes_to_the_rule_it_did() {
     let read: Vec<(String, Option<String>)> = fixture_bodies()
@@ -503,59 +506,56 @@ fn every_fixture_body_decodes_to_the_rule_it_did() {
     assert_eq!(
         read,
         vec![
-            (
-                "v0.4.0 flag_from_ranked_state".to_string(),
-                rule("rule:2M8F65Cfc9AKe7exwUt8UoiWQRGV2G5gxJNEJRu7URwC")
-            ),
+            ("v0.4.0 flag_from_ranked_state".to_string(), None),
             ("v0.4.0 reach_from_contact".to_string(), None),
             (
                 "v0.4.0 salary_from_bonus".to_string(),
-                rule("rule:6cS3NRUbv7QJpKXAushotqrWuzXVubcQRWSm439JZ2rL")
+                rule("deduce:1:2a8maWKb3mHxbWPxBrpjm2hDXfXHBCM7cBpk3Sa1Sytv")
             ),
             (
                 "v0.4.0 state_from_raw".to_string(),
-                rule("rule:E2necMg6qLwQtd2CZbFRZXvM7ZGMN2zhQeeY3aALBC4u")
+                rule("deduce:1:GfnMrcJybU2VCEGABkpvBbnqxuVjhS3Na2rhgxYA81pT")
             ),
             (
                 "v0.4.0 tag_from_label".to_string(),
-                rule("rule:5gzyoSpG86HjQSkewzdtBEJnXytk17932MjwKxA3sxey")
+                rule("deduce:1:ATTiMDjpnEZjConFDSJYQFJMwkC56krmK5ofiDWWwbfw")
             ),
             (
                 "v0.4.0 tagger".to_string(),
-                rule("rule:DGPt6dvG8xrnP6J3fykMBWEsqQvbzjCHNiX3G3FC1hpn")
+                rule("induce:1:5ZKbzpTxPEHWdjjUYxwcpSV6fUqgMDF18Y5pDwKYj4zf")
             ),
             (
                 "v0.4.0 top_from_salary".to_string(),
-                rule("rule:9PnTkX172pF6wLyfj3gbWcUrert2HiQ9fSTrJneX926M")
+                rule("deduce:1:D3MrXLTxdGjwLqWvRjSYVvYRiAC3exdse6fWrookuJVP")
             ),
             (
                 "main-120fba8 salary_from_bonus".to_string(),
-                rule("rule:6cS3NRUbv7QJpKXAushotqrWuzXVubcQRWSm439JZ2rL")
+                rule("deduce:1:2a8maWKb3mHxbWPxBrpjm2hDXfXHBCM7cBpk3Sa1Sytv")
             ),
             (
                 "main-120fba8 tagger".to_string(),
-                rule("rule:HxEN57EnFxuk2bCUhWCbZG23tdwfVjkRq8GepSLDQ8K2")
+                rule("induce:1:HiR9DPibjckV2A5C7TbWBi38AogBKhAoUNYjfyLrjU4t")
             ),
             ("main-f8f2655 text-into-integer".to_string(), None),
             (
                 "v0.5.0-optional optional_bound_again".to_string(),
-                rule("rule:4HspZESHZNr4hSQrUyTvjMy667DNTwyFxErUjea4DeJA")
+                rule("deduce:1:8paPZJsJh2ShRbn6r3yAXgx4zuyntsQkNBZFqTMMbVfp")
             ),
             (
                 "v0.5.0-optional optional_bound_once".to_string(),
-                rule("rule:9XSjTVSdiERCTHNUxGY6kn8oi1QtGWeaM9r4H4r16ekR")
+                rule("deduce:1:7U7VL8GnjLTXPJgUwRtAEcuFT7Dej5hBS6iPADMJ3qyH")
             ),
             (
                 "v0.5.0-optional optional_bound_once_induced".to_string(),
-                rule("rule:2cgrp63RzWRZccgSRvyTwMqjxdGk4g2ZEozNLrzGmUPc")
+                rule("induce:1:Eeg9T6gHz7gg5zVQiHbxbyxjrs6dHA5WeGwZbeWLcEWg")
             ),
             (
                 "v0.5.0-optional-blank optional_left_blank".to_string(),
-                rule("rule:9XSjTVSdiERCTHNUxGY6kn8oi1QtGWeaM9r4H4r16ekR")
+                rule("deduce:1:7U7VL8GnjLTXPJgUwRtAEcuFT7Dej5hBS6iPADMJ3qyH")
             ),
             (
                 "v0.5.0-optional-blank optional_left_blank_induced".to_string(),
-                rule("rule:2cgrp63RzWRZccgSRvyTwMqjxdGk4g2ZEozNLrzGmUPc")
+                rule("induce:1:Eeg9T6gHz7gg5zVQiHbxbyxjrs6dHA5WeGwZbeWLcEWg")
             ),
         ],
         "every fixture body decodes to the rule it did"

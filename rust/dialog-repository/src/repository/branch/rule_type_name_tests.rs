@@ -1688,11 +1688,9 @@ fn below_zero(attribute: Option<&str>, kind: Option<&str>) -> Result<DeductiveRu
 /// premise reads:
 ///
 /// - a variable typed `int` keeps -3;
-/// - a variable typed `uint` keeps -3 as well: the type a variable is
-///   given where an attribute premise binds it holds back no value the
-///   attribute holds (the release before named types read such a premise
-///   so too: its typed premises derive every value), so the comparison
-///   alone filters, and -3 is below zero;
+/// - a variable typed `uint` keeps nothing: a definition says the type at the
+///   read, `(natural ?0)`, which means there what it means anywhere, and no
+///   natural is below zero;
 /// - an attribute declared `natural:` reads naturals alone, and keeps
 ///   nothing.
 #[dialog_common::test]
@@ -1714,8 +1712,8 @@ async fn it_compiles_a_typed_variable_compared_below_zero() -> Result<()> {
     let uint = below_zero(None, Some("uint"))?;
     assert_eq!(
         derived_from(&session, &peer, &uint, &values).await?,
-        vec![Value::SignedInt(-3)],
-        "the variable's type holds back no value the attribute holds"
+        Vec::<Value>::new(),
+        "a read of naturals reads no -3"
     );
     let natural = below_zero(Some("natural:"), None)?;
     assert_eq!(

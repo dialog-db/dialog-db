@@ -1,4 +1,7 @@
-//! What stands beside the quotients of a rule for the engine alone.
+//! What stands beside the arithmetic of a rule for the engine alone.
+//!
+//! [`lower`](super::lower) gives a result that the rest of the rule reads a
+//! variable of its own, and compares the two by an equality.
 //!
 //! A quotient of the grammar divides floats, and by no zero. The engine's
 //! own divides two whole numbers as whole ones, so a rule the notation
@@ -11,7 +14,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::slice::from_ref;
 
 use super::error::{BuildError, Unsayable};
-use super::lower::QUOTIENT;
+use super::lower::{QUOTIENT, is_made};
 use crate::constraint::Constraint;
 use crate::corpus::Value;
 use crate::negation::Negation;
@@ -29,7 +32,8 @@ const IS: &str = "is";
 /// What is left out of a rule's premises, and what is said in its place.
 #[derive(Default)]
 pub(super) struct Divided {
-    /// What each variable that reads an operand as a float reads, by its name.
+    /// What each variable that reads an operand as a float reads, and what
+    /// each that takes a result is compared with, by its name.
     reads: BTreeMap<String, Term<Any>>,
     /// The premises left out, by their place.
     beside: BTreeSet<usize>,
@@ -46,7 +50,17 @@ impl Divided {
             .filter_map(|(at, premise)| Some((at, quotient(premise)?)))
             .collect();
         let mut divided = Divided::default();
-        if quotients.is_empty() {
+        let results: BTreeSet<String> = premises
+            .iter()
+            .filter_map(|premise| match premise {
+                Premise::Assert(Proposition::Formula(query)) => {
+                    let result = named(&query.parameters(), IS)?.to_string();
+                    is_made(&result).then_some(result)
+                }
+                _ => None,
+            })
+            .collect();
+        if quotients.is_empty() && results.is_empty() {
             return Ok(divided);
         }
         // In how many premises each variable stands.
@@ -70,6 +84,19 @@ impl Divided {
                 && stands.get(name) == Some(&(operands(name) + 1))
             {
                 divided.reads.insert(name.to_string(), read.clone());
+                divided.beside.insert(at);
+            }
+        }
+        for (at, premise) in premises.iter().enumerate() {
+            if let Premise::Assert(Proposition::Constraint(Constraint::Equality(held))) = premise
+                && let (Some(is), Some(made)) = (held.this.as_term(), held.is.as_term())
+                && let Some(name) = made.name()
+                && results.contains(name)
+                && !said.contains(name)
+                && is.name().is_some_and(|is| is != name)
+                && stands.get(name) == Some(&2)
+            {
+                divided.reads.insert(name.to_string(), is.clone());
                 divided.beside.insert(at);
             }
         }
@@ -113,7 +140,8 @@ impl Divided {
         self.beside.contains(&at)
     }
 
-    /// What the variable `name` reads, where it reads an operand as a float.
+    /// What the variable `name` reads, where it reads an operand as a float,
+    /// or is compared with, where it takes a result.
     pub(super) fn read(&self, name: &str) -> Option<&Term<Any>> {
         self.reads.get(name)
     }

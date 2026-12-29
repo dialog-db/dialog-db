@@ -460,8 +460,8 @@ async fn it_moves_every_body_of_a_rule_from_beside_one_that_stays_on_a_filesyste
 
 /// A rule reading `ping` and `pong` of one thing in one layer, whichever
 /// it is: the two slots are bound to `?layer`, which nothing else reads.
-fn pinged_in_one_layer() -> Result<DeductiveRule> {
-    let rule: DeductiveRuleDescriptor = serde_json::from_value(serde_json::json!({
+fn pinged_in_one_layer() -> Result<DeductiveRuleDescriptor> {
+    Ok(serde_json::from_value(serde_json::json!({
         "deduce": { "with": {
             "seen": { "the": "log/seen", "as": "entity:" },
             "heard": { "the": "log/heard", "as": "entity:" }
@@ -479,8 +479,7 @@ fn pinged_in_one_layer() -> Result<DeductiveRule> {
                 "b": { "?": { "name": "layer" } }
             }
         }]
-    }))?;
-    Ok(rule.compile()?)
+    }))?)
 }
 
 /// The claim that `of` has `the` as `is`, written into the primary
@@ -522,10 +521,10 @@ async fn derived<S: PeerSpace>(
 
 /// A rule whose two layer slots are bound to one variable nothing else
 /// reads pairs a `ping` and a `pong` held in one layer, and not one held
-/// in the primary with one held in `session:`. The premises the compiled
-/// rule runs, laid over the stack as a rule of their own, derive what
-/// the rule read back from its body derives: nothing runs that is not
-/// stored.
+/// in the primary with one held in `session:`. No definition says a layer
+/// that nothing else reads, so the rule is refused where it is stored, and
+/// runs only laid over a read. The premises it runs, laid as a rule of their
+/// own, derive what the rule read back from its body derives.
 async fn one_layer_scenario<S: PeerSpace>(
     session: &Peer<S, Session>,
     peer: &Peer<S>,
@@ -551,12 +550,19 @@ async fn one_layer_scenario<S: PeerSpace>(
         .perform(session)
         .await?;
 
-    let rule = pinged_in_one_layer()?;
-    let running = DeductiveRule::new(
+    let refused = pinged_in_one_layer()?.compile();
+    assert!(
+        matches!(&refused, Err(TypeError::NoDefinition { why, .. })
+            if why.to_string().contains("binds no variable to the layer")),
+        "{refused:?}"
+    );
+    let rule = pinged_in_one_layer()?.compile_unstored()?;
+    let running = DeductiveRule::unstored(
         rule.conclusion().clone(),
         rule.analysis().premises().cloned().collect(),
     )?;
-    let stored = DeductiveRule::decode(&rule.encode()).map_err(anyhow::Error::msg)?;
+    let stored = DeductiveRule::read_unstored(&rule.encode())
+        .ok_or_else(|| anyhow::anyhow!("a body this release reads"))?;
     let mut expected = vec![together, primary];
     expected.sort();
     assert_eq!(
@@ -1144,8 +1150,9 @@ async fn concluded<S: PeerSpace>(
 /// refused (`BodyError::IllTyped`), and nothing derives from it.
 ///
 /// Two fields in different layers are two cells, and the rule answers each
-/// from its own. One of them in a channel makes the rule no rule: laid over
-/// the query by its caller it is refused, `EvaluationError::RefusedRule`
+/// from its own. One of them in a channel makes the rule no rule: it has no
+/// definition to be stored by, and laid over the query by its caller it is
+/// refused, `EvaluationError::RefusedRule`
 /// (`channel-conclusion`), before the read is asked.
 async fn twice_headed_scenario<S: PeerSpace>(
     session: &Peer<S, Session>,
@@ -1198,8 +1205,18 @@ async fn twice_headed_scenario<S: PeerSpace>(
                 );
                 continue;
             }
-            let rule = descriptor.compile()?;
-            let stored = DeductiveRule::decode(&rule.encode()).map_err(anyhow::Error::msg)?;
+            let compiled = descriptor.clone().compile();
+            if layers.contains(&Some("channel:")) {
+                assert!(
+                    matches!(&compiled, Err(TypeError::NoDefinition { .. })),
+                    "{layers:?} {names:?}: {compiled:?}"
+                );
+            } else {
+                compiled?;
+            }
+            let rule = descriptor.compile_unstored()?;
+            let stored = DeductiveRule::read_unstored(&rule.encode())
+                .ok_or_else(|| anyhow::anyhow!("a body this release reads"))?;
             for (read, rule) in [("written", &rule), ("stored", &stored)] {
                 let answered = concluded(&stack, session, rule).await;
                 if layers.contains(&Some("channel:")) {

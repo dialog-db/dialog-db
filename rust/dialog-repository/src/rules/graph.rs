@@ -1117,7 +1117,10 @@ mod tests {
             names.reads().cloned().collect::<HashSet<_>>()
         };
         for body in bodies {
-            let rule = rule(body.clone()).with_context(|| body.to_string())?;
+            // No definition says a relation that is a variable, so such a rule
+            // is only laid over a read.
+            let rule: DeductiveRuleDescriptor = serde_json::from_value(body.clone())?;
+            let rule = (rule.compile_unstored()).with_context(|| body.to_string())?;
             let read = ProgramAnalysis::reads(&rule, &|_| true, &|_| true, &|_| false);
             let nodes: HashSet<Entity> = read.iter().map(ProgramAnalysis::node).collect();
             let known = HashSet::from_iter(["on:x/n".parse::<Entity>()?]);
@@ -1134,9 +1137,23 @@ mod tests {
     fn it_follows_rules_that_wait() -> Result<()> {
         let needs = |rule: DeductiveRule, need: &str| rule.needing(vec![need.to_string()]);
         let turn = copy(&relation("x/v"), &relation("y/w"))?;
-        let back = needs(copy(&relation("y/w"), &relation("x/v"))?, "q/e")?;
-        let next = needs(copy(&relation("q/e"), &relation("x/n"))?, "q/d")?;
-        let first = copy(&relation("q/d"), &relation("x/n"))?;
+        // A rule needs what it folds, which it reads, and nothing else.
+        let waiting = |to: &str, from: &str, need: &str| -> Result<DeductiveRule> {
+            let read = |the: &str, is: serde_json::Value| {
+                json!({
+                    "assert": { "with": { "value": relation(the) } },
+                    "where": { "this": var("this"), "value": is }
+                })
+            };
+            let body = json!({
+                "deduce": { "with": { "v": relation(to) } },
+                "when": [read(from, var("v")), read(need, json!({ "?": {} }))]
+            });
+            Ok(needs(rule(body)?, need)?)
+        };
+        let back = waiting("y/w", "x/v", "dialog.n.f.e/v")?;
+        let next = waiting("dialog.n.f.e/v", "x/n", "dialog.n.f.d/v")?;
+        let first = copy(&relation("dialog.n.f.d/v"), &relation("x/n"))?;
         let held = graph(&[&turn, &back, &next]);
         assert!(may_recur(&[held], from_ref(&first)));
         let held = graph(&[&turn, &next]);

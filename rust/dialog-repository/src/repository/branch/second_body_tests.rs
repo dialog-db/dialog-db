@@ -102,11 +102,12 @@ fn another(other: Other, n: u8) -> Result<Value> {
         Other::Garbage => Composite::tuple(["no rule".to_string().into()])?.into(),
         Other::Rule => {
             let domain = char::from(b'a' + n % 26);
-            deducing(
-                &format!("{domain}{n}/name"),
-                &format!("{domain}{n}.of/name"),
-            )?
-            .stored()
+            let (to, from) = (format!("{domain}{n}/name"), format!("{domain}{n}.of/name"));
+            // One that deduces is read before one that induces.
+            match n % 2 {
+                0 => deducing(&to, &from)?.stored(),
+                _ => inducing(&to, &from)?.stored(),
+            }
         }
         Other::Newer if n % 2 == 0 => {
             Value::Bytes(serde_ipld_dagcbor::to_vec(&BTreeMap::from([(
@@ -178,7 +179,7 @@ async fn placed<S: PeerSpace>(
             return Ok(body);
         }
     }
-    anyhow::bail!("no body of 32 is read {place:?} the rule's own")
+    anyhow::bail!("no body of 32 is read {place:?} the rule's own: {other:?}")
 }
 
 /// The names a query's rows hold, sorted.

@@ -645,17 +645,17 @@ fn it_identifies_a_release_rule_binding_an_optional_field_as_this_release_does()
         (
             "optional_bound_once",
             bound_once()?.this(),
-            "rule:9XSjTVSdiERCTHNUxGY6kn8oi1QtGWeaM9r4H4r16ekR",
+            "deduce:1:7U7VL8GnjLTXPJgUwRtAEcuFT7Dej5hBS6iPADMJ3qyH",
         ),
         (
             "optional_bound_again",
             bound_again()?.this(),
-            "rule:4HspZESHZNr4hSQrUyTvjMy667DNTwyFxErUjea4DeJA",
+            "deduce:1:8paPZJsJh2ShRbn6r3yAXgx4zuyntsQkNBZFqTMMbVfp",
         ),
         (
             "optional_bound_once_induced",
             bound_once_induced()?.this(),
-            "rule:2cgrp63RzWRZccgSRvyTwMqjxdGk4g2ZEozNLrzGmUPc",
+            "induce:1:Eeg9T6gHz7gg5zVQiHbxbyxjrs6dHA5WeGwZbeWLcEWg",
         ),
     ];
     assert_eq!(

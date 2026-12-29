@@ -181,7 +181,7 @@ async fn it_asks_for_the_block_of_a_rule_beside_its_body() -> Result<()> {
     }
     for thing in 0..THINGS {
         for the in ["n/start", "n/more"] {
-            let of = format!("thing:{thing}").parse()?;
+            let of = format!("doc:{thing}").parse()?;
             facts.push((the.parse()?, of, Value::from(0u128)));
         }
     }

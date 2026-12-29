@@ -1189,6 +1189,8 @@ fn it_ties_a_result_once() -> anyhow::Result<()> {
     for when in [
         format!("{read} {sum}"),
         format!("{read} {sum} (?2 dialog/= ?3)"),
+        format!("{read} {sum} {beside}"),
+        twice,
     ] {
         let first = Definition::try_from(&deduced(&concluding(&when, "?2")))?;
         let again = Definition::try_from(&rule(&first))?;

@@ -1707,6 +1707,15 @@ impl Body {
     }
 }
 
+/// Whether `name` is one that lowering made for a variable the definition does
+/// not have.
+pub(super) fn is_made(name: &str) -> bool {
+    let number = name
+        .strip_prefix("?[")
+        .and_then(|name| name.strip_suffix(']'));
+    number.is_some_and(|number| number.bytes().all(|byte| byte.is_ascii_digit()))
+}
+
 /// The name the engine knows the definition's variable `name` by: none the
 /// engine makes itself starts so.
 fn named(name: &str) -> String {

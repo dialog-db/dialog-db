@@ -1683,6 +1683,15 @@ async fn needing_rename_scenario<S: PeerSpace>(
 ) -> Result<()> {
     let repo = test_repo(operator, peer).await;
     let branch = repo.branch("main").open().perform(operator).await?;
+    // A rule needs what it reads.
+    let reading = |mut rule: serde_json::Value| -> Result<serde_json::Value> {
+        let when = rule["when"].as_array_mut().context("the premises")?;
+        when.push(serde_json::json!({
+            "assert": { "with": { "folded": { "the": "dialog.n.f.d/v", "as": "text:" } } },
+            "where": { "this": { "?": { "name": "this" } }, "folded": { "?": {} } }
+        }));
+        Ok(rule)
+    };
     let needing = || -> Result<Vec<Decoded>> {
         let needs = || vec!["dialog.n.f.d/v".to_string()];
         let label = Label {
@@ -1692,9 +1701,13 @@ async fn needing_rename_scenario<S: PeerSpace>(
         for rule in loopback_rules("channel:")?.into_iter().skip(1).take(3) {
             match rule {
                 Decoded::Deductive(rule) => {
+                    let rule = reading(serde_json::to_value(rule.descriptor())?)?;
+                    let rule: DeductiveRule = serde_json::from_value(rule)?;
                     rules.push(Decoded::Deductive(rule.needing(needs())?));
                 }
                 Decoded::Inductive(rule) => {
+                    let rule = reading(serde_json::to_value(rule.descriptor())?)?;
+                    let rule: InductiveRule = serde_json::from_value(rule)?;
                     let rule = rule.needing(needs())?;
                     rules.push(Decoded::Inductive(rule.clone().labeled(label.clone())?));
                     rules.push(Decoded::Inductive(rule));
