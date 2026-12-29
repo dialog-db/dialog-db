@@ -1,0 +1,28 @@
+# One question, one place
+
+The maintainer, 2026-12-29: "Notation should leverage engine not recreate
+it's stuff also duplicate logic is not cool, we should be reusing or
+refactoring into shared logic."
+
+Of 60 closed bugs traced to their cause, 28 came from one question answered
+differently in two places (#2476). A fix corrects one copy and the other
+goes on being wrong.
+
+- **Before you write code that decides something** (what a save replaces,
+  whether two values are the same, whether a value fits a type, which claim
+  wins, whether a part may be missing), find who decides it today and call
+  that. If it can't be called from where you are, move it to where both can
+  reach it, in the same change.
+- **The notation asks the engine.** What a type is, what a rule answers and
+  what is safe to run is decided in `dialog-query`. `dialog-notation` turns
+  text into what the engine takes and words the engine's refusals for the
+  person who wrote the text. It has no inference, evaluator or lowering of
+  its own beside the engine's.
+- **A bug that comes from two answers is cured by removing one,** not by
+  making the second agree. Where that is too much for the change at hand,
+  say so in the pull request and add the pair to #2476.
+- A faster way to the same answer is allowed where a measurement asks for
+  it. A test then compares it with the plain way over generated input.
+
+A reviewer sends back a change that adds a second place. Copies that were
+there before are on #2476 and hold no other change.
