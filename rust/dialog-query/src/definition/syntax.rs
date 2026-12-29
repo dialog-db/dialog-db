@@ -23,7 +23,7 @@
 //! A peer can write an index entry a rule does not bear out, so a reader
 //! compares what is stored with [`SyntaxRule::facts`].
 
-use super::named::{NamedDefinition, NamedError};
+use super::named::{NamedDefinition, NamedError, SIZE};
 use super::word::word;
 use super::{
     CanonicalError, Deduce, Definition, Fact, Gathered, Items, Member, Premise, Shape, Term, The,
@@ -226,15 +226,45 @@ fn relation(the: &The) -> Option<&Relation> {
     }
 }
 
+impl Definition {
+    /// Whether the rule is about syntax, of any version: it reads a form or
+    /// says what one comes to. Every other rule is run over facts.
+    pub fn is_about_syntax(&self) -> bool {
+        let Definition::Deduce(Deduce {
+            when,
+            assert,
+            names,
+        }) = self
+        else {
+            return false;
+        };
+        let read = |member: &Member| {
+            member.premises().iter().any(|premise| match premise {
+                Premise::Fact(Fact { the, .. }) | Premise::Gathered(Gathered { the, .. }) => {
+                    relation(the).is_some_and(of_syntax)
+                }
+                _ => false,
+            })
+        };
+        let concluded = |write: &Write| matches!(&write.the, The::Relation(the) if CONCLUDED.contains(&the.as_str()));
+        !names.is_empty() || when.iter().any(read) || assert.iter().any(concluded)
+    }
+}
+
 impl SyntaxRule {
     /// `definition` as a branch stores it, where it is about syntax.
     pub fn new(definition: &Definition) -> Result<SyntaxRule, SyntaxRuleError> {
-        Self::of(definition.named()?)
+        let named = definition.named()?;
+        let size = named.size();
+        if size > SIZE {
+            return Err(CanonicalError::Large { size }.into());
+        }
+        Self::of(named)
     }
 
     /// The rule stored as `value` under `entity`. Both may come from anyone.
     pub fn read(entity: &Entity, value: &Value) -> Result<SyntaxRule, SyntaxRuleError> {
-        Self::of(NamedDefinition::read(entity, value)?)
+        Self::of(NamedDefinition::read_canonical(entity, value)?)
     }
 
     fn of(named: NamedDefinition) -> Result<SyntaxRule, SyntaxRuleError> {
@@ -246,8 +276,11 @@ impl SyntaxRule {
         let mut reads = BTreeSet::new();
         let mut denies = BTreeSet::new();
         let mut opens = BTreeSet::new();
-        for member in when {
-            let (Member::Holds(premise) | Member::Unless(premise)) = member;
+        let said = when.iter().flat_map(|member| {
+            let premises = member.premises().iter();
+            premises.map(move |premise| (member, premise))
+        });
+        for (member, premise) in said {
             let (the, is) = match premise {
                 Premise::Fact(Fact { the, is, .. }) => (the, Some(is)),
                 Premise::Gathered(Gathered { the, .. }) => (the, None),

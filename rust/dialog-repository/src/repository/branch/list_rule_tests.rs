@@ -15,7 +15,9 @@ use dialog_peer::{Peer, PeerSpace, Session};
 use dialog_query::concept::query::ConceptQuery;
 use dialog_query::query::Output as _;
 use dialog_query::rule::DeductiveRuleDescriptor;
-use dialog_query::{AttributeStatement, Cardinality, DeductiveRule, Parameters, Relation, Term};
+use dialog_query::{
+    AttributeStatement, Cardinality, DeductiveRule, Parameters, Relation, Term, TypeError,
+};
 use ipld_core::ipld::Ipld;
 use serde_json::json;
 
@@ -50,7 +52,8 @@ const MEMBERS: [&str; 13] = [
     "tuple", "list", "symbol",
 ];
 
-const SAID: [Said; 4] = [Said::Pattern, Said::Declared, Said::Typed, Said::TypedAny];
+/// Where a rule that is stored says it.
+const STORED: [Said; 1] = [Said::Pattern];
 
 /// `note/heading(this) = h`, where `note/payload` of `this` is a value of
 /// `kind`, `tuple` or `list`, as `said`: `h` is its first item where a
@@ -150,8 +153,26 @@ async fn seed<S: PeerSpace>(branch: &Branch, session: &Peer<S, Session>) -> Resu
     Ok(())
 }
 
+/// A definition has a word for each only in a pattern: a rule that says it in
+/// a type is refused where it is compiled, and names what it writes.
+#[dialog_common::test]
+fn it_refuses_a_rule_that_types_what_it_reads_as_a_tuple_or_a_list() {
+    for said in [Said::Declared, Said::Typed, Said::TypedAny] {
+        for kind in ["tuple", "list"] {
+            let refused = taking(kind, said).expect_err("no word for the type");
+            assert!(
+                matches!(
+                    refused.downcast_ref(),
+                    Some(TypeError::NoDefinition { rule, .. }) if rule.contains("note/heading")
+                ),
+                "{said:?} {kind}: {refused:?}"
+            );
+        }
+    }
+}
+
 async fn apart<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
-    for (said, kind) in SAID
+    for (said, kind) in STORED
         .into_iter()
         .flat_map(|said| ["tuple", "list"].map(|kind| (said, kind)))
     {
@@ -274,7 +295,7 @@ async fn arrives_as<S: PeerSpace>(
 }
 
 async fn arrived<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
-    for said in SAID {
+    for said in STORED {
         arrived_saying(session, peer, said)
             .await
             .with_context(|| format!("{said:?}"))?;
@@ -298,15 +319,16 @@ async fn arrived_saying<S: PeerSpace>(
         "it reads as a list's"
     );
 
+    let earlier = rule.earlier_identity();
     let repo = test_repo(session, peer).await;
     let seeded = repo.branch("main").open().perform(session).await?;
     seed(&seeded, session).await?;
-    let branch = arrives_as(&repo, session, peer, &rule, &rule.this(), &body).await?;
+    let branch = arrives_as(&repo, session, peer, &rule, &earlier, &body).await?;
     let before = branch.revision();
     for upgraded in [false, true] {
         if upgraded {
             let report = branch.migrate().perform(session).await?.rules;
-            assert_eq!(report.undecodable, vec![rule.this()], "{report:?}");
+            assert_eq!(report.undecodable, vec![earlier.clone()], "{report:?}");
             assert!(report.reinstalled.is_empty(), "{report:?}");
             assert_eq!(branch.revision(), before, "nothing is written");
         }
@@ -321,9 +343,13 @@ async fn arrived_saying<S: PeerSpace>(
             .into_iter()
             .map(|(of, _)| of)
             .collect();
-        assert_eq!(invalid, vec![rule.this()], "upgraded {upgraded}: reported");
         assert_eq!(
-            sources(&repo, session, &rule.this()).await?,
+            invalid,
+            vec![earlier.clone()],
+            "upgraded {upgraded}: reported"
+        );
+        assert_eq!(
+            sources(&repo, session, &earlier).await?,
             vec![Value::Bytes(body.clone())],
             "upgraded {upgraded}: the body is left as it is"
         );

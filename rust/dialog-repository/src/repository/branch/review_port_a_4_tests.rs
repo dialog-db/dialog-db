@@ -32,7 +32,8 @@ use dialog_query::attribute::Relation as QueryRelation;
 use dialog_query::concept::query::ConceptQuery;
 use dialog_query::query::{Output as _, PremiseQuery, PremiseRow};
 use dialog_query::{
-    AttributeQuery, DeductiveRule, InductiveRule, Parameters, Premise, Proposition, Term,
+    AttributeQuery, DeductiveRule, DeductiveRuleDescriptor, InductiveRule, Parameters, Premise,
+    Proposition, Term,
 };
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -600,6 +601,7 @@ async fn stored_earlier<S: PeerSpace>(
     operator: &Peer<S, Session>,
     peer: &Peer<S>,
     rule: &DeductiveRule,
+    body: Vec<u8>,
 ) -> Result<Entity> {
     let scratch = test_repo(operator, peer).await;
     let scratch = scratch.branch("main").open().perform(operator).await?;
@@ -609,10 +611,14 @@ async fn stored_earlier<S: PeerSpace>(
     let before = Entity::new()?;
     let mut changes = Changes::new();
     for fact in rule_facts(&scratch, operator, &rule.this()).await? {
+        let is = match fact.the.to_string().as_str() {
+            "dialog.rule/source" => Value::Bytes(body.clone()),
+            _ => fact.is,
+        };
         dialog_query::AttributeStatement {
             the: dialog_query::Relation::from(fact.the),
             of: before.clone(),
-            is: fact.is,
+            is,
             cardinality: Some(dialog_query::Cardinality::Many),
         }
         .assert(&mut changes);
@@ -626,7 +632,9 @@ async fn stored_earlier<S: PeerSpace>(
 /// its identity: the upgrade completes, both valid rules answer, and the
 /// three are listed in `set_aside`, reported under `dialog.rule/error`
 /// with their reasons, answer nothing, and are retracted by their
-/// authors, after which none is reported.
+/// authors, after which none is reported. The channel-concluding one has no
+/// definition, so it is left as it is, in `undecodable`, and reported as a
+/// rule that cannot be stored.
 async fn upgrade_mix_scenario<S: PeerSpace>(
     operator: &Peer<S, Session>,
     peer: &Peer<S>,
@@ -636,25 +644,35 @@ async fn upgrade_mix_scenario<S: PeerSpace>(
     let body = deducing("mail/body", "doc/title")?;
     let report = deducing(REPORT, "doc/title")?;
     let into_text = placed(serde_json::json!({ "?": { "name": "text" } }), "mail/note")?;
-    let into_channel = placed("channel:".into(), "mail/sent")?;
-    for rule in [&subject, &body, &report, &into_text, &into_channel] {
-        stored_earlier(&branch, operator, peer, rule).await?;
+    for rule in [&subject, &body, &report, &into_text] {
+        stored_earlier(&branch, operator, peer, rule, rule.encode()).await?;
     }
+    let descriptor: DeductiveRuleDescriptor = serde_json::from_value(serde_json::json!({
+        "deduce": { "with": { "text": { "the": "mail/sent", "as": "text:", "in": "channel:" } } },
+        "when": [reading("doc/title")]
+    }))?;
+    let into_channel = descriptor.compile_unstored()?.encode();
+    let into_channel = stored_earlier(&branch, operator, peer, &into_text, into_channel).await?;
     branch.refresh(operator).await?;
 
     let upgraded = branch.migrate().perform(operator).await?.rules;
     let mut set_aside = upgraded.set_aside.clone();
     set_aside.sort();
-    let mut expected = vec![report.this(), into_text.this(), into_channel.this()];
+    let mut expected = vec![report.this(), into_text.this()];
     expected.sort();
     assert_eq!(set_aside, expected, "set aside: {upgraded:?}");
+    assert_eq!(
+        upgraded.undecodable,
+        vec![into_channel.clone()],
+        "{upgraded:?}"
+    );
 
     let branch = repo.branch("main").load().perform(operator).await?;
     let hello = vec![(doc(1), Value::String("hello".into()))];
     for rule in [&subject, &body] {
         assert_eq!(answered(&branch, operator, rule, &[], None).await?, hello);
     }
-    for rule in [&report, &into_text, &into_channel] {
+    for rule in [&report, &into_text] {
         assert_eq!(
             answered(&branch, operator, rule, &[], None).await?,
             Vec::new()
@@ -668,12 +686,12 @@ async fn upgrade_mix_scenario<S: PeerSpace>(
     let mut wanted = vec![
         (report.this(), "reserved"),
         (into_text.this(), "placed"),
-        (into_channel.this(), "channel-conclusion"),
+        (into_channel.clone(), "ill-typed"),
     ];
     wanted.sort();
     assert_eq!(reasons, wanted, "{errors:?}");
 
-    for rule in [&report, &into_text, &into_channel] {
+    for rule in [&report, &into_text] {
         branch
             .transaction()
             .retract(rule)
@@ -685,8 +703,11 @@ async fn upgrade_mix_scenario<S: PeerSpace>(
     let branch = repo.branch("main").load().perform(operator).await?;
     assert_eq!(
         diagnosed(&branch, operator, "dialog.rule/error").await?,
-        Vec::new(),
-        "retracted, none is reported"
+        errors
+            .into_iter()
+            .filter(|(entity, _)| *entity == into_channel)
+            .collect::<Vec<_>>(),
+        "retracted, neither is reported"
     );
     for rule in [&subject, &body] {
         assert_eq!(answered(&branch, operator, rule, &[], None).await?, hello);

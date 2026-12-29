@@ -70,9 +70,9 @@ fn noted(is: Pattern) -> Write {
 /// What a deduction and an induction that conclude `is` where
 /// `premises` hold come to: the same of both.
 fn compiled(is: Pattern, premises: Vec<Premise>) -> Result<(), TypeError> {
-    let deduced = DeductiveRule::deduce(vec![noted(is.clone())], premises.clone()).map(|_| ());
+    let deduced = DeductiveRule::undefined(vec![noted(is.clone())], premises.clone()).map(|_| ());
     let induced =
-        InductiveRule::induce(Writes::asserting([noted(is.clone())]), premises).map(|_| ());
+        InductiveRule::undefined(Writes::asserting([noted(is.clone())]), premises).map(|_| ());
     assert_eq!(
         deduced.as_ref().map_err(ToString::to_string),
         induced.as_ref().map_err(ToString::to_string),

@@ -145,7 +145,7 @@ A rule that writes expands to an `induce`. A rule that deduces and a `view/html`
 
 `:on` is a set of relations: of those the premises read, the ones whose new facts have Dialog check the premises again. The parts of a rule stand in any order, so their order does not say which these are, and `_` leaves it to the next step.
 
-The premises are the ones Bob wrote. A premise in `(unless …)`, which holds when nothing matches it, stays among them.
+The premises are the ones Bob wrote. A premise in `(unless …)`, which holds when nothing matches it, stays among them. A set there, `(unless #{fact fact …})`, holds when nothing matches all of its facts together. They are facts of one entity.
 
 Expanding is itself done by rules, and an app can write its own. [Metaprogramming](./metaprogramming.md) follows one.
 
@@ -321,7 +321,7 @@ rule       ::= (deduce {:when set :assert set})
             |  (induce {:when set :assert set? :retract set?
                         :on attribute?})
 set        ::= #{ member … }
-member     ::= premise | (unless premise)
+member     ::= premise | (unless premise) | (unless #{fact fact …})
 premise    ::= fact | formula | constraint
 
 fact       ::= (layer pick {:the attribute :of term :is value
@@ -360,7 +360,6 @@ This is the state of the branch `feat/notation-integration` at the end of Decemb
 |---|---|---|
 | A source map keeps the order of the premises, the uses, the expansions and the places in the text, and a rule is shown back from it | It keeps the names of the variables, and only for a rule that names a layer variable in what it concludes | [#1512](https://github.com/dialog-db/dialog-db/issues/1512) |
 | Dialog's own words, such as `rule`, are rules about syntax too | They are written in Rust. An app's own rules run as described, stored and synced | [#1234](https://github.com/dialog-db/dialog-db/issues/1234) |
-| The identity is `induce:1:…`, the hash of the canonical form | It is `rule:…`, the hash of an older form. A rule about syntax has the new one already | [#1613](https://github.com/dialog-db/dialog-db/issues/1613), [#1630](https://github.com/dialog-db/dialog-db/issues/1630) |
 | `( )` is a list and `[ ]` a tuple | They are two values, and `[ ]` writes a tuple. A list cannot be written as a value yet | [#1573](https://github.com/dialog-db/dialog-db/issues/1573) |
 | A replica fetches only the rules it uses | It fetches something of every rule on its first read or commit | [#1305](https://github.com/dialog-db/dialog-db/issues/1305) |
 

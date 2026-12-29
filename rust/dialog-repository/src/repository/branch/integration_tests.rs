@@ -8137,7 +8137,6 @@ async fn it_does_not_take_a_rival_head_of_one_version_as_seen(s3: S3Address) -> 
 async fn it_replicates_a_rule_that_holds_a_pattern(s3: S3Address) -> Result<()> {
     use dialog_query::concept::query::ConceptQuery;
     use dialog_query::query::Output as _;
-    use dialog_query::rule::body::format_of;
     use dialog_query::types::Any;
     use dialog_query::{
         ConceptConclusion, ConceptDescriptor, DeductiveRule, MapPattern, Parameters, Pattern,
@@ -8261,7 +8260,7 @@ async fn it_replicates_a_rule_that_holds_a_pattern(s3: S3Address) -> Result<()> 
             .is_some()
     );
 
-    // The rule arrived, as format 5, and fires on Bob's side.
+    // The rule arrived, as its definition, and fires on Bob's side.
     let sources: Vec<Fact> = bob_branch
         .claims()
         .select(
@@ -8277,11 +8276,7 @@ async fn it_replicates_a_rule_that_holds_a_pattern(s3: S3Address) -> Result<()> 
     let [source] = sources.as_slice() else {
         anyhow::bail!("one body pulled, found {}", sources.len());
     };
-    assert!(
-        matches!(&source.is, Value::Bytes(bytes)
-            if format_of(bytes) == Some(6)),
-        "the pulled body is in format 6"
-    );
+    assert_eq!(source.is, rule.stored(), "the pulled body is the rule's");
     let mut subscription = bob_branch.subscribe(headings()?);
     let first = subscription
         .poll(&bob_operator)

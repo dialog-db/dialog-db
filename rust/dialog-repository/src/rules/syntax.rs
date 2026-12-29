@@ -57,21 +57,21 @@ use dialog_query::rule::statement::on_entity;
 use dialog_query::selection::Standing;
 use dialog_search_tree::nodes;
 use futures_util::TryStreamExt as _;
-use futures_util::future::try_join_all;
+use futures_util::future::{join, try_join_all};
 
 use crate::repository::fetch::alongside;
 use crate::repository::source::Source;
-use crate::rules::error::{RuleError, judge_definition};
+use crate::rules::error::{RuleError, judge_syntax};
 use crate::rules::{derives_attr, operator_attr, reads_attr, source_attr, stored_source_selector};
 use crate::{Branch, CommitError, Select};
 
 /// What the entity of every definition begins with, whatever its version:
-/// the bodies of the rules about syntax lie together under it. An ordinary
-/// rule stored as bytes is under `rule:`.
+/// the bodies of the rules about syntax lie under it, among those of every
+/// other rule that deduces.
 const DEFINITION: &str = "deduce:";
 
-/// What the entity of every ordinary rule begins with, an effect among them.
-const RULE: &str = "rule:";
+/// What the entity of every effect begins with.
+const EFFECT: &str = "induce:";
 
 /// How many blocks the bodies of definitions may lie in for a first lookup to
 /// ask for them all. Beyond it a lookup reads only the blocks of the rules it
@@ -141,9 +141,11 @@ impl Branch {
     {
         alongside(looking, || async {
             let at = Source::from(self.clone());
-            let rules = Selector::new().of_starting_with(RULE);
-            let rules = Select::from_view(at.as_view(), rules);
-            let _ = rules.read_few(RULE_BLOCKS, env).await;
+            let few = |prefix: &str| {
+                let rules = Selector::new().of_starting_with(prefix);
+                Select::from_view(at.as_view(), rules).read_few(RULE_BLOCKS, env)
+            };
+            let _ = join(few(DEFINITION), few(EFFECT)).await;
         })
         .await
     }
@@ -550,12 +552,13 @@ impl SyntaxRules {
     fn judge(&mut self, entity: Entity, facts: Vec<(Fact, Standing)>) {
         let mut errors = Vec::new();
         for (fact, standing) in facts {
-            // Bytes are the body of an ordinary rule, which concludes facts
-            // and takes no part in a compile.
+            // Bytes are what an earlier release stored a rule over facts as.
             if matches!(fact.is, Value::Bytes(_)) {
                 continue;
             }
-            match judge_definition(&entity, &fact.is) {
+            match judge_syntax(&entity, &fact.is) {
+                // A rule over facts takes no part in a compile.
+                Err(RuleError::NotAboutSyntax) => {}
                 // One value alone is what the entity names.
                 Ok(rule) => {
                     let installed = Installed::Committed(standing);

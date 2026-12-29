@@ -103,7 +103,7 @@ use crate::repository::branch::transaction::awaits_migration;
 use crate::repository::branch::upgrade::{Decoded, Read, convert};
 use crate::repository::secrets::{LEGACY_PERSONA, PERSONA, SecretError, renamed_root};
 use crate::repository::snapshot::Snapshot;
-use crate::rules::{is_rule_attribute, source_attr};
+use crate::rules::{is_body, is_rule_attribute, source_attr};
 use crate::stack::durable::{claims, facts_of, on_entity, tree_named};
 use crate::untyped::Untyped;
 use crate::{
@@ -666,18 +666,22 @@ async fn stored_rules(
     // one's body as well: withdrawing that one leaves it.
     let mut kept: BTreeMap<Entity, Vec<(Relation, Value)>> = BTreeMap::new();
     for (entity, body, _) in claims(archive, root, &source_attr(), None, store).await? {
-        let Value::Bytes(bytes) = &body else {
+        if !is_body(&body) {
             continue;
-        };
-        let concludes = match Decoded::read(bytes) {
+        }
+        let concludes = match Decoded::read(&body) {
             Read::Rule(rule) if rule.identity() == entity => {
                 let kept = kept.entry(entity).or_default();
                 kept.push((source_attr(), body.clone()));
                 kept.extend(written_by(&rule));
                 continue;
             }
+            // No earlier release stored a definition: one that does not read
+            // here is a peer's, or a later release's, and is not withdrawn
+            // with what an earlier release left.
+            _ if matches!(body, Value::Composite(_)) => continue,
             Read::Rule(rule) => rule.concludes(),
-            Read::Unmapped(_) | Read::Undecodable => Vec::new(),
+            Read::Unmapped(_) | Read::Undecodable(_) => Vec::new(),
         };
         match rules.iter_mut().find(|rule| rule.entity == entity) {
             Some(held) => held.concludes.extend(concludes),
@@ -717,10 +721,7 @@ async fn stored_rules(
 /// What installing `rule` writes under its identity.
 fn written_by(rule: &Decoded) -> Vec<(Relation, Value)> {
     let mut changes = Changes::new();
-    match rule {
-        Decoded::Deductive(rule) => rule.assert(&mut changes),
-        Decoded::Inductive(rule) => rule.assert(&mut changes),
-    }
+    rule.assert_into(&mut changes);
     let instructions = changes.into_instructions().into_iter();
     instructions
         .map(|instruction| instruction.fact().clone())

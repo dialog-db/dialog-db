@@ -71,7 +71,7 @@ async fn holds(
         ]
     }))?;
     let mut registry = RuleRegistry::new();
-    registry.register(rule.compile()?)?;
+    registry.register(rule.compile_unstored()?)?;
     let source = TestEnv::new(&branch, &operator, registry);
     let mut terms = Parameters::new();
     terms.insert("this".into(), Term::Constant(Value::Entity(who)));
@@ -299,8 +299,8 @@ async fn kept_past(constant: serde_json::Value, stored: Value) -> anyhow::Result
         ],
     )?;
     let mut registry = RuleRegistry::new();
-    registry.register(pushed.compile()?)?;
-    registry.register(residual.compile()?)?;
+    registry.register(pushed.compile_unstored()?)?;
+    registry.register(residual.compile_unstored()?)?;
     let source = TestEnv::new(&branch, &operator, registry);
     let mut answers: [Vec<String>; 2] = [Vec::new(), Vec::new()];
     for (answer, target) in answers.iter_mut().zip(["range/pushed", "range/residual"]) {

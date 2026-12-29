@@ -1,4 +1,4 @@
-//! `(uninstall rule:…)` takes a stored definition out of force by its
+//! `(uninstall deduce:1:…)` takes a stored definition out of force by its
 //! entity: the facts it is indexed by go, and its body and what was said of it
 //! stay. A claim is one fact, and goes whole.
 //!
@@ -284,7 +284,7 @@ async fn it_refuses_a_retract_of_a_definition() -> Result<()> {
             matches!(&refused[..], [one] if matches!(&one.refusal, Some(Error::Uninstalls(_)))),
             "{text}: {refused:?}"
         );
-        assert!(refused[0].message.contains("(uninstall rule:"));
+        assert!(refused[0].message.contains("(uninstall deduce:1:"));
     }
     for text in [
         "(uninstall (rule :x/toggle! @name :app.x/logs))",

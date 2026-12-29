@@ -101,8 +101,8 @@ use dialog_query::rule::statement::Reach;
 use dialog_query::type_system::Type as Kind;
 use dialog_query::unmade::Maker;
 use dialog_query::{
-    Any, Binding, ConceptQuery, Environment, EvaluationError, InductiveRule, Match, Planner,
-    Premise, Proposition, Term, Type,
+    Any, Binding, ConceptDescriptor, ConceptQuery, Environment, EvaluationError, InductiveRule,
+    Match, Planner, Premise, Proposition, Term, Type,
 };
 use futures_util::future::{self, Either, join, join_all, try_join, try_join_all, try_join3};
 use futures_util::{FutureExt as _, StreamExt as _, TryStreamExt};
@@ -124,8 +124,8 @@ use crate::repository::source::View;
 use crate::rules::error::{Derived, Held, set_aside_cell};
 use crate::rules::error::{Hydrated, judge as judge_body};
 use crate::rules::{
-    TriggerFootprint, derives_attr, on_attr, reads_attr, source_attr, source_bodies, sources_of,
-    transient_attr,
+    TriggerFootprint, derives_attr, is_body, on_attr, reads_attr, source_attr, source_bodies,
+    sources_of, transient_attr,
 };
 use crate::stack::durable::{Durables, Local, Unread, claims, corrupt, judge, read_failure};
 use crate::stack::effect::invoked;
@@ -1025,7 +1025,7 @@ where
             // The rules whose body arrived, and where.
             let mut embodied: BTreeSet<(Holder, Entity)> = BTreeSet::new();
             let mut installed_deductive: BTreeSet<Entity> = BTreeSet::new();
-            let mut withdrawn: Vec<(&Entity, &Vec<u8>)> = Vec::new();
+            let mut withdrawn: Vec<(&Entity, &Value)> = Vec::new();
             let arriving = |at: &usize| round == 1 && arrived.contains(at);
             // The index rows of deductive rules that left the primary as they
             // arrived there: a peer wrote what was held there too, and the
@@ -1051,23 +1051,20 @@ where
                 _ => BTreeSet::new(),
             };
             // The bodies that arrived, each where the same may have left.
-            let bodied: BTreeSet<(&Entity, &Entity, &Vec<u8>)> = match round {
+            let bodied: HashSet<(&Entity, &Entity, &Value)> = match round {
                 1 => stimulus
                     .placed(arrived)
                     .filter(own)
                     .filter_map(|(layer, row)| match row {
-                        Instruction::Assert(
-                            Fact {
-                                the,
-                                of,
-                                is: Value::Bytes(bytes),
-                            },
-                            _,
-                        ) if *the == *SOURCE => Some((layer, of, bytes)),
+                        Instruction::Assert(Fact { the, of, is: body }, _)
+                            if *the == *SOURCE && is_body(body) =>
+                        {
+                            Some((layer, of, body))
+                        }
                         _ => None,
                     })
                     .collect(),
-                _ => BTreeSet::new(),
+                _ => HashSet::new(),
             };
             let again = |layer: &Entity, row: &Fact| match &row.is {
                 Value::Entity(key) => held.contains(&(layer, &row.the, &row.of, key)),
@@ -1090,17 +1087,11 @@ where
                             under.entry(a.of.clone()).or_default().insert(layer.clone());
                         }
                     }
-                    Instruction::Assert(
-                        Fact {
-                            the,
-                            of,
-                            is: Value::Bytes(bytes),
-                        },
-                        _,
-                    ) if *the == *SOURCE
-                        && arriving(&at)
-                        && pass.installs(at, layer, of)
-                        && dispatch.view.rule_cache().judged(of, bytes).is_ok() =>
+                    Instruction::Assert(Fact { the, of, is: body }, _)
+                        if *the == *SOURCE
+                            && arriving(&at)
+                            && pass.installs(at, layer, of)
+                            && dispatch.view.rule_cache().judged(of, body).is_ok() =>
                     {
                         embodied.extend(holder(layer).map(|holder| (holder, of.clone())));
                     }
@@ -1119,16 +1110,14 @@ where
                     Instruction::Assert(a, _) if a.the == derives_key && arriving(&at) => {
                         installed_deductive.insert(a.of.clone());
                     }
-                    Instruction::Retract(Fact {
-                        the,
-                        of,
-                        is: Value::Bytes(bytes),
-                    }) if *the == *SOURCE && arriving(&at) => {
-                        match bodied.contains(&(layer, of, bytes)) {
+                    Instruction::Retract(Fact { the, of, is: body })
+                        if *the == *SOURCE && arriving(&at) && is_body(body) =>
+                    {
+                        match bodied.contains(&(layer, of, body)) {
                             true => {
                                 redated.insert(of.clone());
                             }
-                            false => withdrawn.push((of, bytes)),
+                            false => withdrawn.push((of, body)),
                         }
                     }
                     _ => {}
@@ -1163,9 +1152,9 @@ where
                 bodies.extend(deductive.await?);
             }
             // The body a retraction names is in the retraction.
-            for (entity, bytes) in withdrawn {
+            for (entity, body) in withdrawn {
                 if let Ok(Hydrated::Deductive(body)) =
-                    dispatch.view.rule_cache().stored(entity, bytes)
+                    dispatch.view.rule_cache().stored(entity, body)
                 {
                     bodies.push(body);
                 }
@@ -2159,7 +2148,7 @@ struct OverlayTriggers {
     /// `on:` entity → deductive-rule entities asserted, by holder.
     reads: HashMap<Entity, Vec<(Holder, Entity)>>,
     /// Rule entity → every `dialog.rule/source` body asserted there.
-    sources: HashMap<Entity, Vec<Vec<u8>>>,
+    sources: HashMap<Entity, Vec<Value>>,
     /// Rule entity → where those bodies are asserted.
     holders: HashMap<Entity, BTreeSet<Holder>>,
     /// Concepts marked transient.
@@ -2295,19 +2284,19 @@ impl OverlayTriggers {
             }
         } else if *attribute == *SOURCE {
             match change {
-                Change::Assert(Value::Bytes(bytes), _) => {
+                Change::Assert(body, _) if is_body(body) => {
                     let holders = self.holders.entry(entity.clone()).or_default();
                     holders.insert(holder.clone());
                     let bodies = self.sources.entry(entity.clone()).or_default();
-                    if !bodies.contains(bytes) {
-                        bodies.push(bytes.clone());
+                    if !bodies.contains(body) {
+                        bodies.push(body.clone());
                     }
                     // Taken back and then saved in one batch, it stands.
-                    if !self.removed.is_empty() && judge_body(entity, bytes).is_ok() {
+                    if !self.removed.is_empty() && judge_body(entity, body).is_ok() {
                         self.removed.remove(&(holder.clone(), entity.clone()));
                     }
                 }
-                Change::Retract(Value::Bytes(bytes)) if judge_body(entity, bytes).is_ok() => {
+                Change::Retract(body) if judge_body(entity, body).is_ok() => {
                     self.removed.insert((holder.clone(), entity.clone()));
                 }
                 _ => {}
@@ -2841,7 +2830,7 @@ impl<'a> Dispatch<'a> {
         env: &Env,
     ) -> Result<Option<Hydrated>, CommitError> {
         let cache = self.view.rule_cache();
-        let own = |bodies: Vec<Vec<u8>>| cache.own(entity, bodies, true).and_then(Result::ok);
+        let own = |bodies: Vec<Value>| cache.own(entity, bodies, true).and_then(Result::ok);
         for held in [&overlay.sources, &self.held.sources] {
             if let Some(rule) = held.get(entity).cloned().and_then(own) {
                 return Ok(Some(rule));
@@ -2931,7 +2920,7 @@ impl<'a> Dispatch<'a> {
                     }) {
                         return Ok(true);
                     }
-                    concepts.push(query.predicate.this());
+                    concepts.extend(commands_of(query));
                 }
                 _ => {}
             }
@@ -2940,25 +2929,6 @@ impl<'a> Dispatch<'a> {
             .transients(&concepts, overlay, env)
             .await?
             .contains(&true))
-    }
-
-    /// Whether the concept at `concept` carries the
-    /// `dialog.concept/transient` marker (see
-    /// [`transients`](Self::transients)).
-    async fn is_transient<Env: RuleEnv>(
-        &self,
-        concept: &Entity,
-        overlay: &OverlayTriggers,
-        env: &Env,
-    ) -> Result<bool, CommitError> {
-        let mut unread = Vec::new();
-        if self.known_transient(concept, overlay, &mut unread) {
-            return Ok(true);
-        }
-        let read = unread
-            .iter()
-            .map(|(line, head)| line.marked(head, concept, env));
-        Ok(together(read).await?.contains(&true))
     }
 
     /// Whether each of `concepts` carries the `dialog.concept/transient`
@@ -3095,10 +3065,8 @@ impl<'a> Dispatch<'a> {
             let Premise::Assert(Proposition::Concept(query)) = premise else {
                 continue;
             };
-            if !self
-                .is_transient(&query.predicate.this(), overlay, env)
-                .await?
-            {
+            let marked = self.transients(&commands_of(query), overlay, env).await?;
+            if !marked.contains(&true) {
                 continue;
             }
             let planned = || {
@@ -3141,7 +3109,7 @@ impl<'a> Dispatch<'a> {
         &self,
         entity: &Entity,
         env: &Env,
-    ) -> Result<Vec<Vec<u8>>, CommitError>
+    ) -> Result<Vec<Value>, CommitError>
     where
         Env: Provider<BlobRead>
             + Provider<Get>
@@ -3588,6 +3556,18 @@ async fn fire_unmet<'a>(
         return Ok(());
     }
     emit_matches(rule, transient_head, matches, view, emits).await
+}
+
+/// The concepts whose being a command makes `query` a read of one: its own,
+/// and that of each fact it reads. An effect reads what it fires on of one
+/// entity together, a command's facts beside others of it.
+fn commands_of(query: &ConceptQuery) -> Vec<Entity> {
+    let mut concepts = vec![query.predicate.this()];
+    if query.predicate.with().iter().nth(1).is_some() {
+        let fields = query.predicate.with().iter();
+        concepts.extend(fields.map(|(_, field)| ConceptDescriptor::of_attribute(field).this()));
+    }
+    concepts
 }
 
 /// The reach of a rule's premises, split three ways: positive concept

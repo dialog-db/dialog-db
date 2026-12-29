@@ -21,15 +21,18 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::mem;
+use std::ptr;
+use std::sync::Arc;
 
 use thiserror::Error;
 
 use super::error::shown;
-use super::settle::{premise_of, terms_of};
+use super::settle::terms_of;
 use super::write::{spelled_premise, spelled_shape};
 use super::{
     Comparison, Constraint, Deduce, Definition, Fact, Fold, Formula, Gathered, Induce, Items,
-    Kind as Said, Layer, Member, Pick, Premise, Shape, Term, The, Write, Written, word,
+    Kind as Said, Layer, Member, NamedDefinition, Pick, Premise, Shape, Term, The, Write, Written,
+    word,
 };
 use crate::attribute::{self, AttributeDescriptor, Keyed, The as Attribute};
 use crate::concept::descriptor::{ConceptDescriptor, ConceptFieldDescriptor};
@@ -40,7 +43,9 @@ use crate::error::TypeError;
 use crate::formula::{name, query::FormulaQuery};
 use crate::notation::fold::is_fold;
 use crate::parameters::Parameters;
-use crate::pattern::{ListPattern, MapPattern, MapPatternError, Pattern};
+use crate::pattern::{
+    ListPattern, MapPattern, MapPatternError, Pattern, SetPart, SetPattern, SetPatternError,
+};
 use crate::proposition::Proposition;
 use crate::proposition::shaped::{Read, Selected, Shaped};
 use crate::resolver::ResolverQuery;
@@ -129,6 +134,8 @@ pub enum Place {
     Cell,
     /// A read by a key a premise binds, or of a pattern, in an `unless`.
     Unless,
+    /// One of several facts under one `unless`.
+    Together,
     /// `(option …)`.
     Optional,
     /// `(type term)` as a premise.
@@ -164,6 +171,10 @@ impl fmt::Display for Place {
                 "an `unless` that reads by key or takes a value apart asks for a value that is \
                  there, and `:deduced` only of a value by a written key"
             }
+            Place::Together => {
+                "several facts under one `unless` are of one entity, and each has a value that is \
+                 there and says nothing of `:deduced`"
+            }
             Place::Optional => {
                 "a value that may be absent is a variable: the value of a fact, or a member of a \
                  record, a tuple or a list"
@@ -183,9 +194,7 @@ pub enum OfSyntax {
     Gathered,
     /// `(keyword ?0)`, the kind of a node.
     Node,
-    /// `#{?0}`, a set of parts.
-    Set,
-    /// `(... ?0 b)`, a `...` before a part.
+    /// `(... ?0 b ... ?1)`, `...` more than once among the parts of one list.
     Spread,
     /// `{?0 ?1}`, an entry of any key.
     Entry,
@@ -197,8 +206,9 @@ impl fmt::Display for OfSyntax {
             OfSyntax::Names => "`:names`, what the names of a template mean",
             OfSyntax::Gathered => "every value read at once, as in `(?p :app/tag* (count ?n))`",
             OfSyntax::Node => "the kind of a node, as in `(keyword ?part)`",
-            OfSyntax::Set => "a set of parts, as in `#{(assert ?fact)}`",
-            OfSyntax::Spread => "`...` before a part, as in `(app/do ... (assert ?fact) ?last)`",
+            OfSyntax::Spread => {
+                "`...` more than once, as in `(app/do ... (assert ?fact) ... (retract ?other))`"
+            }
             OfSyntax::Entry => "an entry of any key, as in `{?key ?value}`",
         })
     }
@@ -307,9 +317,15 @@ pub enum LowerError {
         /// Why.
         reason: String,
     },
+    /// A set whose parts do not say which of them a member is in.
+    #[error("{0}")]
+    Set(#[from] SetPatternError),
     /// A record that is none.
     #[error("{0}")]
     Record(#[from] MapPatternError),
+    /// A rule whose variables cannot be told apart, so it has no name.
+    #[error("the rule has no canonical form: {0}")]
+    Unnamed(String),
     /// The rule the premises and writes make is refused.
     #[error("{0}")]
     Rule(#[from] TypeError),
@@ -358,11 +374,38 @@ fn misplaced<T>(place: Place, found: impl Into<Found>) -> Result<T, LowerError> 
 }
 
 impl Definition {
-    /// The rule this is to the engine, planned, or why it is none.
+    /// The rule this is to the engine, planned, or why it is none. It has the
+    /// name of this definition.
     pub fn lower(&self) -> Result<Lowered, LowerError> {
+        // Lowered first: why a definition is no rule says more than why it has
+        // no name.
+        let lowered = self.lowered()?;
+        let named = (self.named()).map_err(|error| LowerError::Unnamed(error.to_string()))?;
+        Ok(lowered.defined_as(named))
+    }
+
+    fn lowered(&self) -> Result<Lowered, LowerError> {
         match self {
             Definition::Deduce(rule) => rule.lower().map(|rule| Lowered::Deduce(Box::new(rule))),
             Definition::Induce(rule) => rule.lower().map(|rule| Lowered::Induce(Box::new(rule))),
+        }
+    }
+}
+
+impl NamedDefinition {
+    /// The rule this is to the engine, planned, under its own name, or why it
+    /// is none.
+    pub fn lower(&self) -> Result<Lowered, LowerError> {
+        Ok(self.definition().lowered()?.defined_as(self.clone()))
+    }
+}
+
+impl Lowered {
+    fn defined_as(self, named: NamedDefinition) -> Self {
+        let named = Arc::new(named);
+        match self {
+            Lowered::Deduce(rule) => Lowered::Deduce(Box::new(rule.defined_as(named))),
+            Lowered::Induce(rule) => Lowered::Induce(Box::new(rule.defined_as(named))),
         }
     }
 }
@@ -397,7 +440,7 @@ impl Deduce {
                 needs,
             },
         }
-        .compile()?;
+        .compile_undefined()?;
         // A layer that the premises bind to what is no entity.
         if let Some(name) = rule.misplaced().and_then(EngineTerm::name) {
             return misplaced(Place::Layer, Found(name.to_string()));
@@ -415,7 +458,7 @@ impl Induce {
     }
 
     fn lower_viewed(&self) -> Result<InductiveRule, LowerError> {
-        let mut body = Body::of(&self.when)?;
+        let mut body = Body::gathered(&self.when, &self.on)?;
         let mut writes = |writes: &[Write], verb| {
             writes
                 .iter()
@@ -440,7 +483,7 @@ impl Induce {
                 },
             },
         }
-        .compile()?)
+        .compile_undefined()?)
     }
 }
 
@@ -455,8 +498,8 @@ impl Induce {
 fn viewed(when: &mut Vec<Member>, writes: &mut [&mut Vec<Write>]) -> Result<(), LowerError> {
     let mut taken = BTreeSet::new();
     for member in when.iter() {
-        let (Member::Holds(premise) | Member::Unless(premise)) = member;
-        premise.name(&mut taken);
+        let premises = member.premises().iter();
+        premises.for_each(|premise| premise.name(&mut taken));
     }
     let all = writes.iter().flat_map(|writes| writes.iter());
     all.for_each(|write| write.name(&mut taken));
@@ -498,17 +541,21 @@ fn viewed(when: &mut Vec<Member>, writes: &mut [&mut Vec<Write>]) -> Result<(), 
     };
     for member in when.iter_mut() {
         let negated = matches!(member, Member::Unless(_));
-        match premise_of(member) {
-            Premise::Fact(fact) => terms_of(&mut fact.is, false, &mut |term, _| view(term, false)),
-            Premise::Constraint(constraint) => {
-                present(&mut constraint.left, negated, &mut view);
-                present(&mut constraint.right, negated, &mut view);
+        for premise in member.premises_mut() {
+            match premise {
+                Premise::Fact(fact) => {
+                    terms_of(&mut fact.is, false, &mut |term, _| view(term, false))
+                }
+                Premise::Constraint(constraint) => {
+                    present(&mut constraint.left, negated, &mut view);
+                    present(&mut constraint.right, negated, &mut view);
+                }
+                Premise::Formula(formula) => {
+                    present(&mut formula.input, negated, &mut view);
+                    present(&mut formula.output, negated, &mut view);
+                }
+                Premise::Typed(_) | Premise::Gathered(_) | Premise::Node { .. } => {}
             }
-            Premise::Formula(formula) => {
-                present(&mut formula.input, negated, &mut view);
-                present(&mut formula.output, negated, &mut view);
-            }
-            Premise::Typed(_) | Premise::Gathered(_) | Premise::Node { .. } => {}
         }
     }
     for write in writes.iter_mut().flat_map(|writes| writes.iter_mut()) {
@@ -575,7 +622,7 @@ fn name_constants(members: &mut [Member], taken: &mut BTreeSet<String>, made: &m
     };
     for member in members {
         let must_hold = matches!(member, Member::Holds(_));
-        let Premise::Formula(formula) = premise_of(member) else {
+        let [Premise::Formula(formula)] = member.premises_mut() else {
             continue;
         };
         match engine_name(formula) {
@@ -662,8 +709,7 @@ fn no_syntax(members: &[Member], writes: &[&Vec<Write>]) -> Result<(), LowerErro
         found.extend(of_syntax(shape).map(|what| (what, spelled_shape(shape))));
     };
     let mut premises = BTreeSet::new();
-    for member in members {
-        let (Member::Holds(premise) | Member::Unless(premise)) = member;
+    for premise in members.iter().flat_map(Member::premises) {
         match premise {
             Premise::Fact(fact) => see(&fact.is),
             Premise::Constraint(constraint) => {
@@ -713,10 +759,15 @@ fn of_syntax(shape: &Shape) -> Option<OfSyntax> {
             let rest = rest.as_deref().and_then(of_syntax);
             held.chain(each).chain(rest).min()
         }
-        Shape::Tuple(items) | Shape::List(items) => items.first.iter().filter_map(of_syntax).min(),
-        Shape::Set(_) => Some(OfSyntax::Set),
-        Shape::Spread(_) => Some(OfSyntax::Spread),
-        Shape::Optional(held) => of_syntax(held),
+        Shape::Tuple(items) | Shape::List(items) => {
+            let spreads = items.first.iter();
+            let spreads = spreads.filter(|held| matches!(held, Shape::Spread(_)));
+            let several = spreads.count() + usize::from(items.rest.is_some()) > 1;
+            let held = items.first.iter().filter_map(of_syntax);
+            held.chain(several.then_some(OfSyntax::Spread)).min()
+        }
+        Shape::Set(parts) => parts.iter().filter_map(of_syntax).min(),
+        Shape::Spread(held) | Shape::Optional(held) => of_syntax(held),
     }
 }
 
@@ -724,8 +775,7 @@ fn of_syntax(shape: &Shape) -> Option<OfSyntax> {
 /// fold's: the rule answers nothing while none does.
 fn needs(members: &[Member]) -> Vec<String> {
     let mut needs = Vec::new();
-    for member in members {
-        let (Member::Holds(premise) | Member::Unless(premise)) = member;
+    for premise in members.iter().flat_map(Member::premises) {
         if let Premise::Fact(Fact {
             the: The::Relation(relation),
             ..
@@ -765,18 +815,46 @@ struct Body {
     numbers: BTreeSet<String>,
     /// The names of the variables that only pass a result on (see [`passed`]).
     passed: BTreeSet<String>,
+    /// The names of the variables that stand once among the premises: a result
+    /// of such a name is compared with nothing.
+    once: BTreeSet<String>,
     /// Whether what is being lowered must not hold.
     negated: bool,
 }
 
 impl Body {
+    /// Of a deduction: a premise for each fact, as whether a cycle of rules
+    /// settles is judged by the relation each premise reads.
     fn of(members: &[Member]) -> Result<Self, LowerError> {
+        Self::made(members, BTreeMap::new())
+    }
+
+    /// Of an effect, which is on no cycle and fires on facts of the relations
+    /// `on`, or on all it reads where there are none: one premise for those of
+    /// an entity, so that the facts of a command, which come together, fire it
+    /// in one evaluation. A fact it does not fire on stands apart, as what
+    /// moved a relation that rules derive is told where it is read by itself.
+    fn gathered(members: &[Member], on: &[Relation]) -> Result<Self, LowerError> {
+        Self::made(members, beside(members, on))
+    }
+
+    /// The body of `members`, with the facts of each entity of `beside` read
+    /// where the first of them stands.
+    fn made(members: &[Member], beside: BTreeMap<&str, Vec<&Fact>>) -> Result<Self, LowerError> {
         let mut bound = BTreeSet::new();
         let mut absent = BTreeSet::new();
+        // Those that only the facts of one `unless` name, each of several.
+        let mut inner = BTreeSet::new();
         for member in members {
             match member {
                 Member::Holds(premise) => premise.name(&mut bound),
-                Member::Unless(premise) => premise.name(&mut absent),
+                Member::Unless(premises) => {
+                    let several = shared(premises);
+                    let mut names = BTreeSet::new();
+                    premises.iter().for_each(|premise| premise.name(&mut names));
+                    absent.extend(names.difference(&several).cloned());
+                    inner.extend(several);
+                }
             }
         }
         if let Some(name) = absent.difference(&bound).next() {
@@ -788,27 +866,45 @@ impl Body {
         {
             return Err(LowerError::NoPremise);
         }
+        let taken = &bound | &inner;
         let mut body = Body {
             when: Vec::new(),
             unless: Vec::new(),
-            taken: bound.clone(),
+            taken,
             bound,
             made: 0,
             quotients: Vec::new(),
             divided: BTreeSet::new(),
             numbers: BTreeSet::new(),
             passed: passed(members),
+            once: once(members),
             negated: false,
         };
         for member in members {
             match member {
                 Member::Holds(premise) => {
-                    let lowered = body.premise(premise)?;
+                    let facts = match premise {
+                        Premise::Fact(fact) => about(fact).and_then(|of| beside.get(of)),
+                        _ => None,
+                    };
+                    let at = facts.and_then(|facts| {
+                        let is_it = |fact: &&Fact| matches!(premise, Premise::Fact(it) if ptr::eq(it, *fact));
+                        facts.iter().position(is_it)
+                    });
+                    let lowered = match (at, facts) {
+                        (Some(0), Some(facts)) => body.whole(facts)?,
+                        // Read with the first.
+                        (Some(_), _) => continue,
+                        _ => body.premise(premise)?,
+                    };
                     body.when.push(lowered);
                 }
-                Member::Unless(premise) => {
+                Member::Unless(premises) => {
                     body.negated = true;
-                    let lowered = body.premise(premise)?;
+                    let lowered = match premises.as_slice() {
+                        [premise] => body.premise(premise)?,
+                        several => body.together(several)?,
+                    };
                     body.negated = false;
                     body.unless.push(lowered);
                 }
@@ -895,9 +991,46 @@ impl Body {
         }
     }
 
-    fn fact(&mut self, fact: &Fact) -> Result<Proposition, LowerError> {
-        let (the, key) = match &fact.the {
-            The::Relation(relation) => (Selected::Relation(related(relation)?.into()), None),
+    /// The premise that all of `facts` hold of one entity: a concept with a
+    /// field for each.
+    fn together(&mut self, facts: &[Premise]) -> Result<Proposition, LowerError> {
+        let mut of = None;
+        let mut fields = Vec::with_capacity(facts.len());
+        for premise in facts {
+            let Premise::Fact(fact) = premise else {
+                return misplaced(Place::Together, Found(spelled_premise(premise)));
+            };
+            if *of.get_or_insert(&fact.of) != &fact.of {
+                return misplaced(Place::Together, &fact.of);
+            }
+            if fact.deduced.is_some() || matches!(fact.is, Shape::Optional(_)) {
+                return misplaced(Place::Together, Found(spelled_premise(premise)));
+            }
+            fields.push(self.field(fact)?);
+        }
+        let of = match of {
+            // Its facts alone name it, so it is any entity.
+            Some(Term::Variable { name, .. }) if !self.bound.contains(name) => EngineTerm::blank(),
+            Some(of) => entity(of)?,
+            None => return Err(LowerError::NoPremise),
+        };
+        concept_of(of, fields)
+    }
+
+    /// The premise that reads `facts`, all of one entity, as one concept.
+    fn whole(&mut self, facts: &[&Fact]) -> Result<Proposition, LowerError> {
+        for fact in facts {
+            self.counts(fact);
+        }
+        let fields = facts.iter().map(|fact| self.field(fact));
+        let fields = fields.collect::<Result<_, _>>()?;
+        concept_of(entity(&facts[0].of)?, fields)
+    }
+
+    /// What a fact reads, and the key it reads an entry by.
+    fn read_of(&mut self, the: &The) -> Result<(Attribute, Option<EngineTerm<Any>>), LowerError> {
+        Ok(match the {
+            The::Relation(relation) => (Attribute::Relation(related(relation)?), None),
             The::Entry {
                 domain,
                 name,
@@ -911,22 +1044,27 @@ impl Body {
                     Term::Blank { kind: None } => EngineTerm::var(self.fresh()),
                     name => entry_key(name, *position)?,
                 };
-                (Selected::Collection(the), Some(key))
+                (the, Some(key))
             }
-        };
-        let (optional, is) = match &fact.is {
-            Shape::Optional(inner) => match &**inner {
-                Shape::Term(_) => (true, &**inner),
-                other => return misplaced(Place::Optional, other),
-            },
-            is => (false, is),
-        };
-        let (cardinality, pick) = match fact.pick {
-            Pick::One => (Cardinality::One, None),
-            Pick::Many => (Cardinality::Many, None),
-            Pick::Max => (Cardinality::One, Some(Selective::Max)),
-            Pick::Min => (Cardinality::One, Some(Selective::Min)),
-        };
+        })
+    }
+
+    /// `fact` as a field of a concept.
+    fn field<'a>(&mut self, fact: &'a Fact) -> Result<Field<'a>, LowerError> {
+        let (the, key) = self.read_of(&fact.the)?;
+        let (cardinality, pick) = picked(fact.pick);
+        Ok(Field {
+            the,
+            cardinality,
+            pick,
+            layer: read_in(&fact.layer),
+            is: &fact.is,
+            key,
+        })
+    }
+
+    /// Keep which variables `fact` reads as a number.
+    fn counts(&mut self, fact: &Fact) {
         if !self.negated {
             fact.is.terms(&mut |term| {
                 if let Term::Variable {
@@ -939,11 +1077,40 @@ impl Body {
                 }
             });
         }
-        let layer = match &fact.layer {
-            Layer::Named(layer) => layer.clone().into(),
-            Layer::Unsaid => EngineTerm::blank(),
-            Layer::Variable(name) => EngineTerm::var(named(name)),
+    }
+
+    /// The premise that reads `fact`: of the concept of its one relation, whose
+    /// rows a rule and the facts written give alike, and which a cycle of rules
+    /// and an effect ask by what changed. What such a concept does not say, that
+    /// the fact may be absent or whether a rule gave it, is asked of the
+    /// relation itself.
+    ///
+    /// An entry's concept is of its whole collection. To deny one entry through
+    /// it would deny them all where the rule concludes another, and it ranks no
+    /// entry's values, so both are asked of the entry.
+    fn fact(&mut self, fact: &Fact) -> Result<Proposition, LowerError> {
+        self.counts(fact);
+        let whole = match fact.the {
+            The::Relation(_) => true,
+            The::Entry { .. } => !self.negated && picked(fact.pick).1.is_none(),
         };
+        if whole && fact.deduced.is_none() && !matches!(fact.is, Shape::Optional(_)) {
+            return concept_of(entity(&fact.of)?, vec![self.field(fact)?]);
+        }
+        let (the, key) = self.read_of(&fact.the)?;
+        let the = match the {
+            Attribute::Relation(relation) => Selected::Relation(relation.into()),
+            collection => Selected::Collection(collection),
+        };
+        let (optional, is) = match &fact.is {
+            Shape::Optional(inner) => match &**inner {
+                Shape::Term(_) => (true, &**inner),
+                other => return misplaced(Place::Optional, other),
+            },
+            is => (false, is),
+        };
+        let (cardinality, pick) = picked(fact.pick);
+        let layer = read_in(&fact.layer);
         let deduced = match &fact.deduced {
             None | Some(Term::Blank { kind: None }) => EngineTerm::blank(),
             Some(Term::Blank { kind: Some(kind) }) if is_type(kind, ValueType::Boolean) => {
@@ -964,24 +1131,13 @@ impl Body {
         }
         // The engine runs a read of a term as one premise, also by a key that
         // is a text or any. By a key that a premise binds, or of a pattern, it
-        // is more than one, and an `unless` is of one: a concept of that one
-        // relation.
+        // is more than one, and an `unless` is of one.
         let by_variable = key.as_ref().is_some_and(|key| key.name().is_some());
         if self.negated && (by_variable || !matches!(is, Shape::Term(_))) {
             if fact.deduced.is_some() || optional {
                 return misplaced(Place::Unless, &fact.is);
             }
-            let the = match (the, &fact.the) {
-                (Selected::Collection(the), _) => the,
-                (_, The::Relation(relation)) => Attribute::Relation(related(relation)?),
-                (
-                    _,
-                    The::Entry {
-                        domain, position, ..
-                    },
-                ) => Attribute::collection(domain.clone(), keyed(*position)),
-            };
-            return one_of_concept(the, cardinality, pick, layer, entity(&fact.of)?, is, key);
+            return concept_of(entity(&fact.of)?, vec![self.field(fact)?]);
         }
         Ok(Shaped::read(Read {
             the,
@@ -989,7 +1145,7 @@ impl Body {
             pick: pick.map(|pick| Ranking::new(pick, Vec::new())),
             optional,
             of: entity(&fact.of)?,
-            is: pattern(is)?,
+            is: pattern(is, Sets::Parted)?,
             key,
             cause: EngineTerm::blank(),
             layer,
@@ -999,8 +1155,13 @@ impl Body {
 
     fn constraint(&mut self, constraint: &Constraint) -> Result<Proposition, LowerError> {
         let Constraint { left, is, right } = constraint;
-        for side in [left, right] {
-            if matches!(side, Shape::Term(Term::Blank { .. })) {
+        for (side, other) in [(left, right), (right, left)] {
+            // A record of values is a value, and a blank equals it wherever it
+            // is one.
+            let equals = *is == Comparison::Equal
+                && matches!(side, Shape::Term(Term::Blank { kind: None }))
+                && !matches!(other, Shape::Term(_) | Shape::Optional(_));
+            if matches!(side, Shape::Term(Term::Blank { .. })) && !equals {
                 return misplaced(Place::Compared, side);
             }
         }
@@ -1034,8 +1195,9 @@ impl Body {
         let Some(name) = engine_name(formula) else {
             return Err(LowerError::UnknownFormula(said()));
         };
-        if name == COALESCE {
-            return self.coalesce(formula);
+        match name {
+            COALESCE => return self.coalesce(formula),
+            _ => {}
         }
         let resolver = resolver(name);
         let schema = match &resolver {
@@ -1176,7 +1338,7 @@ impl Body {
             let term = self.operand(held, Place::Number)?;
             if let Shape::Term(Term::Variable { name: variable, .. }) = held {
                 if cell == OUTPUT {
-                    passes = self.passed.contains(variable);
+                    passes = self.passed.contains(variable) || self.once.contains(variable);
                     self.numbers.insert(variable.clone());
                 } else if name == QUOTIENT {
                     self.divided.insert(variable.clone());
@@ -1188,7 +1350,7 @@ impl Body {
             parameters = self.quotient(parameters)?;
         }
         // The result is compared with what the rest of the rule reads by an
-        // equality, unless the rule has one already.
+        // equality, unless the rule has one already or reads it nowhere.
         if !self.negated
             && !passes
             && let Some(is) = parameters.get(OUTPUT).cloned()
@@ -1338,7 +1500,7 @@ impl Body {
         match shape {
             Shape::Term(term) => self.term(term).map(Pattern::from),
             Shape::Optional(_) => misplaced(Place::Optional, shape),
-            shape => pattern(shape).map(settled),
+            shape => pattern(shape, Sets::Parted).map(settled),
         }
     }
 
@@ -1373,6 +1535,14 @@ impl Body {
     fn write(&mut self, write: &Write, verb: Verb) -> Result<write::Write, LowerError> {
         let mut names = BTreeSet::new();
         write.name(&mut names);
+        // A value that may be missing always is where no premise gives it. A
+        // rule over a concept says so of an optional field it leaves out: the
+        // field is still one of the concept it writes.
+        if let Written::Each(Shape::Optional(held)) = &write.is
+            && let Shape::Term(Term::Variable { name, .. }) = &**held
+        {
+            names.remove(name);
+        }
         if let Some(name) = names.difference(&self.bound).next() {
             return Err(LowerError::UnboundInWrite(name.clone()));
         }
@@ -1388,14 +1558,15 @@ impl Body {
         };
         let layer = match (&write.layer, verb) {
             (Layer::Unsaid, Verb::Conclude) => None,
+            // Where a write that says no layer is. The engine says it so, and
+            // finds a command by the concept that says no layer.
+            (Layer::Named(layer), _) if *layer == memory_layer() => None,
             (Layer::Named(layer), Verb::Assert | Verb::Retract) => {
                 if verb == Verb::Retract && layer.as_str().starts_with(CHANNEL) {
                     return Err(LowerError::RetractsCommand);
                 }
                 Some(EngineTerm::<Entity>::from(layer.clone()))
             }
-            // Where a conclusion that says no layer is.
-            (Layer::Named(layer), Verb::Conclude) if *layer == memory_layer() => None,
             (Layer::Named(layer), Verb::Conclude) if is_layer(layer) && !is_channel(layer) => {
                 Some(EngineTerm::<Entity>::from(layer.clone()))
             }
@@ -1472,7 +1643,7 @@ impl Body {
                 blank => return misplaced(Place::Written, blank),
             },
             shape => {
-                let pattern = pattern(shape)?;
+                let pattern = pattern(shape, Sets::Built)?;
                 if pattern.has_blank() {
                     return misplaced(Place::Written, shape);
                 }
@@ -1510,7 +1681,8 @@ impl Body {
                 by,
                 fits: held,
             } => {
-                fits = held.as_ref().map(pattern).transpose()?;
+                let held = held.as_ref().map(|held| pattern(held, Sets::Parted));
+                fits = held.transpose()?;
                 let apply = match greatest {
                     true => Aggregator::Max,
                     false => Aggregator::Min,
@@ -1580,58 +1752,127 @@ fn resolver(name: &str) -> Option<ResolverQuery> {
         .flatten()
 }
 
-/// The premise that reads one relation as a concept of that one field.
-fn one_of_concept(
+fn picked(pick: Pick) -> (Cardinality, Option<Selective>) {
+    match pick {
+        Pick::One => (Cardinality::One, None),
+        Pick::Many => (Cardinality::Many, None),
+        Pick::Max => (Cardinality::One, Some(Selective::Max)),
+        Pick::Min => (Cardinality::One, Some(Selective::Min)),
+    }
+}
+
+/// The layer a fact is read in.
+fn read_in(layer: &Layer) -> EngineTerm<Entity> {
+    match layer {
+        Layer::Named(layer) => layer.clone().into(),
+        Layer::Unsaid => EngineTerm::blank(),
+        Layer::Variable(name) => EngineTerm::var(named(name)),
+    }
+}
+
+/// The variable whose fact `fact` is, where it can be read with others of it.
+fn about(fact: &Fact) -> Option<&str> {
+    match fact {
+        Fact {
+            of: Term::Variable { name, kind: None },
+            the: The::Relation(_),
+            is,
+            deduced: None,
+            ..
+        } if !matches!(is, Shape::Optional(_)) => Some(name),
+        _ => None,
+    }
+}
+
+/// The facts an effect on `on` fires on among `members`, by the variable they
+/// are of, where there are several. Two of one relation are not read together:
+/// a fact that fires the effect would be taken for both.
+fn beside<'a>(members: &'a [Member], on: &[Relation]) -> BTreeMap<&'a str, Vec<&'a Fact>> {
+    let mut beside: BTreeMap<&str, Vec<&Fact>> = BTreeMap::new();
+    for member in members {
+        if let Member::Holds(Premise::Fact(fact)) = member
+            && let Some(of) = about(fact)
+            && (on.is_empty() || matches!(&fact.the, The::Relation(the) if on.contains(the)))
+        {
+            let facts = beside.entry(of).or_default();
+            if facts.iter().all(|other| other.the != fact.the) {
+                facts.push(fact);
+            }
+        }
+    }
+    beside.retain(|_, facts| facts.len() > 1);
+    beside
+}
+
+/// The variables that stand in more than one of `premises`.
+fn shared(premises: &[Premise]) -> BTreeSet<String> {
+    let (mut once, mut again) = (BTreeSet::new(), BTreeSet::new());
+    for premise in premises {
+        let mut names = BTreeSet::new();
+        premise.name(&mut names);
+        again.extend(names.intersection(&once).cloned());
+        once.extend(names);
+    }
+    again
+}
+
+/// A fact as a field of a concept.
+struct Field<'a> {
     the: Attribute,
     cardinality: Cardinality,
     pick: Option<Selective>,
     layer: EngineTerm<Entity>,
-    of: EngineTerm<Entity>,
-    is: &Shape,
+    is: &'a Shape,
     key: Option<EngineTerm<Any>>,
-) -> Result<Proposition, LowerError> {
-    const FIELD: &str = "value";
-    const LAYER: &str = "layer";
-    // The type said of the whole value is the relation's.
-    let (kind, is) = match is {
-        Shape::Term(Term::Variable {
-            name,
-            kind: Some(Said::Type(word)),
-        }) => (
-            Some(word.value_type()),
-            EngineTerm::<Any>::var(named(name)).into(),
-        ),
-        Shape::Term(Term::Blank {
-            kind: Some(Said::Type(word)),
-        }) => (Some(word.value_type()), EngineTerm::<Any>::blank().into()),
-        is => (None, pattern(is)?),
-    };
+}
+
+/// The premise that reads `fields` of `of` as one concept.
+fn concept_of(of: EngineTerm<Entity>, fields: Vec<Field<'_>>) -> Result<Proposition, LowerError> {
     let mut terms = Parameters::new();
     terms.insert("this".into(), of.into());
-    terms.set(FIELD.into(), is);
-    if let Some(key) = key {
-        terms.insert(Attribute::key_operand(FIELD), key);
-    }
-    // What is picked by its rank is picked among every value.
-    let cardinality = match pick {
-        Some(_) => Cardinality::Many,
-        None => cardinality,
-    };
-    let mut attribute = AttributeDescriptor::over(the, "", cardinality, kind);
-    match layer {
-        EngineTerm::Variable { name: None, .. } => {}
-        EngineTerm::Variable { .. } => {
-            attribute = attribute.in_layer(EngineTerm::var(LAYER));
-            terms.insert(LAYER.into(), layer.into());
+    let mut with = Vec::with_capacity(fields.len());
+    for (at, field) in fields.into_iter().enumerate() {
+        let (name, slot) = (format!("value-{at}"), format!("layer-{at}"));
+        // The type said of the whole value is the relation's.
+        let (kind, is) = match field.is {
+            Shape::Term(Term::Variable {
+                name,
+                kind: Some(Said::Type(word)),
+            }) => (
+                Some(word.value_type()),
+                EngineTerm::<Any>::var(named(name)).into(),
+            ),
+            Shape::Term(Term::Blank {
+                kind: Some(Said::Type(word)),
+            }) => (Some(word.value_type()), EngineTerm::<Any>::blank().into()),
+            is => (None, pattern(is, Sets::Parted)?),
+        };
+        terms.set(name.clone(), is);
+        if let Some(key) = field.key {
+            terms.insert(Attribute::key_operand(&name), key);
         }
-        layer => attribute = attribute.in_layer(layer),
-    }
-    let mut field = ConceptFieldDescriptor::required(attribute);
-    if let Some(pick) = pick {
-        field = field.picking(pick)?;
+        // What is picked by its rank is picked among every value.
+        let cardinality = match field.pick {
+            Some(_) => Cardinality::Many,
+            None => field.cardinality,
+        };
+        let mut attribute = AttributeDescriptor::over(field.the, "", cardinality, kind);
+        match field.layer {
+            EngineTerm::Variable { name: None, .. } => {}
+            EngineTerm::Variable { .. } => {
+                attribute = attribute.in_layer(EngineTerm::var(slot.as_str()));
+                terms.insert(slot, field.layer.into());
+            }
+            layer => attribute = attribute.in_layer(layer),
+        }
+        let mut read = ConceptFieldDescriptor::required(attribute);
+        if let Some(pick) = field.pick {
+            read = read.picking(pick)?;
+        }
+        with.push((name, read));
     }
     Ok(ConceptQuery {
-        predicate: ConceptDescriptor::try_from(vec![(FIELD.to_string(), field)])?,
+        predicate: ConceptDescriptor::try_from(with)?,
         terms,
     }
     .into())
@@ -1856,27 +2097,73 @@ fn settled(pattern: Pattern) -> Pattern {
     }
 }
 
+/// What a set in a shape is.
+#[derive(Clone, Copy)]
+enum Sets {
+    /// One that is read: its parts say which members each takes.
+    Parted,
+    /// One that is written: the set of what its parts are.
+    Built,
+}
+
 /// `shape` as the engine takes a value apart by it or makes one of it. A
 /// record that says no rest is its entries alone, as a tuple is its items.
-fn pattern(shape: &Shape) -> Result<Pattern, LowerError> {
+fn pattern(shape: &Shape, sets: Sets) -> Result<Pattern, LowerError> {
+    pattern_in(shape, sets, false)
+}
+
+/// [`pattern`], of a shape that stands under a quasiquote where `quoted`: a
+/// member that may be absent is a list there, `(option ?0)` under its key.
+fn pattern_in(shape: &Shape, sets: Sets, quoted: bool) -> Result<Pattern, LowerError> {
+    let quoted = quoted || matches!(shape, Shape::List(_) | Shape::Set(_));
+    let pattern = |held: &Shape, sets| pattern_in(held, sets, quoted);
+    let member = |held: &Shape| match held {
+        Shape::List(items) if quoted => match (missing(items), &items.rest) {
+            (Some(term), None) => pattern(&Shape::Optional(Box::new(term.clone())), sets),
+            _ => pattern(held, sets),
+        },
+        held => pattern(held, sets),
+    };
+    let each = |held: &[Shape]| {
+        let held = held.iter().map(|held| pattern(held, sets));
+        held.collect::<Result<Vec<_>, _>>()
+    };
     let sequence = |items: &Items, make: fn(Vec<Pattern>) -> ListPattern| {
-        let first = items
-            .first
-            .iter()
-            .map(pattern)
-            .collect::<Result<Vec<_>, _>>()?;
-        let list = make(first);
-        Ok::<Pattern, LowerError>(
-            match &items.rest {
-                Some(run) => list.with_run(rest(run)?),
-                None => list,
+        // `...` before a part stands once at most ([`of_syntax`]), and what is
+        // after it are the last items.
+        let run = items.first.iter().enumerate();
+        let mut run = run.filter_map(|(at, held)| match held {
+            Shape::Spread(held) => Some((at, held)),
+            _ => None,
+        });
+        let list = match (run.next(), &items.rest) {
+            (Some((at, held)), _) => {
+                let list = make(each(&items.first[..at])?).with_each(pattern(held, sets)?);
+                match &items.first[at + 1..] {
+                    [] => list,
+                    after => list.with_after(each(after)?),
+                }
             }
-            .into(),
-        )
+            (None, Some(run)) => make(each(&items.first)?).with_run(rest(run)?),
+            (None, None) => make(each(&items.first)?),
+        };
+        Ok::<Pattern, LowerError>(list.into())
     };
     Ok(match shape {
         Shape::Term(term) => leaf(term)?.into(),
-        Shape::Set(_) => return of_syntax_alone(OfSyntax::Set, spelled_shape(shape)),
+        Shape::Set(parts) => {
+            let parts = parts.iter().map(|part| {
+                Ok(match part {
+                    Shape::Spread(held) => SetPart::run(pattern(held, sets)?),
+                    part => SetPart::one(pattern(part, sets)?),
+                })
+            });
+            let parts = parts.collect::<Result<Vec<_>, LowerError>>()?;
+            Pattern::Set(match sets {
+                Sets::Parted => SetPattern::new(parts)?,
+                Sets::Built => SetPattern::of(parts),
+            })
+        }
         Shape::Spread(_) => return of_syntax_alone(OfSyntax::Spread, spelled_shape(shape)),
         Shape::Record {
             entries,
@@ -1889,7 +2176,7 @@ fn pattern(shape: &Shape) -> Result<Pattern, LowerError> {
             let map = MapPattern::new(
                 entries
                     .iter()
-                    .map(|(key, held)| Ok((key.clone(), pattern(held)?)))
+                    .map(|(key, held)| Ok((key.clone(), member(held)?)))
                     .collect::<Result<Vec<_>, LowerError>>()?,
             )?;
             match run {
@@ -1914,6 +2201,17 @@ fn pattern(shape: &Shape) -> Result<Pattern, LowerError> {
             other => return misplaced(Place::Optional, other),
         },
     })
+}
+
+/// The variable or the blank of `items` where they are `(option ?0)`.
+fn missing(items: &Items) -> Option<&Shape> {
+    match items.first.as_slice() {
+        [
+            Shape::Term(Term::Constant(opens)),
+            held @ Shape::Term(Term::Variable { .. } | Term::Blank { .. }),
+        ] if word::word(opens) == Some(word::OPTION) => Some(held),
+        _ => None,
+    }
 }
 
 /// The kind of a member that is of `kind`, or of any type, or is not there.
@@ -1958,11 +2256,39 @@ fn passed(members: &[Member]) -> BTreeSet<String> {
                     }
                 }
             }
-            Member::Holds(premise) | Member::Unless(premise) => premise.name(&mut read),
+            _ => member
+                .premises()
+                .iter()
+                .for_each(|premise| premise.name(&mut read)),
         }
     }
     made.retain(|name| tied.contains(name) && !read.contains(name));
     made
+}
+
+/// The variables that stand once in all of `members`.
+fn once(members: &[Member]) -> BTreeSet<String> {
+    let (mut once, mut again) = (BTreeSet::new(), BTreeSet::new());
+    for premise in members.iter().flat_map(Member::premises) {
+        let mut stands = |name: &String| {
+            if !once.insert(name.clone()) {
+                again.insert(name.clone());
+            }
+        };
+        if let Premise::Fact(Fact { layer, .. }) | Premise::Gathered(Gathered { layer, .. }) =
+            premise
+            && let Layer::Variable(name) = layer
+        {
+            stands(name);
+        }
+        premise.terms(&mut |term| {
+            if let Term::Variable { name, .. } = term {
+                stands(name);
+            }
+        });
+    }
+    once.retain(|name| !again.contains(name));
+    once
 }
 
 /// `term` where the engine reads the type it says.

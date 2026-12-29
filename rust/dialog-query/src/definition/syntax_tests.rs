@@ -466,10 +466,17 @@ fn it_names_a_definition_and_reads_only_what_its_entity_names() {
         "1",
         &rule("`(app/greet ?who)", "`(assert (?who :app/greeted true))"),
     );
+    // As a rule about syntax it is refused, and as any other it is a rule of
+    // its own, under its own entity.
+    let own = under(&written, "1");
     assert_eq!(
-        NamedDefinition::read(&under(&written, "1"), &written),
+        NamedDefinition::read_canonical(&own, &written),
         Err(NamedError::Uncanonical)
     );
+    let second = NamedDefinition::read(&own, &written).expect("a rule");
+    assert_eq!(second.entity(), &own);
+    assert_ne!(second.entity(), entity);
+    assert_eq!(second.definition().named().as_ref(), Ok(&named));
     // One of a newer version is told as that, and only where it is what its
     // entity names.
     let newer = versioned(
@@ -629,13 +636,25 @@ fn it_numbers_many_variables_that_nothing_tells_apart() {
     }
 }
 
-/// A definition has a size it is stored in at most, for its writer and for
-/// whoever reads it.
+/// A rule about syntax has a size it is stored in at most, for its writer and
+/// for whoever reads it. Any other rule has none.
 #[dialog_common::test]
-fn it_refuses_a_definition_that_is_too_large() {
+fn it_refuses_a_rule_about_syntax_that_is_too_large() {
     let long = "x".repeat(SIZE);
     let large = read(&rule("`(app/x ?x)", &format!("\"{long}\"")));
-    assert!(matches!(large.named(), Err(CanonicalError::Large { size }) if size > SIZE));
+    assert!(matches!(
+        SyntaxRule::new(&large),
+        Err(SyntaxRuleError::Canonical(why)) if why.contains("a rule about syntax is at most")
+    ));
+    let named = large.named().expect("a name");
+    assert!(matches!(
+        SyntaxRule::read(named.entity(), named.value()),
+        Err(SyntaxRuleError::Named(NamedError::Large { size })) if size > SIZE
+    ));
+    assert_eq!(
+        NamedDefinition::read(named.entity(), named.value()),
+        Ok(named)
+    );
 }
 
 const GREET: &str = "`(app/greet ?who ?text)";

@@ -89,13 +89,10 @@ pub(crate) struct Lifted {
 /// given back.
 ///
 /// The name is a hash of `the`, the claim, which holds the head's type
-/// and its word, and the rule in its canonical spelling, each with the
-/// fold's own domain held out. The spelling is the one that tells apart
-/// whatever answers differently
-/// ([`exact_spelling`](dialog_query::DeductiveRule::exact_spelling)), and
-/// not the identity, which holds `1` and `1.0` as one though a read by
-/// each answers differently (#1145): two selects that answer differently
-/// fold two relations. A rule that does not compile has no spelling and
+/// and its word, and the rule's definition, each with the fold's own domain
+/// held out. The definition tells apart whatever answers differently, `1`
+/// and `1.0` among them (#1145): two selects that answer differently
+/// fold two relations. A rule that does not compile has none and
 /// the select is refused where it is compiled, so the name only has to
 /// follow no order.
 pub(crate) fn named(
@@ -118,9 +115,7 @@ pub(crate) fn named(
     for rule in laid.iter() {
         let steps = super::compile::compiled_with(&held_out(rule), &Default::default());
         bodies.extend(steps.into_iter().flatten().filter_map(|step| match step {
-            crate::Step::Deduce(rule) => {
-                Some(rule.exact_spelling().unwrap_or_else(|| rule.encode()))
-            }
+            crate::Step::Deduce(rule) => Some(rule.stored().reference().as_bytes().to_vec()),
             _ => None,
         }));
     }

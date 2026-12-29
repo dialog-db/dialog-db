@@ -88,7 +88,7 @@ use crate::types::{Any, Type};
 use dialog_corpus::NameShape;
 #[cfg(test)]
 use std::cell::Cell;
-use std::cell::{OnceCell, RefCell};
+use std::cell::{LazyCell, OnceCell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::fmt::{self, Display, Formatter};
 use std::iter;
@@ -2222,36 +2222,53 @@ impl Asking {
     }
 }
 
-/// The reads of `rules` that only pass a value along, each by the place of
-/// its rule and of its edge, in order.
-fn passing(rules: &[RuleEdges<'_>]) -> Vec<(usize, usize)> {
+/// The reads of `rules` that decide on no value, whose cycle says how they are
+/// judged ([`judged`]): each by the place of its rule and of its edge, in
+/// order, with what it is by itself.
+///
+/// A read of an attribute's concept is one only where some rule builds a
+/// value, as no cycle makes one deeper else.
+fn passing(rules: &[RuleEdges<'_>]) -> Vec<(usize, usize, Polarity)> {
+    let builds = LazyCell::new(|| {
+        let mut sources = rules.iter().filter_map(|rule| rule.source);
+        sources.any(deepening::builds)
+    });
     let places = rules.iter().enumerate().flat_map(|(at, rule)| {
         let edges = rule.edges.iter().enumerate();
         edges
-            .filter(|(_, (_, polarity))| *polarity == Polarity::Passing)
-            .map(move |(edge, _)| (at, edge))
+            .filter(|(_, (_, polarity))| match polarity {
+                Polarity::Passing => true,
+                Polarity::Electing { decides: false } => *builds,
+                _ => false,
+            })
+            .map(move |(edge, (_, polarity))| (at, edge, *polarity))
     });
     places.collect()
 }
 
 /// The graph of `rules` without those `set_aside`, each read of `passing`
-/// judged by the cycle it is on: as one that decides where a rule of the
-/// cycle makes another value of what it reads of it, else as [`Passing`].
+/// judged by the cycle it is on. An attribute premise is one that decides
+/// where a rule of the cycle makes another value of what it reads of it, else
+/// [`Passing`]. A premise over the attribute's concept is one that decides
+/// where the way round the cycle makes a value deeper
+/// ([`deepening`](mod@deepening)), of which there is no last: a rule that
+/// counts to a bound comes to an end, and so does one that wraps a value
+/// another takes out again.
 ///
 /// Judged anew each time, since a cycle is smaller with a rule set aside.
 ///
 /// [`Passing`]: Polarity::Passing
 fn judged(
     rules: &mut [RuleEdges<'_>],
-    passing: &[(usize, usize)],
+    passing: &[(usize, usize, Polarity)],
     selecting: &HashMap<Node, Vec<(Node, Polarity)>>,
     set_aside: &HashSet<Entity>,
     concluded: &HashSet<Node>,
 ) -> Graph {
     #[cfg(test)]
     WORK.with(|work| work.set((work.get().0, work.get().1 + 1)));
-    for &(rule, edge) in passing {
-        rules[rule].edges[edge].1 = Polarity::Passing;
+    for &(rule, edge, itself) in passing {
+        rules[rule].edges[edge].1 = itself;
     }
     let graph = Graph::of(rules, selecting, set_aside, concluded);
     let on = |node: &Node| graph.index_of.get(node).map(|at| graph.component[*at]);
@@ -2259,18 +2276,33 @@ fn judged(
         set_aside.is_empty() || rule.rule().is_none_or(|id| !set_aside.contains(id))
     };
     let mut on_cycle: Vec<(usize, usize, usize)> = Vec::new();
-    for &(at, edge) in passing {
+    let mut of_concepts: Vec<(usize, usize, usize)> = Vec::new();
+    for &(at, edge, itself) in passing {
         let rule = &rules[at];
         if let Some(cycle) = on(&rule.concept)
             && on(&rule.edges[edge].0) == Some(cycle)
             && live(rule)
         {
-            on_cycle.push((at, edge, cycle));
+            match itself {
+                Polarity::Passing => on_cycle.push((at, edge, cycle)),
+                _ => of_concepts.push((at, edge, cycle)),
+            }
         }
     }
-    if on_cycle.is_empty() {
+    if on_cycle.is_empty() && of_concepts.is_empty() {
         return graph;
     }
+    let deeper: BTreeSet<Entity> = (of_concepts.iter())
+        .map(|(_, _, cycle)| *cycle)
+        .collect::<BTreeSet<usize>>()
+        .into_iter()
+        .flat_map(|cycle| {
+            let rules = rules.iter().filter(|rule| live(rule));
+            deepening::deepening(&graph.members(cycle), rules)
+        })
+        .flat_map(|deepening| deepening.rules)
+        .collect();
+    of_concepts.retain(|(rule, _, _)| rules[*rule].rule().is_some_and(|id| deeper.contains(id)));
     let cycles: BTreeSet<usize> = on_cycle.iter().map(|(_, _, cycle)| *cycle).collect();
     let making: BTreeSet<usize> = cycles
         .into_iter()
@@ -2287,6 +2319,7 @@ fn judged(
         })
         .collect();
     on_cycle.retain(|(_, _, cycle)| making.contains(cycle));
+    on_cycle.append(&mut of_concepts);
     if on_cycle.is_empty() {
         return graph;
     }
@@ -2654,7 +2687,7 @@ struct Drawn<'a> {
     /// The edges, their reads of `passing` as [`judged`] left them.
     edges: RefCell<Edges<'a>>,
     /// The reads that only pass a value along ([`passing`]).
-    passing: Vec<(usize, usize)>,
+    passing: Vec<(usize, usize, Polarity)>,
 }
 
 /// One of the drawings a [`Program`] keeps.
@@ -2895,7 +2928,7 @@ impl ProgramAnalysis {
             |graph, edges| {
                 let unstratified = graph.unstratified().into_iter();
                 unstratified
-                    .flat_map(|at| deepening::deepening(&graph.members(at), &edges.rules))
+                    .flat_map(|at| deepening::deepening(&graph.members(at), edges.rules.iter()))
                     .collect()
             },
         )
@@ -3174,7 +3207,11 @@ impl ProgramAnalysis {
                         .any(|(edge, (target, polarity))| {
                             *target == rule.concept
                                 && polarity.tests_absence()
-                                && passing.binary_search(&(*at, edge)).is_err()
+                                && passing
+                                    .binary_search_by_key(&(*at, edge), |(at, edge, _)| {
+                                        (*at, *edge)
+                                    })
+                                    .is_err()
                         })
                 })
                 .filter_map(|(_, rule)| live(rule))
@@ -4030,7 +4067,7 @@ mod tests {
         });
         serde_json::from_value::<DeduceDescriptor>(rule)
             .expect("a rule")
-            .compile()
+            .compile_unstored()
             .expect("the rule compiles")
     }
 

@@ -5,7 +5,7 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use super::*;
 use crate::repository::branch::rule_field_identity_tests::in_two_bodies;
-use crate::rules::error::{Hydrated, RuleError, judge, judged, stored};
+use crate::rules::error::{Hydrated, RuleError, judge, judge_laid, judged, stored};
 use crate::rules::{Judged, RuleCache, own_body};
 
 /// More than the refusals a rule cache remembers.
@@ -13,11 +13,12 @@ const MANY: usize = 100;
 
 /// `many` bodies of other rules that are read before `own`, so that each is
 /// judged to find it.
-fn before(own: &[u8], many: usize) -> Result<Vec<Vec<u8>>> {
+fn before(own: &Value, many: usize) -> Result<Vec<Value>> {
+    let own = own.to_bytes();
     let mut bodies = Vec::new();
     for n in 0..40 * many {
-        let body = deducing(&format!("a{n}/name"), &format!("a{n}.of/name"))?.encode();
-        if body.as_slice() < own {
+        let body = deducing(&format!("a{n}/name"), &format!("a{n}.of/name"))?.stored();
+        if body.to_bytes() < own {
             bodies.push(body);
         }
         if bodies.len() == many {
@@ -32,16 +33,11 @@ async fn arrive_all<S: PeerSpace>(
     branch: &Branch,
     session: &Peer<S, Session>,
     rule: &Entity,
-    beside: Vec<Vec<u8>>,
+    beside: Vec<Value>,
 ) -> Result<()> {
     let mut changes = Changes::new();
     for body in beside {
-        changes.associate(
-            source_attr(),
-            rule.clone(),
-            Value::Bytes(body),
-            Cardinality::Many,
-        );
+        changes.associate(source_attr(), rule.clone(), body, Cardinality::Many);
     }
     arrive(branch, session, changes).await?;
     branch.refresh(session).await?;
@@ -61,8 +57,8 @@ async fn judges_many_once<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<
         .publish()
         .perform(session)
         .await?;
-    let of_rule = before(&rule.encode(), MANY)?;
-    let of_effect = before(&effect.encode(), MANY)?;
+    let of_rule = before(&rule.stored(), MANY)?;
+    let of_effect = before(&effect.stored(), MANY)?;
     arrive_all(&branch, session, &rule.this(), of_rule).await?;
     arrive_all(&branch, session, &effect.this(), of_effect).await?;
 
@@ -114,11 +110,12 @@ async fn it_judges_many_bodies_once_on_the_filesystem() -> Result<()> {
 }
 
 /// The rule a body is, by its entity and its body, or why it is none.
-fn said(judged: Option<Judged>) -> Option<Result<(Entity, Vec<u8>), RuleError>> {
+fn said(judged: Option<Judged>) -> Option<Result<(Entity, Value), RuleError>> {
     judged.map(|judged| {
         judged.map(|rule| match rule {
-            Hydrated::Deductive(rule) => (rule.this(), rule.encode()),
-            Hydrated::Inductive(rule) => (rule.this(), rule.encode()),
+            Hydrated::Deductive(rule) => (rule.this(), rule.stored()),
+            Hydrated::Inductive(rule) => (rule.this(), rule.stored()),
+            Hydrated::Syntax(rule) => (rule.entity().clone(), rule.value().clone()),
         })
     })
 }
@@ -142,13 +139,13 @@ fn it_remembers_what_judging_each_says() -> Result<()> {
     let cache = RuleCache::default();
     for held in [true, false] {
         for picked in 0..1usize << others.len() {
-            let mut bodies: Vec<Vec<u8>> = (others.iter().enumerate())
+            let mut bodies: Vec<Value> = (others.iter().enumerate())
                 .filter(|(at, _)| picked & (1 << at) != 0)
                 .map(|(_, body)| body.clone())
                 .collect();
             let expected = own_body(bodies.clone(), |body| match held {
                 true => stored(judge(&rule, body)),
-                false => judge(&rule, body),
+                false => judge_laid(&rule, body),
             });
             for _ in 0..2 {
                 let found = cache.own(&rule, bodies.clone(), held);

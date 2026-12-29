@@ -21,9 +21,10 @@ use thiserror::Error;
 /// The newest version this release reads.
 pub const VERSION: u64 = 1;
 
-/// The most bytes a definition is stored in. A reader works out the canonical
-/// form of what a peer wrote, so what it reads has a bound, and a definition
-/// with more is refused where it is written.
+/// The most bytes a rule about syntax is stored in. A reader works out the
+/// canonical form of what a peer wrote ([`NamedDefinition::read_canonical`]),
+/// so what it reads has a bound, and such a rule with more is refused where it
+/// is written. Any other rule is read as it stands and has none.
 pub const SIZE: usize = 1 << 16;
 
 /// The key a definition holds its version under.
@@ -89,8 +90,8 @@ pub enum NamedError {
         /// The version.
         version: u64,
     },
-    /// It is larger than a definition is ([`SIZE`]).
-    #[error("it is {size} bytes, and a definition is at most {SIZE}")]
+    /// It is larger than a rule about syntax is ([`SIZE`]).
+    #[error("it is {size} bytes, and a rule about syntax is at most {SIZE}")]
     Large {
         /// How large it is.
         size: usize,
@@ -127,10 +128,6 @@ impl Definition {
     pub fn named(&self) -> Result<NamedDefinition, CanonicalError> {
         let canonical = self.canonical()?;
         let value = stamped(&canonical, self.version())?;
-        let size = value.to_bytes().len();
-        if size > SIZE {
-            return Err(CanonicalError::Large { size });
-        }
         let kind = match self {
             Definition::Deduce(_) => "deduce",
             Definition::Induce(_) => "induce",
@@ -147,9 +144,23 @@ impl Definition {
     }
 }
 
+/// The definition stored as `value`, whatever entity it stands under. `None`
+/// where it is none this release reads.
+pub(crate) fn definition_of(value: &Value) -> Option<Definition> {
+    let (_, version, canonical) = unstamped(value)?;
+    (1..=VERSION)
+        .contains(&version)
+        .then(|| Definition::read(&canonical).ok())?
+}
+
 impl NamedDefinition {
     /// The definition stored as `value` under `entity`, or why there is none.
     /// Both may come from anyone.
+    ///
+    /// Its variables are not numbered again, so what a peer wrote in another
+    /// spelling than the canonical one is a rule of its own, as one with a
+    /// premise more would be. Whoever writes a rule with
+    /// [`named`](Definition::named) writes the one spelling.
     pub fn read(entity: &Entity, value: &Value) -> Result<NamedDefinition, NamedError> {
         let forged = || NamedError::Forged {
             entity: entity.clone(),
@@ -164,24 +175,43 @@ impl NamedDefinition {
         if version > VERSION {
             return Err(NamedError::Newer { version });
         }
-        let size = value.to_bytes().len();
-        if size > SIZE {
-            return Err(NamedError::Large { size });
-        }
-        let definition = Definition::read(&canonical)?;
-        // One rule has one entity: the same rule in another spelling, or of a
-        // version it does not need, would be a second.
-        let whole = definition
-            .canonical()
-            .map_err(|error| NamedError::Unnumbered(error.to_string()))?;
-        if whole != canonical || definition.version() != version {
-            return Err(NamedError::Uncanonical);
-        }
         Ok(NamedDefinition {
             entity: entity.clone(),
             value: value.clone(),
-            definition,
+            definition: Definition::read(&canonical)?,
         })
+    }
+
+    /// [`read`](Self::read) of a value whatever it stands under, with the
+    /// entity it is the definition of.
+    pub fn of(value: &Value) -> Result<NamedDefinition, NamedError> {
+        let (kind, version, _) = unstamped(value).ok_or(NamedError::Unversioned)?;
+        let entity = self::entity(&kind, version, value).map_err(|_| NamedError::Unversioned)?;
+        Self::read(&entity, value)
+    }
+
+    /// [`read`](Self::read) of a definition in its canonical form alone, of at
+    /// most [`SIZE`] bytes: one rule has one entity, and the same rule in
+    /// another spelling, or of a version it does not need, is refused. So a
+    /// rule about syntax is read, since two that match one form are in each
+    /// other's way.
+    pub fn read_canonical(entity: &Entity, value: &Value) -> Result<NamedDefinition, NamedError> {
+        let named = Self::read(entity, value)?;
+        let size = named.size();
+        if size > SIZE {
+            return Err(NamedError::Large { size });
+        }
+        let again = (named.definition.named())
+            .map_err(|error| NamedError::Unnumbered(error.to_string()))?;
+        if again.entity != named.entity {
+            return Err(NamedError::Uncanonical);
+        }
+        Ok(named)
+    }
+
+    /// How many bytes it is stored in.
+    pub fn size(&self) -> usize {
+        self.value.to_bytes().len()
     }
 
     /// The entity that names it.

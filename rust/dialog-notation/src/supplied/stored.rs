@@ -55,6 +55,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use dialog_corpus::selector::Constrained;
 use dialog_corpus::tree::CLAIM_VALUE;
 use dialog_corpus::{Entity, Fact as Stored, Relation, Selector, Value};
+use dialog_query::definition::NamedDefinition;
 use dialog_query::definition::syntax::SyntaxRule;
 use dialog_query::error::EvaluationError;
 use dialog_query::rule::statement::{finding_attrs, source_attr};
@@ -414,8 +415,15 @@ impl Claims {
     fn rows(&self, stored: &Stored, wanted: Option<&Wanted>) -> Result<Vec<Output>, String> {
         let of = &stored.of;
         let refused = |error: Error| (refusal(error.to_string(), None), Vec::new());
+        let about_syntax = |body: &Value| {
+            NamedDefinition::of(body).is_ok_and(|named| named.definition().is_about_syntax())
+        };
         let (form, rules) = match &stored.is {
-            Value::Bytes(body) => match shown(of, body) {
+            body if about_syntax(body) => match self.about_syntax(of, body) {
+                Ok((form, rule)) => (form, vec![rule]),
+                Err(error) => refused(error),
+            },
+            body @ (Value::Composite(_) | Value::Bytes(_)) => match shown(of, body) {
                 // What the notation gathers the rows of a view or a premise by
                 // is no definition of an author's.
                 Ok(_) if gathers(body) => return Ok(Vec::new()),
@@ -725,13 +733,13 @@ impl Claims {
 
 /// Whether `body` is a rule the notation makes to count or gather by, which is
 /// named for what it is.
-fn gathers(body: &[u8]) -> bool {
-    DeductiveRule::decode(body).is_ok_and(|rule| dialog_query::notation::fold::names(&rule))
+fn gathers(body: &Value) -> bool {
+    DeductiveRule::restore(body).is_ok_and(|rule| dialog_query::notation::fold::names(&rule))
 }
 
 /// The rule or the effect whose body is stored under `of`.
-pub(crate) fn shown(of: &Entity, body: &[u8]) -> Result<Definition, Error> {
-    match InductiveRule::read(body) {
+pub(crate) fn shown(of: &Entity, body: &Value) -> Result<Definition, Error> {
+    match InductiveRule::restore(body) {
         Ok(rule) if rule.stored_as(of) => {
             let induce = rule.descriptor().induce;
             let mut shown = phase::engine::shown(
@@ -748,7 +756,7 @@ pub(crate) fn shown(of: &Entity, body: &[u8]) -> Result<Definition, Error> {
             Ok(shown)
         }
         Ok(_) => Err(misplaced(of)),
-        Err(unread) => match DeductiveRule::read(body) {
+        Err(unread) => match DeductiveRule::restore(body) {
             Ok(rule) if rule.stored_as(of) => {
                 let rule = rule
                     .definition()

@@ -19,6 +19,8 @@ use anyhow::Result;
 use dialog_corpus::{Cardinality, Change, Changes, Entity, Statement as _, Update as _, Value};
 use dialog_peer::helpers::test_session_with_peer;
 use dialog_peer::{Peer, PeerSpace, Session};
+use dialog_query::definition::NamedDefinition;
+use dialog_query::definition::text::named;
 use dialog_query::rule::{DeduceDescriptor, DeductiveRuleDescriptor};
 use dialog_query::types::{Any, Scalar};
 use dialog_query::{
@@ -32,7 +34,7 @@ use crate::helpers::{arrive, hide_from_analysis, test_repo};
 use crate::{Branch, Entry};
 
 /// Every kind of `RuleError`, by its code.
-const KINDS: [&str; 14] = [
+const KINDS: [&str; 13] = [
     "older",
     "newer",
     "forged",
@@ -42,12 +44,14 @@ const KINDS: [&str; 14] = [
     "channel-conclusion",
     "placed",
     "needs",
-    "needs-unread",
     "needs-unlisted",
     "cycle",
     "reads-itself",
     "typed-recursion",
 ];
+
+/// A relation a rule needs another to derive: only one of a fold is needed so.
+const NEEDED: &str = "dialog.n.f.d/v";
 
 /// What the rules set aside conclude: the first alone, or both.
 const HEADS: [&str; 2] = ["z/a", "z/b"];
@@ -62,6 +66,29 @@ fn premise(the: &str, kind: &str, is: Json) -> Json {
         "assert": { "with": { "value": { "the": the, "as": kind } } },
         "where": { "this": var("this"), "value": is }
     })
+}
+
+/// What [`descriptor`] says, but that `z/a` is concluded for `kind`'s reason,
+/// as the definition a peer could store and no author compiles. `None` for a
+/// kind that compiles.
+fn uncompiled(kind: &str, heads: usize) -> Option<NamedDefinition> {
+    // The head's own value, a text, is no layer to conclude it in.
+    let (layer, concluded) = match kind {
+        "ill-typed" => ("_", "(integer ?1)"),
+        "channel-conclusion" => (":channel", "(text ?1)"),
+        "placed" => ("?1", "(text ?1)"),
+        _ => return None,
+    };
+    let second = |the: &str| match heads {
+        1 => String::new(),
+        _ => format!("(_ dialog/claim-one {{:the :{the} :of ?0 :is (text ?2)}})"),
+    };
+    Some(named(&format!(
+        "(deduce {{:when #{{(_ dialog/claim-one {{:the :x/a :of ?0 :is (text ?1)}}) {}}}
+                  :assert #{{({layer} dialog/claim-one {{:the :z/a :of ?0 :is {concluded}}}) {}}}}})",
+        second("x/b"),
+        second("z/b"),
+    )))
 }
 
 /// The first `heads` of `z/a` and `z/b`, from `x/a` and `x/b`.
@@ -109,7 +136,7 @@ async fn plant_body<S: PeerSpace>(
     branch: &Branch,
     session: &Peer<S, Session>,
     rule: &Entity,
-    body: Vec<u8>,
+    body: Value,
     heads: usize,
 ) -> Result<()> {
     let mut changes = Changes::new();
@@ -117,7 +144,7 @@ async fn plant_body<S: PeerSpace>(
         changes.associate(the.parse()?, rule.clone(), is, Cardinality::Many);
         Ok(())
     };
-    fact("dialog.rule/source", Value::Bytes(body))?;
+    fact("dialog.rule/source", body)?;
     for head in HEADS.into_iter().take(heads) {
         fact(
             "dialog.rule/derives",
@@ -140,34 +167,31 @@ async fn plant_set_aside<S: PeerSpace>(
     let mut rule = descriptor(heads);
     let raw: Entity = format!("rule:{kind}").parse()?;
     let body = match kind {
-        "older" => Some(serde_ipld_dagcbor::to_vec(
+        "older" => Some(Value::Bytes(serde_ipld_dagcbor::to_vec(
             &json!({ "format": 3, "rule": rule }),
-        )?),
-        "newer" => Some(serde_ipld_dagcbor::to_vec(&json!({ "format": 99 }))?),
-        "forged" => Some(compile(rule.clone())?.encode()),
-        "undecodable" => Some(vec![0xff, 0x00]),
-        "ill-typed" => {
-            rule["deduce"]["with"]["a"]["as"] = json!("integer:");
-            Some(serde_ipld_dagcbor::to_vec(
-                &json!({ "format": 4, "rule": rule }),
-            )?)
-        }
+        )?)),
+        "newer" => Some(Value::Bytes(serde_ipld_dagcbor::to_vec(
+            &json!({ "format": 99 }),
+        )?)),
+        "forged" => Some(compile(rule.clone())?.stored()),
+        "undecodable" => Some(Value::Bytes(vec![0xff, 0x00])),
         _ => None,
     };
     if let Some(body) = body {
         plant_body(branch, session, &raw, body, heads).await?;
         return Ok(raw);
     }
-    let needed = || vec!["q/d".to_string()];
+    if let Some(definition) = uncompiled(kind, heads) {
+        let (entity, body) = (definition.entity(), definition.value());
+        plant_body(branch, session, entity, body.clone(), heads).await?;
+        return Ok(entity.clone());
+    }
     let untyped = |the: &str| json!({ "the": the });
     match kind {
         "reserved" => rule["deduce"]["with"]["a"]["the"] = json!("dialog.rule/invalid"),
-        "channel-conclusion" => rule["deduce"]["with"]["a"]["in"] = json!("channel:"),
-        // The head's own value, a text, which is no layer.
-        "placed" => rule["deduce"]["with"]["a"]["in"] = var("a"),
         "needs" | "needs-unlisted" => {
             if let Some(when) = rule["when"].as_array_mut() {
-                when.push(premise("q/d", "text:", json!({ "?": {} })));
+                when.push(premise(NEEDED, "text:", json!({ "?": {} })));
             }
         }
         "cycle" | "reads-itself" => {
@@ -190,23 +214,22 @@ async fn plant_set_aside<S: PeerSpace>(
             let rules = vec![relay(integer, "x/n", "integer:")?, itself];
             plant(branch, session, rules).await?;
         }
-        "needs-unread" => {}
         other => anyhow::bail!("no rule is set aside for {other}"),
     }
     let mut rule = compile(rule)?;
     if kind.starts_with("needs") {
-        rule = rule.needing(needed())?;
+        rule = rule.needing(vec![NEEDED.to_string()])?;
     }
     if kind != "needs-unlisted" {
         plant(branch, session, vec![rule.clone()]).await?;
         return Ok(rule.this());
     }
-    // All of the rule but the fact that lists it as reading `q/d`.
+    // All of the rule but the fact that lists it as reading [`NEEDED`].
     plant(
         branch,
         session,
         vec![relay(
-            json!({ "the": "q/d", "as": "text:" }),
+            json!({ "the": NEEDED, "as": "text:" }),
             "x/a",
             "text:",
         )?],
@@ -214,7 +237,7 @@ async fn plant_set_aside<S: PeerSpace>(
     .await?;
     let mut every = Changes::new();
     rule.clone().assert(&mut every);
-    let unlisted = Value::Entity("on:q/d".parse()?);
+    let unlisted = Value::Entity(format!("on:{NEEDED}").parse()?);
     let mut changes = Changes::new();
     for (of, the, change) in every.iter() {
         let Change::Assert(is, cardinality) = change else {
@@ -383,13 +406,14 @@ async fn it_sets_aside_a_rule_that_ties_a_natural_to_a_fraction() -> Result<()> 
             { "assert": "==", "where": { "this": var("a"), "is": 1.5 } }
         ]
     });
-    assert!(
-        compile(body.clone()).is_err(),
-        "it is refused where it is made"
+    assert!(compile(body).is_err(), "it is refused where it is made");
+    let tied = named(
+        "(deduce {:when #{(_ dialog/claim-one {:the :x/n :of ?0 :is (natural ?1)})
+                          (?1 dialog/= 1.5)}
+                  :assert #{(_ dialog/claim-one {:the :z/a :of ?0 :is (natural ?1)})}})",
     );
-    let rule: Entity = "rule:fraction".parse()?;
-    let stored = serde_ipld_dagcbor::to_vec(&json!({ "format": 4, "rule": body }))?;
-    plant_body(&branch, &session, &rule, stored, 1).await?;
+    let rule = tied.entity().clone();
+    plant_body(&branch, &session, &rule, tied.value().clone(), 1).await?;
 
     let (whole, left_out) = read::<_, u64>(&branch, &session, ("z/a", "natural:"), None).await?;
     assert_eq!(whole, []);
@@ -466,9 +490,16 @@ async fn sharing_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<
         .publish()
         .perform(session)
         .await?;
-    let rule: Entity = "rule:shared".parse()?;
-    let stored = serde_ipld_dagcbor::to_vec(&json!({ "format": 4, "rule": sharing_a_layer() }))?;
-    plant_body(&branch, session, &rule, stored, 1).await?;
+    let sharing = named(
+        "(deduce {:when #{(_ dialog/claim-one {:the :x/a :of ?0 :is (text ?1)})
+                          (?2 dialog/claim-one {:the :x/nick :of ?0 :is (option (text ?3))})
+                          (?2 dialog/claim-one {:the :x/email :of ?0 :is (option (text ?4))})
+                          ({:source ?3 :fallback \"none\"} coalesce ?5)
+                          ({:source ?4 :fallback \"none\"} coalesce ?6)}
+                  :assert #{(_ dialog/claim-one {:the :z/a :of ?0 :is (text ?1)})}})",
+    );
+    let rule = sharing.entity().clone();
+    plant_body(&branch, session, &rule, sharing.value().clone(), 1).await?;
 
     let branch = repo.branch("main").load().perform(session).await?;
     branch

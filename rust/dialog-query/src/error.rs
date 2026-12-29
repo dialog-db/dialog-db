@@ -7,6 +7,7 @@ use std::fmt;
 
 use crate::attribute::Keyed;
 use crate::corpus::{CorpusTypeError, DialogCorpusError, Entity, Type, Value};
+use crate::definition::BuildError;
 pub use crate::environment::Environment;
 use crate::premise::Premise;
 pub use crate::proposition::Proposition;
@@ -624,6 +625,23 @@ pub enum TypeError {
         premise: Box<Premise>,
         /// The slot of the constraint the blank stands in.
         input: &'static str,
+    },
+
+    /// A rule that no definition says, so there is nothing to store it as.
+    #[error("The rule that writes {rule} cannot be stored: {why}")]
+    NoDefinition {
+        /// The relations the rule writes.
+        rule: String,
+        /// What the rule says that no definition does.
+        why: Box<BuildError>,
+    },
+
+    /// A rule that has a definition, which has no canonical value, so there is
+    /// no name for the rule.
+    #[error("The rule has no name to be stored under: {reason}")]
+    Unnamed {
+        /// Why.
+        reason: String,
     },
 
     /// A rule's variables are too symmetric for its canonical spelling

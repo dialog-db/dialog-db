@@ -313,7 +313,7 @@ async fn it_elects_among_stored_and_derived_claims() -> anyhow::Result<()> {
         }]
     }))?;
     let mut registry = RuleRegistry::new();
-    registry.register(rule.compile()?)?;
+    registry.register(rule.compile_unstored()?)?;
     let source = TestEnv::new(&branch, &operator, registry);
 
     assert_eq!(
@@ -488,7 +488,7 @@ async fn it_sets_aside_a_rule_deriving_what_its_own_election_reads() -> anyhow::
             "where": { "this": "suspended", "is": { "?": { "name": "is" } } }
         }]
     }))?;
-    let rule = rule.compile()?;
+    let rule = rule.compile_unstored()?;
     let mut registry = RuleRegistry::new();
     registry.register(rule.clone())?;
     let analysis = registry.analysis()?;
@@ -853,8 +853,8 @@ async fn it_reads_max_and_min_over_a_listing_through_rules() -> anyhow::Result<(
             }]
         }))?;
         let mut registry = RuleRegistry::new();
-        registry.register(derive.clone().compile()?)?;
-        registry.register(report.compile()?)?;
+        registry.register(derive.clone().compile_unstored()?)?;
+        registry.register(report.compile_unstored()?)?;
         let source = TestEnv::new(&branch, &operator, registry);
 
         assert_eq!(
@@ -928,7 +928,7 @@ async fn it_reads_max_and_min_over_a_listing_of_an_unordered_type() -> anyhow::R
         }]
     }))?;
     let mut registry = RuleRegistry::new();
-    registry.register(rule.compile()?)?;
+    registry.register(rule.compile_unstored()?)?;
     let source = TestEnv::new(&branch, &operator, registry);
 
     for (pick, expected) in [("max", true), ("min", false)] {

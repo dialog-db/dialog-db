@@ -504,6 +504,14 @@ pub struct Writes {
 }
 
 impl Writes {
+    /// The relations it writes, each once, for an author to know the rule by.
+    pub(crate) fn relations(&self) -> String {
+        let writes = self.assert.iter().chain(&self.retract);
+        let named = writes.map(|write| format!("`{}`", write.the()));
+        let named: BTreeSet<_> = named.collect();
+        named.into_iter().collect::<Vec<_>>().join(" and ")
+    }
+
     /// A head asserting `writes`.
     pub fn asserting(writes: impl IntoIterator<Item = Write>) -> Self {
         Writes {
@@ -1623,13 +1631,25 @@ impl DeduceDescriptor {
 
     /// Compile the rule.
     pub fn compile(self) -> Result<DeductiveRule, TypeError> {
+        self.compile_undefined()?.defined()
+    }
+
+    /// [`compile`](Self::compile), of a rule an engine evaluates and no
+    /// branch stores ([`DeductiveRule::unstored`]).
+    pub fn compile_unstored(self) -> Result<DeductiveRule, TypeError> {
+        self.compile_undefined()
+    }
+
+    /// [`compile`](Self::compile), of a rule whose definition is known already
+    /// or not taken yet.
+    pub(crate) fn compile_undefined(self) -> Result<DeductiveRule, TypeError> {
         let Deduce {
             when,
             unless,
             assert,
             needs,
         } = self.deduce;
-        DeductiveRule::deduce(assert, premises(when, unless))?.needing(needs)
+        DeductiveRule::undefined(assert, premises(when, unless))?.undefined_needing(needs)
     }
 }
 
@@ -1651,6 +1671,12 @@ impl InduceDescriptor {
 
     /// Compile the rule.
     pub fn compile(self) -> Result<InductiveRule, TypeError> {
+        self.compile_undefined()?.defined()
+    }
+
+    /// [`compile`](Self::compile), of a rule whose definition is known already
+    /// or not taken yet.
+    pub(crate) fn compile_undefined(self) -> Result<InductiveRule, TypeError> {
         let Induce {
             when,
             unless,
@@ -1659,9 +1685,9 @@ impl InduceDescriptor {
             needs,
             label,
         } = self.induce;
-        InductiveRule::induce(Writes { assert, retract }, premises(when, unless))?
-            .needing(needs)?
-            .labeled(label)
+        InductiveRule::undefined(Writes { assert, retract }, premises(when, unless))?
+            .undefined_needing(needs)?
+            .undefined_labeled(label)
     }
 }
 

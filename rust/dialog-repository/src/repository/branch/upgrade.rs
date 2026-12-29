@@ -186,7 +186,7 @@ use crate::rules::error::{
 use crate::rules::layer_names::{
     Head, Naming, each_layer_name, each_layer_named, each_ordering, holds, named_mut,
 };
-use crate::rules::{RULE_FACTS, transient_attr};
+use crate::rules::{RULE_FACTS, is_body, transient_attr};
 use crate::{CommitError, Revision, TransactionBatch, Transient};
 use dialog_corpus::Instruction;
 use dialog_corpus::tree::{
@@ -198,10 +198,13 @@ use dialog_corpus::{
 };
 use dialog_query::ConceptDescriptor;
 use dialog_query::attribute::The;
+use dialog_query::definition::syntax::SyntaxRule;
+use dialog_query::definition::{Lowered, NamedDefinition};
 use dialog_query::migration::{
     Rewritten, SizedFloats, Unmapped, concept_identity_v0, concept_identity_v1,
     concept_identity_v1_of, holds_single_float, rewrite_body,
 };
+use dialog_query::rule::body::BodyError;
 use dialog_query::rule::body::{TERMS_FORMAT, format_of, says_list};
 use dialog_query::rule::statement::RuleFact;
 use dialog_query::rule::statement::{name_attr, source_attr};
@@ -380,6 +383,9 @@ pub struct OrderedLayer {
 pub(crate) enum Decoded {
     Deductive(DeductiveRule),
     Inductive(InductiveRule),
+    /// A rule about syntax, which no release before this one stored: an
+    /// upgrade has nothing to do with it.
+    Syntax(Box<SyntaxRule>),
 }
 
 /// What reading a stored rule body came to.
@@ -389,47 +395,109 @@ pub(crate) enum Read {
     /// A body an earlier release stored that no rewriting reads with
     /// its meaning.
     Unmapped(Vec<Unmapped>),
-    /// A body that decodes as no rule.
-    Undecodable,
+    /// A body that decodes as no rule, and why.
+    Undecodable(String),
 }
 
 impl Decoded {
-    fn decode(bytes: &[u8]) -> Option<Self> {
-        if let Ok(rule) = DeductiveRule::decode(bytes) {
-            return Some(Decoded::Deductive(rule));
+    fn decode(bytes: &[u8]) -> Read {
+        match Decoded::defined_by(bytes) {
+            // A rule that names the earlier loopback has no definition until
+            // [`carry`] renames it, and one that names no layer has none and is
+            // told apart there.
+            Read::Undecodable(why) => match Decoded::undefined(bytes) {
+                Some(rule)
+                    if rule.renamed().is_some() || unknown_layer(&rule.hydrated()).is_some() =>
+                {
+                    Read::Rule(rule)
+                }
+                _ => Read::Undecodable(why),
+            },
+            read => read,
         }
-        InductiveRule::decode(bytes).ok().map(Decoded::Inductive)
+    }
+
+    /// The rule `bytes` hold, whether or not a definition says it.
+    fn undefined(bytes: &[u8]) -> Option<Self> {
+        DeductiveRule::read_unstored(bytes)
+            .map(Decoded::Deductive)
+            .or_else(|| InductiveRule::read_unstored(bytes).map(Decoded::Inductive))
+    }
+
+    /// The rule `bytes` hold that a definition says.
+    fn defined_by(bytes: &[u8]) -> Read {
+        let deductive = match DeductiveRule::read(bytes) {
+            Ok(rule) => return Read::Rule(Decoded::Deductive(rule)),
+            Err(error) => error,
+        };
+        match InductiveRule::read(bytes) {
+            Ok(rule) => Read::Rule(Decoded::Inductive(rule)),
+            // Of the kind the body is, the reason it is no rule here.
+            Err(BodyError::IllTyped(why)) => Read::Undecodable(why),
+            Err(BodyError::Undecodable(_)) => Read::Undecodable(match deductive {
+                BodyError::IllTyped(why) | BodyError::Undecodable(why) => why,
+            }),
+        }
+    }
+
+    /// The rule `body` is: of this release, a definition, or of an earlier
+    /// one, the bytes of a rule.
+    pub(crate) fn read(body: &Value) -> Read {
+        match body {
+            Value::Composite(_) => match NamedDefinition::of(body) {
+                Ok(named) => Decoded::defined(&named).map_or_else(Read::Undecodable, Read::Rule),
+                Err(error) => Read::Undecodable(error.to_string()),
+            },
+            Value::Bytes(bytes) => Decoded::read_bytes(bytes),
+            _ => Read::Undecodable("a rule is stored as its definition".to_string()),
+        }
+    }
+
+    fn defined(named: &NamedDefinition) -> Result<Self, String> {
+        if named.definition().is_about_syntax() {
+            let rule = SyntaxRule::read(named.entity(), named.value())
+                .map_err(|error| error.to_string())?;
+            return Ok(Decoded::Syntax(Box::new(rule)));
+        }
+        Ok(match named.lower().map_err(|error| error.to_string())? {
+            Lowered::Deduce(rule) => Decoded::Deductive(*rule),
+            Lowered::Induce(rule) => Decoded::Inductive(*rule),
+        })
     }
 
     /// The rule `bytes` hold. A body in an earlier format is rewritten
     /// first ([`rewrite_body`]): its attributes may spell the picks 0.3
     /// and 0.4 wrote, or list values without one, which those releases
     /// read under `top` and this one reads as an enumerated type, so such
-    /// a body is never decoded as it stands. A body in format 4 or 5,
-    /// the two this release writes, is decoded as it is.
-    pub(crate) fn read(bytes: &[u8]) -> Read {
+    /// a body is never decoded as it stands. A body in format 4 or
+    /// later is decoded as it is.
+    fn read_bytes(bytes: &[u8]) -> Read {
         if !format_of(bytes).is_some_and(|format| format >= TERMS_FORMAT) {
             match rewrite_body(bytes) {
                 Ok(Rewritten::Rewritten(rewritten)) => {
-                    return match Decoded::decode(&rewritten) {
-                        Some(rule) => Read::Rule(rule),
-                        None => Read::Undecodable,
-                    };
+                    return Decoded::decode(&rewritten);
                 }
                 Ok(Rewritten::Unmapped(unmapped)) => return Read::Unmapped(unmapped),
                 Ok(Rewritten::Unchanged) | Err(_) => {}
             }
         }
-        match Decoded::decode(bytes) {
-            Some(rule) => Read::Rule(rule),
-            None => Read::Undecodable,
-        }
+        Decoded::decode(bytes)
     }
 
     pub(crate) fn identity(&self) -> Entity {
         match self {
             Decoded::Deductive(rule) => rule.this(),
             Decoded::Inductive(rule) => rule.this(),
+            Decoded::Syntax(rule) => rule.entity().clone(),
+        }
+    }
+
+    /// The entity the release before this one named the rule.
+    fn earlier_identity(&self) -> Option<Entity> {
+        match self {
+            Decoded::Deductive(rule) => Some(rule.earlier_identity()),
+            Decoded::Inductive(rule) => Some(rule.earlier_identity()),
+            Decoded::Syntax(_) => None,
         }
     }
 
@@ -439,13 +507,16 @@ impl Decoded {
         match self {
             Decoded::Deductive(rule) => rule.assert(changes),
             Decoded::Inductive(rule) => rule.assert(changes),
+            Decoded::Syntax(rule) => (**rule).clone().assert(changes),
         }
     }
 
-    pub(crate) fn encode(&self) -> Vec<u8> {
+    /// What this release stores the rule as.
+    pub(crate) fn stored(&self) -> Value {
         match self {
-            Decoded::Deductive(rule) => rule.encode(),
-            Decoded::Inductive(rule) => rule.encode(),
+            Decoded::Deductive(rule) => rule.stored(),
+            Decoded::Inductive(rule) => rule.stored(),
+            Decoded::Syntax(rule) => rule.value().clone(),
         }
     }
 
@@ -454,6 +525,7 @@ impl Decoded {
         match self {
             Decoded::Deductive(rule) => Hydrated::Deductive(rule.clone()),
             Decoded::Inductive(rule) => Hydrated::Inductive(rule.clone()),
+            Decoded::Syntax(rule) => Hydrated::Syntax(rule.clone()),
         }
     }
 
@@ -471,6 +543,7 @@ impl Decoded {
                 .iter()
                 .map(|(_, write)| write.the().clone())
                 .collect(),
+            Decoded::Syntax(_) => Vec::new(),
         }
     }
 
@@ -490,38 +563,45 @@ impl Decoded {
     /// What earlier releases named the concept the rule concludes, which their
     /// index facts name. Not found is what a release before this one named a
     /// concept with a field in a sized float, as the rule says no size now.
-    pub(crate) fn earlier_conclusions(&self) -> [Entity; 2] {
-        let concept = self.conclusion();
-        [concept_identity_v0(concept), concept_identity_v1(concept)]
+    pub(crate) fn earlier_conclusions(&self) -> Vec<Entity> {
+        let earlier = |concept: &ConceptDescriptor| {
+            vec![concept_identity_v0(concept), concept_identity_v1(concept)]
+        };
+        self.conclusion().map(earlier).unwrap_or_default()
     }
 
-    fn conclusion(&self) -> &ConceptDescriptor {
+    /// The concept the rule concludes. One about syntax concludes none.
+    fn conclusion(&self) -> Option<&ConceptDescriptor> {
         match self {
-            Decoded::Deductive(rule) => rule.conclusion(),
-            Decoded::Inductive(rule) => rule.conclusion(),
+            Decoded::Deductive(rule) => Some(rule.conclusion()),
+            Decoded::Inductive(rule) => Some(rule.conclusion()),
+            Decoded::Syntax(_) => None,
         }
     }
 
     /// This rule naming `channel:` wherever it names an earlier release's
     /// loopback, `control:`, as a layer, and `channel:<name>` wherever it
     /// names `control:<name>`, in every place a rule names a layer (see
-    /// [`each_layer_name`]). `None` when it names neither, or when the
-    /// rule renamed does not compile.
+    /// [`each_layer_name`]). `None` when it names neither, and why the rule
+    /// renamed is none where it does not compile.
     /// A `control:` entity the rule reads or writes as a value, not as a
     /// layer, is left as it is.
-    fn renamed(&self) -> Option<Self> {
+    fn renamed(&self) -> Option<Result<Self, String>> {
         let mut spelled = match self {
             Decoded::Deductive(rule) => serde_json::to_value(rule),
             Decoded::Inductive(rule) => serde_json::to_value(rule),
+            Decoded::Syntax(_) => return None,
         }
         .ok()?;
         if !rename_layers(&mut spelled) {
             return None;
         }
-        match self {
-            Decoded::Deductive(_) => serde_json::from_value(spelled).ok().map(Decoded::Deductive),
-            Decoded::Inductive(_) => serde_json::from_value(spelled).ok().map(Decoded::Inductive),
-        }
+        let renamed = match self {
+            Decoded::Deductive(_) => serde_json::from_value(spelled).map(Decoded::Deductive),
+            Decoded::Inductive(_) => serde_json::from_value(spelled).map(Decoded::Inductive),
+            Decoded::Syntax(_) => return None,
+        };
+        Some(renamed.map_err(|error| error.to_string()))
     }
 }
 
@@ -535,9 +615,9 @@ pub(crate) enum Left {
     /// Its head writes what no commit lets a rule write, as said here
     /// ([`RulesUpgraded::undecodable`]).
     Refused(String),
-    /// It holds no rule this release reads, or one a commit refuses
-    /// ([`RulesUpgraded::undecodable`]).
-    Undecodable,
+    /// It holds no rule this release reads, or one a commit refuses, for the
+    /// reason said here ([`RulesUpgraded::undecodable`]).
+    Undecodable(String),
 }
 
 impl Display for Left {
@@ -549,7 +629,9 @@ impl Display for Left {
             }
             Left::UnknownLayer(layer) => write!(f, "it names {layer}, which is no layer"),
             Left::Refused(why) => f.write_str(why),
-            Left::Undecodable => f.write_str("it holds no rule this release can store"),
+            Left::Undecodable(why) => {
+                write!(f, "it holds no rule this release can store: {why}")
+            }
         }
     }
 }
@@ -563,13 +645,13 @@ struct Carried {
     placed: bool,
 }
 
-/// What the upgrade writes for the rule `read` from the body `bytes` stored
+/// What the upgrade writes for the rule `read` from the body `body` stored
 /// under `entity`, or why it leaves that.
-fn carry(entity: &Entity, read: Decoded, bytes: &[u8]) -> Result<Carried, Left> {
+fn carry(entity: &Entity, read: Decoded, body: &Value) -> Result<Carried, Left> {
     // A rule naming the earlier loopback, `control:`, or a
     // `control:<name>`, names the channel it is now.
     let (rule, renamed) = match read.renamed() {
-        Some(rule) => (rule, true),
+        Some(renamed) => (renamed.map_err(Left::Undecodable)?, true),
         None => (read, false),
     };
     // A rule naming a layer under no layer scheme is refused by
@@ -583,15 +665,20 @@ fn carry(entity: &Entity, read: Decoded, bytes: &[u8]) -> Result<Carried, Left> 
     // list's has now, so its body reads as another rule than its
     // author wrote. It is under an entity that is not that
     // rule's, and stays there, inert and reported.
-    if rule.identity() != *entity && says_list(bytes) {
-        return Err(Left::Undecodable);
+    if let Value::Bytes(bytes) = body
+        && rule.earlier_identity().as_ref() != Some(entity)
+        && says_list(bytes)
+    {
+        return Err(Left::Undecodable(
+            "a build before this release wrote `list` for a tuple too".to_string(),
+        ));
     }
-    let written = rule.encode();
+    let written = rule.stored();
     // Nor is one whose head writes what no rule may, a relation under
     // `dialog.` say, which a commit refuses as it refuses the rest. One
     // that stands as this release writes it is not written again, and
     // what it derives is set aside as it fires.
-    let stands = rule.identity() == *entity && written == bytes;
+    let stands = rule.identity() == *entity && written == *body;
     if !stands
         && let Decoded::Inductive(inductive) = &rule
         && let Err(refused) = refuse_heads(&rule.identity(), inductive)
@@ -622,7 +709,7 @@ fn carry(entity: &Entity, read: Decoded, bytes: &[u8]) -> Result<Carried, Left> 
             | RuleError::Placed { .. }
             | RuleError::Reserved { .. },
         ) => true,
-        Err(_) => return Err(Left::Undecodable),
+        Err(error) => return Err(Left::Undecodable(error.to_string())),
     };
     Ok(Carried {
         rule,
@@ -631,22 +718,13 @@ fn carry(entity: &Entity, read: Decoded, bytes: &[u8]) -> Result<Carried, Left> 
     })
 }
 
-/// The entity [`Branch::migrate`] moves the rule `body` holds to, or `None`
-/// where no rule is read from it.
-pub(crate) fn moved_to(body: &[u8]) -> Option<Entity> {
-    match Decoded::read(body) {
-        Read::Rule(rule) => Some(rule.renamed().unwrap_or(rule).identity()),
-        Read::Unmapped(_) | Read::Undecodable => None,
-    }
-}
-
-/// Why [`Branch::migrate`] leaves the body `bytes`, stored under
+/// Why [`Branch::migrate`] leaves the body `body`, stored under
 /// `entity`, as it is, or `None` where it moves or rewrites the rule.
-pub(crate) fn left_behind(entity: &Entity, bytes: &[u8]) -> Option<Left> {
-    match Decoded::read(bytes) {
-        Read::Rule(rule) => carry(entity, rule, bytes).err(),
+pub(crate) fn left_behind(entity: &Entity, body: &Value) -> Option<Left> {
+    match Decoded::read(body) {
+        Read::Rule(rule) => carry(entity, rule, body).err(),
         Read::Unmapped(unmapped) => Some(Left::Unmapped(unmapped)),
-        Read::Undecodable => Some(Left::Undecodable),
+        Read::Undecodable(why) => Some(Left::Undecodable(why)),
     }
 }
 
@@ -679,6 +757,7 @@ fn ordered_layers(rule: &Decoded) -> Vec<OrderedLayer> {
     let (head, analysis) = match rule {
         Decoded::Deductive(rule) => (Head::deductive(rule), rule.analysis()),
         Decoded::Inductive(rule) => (Head::inductive(rule), rule.analysis()),
+        Decoded::Syntax(_) => return Vec::new(),
     };
     let mut orderings = Vec::new();
     each_ordering(head, analysis, &mut |constraint, side, bound| {
@@ -778,7 +857,7 @@ pub(super) async fn convert<Env: MigrateEnv>(
     let mut transaction = batch.transaction().restating();
     // What the upgrade withdraws past the gate, as machinery.
     let mut withdrawn: Vec<Instruction> = Vec::new();
-    let mut conclusions: Vec<(ConceptDescriptor, SizedFloats)> = Vec::new();
+    let mut conclusions: Vec<(ConceptDescriptor, SizedFloats, ConceptDescriptor)> = Vec::new();
     // What each concept a rule concludes was called, and those whose rule is
     // converted by this run.
     let mut concepts: Vec<(Entity, Entity)> = Vec::new();
@@ -795,10 +874,11 @@ pub(super) async fn convert<Env: MigrateEnv>(
         let Ok(stored) = view.to_owned() else {
             continue;
         };
-        let Value::Bytes(bytes) = &stored.is else {
+        if !is_body(&stored.is) {
             continue;
-        };
-        let read = match Decoded::read(bytes) {
+        }
+        let read = match Decoded::read(&stored.is) {
+            Read::Rule(Decoded::Syntax(_)) => continue,
             Read::Rule(rule) => rule,
             Read::Unmapped(unmapped) => {
                 if !upgraded.unmapped.iter().any(|(of, _)| *of == stored.of) {
@@ -807,7 +887,7 @@ pub(super) async fn convert<Env: MigrateEnv>(
                 left.push(stored.of);
                 continue;
             }
-            Read::Undecodable => {
+            Read::Undecodable(_) => {
                 upgraded.undecodable.push(stored.of.clone());
                 left.push(stored.of);
                 continue;
@@ -825,7 +905,7 @@ pub(super) async fn convert<Env: MigrateEnv>(
         {
             upgraded.ordered_layers.push((stored.of.clone(), bounds));
         }
-        let carried = match carry(&stored.of, read, bytes) {
+        let carried = match carry(&stored.of, read, &stored.is) {
             Ok(carried) => carried,
             Err(why) => {
                 match why {
@@ -835,7 +915,7 @@ pub(super) async fn convert<Env: MigrateEnv>(
                             known.push((stored.of.clone(), layer));
                         }
                     }
-                    Left::Unmapped(_) | Left::Refused(_) | Left::Undecodable => {
+                    Left::Unmapped(_) | Left::Refused(_) | Left::Undecodable(_) => {
                         if !upgraded.undecodable.contains(&stored.of) {
                             upgraded.undecodable.push(stored.of.clone());
                         }
@@ -862,7 +942,9 @@ pub(super) async fn convert<Env: MigrateEnv>(
         if renamed && !upgraded.renamed.contains(&stored.of) {
             upgraded.renamed.push(stored.of.clone());
         }
-        if holds_single_float(bytes) && !upgraded.sized_floats.contains(&stored.of) {
+        if matches!(&stored.is, Value::Bytes(bytes) if holds_single_float(bytes))
+            && !upgraded.sized_floats.contains(&stored.of)
+        {
             upgraded.sized_floats.push(stored.of.clone());
         }
         decoded.push((stored, rule));
@@ -885,10 +967,7 @@ pub(super) async fn convert<Env: MigrateEnv>(
     // under their identity, which is all an uninstall leaves of one.
     let own: Vec<Entity> = decoded
         .iter()
-        .filter(|(stored, rule)| {
-            rule.identity() == stored.of
-                && matches!(&stored.is, Value::Bytes(bytes) if rule.encode() == *bytes)
-        })
+        .filter(|(stored, rule)| rule.identity() == stored.of && rule.stored() == stored.is)
         .map(|(stored, _)| stored.of.clone())
         .collect();
     let uninstalls = |of: &Entity, identity: &Entity| identity != of && own.contains(identity);
@@ -961,25 +1040,31 @@ pub(super) async fn convert<Env: MigrateEnv>(
     // from: it is no part of the rule, so it is moved beside it.
     let mut said: Vec<(Entity, CorpusRelation, Value)> = Vec::new();
     for (stored, rule) in decoded {
-        let Value::Bytes(bytes) = &stored.is else {
-            continue;
-        };
         let identity = rule.identity();
-        let floats = SizedFloats::of_head(bytes);
-        if !conclusions
-            .iter()
-            .any(|(known, read)| *read == floats && known.this() == rule.conclusion().this())
-        {
-            conclusions.push((rule.conclusion().clone(), floats));
+        // The concept a commit asks for once the rule is stored.
+        let mut marked = None;
+        if let Some(concept) = rule.conclusion() {
+            let floats = match &stored.is {
+                Value::Bytes(bytes) => SizedFloats::of_head(bytes),
+                _ => SizedFloats::default(),
+            };
+            let current = marked_as(&rule).unwrap_or_else(|| concept.clone());
+            marked = Some(current.this());
+            let known = |(known, read, _): &(ConceptDescriptor, _, _)| {
+                *read == floats && known.this() == concept.this()
+            };
+            if !conclusions.iter().any(known) {
+                conclusions.push((concept.clone(), floats, current));
+            }
         }
         if identity == stored.of {
             // Under its identity: rewritten if its body is in an
             // earlier format, which is any body other than the one
             // this release writes.
-            if rule.encode() == *bytes {
+            if rule.stored() == stored.is {
                 continue;
             }
-            converted.push(rule.conclusion().this());
+            converted.extend(marked);
             transaction = transaction.retract(statement(
                 source_attr(),
                 stored.of.clone(),
@@ -991,7 +1076,7 @@ pub(super) async fn convert<Env: MigrateEnv>(
             }
             continue;
         }
-        converted.push(rule.conclusion().this());
+        converted.extend(marked);
         // Where a rule stays under the entity, every body that moves
         // is withdrawn from it, each on its own: one rule may have
         // left more than one body there (in two formats, say), and a
@@ -1072,16 +1157,14 @@ pub(super) async fn convert<Env: MigrateEnv>(
                 upgraded.set_aside.push(rule.identity());
             }
             let mut body = Changes::new();
-            match rule {
-                Decoded::Deductive(rule) => rule.assert(&mut body),
-                Decoded::Inductive(rule) => rule.assert(&mut body),
-            }
+            rule.assert_into(&mut body);
             withdrawn.extend(body.into_instructions());
             continue;
         }
         transaction = match rule {
             Decoded::Deductive(rule) => transaction.assert(rule),
             Decoded::Inductive(rule) => transaction.assert(rule),
+            Decoded::Syntax(rule) => transaction.assert((**rule).clone()),
         };
     }
     // Written once every withdrawal is in, as the rules are.
@@ -1099,11 +1182,14 @@ pub(super) async fn convert<Env: MigrateEnv>(
     }
     // A transient marker under a concluded concept's earlier
     // identities, moved to its current one.
-    for (concept, floats) in conclusions {
-        let current = concept.this();
+    for (concept, floats, marked) in conclusions {
+        let current = marked.this();
         for earlier in [
             concept_identity_v0(&concept),
             concept_identity_v1_of(&concept, &floats),
+            // A head that lists the cases of what it writes is stored
+            // without them, so its concept is named anew.
+            concept.this(),
         ] {
             let renamed = (earlier.clone(), current.clone());
             if earlier != current && !concepts.contains(&renamed) {
@@ -1136,6 +1222,15 @@ pub(super) async fn convert<Env: MigrateEnv>(
         batch.adopt();
     }
     Ok((batch, upgraded, concepts))
+}
+
+/// The concept `rule` concludes once it is stored, whose marks a commit asks
+/// for. `None` for a rule about syntax, or one this release stores nothing for.
+fn marked_as(rule: &Decoded) -> Option<ConceptDescriptor> {
+    match Decoded::read(&rule.stored()) {
+        Read::Rule(stored) => stored.conclusion().cloned(),
+        Read::Unmapped(_) | Read::Undecodable(_) => None,
+    }
 }
 
 /// The entity the keyword is that `name`, a rule's `dialog.rule/name`,
@@ -1196,9 +1291,10 @@ mod tests {
         };
         let renamed = rule("control:mail", "control:")?
             .renamed()
-            .expect("it names control: as a layer");
+            .expect("it names control: as a layer")
+            .map_err(anyhow::Error::msg)?;
         let expected = rule("channel:mail", "channel:")?;
-        assert_eq!(renamed.encode(), expected.encode());
+        assert_eq!(renamed.stored(), expected.stored());
         let Decoded::Inductive(renamed) = renamed else {
             unreachable!("renamed as it was read");
         };
@@ -1247,9 +1343,10 @@ mod tests {
         };
         let renamed = rule("control:mail", "control:")?
             .renamed()
-            .expect("it names control: as a layer");
+            .expect("it names control: as a layer")
+            .map_err(anyhow::Error::msg)?;
         let expected = rule("channel:mail", "channel:")?;
-        assert_eq!(renamed.encode(), expected.encode());
+        assert_eq!(renamed.stored(), expected.stored());
         assert_ne!(
             renamed.identity(),
             rule("control:mail", "control:")?.identity(),

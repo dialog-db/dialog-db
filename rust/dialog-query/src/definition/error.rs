@@ -299,10 +299,12 @@ pub enum BuildError {
 /// What a rule built in Rust can say and the grammar cannot.
 #[derive(Clone, Debug, Error, PartialEq)]
 pub enum Unsayable {
-    /// A concept of several facts under `unless`, by their relations.
+    /// A concept under `unless` whose facts are of several entities, or may be
+    /// missing, by their relations.
     #[error(
-        "it is several facts that must not hold together, of {}, and an `unless` holds one. \
-         Conclude them as one relation with a rule of its own, and leave that out",
+        "it says of {} that they do not hold together, and one `unless` says so of facts of one \
+         entity, each with a value that is there. Conclude them as one relation with a rule of \
+         its own, and leave that out",
         .0.join(" and ")
     )]
     Together(Vec<String>),
@@ -338,6 +340,12 @@ pub enum Unsayable {
     /// A blank of another type than its field is declared as.
     #[error("the field `{0}` is declared of one type and left blank under another")]
     TwoTypes(String),
+    /// A type of the fallback of a `coalesce`, where it may be missing.
+    #[error(
+        "it falls back on `?{0}`, which may be missing, and says its type. Say the type where \
+         `?{0}` is read"
+    )]
+    TypeOfMissing(String),
     /// A constant, and a type said of it or of its relation that it is not of.
     #[error("{0} is not of the type {1}")]
     NotOfType(String, String),
@@ -363,9 +371,9 @@ pub enum Unsayable {
     /// What has no spelling in a list that holds a variable.
     #[error("{0} is no part of a list")]
     PartOfList(String),
-    /// A pattern of a set, or one that says what each item of a list is or
-    /// what its last items are.
-    #[error("it holds the pattern {0}, and a rule written so has no such pattern yet")]
+    /// A set built by what a premise compares with it, where a set in a premise
+    /// is taken apart.
+    #[error("it builds the set in {0}, and a set in a premise is taken apart")]
     Pattern(String),
     /// Relations a rule needs another to derive.
     #[error("it needs a rule to derive {0}")]
@@ -396,7 +404,7 @@ pub enum CanonicalError {
     Alike,
     /// It is larger than a definition is stored.
     #[error(
-        "it is {size} bytes, and a definition is at most {}",
+        "it is {size} bytes, and a rule about syntax is at most {}",
         super::named::SIZE
     )]
     Large {

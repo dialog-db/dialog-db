@@ -765,7 +765,7 @@ fn by_name(name: &str, rules: &[String]) -> String {
     match rules {
         [] => {
             format!(
-                "{refused}, `(uninstall rule:…)`, and a fact is retracted by its subject, relation and value"
+                "{refused}, `(uninstall deduce:1:…)`, and a fact is retracted by its subject, relation and value"
             )
         }
         _ => {
@@ -1629,7 +1629,7 @@ pub enum Error {
     /// as written: `retract` takes facts alone.
     #[error(
         "`(retract {0})` says no fact: a fact is retracted by its subject, relation and value, \
-         and a definition is taken out by its entity, `(uninstall rule:…)`"
+         and a definition is taken out by its entity, `(uninstall deduce:1:…)`"
     )]
     Uninstalls(String),
     /// An uninstall of an entity no definition in force is stored under.

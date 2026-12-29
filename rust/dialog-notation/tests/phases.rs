@@ -965,7 +965,7 @@ fn it_spells_every_kind_of_engine_premise_both_ways() -> Result<()> {
         Proposition::Constraint(Constraint::StartsWith(_)) => "starts-with",
         Proposition::Constraint(Constraint::TypeOf(_)) => "type",
         Proposition::Constraint(Constraint::Coalesce(_)) => "coalesce",
-        Proposition::Constraint(Constraint::Partition(_)) => "collection-partition",
+        Proposition::Constraint(Constraint::Partition(_)) => "partition",
         Proposition::Resolver(_) => "resolver",
         Proposition::Shaped(_) => "shaped",
     };
@@ -1067,13 +1067,12 @@ fn it_spells_every_kind_of_engine_premise_both_ways() -> Result<()> {
             "({:payload {:item ?item}} entity-from ?this)",
         ]
     );
-    // A partition holds the pattern its members are told by in its
-    // cell: the one premise, given back as written.
+    // What a set pattern parts is one premise, given back as written.
     let compiled = phase::compile(
         &phase::Definition::read(&one(
             r#"(deduce {:when #{(_ claim-one {:the :demo.grocery/tags :of ?item :is ?tags})
-                              ({:of ?tags :by ["new" _]} collection-partition {:match ?new :rest _})}
-                      :assert #{(_ claim-one {:the :demo.grocery/new :of ?item :is ?new})}})"#,
+                              (?tags = #{... ["new" ?new] ... _})}
+                      :assert #{(_ claim-one {:the :demo.grocery/new :of ?item :is #{... ?new}})}})"#,
         ))
         .map_err(|(_, e)| e)?,
     )?;
@@ -1084,7 +1083,7 @@ fn it_spells_every_kind_of_engine_premise_both_ways() -> Result<()> {
     let partitions: Vec<&Proposition> = descriptor
         .when
         .iter()
-        .filter(|proposition| kind(proposition) == "collection-partition")
+        .filter(|proposition| kind(proposition) == "==")
         .collect();
     let [partition] = partitions.as_slice() else {
         panic!("{:?}", descriptor.when);
@@ -1095,7 +1094,7 @@ fn it_spells_every_kind_of_engine_premise_both_ways() -> Result<()> {
     };
     assert_eq!(
         premise.form().to_string(),
-        r#"({:of ?tags :by ["new" _]} collection-partition {:match ?new :rest _})"#
+        r#"(?tags = #{... ["new" ?new] ... _})"#
     );
     Ok(())
 }

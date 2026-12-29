@@ -101,10 +101,6 @@ pub(crate) struct Canonical {
     pub reduce: Vec<(String, ReduceSpec)>,
     /// The canonical spelling, which the identity hashes.
     pub identity: Identity,
-    /// The labelling the canonical spelling was made by: each variable
-    /// as given, to its name in the identity. What a rule's source map
-    /// is read from ([`SourceMap::of_labels`](crate::rule::source::SourceMap::of_labels)).
-    pub labels: Rename,
 }
 
 /// A rule in its canonical spelling.
@@ -560,7 +556,6 @@ pub(crate) fn canonicalize(
         premises,
         reduce,
         identity,
-        labels: names,
     })
 }
 
@@ -831,7 +826,6 @@ fn respell(
             premises,
             reduce: Vec::new(),
             identity,
-            labels: names,
         },
     ))
 }
@@ -3600,17 +3594,23 @@ mod tests {
         })
     }
 
-    fn rule_headed(field: &str, when: Vec<Value>) -> DeductiveRule {
-        let descriptor: DeductiveRuleDescriptor = serde_json::from_value(json!({
+    fn described(field: &str, when: Vec<Value>) -> DeductiveRuleDescriptor {
+        serde_json::from_value(json!({
             "deduce": head(field, "social/friend"),
             "when": when,
         }))
-        .expect("descriptor parses");
-        descriptor.compile().expect("rule compiles")
+        .expect("descriptor parses")
     }
 
+    fn rule_headed(field: &str, when: Vec<Value>) -> DeductiveRule {
+        described(field, when).compile().expect("rule compiles")
+    }
+
+    /// A rule under the spelling this module gives it, which no definition
+    /// need say.
     fn rule(when: Vec<Value>) -> DeductiveRule {
-        rule_headed("friend", when)
+        let rule = described("friend", when).compile_unstored();
+        rule.expect("rule compiles")
     }
 
     /// `of knows _`, the value a blank.
@@ -3687,7 +3687,7 @@ mod tests {
             let each = rule(vec![knows("this", "friend"), each]);
             let every = rule(vec![knows("this", "friend"), blank]);
             assert_ne!(each.this(), every.this(), "{cardinality}: each layer's");
-            let stored = DeductiveRule::decode(&every.encode()).expect("decodes");
+            let stored = DeductiveRule::read_unstored(&every.encode()).expect("decodes");
             assert_eq!(stored.this(), every.this(), "{cardinality}: its identity");
         }
     }
@@ -3791,7 +3791,7 @@ mod tests {
         let blank = rule(vec![knows("this", "friend"), knows_someone("this")]);
         assert_eq!(named.this(), blank.this());
         assert_eq!(named.canonical_descriptor(), blank.canonical_descriptor());
-        let decoded = DeductiveRule::decode(&named.encode()).expect("the body decodes");
+        let decoded = DeductiveRule::read_unstored(&named.encode()).expect("the body decodes");
         assert_eq!(decoded.this(), blank.this());
     }
 
@@ -4113,7 +4113,8 @@ mod tests {
             "the canonical head is renamed: {:?}",
             canonical.deduce.assert
         );
-        let decoded = DeductiveRule::decode(&authored.encode()).expect("stored bytes decode");
+        let decoded =
+            DeductiveRule::read_unstored(&authored.encode()).expect("stored bytes decode");
         assert_eq!(decoded.this(), authored.this());
         assert_eq!(decoded.canonical_descriptor(), Some(canonical));
 
@@ -4247,7 +4248,10 @@ mod tests {
     fn it_compiles_its_canonical_spelling_to_the_same_rule() {
         let authored = rule(vec![knows("x", "friend"), knows("this", "x")]);
         let canonical = authored.canonical_descriptor().expect("a rule of writes");
-        let recompiled = canonical.clone().compile().expect("canonical compiles");
+        let recompiled = canonical
+            .clone()
+            .compile_unstored()
+            .expect("canonical compiles");
         assert_eq!(recompiled.this(), authored.this());
         assert_eq!(recompiled.canonical_descriptor(), Some(canonical));
     }
@@ -4328,15 +4332,15 @@ mod tests {
         let cases = [
             (
                 listed_beside_dotted("out", "y", "y"),
-                "rule:312SzYGJe4nv3kpM13SavmFidDjdLKCX9HUL6aYtA8ho",
+                "deduce:1:GLy5TXgKZ15So1igq8q7D4J2622LgKwnLUN4zUYjY7VA",
             ),
             (
                 listed_beside_dotted("y", "out", "y"),
-                "rule:2VVpeZrcztjXRtBY8SuHTesznGNsMFptA8W3S5TyopF6",
+                "deduce:1:BqCkqF2wABpWjqgqtVzAG6QJC9U9FiQoT4XJLLGYRSxc",
             ),
             (
                 listed_beside_dotted("out", "y", "out"),
-                "rule:C1D6cZA2VJYVNN4Zt9Eqtw7dV7fh8JtYueFSMe3zuLpa",
+                "deduce:1:ANxMiw9i9d8FHZGaFXUQwK6MmNRVp9vf5qzSKMhFTipP",
             ),
         ];
         let computed: Vec<String> = cases

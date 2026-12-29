@@ -87,6 +87,9 @@ impl TryFrom<&DeductiveRule> for Definition {
             Layer::Named(layer) if dialog_corpus::is_channel(&layer) => {
                 Err(Unsayable::ChannelConclusion)
             }
+            Layer::Named(layer) if !dialog_corpus::is_layer(&layer) => {
+                Err(Unsayable::Layer(layer.to_string()))
+            }
             layer => Ok(layer),
         })?;
         Ok(Definition::Deduce(Deduce {
@@ -147,9 +150,10 @@ impl TryFrom<&InductiveRule> for Definition {
 fn needing(needs: &[String], when: &[Member]) -> Result<(), BuildError> {
     let reads = |need: &str| {
         when.iter().any(|member| {
-            let (Member::Holds(premise) | Member::Unless(premise)) = member;
-            matches!(premise, Premise::Fact(Fact { the: The::Relation(the), .. })
-                if the.to_string() == need)
+            member.premises().iter().any(|premise| {
+                matches!(premise, Premise::Fact(Fact { the: The::Relation(the), .. })
+                    if the.to_string() == need)
+            })
         })
     };
     let unsaid = needs
@@ -174,6 +178,8 @@ struct Body {
     parted: BTreeMap<String, Pattern>,
     /// What stands beside the quotients for the engine alone.
     divided: Divided,
+    /// The variables that stand in lists for data ([`Body::named`]).
+    data: Vec<(Value, Term)>,
 }
 
 impl Body {
@@ -195,6 +201,7 @@ impl Body {
             given: BTreeMap::new(),
             parted: parted(premises),
             divided: Divided::of(premises, &said)?,
+            data: Vec::new(),
         })
     }
 
@@ -237,10 +244,10 @@ impl Body {
                     if read.is_empty() {
                         return Err(refused(Unsayable::Always));
                     }
-                    if read.len() > 1 {
+                    if read.len() > 1 && !together(&read) {
                         return Err(refused(Unsayable::Together(relations(&read))));
                     }
-                    read.into_iter().map(Member::Unless).collect::<Vec<_>>()
+                    vec![Member::Unless(read)]
                 }
             };
             members.extend(read);
@@ -264,20 +271,22 @@ impl Body {
             }
         }
         let mut beside = Vec::new();
+        let bound = Bound::of(&members);
         for premise in premises {
-            beside.extend(fallback(premise).map_err(|why| BuildError::Premise {
+            let typed = bound.beside(premise).map_err(|why| BuildError::Premise {
                 premise: premise.to_string(),
                 why,
-            })?);
+            })?;
+            beside.extend(typed.into_iter().map(Premise::Typed));
         }
         for room in [true, false] {
             for (member, premise) in members.iter_mut().zip(&of) {
                 let held = match member {
                     Member::Unless(_) if room => continue,
-                    Member::Holds(held) | Member::Unless(held) => held,
+                    held => held.premises_mut(),
                 };
-                shapes(held)
-                    .into_iter()
+                held.iter_mut()
+                    .flat_map(shapes)
                     .try_for_each(|shape| self.lift(shape, room, &mut beside))
                     .map_err(|why| BuildError::Premise {
                         premise: premise.to_string(),
@@ -288,20 +297,21 @@ impl Body {
         members.extend(self.said_beside(beside));
         let mut once: Vec<Member> = Vec::with_capacity(members.len());
         for mut member in members {
-            let (Member::Holds(premise) | Member::Unless(premise)) = &mut member;
-            match premise {
-                Premise::Formula(formula) => {
-                    self.settle(&mut formula.input);
-                    self.settle(&mut formula.output);
+            for premise in member.premises_mut() {
+                match premise {
+                    Premise::Formula(formula) => {
+                        self.settle(&mut formula.input);
+                        self.settle(&mut formula.output);
+                    }
+                    Premise::Constraint(constraint) => {
+                        self.settle(&mut constraint.left);
+                        self.settle(&mut constraint.right);
+                    }
+                    Premise::Fact(_)
+                    | Premise::Typed(_)
+                    | Premise::Gathered(_)
+                    | Premise::Node { .. } => {}
                 }
-                Premise::Constraint(constraint) => {
-                    self.settle(&mut constraint.left);
-                    self.settle(&mut constraint.right);
-                }
-                Premise::Fact(_)
-                | Premise::Typed(_)
-                | Premise::Gathered(_)
-                | Premise::Node { .. } => {}
             }
             if !once.contains(&member) {
                 once.push(member);
@@ -316,12 +326,35 @@ impl Body {
             if kind.is_some() && self.given.get(name.as_str()) == Some(kind))
     }
 
-    /// The premises that say `types`, but of what a fact gives its type.
-    fn said_beside(&self, types: Vec<Term>) -> Vec<Member> {
-        let types = types.into_iter().filter(|typed| !self.gives(typed));
-        types
-            .map(|typed| Member::Holds(Premise::Typed(typed)))
-            .collect()
+    /// The premises of `beside`, but the types that a fact gives.
+    fn said_beside(&self, beside: Vec<Premise>) -> Vec<Member> {
+        let said = beside
+            .into_iter()
+            .filter(|said| !matches!(said, Premise::Typed(typed) if self.gives(typed)));
+        said.map(Member::Holds).collect()
+    }
+
+    /// The variable that a premise in `beside` says is `value`, one for each
+    /// value, so that what is said twice is still said twice alike.
+    fn named(&mut self, value: &Value, beside: &mut Vec<Premise>) -> Term {
+        let known = self.data.iter().find(|(known, _)| known == value);
+        let named = match known {
+            Some((_, named)) => named.clone(),
+            None => {
+                let named = self.fresh("data");
+                self.data.push((value.clone(), named.clone()));
+                named
+            }
+        };
+        let said = Premise::Constraint(Constraint {
+            left: Shape::Term(named.clone()),
+            is: Comparison::Equal,
+            right: Shape::Term(Term::Constant(value.clone())),
+        });
+        if !beside.contains(&said) {
+            beside.push(said);
+        }
+        named
     }
 
     /// Take the types off the parts of each list in `shape`, into `types`,
@@ -329,34 +362,36 @@ impl Body {
     /// done twice: with `room` for a premise beside, of all but what may be
     /// absent, and then with none, of the rest, whose variables have to have
     /// their types already.
-    fn lift(&mut self, shape: &mut Shape, room: bool, types: &mut Vec<Term>) -> Said<()> {
+    fn lift(&mut self, shape: &mut Shape, room: bool, beside: &mut Vec<Premise>) -> Said<()> {
         match shape {
             Shape::Term(_) => Ok(()),
             Shape::Optional(_) if room => Ok(()),
-            Shape::Optional(held) => self.lift(held, room, types),
+            Shape::Optional(held) => self.lift(held, room, beside),
             Shape::Record { entries, .. } => entries
                 .iter_mut()
-                .try_for_each(|(_, held)| self.lift(held, room, types)),
+                .try_for_each(|(_, held)| self.lift(held, room, beside)),
             Shape::Tuple(items) => items
                 .first
                 .iter_mut()
-                .try_for_each(|held| self.lift(held, room, types)),
-            Shape::List(items) => items
-                .first
-                .iter_mut()
-                .try_for_each(|held| self.lift_part(held, room, types)),
-            // No pattern is read as one ([`shape`]).
-            Shape::Set(_) | Shape::Spread(_) => Ok(()),
+                .try_for_each(|held| self.lift(held, room, beside)),
+            Shape::List(_) | Shape::Set(_) => self.lift_part(shape, room, beside),
+            Shape::Spread(held) => untyped_in_lists(held, false),
         }
     }
 
     /// [`lift`](Self::lift), of a part of a list.
-    fn lift_part(&mut self, part: &mut Shape, room: bool, types: &mut Vec<Term>) -> Said<()> {
+    fn lift_part(&mut self, part: &mut Shape, room: bool, beside: &mut Vec<Premise>) -> Said<()> {
         match part {
-            Shape::Term(Term::Constant(value)) if word::holds_mark(value) => {
-                Err(Unsayable::PartOfList(shown(value)))
+            // Data that holds what would read as a variable there: it stands
+            // beside the list, and a variable equal to it in its place.
+            Shape::Term(term @ Term::Constant(_)) => {
+                if let Term::Constant(value) = &*term
+                    && word::holds_mark(value)
+                {
+                    *term = self.named(&value.clone(), beside);
+                }
+                Ok(())
             }
-            Shape::Term(Term::Constant(_)) => Ok(()),
             Shape::Term(term) => {
                 let typed = term.clone();
                 let (Term::Variable {
@@ -366,7 +401,8 @@ impl Body {
                 else {
                     return Ok(());
                 };
-                if !room && !self.gives(&typed) && !types.contains(&typed) {
+                let said = Premise::Typed(typed.clone());
+                if !room && !self.gives(&typed) && !beside.contains(&said) {
                     return Err(Unsayable::TypeInList(write::spelled(&typed)));
                 }
                 *term = match untyped_term(typed.clone()) {
@@ -374,25 +410,41 @@ impl Body {
                     term => term,
                 };
                 if room && let Term::Variable { name, .. } = term {
-                    let typed = Term::Variable {
+                    let typed = Premise::Typed(Term::Variable {
                         name: name.clone(),
                         kind: Some(kind.clone()),
-                    };
-                    if !types.contains(&typed) {
-                        types.push(typed);
+                    });
+                    if !beside.contains(&typed) {
+                        beside.push(typed);
                     }
                 }
                 Ok(())
             }
             Shape::Optional(_) => Err(Unsayable::PartOfList("what may be absent".into())),
-            Shape::Record { entries, .. } => entries
-                .iter_mut()
-                .try_for_each(|(_, held)| self.lift_part(held, room, types)),
+            Shape::Record { entries, .. } => {
+                entries.iter_mut().try_for_each(|(_, held)| match held {
+                    // A premise beside it would ask that it is there.
+                    Shape::Optional(_) if room => Ok(()),
+                    Shape::Optional(inner) => {
+                        self.lift_part(inner, room, beside)?;
+                        *held = may_be_missing((**inner).clone());
+                        Ok(())
+                    }
+                    held => self.lift_part(held, room, beside),
+                })
+            }
             Shape::Tuple(items) | Shape::List(items) => items
                 .first
                 .iter_mut()
-                .try_for_each(|held| self.lift_part(held, room, types)),
-            Shape::Set(_) | Shape::Spread(_) => Ok(()),
+                .try_for_each(|held| self.lift_part(held, room, beside)),
+            Shape::Set(parts) => parts
+                .iter_mut()
+                .try_for_each(|held| self.lift_part(held, room, beside)),
+            // What takes several parts whole is of a type as any other is.
+            Shape::Spread(held) if matches!(**held, Shape::Term(Term::Variable { .. })) => {
+                self.lift_part(held, room, beside)
+            }
+            Shape::Spread(held) => untyped_in_lists(held, true),
         }
     }
 
@@ -442,7 +494,7 @@ impl Body {
                         Selected::Relation(the) => relation(the)?,
                         Selected::Collection(the) => entry(the, read.key.as_ref())?,
                     };
-                    let is = shape(&read.is)?;
+                    let is = read_shape(&read.is)?;
                     fact(Fact {
                         layer: read_layer(&read.layer)?,
                         pick: pick(read.cardinality, read.pick.as_ref())?,
@@ -488,13 +540,14 @@ impl Body {
                     .push((Value::String(cell.clone()), untyped(shape)));
                 }
                 Ok(vec![Premise::Formula(Formula {
-                    input: record(input),
+                    input: asked(input),
                     name: full_of(query.name()),
                     output: given(output),
                 })])
             }
             Proposition::Constraint(constraint) => {
-                Ok(constrained(constraint)?.into_iter().collect())
+                let premise = constrained(constraint)?;
+                Ok(premise.into_iter().collect())
             }
         }
     }
@@ -531,9 +584,9 @@ impl Body {
                 Some(Pattern::Term(EngineTerm::Variable {
                     name: Some(whole), ..
                 })) if self.parted.contains_key(whole.as_ref() as &str) => {
-                    shape(&self.parted[whole.as_ref() as &str])?
+                    read_shape(&self.parted[whole.as_ref() as &str])?
                 }
-                Some(held) => shape(&held)?,
+                Some(held) => read_shape(&held)?,
                 None => Shape::Term(Term::Blank { kind: None }),
             };
             if let Shape::Optional(_) = is
@@ -565,7 +618,11 @@ impl Body {
                     Some(EngineTerm::Variable {
                         name: Some(slot), ..
                     }) => match query.terms.get(slot) {
-                        Some(held) if !held.is_blank() => entity_layer(held)?,
+                        // A slot named like a field, or `this`, holds what the
+                        // premise reads there, and binds no layer.
+                        Some(held) if !held.is_blank() && !names_field(&query.predicate, slot) => {
+                            entity_layer(held)?
+                        }
                         _ => return Err(Unsayable::UnboundLayer),
                     },
                     Some(layer) => read_layer(layer)?,
@@ -669,9 +726,17 @@ impl Body {
                 if !write.retracts_cell() {
                     // A write is of the type of its relation, whatever the
                     // variable carries: its value is one the body gives.
+                    if let Shape::Term(Term::Variable { kind, .. }) = &mut is {
+                        *kind = None;
+                    }
                     typed_as(&mut is, write.attribute.content_type())?;
                 }
-                self.settle(&mut is);
+                // Said even where a fact gives the variable that type: rules
+                // conclude a relation under a type, a command is known by it,
+                // and what an effect stores goes through it.
+                if !matches!(is, Shape::Term(_)) {
+                    self.settle(&mut is);
+                }
                 Written::Each(match write.optional {
                     true => optional(is),
                     false => is,
@@ -683,7 +748,11 @@ impl Body {
                 None => Layer::Unsaid,
                 Some(layer) => read_layer(layer)?,
             },
-            pick: pick(write.attribute.cardinality(), None)?,
+            pick: match &is {
+                // What the engine writes as many, said as an author does.
+                Written::Fold(Fold::Distinct(_)) => Pick::One,
+                _ => pick(write.attribute.cardinality(), None)?,
+            },
             the: entry(write.the(), write.key.as_ref())?,
             of: bare(&write.of)?,
             is,
@@ -753,6 +822,20 @@ fn parted(premises: &[EnginePremise]) -> BTreeMap<String, Pattern> {
 }
 
 /// The relations `premises` read, for a message.
+/// Whether `(unless #{…})` holds `premises`: facts of one entity, each of which
+/// has a value where it holds.
+fn together(premises: &[Premise]) -> bool {
+    let mut of = None;
+    premises.iter().all(|premise| match premise {
+        Premise::Fact(fact) => {
+            *of.get_or_insert(&fact.of) == &fact.of
+                && !matches!(fact.is, Shape::Optional(_))
+                && fact.deduced.is_none()
+        }
+        _ => false,
+    })
+}
+
 fn relations(premises: &[Premise]) -> Vec<String> {
     let read = premises.iter().filter_map(|premise| match premise {
         Premise::Fact(fact) => Some(match &fact.the {
@@ -776,6 +859,15 @@ fn record(entries: Vec<(Value, Shape)>) -> Shape {
     }
 }
 
+/// What a formula is asked with: its one input as it is, or several by their
+/// cells.
+fn asked(mut input: Vec<(Value, Shape)>) -> Shape {
+    match input.len() {
+        1 => input.remove(0).1,
+        _ => record(input),
+    }
+}
+
 fn optional(shape: Shape) -> Shape {
     match shape {
         Shape::Optional(_) => shape,
@@ -790,6 +882,17 @@ fn shapes(premise: &mut Premise) -> Vec<&mut Shape> {
         Premise::Formula(formula) => vec![&mut formula.input, &mut formula.output],
         Premise::Constraint(constraint) => vec![&mut constraint.left, &mut constraint.right],
         Premise::Typed(_) | Premise::Gathered(_) | Premise::Node { .. } => Vec::new(),
+    }
+}
+
+/// What a part of a form that may be left out is, under a key in a list.
+fn may_be_missing(held: Shape) -> Shape {
+    match word::symbol(word::OPTION) {
+        Some(option) => Shape::List(Items {
+            first: vec![Shape::Term(Term::Constant(option)), held],
+            rest: None,
+        }),
+        None => optional(held),
     }
 }
 
@@ -944,19 +1047,90 @@ fn given_as(is: &EngineTerm<Any>) -> Said<Shape> {
     })
 }
 
-/// The type the cell of a `coalesce` says its fallback is of, as the premise of
-/// it that stands beside: a row whose fallback is of another is no match, whether
-/// or not the source has a value. None under `unless`, where such a row answers
-/// alike either way.
-fn fallback(premise: &EnginePremise) -> Said<Option<Term>> {
-    let EnginePremise::Assert(Proposition::Constraint(EngineConstraint::Coalesce(held))) = premise
-    else {
-        return Ok(None);
-    };
-    Ok(match given_as(&held.fallback)? {
-        Shape::Term(typed @ Term::Variable { kind: Some(_), .. }) => Some(typed),
-        _ => None,
-    })
+/// What the premises of a rule that must hold bind.
+struct Bound {
+    /// The variables that have a value in every match.
+    always: BTreeSet<String>,
+    /// The terms read as what may be missing.
+    missing: Vec<Term>,
+}
+
+impl Bound {
+    fn of(members: &[Member]) -> Self {
+        let mut always = BTreeSet::new();
+        let mut missing = Vec::new();
+        let mut see = |term: &Term| {
+            if let Term::Variable { name, .. } = term {
+                always.insert(name.clone());
+            }
+        };
+        for member in members {
+            match member {
+                Member::Holds(Premise::Fact(fact)) => {
+                    see(&fact.of);
+                    each_term(&fact.is, &mut see);
+                    if let Shape::Optional(held) = &fact.is
+                        && let Shape::Term(term) = &**held
+                    {
+                        missing.push(term.clone());
+                    }
+                }
+                Member::Holds(Premise::Formula(formula)) => {
+                    each_term(&formula.output, &mut see);
+                    if formula.name != full_of(COALESCE) {
+                        each_term(&formula.input, &mut see);
+                    }
+                }
+                _ => {}
+            }
+        }
+        Bound { always, missing }
+    }
+
+    /// The types that the cells of a `coalesce` say what it takes is of, as
+    /// premises that stand beside it: a row where one is of another type is no
+    /// match, whichever of them it takes. None under `unless`, where such a row
+    /// answers alike either way.
+    ///
+    /// The type of what may be missing says nothing of the source, which is then
+    /// passed over. Of the fallback it leaves out rows that no premise does, so
+    /// that rule has no definition.
+    fn beside(&self, premise: &EnginePremise) -> Said<Vec<Term>> {
+        let EnginePremise::Assert(Proposition::Constraint(EngineConstraint::Coalesce(held))) =
+            premise
+        else {
+            return Ok(Vec::new());
+        };
+        let typed = |cell: &EngineTerm<Any>| {
+            Ok(match given_as(cell)? {
+                Shape::Term(typed @ Term::Variable { kind: Some(_), .. }) => Some(typed),
+                _ => None,
+            })
+        };
+        let demanded = |cell: &EngineTerm<Any>| {
+            cell.kind().is_none_or(|kind| !kind.is_optional())
+                || cell.name().is_some_and(|name| self.always.contains(name))
+        };
+        let mut said = Vec::new();
+        if let Some(fallback) = typed(&held.fallback)? {
+            match demanded(&held.fallback) {
+                true => said.push(fallback),
+                false if self.missing.contains(&fallback) => {}
+                false => {
+                    let name = held.fallback.name().unwrap_or_default();
+                    return Err(Unsayable::TypeOfMissing(name.into()));
+                }
+            }
+        }
+        // A fallback that must have a value gives its variable one.
+        let source = held.source.name();
+        let given = source.is_some_and(|name| self.always.contains(name))
+            || (source == held.fallback.name() && demanded(&held.fallback));
+        if given && let Some(source) = typed(&held.source)? {
+            said.push(source);
+        }
+        Ok(said)
+    }
 }
 
 /// A term where its place says its type: an entity, a key, a layer.
@@ -973,6 +1147,59 @@ fn bare<T: Typed>(term: &EngineTerm<T>) -> Said<Term> {
     })
 }
 
+/// Whether no variable in a list or a set in `shape`, which stands after `...`,
+/// says a type. It is of a part of each of several items, and the variable is
+/// all of those, so a premise beside it would say another thing.
+fn untyped_in_lists(shape: &Shape, inside: bool) -> Said<()> {
+    match shape {
+        Shape::Term(
+            typed @ (Term::Variable { kind: Some(_), .. } | Term::Blank { kind: Some(_) }),
+        ) if inside => Err(Unsayable::TypeInList(write::spelled(typed))),
+        Shape::Term(Term::Constant(value)) if inside && word::holds_mark(value) => {
+            Err(Unsayable::PartOfList(shown(value)))
+        }
+        Shape::Term(_) => Ok(()),
+        Shape::Optional(_) if inside => Err(Unsayable::PartOfList("what may be absent".into())),
+        Shape::Optional(held) | Shape::Spread(held) => untyped_in_lists(held, inside),
+        Shape::Record { entries, .. } => entries
+            .iter()
+            .try_for_each(|(_, held)| untyped_in_lists(held, inside)),
+        Shape::Tuple(items) => {
+            let mut held = items.first.iter();
+            held.try_for_each(|held| untyped_in_lists(held, inside))
+        }
+        Shape::List(items) => {
+            let mut held = items.first.iter();
+            held.try_for_each(|held| untyped_in_lists(held, true))
+        }
+        Shape::Set(parts) => parts
+            .iter()
+            .try_for_each(|held| untyped_in_lists(held, true)),
+    }
+}
+
+/// `shape` of a premise, where a set is one that is read. One that is built
+/// there parts nothing, which no premise says.
+fn read_shape(pattern: &Pattern) -> Said<Shape> {
+    fn builds(pattern: &Pattern) -> bool {
+        match pattern {
+            Pattern::Term(_) => false,
+            Pattern::Map(map) => map.entries().iter().any(|(_, held)| builds(held)),
+            Pattern::List(list) => {
+                let held = list.items().iter().chain(list.each()).chain(list.after());
+                held.into_iter().any(builds)
+            }
+            Pattern::Set(set) => {
+                set.is_built() || set.parts().iter().any(|part| builds(part.pattern()))
+            }
+        }
+    }
+    match builds(pattern) {
+        true => Err(Unsayable::Pattern(pattern.to_string())),
+        false => shape(pattern),
+    }
+}
+
 fn shape(pattern: &Pattern) -> Said<Shape> {
     let rest = |rest: Option<&EngineTerm<Any>>| rest.map(bare).transpose();
     Ok(match pattern {
@@ -986,16 +1213,36 @@ fn shape(pattern: &Pattern) -> Said<Shape> {
             each: None,
             rest: rest(map.rest())?.map(|rest| Box::new(Shape::Term(rest))),
         },
-        // The grammar has the first items and a rest. What each of the others
-        // is, or the last of them, it says under a quasiquote alone.
-        Pattern::List(list) if list.each().is_some() || !list.after().is_empty() => {
-            return Err(Unsayable::Pattern(pattern.to_string()));
+        Pattern::Set(set) => {
+            let parts = set.parts().iter().map(|part| {
+                let held = shape(part.pattern())?;
+                Ok(match part.is_run() {
+                    true => Shape::Spread(Box::new(held)),
+                    false => held,
+                })
+            });
+            Shape::Set(parts.collect::<Said<_>>()?)
         }
-        Pattern::Set(_) => return Err(Unsayable::Pattern(pattern.to_string())),
         Pattern::List(list) => {
+            let mut first: Vec<_> = list.items().iter().map(shape).collect::<Said<_>>()?;
+            // What each of the items after the first is, or what takes them
+            // where more stand after it, is a part among the others.
+            let run = match (list.each(), list.run()) {
+                (Some(each), _) => Some(shape(each)?),
+                (None, Some(run)) if !list.after().is_empty() => Some(Shape::Term(bare(run)?)),
+                (None, _) => None,
+            };
+            let spreads = run.is_some();
+            first.extend(run.map(|run| Shape::Spread(Box::new(run))));
+            for held in list.after() {
+                first.push(shape(held)?);
+            }
             let items = Items {
-                first: list.items().iter().map(shape).collect::<Said<_>>()?,
-                rest: rest(list.run())?,
+                first,
+                rest: match spreads {
+                    true => None,
+                    false => rest(list.run())?,
+                },
             };
             match list.is_tuple() {
                 true => Shape::Tuple(items),
@@ -1020,22 +1267,25 @@ fn typed_as(shape: &mut Shape, declared: Option<ValueType>) -> Said<Option<Term>
         return Ok(None);
     };
     if let Term::Constant(value) = term {
-        let kind = type_word(declared)?;
-        let numbers = word::is_number(value) && declared.is_number();
-        let held = match numbers {
-            true => kind.held(value).is_some(),
-            // A text that names an entity is one where an entity is read.
-            false => inhabits(&declared.into(), &value.clone().conform(declared)),
-        };
-        if !held {
-            return Err(Unsayable::NotOfType(shown(value), kind.to_string()));
-        }
-        if numbers {
-            *term = Term::Number {
-                kind,
-                value: value.clone(),
+        if !(word::is_number(value) && declared.is_number()) {
+            // A text that names an entity is one where an entity is read. A map
+            // or a list is of its type by itself, which has no word.
+            return match inhabits(&declared.into(), &value.clone().conform(declared)) {
+                true => Ok(None),
+                false => Err(Unsayable::NotOfType(
+                    shown(value),
+                    type_word(declared)?.to_string(),
+                )),
             };
         }
+        let kind = type_word(declared)?;
+        if kind.held(value).is_none() {
+            return Err(Unsayable::NotOfType(shown(value), kind.to_string()));
+        }
+        *term = Term::Number {
+            kind,
+            value: value.clone(),
+        };
         return Ok(None);
     }
     let other = term.clone();
@@ -1078,6 +1328,11 @@ fn deduced(term: &EngineTerm<bool>) -> Said<Option<Term>> {
         true => Ok(None),
         false => bare(term).map(Some),
     }
+}
+
+/// Whether `slot` is the parameter of a field of `concept`, or `this`.
+fn names_field(concept: &ConceptDescriptor, slot: &str) -> bool {
+    slot == "this" || concept.with().iter().any(|(name, _)| name == slot)
 }
 
 fn read_layer(term: &EngineTerm<Entity>) -> Said<Layer> {
@@ -1175,7 +1430,7 @@ fn formula(name: &str, schema: &Schema, parameters: &Parameters) -> Said<Vec<Pre
             Pattern::Term(term) if says_nothing(term.kind(), field.content_type()) => {
                 Shape::Term(bare(term)?)
             }
-            held => shape(held)?,
+            held => read_shape(held)?,
         };
         let required = field.requirement().is_required();
         let is_given = match answers_is {
@@ -1192,10 +1447,7 @@ fn formula(name: &str, schema: &Schema, parameters: &Parameters) -> Said<Vec<Pre
         .push((Value::String(cell.clone()), held));
     }
     Ok(vec![Premise::Formula(Formula {
-        input: match input.len() {
-            1 => input.remove(0).1,
-            _ => record(input),
-        },
+        input: asked(input),
         name: full_of(name),
         output: match answers_is {
             true => output.remove(0).1,
@@ -1230,9 +1482,11 @@ fn constrained(constraint: &EngineConstraint) -> Said<Option<Premise>> {
     };
     match constraint {
         EngineConstraint::Partition(_) => Err(Unsayable::Pattern(constraint.to_string())),
-        EngineConstraint::Equality(held) => {
-            compared(shape(&held.this)?, Comparison::Equal, shape(&held.is)?)
-        }
+        EngineConstraint::Equality(held) => compared(
+            read_shape(&held.this)?,
+            Comparison::Equal,
+            read_shape(&held.is)?,
+        ),
         EngineConstraint::LessThan(held) => {
             compared(value(&held.of)?, Comparison::Less, value(&held.with)?)
         }
@@ -1249,11 +1503,16 @@ fn constrained(constraint: &EngineConstraint) -> Said<Option<Premise>> {
             Comparison::GreaterOrEqual,
             value(&held.with)?,
         ),
-        EngineConstraint::StartsWith(held) => compared(
-            value(&held.of)?,
-            Comparison::StartsWith,
-            value(&held.prefix)?,
-        ),
+        EngineConstraint::StartsWith(held) => {
+            let prefix = value(&held.prefix)?;
+            if let Shape::Term(Term::Constant(value)) = &prefix
+                && !matches!(value, Value::String(_))
+            {
+                let text = type_word(ValueType::String)?;
+                return Err(Unsayable::NotOfType(shown(value), text.to_string()));
+            }
+            compared(value(&held.of)?, Comparison::StartsWith, prefix)
+        }
         EngineConstraint::Coalesce(held) => {
             let cell =
                 |name: &str, term| Ok((Value::String(name.to_string()), Shape::Term(bare(term)?)));

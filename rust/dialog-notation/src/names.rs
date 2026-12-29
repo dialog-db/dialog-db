@@ -814,10 +814,8 @@ async fn competing<S: Read<E>, E: Reader>(
                     Term::var("cause"),
                 );
                 let bodies = store.read(source, &[], env).await.ok()?.rows;
-                bodies.iter().find_map(|fact| match &fact.is {
-                    Value::Bytes(body) => shown(&rule, body).ok().map(tidy).map(settled),
-                    _ => None,
-                })
+                let mut shown = bodies.iter().filter_map(|fact| shown(&rule, &fact.is).ok());
+                shown.next().map(tidy).map(settled)
             });
         Some((the, join_all(bodies).await))
     }));

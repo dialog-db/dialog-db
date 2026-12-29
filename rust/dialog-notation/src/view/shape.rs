@@ -3528,7 +3528,7 @@ fn one(term: &Syntax, fixed: &BTreeSet<String>) -> bool {
 ///   entity it derives is of one record, so the entity gives the record,
 ///   as a subjectless fact's subject gives its value. No other formula
 ///   fixes an input;
-/// - `collection-partition` fixes what it gives, `match:` and `rest:`,
+/// - the partition a rule about syntax is lowered to fixes what it gives, `match:` and `rest:`,
 ///   once the collection it is given is fixed;
 /// - a read of a source of rows ([`crate::compile::cells`]) fixes all it
 ///   names once one row of it is told: a node, its block or a spilled value

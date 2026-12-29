@@ -79,8 +79,7 @@ use crate::repository::{CellSettlement, ReadObservation};
 use crate::rules::error::judged;
 use crate::rules::error::need_unread;
 use crate::rules::error::{
-    Hydrated, RuleError, judge, judge_definition, laid, misindexed, source as rule_source,
-    stored_as,
+    Hydrated, RuleError, judge, judge_laid, laid, misindexed, source as rule_source, stored_as,
 };
 use crate::rules::graph::{
     Body, Found as Bodies, Lists, RuleGraph, RulesAt, builtin as builtin_graph,
@@ -93,7 +92,7 @@ use crate::rules::{
     Before, FactsKey, Kept, Learned, LeftOut, RULE_FACTS, RuleDemand, RuleKey, RuleRead, Said,
     SaidOver, Selecting, SettledHere, SharedRuleCache, assemble, builtin, builtin_derived,
     builtin_deriving, conclusion_attr, derived_relation, derives_attr, derives_keys,
-    derives_selector, dormant_attr, error_attr, head_onto, invalid_attr, own_body,
+    derives_selector, dormant_attr, error_attr, head_onto, invalid_attr, is_body, own_body,
     quarantined_attr, rule_entities, source_attr, source_bodies, source_selector, sources_of,
     transient_attr, warning_attr,
 };
@@ -665,7 +664,7 @@ impl<'a> QueryLayer<'a> {
 
 /// A rule laid over a read that the store would refuse at a commit for what
 /// it concludes ([`refused_laid`]): its entity, its body and why.
-pub(crate) type RefusedLaid = (Entity, Vec<u8>, RuleError);
+pub(crate) type RefusedLaid = (Entity, Value, RuleError);
 
 /// The first rule `laid` holds, by its entity, that the store would refuse
 /// at a commit for what it concludes: into a channel, into another layer, or
@@ -684,12 +683,13 @@ pub(crate) fn refused_laid(
     cache: Option<SharedRuleCache>,
 ) -> Option<RefusedLaid> {
     let refused = laid.each_of(rule_source(), |fact| {
-        let Value::Bytes(body) = &fact.is else {
+        let body = &fact.is;
+        if !is_body(body) {
             return None;
-        };
+        }
         let judged = match &cache {
-            Some(cache) => cache.judged(&fact.of, body),
-            None => judge(&fact.of, body),
+            Some(cache) => cache.judged_laid(&fact.of, body),
+            None => judge_laid(&fact.of, body),
         };
         match judged {
             Err(
@@ -702,7 +702,7 @@ pub(crate) fn refused_laid(
     });
     refused
         .into_iter()
-        .min_by(|(a, x, _), (b, y, _)| a.cmp(b).then_with(|| x.cmp(y)))
+        .min_by(|(a, x, _), (b, y, _)| a.cmp(b).then_with(|| x.to_bytes().cmp(&y.to_bytes())))
 }
 
 /// The error of a read of `lines` over which `laid` lays the rule `refused`.
@@ -1151,7 +1151,7 @@ struct StoredRules {
     /// The rules the `derives` index lists, by the attribute they conclude.
     deriving: HashMap<Entity, Vec<(Entity, Installed)>>,
     /// The bodies stored under each rule.
-    bodies: HashMap<Entity, Vec<Vec<u8>>>,
+    bodies: HashMap<Entity, Vec<Value>>,
 }
 
 impl Ahead {
@@ -3405,7 +3405,7 @@ impl<'a> QueryEnv<'a> {
     /// 0.3 and 0.4 wrote, which the upgrade rewrites where it can, or one
     /// in a later format. No read fails over it.
     /// `None` for a rule that is inductive, which a deductive index does
-    /// not name; the error, with the rule's entity, where no body there is
+    /// not name, and for one about syntax, which it does; the error, with the rule's entity, where no body there is
     /// a rule here.
     ///
     /// Where `held` says the bodies are stored on a line or a staged
@@ -3415,10 +3415,10 @@ impl<'a> QueryEnv<'a> {
     /// (`Entry::RuleSkipped`, `RuleError::Reserved`), a read of the laid
     /// relation itself included: a read leaving out a rule that concludes
     /// something it asks for says so, whatever else the rule concludes.
-    fn found_rule(&self, rule_entity: Entity, bodies: Vec<Vec<u8>>, held: bool) -> Option<Found> {
+    fn found_rule(&self, rule_entity: Entity, bodies: Vec<Value>, held: bool) -> Option<Found> {
         match self.own(&rule_entity, bodies, held)? {
             Ok(Hydrated::Deductive(rule)) => Some(Ok(rule)),
-            Ok(Hydrated::Inductive(_)) => None,
+            Ok(Hydrated::Inductive(_) | Hydrated::Syntax(_)) => None,
             Err(error) => Some(Err((rule_entity, error))),
         }
     }
@@ -3427,7 +3427,7 @@ impl<'a> QueryEnv<'a> {
     /// of one of an earlier release, what the upgrade does with each of the
     /// bodies `older` there, by its format. Telling that rewrites the body,
     /// so it is asked only where it is said, and remembered.
-    fn said_of(&self, entity: &Entity, error: &RuleError, older: &[(u64, Vec<u8>)]) -> Vec<String> {
+    fn said_of(&self, entity: &Entity, error: &RuleError, older: &[(u64, Value)]) -> Vec<String> {
         let Some(format) = error.older() else {
             return vec![error.to_string()];
         };
@@ -3453,7 +3453,7 @@ impl<'a> QueryEnv<'a> {
     fn own(
         &self,
         entity: &Entity,
-        bodies: Vec<Vec<u8>>,
+        bodies: Vec<Value>,
         held: bool,
     ) -> Option<Result<Hydrated, RuleError>> {
         match self.kept_rules() {
@@ -3462,30 +3462,31 @@ impl<'a> QueryEnv<'a> {
         }
     }
 
-    /// What the body `bytes` held under `entity` is: [`judged`](Self::judged),
-    /// and, where `held` says it is stored on a line or a staged layer, no
-    /// rule where it concludes a relation only the notation lays.
+    /// What `body`, under `entity`, is: where `held` says it is stored on a
+    /// line or a staged layer, [`judged`](Self::judged), and no rule where it
+    /// concludes a relation only the notation lays. Elsewhere it may be a rule
+    /// that no branch stores ([`judge_laid`]).
     fn stored_judged(
         &self,
         entity: &Entity,
-        bytes: &[u8],
+        body: &Value,
         held: bool,
     ) -> Result<Hydrated, RuleError> {
-        let judged = self.judged(entity, bytes);
-        match held {
-            true => stored_as(judged, laid),
-            false => judged,
+        match (held, self.kept_rules()) {
+            (true, _) => stored_as(self.judged(entity, body), laid),
+            (false, Some(cache)) => cache.judged_laid(entity, body),
+            (false, None) => judge_laid(entity, body),
         }
     }
 
-    /// What the body `bytes` stored under `entity` is on this release,
+    /// What `body`, stored under `entity`, is on this release,
     /// through the rule cache this read keeps rules in, which remembers
     /// either outcome: a body that did not compile is judged once, as
     /// one that did.
-    fn judged(&self, entity: &Entity, bytes: &[u8]) -> Result<Hydrated, RuleError> {
+    fn judged(&self, entity: &Entity, body: &Value) -> Result<Hydrated, RuleError> {
         match self.kept_rules() {
-            Some(cache) => cache.judged(entity, bytes),
-            None => judge(entity, bytes),
+            Some(cache) => cache.judged(entity, body),
+            None => judge(entity, body),
         }
     }
 
@@ -3623,8 +3624,8 @@ impl<'a> QueryEnv<'a> {
                         }
                     }
                     for fact in bodies {
-                        if let Value::Bytes(body) = fact.is {
-                            stored.bodies.entry(fact.of).or_default().push(body);
+                        if is_body(&fact.is) {
+                            stored.bodies.entry(fact.of).or_default().push(fact.is);
                         }
                     }
                     Ok::<_, EvaluationError>(stored)
@@ -3705,12 +3706,11 @@ impl<'a> QueryEnv<'a> {
     }
 }
 
-/// A rule body, and whether it is stored on a line or a staged layer and
-/// not laid on an overlay.
-type HeldBody = (Vec<u8>, bool);
+/// A value held under `dialog.rule/source`, and whether it is stored on a line
+/// or a staged layer and not laid on an overlay.
+type HeldBody = (Value, bool);
 
-/// A value held under `dialog.rule/source`, and whether it is stored, as of
-/// [`HeldBody`]: a rule's body where it is bytes, and otherwise a definition.
+/// A [`HeldBody`] with the entity it is held under.
 type HeldSource = (Entity, Value, bool);
 
 /// What an entity holding rule bodies is, over every layer.
@@ -3725,7 +3725,7 @@ struct HeldRule {
     refused: Vec<RuleError>,
     /// Each body there of an earlier release that is no rule here, with its
     /// format.
-    older: Vec<(u64, Vec<u8>)>,
+    older: Vec<(u64, Value)>,
 }
 
 /// A stored body a rule index names, read: the rule, or the rule's
@@ -5574,7 +5574,7 @@ impl<'a> QueryEnv<'a> {
             let analysis = match &rule {
                 Some(Hydrated::Deductive(rule)) => rule.analysis(),
                 Some(Hydrated::Inductive(rule)) => rule.analysis(),
-                None => continue,
+                Some(Hydrated::Syntax(_)) | None => continue,
             };
             for fallback in analysis.empty_fallbacks() {
                 warnings.push((entity.clone(), Warning::EmptyFallback(fallback)));
@@ -5785,7 +5785,7 @@ impl<'a> QueryEnv<'a> {
                         let unmet = self.unmet_boxed(rule.needs()).await?;
                         errors.extend(unmet.map(|relation| RuleError::Needs { relation }));
                     }
-                    None => {}
+                    Some(Hydrated::Syntax(_)) | None => {}
                 }
                 let asked = of.is_none_or(|of| *of == entity);
                 let said: Vec<String> = errors
@@ -5994,45 +5994,33 @@ impl<'a> QueryEnv<'a> {
     /// and why each other body there is none, each reason once.
     fn held_rules(&self, bodies: Vec<HeldSource>) -> Vec<HeldRule> {
         let mut places: HashMap<Entity, usize> = HashMap::new();
-        let mut held_there: Vec<(Entity, Vec<HeldBody>, Vec<Value>)> = Vec::new();
+        let mut held_there: Vec<(Entity, Vec<HeldBody>)> = Vec::new();
         for (entity, source, held) in bodies {
             let at = *places.entry(entity.clone()).or_insert_with(|| {
-                held_there.push((entity, Vec::new(), Vec::new()));
+                held_there.push((entity, Vec::new()));
                 held_there.len() - 1
             });
-            match source {
-                Value::Bytes(bytes) => held_there[at].1.push((bytes, held)),
-                definition => held_there[at].2.push(definition),
-            }
+            held_there[at].1.push((source, held));
         }
         held_there
             .into_iter()
-            .map(|(entity, mut bodies, definitions)| {
-                bodies.sort();
+            .map(|(entity, mut bodies)| {
+                bodies.sort_by_cached_key(|(body, held)| (body.to_bytes(), *held));
                 bodies.dedup();
                 let mut rule = None;
+                let mut syntax = None;
                 let mut refused: Vec<RuleError> = Vec::new();
                 let mut older = Vec::new();
-                for (bytes, held) in bodies {
-                    match self.stored_judged(&entity, &bytes, held) {
+                for (body, held) in bodies {
+                    match self.stored_judged(&entity, &body, held) {
+                        Ok(Hydrated::Syntax(found)) => {
+                            syntax.get_or_insert(found);
+                        }
                         Ok(found) => {
                             rule.get_or_insert(found);
                         }
                         Err(error) => {
-                            older.extend(error.older().map(|format| (format, bytes)));
-                            if !refused.contains(&error) {
-                                refused.push(error);
-                            }
-                        }
-                    }
-                }
-                let mut syntax = None;
-                for definition in definitions {
-                    match judge_definition(&entity, &definition) {
-                        Ok(found) => {
-                            syntax.get_or_insert_with(|| Box::new(found));
-                        }
-                        Err(error) => {
+                            older.extend(error.older().map(|format| (format, body)));
                             if !refused.contains(&error) {
                                 refused.push(error);
                             }
@@ -6153,11 +6141,7 @@ impl<'a> QueryEnv<'a> {
         take(scanned(&|asked| self.overlay.scan(asked)), false);
         bodies.retain(|(rule, body, _)| {
             found.contains(rule)
-                || match body {
-                    Value::Bytes(bytes) => self.judged(rule, bytes).err(),
-                    body => judge_definition(rule, body).err(),
-                }
-                .is_some_and(|error| !error.of_own_body())
+                || (self.judged(rule, body).err()).is_some_and(|error| !error.of_own_body())
         });
         Ok(bodies)
     }
@@ -6248,10 +6232,7 @@ impl<'a> QueryEnv<'a> {
         let mut held: Vec<BTreeSet<String>> = Vec::new();
         let bodies = self.held_bodies(rule).await?;
         for fact in bodies {
-            let Value::Bytes(body) = fact.is else {
-                continue;
-            };
-            if let Some(variables) = body_variables(&body)
+            if let Some(variables) = body_variables(&fact.is)
                 && !held.contains(&variables)
             {
                 held.push(variables);
@@ -6279,12 +6260,9 @@ impl<'a> QueryEnv<'a> {
         };
         // An entity may hold another body beside the one refused so.
         let bodies = self.held_bodies(rule).await?;
-        let Some(variables) = bodies.into_iter().find_map(|fact| match fact.is {
-            Value::Bytes(body) if self.judged(rule, &body).err().as_ref() == Some(&error) => {
-                body_variables(&body)
-            }
-            _ => None,
-        }) else {
+        let mut bodies = bodies.into_iter().map(|fact| fact.is).filter(is_body);
+        let refused = |body: &Value| self.judged(rule, body).err().as_ref() == Some(&error);
+        let Some(variables) = bodies.find(refused).and_then(|body| body_variables(&body)) else {
             return Ok(error);
         };
         let selector = source::maps_of(rule);
@@ -7553,14 +7531,13 @@ impl<'a> QueryEnv<'a> {
     /// What each entity `facts` hold bodies of is ([`own_body`]), each body
     /// judged as [`stored_judged`](Self::stored_judged) does.
     fn judged_bodies(&self, facts: impl IntoIterator<Item = Fact>, held: bool) -> Bodies {
-        let mut bodies: Vec<(Entity, Vec<u8>)> = facts
+        let mut bodies: Vec<(Entity, Value)> = facts
             .into_iter()
-            .filter_map(|fact| match fact.is {
-                Value::Bytes(bytes) => Some((fact.of, bytes)),
-                _ => None,
-            })
+            .filter(|fact| is_body(&fact.is))
+            .map(|fact| (fact.of, fact.is))
             .collect();
-        bodies.sort_unstable();
+        // Those of one entity are ordered as they are judged ([`own_body`]).
+        bodies.sort_by(|(a, _), (b, _)| a.cmp(b));
         let mut bodies = bodies.into_iter().peekable();
         let mut found = Vec::new();
         while let Some((rule, first)) = bodies.next() {
@@ -9662,7 +9639,7 @@ mod rule_tests {
         assert!(
             their_branch
                 .rule_cache()
-                .body(&entity, &rule.encode())
+                .body(&entity, &rule.stored())
                 .is_some(),
             "the body our query decoded is theirs to reuse"
         );
@@ -11640,9 +11617,7 @@ mod transient_pattern_tests {
         );
         assert!(staged.iter().any(|instruction| {
             instruction.asserted().is_some_and(|fact| {
-                fact.of == rule.this()
-                    && fact.the == source_attr()
-                    && fact.is == Value::Bytes(rule.encode())
+                fact.of == rule.this() && fact.the == source_attr() && fact.is == rule.stored()
             })
         }));
 

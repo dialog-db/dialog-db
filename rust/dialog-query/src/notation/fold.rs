@@ -119,12 +119,12 @@ impl Fold {
         })
     }
 
-    /// The relation named for it: by the spelling that tells apart whatever
-    /// answers differently, which is one for every order its premises are
-    /// written in and whatever its variables are called.
+    /// The relation named for it: by its definition, which tells apart
+    /// whatever answers differently, and is one for every order its premises
+    /// are written in and whatever its variables are called.
     fn name(self) -> Option<String> {
         let rule = self.held_out.compile().ok()?;
-        let body = rule.exact_spelling().unwrap_or_else(|| rule.encode());
+        let body = rule.stored().reference().as_bytes().to_vec();
         let framed = [Value::String("fold rule".to_string()), Value::Bytes(body)];
         let reference = Value::from(Composite::tuple(framed).ok()?).reference();
         let domain = domain(FOLDED, reference.as_bytes().as_slice());
@@ -219,7 +219,7 @@ mod tests {
         // The name is part of what a replica stores: it never moves.
         assert_eq!(
             name(&rule).as_deref(),
-            Some("dialog.n.f.26l4btt7rqt5qv4sp2ua74eddi/count"),
+            Some("dialog.n.f.tt7ww3igf3izhjcm2h73kswjiq/count"),
             "a stored fold keeps its name"
         );
         // A stored body keeps no name its author wrote.

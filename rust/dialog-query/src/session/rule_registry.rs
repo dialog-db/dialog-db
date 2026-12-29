@@ -850,7 +850,7 @@ mod tests {
                 "unless": [premise(tests)],
             }))?;
             let mut registry = RuleRegistry::new();
-            registry.register(descriptor.compile()?)?;
+            registry.register(descriptor.compile_unstored()?)?;
             for read in [
                 &one[..],
                 &[("a", "d/a"), ("b", "s/b")],

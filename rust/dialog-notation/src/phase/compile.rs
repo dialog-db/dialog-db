@@ -101,12 +101,16 @@ pub(crate) fn compile_with(definition: &Definition, shapes: &Shapes) -> Result<C
     let steps = rules(&sent(definition)?, description.as_deref(), label)?;
     for step in &steps {
         match step {
-            Step::Deduce(rule) => {
-                let read = DeductiveRule::decode(&rule.encode());
+            // One that no definition says is the lowering's own, and no branch
+            // stores it.
+            Step::Deduce(rule) if rule.named_definition().is_some() => {
+                let read = DeductiveRule::restore(&rule.stored());
+                let read = read.map_err(|error| error.to_string());
                 kept(&rule.this(), read.map(|read| read.this()))?;
             }
             Step::Induce(rule) => {
-                let read = InductiveRule::decode(&rule.encode());
+                let read = InductiveRule::restore(&rule.stored());
+                let read = read.map_err(|error| error.to_string());
                 kept(&rule.this(), read.map(|read| read.this()))?;
             }
             _ => {}
@@ -1099,14 +1103,13 @@ pub(crate) fn engine_premise(premise: &Premise) -> Result<Syntax, Error> {
                 }
                 Ok(application(label("coalesce")?, Vec::new(), terms))
             }
-            // `({:of ?effects :by [:assert _]} collection-partition {:match
-            // ?asserts :rest ?others})`: the engine's partition, its
-            // cells the members of the two records.
+            // `({:of ?effects :by [:assert _]} PARTITION {:match ?asserts :rest
+            // ?others})`: the engine's partition, its cells the members of the
+            // two records.
             crate::compile::PARTITION => {
                 let (Syntax::Map(given), Syntax::Map(made)) = (left, right) else {
                     return Err(Error::Refused(format!(
-                        "{tree}: a partition takes a record and gives one, `({{:of ?all :by \
-                         PATTERN}} collection-partition {{:match ?fitting :rest ?others}})`"
+                        "{tree}: a partition takes a record and gives one"
                     )));
                 };
                 let mut terms = BTreeMap::new();
@@ -1339,14 +1342,17 @@ mod tests {
             descriptor.compile().map_err(|error| error.to_string())
         };
         let (one, other) = (rule("xyz.s/a")?, rule("xyz.s/b")?);
-        let read = |body: &[u8]| DeductiveRule::decode(body).map(|rule| rule.this());
-        assert!(kept(&one.this(), read(&one.encode())).is_ok());
-        let refused = kept(&one.this(), read(&other.encode()));
+        let read = |body: &Value| match DeductiveRule::restore(body) {
+            Ok(rule) => Ok(rule.this()),
+            Err(error) => Err(error.to_string()),
+        };
+        assert!(kept(&one.this(), read(&one.stored())).is_ok());
+        let refused = kept(&one.this(), read(&other.stored()));
         assert!(
             matches!(&refused, Err(Error::Unkept(_, read)) if *read == other.this().to_string()),
             "{refused:?}"
         );
-        let refused = kept(&one.this(), read(b"no body"));
+        let refused = kept(&one.this(), read(&Value::Bytes(b"no body".to_vec())));
         assert!(matches!(refused, Err(Error::Unkept(..))), "{refused:?}");
         Ok(())
     }

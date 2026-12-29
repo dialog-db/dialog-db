@@ -1176,10 +1176,7 @@ fn retraction(analyzer: &mut Analyzer, document: &str) -> String {
         .steps()
         .iter()
         .filter_map(|step| match step {
-            Step::Deduce(rule) => Some(format!(
-                "(uninstall rule:{})",
-                rule.this().to_string().trim_start_matches("rule:")
-            )),
+            Step::Deduce(rule) => Some(format!("(uninstall {})", rule.this())),
             _ => None,
         })
         .collect()

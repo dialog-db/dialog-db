@@ -15,6 +15,7 @@ use crate::concept::descriptor::ConceptFieldDescriptor;
 use crate::concept::query::ConceptQuery;
 use crate::constraint::{Constraint, Equality};
 use crate::corpus::Entity;
+use crate::definition::{Definition, Lowered, NamedDefinition};
 use crate::error::TypeError;
 use crate::formula::attribute::AttributeParts;
 use crate::formula::query::FormulaQuery;
@@ -53,7 +54,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{Display, Formatter, Result as FmtResult};
 use std::iter;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 /// A deductive rule that has passed analysis: verified for every
 /// invariant and plannable by construction.
@@ -92,8 +93,13 @@ struct Named {
     /// The canonical spelling of a rule compiled without it; `None` for a
     /// rule whose analysis holds it.
     deferred: Option<Arc<Identity>>,
-    /// The rule's identity.
+    /// What the canonical spelling hashes to: what the rule's plans are kept
+    /// by, and what the release before this one named the rule.
     entity: Entity,
+    /// The definition of a rule compiled without its spelling, on first ask;
+    /// `None` within where none says it. A rule whose analysis holds its
+    /// spelling holds its definition there.
+    definition: OnceLock<Option<Arc<NamedDefinition>>>,
 }
 
 /// Why a rule compiled without its spelling has one: as it compiled it
@@ -183,13 +189,66 @@ impl DeductiveRule {
     /// that required head variables are not bound only by optional
     /// (set-widened) sources, and confirms the body is plannable.
     pub fn new(conclusion: ConceptDescriptor, premises: Vec<Premise>) -> Result<Self, TypeError> {
+        <Self as Compile>::compile(conclusion, premises)?.defined()
+    }
+
+    /// [`new`](Self::new), of a rule an engine evaluates and no branch
+    /// stores: it may say what no [definition](crate::definition) does, and
+    /// where it does it is known by the spelling it is compiled from.
+    pub fn unstored(
+        conclusion: ConceptDescriptor,
+        premises: Vec<Premise>,
+    ) -> Result<Self, TypeError> {
         <Self as Compile>::compile(conclusion, premises)
+    }
+
+    /// This rule as one an engine evaluates and no branch stores
+    /// ([`unstored`](Self::unstored)), whatever definition it has.
+    pub fn laid(mut self) -> Self {
+        Arc::make_mut(&mut self.analysis).definition = None;
+        self.identity = Memo::default();
+        self
+    }
+
+    /// This rule under the name of its [definition](crate::definition), which
+    /// is what it is stored as; refused where no definition says it.
+    pub(crate) fn defined(mut self) -> Result<Self, TypeError> {
+        if self.analysis.definition.is_none() {
+            let definition = Definition::try_from(&self);
+            Arc::make_mut(&mut self.analysis).defined(definition)?;
+            self.identity = Memo::default();
+        }
+        Ok(self)
+    }
+
+    /// This rule as the one `definition` names: read from it, or written of
+    /// the same text. The two are not compared.
+    pub(crate) fn defined_as(mut self, definition: Arc<NamedDefinition>) -> Self {
+        Arc::make_mut(&mut self.analysis).definition = Some(definition);
+        self.identity = Memo::default();
+        self
+    }
+
+    /// The definition this rule is stored as, with the entity that names it.
+    /// `None` for a rule the engine writes for itself, but a concept's own,
+    /// whose definition is taken on first ask.
+    pub fn named_definition(&self) -> Option<&NamedDefinition> {
+        if self.analysis.definition.is_some() || self.analysis.canonical.is_some() {
+            return self.analysis.definition.as_deref();
+        }
+        let named = || Some(Arc::new(Definition::try_from(self).ok()?.named().ok()?));
+        self.named().definition.get_or_init(named).as_deref()
     }
 
     /// Analyze a rule concluding `writes` from `premises`: each write
     /// its own attribute, entity and value. The body is evaluated once
     /// per query for every write it concludes.
     pub fn deduce(writes: Vec<Write>, premises: Vec<Premise>) -> Result<Self, TypeError> {
+        Self::undefined(writes, premises)?.defined()
+    }
+
+    /// [`deduce`](Self::deduce), of a rule whose definition is not taken yet.
+    pub(crate) fn undefined(writes: Vec<Write>, premises: Vec<Premise>) -> Result<Self, TypeError> {
         compile_writes::<Self>(None, Writes::asserting(writes), premises)
     }
 
@@ -215,6 +274,17 @@ impl DeductiveRule {
     /// identity. Each is a relation's name, `domain/name`; an empty list
     /// is a rule as it compiled.
     pub fn needing(self, needs: Vec<String>) -> Result<Self, TypeError> {
+        let defined = self.analysis.definition.is_some();
+        let rule = self.undefined_needing(needs)?;
+        match defined {
+            true => rule.defined(),
+            false => Ok(rule),
+        }
+    }
+
+    /// [`needing`](Self::needing), of a rule whose definition is not taken
+    /// yet, or no longer the one it was.
+    pub(crate) fn undefined_needing(self, needs: Vec<String>) -> Result<Self, TypeError> {
         match self.analysis.needing(needs)? {
             None => Ok(self),
             Some(analysis) => Ok(DeductiveRule {
@@ -267,6 +337,16 @@ impl DeductiveRule {
     /// construction, output/head unification, input grounding) runs
     /// with the shared pipeline. An empty map compiles a plain rule.
     pub fn with_reduce(
+        conclusion: ConceptDescriptor,
+        premises: Vec<Premise>,
+        reduce: BTreeMap<String, ReduceSpec>,
+    ) -> Result<Self, TypeError> {
+        Self::unstored_with_reduce(conclusion, premises, reduce)?.defined()
+    }
+
+    /// [`with_reduce`](Self::with_reduce), of a rule no branch stores
+    /// ([`unstored`](Self::unstored)).
+    pub(crate) fn unstored_with_reduce(
         conclusion: ConceptDescriptor,
         premises: Vec<Premise>,
         reduce: BTreeMap<String, ReduceSpec>,
@@ -736,11 +816,14 @@ impl DeductiveRule {
                 (field, spec)
             })
             .collect();
-        Ok(Some(compile_selective::<Self>(
-            target.clone(),
-            premises,
-            reduce.into_iter().collect(),
-        )?))
+        let respelled =
+            compile_selective::<Self>(target.clone(), premises, reduce.into_iter().collect())?;
+        // It is the rule it was, whatever its fields are called, and what
+        // reports it names the one that is stored.
+        Ok(Some(match &self.analysis.definition {
+            Some(definition) => respelled.defined_as(definition.clone()),
+            None => respelled,
+        }))
     }
 
     fn describe(&self, premises: &[Premise], reduce: &[ReduceEntry]) -> DeductiveRuleDescriptor {
@@ -775,14 +858,17 @@ impl DeductiveRule {
     /// unkeyed, as a rule the engine writes for itself always was.
     pub fn compiled_identity(&self) -> Option<Entity> {
         self.analysis.canonical.as_ref()?;
-        Some(self.identity())
+        Some(self.this())
     }
 
     /// What this rule's plans are cached by: its identity and spelling.
     /// `None` for a rule with no identity, which is planned each time.
     pub(crate) fn plan_key(&self) -> Option<(Entity, Vec<u8>)> {
-        let identity = self.compiled_identity()?;
-        Some((identity, self.spelling()))
+        // The engine's own spelling names the variables a plan is over, which
+        // the definition does not: a rule as written and the same one as read
+        // name them differently.
+        self.analysis.canonical.as_ref()?;
+        Some((self.identity(), self.spelling()))
     }
 
     /// The rule's canonical spelling, which its identity hashes and its
@@ -849,6 +935,7 @@ impl DeductiveRule {
             Named {
                 deferred,
                 entity: identity::entity("rule:", reference),
+                definition: OnceLock::new(),
             }
         })
     }
@@ -860,6 +947,24 @@ impl DeductiveRule {
     /// `Branch::migrate` re-installs it under its identity.
     pub fn stored_as(&self, entity: &Entity) -> bool {
         self.this() == *entity
+    }
+
+    /// The rule stored as `value`, its definition, under the entity that
+    /// names it.
+    pub fn restore(value: &Value) -> Result<Self, body::BodyError> {
+        let undecodable = |reason: String| body::BodyError::Undecodable(reason);
+        let named = NamedDefinition::of(value).map_err(|error| undecodable(error.to_string()))?;
+        match named.lower() {
+            Ok(Lowered::Deduce(rule)) => Ok(*rule),
+            Ok(_) => Err(undecodable("it is not a rule that deduces".to_string())),
+            Err(error) => Err(body::BodyError::IllTyped(error.to_string())),
+        }
+    }
+
+    /// The entity the release before this one stored this rule under, beside
+    /// the body [`encode`](Self::encode) gives.
+    pub fn earlier_identity(&self) -> Entity {
+        self.identity()
     }
 
     /// The source this head was split from, when it was.
@@ -999,7 +1104,21 @@ impl DeductiveRule {
     /// its facts are stored under, one plan cache entry, one body memo.
     /// Every rule that compiles has one.
     pub fn this(&self) -> Entity {
-        self.identity()
+        match self.named_definition() {
+            Some(named) => named.entity().clone(),
+            None => self.identity(),
+        }
+    }
+
+    /// The value this rule is stored as under [`this`](Self::this): its
+    /// definition. For a rule an engine evaluates and no branch stores it is
+    /// what a query it is laid over holds
+    /// ([`read_unstored`](Self::read_unstored)), which on a branch is no rule.
+    pub fn stored(&self) -> Value {
+        match self.named_definition() {
+            Some(named) => named.value().clone(),
+            None => Value::Bytes(self.encode()),
+        }
     }
 
     /// Rebuild a rule from a stored body, in this release's format or an
@@ -1016,27 +1135,46 @@ impl DeductiveRule {
         Self::read_stamped(body::Stamp::of(bytes))
     }
 
+    /// The rule an engine evaluates and no branch stores
+    /// ([`unstored`](Self::unstored)) that [`stored`](Self::stored) gave
+    /// `bytes` for: a query it is laid over reads it from them. Also the rule
+    /// an earlier release stored as them, whether or not a definition says it.
+    /// `None` where they hold none.
+    pub fn read_unstored(bytes: &[u8]) -> Option<Self> {
+        Self::read_undefined(body::Stamp::of(bytes)).ok()?.ok()
+    }
+
     /// [`read`](Self::read) of a body whose [`Stamp`](body::Stamp) the
     /// caller has read, which holds the bytes it was read from.
     pub fn read_stamped(stamp: body::Stamp<'_>) -> Result<Self, body::BodyError> {
+        let defined = |rule: Self| rule.defined();
+        Self::read_undefined(stamp)?
+            .and_then(defined)
+            .map_err(|error| body::BodyError::IllTyped(error.to_string()))
+    }
+
+    /// [`read_stamped`](Self::read_stamped), before the rule's definition is
+    /// taken: what decoding failed on, or else what compiling did.
+    fn read_undefined(stamp: body::Stamp<'_>) -> Result<Result<Self, TypeError>, body::BodyError> {
         // A body in the format of a set of writes holds a `deduce` of
         // writes; one in an earlier format a concept under `deduce`,
         // which is the set of writes of its fields.
         let compiled = if stamp.format() == Some(body::WRITES_FORMAT) {
             let descriptor: DeduceDescriptor =
                 body::decode_stamped(stamp).map_err(body::BodyError::Undecodable)?;
-            descriptor.compile()
+            descriptor.compile_undefined()
         } else {
             let descriptor: DeductiveRuleDescriptor =
                 body::decode_stamped(stamp).map_err(body::BodyError::Undecodable)?;
             body::check_shaped(stamp, descriptor.when.iter().chain(&descriptor.unless))
                 .map_err(body::BodyError::Undecodable)?;
-            descriptor.compile()
+            descriptor.compile_unstored()
         };
-        let rule = compiled.map_err(|error| body::BodyError::IllTyped(error.to_string()))?;
-        body::check_pattern(stamp, || pattern::held(rule.analysis.premises()))
-            .map_err(body::BodyError::Undecodable)?;
-        Ok(rule)
+        if let Ok(rule) = &compiled {
+            body::check_pattern(stamp, || pattern::held(rule.analysis.premises()))
+                .map_err(body::BodyError::Undecodable)?;
+        }
+        Ok(compiled)
     }
 
     /// This rule's source map (see [`source`](crate::rule::source)): the
@@ -1055,6 +1193,9 @@ impl DeductiveRule {
     pub fn source_map(&self) -> Option<SourceMap> {
         self.misplaced()?;
         let analysis = &*self.analysis;
+        // One that no definition says is stored nowhere, and has no body a
+        // map would describe.
+        analysis.definition.as_ref()?;
         let authored = analysis.authored.as_deref();
         let writes = authored
             .and_then(|authored| authored.writes.as_deref())
@@ -1063,17 +1204,8 @@ impl DeductiveRule {
         if printed.is_empty() {
             return None;
         }
-        let premises = authored.map_or(analysis.premises.as_slice(), |authored| {
-            authored.premises.as_slice()
-        });
-        let reduce = authored.map_or(analysis.reduce.as_slice(), |authored| {
-            authored.reduce.as_slice()
-        });
-        let canonical = spell(&analysis.conclusion, premises, writes, reduce).ok()?;
-        if canonical.identity != **self.canonical_spelling() {
-            return None;
-        }
-        SourceMap::of_labels(&canonical.labels, &printed)
+        let numbers = Definition::try_from(self).ok()?.numbers().ok()?;
+        SourceMap::of_labels(&numbers.into_iter().collect(), &printed)
     }
 
     /// This rule's canonical spelling: the variables named as its stored
@@ -1847,7 +1979,7 @@ mod tests {
             )
             .into(),
         ];
-        let result = DeductiveRule::new(conclusion, premises);
+        let result = DeductiveRule::unstored(conclusion, premises);
         assert!(result.is_ok());
     }
 
@@ -1898,7 +2030,7 @@ mod tests {
             )
             .into(),
         ];
-        let rule = DeductiveRule::new(conclusion, premises).expect("rule compiles");
+        let rule = DeductiveRule::unstored(conclusion, premises).expect("rule compiles");
 
         let analysis = rule.analysis();
         assert_eq!(
@@ -1973,8 +2105,8 @@ mod tests {
             "dag-cbor encoding is stable across compilations"
         );
         assert!(
-            a.this().to_string().starts_with("rule:"),
-            "identity is a rule: URI, got {}",
+            a.this().to_string().starts_with("deduce:1:"),
+            "identity names its definition, got {}",
             a.this()
         );
         // Round-trips through encode/decode.
@@ -2210,7 +2342,7 @@ mod tests {
             )
             .into(),
         ];
-        let result = DeductiveRule::new(conclusion, premises);
+        let result = DeductiveRule::unstored(conclusion, premises);
         assert!(result.is_ok(), "Expected Ok, got: {:?}", result.err());
         assert_eq!(result.unwrap().analysis().premises.len(), 2);
     }
@@ -2785,7 +2917,7 @@ mod tests {
             )
             .into(),
         ];
-        let result = DeductiveRule::new(conclusion, premises);
+        let result = DeductiveRule::unstored(conclusion, premises);
         assert!(
             result.is_ok(),
             "meet of Required + Optional strips Nothing, should compile (got {:?})",
@@ -2832,7 +2964,7 @@ mod tests {
             )
             .into(),
         ];
-        let result = DeductiveRule::new(conclusion, premises);
+        let result = DeductiveRule::unstored(conclusion, premises);
         assert!(
             result.is_ok(),
             "untyped Required + typed Optional should compile (got {:?})",

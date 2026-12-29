@@ -217,7 +217,7 @@ async fn toggle_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S
         .filter(|fact| fact.the == source_attr())
         .collect();
     assert_eq!(sources.len(), 1, "one body: {facts:?}");
-    assert_eq!(sources[0].is, Value::Bytes(rule.encode()));
+    assert_eq!(sources[0].is, rule.stored());
     let induces: Vec<&Value> = facts
         .iter()
         .filter(|fact| fact.the == induces_attr())

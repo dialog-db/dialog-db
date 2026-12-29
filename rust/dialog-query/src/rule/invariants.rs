@@ -164,12 +164,15 @@ fn a_plan_is_cached_by_the_working_spelling_it_was_planned_for() {
 /// Each rule is stored: `this()` names it, `encode()` spells it, and
 /// what decodes from the spelling is the rule stored under that name.
 fn assert_stored_deductive(name: &str, rule: &DeductiveRule) {
-    let identity = rule.this();
-    let decoded = DeductiveRule::decode(&rule.encode())
-        .unwrap_or_else(|error| panic!("{name}: the body decodes: {error}"));
+    let read = match rule.stored() {
+        // Of a rule that no definition says, laid over a query alone.
+        crate::corpus::Value::Bytes(body) => DeductiveRule::read_unstored(&body),
+        stored => DeductiveRule::restore(&stored).ok(),
+    };
     assert!(
-        decoded.stored_as(&identity),
-        "{name}: the body decodes to the rule stored under its identity"
+        read.unwrap_or_else(|| panic!("{name}: it reads back"))
+            .stored_as(&rule.this()),
+        "{name}: it reads back as the rule stored under its identity"
     );
 }
 
@@ -181,6 +184,29 @@ fn assert_stored_inductive(name: &str, rule: &InductiveRule) {
         decoded.stored_as(&identity),
         "{name}: the body decodes to the rule stored under its identity"
     );
+}
+
+/// Where a definition says `rule`, what a branch stores of it reads back as the
+/// rule, under its name. Whether one does.
+fn assert_restored(name: &str, rule: &DeductiveRule) -> bool {
+    let named = match rule.clone().defined() {
+        Err(TypeError::NoDefinition { .. }) => return false,
+        named => named.unwrap_or_else(|error| panic!("{name}: is named: {error}")),
+    };
+    let restored = DeductiveRule::restore(&named.stored())
+        .unwrap_or_else(|error| panic!("{name}: is restored: {error}"));
+    assert_eq!(restored.this(), named.this(), "{name}: one name");
+    assert_eq!(restored.stored(), named.stored(), "{name}: one value");
+    true
+}
+
+/// The rule `compiled` is; `None` where no definition says it, so that no
+/// effect is it.
+fn effect(name: &str, compiled: Result<InductiveRule, TypeError>) -> Option<InductiveRule> {
+    match compiled {
+        Err(TypeError::NoDefinition { .. }) => None,
+        compiled => Some(compiled.unwrap_or_else(|error| panic!("{name}: compiles: {error}"))),
+    }
 }
 
 /// A concept of one field, `out`, the head every grid rule concludes.
@@ -225,10 +251,12 @@ fn grid_body(read: Proposition) -> Vec<Premise> {
 /// compiles: no write could wake it by what that read reads.
 #[dialog_common::test]
 fn every_rule_reading_an_attribute_is_stored_under_its_identity() {
+    let mut said = [0, 0];
     for (name, read) in every_read() {
-        let deductive = DeductiveRule::new(probe(), grid_body(read.clone()))
+        let deductive = DeductiveRule::unstored(probe(), grid_body(read.clone()))
             .unwrap_or_else(|error| panic!("{name}: compiles as a deductive rule: {error}"));
         assert_stored_deductive(&format!("deduce {name}"), &deductive);
+        said[usize::from(assert_restored(&name, &deductive))] += 1;
         assert_eq!(
             format_of(&deductive.encode()),
             Some(WRITES_FORMAT),
@@ -246,13 +274,26 @@ fn every_rule_reading_an_attribute_is_stored_under_its_identity() {
             }
             continue;
         }
-        let asserting = InductiveRule::new(probe(), grid_body(read.clone()))
-            .unwrap_or_else(|error| panic!("{name}: compiles as an inductive rule: {error}"));
-        assert_stored_inductive(&format!("assert! {name}"), &asserting);
-        let retracting = InductiveRule::retracting(probe(), grid_body(read))
-            .unwrap_or_else(|error| panic!("{name}: compiles as a retracting rule: {error}"));
-        assert_stored_inductive(&format!("retract! {name}"), &retracting);
+        for (kind, rule) in [
+            (
+                "assert!",
+                InductiveRule::new(probe(), grid_body(read.clone())),
+            ),
+            (
+                "retract!",
+                InductiveRule::retracting(probe(), grid_body(read.clone())),
+            ),
+        ] {
+            let name = format!("{kind} {name}");
+            if let Some(rule) = effect(&name, rule) {
+                assert_stored_inductive(&name, &rule);
+            }
+        }
     }
+    assert!(
+        said[0] > 0 && said[1] > 0,
+        "{said:?}: with none and with one"
+    );
 }
 
 /// Every concept's own rule, and every rule by which it selects its
@@ -337,7 +378,7 @@ fn assert_round_trips(name: &str, this: Entity, stored: &[u8], decoded: (Entity,
 /// The rule `rule` runs, the premises its analysis evaluates, compiled
 /// as a rule of its own.
 fn running(name: &str, rule: &DeductiveRule) -> DeductiveRule {
-    DeductiveRule::new(
+    DeductiveRule::unstored(
         rule.conclusion().clone(),
         rule.analysis().premises().cloned().collect(),
     )
@@ -348,8 +389,9 @@ fn running(name: &str, rule: &DeductiveRule) -> DeductiveRule {
 /// the rule under its identity, and are what the rule read back from
 /// its body evaluates.
 fn assert_runs_as_stored(name: &str, rule: &DeductiveRule) {
-    let decoded = DeductiveRule::decode(&rule.encode())
-        .unwrap_or_else(|error| panic!("{name}: decodes: {error}"));
+    let rule = &rule.clone().laid();
+    let decoded =
+        DeductiveRule::read_unstored(&rule.encode()).unwrap_or_else(|| panic!("{name}: decodes"));
     let runs = running(name, rule);
     assert_eq!(
         runs.this(),
@@ -627,11 +669,12 @@ fn every_rule_applying_a_concept_of_optional_fields_is_stored_as_the_rule_it_is(
                         }
                         continue;
                     }
-                    let deductive = DeductiveRule::new(probe(), body())
+                    let deductive = DeductiveRule::unstored(probe(), body())
                         .unwrap_or_else(|error| panic!("deduce {name}: compiles: {error}"));
                     let stored = deductive.encode();
-                    let decoded = DeductiveRule::decode(&stored)
-                        .unwrap_or_else(|error| panic!("deduce {name}: decodes: {error}"));
+                    let decoded = DeductiveRule::read_unstored(&stored)
+                        .unwrap_or_else(|| panic!("deduce {name}: decodes"));
+                    assert_restored(&name, &deductive);
                     assert_round_trips(
                         &format!("deduce {name}"),
                         deductive.this(),
@@ -644,8 +687,9 @@ fn every_rule_applying_a_concept_of_optional_fields_is_stored_as_the_rule_it_is(
                         ("retract!", InductiveRule::retracting(probe(), body())),
                     ];
                     for (kind, rule) in inductive {
-                        let rule =
-                            rule.unwrap_or_else(|error| panic!("{kind} {name}: compiles: {error}"));
+                        let Some(rule) = effect(&format!("{kind} {name}"), rule) else {
+                            continue;
+                        };
                         let stored = rule.encode();
                         let decoded = InductiveRule::decode(&stored)
                             .unwrap_or_else(|error| panic!("{kind} {name}: decodes: {error}"));
@@ -725,7 +769,7 @@ fn layered_rule(slots: [&str; 2], bindings: [Slot; 2]) -> Result<DeductiveRule, 
         "when": when
     }))
     .expect("a descriptor");
-    descriptor.compile()
+    descriptor.compile_unstored()
 }
 
 /// Every rule reading two fields of one premise in layer slots, the slots
@@ -748,8 +792,9 @@ fn every_rule_reading_fields_in_layer_slots_runs_the_rule_it_is_stored_as() {
                 let rule = layered_rule(slots, [first, second])
                     .unwrap_or_else(|error| panic!("{name}: compiles: {error}"));
                 let stored = rule.encode();
-                let decoded = DeductiveRule::decode(&stored)
-                    .unwrap_or_else(|error| panic!("{name}: decodes: {error}"));
+                let decoded = DeductiveRule::read_unstored(&stored)
+                    .unwrap_or_else(|| panic!("{name}: decodes"));
+                assert_restored(&name, &rule);
                 assert_round_trips(
                     &name,
                     rule.this(),
@@ -849,7 +894,7 @@ fn negatable_rule(
         "unless": unless
     }))
     .expect("a descriptor");
-    descriptor.compile()
+    descriptor.compile_unstored()
 }
 
 /// Every rule reading two fields of one premise in layer slots, the slots
@@ -890,8 +935,9 @@ fn every_rule_reading_a_field_in_a_layer_slot_under_unless_or_optional_is_stored
                         };
                         compiled += 1;
                         let stored = rule.encode();
-                        let decoded = DeductiveRule::decode(&stored)
-                            .unwrap_or_else(|error| panic!("{name}: decodes: {error}"));
+                        let decoded = DeductiveRule::read_unstored(&stored)
+                            .unwrap_or_else(|| panic!("{name}: decodes"));
+                        assert_restored(&name, &rule);
                         assert_round_trips(
                             &name,
                             rule.this(),

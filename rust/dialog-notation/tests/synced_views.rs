@@ -1325,7 +1325,7 @@ async fn said_of<E: Writer>(branch: &Branch, env: &E, the: &str) -> Result<Vec<E
     let mut said = Vec::new();
     for fact in facts {
         let of = fact.to_owned()?.of;
-        if of.as_str().starts_with("rule:") {
+        if of.as_str().starts_with("deduce:") {
             said.push(of);
         }
     }
@@ -1435,7 +1435,7 @@ async fn it_draws_no_view_whose_rule_is_gone() -> Result<()> {
     });
     let rule = rule.context("the rule of the view")?;
     let mut changes = Changes::new();
-    changes.dissociate(source_attr(), rule.this(), Value::Bytes(rule.encode()));
+    changes.dissociate(source_attr(), rule.this(), rule.stored());
     arrive(&branch, &env, changes).await?;
     let (rows, drawn, _) = Program::open(&branch, &env).await?.ask(SHOWN).await?;
     assert_eq!((rows.len(), drawn), (0, false));

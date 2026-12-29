@@ -29,6 +29,7 @@ use dialog_corpus::{Entity, Relation, Value};
 #[cfg(feature = "repository")]
 use dialog_query::attribute::query::all::AttributeQueryAll;
 use dialog_query::concept::descriptor::ConceptStatement;
+use dialog_query::constraint::Constraint;
 use dialog_query::definition::syntax::SyntaxRule;
 use dialog_query::error::TypeError;
 use dialog_query::formula::name::{engine, respelled};
@@ -1792,7 +1793,7 @@ pub(crate) const RULE_BODY: &str = "dialog.rule/source";
 /// [`compile`], with no check of what `form` names and its refusals as
 /// they are made.
 /// The primitive head a stored rule's retraction expands to, from
-/// `(uninstall rule:…)`: no document writes it.
+/// `(uninstall deduce:1:…)`: no document writes it.
 pub(crate) const UNRULED: &str = dialog_query::notation::UNRULED;
 
 pub(crate) fn compiled(form: &Syntax) -> Result<Vec<Step>, Error> {
@@ -1833,7 +1834,7 @@ fn compiled_under(
                 Ok(vec![Step::Unrule(rule.clone())])
             }
             _ => Err(Error::Refused(format!(
-                "{form}: a stored rule is uninstalled by its entity, `(uninstall rule:…)`"
+                "{form}: a stored rule is uninstalled by its entity, `(uninstall deduce:1:…)`"
             ))),
         };
     }
@@ -2248,8 +2249,16 @@ pub(crate) fn rule_of(
                 serde_json::from_value(body).map_err(|error| refused("the rule", error))?;
             descriptor.deduce.when.extend(patterns);
             descriptor.deduce.needs = needs;
-            let rule = descriptor
-                .compile()
+            // What the lowering of a rule about syntax parts by is said by no
+            // definition, and its rules are stored by none.
+            let parts = |premise: &Proposition| {
+                matches!(premise, Proposition::Constraint(Constraint::Partition(_)))
+            };
+            let compiled = match descriptor.deduce.when.iter().any(parts) {
+                true => descriptor.compile_unstored(),
+                false => descriptor.compile(),
+            };
+            let rule = compiled
                 .and_then(DeductiveRule::strict)
                 .map_err(|error| rule_refused(error, &first))?;
             Step::Deduce(Box::new(concluding_somewhere(rule)?))
@@ -3052,10 +3061,10 @@ pub(crate) const ENGINE_FORMULAS: [(&str, &[&str]); 24] = [
     ("collection-whole", &["of", "with"]),
 ];
 
-/// The engine's partition of a list or a set by a pattern, as a rule
-/// names it: `({:of ?effects :by [:assert _]} collection-partition
-/// {:match ?asserts :rest ?others})`.
-pub(crate) const PARTITION: &str = "collection-partition";
+/// The engine's partition of a list or a set by a pattern, as the lowering of
+/// a rule about syntax names it. No name a document can write: an author says
+/// a set pattern.
+pub(crate) const PARTITION: &str = "collection partition";
 
 /// The engine's formulas that split the key of a tree's entry and the
 /// separator of one of its spans. Each gives rows of several cells, as a
@@ -4216,11 +4225,10 @@ impl Scope {
                 }
                 Ok(json!({ "assert": "coalesce", "where": cells }))
             }
-            // `(:collection-partition {:of ?effects :by [:assert _] :match
-            // ?asserts :rest ?others})`: the engine's partition of a list
-            // or a set. `:by` is a pattern, written here and never a
-            // value read as one, and its variables are its own: none of
-            // them is a variable of the rule.
+            // The engine's partition of a list or a set, `:of ?effects :by
+            // [:assert _] :match ?asserts :rest ?others`. `:by` is a pattern,
+            // written here and never a value read as one, and its variables
+            // are its own: none of them is a variable of the rule.
             PARTITION if result.is_none() => {
                 let by = match formula.at("by").ok_or_else(|| missing("`:by` field"))? {
                     Term::Struct(form) => {
@@ -4256,7 +4264,7 @@ impl Scope {
                     };
                     cells.insert(cell.into(), term);
                 }
-                Ok(json!({ "assert": engine_name(PARTITION)?, "where": cells }))
+                Ok(json!({ "assert": "collection/partition", "where": cells }))
             }
             "value" | "==" if result.is_none() => {
                 let this = subject()?;

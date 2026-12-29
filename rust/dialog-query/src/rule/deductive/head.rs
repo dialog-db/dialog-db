@@ -363,6 +363,13 @@ impl DeductiveRule {
                 map.insert(operand.clone(), fresh);
             }
         }
+        // Its only write, and no premise beside the body's: the head is this
+        // rule with its variables renamed, and is reported under its name.
+        let whole = !write.optional
+            && equated.is_empty()
+            && self.writes().is_none_or(|writes| writes.len() == 1)
+            && self.conclusion().with().iter().count() == 1;
+        let named = self.analysis.definition.as_ref().filter(|_| whole);
         let mut body = rename_premises(premises, &map)?;
         for (operand, term) in equated {
             let term = rename_term(&term, &map);
@@ -400,7 +407,11 @@ impl DeductiveRule {
         match compile_internal::<DeductiveRule>(conclusion, body) {
             Ok(rule) => Ok(Some(Head {
                 field: write.field(),
-                rule: rule.with_origin(Origin {
+                rule: match named {
+                    Some(definition) => rule.defined_as(definition.clone()),
+                    None => rule,
+                }
+                .with_origin(Origin {
                     rule: self.clone(),
                     at,
                     entity: write.of.clone(),

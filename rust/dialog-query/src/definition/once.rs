@@ -11,7 +11,7 @@
 //! A variable in a set keeps its name. Its member is told from the others by
 //! it: `#{?0 ?1}` is a set of two, and `#{_ _}` would be a set of one.
 
-use super::settle::{premise_of, terms, terms_of};
+use super::settle::{terms, terms_of};
 use super::write::{member, shape};
 use super::{
     Comparison, Constraint, Fact, Fold, Gathered, Layer, Member, Premise, Shape, Term, WriteError,
@@ -49,22 +49,25 @@ pub(super) fn once(when: &mut Vec<Member>, written: &BTreeSet<String>) -> Result
         };
         // A layer stays the variable it is: with `_` the read would find what
         // rules conclude too. Its place comes before those of the terms.
-        blank(LAYER);
         let mut at = LAYER;
-        terms(premise_of(held), &mut |term, _| {
+        for premise in held.premises_mut() {
+            blank(at);
+            terms(premise, &mut |term, _| {
+                at += 1;
+                if let Term::Variable { kind, .. } = term
+                    && blank(at)
+                {
+                    *term = Term::Blank { kind: kind.take() };
+                }
+            });
             at += 1;
-            if let Term::Variable { kind, .. } = term
-                && blank(at)
-            {
-                *term = Term::Blank { kind: kind.take() };
-            }
-        });
+        }
     }
     Ok(())
 }
 
-/// Where the layer of a fact stands. Its terms follow, in the order [`terms`]
-/// meets them in.
+/// Where the layer of the first fact stands. Its terms follow, in the order
+/// [`terms`] meets them in, and then the layer of the next.
 const LAYER: usize = 0;
 
 /// A place that names a variable.
@@ -130,80 +133,89 @@ impl Rule {
     ) -> Result<(), WriteError> {
         let holds = matches!(held, Member::Holds(_));
         let mut bare = held.clone();
-        let premise = premise_of(&mut bare);
         let mut places = Vec::new();
-        let mut place = |rule: &mut Self, name: &str, stands: usize, open: bool| {
-            let variable = match rule.names.get(name) {
-                Some(variable) => *variable,
-                None => {
-                    rule.names.insert(name.to_string(), rule.uses.len());
-                    rule.uses.push(Uses {
-                        written: written.contains(name),
-                        ..Uses::default()
-                    });
-                    rule.uses.len() - 1
-                }
+        let place =
+            |rule: &mut Self, places: &mut Vec<usize>, name: &str, stands: usize, open: bool| {
+                let variable = match rule.names.get(name) {
+                    Some(variable) => *variable,
+                    None => {
+                        rule.names.insert(name.to_string(), rule.uses.len());
+                        rule.uses.push(Uses {
+                            written: written.contains(name),
+                            ..Uses::default()
+                        });
+                        rule.uses.len() - 1
+                    }
+                };
+                let index = rule.places.len();
+                rule.places.push(Place {
+                    member: at,
+                    at: stands,
+                    variable,
+                    second: false,
+                    kind: None,
+                    open,
+                    named: true,
+                });
+                rule.uses[variable].count += 1;
+                rule.uses[variable].places += index;
+                places.push(index);
             };
-            let index = rule.places.len();
-            rule.places.push(Place {
-                member: at,
-                at: stands,
-                variable,
-                second: false,
-                kind: None,
-                open,
-                named: true,
-            });
-            rule.uses[variable].count += 1;
-            rule.uses[variable].places += index;
-            places.push(index);
-        };
-        if let Premise::Fact(Fact { layer, .. }) | Premise::Gathered(Gathered { layer, .. }) =
-            premise
-            && let Layer::Variable(name) = &*layer
-        {
-            // This one reads the facts stored in each layer, and `_` what
-            // rules conclude beside them.
-            place(self, name, LAYER, false);
-            *layer = Layer::Unsaid;
-        }
+        // Each premise has a place for its layer and one for each term. Those
+        // of a set stand in one order ([`gathered`]), so the places are the
+        // same however the set was written.
         let mut stands = LAYER;
-        terms(premise, &mut |term, inside| {
-            stands += 1;
-            if let Term::Variable { name, kind } = term {
-                place(self, name, stands, !inside);
-                *term = Term::Blank { kind: kind.take() };
-            }
-        });
-        // What it gathers into is a variable, so here it has one name.
-        if let Premise::Gathered(Gathered {
-            is:
-                Fold::Count(Term::Variable { name, .. }) | Fold::Distinct(Term::Variable { name, .. }),
-            ..
-        }) = premise
-        {
-            place(self, name, stands + 1, false);
-            *name = "0".to_string();
-        }
-        // Either is what a read takes that does not ask.
-        if let Premise::Fact(fact) = premise
-            && let Some(asked @ Term::Blank { kind }) = &fact.deduced
-        {
-            if kind.is_some()
-                && let Some(last) = places.last()
-                && self.places[*last].at == stands
+        for premise in bare.premises_mut() {
+            if let Premise::Fact(Fact { layer, .. }) | Premise::Gathered(Gathered { layer, .. }) =
+                premise
+                && let Layer::Variable(name) = &*layer
             {
-                let kind = shape(&Shape::Term(asked.clone()))?.value()?;
-                self.places[*last].kind = Some(*kind.reference().as_bytes());
+                // This one reads the facts stored in each layer, and `_` what
+                // rules conclude beside them.
+                place(self, &mut places, name, stands, false);
+                *layer = Layer::Unsaid;
             }
-            fact.deduced = None;
+            terms(premise, &mut |term, inside| {
+                stands += 1;
+                if let Term::Variable { name, kind } = term {
+                    place(self, &mut places, name, stands, !inside);
+                    *term = Term::Blank { kind: kind.take() };
+                }
+            });
+            // What it gathers into is a variable, so here it has one name.
+            if let Premise::Gathered(Gathered {
+                is:
+                    Fold::Count(Term::Variable { name, .. })
+                    | Fold::Distinct(Term::Variable { name, .. }),
+                ..
+            }) = premise
+            {
+                place(self, &mut places, name, stands + 1, false);
+                *name = "0".to_string();
+            }
+            // Either is what a read takes that does not ask.
+            if let Premise::Fact(fact) = premise
+                && let Some(asked @ Term::Blank { kind }) = &fact.deduced
+            {
+                if kind.is_some()
+                    && let Some(last) = places.last()
+                    && self.places[*last].at == stands
+                {
+                    let kind = shape(&Shape::Term(asked.clone()))?.value()?;
+                    self.places[*last].kind = Some(*kind.reference().as_bytes());
+                }
+                fact.deduced = None;
+            }
+            stands += 1;
         }
         let mut middle = usize::MAX;
-        let equal = if let Premise::Constraint(Constraint {
-            left,
-            is: Comparison::Equal,
-            right,
-        }) = premise
+        let equal = if let [
+            Premise::Constraint(Constraint {
+                left,
+                is: Comparison::Equal,
+                right,
+            }),
+        ] = bare.premises_mut()
         {
             let mut first = LAYER;
             terms_of(left, false, &mut |_, _| first += 1);

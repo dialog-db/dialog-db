@@ -8,7 +8,7 @@
 //! ```text
 //! definition ::= (deduce {:when set :assert set :names names?})
 //!             |  (induce {:when set :assert set? :retract set? :on attribute?})
-//! member     ::= premise | (unless premise)
+//! member     ::= premise | (unless premise) | (unless #{fact fact …})
 //! premise    ::= fact | gathered | formula | constraint | (type term) | (node term)
 //! fact       ::= (layer pick {:the relation :of term :is shape :deduced term?})
 //! gathered   ::= (layer pick {:the relation :of term :is (count ?0)})
@@ -28,7 +28,7 @@
 //!                                            dialog/>, dialog/>=, dialog/starts-with
 //! shape      ::= term | record | tuple | list | (option shape)
 //! record     ::= {key shape ...} | {key shape ... `...` term}
-//! tuple      ::= [shape ...] | [shape ... `...` term]
+//! tuple      ::= [shape ...] | [shape ... `...` shape shape ...]
 //! list       ::= (quasiquote (part ...)) | (quasiquote #{member ...})
 //! part       ::= item | `...` item                    in a list or a tuple
 //! item       ::= ?0 | _ | scalar | (part ...) | [part ...] | {key item ...}
@@ -60,11 +60,16 @@
 //! `(text ?0)`, and data that holds one of the three symbols cannot stand
 //! beside a variable.
 //!
-//! What stands under a quasiquote may say `...` anywhere among the parts of a
-//! list or a tuple, and before any shape: `(app/do ... (assert ?0) ?1)`. A set
-//! stands there too. It has no order, so in one `...` and the shape after it
+//! `...` stands anywhere among the parts of a list or a tuple, and before any
+//! shape: `[?0 ... ?1 ?2]` has a last item, and `(app/do ... (assert ?0) ?1)`
+//! says what each of several parts is. A rule about syntax may say it more than
+//! once in one list, and no other rule may. A set stands under a quasiquote
+//! too. It has no order, so in one `...` and the shape after it
 //! are one member, the list `(... ?0)`. A member that would be such a list
 //! itself has no value, and is refused.
+//!
+//! Under a key there `(option ?0)` is a part that may be left out, as it is in
+//! what an author writes under a backtick.
 //!
 //! A map there may have one entry whose key is a variable, `{?0 ?1}`: an entry
 //! of any key. After `...` it is every entry not named, each such a one.
@@ -77,10 +82,6 @@
 //! what it takes is what [`Definition::write`] gives. A composite of constants
 //! is taken both as its parts, `[0]`, and as one constant, `'[0]`. The
 //! canonical value has the second.
-//!
-//! The grammar is to have more: items after a rest, `[?0 ... ?1 ?2]`, a
-//! pattern for each item left, `[... [?0 ?1]]`, and patterns of a set. A value
-//! with one of them is refused as [`ReadError::Newer`].
 //!
 //! A number says the type it is seen through, `(integer 4)`, where one is
 //! known: a rule holds a relation and not the type its author claimed it by,
@@ -122,6 +123,7 @@
 use crate::corpus::{Entity, Value};
 use dialog_corpus::{Relation, Symbol};
 use std::collections::BTreeSet;
+use std::slice::{from_mut, from_ref};
 
 mod built;
 mod canonical;
@@ -139,12 +141,15 @@ pub mod syntax;
 mod syntax_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(any(test, feature = "definition-text"))]
+pub mod text;
 mod tie;
 mod word;
 mod write;
 
 pub use error::{BuildError, CanonicalError, Part, ReadError, Unsayable, WriteError};
 pub use lower::{LowerError, Lowered, OfSyntax, Place};
+pub(crate) use named::definition_of;
 pub use named::{NamedDefinition, NamedError, SIZE, VERSION, names_definition, version_of};
 pub use names::{Claimed, Names};
 pub use word::{NodeWord, TypeWord};
@@ -209,7 +214,26 @@ pub enum Member {
     /// A premise that must hold.
     Holds(Premise),
     /// `(unless premise)`: nothing matches the premise. It binds nothing.
-    Unless(Premise),
+    /// `(unless #{fact fact…})`: nothing matches all of the facts together.
+    Unless(Vec<Premise>),
+}
+
+impl Member {
+    /// What the member says, or says does not hold: one premise, or several
+    /// facts under one `unless`.
+    pub fn premises(&self) -> &[Premise] {
+        match self {
+            Member::Holds(premise) => from_ref(premise),
+            Member::Unless(premises) => premises,
+        }
+    }
+
+    pub(crate) fn premises_mut(&mut self) -> &mut [Premise] {
+        match self {
+            Member::Holds(premise) => from_mut(premise),
+            Member::Unless(premises) => premises,
+        }
+    }
 }
 
 /// A premise.
@@ -455,7 +479,7 @@ pub enum Shape {
         /// them.
         rest: Option<Box<Shape>>,
     },
-    /// `[?0 ?1 ... ?2]`: a tuple, taken apart from its start.
+    /// `[?0 ?1 ... ?2]`: a tuple, taken apart by its items.
     Tuple(Items),
     /// `(?0 ?1 ... ?2)` under a quasiquote: a list, the same way.
     List(Items),
@@ -465,8 +489,7 @@ pub enum Shape {
     /// `#{(assert ?0) (... ?1)}` under a quasiquote: a set. Its members have no
     /// order.
     Set(Vec<Shape>),
-    /// `... SHAPE` under a quasiquote, among the parts of a list, a tuple or a
-    /// set: as many parts as there are, each of the shape. In a list or a
+    /// `... SHAPE` among the parts of a list, a tuple or a set: as many parts as there are, each of the shape. In a list or a
     /// tuple one that is last and before a variable or a blank is
     /// [`Items::rest`], and is not written so.
     Spread(Box<Shape>),

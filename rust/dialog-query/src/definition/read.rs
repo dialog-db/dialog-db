@@ -138,9 +138,9 @@ impl Definition {
 }
 
 fn set(value: &Value) -> Result<Vec<Value>, ReadError> {
-    match value {
-        Value::Composite(composite) if composite.is_set() => Ok(composite.items().collect()),
-        _ => expected(Part::Set, value),
+    match value_set(value) {
+        Some(items) => Ok(items),
+        None => expected(Part::Set, value),
     }
 }
 
@@ -152,9 +152,31 @@ fn member(value: &Value) -> Result<Member, ReadError> {
     if let Some([opens, absent]) = list(value).as_deref()
         && word(opens) == Some(word::UNLESS)
     {
-        return premise(absent).map(Member::Unless);
+        return match value_set(absent) {
+            Some(facts) => several(absent, &facts),
+            None => Ok(Member::Unless(vec![premise(absent)?])),
+        };
     }
     premise(value).map(Member::Holds)
+}
+
+/// The members of `value` where it is a set.
+fn value_set(value: &Value) -> Option<Vec<Value>> {
+    match value {
+        Value::Composite(composite) if composite.is_set() => Some(composite.items().collect()),
+        _ => None,
+    }
+}
+
+/// `(unless #{fact fact…})`. One premise is said without a set, so that it is
+/// said in one way, and none would be an `unless` of nothing.
+fn several(value: &Value, facts: &[Value]) -> Result<Member, ReadError> {
+    let read = facts.iter().map(premise);
+    let read = read.collect::<Result<Vec<_>, _>>()?;
+    match read.len() > 1 && read.iter().all(|one| matches!(one, Premise::Fact(_))) {
+        true => Ok(Member::Unless(read)),
+        false => expected(Part::Premise, value),
+    }
 }
 
 fn premise(value: &Value) -> Result<Premise, ReadError> {
@@ -579,27 +601,26 @@ fn part(value: &Value, mode: Mode) -> Result<Shape, ReadError> {
 /// A member of a set under a quasiquote: `(... SHAPE)` is a [`Shape::Spread`].
 fn member_of_set(value: &Value) -> Result<Shape, ReadError> {
     match list(value).as_deref() {
-        Some([opens, held]) if word(opens) == Some(word::REST) => spread(value, held),
+        Some([opens, held]) if word(opens) == Some(word::REST) => spread(value, held, Mode::Quoted),
         _ => quoted(value),
     }
 }
 
 /// `...` before `held`, a part of `value`.
-fn spread(value: &Value, held: &Value) -> Result<Shape, ReadError> {
+fn spread(value: &Value, held: &Value, mode: Mode) -> Result<Shape, ReadError> {
     if word(held) == Some(word::REST) {
         return expected(Part::Rest, value);
     }
-    quoted(held).map(|held| Shape::Spread(Box::new(held)))
+    part(held, mode).map(|held| Shape::Spread(Box::new(held)))
 }
 
-/// The items of a list or a tuple under a quasiquote, where `...` stands before
-/// any part of it.
-fn quoted_sequence(value: &Value, items: &[Value]) -> Result<Items, ReadError> {
+/// The items of a list or a tuple, where `...` stands before any part of it.
+fn sequence(value: &Value, items: Vec<Value>, mode: Mode) -> Result<Items, ReadError> {
     let mut first = Vec::with_capacity(items.len());
     let mut left = items.iter();
     while let Some(item) = left.next() {
         if word(item) != Some(word::REST) {
-            first.push(quoted(item)?);
+            first.push(part(item, mode)?);
             continue;
         }
         let Some(held) = left.next() else {
@@ -607,14 +628,14 @@ fn quoted_sequence(value: &Value, items: &[Value]) -> Result<Items, ReadError> {
         };
         // The last, before a variable, takes the rest.
         if left.len() == 0
-            && let Some(taken) = rest(held, Mode::Quoted)?
+            && let Some(taken) = rest(held, mode)?
         {
             return Ok(Items {
                 first,
                 rest: Some(taken),
             });
         }
-        first.push(spread(value, held)?);
+        first.push(spread(value, held, mode)?);
     }
     Ok(Items { first, rest: None })
 }
@@ -628,42 +649,6 @@ fn rest(value: &Value, mode: Mode) -> Result<Option<Term>, ReadError> {
         _ => Some(term(value)?),
     };
     Ok(taken.filter(|taken| !matches!(taken, Term::Constant(_) | Term::Number { .. })))
-}
-
-fn sequence(value: &Value, mut items: Vec<Value>, mode: Mode) -> Result<Items, ReadError> {
-    if matches!(mode, Mode::Quoted) {
-        return quoted_sequence(value, &items);
-    }
-    let at = items.iter().position(|item| word(item) == Some(word::REST));
-    let after = at.map(|at| items.split_off(at)).unwrap_or_default();
-    let first = items
-        .iter()
-        .map(|item| part(item, mode))
-        .collect::<Result<_, _>>()?;
-    let Some((_, after)) = after.split_first() else {
-        return Ok(Items { first, rest: None });
-    };
-    let Some(taken) = after.first() else {
-        return expected(Part::Rest, value);
-    };
-    if after[1..].iter().any(|item| word(item) == Some(word::REST)) {
-        return expected(Part::Rest, value);
-    }
-    let rest = rest(taken, mode)?;
-    if rest.is_none() || after.len() > 1 {
-        // It is said to be a pattern only where each part of it is one of the grammar.
-        for item in after {
-            part(item, mode)?;
-        }
-        return Err(ReadError::unsaid(
-            value,
-            match rest {
-                None => "a pattern after `...`",
-                Some(_) => "items after the rest",
-            },
-        ));
-    }
-    Ok(Items { first, rest })
 }
 
 fn record(
