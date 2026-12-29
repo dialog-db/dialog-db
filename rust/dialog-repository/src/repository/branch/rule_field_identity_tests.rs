@@ -211,6 +211,11 @@ async fn stored_under<S: PeerSpace>(
 ) -> Result<()> {
     let mut changes = Changes::new();
     for (the, is) in installed(repo, session, rule).await? {
+        // Such a release stored the body as bytes.
+        let is = match the == source_attr().as_str() {
+            true => Value::Bytes(rule.encode()),
+            false => is,
+        };
         AttributeStatement {
             the: relation(&the)?,
             of: entity.clone(),

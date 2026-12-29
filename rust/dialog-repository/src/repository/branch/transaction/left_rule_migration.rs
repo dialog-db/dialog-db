@@ -384,7 +384,7 @@ async fn it_judges_the_body_of_an_uninstalled_rule_once() -> Result<()> {
     changes.associate(
         "dialog.rule/source".parse()?,
         rule.this(),
-        Value::Bytes(rule.encode()),
+        rule.stored(),
         Cardinality::Many,
     );
     arrive(&branch, &session, changes).await?;

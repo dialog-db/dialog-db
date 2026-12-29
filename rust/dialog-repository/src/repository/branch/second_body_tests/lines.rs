@@ -352,12 +352,14 @@ async fn it_withdraws_a_rule_held_in_an_older_format_whole() -> Result<()> {
         let upgraded = branch.migrate().perform(&session).await?.rules;
         assert_eq!(upgraded.reinstalled, [(earlier.clone(), entity.clone())]);
         branch.refresh(&session).await?;
-        assert_eq!(fired(&branch, &session, "Bob").await?, ["Bob"]);
+        // No release before this one ran its rules on this branch, so the rule
+        // is new here and runs over what the branch holds.
+        assert_eq!(fired(&branch, &session, "Bob").await?, ["Alice", "Bob"]);
         withdraw(&branch, &session, tested).await?;
         for rule in [&entity, &earlier] {
             assert_eq!(left(&branch, &session, rule).await?, 0, "{tested:?}");
         }
-        assert_eq!(fired(&branch, &session, "Carol").await?, ["Bob"]);
+        assert_eq!(fired(&branch, &session, "Carol").await?, ["Alice", "Bob"]);
     }
     Ok(())
 }
