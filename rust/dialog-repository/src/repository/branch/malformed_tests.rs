@@ -166,11 +166,11 @@ impl<S: PeerSpace> Replica<S> {
         self.replant(planted, gone).await
     }
 
-    async fn region(&self) -> Result<Region> {
+    pub(super) async fn region(&self) -> Result<Region> {
         Ok(region_in(&self.tree()?, &erased(&self.session)).await?)
     }
 
-    async fn retract(&self, of: &str) -> Result<()> {
+    pub(super) async fn retract(&self, of: &str) -> Result<()> {
         let fact = Fact {
             the: "note/body".parse()?,
             of: format!("note:{of}").parse()?,

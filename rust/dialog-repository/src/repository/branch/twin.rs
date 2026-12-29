@@ -75,7 +75,7 @@ impl Side {
         if !self.context.observes(&other.head.version()) {
             return Vec::new();
         }
-        (other.context.iter())
+        (other.context.writers())
             .map(|(origin, claimed)| Unseen {
                 origin: *origin,
                 seen: self.context.get(origin).map(|seen| seen.edition),
@@ -374,6 +374,16 @@ pub(crate) struct Doubted {
     pub(super) theirs: Option<Doubts>,
     /// The claims that are not believed.
     pub(super) claims: Vec<ClaimSetAside>,
+    /// Whether the upstream's head gave a claim up before
+    /// ([`Context::gave_up`]).
+    pub(super) gave_up: bool,
+}
+
+impl Doubted {
+    /// This, of an upstream whose context says that it `gave_up` a claim.
+    pub(super) fn after(self, gave_up: bool) -> Self {
+        Self { gave_up, ..self }
+    }
 }
 
 impl Doubts {
@@ -413,6 +423,12 @@ impl Doubts {
             }
         }
         believed
+    }
+
+    /// The writers not believed to have written anything the head has seen.
+    pub(super) fn unknown(&self) -> impl Iterator<Item = &Origin> {
+        let unknown = self.lines.iter().filter(|(_, settled)| settled.is_none());
+        unknown.map(|(origin, _)| origin)
     }
 
     /// Whether `version` is one the head has only its own word for.
@@ -530,6 +546,7 @@ impl Twins {
             ours,
             theirs,
             claims,
+            gave_up: false,
         }
     }
 
@@ -547,7 +564,7 @@ impl Twins {
     /// what that commit wrote.
     async fn unfounded(&self, store: &dyn TreeEnv) -> Result<Option<Doubted>, DialogCorpusError> {
         let open = |side: &Side| -> Vec<Version> {
-            (side.context.iter())
+            (side.context.writers())
                 .filter(|(origin, _)| **origin != side.head.origin())
                 .map(|(origin, claimed)| Version::new(*origin, claimed.edition))
                 .filter(|version| !self.checked.observes(version))
@@ -598,7 +615,7 @@ impl Twins {
         let (ours, theirs) = (&self.ours, &self.theirs);
         let shared: Vec<_> = ours
             .context
-            .iter()
+            .writers()
             .filter_map(|(origin, our)| {
                 let their = theirs.context.get(origin)?;
                 Some((*origin, our.edition.min(their.edition)))

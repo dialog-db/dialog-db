@@ -755,9 +755,15 @@ impl Retired {
 /// unscreened: that is what makes a first contact between
 /// independently seeded replicas cost the integrate's reads and no
 /// screening scans of the other tree.
+///
+/// Where either gave a claim up ([`Context::gave_up`]), it may have seen a
+/// writer its context leaves out, and the two are not told apart so.
 pub fn unacquainted(ours: &Context, theirs: &Context) -> bool {
-    ours.iter()
-        .all(|(origin, _)| !theirs.observes_origin(origin))
+    !ours.gave_up()
+        && !theirs.gave_up()
+        && ours
+            .iter()
+            .all(|(origin, _)| !theirs.observes_origin(origin))
 }
 
 /// Screen the **data-region** slice of an incoming merge differential
