@@ -4808,6 +4808,7 @@ mod oracle {
     thread_local! {
         static EVALUATIONS: Cell<usize> = const { Cell::new(0) };
         static FULL: Cell<usize> = const { Cell::new(0) };
+        static BODIES: Cell<usize> = const { Cell::new(0) };
         static ROWS: Arc<AtomicUsize> = Arc::new(AtomicUsize::new(0));
     }
 
@@ -4842,6 +4843,16 @@ mod oracle {
     /// call.
     pub(super) fn take_full_firings() -> usize {
         FULL.with(|full| full.replace(0))
+    }
+
+    /// Notes `n` bodies read at the entities a round moved on this thread.
+    pub(super) fn read_bodies(n: usize) {
+        BODIES.with(|bodies| bodies.set(bodies.get() + n));
+    }
+
+    /// The bodies read so since the last call.
+    pub(super) fn take_bodies_read() -> usize {
+        BODIES.with(|bodies| bodies.replace(0))
     }
 
     /// Notes `n` evaluations of grouped seeding on this thread.
@@ -4952,7 +4963,9 @@ mod tests {
     use dialog_capability::{Fork, Provider};
     use dialog_common::ConditionalSync;
     use dialog_corpus::tree::CorpusNode;
-    use dialog_corpus::{Changes, Entity, Fact, Instruction, Selector, Value};
+    use dialog_corpus::{
+        Cardinality, Changes, Entity, Fact, Instruction, Selector, Update as _, Value,
+    };
     use dialog_effects::archive::{Get, Put};
     use dialog_effects::blob::Read as BlobRead;
     use dialog_effects::memory::Resolve;
@@ -6643,6 +6656,58 @@ mod tests {
         branch.refresh(&operator).await?;
         assert_eq!(tagged("doc:1").await?, [Value::String("edited".into())]);
         assert_eq!(tagged("doc:2").await?, [Value::String("hello".into())]);
+        Ok(())
+    }
+
+    /// What a commit reads a rule's body for does not grow with the premises
+    /// it has about one entity: one of forty reads it as often as one of two.
+    #[dialog_common::test]
+    async fn it_reads_a_body_no_more_often_for_more_premises() -> Result<()> {
+        let var = |name: &str| json!({ "?": { "name": name } });
+        let read = |the: String| {
+            json!({
+                "assert": { "with": { "is": { "the": the, "as": "text:" } } },
+                "where": { "this": var("this"), "is": var("is") }
+            })
+        };
+        let mut costs = Vec::new();
+        for premises in [1, 20] {
+            let (operator, profile) = test_session_with_peer().await;
+            let repo = test_repo(&operator, &profile).await;
+            let branch = repo.branch("main").open().perform(&operator).await?;
+            let reads = |of: &str| -> Vec<_> {
+                (0..premises)
+                    .map(|at| read(format!("{of}/n{at}")))
+                    .collect()
+            };
+            let rule: InductiveRule = serde_json::from_value(json!({
+                "assert!": { "with": { "is": { "the": "derived/is", "as": "text:" } } },
+                "when": reads("held"),
+                "unless": reads("denied")
+            }))?;
+            let install = branch.transaction().assert(rule);
+            install.commit().publish().perform(&operator).await?;
+            branch.refresh(&operator).await?;
+
+            let doc: Entity = "doc:1".parse()?;
+            let mut facts = Changes::new();
+            for at in 0..premises {
+                let is = Value::String("hello".into());
+                let the = format!("held/n{at}").parse()?;
+                facts.associate(the, doc.clone(), is, Cardinality::One);
+            }
+            let _ = oracle::take_bodies_read();
+            let write = branch.transaction().assert(facts);
+            write.commit().publish().perform(&operator).await?;
+            costs.push(oracle::take_bodies_read());
+            branch.refresh(&operator).await?;
+            assert_eq!(
+                values(&branch, &operator, "derived/is", &doc).await?,
+                [Value::String("hello".into())]
+            );
+        }
+        assert!(costs[0] > 0, "the rule's body is read where the facts are");
+        assert_eq!(costs[0], costs[1]);
         Ok(())
     }
 
