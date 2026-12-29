@@ -187,8 +187,8 @@ impl InductiveRule {
             if !read.is_some_and(|read| when.contains(&read)) {
                 return Err(TypeError::TypeInference {
                     reason: format!(
-                        "an effect fires on `{trigger}`, which no premise of it reads where \
-                         it must hold"
+                        "`:on` names `{trigger}`, which no premise of the rule reads where it \
+                         must hold"
                     ),
                 });
             }
