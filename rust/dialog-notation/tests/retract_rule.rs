@@ -569,6 +569,31 @@ async fn retracts_a_rule_stored_in_an_earlier_format<E: Writer>(
         stored(&mut analyzer, branch, operator, &rule).await?,
         Vec::<String>::new()
     );
+
+    // Beside the body this release writes, the earlier one goes and that one
+    // stays, which no upgrade installs.
+    branch
+        .transact(|transaction| {
+            let (compiled, earlier) = (compiled.clone(), earlier.clone());
+            async move {
+                let written = transaction.assert(compiled).assert(source(earlier));
+                Ok::<_, dialog_repository::CommitError>(written)
+            }
+        })
+        .perform(operator)
+        .await?;
+    submit(
+        &mut analyzer,
+        branch,
+        operator,
+        &format!("(uninstall {rule})"),
+    )
+    .await?;
+    let held = stored(&mut analyzer, branch, operator, &rule).await?;
+    assert!(
+        matches!(held.as_slice(), [one] if one.starts_with("source:")),
+        "{held:?}"
+    );
     let upgraded = branch.upgrade_rules().perform(operator).await?;
     assert!(
         upgraded.rewritten.is_empty() && upgraded.reinstalled.is_empty(),

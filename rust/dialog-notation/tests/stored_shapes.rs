@@ -922,3 +922,153 @@ async fn it_lists_each_value_of_another_rule_whole_and_once() -> Result<()> {
     }
     Ok(())
 }
+
+/// A rule counts, collects or places what another rule concludes, a list, a
+/// set or a count, and the program that wrote the other takes it as any
+/// other program does, whichever rule is written first. Both answer alike,
+/// asked and live, and so does one started again on the branch.
+#[dialog_common::test]
+async fn it_collects_and_counts_what_another_rule_collected() -> Result<()> {
+    const FACTS: &str = r#"
+        (assert (l:1 :list/name "Corner"))
+        (assert (i:1 :item/list l:1 :item/title "Milk"))
+        (assert (i:2 :item/list l:1 :item/title "Eggs"))"#;
+    const SELECT: &str = "(select (l:1 :list/read ?v))";
+    // What the first rule holds of the titles, what the second holds of that,
+    // how it reads it, and the answer before and after a third item.
+    let cases = [
+        (
+            "[... (distinct ?t)]",
+            "[... (distinct ?v)]",
+            "?v",
+            r#"[{:r ["Eggs" "Milk"]}]"#,
+            r#"[{:r ["Eggs" "Milk" "Tea"]}]"#,
+        ),
+        (
+            "[... (distinct ?t)]",
+            "(distinct ?v)",
+            "?v",
+            r#"#{{:r ["Eggs" "Milk"]}}"#,
+            r#"#{{:r ["Eggs" "Milk" "Tea"]}}"#,
+        ),
+        ("[... (distinct ?t)]", "(count ?v)", "?v", "1", "1"),
+        (
+            "[... (distinct ?t)]",
+            "[... (distinct ?v)]",
+            "{:r ?v}",
+            r#"[["Eggs" "Milk"]]"#,
+            r#"[["Eggs" "Milk" "Tea"]]"#,
+        ),
+        (
+            "[... (distinct ?t)]",
+            "?v",
+            "?v",
+            r#"{:r ["Eggs" "Milk"]}"#,
+            r#"{:r ["Eggs" "Milk" "Tea"]}"#,
+        ),
+        (
+            "(distinct ?t)",
+            "[... (distinct ?v)]",
+            "?v",
+            r#"[{:r #{"Eggs" "Milk"}}]"#,
+            r#"[{:r #{"Eggs" "Milk" "Tea"}}]"#,
+        ),
+        (
+            "(count ?t)",
+            "[... (distinct ?v)]",
+            "?v",
+            "[{:r 2}]",
+            "[{:r 3}]",
+        ),
+        ("(count ?t)", "(distinct ?v)", "{:r ?v}", "#{2}", "#{3}"),
+    ];
+    let (env, peer) = test_session_with_peer().await;
+    let repo = test_repo(&env, &peer).await;
+    for (at, (first, second, read, before, after)) in cases.into_iter().enumerate() {
+        for swapped in [false, true] {
+            let said = format!("{first}, {second} of {read}, swapped: {swapped}");
+            let name = format!("collected{at}{swapped}");
+            let branch = repo.branch(name).open().perform(&env).await?;
+            let mut author = Program::open(&branch, &env).await?;
+            let mut rules = [
+                format!(
+                    "(rule (deduce (?l :list/shape {{:r {first}}}))
+                       (?l :list/name _) (?i :item/list ?l) (?i :item/title ?t))"
+                ),
+                format!(
+                    "(rule (deduce (?l :list/read {{:got {second}}}))
+                       (?l :list/name _) (?l :list/shape {read}))"
+                ),
+            ];
+            if swapped {
+                rules.reverse();
+            }
+            for rule in &rules {
+                author.write(rule).await.context(said.clone())?;
+            }
+            author.write(FACTS).await?;
+            // The other program writes the second rule too, to no effect.
+            let mut reader = Program::open(&branch, &env).await?;
+            reader
+                .write(&rules[usize::from(!swapped)])
+                .await
+                .context(said.clone())?;
+            let mut kept = [author.keep(SELECT).await?, reader.keep(SELECT).await?];
+            let mut shown = [Vec::new(), Vec::new()];
+            for (change, expected) in [
+                ("", before),
+                (r#"(assert (i:3 :item/list l:1 :item/title "Tea"))"#, after),
+            ] {
+                author.write(change).await?;
+                let expected = values(&parse(&format!("(l:1 :list/read {{:got {expected}}})"))?)?;
+                let started = Program::open(&branch, &env).await?;
+                for program in [&author, &reader, &started] {
+                    assert_eq!(program.ask(SELECT).await?, expected, "{said} {change}");
+                }
+                for (live, shown) in kept.iter_mut().zip(&mut shown) {
+                    if let Some(rows) = live.poll(&env).await? {
+                        *shown = rows;
+                    }
+                    assert_eq!(values(shown)?, expected, "{said} {change}, live");
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A rule that places another's value places what is stored under that name.
+/// Something asserted there before the rule was written is what every program
+/// places, the one that wrote the rule too.
+#[dialog_common::test]
+async fn it_places_what_is_asserted_under_the_name_of_a_rule() -> Result<()> {
+    let (env, peer) = test_session_with_peer().await;
+    let repo = test_repo(&env, &peer).await;
+    for (at, holds) in ["[... (distinct ?t)]", "(count ?t)"]
+        .into_iter()
+        .enumerate()
+    {
+        let branch = repo.branch(format!("asserted{at}")).open().perform(&env);
+        let branch = branch.await?;
+        let mut author = Program::open(&branch, &env).await?;
+        author.write(FACTS).await?;
+        author.write("(assert (l:1 :list/shape {:r 7}))").await?;
+        author
+            .write(&format!(
+                "(rule (deduce (?l :list/shape {{:r {holds}}}))
+                   (?l :list/name _) (?i :item/list ?l) (?i :item/title ?t))"
+            ))
+            .await?;
+        author
+            .write(
+                "(rule (deduce (?l :list/read {:got ?v})) (?l :list/name _) (?l :list/shape ?v))",
+            )
+            .await?;
+        let reader = Program::open(&branch, &env).await?;
+        let select = "(select (l:1 :list/read ?v))";
+        let expected = values(&parse("(l:1 :list/read {:got {:r 7}})")?)?;
+        assert_eq!(author.ask(select).await?, expected, "{holds}");
+        assert_eq!(reader.ask(select).await?, expected, "{holds}");
+    }
+    Ok(())
+}
