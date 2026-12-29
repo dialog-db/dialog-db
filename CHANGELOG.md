@@ -569,6 +569,23 @@ match is a mistake that showed only as an edit that did not stay.
 - A rule stored without a trigger, as 0.5 stores every one, is not subject to
   this: it runs as before.
 
+### What narrowed a variable's type is held as the premise, not as its text
+
+[#2413](https://github.com/dialog-db/dialog-db/pull/2413), part of [#1520](https://github.com/dialog-db/dialog-db/issues/1520).
+
+`TypeEnv` records which premise gave each variable of a rule its type. Every rule that
+compiled wrote those premises out as text, and the text is read only of a rule that is
+refused.
+
+What this changes for you:
+
+- `rule::Narrowing::premise` is a `rule::Source`, a premise or a field of the head,
+  where it was a `String`. `to_string()` gives the text it had, and
+  `TypeEnv::explain()` says what it said.
+- Committing 100 rules and reading the last takes 3% fewer instructions.
+
+Why: a rule is compiled on every replica that reads it, and nothing there reads the text.
+
 ### An `unless` over many rows asks for nothing the replica holds
 
 [#2312](https://github.com/dialog-db/dialog-db/pull/2312), for [#1441](https://github.com/dialog-db/dialog-db/issues/1441).
