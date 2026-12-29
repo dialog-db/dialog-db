@@ -311,6 +311,77 @@ fn component(text: &str) -> String {
     encoded
 }
 
+/// What the row of `holes` writes into the attribute `name`, `None` where it
+/// is not there.
+fn written(name: &str, attribute: &Attribute, holes: &Holes) -> Option<String> {
+    let pieces = |pieces: &[Piece]| {
+        let url = policy::takes_url(name);
+        pieces
+            .iter()
+            .map(|piece| match piece {
+                Piece::Text(text) => text.clone(),
+                Piece::Value(value) if url => component(&constant(value)),
+                Piece::Value(value) => constant(value),
+                Piece::Variable(field) if url => component(&shown(holes, field)),
+                Piece::Variable(field) => shown(holes, field),
+            })
+            .collect::<String>()
+    };
+    match attribute.shown() {
+        _ if lacks(attribute, holes) => None,
+        Attribute::Text(text) => Some(text.clone()),
+        Attribute::Value(Syntax::Constant(Value::Boolean(on))) => boolean(name, *on),
+        Attribute::Value(value) => Some(constant(value)),
+        Attribute::Variable(field) => match holes.get(field).cloned().flatten() {
+            None => None,
+            Some(Value::Boolean(on)) => boolean(name, on),
+            Some(value) => Some(shown_as(&value)),
+        },
+        Attribute::Parts(parts) => Some(pieces(parts)),
+        Attribute::Present => boolean(name, true),
+        // What `shown` never gives.
+        Attribute::Option(..) => None,
+    }
+}
+
+/// Whether a page writes `value` into the attribute `name` of `element`.
+fn draws(element: &Element, name: &str, value: &str) -> bool {
+    element.namespace != dialog_notation::view::Namespace::Svg || policy::svg::draws(name, value)
+}
+
+/// A value of a row that the page leaves out of a drawing, since a page could
+/// load what it names: [`HtmlMount::left_out`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct LeftOut {
+    /// The row it is in.
+    pub path: Path,
+    /// The element it was for, `rect`.
+    pub tag: String,
+    /// The attribute it was for, `fill`.
+    pub attribute: String,
+    /// The value, as it would have been written.
+    pub value: String,
+}
+
+impl std::fmt::Display for LeftOut {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // Whoever synced it chose its length.
+        const SAID: usize = 80;
+        let said: String = self.value.chars().take(SAID).collect();
+        let more = if said.len() < self.value.len() {
+            "…"
+        } else {
+            ""
+        };
+        write!(
+            f,
+            "`:{}` of `[:{} …]` is left out: its value, {said:?}{more}, could load something, and a \
+             drawing refers only to an element of its page, `url(#sky)`",
+            self.attribute, self.tag
+        )
+    }
+}
+
 /// An element's own content, its holes filled. A value written into an
 /// attribute that takes a URL is percent-encoded as one component of it
 /// ([`component`]): the policy took the URL for its fixed start, and the
@@ -348,19 +419,6 @@ fn component(text: &str) -> String {
 /// index: the page is told what to read off it, and nothing of the
 /// command.
 fn local(element: &Element, holes: &Holes, ids: &[u32]) -> Result<HtmlNode, HtmlError> {
-    let pieces = |name: &str, pieces: &[Piece]| {
-        let url = policy::takes_url(name);
-        pieces
-            .iter()
-            .map(|piece| match piece {
-                Piece::Text(text) => text.clone(),
-                Piece::Value(value) if url => component(&constant(value)),
-                Piece::Value(value) => constant(value),
-                Piece::Variable(field) if url => component(&shown(holes, field)),
-                Piece::Variable(field) => shown(holes, field),
-            })
-            .collect::<String>()
-    };
     Ok(HtmlNode::Element {
         tag: element.tag.clone(),
         namespace: element.namespace.into(),
@@ -368,27 +426,11 @@ fn local(element: &Element, holes: &Holes, ids: &[u32]) -> Result<HtmlNode, Html
             .attributes
             .iter()
             .map(|(name, attribute)| {
-                let value = match attribute.shown() {
-                    _ if lacks(attribute, holes) => None,
-                    Attribute::Text(text) => Some(text.clone()),
-                    Attribute::Value(Syntax::Constant(Value::Boolean(on))) => boolean(name, *on),
-                    Attribute::Value(value) => Some(constant(value)),
-                    Attribute::Variable(field) => match holes.get(field).cloned().flatten() {
-                        None => None,
-                        Some(Value::Boolean(on)) => boolean(name, on),
-                        Some(value) => Some(shown_as(&value)),
-                    },
-                    Attribute::Parts(parts) => Some(pieces(name, parts)),
-                    Attribute::Present => boolean(name, true),
-                    // What `shown` never gives.
-                    Attribute::Option(..) => None,
-                };
+                let value = written(name, attribute, holes);
                 // A row's paint, clip or mask could name what a page would
-                // load: a drawing is made without it.
-                let value = value.filter(|value| {
-                    element.namespace != dialog_notation::view::Namespace::Svg
-                        || policy::svg::draws(name, value)
-                });
+                // load: a drawing is made without it, and
+                // [`HtmlMount::left_out`] says so.
+                let value = value.filter(|value| draws(element, name, value));
                 (name.clone(), value)
             })
             .collect(),
@@ -464,6 +506,33 @@ impl<H: HtmlHost> HtmlMount<H> {
     /// The host, to take what it recorded: a wire host's ops.
     pub fn host_mut(&mut self) -> &mut H {
         &mut self.host
+    }
+
+    /// The values the rows on the page have that it draws their elements
+    /// without, row by row: a paint, a clip or a mask from a fact that could
+    /// load something. It says what stands now, so one that is written again
+    /// is said no more, and it is worked out when it is asked for alone.
+    pub fn left_out(&self) -> Result<Vec<LeftOut>, HtmlError> {
+        let mut found = Vec::new();
+        for (path, row) in &self.rows {
+            let markup = &self.repeat(path)?.markup;
+            let drawn = row.elements.keys().filter_map(|at| element_at(markup, at));
+            for element in drawn {
+                for (name, attribute) in &element.attributes {
+                    if let Some(value) = written(name, attribute, &row.holes)
+                        && !draws(element, name, &value)
+                    {
+                        found.push(LeftOut {
+                            path: path.clone(),
+                            tag: element.tag.clone(),
+                            attribute: name.clone(),
+                            value,
+                        });
+                    }
+                }
+            }
+        }
+        Ok(found)
     }
 
     /// The repeat a row at `path` is of.

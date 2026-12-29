@@ -1189,8 +1189,9 @@ What this changes for you:
   written as text, a `:style`, and a paint, a clip or a mask that would load
   something, `url(…)` of anything but an element of the page, `url(#sky)`.
 - A paint, a clip or a mask that comes from a fact and would load something is left
-  out where the page draws it, and the rest of the drawing is drawn. Nothing says
-  so.
+  out where the page draws it, and the rest of the drawing is drawn.
+  `HtmlMount::left_out` gives each one that is left out of the page as it stands,
+  with its row, and says why.
 - A row's view may be a shape, `[:rect {:xmlns "http://www.w3.org/2000/svg" …}]`, and
   be shown inside another view's drawing. It was refused there for its `:xmlns`.
 - **Breaking** for a renderer with a `Policy` of its own: `element` and `attribute`

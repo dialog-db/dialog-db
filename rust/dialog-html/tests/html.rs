@@ -767,17 +767,22 @@ async fn it_draws_drawings_and_leaves_them_as_they_are() -> Result<()> {
 
 /// What paints a drawing is a row's, which a peer may have written: one that
 /// names an image or a document is left out and the rest is drawn, first and
-/// after an update alike.
+/// after an update alike. The page says which it left out for as long as it
+/// stands, and no more of a value than a line holds.
 #[dialog_common::test]
 async fn it_leaves_out_a_rows_paint_that_would_load() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     write(&mut notebook, DRAWN).await?;
     let select = "(select (?b :bar/item {:html ?item}))";
+    let long = format!("url(https://example.org/{})", "é".repeat(1000));
+    let mut kept: Option<Drawing> = None;
     for (paint, drawn) in [
         ("teal", Some("teal")),
         ("url(https://example.org/seen)", None),
         ("url(#sky)", Some("url(#sky)")),
         ("image-set('//example.org/seen' 1x)", None),
+        (long.as_str(), None),
+        ("teal", Some("teal")),
     ] {
         write(
             &mut notebook,
@@ -785,11 +790,34 @@ async fn it_leaves_out_a_rows_paint_that_would_load() -> Result<()> {
         )
         .await?;
         let fill = drawn.map_or(String::new(), |paint| format!(" fill=\"{paint}\""));
-        assert_eq!(
-            once(&notebook, DRAWN, select).await?,
-            format!("<rect height=\"3\"{fill}></rect>"),
-            "{paint}"
-        );
+        let shown = format!("<rect height=\"3\"{fill}></rect>");
+        assert_eq!(once(&notebook, DRAWN, select).await?, shown, "{paint}");
+
+        let mut page = match kept.take() {
+            Some(page) => page,
+            None => drawing(&mut notebook, select).await?,
+        };
+        notebook.frame(&mut page).await?;
+        assert_eq!(page.html.host().render(), shown, "{paint}");
+        let left_out = page.html.left_out()?;
+        match (drawn, left_out.as_slice()) {
+            (Some(_), []) => {}
+            (None, [left]) => {
+                assert_eq!(
+                    (
+                        left.tag.as_str(),
+                        left.attribute.as_str(),
+                        left.value.as_str()
+                    ),
+                    ("rect", "fill", paint)
+                );
+                let said = left.to_string();
+                assert!(said.contains("`:fill` of `[:rect …]`"), "{said}");
+                assert!(said.chars().count() < 300, "{said}");
+            }
+            (_, left_out) => anyhow::bail!("{paint}: {left_out:?}"),
+        }
+        kept = Some(page);
     }
     Ok(())
 }

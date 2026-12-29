@@ -260,7 +260,8 @@ pub(super) fn attribute(tag: &str, name: &str, value: &Attribute) -> Result<(), 
 
 /// Whether a page writes `value` into the attribute `name` of a drawing. A
 /// row's value is written by whoever synced it, so one in [`REFERENCES`]
-/// that could load something is left out, as a value that is missing is.
+/// that could load something is left out, as a value that is missing is, and
+/// [`HtmlMount::left_out`](crate::HtmlMount::left_out) says so.
 pub(crate) fn draws(name: &str, value: &str) -> bool {
     if !REFERENCES.contains(&name) {
         return true;
