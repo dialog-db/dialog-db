@@ -418,7 +418,7 @@ said so. The mark says it, as it does in a condition, a record and a head.
 
 ### Breaking: a row of a list that may be missing says so
 
-[#PRNUM](https://github.com/dialog-db/dialog-db/pull/PRNUM), for [#2211](https://github.com/dialog-db/dialog-db/issues/2211).
+[#2494](https://github.com/dialog-db/dialog-db/pull/2494), for [#2211](https://github.com/dialog-db/dialog-db/issues/2211).
 
 `[... (distinct ?note)]` was taken where only `(option ?note)` reads the note,
 and left out each row without one. A page refused it already.
