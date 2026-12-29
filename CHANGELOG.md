@@ -16127,6 +16127,26 @@ Why: data must not break a working replica.
 - Nothing stored is rewritten. An effect that concluded nothing in an earlier
   commit is not run again for it.
 
+### A decimal concluded from two reads of one number is one that both give
+
+For [#2374](https://github.com/dialog-db/dialog-db/issues/2374).
+
+A rule may read one variable as an `integer:8` and as any number, and conclude
+it into a `decimal:`. Where the facts hold `4.5` and `4.5`, the first read gives
+`4` and the second `4.5`, which are two numbers, and the rule concludes nothing.
+Asked for that conclusion alone it gave a `4`.
+
+What this changes for you:
+
+- Such a rule gives the same rows whether you ask for one of its conclusions or
+  for all of them. It gave too many where the conclusion was a `decimal:`, one
+  read was of a sized type such as `natural:8`, and the other of any number.
+- A rule that writes what it read of such a conclusion may have stored a number
+  that is not concluded now. That fact stays until it is retracted.
+
+Why: a value read as two number types is one that both reads hold, whatever type
+it is concluded as.
+
 ### A deduced field of no declared type that may be missing is read back where it is absent
 
 [#993](https://github.com/dialog-db/dialog-db/pull/993)
