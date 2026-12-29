@@ -1,0 +1,68 @@
+concept!: &pet
+  description: A pet
+  with:
+    name: { description: Its name, the: xyz.pets.pet/name, as: text }
+  maybe:
+    age: { description: Its age, the: xyz.pets.pet/age, as: natural }
+
+concept!: &bowl
+  with:
+    owner: { description: Whose, the: xyz.pets.bowl/owner, as: entity }
+    food: { description: What, the: xyz.pets.bowl/food, as: text }
+    meals: { description: How many, the: xyz.pets.bowl/meals, as: natural }
+
+concept!: &feeling
+  with:
+    mood: { description: How it is, the: xyz.pets.pet/mood, as: text }
+
+command!: &feed
+  description: Fill a bowl
+  with:
+    bowl: { description: Which, the: xyz.pets.feed/bowl, as: entity }
+    food: { description: With what, the: xyz.pets.feed/food, as: text }
+
+command!: &fancy
+  description: A command whose rule has no counterpart
+  with:
+    pet: { description: Who, the: xyz.pets.fancy/pet, as: entity }
+
+rule!:
+  assert!: bowl
+  when:
+    - assert: feed
+      where: { bowl: ?this, food: ?food }
+    - assert: bowl
+      where: { this: ?this, owner: ?owner, meals: ?old }
+    - assert: math/sum
+      where: { of: ?old, with: 1, is: ?meals }
+
+rule!:
+  description: Whoever has a full bowl is glad
+  assert: feeling
+  when:
+    - assert: bowl
+      where: { owner: ?this, food: "fish" }
+    - assert: ==
+      where: { this: ?mood, is: "glad" }
+
+event!: &on/feed
+  type: "click"
+  where:
+    bowl: "{this}"
+    food: .currentTarget.dataset.food
+
+view!:
+  this: pet
+  show:
+    ui: |
+      <article><h2>{name}</h2><b>{age}</b></article>
+    directory: |
+      <section><h1>Pets</h1><ul><li subject={this}>{name}</li></ul></section>
+    wide: |
+      <div style="--w: {name};">{name}</div>
+---
+view!:
+  this: bowl
+  show:
+    ui: |
+      <p><i>{food}</i> <b>{meals}</b> <button on:feed=feed data-food="fish">Fish</button></p>

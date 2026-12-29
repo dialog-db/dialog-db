@@ -6,8 +6,30 @@ publish = false
 description = "What a space of Dialog 0.5 says, its concepts, commands, views and notebook cells, in the notation of 0.6"
 
 [dependencies]
+dialog-corpus = { path = "../dialog-corpus" }
+dialog-notation = { path = "../dialog-notation" }
+dialog-query = { path = "../dialog-query" }
+dialog-repository = { path = "../dialog-repository" }
+futures-util = "0.3"
 serde = { version = "1", features = ["derive"] }
+serde_ipld_dagcbor = "0.6"
 serde_json = "1"
+sha2 = "0.10"
+thiserror = "2"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+anyhow = "1"
+dialog-capability = { path = "../dialog-capability" }
+dialog-common = { path = "../dialog-common", features = ["helpers"] }
+dialog-credentials = { path = "../dialog-credentials" }
+dialog-effects = { path = "../dialog-effects" }
+dialog-html = { path = "../dialog-html" }
+dialog-peer = { path = "../dialog-peer", features = ["helpers"] }
+dialog-storage = { path = "../dialog-storage" }
+dialog-varsig = { path = "../dialog-varsig" }
+ruzstd = { version = "0.9", default-features = false, features = ["std"] }
+tempfile = ">=3, <3.22"
+tokio = { version = "1", features = ["rt", "macros"] }
 
 [lints.rust]
 unsafe_code = "forbid"

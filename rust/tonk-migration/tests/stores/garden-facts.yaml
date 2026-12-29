@@ -1,0 +1,16 @@
+pet!: { this: p:1, name: "Ann", age: 3 }
+pet!: { this: p:2, name: "Bob" }
+bowl!: { this: b:1, owner: p:1, food: "hay", meals: 1 }
+bowl!: { this: b:2, owner: p:2, food: "hay", meals: 5 }
+---
+xyz.tonk.notebook.block!:
+  this: id:note/1
+  source: "# Pets\n\n```dialog-yaml\npet:\n  this: ?p\n  name: ?n\n```\n\nAn example, which does not run:\n\n```clojure\n(select (?p :pets/pet _))\n```\n"
+---
+xyz.tonk.notebook.block!:
+  this: id:note/2
+  source: "```dialog\npet!:\n  this: p:9\n  name: \"Never\"\n```\n"
+---
+xyz.tonk.notebook.block!:
+  this: id:note/3
+  source: "Only text, of dialog."

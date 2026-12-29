@@ -56,8 +56,7 @@ fn block(space: &Space, names: &Names, source: &str) -> Result<String, Kept> {
         let mut held = String::new();
         let mut end = "";
         for line in lines.by_ref() {
-            let shut = line.trim();
-            if shut.len() >= mark.len() && shut.starts_with(mark) && fence_only(shut) {
+            if shuts(line, mark) {
                 end = line;
                 break;
             }
@@ -89,6 +88,29 @@ fn converted(text: &str) -> bool {
         .map(str::trim)
         .find(|line| !line.is_empty() && !line.starts_with([';', '#']))
         .is_some_and(|line| line.starts_with('('))
+}
+
+/// What the cells of a block that run hold.
+pub(crate) fn live(source: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut lines = source.split_inclusive('\n');
+    while let Some(line) = lines.next() {
+        let Some((mark, word)) = fence(line) else {
+            continue;
+        };
+        let held = lines.by_ref().take_while(|line| !shuts(line, mark));
+        let held: String = held.collect();
+        if word == LIVE {
+            out.push(held);
+        }
+    }
+    out
+}
+
+/// Whether `line` ends the fence that `mark` opened.
+fn shuts(line: &str, mark: &str) -> bool {
+    let shut = line.trim();
+    shut.len() >= mark.len() && shut.starts_with(mark) && fence_only(shut)
 }
 
 /// The marks and the first word of a line that opens a fence.

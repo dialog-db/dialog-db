@@ -2,9 +2,11 @@
 //!
 //! Dialog 0.5 stores no concept and no view: tonk writes the names, fields
 //! and types of a concept as facts, and a view as text under the concept it
-//! shows. This crate turns those into the text of 0.6's notation. It reads
-//! no store and no network: [`Space`] is what the store holds, as it holds
-//! it, and an [`Outcome`] is a text or the reason there is none.
+//! shows. [`migrate`] brings a whole branch over, in one move of its head.
+//!
+//! Beneath it, [`convert`] turns those into the text of 0.6's notation. It
+//! reads no store and no network: [`Space`] is what the store holds, as it
+//! holds it, and an [`Outcome`] is a text or the reason there is none.
 //!
 //! The same [`Space`] gives the same outcomes in the same order, on every
 //! device: nothing here asks for the time, a random number or the order the
@@ -13,13 +15,19 @@
 mod cell;
 mod concept;
 mod html;
+mod migrate;
 mod names;
+mod store;
 mod view;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+
+pub use migrate::{Entry, MigrationError, Report, migrate};
+pub use store::{ReadError, space};
 
 /// What a store of 0.5 holds that the notation says. Everything is as it is
 /// stored: a reference is the entity's address, and nothing is looked up.
@@ -216,6 +224,35 @@ pub enum Kept {
         /// What was kept.
         origin: Origin,
     },
+    /// Its text is no text of 0.6 beside what else the space holds.
+    Refused {
+        /// What the check says.
+        said: String,
+    },
+}
+
+impl fmt::Display for Kept {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Kept::Missing { name } => write!(f, "it names {name}, which is not here"),
+            Kept::Unreadable { found } => write!(f, "it does not read: {found}"),
+            Kept::NoCounterpart { said } => write!(f, "nothing says it now: {said}"),
+            Kept::Needs { origin } => write!(f, "it needs {origin}, which is kept as it was"),
+            Kept::Refused { said } => write!(f, "refused: {said}"),
+        }
+    }
+}
+
+impl fmt::Display for Origin {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Origin::Concept(of) => write!(f, "the concept {of}"),
+            Origin::Command(of) => write!(f, "the command {of}"),
+            Origin::Rule(of) => write!(f, "the rule {of}"),
+            Origin::View(of, facet) => write!(f, "the view {facet} of {of}"),
+            Origin::Cell(of) => write!(f, "the cell {of}"),
+        }
+    }
 }
 
 /// Every concept, every command with the rules that read it, every view and

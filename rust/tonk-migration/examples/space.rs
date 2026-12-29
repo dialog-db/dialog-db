@@ -1,0 +1,184 @@
+//! `space HOME NAME LIBRARY[,…] [LISTED [SCRIPT]]`: brings a copy of the space
+//! NAME, which tonk 0.9.5 wrote in the home directory HOME, to 0.6, twice, and
+//! says what became of it. LIBRARY are the files of the new library, those of
+//! one document joined by `+`; LISTED the attributes of elements a page lists.
+//!
+//! A line of SCRIPT is a document: `w` applies it, `>` prints its rows, `=`
+//! draws it, and `r RELATION` prints the facts of a relation.
+#![cfg(not(target_arch = "wasm32"))]
+
+use std::path::Path;
+use std::{env, fs, io};
+
+use anyhow::{Context as _, Result, bail};
+use dialog_capability::Subject;
+use dialog_corpus::Selector;
+use dialog_effects::storage::{Directory, Location};
+use dialog_html::{Html, HtmlMount, StringHost};
+use dialog_notation::live::Live;
+use dialog_notation::view::mount::Mount;
+use dialog_notation::view::places::Places;
+use dialog_notation::view::policy::{Policies, UI};
+use dialog_notation::{Analyzer, Step, answer, apply, check, check_on};
+use dialog_peer::helpers::{test_grant, test_state, test_system};
+use dialog_peer::{OpenCredential, Peer};
+use dialog_repository::RepositoryExt as _;
+use dialog_storage::provider::storage::{CredentialStore, NativeSpace, Storage};
+use dialog_varsig::Principal as _;
+use futures_util::TryStreamExt as _;
+use tonk_migration::{migrate, space};
+
+fn copy(from: &Path, to: &Path) -> io::Result<()> {
+    fs::create_dir_all(to)?;
+    for entry in fs::read_dir(from)? {
+        let entry = entry?;
+        let to = to.join(entry.file_name());
+        match entry.file_type()?.is_dir() {
+            true => copy(&entry.path(), &to)?,
+            false => fs::copy(entry.path(), to).map(|_| ())?,
+        }
+    }
+    Ok(())
+}
+
+#[tokio::main(flavor = "current_thread")]
+async fn main() -> Result<()> {
+    let args: Vec<String> = env::args().skip(1).collect();
+    let [home, name, library, rest @ ..] = &args[..] else {
+        bail!("space HOME NAME LIBRARY[,…] [LISTED [SCRIPT]]");
+    };
+    let root = tempfile::tempdir()?;
+    let share = Path::new(home).join(".local/share");
+    let credential = share.join("dialog/dialog.credential");
+    copy(&credential, &root.path().join("peer.credential"))?;
+    let held = share.join("tonk/spaces").join(name).join("main");
+    copy(&held, &root.path().join("moved"))?;
+
+    let base = Directory::At(root.path().to_string_lossy().into_owned());
+    let credential = OpenCredential::open("peer")
+        .at(base.clone())
+        .perform(&CredentialStore::<NativeSpace>::default())
+        .await?;
+    let peer = Peer::new(credential.clone())
+        .at(Location::new(base.clone(), "peer"))
+        .with(Storage::<NativeSpace>::default().owned_by(test_system().await.did()))
+        .space(test_state(&credential.did()))
+        .grant(test_grant().await)
+        .base(base)
+        .await?;
+    let session = peer.session(b"test").space(peer.state());
+    let session = session.allow(Subject::any()).await?;
+    let repo = peer.space("moved").open().perform(&session).await?;
+    let branch = repo.branch("main").open().perform(&session).await?;
+
+    let mut html = Html::default();
+    if let Some(listed) = rest.first() {
+        for line in fs::read_to_string(listed)?.lines() {
+            let mut words = line.split_whitespace();
+            if let Some(element) = words.next() {
+                html = html.listing(element, words)?;
+            }
+        }
+    }
+    let policies = Policies::new().with(UI, html);
+    let mut documents = Vec::new();
+    for files in library.split(',').filter(|files| !files.is_empty()) {
+        let mut text = String::new();
+        for file in files.split('+') {
+            text += &fs::read_to_string(file).with_context(|| file.to_string())?;
+            text.push('\n');
+        }
+        documents.push(text);
+    }
+    let texts: Vec<&str> = documents.iter().map(String::as_str).collect();
+    let mut analyzer = Analyzer::new()?.with_policies(policies.clone());
+
+    let held = space(&branch, &session)
+        .await
+        .map_err(|e| anyhow::anyhow!(e))?;
+    if let Ok(path) = env::var("SPACE") {
+        fs::write(path, serde_json::to_string_pretty(&held)?)?;
+    }
+    let started = std::time::Instant::now();
+    let report = migrate(&branch, &texts, &analyzer, &session).await?;
+    let report = report.context("it needs no migration")?;
+    println!("migrated in {:?}", started.elapsed());
+    for entry in &report.entries {
+        match &entry.became {
+            Ok(notes) if notes.is_empty() => println!("  ok   {}", entry.of),
+            Ok(notes) => println!("  ok   {} without {notes:?}", entry.of),
+            Err(kept) => println!("  KEPT {}: {kept}", entry.of),
+        }
+    }
+    println!("  rules {:?}", report.migrated.rules);
+    println!("  set aside {:?}", report.migrated.set_aside);
+    let head = branch.revision();
+    let again = migrate(&branch, &texts, &analyzer, &session).await?;
+    println!(
+        "again: {}, the head {}",
+        again.map_or("nothing".to_string(), |again| format!("{again:?}")),
+        if head == branch.revision() {
+            "stands"
+        } else {
+            "MOVED"
+        }
+    );
+
+    for text in &texts {
+        let checked = check(&analyzer, &branch, text, &session).await?;
+        analyzer.applied(&checked);
+    }
+    let Some(script) = rest.get(1) else {
+        return Ok(());
+    };
+    for line in fs::read_to_string(script)?.lines() {
+        let Some((word, text)) = line.split_once(' ') else {
+            continue;
+        };
+        println!("{line}");
+        if word == "r" {
+            let facts = Selector::new().the(text.parse()?);
+            let facts = branch.claims().select(facts).to_owned().perform(&session);
+            let facts: Vec<_> = facts.await?.try_collect().await?;
+            for fact in facts {
+                println!("    {} {:?}", fact.of, fact.is);
+            }
+            continue;
+        }
+        let checked = check_on(&analyzer, &branch, text, &session).await?;
+        if let Some(refused) = checked.refusals().next() {
+            println!("    REFUSED {}", refused.message);
+            continue;
+        }
+        match word {
+            "w" => {
+                let applied = apply(&mut analyzer, &branch, &checked, &session).await;
+                if let Err(error) = applied {
+                    println!("    ERR {error}");
+                }
+            }
+            "=" => {
+                let subscription = checked.steps().iter().find_map(|step| match step {
+                    Step::Subscribed(subscription) => Some((**subscription).clone()),
+                    _ => None,
+                });
+                let subscription = subscription.context("no view")?;
+                let mut leveled = Live::new(branch.clone()).watch(&subscription)?;
+                let mut mount = Mount::new(leveled.chains().to_vec())?;
+                let places = Places::shaped(&subscription.shaped, &policies)?;
+                let mut page = HtmlMount::new(StringHost::default(), places)?;
+                branch.refresh(&session).await?;
+                page.apply(&mount.apply(leveled.poll(&session).await?)?)?;
+                println!("    {}", page.host().html());
+            }
+            _ => {
+                for form in answer(&branch, &checked, &session).await.forms {
+                    let mut rows: Vec<_> = form.answered?.iter().map(|r| r.to_string()).collect();
+                    rows.sort();
+                    rows.iter().for_each(|row| println!("    {row}"));
+                }
+            }
+        }
+    }
+    Ok(())
+}
