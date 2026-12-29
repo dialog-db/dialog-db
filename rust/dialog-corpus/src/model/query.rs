@@ -180,8 +180,9 @@ pub struct Outlook {
     /// What a hint of a lookup is taken as: [`Likelihood::Likely`] where
     /// ranges are fetched on a guess, [`Likelihood::Needed`] where only
     /// lookups of rows in hand are. `None` where hints are refused, or are
-    /// not worth making yet, as nothing the evaluation read had to be fetched
-    /// from a remote so far: an evaluator may ask again.
+    /// not worth making yet, as nothing that the evaluation, or the poll it
+    /// is a part of, read had to be fetched from a remote so far: an
+    /// evaluator may ask again.
     pub likelihood: Option<Likelihood>,
     /// How many rows the evaluation's premises hold ahead between them, the
     /// asking one's included.
