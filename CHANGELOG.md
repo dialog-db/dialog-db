@@ -14,102 +14,31 @@ says how to cut a release.
 
 ## Unreleased
 
-### Breaking: an `induce` with no `:on` keeps what was written since
+### In a loop of rules, a head that names a type concludes that type alone
 
-[#2375](https://github.com/dialog-db/dialog-db/pull/2375), for
-[#2128](https://github.com/dialog-db/dialog-db/issues/2128).
+[#2427](https://github.com/dialog-db/dialog-db/pull/2427), for [#2334](https://github.com/dialog-db/dialog-db/issues/2334).
 
-```clj
-(induce {:when #{(?who :user/name ?name)} :assert #{(?who :user/label ?name)}})
-```
-
-This rule labels a person by their name. It wrote the label of everybody again
-each time anybody was named, over labels that people had edited. It now writes
-the label of those whose conditions came to hold in the commit. 0.5.0 did so too,
-except where the rule read a deduced fact.
+A rule that writes `p/a` as an `integer:` from a read of `p/c` that names no
+type hands on the integers of `p/c`. Where `p/c` is in turn made of `p/a`, it
+handed on the texts as well.
 
 What this changes for you:
 
-- An edited or removed value stands when the commit changes other facts of the
-  relations the rule reads, asserts again a fact that held, or takes back a
-  fact that an `unless` looks for elsewhere.
-- The commit that installs such a rule is refused where the rule matches
-  something and never stops matching it, as it is for a `(rule …)`:
-  `CommitError::EffectHolds`, and `Error::Unending` in the notation. Before, it
-  overwrote every edited value. Give the rule an `unless`, such as
-  `(unless (?who :user/label _))`.
-- A rule that was installed before there was anything to match is accepted, and
-  keeps edits on the device where they are made. Without an `unless` it still
-  runs for all that a pull brings, and writes over an edit that came with it.
-- On a device that has committed nothing yet, what the first pull brought counts
-  as what the rule ran for already, as it does for a rule with an `:on`. The
-  first commit there writes the label of those it names, and of nobody else.
-- A rule that also reads what Dialog records itself, such as the revision a
-  branch stands at or the name of a rule, still writes over an edit at the next
-  commit to what it reads, as those records change without running it. It needs
-  an `unless` to keep the edit.
+- A read of such a relation no longer answers values that the rule's head
+  cannot conclude. A live query does not either.
+- Of a relation of one value the answer was another value: `3`, the newest of
+  `p/c`, where the head takes texts. Now it is the newest text, as it is outside
+  a loop.
+- It takes rules that lead back to themselves, a head that names a type, and a
+  read of the loop that names none. A rule in the notation names the type at the
+  read, and answers as before.
 
-Why: a commit that names one person has no business with the label of another,
-and what it overwrote was lost on every device after the next sync.
+Why: a premise is read as the type that the whole rule gives its variable, and
+one that reads the loop itself was read as it was written.
 
-#### Compatibility and migration
-
-- Nothing stored or synced changes, nor any identity.
-- A rule that is stored already is not refused, and nor is one that an upgrade
-  converts or a peer brings. Only a new install is. A rule that an earlier
-  release stored without an entry for each relation it reads counts as new when
-  it is asserted again.
-- An older release goes on overwriting the edits, and syncs what it wrote.
-
-### A whole number written again stays in sight of the transaction that writes it
-
-[#2375](https://github.com/dialog-db/dialog-db/pull/2375).
-
-The notation writes `1` as a signed number, and the store reads it back as the
-natural 1. A transaction took the two for different values: writing the 1 that
-an item already had hid it from every read made inside that transaction.
-
-What this changes for you:
-
-- A rule that reads a number runs in a commit that writes the same number
-  again. Before, it found nothing there, and wrote nothing for the other facts
-  that the commit changed.
-- A query over a transaction answers a number that the transaction writes
-  again.
-- A number that one transaction takes back and writes again is kept.
-
-Why: 1 is one value, whichever type it was written in.
-
-### Two facts of named entities are joined on a number whatever type holds it
-
-[#2375](https://github.com/dialog-db/dialog-db/pull/2375).
-
-`(x:1 :a/float ?n) (x:1 :a/integer ?n)`, with 3.0 and 3 stored, can be answered
-by reading both facts side by side and comparing what they hold. That compared
-the numbers together with the type each is stored as.
-
-What this changes for you:
-
-- A query or a rule that names its entities finds such a pair, as it does where
-  the entity is a variable.
-
-Why: what a join answers doesn't depend on how it is run.
-
-### A rule that writes nothing for a match is not refused for it
-
-[#2375](https://github.com/dialog-db/dialog-db/pull/2375).
-
-A match whose number doesn't fit the field it is written to, 300 for a
-`natural8`, writes nothing. Nor does one that writes into a layer or a channel
-that isn't there, which is set aside with a report. The check that each match of
-a writing rule comes to an end counted both, so the rule was refused with a
-message about an end that it could not reach.
-
-What this changes for you:
-
-- The rule is taken, and writes for its other matches.
-
-Why: what writes nothing doesn't act again.
+Compatibility and migration: nothing stored changes. A stored rule of this kind,
+your own or a peer's, answers right from the upgrade on, without being written
+again. 0.5.0 answers it with the values too many.
 
 ### A command invoked again after another one is the one that holds
 
@@ -354,6 +283,31 @@ for no round trip more.
 
 Why: a typed total can be right, so it is not refused. But the author has to be
 told that the count is hidden.
+
+### A write that is given up does not take back one that succeeded
+
+[#2403](https://github.com/dialog-db/dialog-db/pull/2403), for [#2390](https://github.com/dialog-db/dialog-db/issues/2390).
+
+An app may give up a write while it runs, by a timeout for one. In the file store
+the write's last step could still land later, over a commit that was answered with
+success in the meantime, and that commit was gone. A write now either has not
+begun when it is given up, and writes nothing, or it lands before the next write
+reads.
+
+What this changes for you:
+
+- Nothing to change. A write that follows one given up may be refused with a
+  `VersionMismatch`, as before, where the first one landed after all.
+- It takes a slow disk to meet: with each third rename slowed by 1 ms, a probe lost
+  about 2 of 100 such commits, and none with the disk as it was. 0.5.0 loses them
+  too.
+- This is the store of files, on a computer and in the browser's private file
+  system. The browser's database was not affected.
+
+Compatibility and migration: nothing stored changes.
+
+Why: the lock belonged to the future that an app may drop, and the rename to a
+thread that nothing stops. Both now belong to the thread.
 
 ### A deduction may read a command, and no message calls it a mistake
 
@@ -624,7 +578,7 @@ match is a mistake that showed only as an edit that did not stay.
   with this release, and each commit it acts in reports it. Write it again with an
   `unless`, and uninstall the older one. An older release still runs it.
 - A rule stored without a trigger, as 0.5 stores every one, is not subject to
-  this. The commit that installs one is, see the entry on `induce` above.
+  this. The commit that installs one is, see the entry on `induce` below.
 
 ### What narrowed a variable's type is held as the premise, not as its text
 
@@ -791,6 +745,103 @@ Why: what a branch holds can be asked for by whoever holds the branch.
 - A view of a name no concept declares is stored with one more concept. An
   unreleased build of 0.6 that stored one without it stores the concept when the
   view's text is applied again. Nothing is rewritten.
+
+### Breaking: an `induce` with no `:on` keeps what was written since
+
+[#2375](https://github.com/dialog-db/dialog-db/pull/2375), for
+[#2128](https://github.com/dialog-db/dialog-db/issues/2128).
+
+```clj
+(induce {:when #{(?who :user/name ?name)} :assert #{(?who :user/label ?name)}})
+```
+
+This rule labels a person by their name. It wrote the label of everybody again
+each time anybody was named, over labels that people had edited. It now writes
+the label of those whose conditions came to hold in the commit. 0.5.0 did so too,
+except where the rule read a deduced fact.
+
+What this changes for you:
+
+- An edited or removed value stands when the commit changes other facts of the
+  relations the rule reads, asserts again a fact that held, or takes back a
+  fact that an `unless` looks for elsewhere.
+- The commit that installs such a rule is refused where the rule matches
+  something and never stops matching it, as it is for a `(rule …)`:
+  `CommitError::EffectHolds`, and `Error::Unending` in the notation. Before, it
+  overwrote every edited value. Give the rule an `unless`, such as
+  `(unless (?who :user/label _))`.
+- A rule that was installed before there was anything to match is accepted, and
+  keeps edits on the device where they are made. Without an `unless` it still
+  runs for all that a pull brings, and writes over an edit that came with it.
+- On a device that has committed nothing yet, what the first pull brought counts
+  as what the rule ran for already, as it does for a rule with an `:on`. The
+  first commit there writes the label of those it names, and of nobody else.
+- A rule that also reads what Dialog records itself, such as the revision a
+  branch stands at or the name of a rule, still writes over an edit at the next
+  commit to what it reads, as those records change without running it. It needs
+  an `unless` to keep the edit.
+
+Why: a commit that names one person has no business with the label of another,
+and what it overwrote was lost on every device after the next sync.
+
+#### Compatibility and migration
+
+- Nothing stored or synced changes, nor any identity.
+- A rule that is stored already is not refused, and nor is one that an upgrade
+  converts or a peer brings. Only a new install is. A rule that an earlier
+  release stored without an entry for each relation it reads counts as new when
+  it is asserted again.
+- An older release goes on overwriting the edits, and syncs what it wrote.
+
+### A whole number written again stays in sight of the transaction that writes it
+
+[#2375](https://github.com/dialog-db/dialog-db/pull/2375).
+
+The notation writes `1` as a signed number, and the store reads it back as the
+natural 1. A transaction took the two for different values: writing the 1 that
+an item already had hid it from every read made inside that transaction.
+
+What this changes for you:
+
+- A rule that reads a number runs in a commit that writes the same number
+  again. Before, it found nothing there, and wrote nothing for the other facts
+  that the commit changed.
+- A query over a transaction answers a number that the transaction writes
+  again.
+- A number that one transaction takes back and writes again is kept.
+
+Why: 1 is one value, whichever type it was written in.
+
+### Two facts of named entities are joined on a number whatever type holds it
+
+[#2375](https://github.com/dialog-db/dialog-db/pull/2375).
+
+`(x:1 :a/float ?n) (x:1 :a/integer ?n)`, with 3.0 and 3 stored, can be answered
+by reading both facts side by side and comparing what they hold. That compared
+the numbers together with the type each is stored as.
+
+What this changes for you:
+
+- A query or a rule that names its entities finds such a pair, as it does where
+  the entity is a variable.
+
+Why: what a join answers doesn't depend on how it is run.
+
+### A rule that writes nothing for a match is not refused for it
+
+[#2375](https://github.com/dialog-db/dialog-db/pull/2375).
+
+A match whose number doesn't fit the field it is written to, 300 for a
+`natural8`, writes nothing. Nor does one that writes into a layer or a channel
+that isn't there, which is set aside with a report. The check that each match of
+a writing rule comes to an end counted both, so the rule was refused with a
+message about an end that it could not reach.
+
+What this changes for you:
+
+- The rule is taken, and writes for its other matches.
+
+Why: what writes nothing doesn't act again.
 
 ### Breaking: a relation is a `concept`, every rule is a `rule`, and the older words are gone
 
@@ -1139,6 +1190,30 @@ What this changes for you:
 
 Why: a view is a rule, and a query follows the rules that answer it as they
 sync. The page read its view once, when it was opened.
+
+### A page's first sync is walked once, not once for each live query
+
+[#2323](https://github.com/dialog-db/dialog-db/pull/2323), for [#2203](https://github.com/dialog-db/dialog-db/issues/2203).
+
+A live query of a branch that held nothing took the first sync as a change to
+maintain. It read every fact the sync brought, left out what it had not asked
+for, and then read each thing that was left once more. With ten queries open,
+all of it was read ten times. Now the first query polled reads it, which also
+brings the tree to the replica, and each one polled after it is asked anew.
+
+What this changes for you:
+
+- The first polls after a pull into an empty branch take 34 ms together
+  where they took 330, with 20,000 facts that none of ten open queries reads.
+- They take the round trips they took, and a save made offline after them is
+  accepted where it was.
+- Queries polled at the same moment each read it all, as before.
+  `Stack::settle` polls one after another.
+- `Subscription::recomputes` counts such a poll and `Subscription::maintenances`
+  does not. A poll that finds no row gives an empty change where it gave `None`.
+  A query that holds rows of the session is maintained as before.
+
+Why: a page opens its queries before its data has arrived.
 
 ### A rule that rewrites the value it reads is kept
 
@@ -2727,6 +2802,39 @@ Why: no rule a peer can write may stop a replica from working.
 #### Compatibility and migration
 
 - Nothing stored is rewritten, and no rule changes its identity.
+
+### Breaking: a number written with its type is held to the claim, as the bare number is
+
+[#2357](https://github.com/dialog-db/dialog-db/pull/2357), for [#2204](https://github.com/dialog-db/dialog-db/issues/2204).
+
+`(natural 1)`, a number written with its type, is taken into a claim where the
+bare `1` is, and refused where that is refused. It was taken into a claim of
+any type when written by the relation's own name. In the primitive form it was
+refused wherever its type was not the claim's.
+
+What this changes for you:
+
+- `(assert (c:1 :c/v (natural 1)))` into a `text`, a `boolean`, an `entity`, a
+  `keyword` or a listing is refused, and so are `(integer -1)` into a `natural`,
+  `(natural 300)` into a `natural8` and `(float 1.5)` into a `natural`. Each was
+  stored. A read by the claim found nothing, or gave `1` for the `1.5`.
+- A read is held to the claim too: `(select (?e :c/v (float 1.5)))` of a
+  `natural` is refused as the bare `1.5` is, in a rule and under `unless` as
+  well. It was accepted. To find what was stored wrongly, claim the relation by
+  another name `:as any` and read it by that.
+- In the primitive form `(natural 1)` into a `float` or a `natural8`, and
+  `(integer 1)` into a `natural`, are taken. So a rule that is taken is taken in
+  the form it is stored in.
+- Of a name claimed for several types, the claim that takes the number is the
+  one that is written, as for the bare number.
+
+Why: what a check accepts has to be found afterwards, and to be the value that
+was written.
+
+#### Compatibility and migration
+
+- Nothing is rewritten. A fact written so before stays as it is stored: a
+  number in a claim of text is still found by no read of that claim.
 
 ### Breaking: what is said of a use of a macro is stored
 
