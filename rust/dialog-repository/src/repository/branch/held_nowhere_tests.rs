@@ -941,6 +941,62 @@ async fn it_pushes_a_value_that_it_wrote_itself() -> Result<()> {
     Ok(())
 }
 
+/// A value on the list that this replica holds by now goes up to a remote that
+/// has nothing yet, though the leaves that name it are not here: a peer wrote
+/// around them, and the pull after that left them where they are.
+///
+/// The list and the report of that pull are not asked for before the push.
+/// Both read the leaf that names the value, which brings it here, and the push
+/// looks here for what a leaf it holds names.
+#[dialog_common::test]
+async fn it_pushes_a_listed_value_that_it_holds_from_a_leaf_that_it_does_not() -> Result<()> {
+    for around in [0, 1, 2, 10, 40, 200, 600] {
+        let rig = Rig::new(test_session_with_peer().await, 2).await?;
+        let (session, peer) = test_session_with_peer().await;
+        let branch = rig.replica(&session, &peer).await?;
+        let value = large("a");
+        rig.publish(&[fact("doc/body", "doc:1", value.clone())?], 0)
+            .await?;
+        branch.pull(Download::Operational).perform(&session).await?;
+
+        let beside = (0..around).map(|at| {
+            let (the, of) = (["doc/body", "doc/note"][at % 2], format!("doc:{at}-beside"));
+            fact(the, &of, text("beside"))
+        });
+        rig.publish(&beside.collect::<Result<Vec<_>>>()?, 0).await?;
+        branch
+            .pull(Download::MinimalRanges)
+            .perform(&session)
+            .await?;
+
+        let side = branch.subject().branch("side").open();
+        let side = side.perform(&session).await?;
+        let own = Instruction::Assert(fact("doc/own", "doc:2", value.clone())?, Cardinality::One);
+        side.commit(stream::iter([own])).perform(&session).await?;
+
+        let (of, second) = (rig.repository.did(), rig.sites[1].address.clone());
+        let remote = connect("second", second, of, &session).await?;
+        let served = remote.branch("main").open().perform(&session).await?;
+        let pushed = branch.push().to(&served).perform(&session).await?;
+        assert!(pushed.is_some(), "{around} beside: the push lands");
+
+        // One that knows the second remote alone.
+        let only = Rig {
+            sites: rig.sites.into_iter().skip(1).collect(),
+            ..rig
+        };
+        let (session, peer) = test_session_with_peer().await;
+        let other = only.replica(&session, &peer).await?;
+        other.pull(Download::Operational).perform(&session).await?;
+        let body = read(&other, &session, "doc/body").await?;
+        assert!(
+            body.contains(&("doc:1".to_string(), value)),
+            "{around} beside: the value came with the push"
+        );
+    }
+    Ok(())
+}
+
 /// What this replica holds by now, as it wrote the same itself, is off the list
 /// with the next pull, though no remote holds it.
 #[dialog_common::test]
