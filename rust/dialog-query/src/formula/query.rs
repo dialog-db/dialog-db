@@ -260,7 +260,7 @@ impl FormulaQuery {
             .iter()
             .any(|(_, term)| matches!(term, Term::Constant(Value::Decimal(_))));
         if held {
-            for (slot, cell) in self.cells().iter().filter(|(_, cell)| cell.computes()) {
+            for (slot, _) in self.cells().iter().filter(|(_, cell)| cell.computes()) {
                 if let Some(Term::Constant(value @ Value::Decimal(_))) = parameters.get(slot)
                     && let Some(number) = Numeric::literal(value)
                 {
