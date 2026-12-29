@@ -44,10 +44,11 @@ fn bare(formula: &mut Formula) {
     }
 }
 
-/// Has each `distinct` of `writes` picked in one way, and takes the type off
-/// each variable of `writes` that the facts which must hold give the same type. It says no more there: `(natural ?0)` written of a `?0`
-/// that is read as a `natural` is `?0`. A variable that two facts give two
-/// types keeps the one its write says.
+/// Has each `distinct` of `writes` picked in one way, and a value ranked by
+/// itself say so once. Takes the type off each variable of `writes` that the
+/// facts which must hold give the same type. It says no more there:
+/// `(natural ?0)` written of a `?0` that is read as a `natural` is `?0`. A
+/// variable that two facts give two types keeps the one its write says.
 fn untyped(when: &mut [Member], writes: &mut [&mut Vec<Write>]) {
     let mut given: BTreeMap<String, Option<Kind>> = BTreeMap::new();
     for member in when {
@@ -71,10 +72,10 @@ fn untyped(when: &mut [Member], writes: &mut [&mut Vec<Write>]) {
     for write in writes.iter_mut().flat_map(|writes| writes.iter_mut()) {
         let is = match &mut write.is {
             Written::Each(is) => is,
-            // Each value it gathers stands beside the others, whichever is
-            // said.
+            // It writes one set of each entity, whichever is said, and a
+            // relation with no star says `claim-one`.
             Written::Fold(Fold::Distinct(_)) => {
-                write.pick = Pick::Many;
+                write.pick = Pick::One;
                 continue;
             }
             // `(max ?0 by ?0)` ranks each by itself, as `(max ?0)` does.

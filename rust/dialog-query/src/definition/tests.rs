@@ -1119,8 +1119,9 @@ fn it_says_the_type_a_fact_gives_once() {
     );
 }
 
-/// The values a `distinct` gathers stand beside each other whichever way the
-/// write says to pick, so it is one definition. So is a pick by the value itself.
+/// A `distinct` writes one set whichever way the write says to pick, so it is one
+/// definition, and says `claim-one`, as a relation with no star does. A value
+/// picked by itself is one definition too.
 #[dialog_common::test]
 fn it_says_a_fold_in_one_way() {
     let canonical = |pick: &str, fold: &str| {
@@ -1134,6 +1135,11 @@ fn it_says_a_fold_in_one_way() {
     let both = |fold: &str| (canonical("claim-one", fold), canonical("claim-many", fold));
     let (one, many) = both("distinct");
     assert_eq!(one, many);
+    let said = Definition::read(&one).expect("a definition");
+    let Definition::Deduce(said) = &said else {
+        panic!("a deduction");
+    };
+    assert_eq!(said.assert[0].pick, Pick::One);
     let (one, many) = both("count");
     assert_ne!(one, many);
     for pick in ["max", "min"] {
@@ -2112,15 +2118,15 @@ fn it_gives_random_rules_the_names_it_gave() {
         [
             (
                 1_666,
-                "701001b39730343ee5e056f63e63ba4c673c8723ad0302fcb9a58cc346fd0d61".into()
+                "52266d4afcfa623803dc21e07e946cc045d6cd7b417c95228119dd4a4eec10a9".into()
             ),
             (
                 872,
-                "256907155e0ea8675f6bd885300d3ccc68cce58706d37e7669aee5d7bbb7ad3f".into()
+                "eb4679026a8fccdccef89f725fcf5ce769ccca8f78e30ef585ac5248dbed5241".into()
             ),
             (
                 842,
-                "616921edb3926cbeb2d0798f216bb69780da464ba1bbca71270c1d476e47cc25".into()
+                "2760d79b200aef4f122a132e44d4b71cd004ec647b44de60bb5df1dbc902a8a4".into()
             )
         ]
     );
@@ -2133,15 +2139,15 @@ fn it_gives_random_rules_the_names_it_gave() {
         [
             (
                 2_070,
-                "062ba64839e75387c7137ef078f46e0920888147a04936fe3463c74bc01ecd75".into()
+                "5a2d9ad3e65044af09fcc9dd582c5f8e252766d903b8e70d6ea9a4b218e31765".into()
             ),
             (
                 1_077,
-                "5b1f44adc7494886c1f3be6355bd6df0ba8b83f68ff6c5fd159258de69bfbac8".into()
+                "ec7b606b181a013e39a1081a446c0158755561d382e39af26d75851275f9729c".into()
             ),
             (
                 978,
-                "294a503ba4a2cf01dfcb46e88ae62c8ebcdc9bcf174b3fe13662b06f53e400f4".into()
+                "e467f8c4fa94adc0d9c67d94876cadb95e8ac48a045b388f12055de587e92615".into()
             )
         ]
     );
