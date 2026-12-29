@@ -11,7 +11,10 @@
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::{Context as _, Result};
-use dialog_corpus::{Cardinality, Changes, Entity, Statement as _, Value};
+use dialog_capability::Provider;
+use dialog_corpus::{
+    Cardinality, Changes, Entity, FetchBudget, Speculation, Statement as _, Value,
+};
 use dialog_credentials::Credential;
 use dialog_effects::credential::prelude::*;
 use dialog_effects::storage::{Directory, Location};
@@ -43,6 +46,9 @@ enum Asked {
     /// messages that answer the page. None does, so a move changes the page
     /// and no row, and to find that the page changed is all there is to do.
     Page,
+    /// The mood of every message, beside what a page of its name may gather.
+    /// None is a page, so a move changes nothing here either.
+    Beside,
 }
 
 /// How a window goes on from poll to poll, over how many messages, and how
@@ -54,24 +60,21 @@ struct Walk {
     edits: u64,
     /// Where the window is after so many moves, from a random number.
     to: fn(u64, u64) -> u64,
-    /// The trips of the first poll before the change, for each of
-    /// [`Order::ALL`], as [`trips`] counts them on the integration branch.
-    first: [usize; 4],
-    /// And of the polls after it, whatever the order.
-    before: [usize; POLLS - 1],
+    /// The trips of each poll before the change, as [`trips`] counts them on
+    /// the integration branch, whatever the order.
+    before: [usize; POLLS],
 }
 
 const POLLS: usize = 16;
 
-const WALKS: [Walk; 5] = [
+const WALKS: [Walk; 6] = [
     Walk {
         name: "jumps",
         asked: Asked::Messages,
         messages: 2_500,
         edits: 0,
         to: |_, random| random % 2_480,
-        first: [13, 13, 14, 13],
-        before: [9, 3, 3, 3, 3, 3, 3, 3, 2, 1, 1, 1, 2, 1, 1],
+        before: [8, 9, 3, 3, 3, 3, 3, 3, 3, 2, 1, 1, 1, 2, 1, 1],
     },
     Walk {
         name: "jumps, with edits",
@@ -79,8 +82,7 @@ const WALKS: [Walk; 5] = [
         messages: 2_500,
         edits: 5,
         to: |_, random| random % 2_480,
-        first: [13, 13, 14, 13],
-        before: [9, 3, 3, 3, 2, 3, 3, 2, 2, 4, 1, 1, 4, 1, 2],
+        before: [8, 9, 3, 3, 3, 2, 3, 3, 2, 2, 4, 1, 1, 4, 1, 2],
     },
     Walk {
         name: "goes on, with edits",
@@ -88,8 +90,7 @@ const WALKS: [Walk; 5] = [
         messages: 600,
         edits: 150,
         to: |nth, _| 100 + 3 * nth,
-        first: [12, 12, 12, 12],
-        before: [2, 4, 3, 3, 4, 4, 2, 2, 2, 2, 4, 4, 2, 2, 2],
+        before: [8, 2, 4, 3, 3, 4, 4, 2, 2, 2, 2, 4, 4, 2, 2, 2],
     },
     Walk {
         name: "swings, with edits",
@@ -97,8 +98,7 @@ const WALKS: [Walk; 5] = [
         messages: 600,
         edits: 150,
         to: |nth, _| [100, 400][nth as usize % 2],
-        first: [12, 12, 12, 12],
-        before: [2, 4, 3, 4, 5, 3, 2, 2, 2, 2, 2, 5, 2, 2, 2],
+        before: [8, 2, 4, 3, 4, 5, 3, 2, 2, 2, 2, 2, 5, 2, 2, 2],
     },
     // Finding out that the page changed asks for the window's messages side by
     // side. Where answers come one at a time, to stop at the first drops the
@@ -109,8 +109,17 @@ const WALKS: [Walk; 5] = [
         messages: 600,
         edits: 5,
         to: |_, random| random % 580,
-        first: [15, 15, 15, 15],
-        before: [1, 2, 1, 1, 1, 2, 1, 1, 1, 2, 1, 1, 1, 4, 1],
+        before: [5, 1, 2, 1, 1, 1, 2, 1, 1, 1, 2, 1, 1, 1, 4, 1],
+    },
+    // A rule that stops at its first row once the poll has waited drops the
+    // lookups under way, and the third poll waits for them again.
+    Walk {
+        name: "swings, beside a page",
+        asked: Asked::Beside,
+        messages: 600,
+        edits: 5,
+        to: |nth, _| [500, 20, 260][nth as usize % 3],
+        before: [9, 2, 2, 1, 2, 1, 2, 1, 1, 1, 2, 1, 1, 1, 1, 4],
     },
 ];
 
@@ -179,6 +188,20 @@ fn shown(asked: Asked) -> Result<(Vec<DeductiveRule>, ConceptQuery)> {
             when.push(one("message/mood", "answered", "mood"));
             let shown = rule("shown/mood", "one", "message", when)?;
             (vec![shown], ("shown/mood", "one"))
+        }
+        Asked::Beside => {
+            let mut when = within.to_vec();
+            when.push(one("message/answers", "message", "answered"));
+            when.push(read("message/mood", "one", &var("answered"), "far"));
+            when.push(read("message/mood", "many", &var("message"), "mood"));
+            when.push(json!({ "assert": "==",
+                "where": { "this": var("page"), "is": { "entity:": PAGE } } }));
+            let page = rule("page/mood", "one", "page", when)?;
+            let mut gathered = one("page/mood", "message", "any");
+            gathered["assert"]["optional"] = json!(true);
+            let reads = vec![gathered, one("message/mood", "message", "mood")];
+            let beside = rule("answer/mood", "many", "message", reads)?;
+            (vec![page, beside], ("answer/mood", "many"))
         }
         Asked::Page => {
             let mut when = within.to_vec();
@@ -268,6 +291,9 @@ async fn trips(walk: &Walk, order: Order) -> Result<Vec<usize>> {
 
     let keys = Seed::new(1361);
     let (session, reader) = keys.session_with_peer().await;
+    Provider::<Speculation>::execute(&session, ())
+        .await
+        .set_budget(FetchBudget::ZERO);
     let grant = list
         .access()
         .claim(&list)
@@ -285,7 +311,7 @@ async fn trips(walk: &Walk, order: Order) -> Result<Vec<usize>> {
     let tracked = origin.branch("main").open().perform(&session).await?;
     let branch = replica.branch("main").open().perform(&session).await?;
     branch.set_upstream(tracked).perform(&session).await?;
-    let env = Counting::new(session).on_demand();
+    let env = Counting::new(session);
 
     let mut kept = branch.subscribe(query.clone());
     let mut taken = Vec::new();
@@ -319,6 +345,7 @@ async fn trips(walk: &Walk, order: Order) -> Result<Vec<usize>> {
         let rows = match walk.asked {
             Asked::Messages => WIDTH as usize,
             Asked::Page => 0,
+            Asked::Beside => walk.messages as usize,
         };
         assert_eq!(kept.results().len(), rows, "{} {nth}", walk.name);
         taken.push(rounds.len());
@@ -333,17 +360,19 @@ async fn trips(walk: &Walk, order: Order) -> Result<Vec<usize>> {
 async fn it_is_never_behind_in_all_where_one_poll_waits_a_trip_longer() -> Result<()> {
     let mut worse = Vec::new();
     for walk in &WALKS {
-        for (order, first) in Order::ALL.into_iter().zip(walk.first) {
-            let before = [&[first], walk.before.as_slice()].concat();
+        for order in Order::ALL {
             let taken = trips(walk, order).await?;
             let (mut now, mut then) = (0, 0);
-            let kept = taken.iter().zip(&before).all(|(taken, before)| {
+            let kept = taken.iter().zip(&walk.before).all(|(taken, before)| {
                 (now, then) = (now + taken, then + before);
                 *taken <= before + 1 && now <= then
             });
             if !kept {
                 let name = walk.name;
-                worse.push(format!("{name}, {order:?}: {taken:?} for {before:?}"));
+                worse.push(format!(
+                    "{name}, {order:?}: {taken:?} for {:?}",
+                    walk.before
+                ));
             }
         }
     }
