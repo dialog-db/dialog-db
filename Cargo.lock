@@ -1895,6 +1895,7 @@ dependencies = [
  "dialog-effects",
  "dialog-network",
  "dialog-peer",
+ "dialog-query",
  "dialog-remote-fs",
  "dialog-repository",
  "dialog-storage",

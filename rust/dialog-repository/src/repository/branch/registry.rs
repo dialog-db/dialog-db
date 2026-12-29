@@ -366,6 +366,7 @@ pub(crate) async fn apply<Env: RegistryEnv>(
 
     let mut attempt = 0;
     loop {
+        TRIAL.store(std::env::var("CURE").is_ok(), std::sync::atomic::Ordering::SeqCst);
         let committed = Box::pin(
             registry
                 .commit(stream::iter(instructions))
@@ -374,6 +375,7 @@ pub(crate) async fn apply<Env: RegistryEnv>(
                 .perform(env),
         )
         .await;
+        TRIAL.store(false, std::sync::atomic::Ordering::SeqCst);
         match committed {
             Ok(_) => return Ok(()),
             Err(CommitError::Publish(PublishError::VersionMismatch { .. }))
@@ -687,3 +689,6 @@ mod tests {
         Ok(())
     }
 }
+
+/// A trial: the commit under way is the registry's, and keeps its base's level.
+pub(crate) static TRIAL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);

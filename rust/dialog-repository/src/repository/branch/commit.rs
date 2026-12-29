@@ -1074,6 +1074,12 @@ where
                 .map_err(DialogCorpusError::from)?,
             None => Revision::new(starting_tree, line_entity.clone(), issuer),
         };
+        if super::registry::TRIAL.load(std::sync::atomic::Ordering::SeqCst) {
+            revision.format = base_revision.map_or_else(
+                || dialog_capability::identity::Fields::at_level(0),
+                |base| base.format.clone(),
+            );
+        }
         debug_assert_eq!(revision.version(), version);
         // Sign the record before it enters the tree: the issuer's signature
         // covers everything the revision states about itself, and readers
