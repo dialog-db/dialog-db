@@ -14,6 +14,29 @@ says how to cut a release.
 
 ## Unreleased
 
+### A sync that merges waits for its own writes' part of the upstream beside the rest
+
+[#2492](https://github.com/dialog-db/dialog-db/pull/2492), for [#2457](https://github.com/dialog-db/dialog-db/issues/2457).
+
+A pull that merges reads what the upstream has seen, and the parts of the
+upstream's tree that this replica's own writes land in. It asked for the second
+only when the first had come. Now it asks for both at once.
+
+What this changes for you:
+
+- A pull or a sync on a replica that does not hold the upstream's blocks takes a
+  round trip or two less where the two lie in different blocks. It answers as
+  before, and a merge reads the blocks it read.
+- Where the upstream turns out to hold this replica's head already, though the
+  last sync recorded an older one, the blocks asked for ahead are not used.
+- `dialog_search_tree::TransientTree::open_ahead` is new: it opens the nodes that
+  integrating the same changes would, and applies nothing.
+
+Why: which blocks those are goes by what this replica wrote, so nothing had to
+be waited for to ask.
+
+Compatibility and migration: nothing stored or synced changes.
+
 ### In a loop of rules, a head that names a type concludes that type alone
 
 [#2427](https://github.com/dialog-db/dialog-db/pull/2427), for [#2334](https://github.com/dialog-db/dialog-db/issues/2334).
