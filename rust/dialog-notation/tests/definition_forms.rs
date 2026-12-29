@@ -244,9 +244,10 @@ async fn it_gives_each_kind_of_definition_as_a_form_that_saves_and_finds_it() ->
     Ok(())
 }
 
-/// A stored `5.0` is under a name of its own, and a document writes the number
-/// `5`. So its form is given as one that can't be saved, and is found as the
-/// others are.
+/// Under a concept of `any`, a stored `5.0` is under a name of its own, and a
+/// document writes the number `5`. So its form is given as one that can't be
+/// saved, and is found as the others are. Under one of `float` the two are one
+/// rule, which is given as any other.
 #[dialog_common::test]
 async fn it_says_which_form_cannot_be_saved_as_shown() -> Result<()> {
     let (operator, peer) = dialog_peer::helpers::test_session_with_peer().await;
@@ -256,11 +257,20 @@ async fn it_says_which_form_cannot_be_saved_as_shown() -> Result<()> {
         branch: &branch,
         operator: &operator,
     };
-    let written = "(rule (deduce (?t :task/half 5.0)) (?t :task/title ?x))";
-    desk.submit(&format!("{CLAIMS} {written}")).await?;
+    let written = "(rule (deduce (?t :task/any 5.0)) (?t :task/title ?x))";
+    let typed = "(rule (deduce (?t :task/half 5.0)) (?t :task/title ?x))";
+    desk.submit(&format!("{CLAIMS} {written} {typed}")).await?;
+    let found = desk
+        .found("`(rule (deduce (_ :task/half _)) ... _)")
+        .await?;
+    let [(of, form)] = found.as_slice() else {
+        panic!("{found:?}");
+    };
+    assert_eq!(*of, desk.entity(typed).await?.to_string());
+    assert_eq!(*of, desk.entity(form).await?.to_string(), "{form}");
     let def = desk.entity(written).await?.to_string();
     for pattern in [
-        "`(rule (deduce (_ :task/half _)) ... _)",
+        "`(rule (deduce (_ :task/any _)) ... _)",
         &format!("`{written}"),
     ] {
         let found = desk.found(pattern).await?;

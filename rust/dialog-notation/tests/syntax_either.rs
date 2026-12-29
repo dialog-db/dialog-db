@@ -285,7 +285,7 @@ async fn what_cannot_mean_either_is_refused_with_why() -> Result<()> {
     }
     let (rows, _) = answers(
         "(rule (deduce (_ :todo/total {:n (count ?t)})) (?t :todo/title _) (unless (app/over ?t)))",
-        "(select (_ :todo/total {:n ?n}))",
+        "(select (?all :todo/total {:n ?n}))",
     )
     .await?;
     assert!(rows.len() == 1 && rows[0].contains(":n 1"), "{rows:?}");

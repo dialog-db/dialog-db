@@ -2916,7 +2916,7 @@ async fn it_answers_by_a_stored_rule_whose_text_is_now_refused() -> Result<()> {
     )
     .await?;
     assert!(
-        (refused.refusals()).any(|said| said.message.contains("only an optional premise binds")),
+        (refused.refusals()).any(|said| matches!(said.refusal, Some(Error::WritesUnmarked(_)))),
         "{:?}",
         refused.diagnostics()
     );
