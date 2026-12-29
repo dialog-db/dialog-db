@@ -59,11 +59,10 @@ async fn it_refuses_a_loop_through_unless() -> Result<()> {
 async fn it_refuses_a_loop_through_one_value_read_at_a_constant() -> Result<()> {
     let claims = |done: &str| {
         format!(
-            "(concept {done} :the demo.t/done :as boolean)\n\
+            "(concept :t/done :the demo.t/done :as boolean)\n\
              (concept :t/drop :the demo.t/drop :as boolean)\n\
              (concept :t/over :the demo.t/over :as boolean)\n\
-             (assert (t:1 {name} true))\n(assert (t:2 :t/drop true))",
-            name = done
+             (assert (t:1 {done} true))\n(assert (t:2 :t/drop true))"
         )
     };
     let rules = |done: &str| {
@@ -172,11 +171,11 @@ async fn answering(claim: &str, rules: &str, asked: &str) -> Result<usize> {
     Ok(rows.len())
 }
 
-/// The first cure the error names, for a value computed on the way: claimed
-/// to hold several values, the depth of every node answers, and is its own.
+/// The first cure the error names, for a value computed on the way: read and
+/// concluded as several values, the depth of every node answers, and is its own.
 #[dialog_common::test]
-async fn it_answers_a_depth_once_claimed_to_hold_several_as_the_error_says() -> Result<()> {
-    let claim = |depth: &str| format!("(concept {depth} :the app.t/depth :as natural)");
+async fn it_answers_a_depth_held_as_several_values_as_the_error_says() -> Result<()> {
+    let claim = "(concept :t/depth :the app.t/depth :as natural)";
     let rules = |depth: &str| {
         format!(
             "(rule (deduce (?t {depth} 0)) (?t :t/top true))\n\
@@ -184,19 +183,19 @@ async fn it_answers_a_depth_once_claimed_to_hold_several_as_the_error_says() -> 
              ({{:of ?p :with 1}} math-sum ?d))"
         )
     };
-    let refused = told(&claim(":t/depth"), &rules(":t/depth")).await?;
-    let cure = "Claim app.t/depth to hold several values, with `*` after its name";
+    let refused = told(claim, &rules(":t/depth")).await?;
+    let cure = "Write `*` after the name of app.t/depth wherever it is read or concluded";
     assert!(refused.contains(cure), "{refused}");
 
-    let (claim, rules) = (claim(":t/depth*"), rules(":t/depth*"));
-    let all = answering(&claim, &rules, "(select (?t :t/depth* ?d))").await?;
+    let rules = rules(":t/depth*");
+    let all = answering(claim, &rules, "(select (?t :t/depth* ?d))").await?;
     assert_eq!(all, 4);
     for depth in 0..4 {
         let asked = format!(
             "(select (t:{} :t/depth* {depth}) (t:1 :t/top ?v))",
             depth + 1
         );
-        assert_eq!(answering(&claim, &rules, &asked).await?, 1, "{asked}");
+        assert_eq!(answering(claim, &rules, &asked).await?, 1, "{asked}");
     }
     Ok(())
 }
@@ -220,8 +219,8 @@ async fn it_answers_a_flag_handed_on_as_the_error_says() -> Result<()> {
     assert_eq!(answering(claim, &handing, asked).await?, 4);
 
     let several = |text: &str| text.replace(":t/hidden", ":t/hidden*");
-    let (claim, rules) = (several(claim), several(&deciding));
-    assert_eq!(answering(&claim, &rules, &several(asked)).await?, 4);
+    let rules = several(&deciding);
+    assert_eq!(answering(claim, &rules, &several(asked)).await?, 4);
     Ok(())
 }
 

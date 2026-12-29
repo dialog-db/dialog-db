@@ -2712,7 +2712,7 @@ async fn refuse_self_test(
     metadata: Ephemeral,
     changes: &Staged,
     rules: &[DeductiveRule],
-    env: &Erased,
+    env: &Erased<'_>,
 ) -> Result<(), CommitError> {
     let mut refused: Vec<(Entity, &DeductiveRule, RuleError)> = rules
         .iter()

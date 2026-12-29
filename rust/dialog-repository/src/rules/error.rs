@@ -916,6 +916,10 @@ impl Display for RuleError {
                                 f,
                                 ", a rule of which reads {target} by the name of an entry"
                             ),
+                            Absence::Unkept => write!(
+                                f,
+                                ", a rule of which asks of {target} what the cycle does not keep"
+                            ),
                         }?;
                     }
                     None => f.write_str(" with an absence test")?,
@@ -931,8 +935,8 @@ impl Display for RuleError {
                         ..
                     }) => write!(
                         f,
-                        "Claim {} to hold several values, with `*` after its name wherever it is \
-                         read or concluded. Or, where the cycle only hands the value on and each \
+                        "Write `*` after the name of {} wherever it is read or concluded, so it \
+                         holds several values. Or, where the cycle only hands the value on and each \
                          step goes over relations of one value, read it into a variable and \
                          conclude that variable",
                         named(target)

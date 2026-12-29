@@ -12,6 +12,7 @@
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::{Context, Result, bail};
+use dialog_corpus::Changes;
 use dialog_notation::compiler::check;
 use dialog_notation::live::Live;
 use dialog_notation::view::leveled::Leveled;
@@ -20,7 +21,7 @@ use dialog_notation::view::shape::{ShapeError, Subscription, ValueHost};
 use dialog_notation::{Analyzer, Error, LeftOut, Step, stage};
 use dialog_peer::helpers::{test_repo, test_session_with_peer};
 use dialog_peer::{Peer, Session};
-use dialog_query::{ConceptConclusion, ConceptQuery};
+use dialog_query::{ConceptConclusion, ConceptQuery, Statement};
 use dialog_repository::helpers::fail_recursion;
 use dialog_repository::{Branch, LayerDeclaration, LayerType, Stack};
 use dialog_storage::provider::storage::VolatileSpace;
@@ -99,6 +100,27 @@ impl Replica {
             .perform(&self.operator)
             .await?;
         self.branch.refresh(&self.operator).await?;
+        Ok(())
+    }
+
+    /// The rule `text`, which a commit here refuses, as it arrives from a peer.
+    async fn receive(&mut self, text: &str) -> Result<()> {
+        let refused = self.write(text).await.expect_err("a commit refuses it");
+        assert!(
+            format!("{refused:#}").contains("closes-cycle: "),
+            "{refused:#}"
+        );
+        let checked = check(&self.analyzer, text);
+        let mut arriving = Changes::new();
+        for step in checked.steps() {
+            match step {
+                Step::Deduce(rule) => (**rule).clone().assert(&mut arriving),
+                _ => bail!("{text}: only a rule arrives here"),
+            }
+        }
+        dialog_repository::arrive(&self.branch, &self.operator, arriving).await?;
+        self.branch.refresh(&self.operator).await?;
+        self.analyzer.applied(&checked);
         Ok(())
     }
 
@@ -1468,7 +1490,9 @@ async fn a_live_query_stops_naming_a_rule_left_out_once_it_is_retracted() -> Res
         .write("(rule (deduce (?x :app/top {:mark ?m :best (max ?v)})) (?x :c/mark ?m) (?x :c/many* ?v))")
         .await?;
     replica
-        .write("(rule (deduce (?x :c/mark ?m)) (?x :c/next ?y) (?y :app/top {:mark ?m :best ?b}))")
+        .receive(
+            "(rule (deduce (?x :c/mark ?m)) (?x :c/next ?y) (?y :app/top {:mark ?m :best ?b}))",
+        )
         .await?;
     let mut kept = Kept::open(&replica, "(select (?x :c/mark ?m))").await?;
     let (rows, warned) = replica.warned(&kept.select).await?;
