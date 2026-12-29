@@ -94,6 +94,9 @@ impl Mount {
 
     /// What the row at `path` shows, the rows below it too: two rows of one
     /// repeat are drawn the same exactly where this is the same.
+    ///
+    /// It is put together anew whenever something below the row changes. A row
+    /// that holds a whole page is so read through at each change of the page.
     fn shows(&self, path: &[Step]) -> Vec<u8> {
         let mut below: BTreeMap<&[Step], Vec<Below>> = BTreeMap::new();
         let held: Vec<(&Path, &Holes)> = subtree(&self.rows, path).collect();

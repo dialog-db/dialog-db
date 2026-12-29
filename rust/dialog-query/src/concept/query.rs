@@ -41,6 +41,7 @@ use crate::planner::{Conjunction, Disjunction, Plan, Ranges, RelativeBound};
 #[cfg(test)]
 use crate::recall::evaluations;
 use crate::rule::body;
+use crate::rule::deductive::rename::variables;
 use crate::rule::deductive::{DeductiveRule, names_onto};
 use crate::schema::{CONCEPT_OVERHEAD, RANGE_SCAN_COST};
 use crate::selection::{Selection, Standing};
@@ -51,9 +52,10 @@ use crate::stream::{fork_stream, stream_select};
 use crate::term::Buffered;
 use crate::type_system::{Primitive, Type as Kind};
 use crate::types::Any;
+use crate::unmade::LimitsMet;
 use crate::{
-    Binding, Cardinality, Environment, EvaluationError, Match, Parameters, Requirement, Schema,
-    Term, try_stream,
+    Binding, Cardinality, Environment, EvaluationError, Match, Parameters, Premise, Proposition,
+    Requirement, Schema, Term, try_stream,
 };
 use dialog_capability::Provider;
 use dialog_corpus::{Holding, LayerId, Lookahead, encode_value_owned};
@@ -69,6 +71,7 @@ use std::future;
 use std::mem;
 use std::pin::Pin;
 use std::ptr;
+use std::slice;
 use std::sync::Arc;
 use std::sync::LazyLock;
 use std::sync::Mutex;
@@ -130,6 +133,74 @@ fn extract_parameters(source: &Match, terms: &Parameters) -> Result<Match, Evalu
     }
 
     Ok(matched)
+}
+
+/// [`extract_parameters`] for a scope that is the body of the rule concluding
+/// what `terms` ask for. A number written out is met by the number the rule
+/// concludes, which a type in the body may read off another one (#1956): it
+/// enters the scope as a number bound there, which a scan meets by what its
+/// type reads. A decimal written with its places enters it as written: it is
+/// met by every number that reads as it through them, and stands among
+/// `terms` only where one read of the body looks for it so ([`looks_for`]).
+fn extract_concluded(source: &Match, terms: &Parameters) -> Result<Match, EvaluationError> {
+    let mut matched = Match::for_scope_of(source);
+    let mut written = Vec::new();
+    for (param_name, term) in terms.iter() {
+        match term {
+            Term::Variable {
+                name: Some(name), ..
+            } => match source.value_of(name) {
+                Some(value) if source.written(name) && matching::by_places(value) => {
+                    written.push((Arc::<str>::from(param_name.as_str()), value.clone()));
+                }
+                _ => matched.bind_param(param_name, source, name)?,
+            },
+            Term::Constant(value) if matching::by_places(value) => {
+                written.push((Arc::<str>::from(param_name.as_str()), value.clone()));
+            }
+            Term::Constant(value) => {
+                matched.bind_variable(param_name, None, value.clone())?;
+            }
+            Term::Variable { name: None, .. } => {}
+        }
+    }
+    if !written.is_empty() {
+        matched.bind_written(written);
+    }
+    Ok(matched)
+}
+
+/// Whether the body of `rule` looks for `value`, a decimal written with its
+/// places, where it is seeded with it as `field`: one read of facts or of a
+/// concept has the field, and nothing else in the body does, and the body
+/// takes each number as it is or down to the same places. What it reads then
+/// reads as `value` just where what the rule concludes does.
+fn looks_for(rule: &DeductiveRule, field: &str, value: &Value) -> bool {
+    let analysis = rule.analysis();
+    // What the head reads apart from the body is met once it is read so.
+    if analysis.types.concluded_as(field).is_some() {
+        return false;
+    }
+    let mut having = (analysis.premises()).filter(|premise| {
+        let named = variables(slice::from_ref(*premise));
+        named.contains(field)
+    });
+    let read = matches!(
+        having.next(),
+        Some(Premise::Assert(
+            Proposition::Attribute(_) | Proposition::Concept(_)
+        ))
+    );
+    read && having.next().is_none()
+        && (analysis.type_of(field)).is_none_or(|kind| matching::keeps_places(kind, value))
+}
+
+/// `terms` without those of `fields`.
+fn less(mut terms: Parameters, fields: &[(String, Term<Any>)]) -> Parameters {
+    for (field, _) in fields {
+        terms.remove(field);
+    }
+    terms
 }
 
 /// The type the caller's value term reads through, as a stored scan's does
@@ -1248,18 +1319,19 @@ impl ConceptQuery {
                 && (app.layer_free() || app.layer_constant())
                 && (app.predicate.attribute_field().is_some() || exact.rule.single_valued())
                 && stored_absent(&exact.attributes, env).await?
+                && let elect = app.election(&rules)
+                && let observed = app.observed(&first, &exact.rule)
                 && let Some(plan) =
-                    rules.plan_exact(&app.seeds(app.election(&rules).is_some()), &first)
+                    rules.plan_exact(&less(app.seeds(elect.is_some()), &observed), &first)
             {
                 #[cfg(test)]
                 evaluations::note();
-                let elect = app.election(&rules);
                 let declared = declared(&app.predicate);
                 let stored = ConceptNarrowing::reads_stored(narrowing.as_deref());
                 let plan = narrow_disjunction(plan, narrowing.as_deref());
                 let exact = narrowing.filter(|n| !n.exact_fields.is_empty());
                 let rows = stream::iter([Ok(first)]).chain(selection);
-                for await merged in app.through(&plan, rows, env, Reading { elect, widen, declared, stored, exact }, descent) {
+                for await merged in app.through(&plan, rows, env, Reading { elect, widen, declared, stored, exact, concluded: Some(observed) }, descent) {
                     yield merged?;
                 }
                 return;
@@ -1304,7 +1376,7 @@ impl ConceptQuery {
                     );
                     let exact = narrowing.filter(|n| !n.exact_fields.is_empty());
                     let rows = stream::iter([Ok(first)]).chain(selection);
-                    app.through(&plan, rows, env, Reading { elect, widen, declared: None, stored: false, exact }, descent)
+                    app.through(&plan, rows, env, Reading { elect, widen, declared: None, stored: false, exact, concluded: None }, descent)
                 };
                 for await merged in read {
                     yield merged?;
@@ -1339,7 +1411,7 @@ impl ConceptQuery {
                     }
                     let copy = input.clone();
                     let single = stream::once(async move { Ok(copy) });
-                    for await merged in app.through(&plan, single, env, Reading { elect: elect.clone(), widen: false, declared: None, stored: false, exact: exact.clone() }, descent.clone()) {
+                    for await merged in app.through(&plan, single, env, Reading { elect: elect.clone(), widen: false, declared: None, stored: false, exact: exact.clone(), concluded: None }, descent.clone()) {
                         matched = true;
                         yield merged?;
                     }
@@ -1359,7 +1431,7 @@ impl ConceptQuery {
                         future::ready(rows.map(|rows| stream::iter(rows.into_iter().map(Ok))))
                     })
                     .try_flatten();
-                let planned = app.through(&plan, planned, env, Reading { elect, widen, declared: None, stored: false, exact }, descent);
+                let planned = app.through(&plan, planned, env, Reading { elect, widen, declared: None, stored: false, exact, concluded: None }, descent);
                 for await merged in stream_select!(Box::pin(joined), planned) {
                     yield merged?;
                 }
@@ -1442,7 +1514,7 @@ impl ConceptQuery {
                 let plan = app.ranged_plan(&rules, &seeds, &input, &bounds, narrowing.as_deref());
                 let exact = narrowing.clone().filter(|n| !n.exact_fields.is_empty());
                 let single = stream::once(async move { Ok(input) });
-                let reading = Reading { elect: None, widen: false, declared: None, stored: false, exact };
+                let reading = Reading { elect: None, widen: false, declared: None, stored: false, exact, concluded: None };
                 for await merged in app.through(&plan, single, env, reading, descent.clone()) {
                     yield merged?;
                 }
@@ -1486,10 +1558,18 @@ impl ConceptQuery {
             declared,
             stored,
             exact,
+            concluded,
         } = reading;
         let key_operand = entry_key();
-        let into = self.seeds(elect.is_some());
-        let back = self.terms.clone();
+        let mut into = self.seeds(elect.is_some());
+        let mut back = self.terms.clone();
+        // What an election asks for is met by what it yields.
+        let concludes = concluded.is_some();
+        let observed = concluded.filter(|_| elect.is_none()).unwrap_or_default();
+        if !observed.is_empty() {
+            into = less(into, &observed);
+            back = less(back, &observed);
+        }
         // A set-widened read keeps every caller to tell, once the plan
         // has run, which of them nothing matched.
         let callers: Arc<Mutex<Callers>> = Arc::default();
@@ -1519,8 +1599,11 @@ impl ConceptQuery {
                     second = kept.sharing.len() == 2;
                 }
             }
-            let inner = extract_parameters(&caller, &into)
-                .map_err(|e| EvaluationError::Store(e.to_string()))?;
+            let inner = match concludes {
+                true => extract_concluded(&caller, &into),
+                false => extract_parameters(&caller, &into),
+            }
+            .map_err(|e| EvaluationError::Store(e.to_string()))?;
             Ok(Some((inner.within(caller), second)))
         };
         // The second that shares goes through the plan too while blocks are
@@ -1550,6 +1633,14 @@ impl ConceptQuery {
                     if let Some(kind) = &declared
                         && !read_bound_as(kind, &mut result, stored)?
                     {
+                        return Ok(None);
+                    }
+                    let meets = |(field, term): &(String, Term<Any>)| {
+                        let asked = written_as(term, &caller);
+                        let value = result.value_of(field);
+                        value.is_some_and(|value| asked.is_some_and(|asked| value.reads_as(&asked)))
+                    };
+                    if !observed.iter().all(meets) {
                         return Ok(None);
                     }
                     let exact_fields = exact.as_deref().map_or(&[][..], |n| &n.exact_fields);
@@ -2331,6 +2422,28 @@ impl ConceptQuery {
                 }
             }
         }
+    }
+
+    /// The fields the row `first` asks for a decimal written with its places
+    /// that the body of `rule` does not look for ([`looks_for`]), each with its
+    /// term. Such a one is met by every number that reads as it through the
+    /// places, which no scan of a body reading through a type of its own can
+    /// look for: it is asked of what the rule concludes.
+    ///
+    /// The first row says it for every row of a selection. A number is marked
+    /// as written by the constant that asked for it, which each row has from
+    /// the same term, and no premise binds another number over it
+    /// ([`Match::written`]): one that a row reads itself is not written, and
+    /// is met by the number it is.
+    fn observed(&self, first: &Match, rule: &DeductiveRule) -> Vec<(String, Term<Any>)> {
+        let unmet = |(field, term): &(&String, &Term<Any>)| {
+            written_as(term, first)
+                .is_some_and(|value| matching::by_places(&value) && !looks_for(rule, field, &value))
+        };
+        let fields = self.terms.iter().filter(unmet);
+        fields
+            .map(|(field, term)| (field.clone(), term.clone()))
+            .collect()
     }
 
     /// The terms that seed a rule's body, and so the terms its plan is
@@ -3212,6 +3325,10 @@ struct Reading {
     /// exactly ([`ConceptNarrowing::exact_fields`]); `None` when it reads
     /// none.
     exact: Option<Arc<ConceptNarrowing>>,
+    /// For the plan of the one rule that concludes the concept, whose body
+    /// meets a number as it concludes it: what is asked of its rows instead
+    /// ([`ConceptQuery::observed`]).
+    concluded: Option<Vec<(String, Term<Any>)>>,
 }
 
 /// One value a source offers for an attribute of an entity.
@@ -3973,13 +4090,17 @@ where
         plan = plan.reading_stored();
     }
     let body = plan.evaluate_within(seed.seed(), env, descent.clone());
+    let mut met = LimitsMet::new();
     let folded = match held {
         true => {
             let declared = fixpoint::declared(rule.conclusion());
-            reducer.fold_held(body, declared).await?
+            reducer.fold_held(body, declared, &mut met).await?
         }
-        false => reducer.fold(body).await?,
+        false => reducer.fold(body, &mut met).await?,
     };
+    for limit in met {
+        env.leave_out_of(&rules.maker(rule), limit);
+    }
     let mut operands = fixpoint::operand_names(rule.conclusion());
     if rule.conclusion().attribute_field().is_none() {
         // A read that binds the layer of a field finds it in the row: the

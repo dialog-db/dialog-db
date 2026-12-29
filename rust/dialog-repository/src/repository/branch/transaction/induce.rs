@@ -99,6 +99,7 @@ use dialog_query::error::TypeError;
 use dialog_query::rule::inductive::Polarity;
 use dialog_query::rule::statement::Reach;
 use dialog_query::type_system::Type as Kind;
+use dialog_query::unmade::Maker;
 use dialog_query::{
     Any, Binding, ConceptQuery, Environment, EvaluationError, InductiveRule, Match, Planner,
     Premise, Proposition, Term, Type,
@@ -120,8 +121,8 @@ use crate::repository::source::View;
 use crate::rules::error::{Derived, Held, set_aside_cell};
 use crate::rules::error::{Hydrated, judge as judge_body};
 use crate::rules::{
-    TriggerFootprint, derives_attr, on_attr, own_body, reads_attr, source_attr, source_bodies,
-    sources_of, transient_attr,
+    TriggerFootprint, derives_attr, on_attr, reads_attr, source_attr, source_bodies, sources_of,
+    transient_attr,
 };
 use crate::stack::durable::{Durables, Local, Unread, claims, corrupt, judge, read_failure};
 use crate::stack::effect::invoked;
@@ -185,8 +186,8 @@ pub(crate) struct Reads<'a> {
     /// Whether the commit writes rules the line holds in another form
     /// ([`Staged::restates`]).
     pub(crate) restates: bool,
-    /// Where the commit names the rules it set aside for not settling, if
-    /// its author asked ([`Staged::report`]).
+    /// Where the commit names the rules it set aside for not settling, and
+    /// those that left rows out for a value past a limit, if its author asked ([`Staged::report`]).
     pub(crate) report: Option<&'a Report>,
 }
 
@@ -545,6 +546,9 @@ where
     let mut induced = Changes::new();
     let mut ticks = Vec::new();
     let mut aside: Vec<(Entity, String)> = Vec::new();
+    // What the rules left out for a value past a limit, for the commit's
+    // report.
+    let mut outgrown: Vec<Entry> = Vec::new();
     let mut asserted: Vec<Derived> = Vec::new();
     let mut every = Pass {
         own: None,
@@ -805,6 +809,7 @@ where
             induced = Changes::new();
             ticks = Vec::new();
             aside = Vec::new();
+            outgrown = Vec::new();
             asserted = Vec::new();
             round = 0;
             continue;
@@ -870,6 +875,7 @@ where
             induced = Changes::new();
             ticks = Vec::new();
             aside = Vec::new();
+            outgrown = Vec::new();
             asserted = Vec::new();
             acted = BTreeMap::new();
             round = 0;
@@ -1079,7 +1085,7 @@ where
                     ) if *the == *SOURCE
                         && arriving(&at)
                         && pass.installs(at, layer, of)
-                        && judge_body(of, bytes).is_ok() =>
+                        && dispatch.view.rule_cache().judged(of, bytes).is_ok() =>
                     {
                         embodied.extend(holder(layer).map(|holder| (holder, of.clone())));
                     }
@@ -1348,6 +1354,7 @@ where
                         .collect();
                     let holders: Vec<Entity> = holders.into_iter().collect();
                     (!holders.is_empty()).then(|| Postponed {
+                        rule: rule.this(),
                         holders,
                         stand: Stand::clone(stand),
                         moved: match pass.moved.contains(&entity) {
@@ -1614,6 +1621,30 @@ where
                 absorb(&mut emitted_transients, emitted);
             }
         }
+        // What a rule makes past a limit is no row, which stops nothing else
+        // the round derives, and is reported beside what was set aside: of
+        // the rules that fired, and of the rules they read.
+        view.settle_left_out().await;
+        for entry in view.left_out() {
+            if let Entry::RowsLeftOut {
+                rule: Some(rule),
+                limit,
+            } = &entry
+            {
+                // One that waits for a layer did not run: what it left out it
+                // leaves out, and says, once it does.
+                if postponed.values().any(|waits| waits.rule == *rule) {
+                    continue;
+                }
+                let reason = format!(
+                    "rule {rule} left out what it would derive of a value {limit}, which no \
+                     value may be"
+                );
+                aside.push((rule.clone(), reason));
+                outgrown.push(entry);
+            }
+        }
+
         if round > MAX_ROUNDS / 2 {
             late.extend(contributed.iter().cloned());
         }
@@ -1686,6 +1717,9 @@ where
         for rule in unsettled {
             report.record(Entry::Unsettled { rule });
         }
+        for entry in outgrown {
+            report.record(entry);
+        }
     }
     aside.extend(unsettled_reasons);
     owing.installed = installed_rules(changes);
@@ -1710,6 +1744,8 @@ where
 
 /// How a rule whose firing met a layer that does not read waits for it.
 struct Postponed {
+    /// Its identity, which a rule an earlier release stored is not held under.
+    rule: Entity,
     /// The layers that hold it.
     holders: Vec<Entity>,
     /// Where it stood before the commit.
@@ -2598,7 +2634,8 @@ impl<'a> Dispatch<'a> {
                 Ok(rows.iter().any(|row| row.is == key))
             };
             let (filed, bodies) = try_join(files, line.committed_bodies(rule, env)).await?;
-            let own = filed && bodies.iter().any(|body| judge_body(rule, body).is_ok());
+            let own = filed
+                && (line.view.rule_cache().own(rule, bodies, false)).is_some_and(|own| own.is_ok());
             Ok::<_, CommitError>(own.then_some((at, rule)))
         }));
         let mut bodied: BTreeMap<Entity, Named> = BTreeMap::new();
@@ -2757,7 +2794,7 @@ impl<'a> Dispatch<'a> {
     /// ([`RuleCache::stored`](crate::RuleCache::stored)). This check is
     /// what makes the `dialog.rule/*` reserved-namespace carve-out safe.
     /// They hide no rule either: the body that hashes to the entity is
-    /// looked for beside them ([`own_body`]), and in the next place where
+    /// looked for beside them ([`own_body`](crate::rules::own_body)), and in the next place where
     /// none here does. Each is judged once and remembered either way.
     ///
     /// Where a committed index names the rule, only the lines `named` are
@@ -2774,9 +2811,7 @@ impl<'a> Dispatch<'a> {
         env: &Env,
     ) -> Result<Option<Hydrated>, CommitError> {
         let cache = self.view.rule_cache();
-        let own = |bodies: Vec<Vec<u8>>| {
-            own_body(bodies, |body| cache.stored(entity, body)).and_then(Result::ok)
-        };
+        let own = |bodies: Vec<Vec<u8>>| cache.own(entity, bodies, true).and_then(Result::ok);
         for held in [&overlay.sources, &self.held.sources] {
             if let Some(rule) = held.get(entity).cloned().and_then(own) {
                 return Ok(Some(rule));
@@ -3751,10 +3786,13 @@ async fn evaluate_seed<'a, 'r>(
             return Ok(None);
         };
         let analysis = rule.analysis();
-        let premises = premises.map_or_else(|| analysis.premises.clone(), <[Premise]>::to_vec);
+        let body = || premises.map_or_else(|| analysis.premises.clone(), <[Premise]>::to_vec);
+        // Made for a plan with a step that makes a value alone: a body is
+        // planned for each row that fires it, and few make one.
+        let maker = || Maker::new([rule.this()], body(), analysis.types.clone());
         let plan =
-            Planner::with_types(premises, analysis.types.clone()).plan_seeded(&scope, &matched)?;
-        Ok(plan.map(|plan| (plan, matched)))
+            Planner::with_types(body(), analysis.types.clone()).plan_seeded(&scope, &matched)?;
+        Ok(plan.map(|plan| (plan.made_by(maker), matched)))
     };
     let Some(first) = planned().map_err(|error: TypeError| Seeded::Planning(error.to_string()))?
     else {

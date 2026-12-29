@@ -63,6 +63,8 @@ pub mod statement;
 pub mod types;
 /// What the layer two optional reads share may be.
 pub mod unsettled;
+/// What a rule says that its author all but certainly did not mean.
+pub mod warning;
 /// When trait and tuple implementations.
 pub mod when;
 /// A rule's head: a set of writes.
@@ -74,7 +76,7 @@ pub use deductive::descriptor::DeductiveRuleDescriptor;
 pub use inductive::InductiveRule;
 pub use inductive::descriptor::InductiveRuleDescriptor;
 pub use premises::*;
-pub use types::{DeadOptionality, Narrowing, TypeEnv};
+pub use types::{DeadOptionality, Narrowing, Source, TypeEnv};
 pub use when::*;
 use write::Polarity;
 pub use write::{Deduce, DeduceDescriptor, Induce, InduceDescriptor, Write, Writes};
@@ -428,6 +430,26 @@ pub(crate) fn refuse_blank_inputs(premises: &[Premise]) -> Result<(), TypeError>
                 premise: Box::new(premise.clone()),
                 input,
             });
+        }
+    }
+    Ok(())
+}
+
+/// Refuses `premises` where one is equal to a map, a list or a set that is
+/// past a limit as it is written, whatever its variables are bound to
+/// ([`Pattern::never_made`]): what holds it would answer nothing, on every
+/// read.
+///
+/// [`Pattern::never_made`]: crate::Pattern::never_made
+pub(crate) fn refuse_outgrown(premises: &[Premise]) -> Result<(), TypeError> {
+    for premise in premises {
+        let (Premise::Assert(proposition) | Premise::Unless(Negation(proposition))) = premise;
+        if let Proposition::Constraint(Constraint::Equality(equality)) = proposition
+            && let Some(limit) = [&equality.this, &equality.is]
+                .into_iter()
+                .find_map(|side| side.never_made())
+        {
+            return Err(TypeError::Outgrown { limit });
         }
     }
     Ok(())
@@ -812,6 +834,7 @@ fn compile_rule_as<T: Compile>(
     }
 
     refuse_blank_inputs(&analysis.premises)?;
+    refuse_outgrown(&analysis.premises)?;
 
     // Verify the rule is plannable: ordering at an empty scope
     // surfaces unsatisfiable premises (e.g. a formula whose

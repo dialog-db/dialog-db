@@ -23,7 +23,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use dialog_corpus::{Composite, Value};
 
-use crate::Error;
+use super::ShapeError;
 use crate::phase::compile::engine_premise;
 use crate::phase::primitive::Premise;
 use crate::syntax::{Parameters, Syntax, tagged};
@@ -254,7 +254,7 @@ pub(super) fn told_apart(
     told: &BTreeSet<String>,
     premises: &[Syntax],
     optional: &BTreeSet<String>,
-) -> Result<(Syntax, Vec<Syntax>), Error> {
+) -> Result<(Syntax, Vec<Syntax>), ShapeError> {
     let mut telling = Telling {
         rows: Rows { premises, optional },
         made: Vec::new(),
@@ -282,7 +282,7 @@ fn as_seen<'s>(seen: &'s Seen, needs: &BTreeSet<String>, name: &str) -> Option<&
 }
 
 impl Telling<'_> {
-    fn value(&mut self, tree: &Syntax, told: &BTreeSet<String>) -> Result<Syntax, Error> {
+    fn value(&mut self, tree: &Syntax, told: &BTreeSet<String>) -> Result<Syntax, ShapeError> {
         if spread::is_rows(tree)
             && !spread::is_element(tree)
             && let Syntax::Application(operator, operand) = tree
@@ -317,7 +317,7 @@ impl Telling<'_> {
                 entries
                     .iter()
                     .map(|(key, entry)| Ok((key.clone(), self.value(entry, told)?)))
-                    .collect::<Result<_, Error>>()?,
+                    .collect::<Result<_, ShapeError>>()?,
             ),
             Syntax::Application(operator, operand) => Syntax::Application(
                 operator.clone(),
@@ -335,7 +335,7 @@ impl Telling<'_> {
     }
 
     /// Binds what `group` shows as it is seen: each variable by its name.
-    fn group(&mut self, group: &Group) -> Result<BTreeMap<String, Syntax>, Error> {
+    fn group(&mut self, group: &Group) -> Result<BTreeMap<String, Syntax>, ShapeError> {
         self.count += 1;
         let tag = format!("{SEEN}{}", self.count);
         let variable = |name: &str| Syntax::Variable(tagged(name, &tag));
@@ -354,8 +354,7 @@ impl Telling<'_> {
             .clone()
             .filter(|(_, name)| group.needs.contains(*name))
             .map(|(at, _)| Value::String(format!("v{at}")));
-        let with = Composite::tuple(with)
-            .map_err(|error| Error::Refused(format!("{}: {error}", group.holds.join(", "))))?;
+        let with = Composite::tuple(with).map_err(|error| unlowered(group, error))?;
         let mut names = BTreeMap::new();
         let mut drawn = Vec::new();
         // The record is taken apart by every key it may hold.
@@ -385,7 +384,9 @@ impl Telling<'_> {
             },
             equal(variable("drawn"), Syntax::Map(drawn)),
         ] {
-            self.made.push(engine_premise(&premise)?);
+            let premise = engine_premise(&premise);
+            self.made
+                .push(premise.map_err(|error| unlowered(group, error))?);
         }
         Ok(names)
     }
@@ -468,4 +469,9 @@ impl Telling<'_> {
             other => other.clone(),
         }
     }
+}
+
+/// The refusal of a rule whose `group` can not be said to the engine.
+fn unlowered(group: &Group, error: impl std::fmt::Display) -> ShapeError {
+    ShapeError::Unlowered(format!("{}: {error}", group.holds.join(", ")))
 }

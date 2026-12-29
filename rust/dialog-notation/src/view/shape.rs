@@ -33,6 +33,7 @@
 //! of a shape's frames into the value, which the conformance test
 //! compares with what is expected of the rule.
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -165,6 +166,9 @@ pub struct Shaped {
     /// The relations of other shapes its premises read, whether as calls or
     /// not.
     pub(crate) reads: BTreeSet<String>,
+    /// Whether a premise of it, or of a rule put in it, reads another
+    /// shape's value as it is stored where its rule could not be put in.
+    pub(crate) held: bool,
 }
 
 impl Shaped {
@@ -728,7 +732,12 @@ pub(crate) fn elided(
     value: &Syntax,
     mut premises: Vec<Syntax>,
     to: For,
-) -> Result<(Syntax, Vec<Syntax>, BTreeSet<String>), Error> {
+) -> Result<(Syntax, Vec<Syntax>, BTreeSet<String>), ShapeError> {
+    // Only markup has parts that a rule can't build without a value.
+    let to = match is_view(value) {
+        true => to,
+        false => For::Page,
+    };
     let mut value = value.clone();
     let mut needed = BTreeSet::new();
     let written = premises.clone();
@@ -922,7 +931,7 @@ fn elements_of(
                 match crate::phase::option(item) {
                     Some(held) => {
                         let element = matches!(held, Syntax::Tuple(_));
-                        if element || to == For::Rules {
+                        if !plain && (element || to == For::Rules) {
                             let needs = crate::view::markup::needs(held);
                             if !element {
                                 parts.extend(needs.iter().cloned());
@@ -940,7 +949,7 @@ fn elements_of(
                 match crate::phase::option(entry) {
                     Some(Syntax::Variable(_)) => {}
                     Some(held) => {
-                        if to == For::Rules {
+                        if !plain && to == For::Rules {
                             let needs = crate::view::markup::needs(held);
                             parts.extend(needs.iter().cloned());
                             into.push(needs.into_iter().collect());
@@ -1523,6 +1532,13 @@ impl<'l> Lift<'l> {
         }
     }
 
+    /// What `part` of markup holds marked `(option …)`. In any other value a
+    /// marked part is a value the list or the record is built without, by the
+    /// rules as by the page, so nothing is taken out for it.
+    fn marked<'t>(&self, part: &'t Syntax) -> Option<&'t Syntax> {
+        crate::phase::option(part).filter(|_| self.markup)
+    }
+
     /// Whether `held`, what a mark holds, is left out where the variable is
     /// missing.
     fn needed_by(&self, held: &Syntax) -> bool {
@@ -1555,7 +1571,7 @@ impl<'l> Lift<'l> {
                 || (!self.markup && shows(item, self.variable));
             return shown.then(|| filled(item, self.renamed));
         }
-        let held = crate::phase::option(item).filter(|held| self.needed_by(held))?;
+        let held = self.marked(item).filter(|held| self.needed_by(held))?;
         let element = matches!(held, Syntax::Tuple(_));
         (element || self.to == For::Rules).then(|| self.repeated(held, element))
     }
@@ -1564,7 +1580,7 @@ impl<'l> Lift<'l> {
     /// a part, held as the record of that entry alone, so what builds it
     /// knows what it is the value of.
     fn entry(&self, key: &Syntax, entry: &Syntax) -> Option<Syntax> {
-        let held = crate::phase::option(entry)?;
+        let held = self.marked(entry)?;
         let part = match held {
             Syntax::Application(_, operand) if spread::is_lifted(held) => {
                 let [Syntax::Map(row)] = operand.items.as_slice() else {
@@ -2032,6 +2048,7 @@ impl PartialEq for Shaped {
             source,
             replaced,
             reads,
+            held,
         } = self;
         let same = |one: &[DeductiveRule], other: &[DeductiveRule]| {
             let (one, other) = (one.iter(), other.iter());
@@ -2051,6 +2068,7 @@ impl PartialEq for Shaped {
             && stored_of == &other.stored_of
             && source == &other.source
             && reads == &other.reads
+            && held == &other.held
             && same(laid, &other.laid)
             && same(stored, &other.stored)
             && same(
@@ -2224,6 +2242,7 @@ impl Shaped {
             source: None,
             replaced: None,
             reads: BTreeSet::new(),
+            held: false,
         })
     }
 
@@ -2425,8 +2444,9 @@ impl Shaped {
 }
 
 /// A select of a shaped rule's value, `(select (b:1 :board/view ?v))`:
-/// its answers are the fold of its subscription's first frame, and a
-/// subscription of it is kept by the same levels.
+/// the edits that keep what the rule alone concludes, a row at a time. The
+/// answers to a select of a view are the fold of its first frame; one of a list
+/// or a record is asked as any relation is ([`Self::edits`]).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Subscription {
     /// The rule.
@@ -2612,6 +2632,21 @@ pub(crate) fn reads<'a>(tree: &Syntax, shapes: &'a BTreeMap<String, Shaped>) -> 
     })
 }
 
+/// The indexes of `premises` that read the value of a rule of `shapes` where
+/// `asked` says so of that rule.
+pub(crate) fn calls(
+    premises: &[Syntax],
+    shapes: &BTreeMap<String, Shaped>,
+    asked: impl Fn(&Shaped) -> bool,
+) -> BTreeSet<usize> {
+    let of = |premise: &Syntax| shapes.get(&read_of(premise)?.0);
+    let premises = premises.iter().enumerate();
+    premises
+        .filter(|(_, premise)| of(premise).is_some_and(&asked))
+        .map(|(at, _)| at)
+        .collect()
+}
+
 /// The first relation of `shapes` that `tree` writes: that it asserts,
 /// retracts or concludes. What it reads it reads of the rules a shape is
 /// stored as.
@@ -2699,6 +2734,41 @@ pub(crate) fn recursive(relation: &str, premises: &[Syntax]) -> Result<(), Shape
         }),
         None => Ok(()),
     }
+}
+
+/// A rule of `relation` that reads `premise` as it is stored, as
+/// [`ShapeError::Recursive`] where the rule of `shapes` it reads comes, through
+/// any others, to read `relation` in turn: nothing would order the two.
+pub(crate) fn circular(
+    relation: &str,
+    premise: &Syntax,
+    shapes: &BTreeMap<String, Shaped>,
+) -> Result<(), ShapeError> {
+    let mut open = vec![premise];
+    let mut seen = BTreeSet::new();
+    while let Some(tree) = open.pop() {
+        let found = RefCell::new(Vec::new());
+        relation_in(tree, &|name| {
+            found.borrow_mut().push(name.to_string());
+            None
+        });
+        for name in found.into_inner() {
+            if name == relation {
+                return Err(ShapeError::Recursive {
+                    premise: spoken(premise),
+                    relation: name,
+                });
+            }
+            if let Some((_, reads, _)) = shapes
+                .get(&name)
+                .and_then(|shaped| shaped.stored_of.as_deref())
+                && seen.insert(name)
+            {
+                open.extend(reads);
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Whether `value` is what `pattern` asks, each of its variables bound
@@ -2831,13 +2901,70 @@ impl Subscription {
     /// `tree`, where it is a select whose one read is of a relation of
     /// `shapes`, as the analyzer writes one: `(rule (report READ) READ)`.
     ///
-    /// A select naming a layer other than the primary is refused,
+    /// A select of a view naming a layer other than the primary is refused,
     /// [`ShapeError::InNoLayer`].
+    ///
+    /// Only a view's value is answered so, `{:html …}` ([`is_view`]). A list or
+    /// a record, `{:tui …}` too, is read as any
+    /// relation is, from what its rule is stored as: a value asserted under its
+    /// name, or another rule of it, is held against it then, on the device of
+    /// its author as on every other (#2314). [`Self::edits`] gives the
+    /// subscription of one.
     pub(crate) fn of(
         tree: &Syntax,
         shapes: &BTreeMap<String, Shaped>,
     ) -> Result<Option<Self>, ShapeError> {
-        Self::read(tree, shapes).transpose()
+        let view = selected(tree)
+            .and_then(|(relation, ..)| shapes.get(&relation))
+            .is_some_and(|shaped| is_view(&shaped.value));
+        match view {
+            true => Self::read(tree, shapes).transpose(),
+            false => Ok(None),
+        }
+    }
+
+    /// The subscription of each select of `checked` whose value a rule that
+    /// `analyzer` knows builds, a view's or a list's or a record's: what
+    /// [`Live::watch`](crate::live::Live::watch) keeps as edits, a row at a
+    /// time. It says what that rule alone concludes. What the select answers is
+    /// told by [`Checked::steps`](crate::Checked::steps), and may be a value
+    /// asserted under the same name.
+    pub fn edits(
+        analyzer: &crate::Analyzer,
+        checked: &crate::Checked,
+    ) -> Result<Vec<Self>, ShapeError> {
+        let mut shapes = analyzer.shapes().clone();
+        for step in checked.steps() {
+            if let crate::Step::Shaped(shaped) = step {
+                shapes.insert(shaped.name.clone(), (**shaped).clone());
+            }
+        }
+        let asks = |tree: &&Syntax| {
+            let report = tree.operand().and_then(|operand| operand.items.first());
+            tree.applies() == Some("rule")
+                && report.is_some_and(|report| report.applies() == Some("report"))
+        };
+        let steps = checked.steps().iter();
+        let mut answered =
+            steps.filter(|step| matches!(step, crate::Step::Query(_) | crate::Step::Subscribed(_)));
+        let mut edits = Vec::new();
+        for tree in checked.analyzed().iter().filter(asks) {
+            let step = answered.next();
+            let Some(asked) = Self::read(tree, &shapes).transpose()? else {
+                continue;
+            };
+            // The name the select was written with, which its rows say.
+            let said = match step {
+                Some(crate::Step::Query(query)) => match query.said.as_slice() {
+                    [(relation, _)] => Some(relation.clone()),
+                    _ => None,
+                },
+                Some(crate::Step::Subscribed(view)) => view.said.clone(),
+                _ => None,
+            };
+            edits.push(Self { said, ..asked });
+        }
+        Ok(edits)
     }
 
     /// [`Self::of`], `None` where `tree` is no such select.
@@ -3035,10 +3162,13 @@ type Called = (Syntax, Vec<Syntax>, BTreeSet<String>);
 ///
 /// What a callee's marked elements need is given too: a row of the caller
 /// stands whether they are drawn or not, as the callee's own does.
+///
+/// A premise at an index of `held` is no call either.
 pub(crate) fn called(
     value: &Syntax,
     premises: Vec<Syntax>,
     shapes: &BTreeMap<String, Shaped>,
+    held: &BTreeSet<usize>,
 ) -> Result<Option<Called>, ShapeError> {
     let shown: BTreeSet<String> = names(value).into_iter().collect();
     let read_elsewhere = |at: usize, name: &String| {
@@ -3061,7 +3191,8 @@ pub(crate) fn called(
     let mut plain: BTreeMap<String, Syntax> = BTreeMap::new();
     let mut calls = 0;
     for (at, premise) in premises.iter().enumerate() {
-        let call = read_of(premise).and_then(|(relation, subject, term, layer)| {
+        let read = read_of(premise).filter(|_| !held.contains(&at));
+        let call = read.and_then(|(relation, subject, term, layer)| {
             let callee = shapes.get(&relation)?;
             let placed = names(term);
             // A record asked by constants alone, `{:name "Home"}`, is a
@@ -4471,9 +4602,16 @@ impl ValueHost {
     /// it: a list has no such row. A record is held without a member that is
     /// missing, and markup with a blank in its place.
     fn render(&self, shape: &Shape, rows: &[&Row]) -> Option<Syntax> {
+        // A list ends before its last part where that is marked `(option …)` and
+        // missing.
+        let ended = |items: &[Shape]| {
+            let last = items.last().and_then(optional);
+            let last = last.map(|held| untyped(held).unwrap_or(held));
+            matches!(last, Some(Shape::Hole(name)) if Self::hole(name, rows).is_none())
+        };
         let spliced = |items: &[Shape]| {
             let mut out = Vec::new();
-            for item in items {
+            for item in &items[..items.len() - usize::from(ended(items))] {
                 match item {
                     Shape::Repeat(part) => out.extend(self.rows(*part, rows)),
                     // `(option ?note)`, and it is missing.
