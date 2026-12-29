@@ -701,6 +701,16 @@ async fn it_lowers_the_greatest_and_the_least() -> anyhow::Result<()> {
             "{is}"
         );
     }
+    // What is picked has to be what the pick says, and no other is taken in
+    // its place.
+    for (is, expected) in [
+        ("(max ?1 as (natural _))", vec![Value::UnsignedInt(3)]),
+        ("(max ?1 by ?1 as (natural _))", vec![Value::UnsignedInt(3)]),
+        ("(max ?1 as (text _))", vec![]),
+        ("(max ?1 as {:k (natural _)})", vec![]),
+    ] {
+        assert_eq!(answers(&form(is), &facts).await?, expected, "{is}");
+    }
     Ok(())
 }
 

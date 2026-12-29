@@ -189,6 +189,7 @@ fn it_lowers_the_definition_of_a_rule_to_the_rule() {
          (concept :c/e :the xyz.c/e :as entity) (concept :c/many :the xyz.c/many :as natural)
          (concept :c/r :the xyz.c/r :as {:k natural :m (option text)}) (concept :c/out :the xyz.c/out :as any)
          (concept :c/outs :the xyz.c/outs :as any)
+         (concept :c/case :the xyz.c/case :as [:low :mid]) (concept :c/outr :the xyz.c/outr :as {:k natural :m text})
          (concept :c/n8 :the xyz.c/n8 :as natural8) (concept :c/i8 :the xyz.c/i8 :as integer8)
          (concept :c/out8 :the xyz.c/out8 :as integer8) (concept :c/outn :the xyz.c/outn :as natural)";
     let mut moved = Vec::new();
@@ -222,6 +223,8 @@ fn it_lowers_the_definition_of_a_rule_to_the_rule() {
         "(rule (deduce (?p :c/out (max ?t :by ?n))) (?p :c/many* ?n) (?p :c/t ?t))",
         "(rule (deduce (?p :c/out8 (max ?n))) (?p :c/many* ?n))",
         "(rule (deduce (?p :c/outn (max ?n))) (?p :c/many* ?n))",
+        "(rule (deduce (?p :c/case (max ?t :by ?n))) (?p :c/many* ?n) (?p :c/out ?t))",
+        "(rule (deduce (?p :c/outr (max ?r))) (?p :c/outs* ?r))",
         "(rule (deduce (?p :c/outn (count ?n))) (?p :c/many* ?n))",
         "(rule (deduce (?p :c/out [?n ?t])) (?p :c/n ?n) (?p :c/t ?t))",
         "(rule (deduce (?p :c/out ?s)) (?p :c/n ?n) ({:of ?n :by 2} math-quotient ?s))",

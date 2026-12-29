@@ -1487,11 +1487,18 @@ impl Body {
         cardinality: Cardinality,
         of: EngineTerm<Any>,
     ) -> Result<write::Write, LowerError> {
+        let mut fits = None;
         let (apply, of_each, by, cardinality) = match fold {
             Fold::Count(of) => (Aggregator::Count, of, None, cardinality),
             Fold::Distinct(of) => (Aggregator::Distinct, of, None, Cardinality::Many),
             Fold::List { of, by } => (Aggregator::List, of, Some(by), cardinality),
-            Fold::Pick { greatest, of, by } => {
+            Fold::Pick {
+                greatest,
+                of,
+                by,
+                fits: held,
+            } => {
+                fits = held.as_ref().map(pattern).transpose()?;
                 let apply = match greatest {
                     true => Aggregator::Max,
                     false => Aggregator::Min,
@@ -1509,7 +1516,8 @@ impl Body {
         if let Some(layer) = layer {
             attribute = attribute.in_layer(layer);
         }
-        let mut lowered = write::Write::new(attribute, of, is).folded(write::Fold { apply, by });
+        let mut lowered =
+            write::Write::new(attribute, of, is).folded(write::Fold { apply, by, fits });
         lowered.key = key;
         Ok(lowered)
     }
