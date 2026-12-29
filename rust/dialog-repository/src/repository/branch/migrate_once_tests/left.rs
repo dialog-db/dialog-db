@@ -222,7 +222,13 @@ async fn it_migrates_from_the_head_another_tab_left() -> Result<()> {
         here.refresh(&store.session).await?;
         assert_eq!(here.revision() == left, migrated);
         assert!(!here.needs_migration(&store.session).await?);
-        store.holds(&here, &KEPT, "migrated").await?;
+        // What that tab pulled had dropped the rule that labels, so no rule is
+        // left to label Bob.
+        let mut kept = KEPT;
+        if !migrated {
+            kept[2].2 = &[];
+        }
+        store.holds(&here, &kept, "migrated").await?;
         let own = [("plain/note", "id:own", [].as_slice())];
         store.holds(&here, &own, "refused").await?;
     }
