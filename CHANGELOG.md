@@ -438,7 +438,6 @@ and two releases side by side would disagree. Types there come later.
 #### Compatibility and migration
 
 - Nothing is rewritten. A stored rule with such a type runs on without asking it.
-  A macro whose template writes one is refused where it is used.
 
 ### Breaking: a list of rows inside a list stays a list
 

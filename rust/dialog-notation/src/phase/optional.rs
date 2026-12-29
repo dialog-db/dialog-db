@@ -108,7 +108,8 @@ fn unaligned(read: &Syntax) -> Vec<Error> {
 /// `[... {:a (text ?x)}]`. The engine matches an item without it, so the list
 /// `[{:a 4}]` would be found too, and a rule stored with it would conclude less
 /// once the type is asked. `(any ?x)` names no type, and is refused there by
-/// another check. A set asks the type.
+/// another check. A set asks the type, and under a backtick it is no type but a
+/// list of the form.
 fn typed_items(read: &Syntax) -> Vec<Error> {
     match read {
         _ if is_data(read) => Vec::new(),

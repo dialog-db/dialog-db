@@ -872,6 +872,14 @@ async fn it_refuses_a_type_inside_what_every_item_matches() -> Result<()> {
                (assert (l:3 :list/all #{{:a "b"}})) (assert (l:4 :list/all #{{:a 4}}))"#,
         )
         .await?;
+    // A macro that hands a value on.
+    program
+        .write(
+            r#"(rule (deduce (?f :syntax-expansion*
+                        `(rule (deduce (?l :item/tag "yes")) (?l :list/all ?list))))
+                 (?f :syntax-form `(app/tag ?l ?list)))"#,
+        )
+        .await?;
     let head = notebook.branch.revision();
     for (list, typed, each) in [
         ("[... {:a (text ?x)}]", "(text ?x)", "{:a (text ?x)}"),
@@ -915,6 +923,31 @@ async fn it_refuses_a_type_inside_what_every_item_matches() -> Result<()> {
             assert_eq!(notebook.branch.revision(), head, "{text}");
         }
     }
+    // No macro writes the pattern, and none can be given it.
+    for text in [
+        r#"(rule (deduce (?f :syntax-expansion*
+                    `(rule (deduce (?l :item/tag "yes")) (?l :list/all ['... {:a (text ?x)}]))))
+             (?f :syntax-form `(app/typed ?l ?x)))"#,
+        "(app/tag ?l [... {:a (text ?x)}])",
+    ] {
+        let checked = check(&program.analyzer, program.branch, text, program.env).await?;
+        let found: Vec<_> = checked
+            .refusals()
+            .filter_map(|said| said.refusal.clone())
+            .collect();
+        assert!(
+            matches!(&found[..], [Error::Refused(_) | Error::Unsupported(_)]),
+            "{text}: {found:?}"
+        );
+        assert_eq!(notebook.branch.revision(), head, "{text}");
+    }
+    // Under a backtick `(text ?x)` is a list of the form, and no type.
+    program
+        .write(
+            r#"(assert (l:5 :list/all '[(f ~(text 4))])) (assert (l:6 :list/all '[~(text 4)]))
+                  (assert (l:7 :list/all '(f ~(text 4))))"#,
+        )
+        .await?;
     let read = |rest: &str| format!("(select (?l :list/all {rest}))");
     for (text, found) in [
         // What the error says to write.
@@ -925,6 +958,9 @@ async fn it_refuses_a_type_inside_what_every_item_matches() -> Result<()> {
         (read("[{:a (text _)}]"), vec!["l:1"]),
         (read("[... {:a _}]"), vec!["l:1", "l:2"]),
         (read("#{... {:a (text _)}}"), vec!["l:3"]),
+        (read("[... `(f ~(text ?x))]"), vec!["l:5"]),
+        (read("`[... ~(text ?x)]"), vec!["l:6"]),
+        (read("`(f ... ~(text ?x))"), vec!["l:7"]),
         (read("#{... {:a (text ?x)}}"), vec!["l:3"]),
     ] {
         let rows = program.rows(&text).await?;
