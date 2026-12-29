@@ -14,6 +14,50 @@ says how to cut a release.
 
 ## Unreleased
 
+### Breaking: a list written `... (distinct ROW)` holds each equal row once
+
+[#2306](https://github.com/dialog-db/dialog-db/issues/2306).
+
+`(distinct ?name)` in a field is a set, as in Datomic. After the dots it was
+not: `[... (distinct ?name)]` and `[:ul ... (distinct [:li ?name])]` had a row
+for each item, so two items called "Milk" gave "Milk" twice. Now it is a set
+there too, and stands in the order a set does:
+
+```clj
+[... (distinct ?name)]              ; was ["Tea" "Milk" "Eggs" "Milk"]
+                                    ; is  ["Eggs" "Milk" "Tea"]
+[:ul ... (distinct [:li ?name])]    ; one <li>Milk</li>
+```
+
+What this changes for you:
+
+- Two rows are one where they show the same: what the row writes outside the
+  lists inside it, what a handler sends, and what an element shows that may be
+  left out. To keep two items of one name apart, show or send the item:
+  `[:li ?name [:button {:onclick (:item/check! {:item ?item})} "Done"]]`.
+- The rows stand in the order of what they show, names by their letters' codes
+  and numbers by how great they are, and no longer in the order of the items. It
+  is the same on every device, whoever wrote first. A row that shows its item
+  still stands in the order of the items. For an order of your own write
+  `... {?key ROW}`, which has a row for each item as before.
+- A row that shows only a name is one of the name. When an item is called
+  something else, one row goes and another comes in its place, where the text
+  of the one row changed before. A row that shows or sends its item stays the
+  same element.
+- Lists inside such rows are put together too. Two shops called "Corner" in
+  `... (distinct {:shop ?name :items [... (distinct ?item)]})` are one row with
+  the items of both. Show the shop to have two.
+- A row that places another rule's value whole, `... (distinct ?r)`, holds that
+  value: two shops of one name that sell other things are two. A page draws
+  such a card for each shop, with that shop's items. Two cards alike to the
+  last item are drawn twice there, which is a limit and not the rule ([#2332](https://github.com/dialog-db/dialog-db/issues/2332)).
+- `(count ?name)` beside `[... (distinct ?name)]` is the list's length.
+- An element that may be left out, `[:li ?name [:em ?note]]`, tells its row
+  apart by the note, as before.
+
+Why: one word means one thing in every place. The maintainer decided it for
+data and for pages on 2026-12-28.
+
 ### A pattern under `unless` in a rule is refused with what to write instead
 
 For [#2034](https://github.com/dialog-db/dialog-db/issues/2034).
@@ -21737,6 +21781,11 @@ and names the rule.
 
 ### Compatibility and migration
 
+- **A list or a view with `... (distinct ROW)` whose row does not show its item**
+  (#2306) is stored as other rules than before. A list that an unreleased build
+  stored goes on answering as it did, and such a view is not drawn: apply its text
+  again. A row that shows or sends its item, a keyed list and a count are stored as
+  before. No release has stored either, and nothing is rewritten.
 - **The renamed words** (#2130, #2247). A fact, a rule and an effect that an unreleased build
   stored go on working: none holds the word. A macro keeps its template as it was
   written. One that writes an older word is refused where it is used, and one that

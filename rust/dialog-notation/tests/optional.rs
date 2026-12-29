@@ -436,7 +436,7 @@ async fn it_leaves_out_a_row_whose_own_element_shows_an_absent_field() -> Result
     notebook.frame(&mut page).await?;
     assert_eq!(
         page.html.host().html(),
-        "<ul><li>red<small>red</small></li><li>blue<small>blue</small></li></ul>"
+        "<ul><li>blue<small>blue</small></li><li>red<small>red</small></li></ul>"
     );
     Ok(())
 }

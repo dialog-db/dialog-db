@@ -98,7 +98,7 @@ async fn it_answers_a_select_of_every_subject_by_folding_its_subscription() -> R
     assert_eq!(
         said,
         [
-            r#"(b:1 :board/view {:name "Home" :lists [{:name "To do"} {:name "Done"}]})"#,
+            r#"(b:1 :board/view {:name "Home" :lists [{:name "Done"} {:name "To do"}]})"#,
             r#"(b:2 :board/view {:name "Work" :lists []})"#,
         ]
     );
@@ -284,27 +284,35 @@ const TODOS: &str = r#"
 (concept :board/tags :the app.board/tags :as any)
 "#;
 
-/// A repeat over an entity and a value read of it is told apart by the
-/// entity alone, which determines the value: a change of the value sets
-/// it in the row, and nothing is said.
+/// A repeat whose row shows an entity and a value read of it is told apart by
+/// the entity alone, which determines the value: a change of the value sets
+/// it in the row, and nothing is said. A row that shows only the value is told
+/// apart by that.
 #[dialog_common::test]
 fn it_tells_a_repeat_apart_by_its_entity() -> Result<()> {
-    let mut analyzer = Analyzer::new()?;
-    checked(&mut analyzer, TODOS)?;
-    let titles = checked(
-        &mut analyzer,
-        "(rule (deduce (?b :board/titles {:titles [... (distinct {:title ?title})]}))
-           (?b :board/name _) (?t :todo/board ?b) (?t :todo/title ?title))",
-    )?;
-    assert!(
-        titles.diagnostics().is_empty(),
-        "{:?}",
-        titles.diagnostics()
-    );
-    let [Step::Shaped(shaped)] = titles.steps() else {
-        bail!("one shape: {:?}", titles.steps().len());
-    };
-    assert_eq!(shaped.parts[1].identity, ["t"]);
+    for (row, told) in [
+        ("{:id ?t :title ?title}", "t"),
+        ("{:title ?title}", "title"),
+    ] {
+        let mut analyzer = Analyzer::new()?;
+        checked(&mut analyzer, TODOS)?;
+        let titles = checked(
+            &mut analyzer,
+            &format!(
+                "(rule (deduce (?b :board/titles {{:titles [... (distinct {row})]}}))
+                   (?b :board/name _) (?t :todo/board ?b) (?t :todo/title ?title))"
+            ),
+        )?;
+        assert!(
+            titles.diagnostics().is_empty(),
+            "{:?}",
+            titles.diagnostics()
+        );
+        let [Step::Shaped(shaped)] = titles.steps() else {
+            bail!("one shape: {:?}", titles.steps().len());
+        };
+        assert_eq!(shaped.parts[1].identity, [told], "{row}");
+    }
     Ok(())
 }
 

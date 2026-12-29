@@ -7,7 +7,7 @@ use anyhow::{Context, Result, bail};
 use dialog_corpus::Value;
 use dialog_notation::apply::Writer;
 use dialog_notation::live::{Live, Standing};
-use dialog_notation::{Analyzer, Checked, Step, Syntax, answer, apply, check};
+use dialog_notation::{Analyzer, Checked, Step, Syntax, answer, apply, check, parse};
 use dialog_peer::helpers::{test_repo, test_session_with_peer};
 use dialog_repository::Branch;
 
@@ -173,27 +173,27 @@ const STORED: &[&[&str]] = &[
         "rule:HgGG6XNyJwg7K5uaZ16vbWoexCqXeGLojTyVW8Nr8q3J",
     ],
     &[
-        "rule:EborWS4VopW96NDo1NJdmmwRck8Ycczri8ZaQDQGCkCo",
-        "rule:FDaK5VimC184TuAdgP5qKW5cZZG1MJLTKXe8g5tWCxbr",
+        "rule:D85MpS3jtB3eFBXSCMnMByaMUA1vuxhwbWETnfdtSRUC",
+        "rule:Ga5DUPd8f3cvZtE9ban3keYwgMjVbsbsWXPpp4kGHxNg",
     ],
     &[
-        "rule:9jC2Xhi8NuAsUBNFS7HJvhzGzcUAMssUF4kdPuDgaEcK",
-        "rule:69wA7tKE1qRMGumB3i83pX7V1FxMCiPuWVXZXM4cj8T3",
+        "rule:A3zXQ5jzfVPgxasZUi6Bo2wFbskX6YGaCa7q7LxED1so",
+        "rule:H1sboEUeaqURBUtcCuWetJzp8pLyPdZD8tBpsUWfuoMV",
     ],
     &[
-        "rule:6N12B6meR6Rwey2ZvAgECsuRscAPhG375dqUVisPE5Ys",
-        "rule:Dc14C4kvA6ftWvuHB8dRQruJ7duUonTPsJzbhjePqWp2",
-        "rule:2NVdxiT2bFNnw5tpw8tkMbLPop8jKugoWQiqGGATLK7m",
+        "rule:HtK3Ffs5kPEGjr3Ee7UJyaYJH2gME67KB4DVYqtYGv7u",
+        "rule:2WZFMdpqGTCPfreScqQ1LLFKXHWvMH72G8b5jhLhYHQn",
+        "rule:8rXcLStN9aNzFZnnQ1nC1edXS9aPDeB2CPD9vftDgFME",
     ],
     &[
-        "rule:3pfMJ7taN5zgprdt4MqqqdHdZ58RHgYcNDQWpAQgiuE6",
-        "rule:Eb3kJR58VuYLSgwAnYaCobBWxfJWjjVPgVd48Swo9aVT",
-        "rule:AZWitx5P7MvFDMN6EWtntoaHerRZt3jMGB4x5vCC4zhU",
+        "rule:4GWtaGZt1VMMbmwgUzHVgZxadmz6LkUrr6ZiLesNEdNi",
+        "rule:B6i2cJi3cm2dptSBz3ZJ8YaP3NKQDtNgydvSRocvSjMJ",
+        "rule:73CioeGWtCKzzicdvqDRA3jhcJP8iiGoCgzTyXxdYuBx",
     ],
     &[
         "rule:5e411LWypN8MaGALP11fgedp98TZ9oDAnwdvQ5Hp8ah2",
-        "rule:joFLYttc3M64tGb3u7zzjmdamKVsJoDJQZkxJReoaqB",
-        "rule:85qsSRWp6jxsR3kgFmE6b4PrKSX7y7zed7miPz18oVyi",
+        "rule:7yUAVHRWSzRoPadgtk1Bxmhykk714nLiWMb9EB3899qV",
+        "rule:JkC4bfgrZdkTdSWekFAwcnaknttaSAt8xyqvn9H7TX1",
     ],
     &[
         "rule:5Eci24d5yahSDnDEyJ5UVFFGTmJ92EVWhhL4EtEnmTMY",
@@ -208,27 +208,27 @@ const STORED: &[&[&str]] = &[
         "rule:Ah9YkyAvwUMd1vavZWJpp71rpQgkwwDHmRhKT3gHcYnx",
     ],
     &[
-        "rule:A6MbraDXr2hQvyTy2L1Hsd8MxpBYpL32iDDJBgLf5Xgi",
-        "rule:3o9rsCZS4SJ52ctXGrtoGvpCymhqEc8dRqXdftWYaM9i",
+        "rule:41F527V6rT9yRtQ4LdmwEv7kwwx7Ks61gD3oFCpNW9qe",
+        "rule:6u3hKhjhQk6gRi4wYD9ZLLTsq73RD45msMHJVYYFEc77",
     ],
     &[
         "rule:Fdgpy8u1tpcRzSujAvPVgeSwoePpSwKZ87dnoQnx2GMT",
         "rule:3yUR48aQkTdrZd9AiymJ9qtYQgM6uxpkBw5soPvU3aDY",
     ],
     &[
-        "rule:A6MbraDXr2hQvyTy2L1Hsd8MxpBYpL32iDDJBgLf5Xgi",
-        "rule:3qFCiZHvDrMwvKdRbdHUQWTpwVJyfyCnXQBXZR1ruRpZ",
+        "rule:41F527V6rT9yRtQ4LdmwEv7kwwx7Ks61gD3oFCpNW9qe",
+        "rule:EAH1VVT1h8Te2bJWC8EVfJGiDaeNRvArwPhjaVoyresQ",
     ],
     &[
         "rule:3iBsecxCHfLmqAEgUdoAfVer9yS4zGXVAPYjCqkFDDqu",
-        "rule:EborWS4VopW96NDo1NJdmmwRck8Ycczri8ZaQDQGCkCo",
+        "rule:D85MpS3jtB3eFBXSCMnMByaMUA1vuxhwbWETnfdtSRUC",
         "rule:BNNCRNTSJ2FszG9bepfny97g4rNHNHo22P8zBzDLUY57",
-        "rule:DpGk388yZSkZi4pNwYyYqqoUD6iVLLzpbcs52pRe2rfc",
+        "rule:7jgC4eJQYSnLkTEd2beeiECRcK86yGBFYzdqweChFJNJ",
     ],
     &[
-        "rule:CuvDaCXCYQQnwrANcT92zC7SLD85xtq5NwUjLJX2zFbB",
-        "rule:EiCEkfYCMBZqhLHWC2JjsBP7K2HvfmBqTRnyswBmQzUr",
-        "rule:3e3V4geQpKmcGp3HkhG5PqxhDw8eQ1AXTdR9mCcyDEwp",
+        "rule:At8Xazyfp5vrFWE3KPyyr68GL3E8vKnMvBkssH6fZY6u",
+        "rule:BjGNRVAJKcgQoPcVc21HyQY2RA47d9tWcK2aGbfosg9G",
+        "rule:J9rrWKCWwv9sB2uSuCAydMDjDpcUC8bLcB3r57GnjF5N",
     ],
     &[
         "rule:CcDVi88zUHSyRCtbnzVpD5io89rbbQstdh2sfdo7DGg7",
@@ -241,14 +241,14 @@ const STORED: &[&[&str]] = &[
         "rule:GLg9kJ2zJ5neeTemFKmZGNru2HgRv8A17kf7iLGLgWr5",
     ],
     &[
-        "rule:9K3EzocJnTGWAoVuWd65RMmGq1nTa9KZsNiKHdzWRSsP",
-        "rule:4nMAxkCVCUJCzEWAbraZPQWCc6CBoxaRn67yetSj9ECJ",
-        "rule:2Zt2TLTTa9dktKAW1x74STYqGoxUY9PWrRHvUXTaciDu",
-        "rule:2WCedSUkRNP8DcS3JeYCkvJUjQ7kDZoGNmuKTP7VV3UU",
+        "rule:BtCBXqLhdMZQuhj63MrGQtN8B3qYg1cVZdVrNvh2XbVN",
+        "rule:A9WWLyHU2s2Zs6SrT28fXW6aWgyuiKG15BrzYsyqXfKB",
+        "rule:GvFyv7K18MJ4vz3drVqKCp8oYC3mPucJr8VxXqNzpKMJ",
+        "rule:Evfc5eB33Wo8EnCoG4cREM3jLePYnqSA8czipQQbFKjv",
     ],
     &[
-        "rule:8rPHj5kxLdNMrWcnn3Ud7zsEUoievWiaLEEdrwSCkUxa",
-        "rule:GQezNnK4ktkJ2S1Dv2zNEsmiPvVEPb6kKbTJ8qQ9Kjwx",
+        "rule:Fva2mmxGVrtimKDVVXHpmQbKSVmXKom8zWzZhq9WWFF9",
+        "rule:E4XXiFTJmCKLcx6drX7H8Lqz4iPuZsCGRzUKsW32GnHe",
     ],
     &[
         "rule:HizciP398Na38x6dMtgN6uHLm3Zmuy6MXWGkde69fLvV",
@@ -647,4 +647,278 @@ fn each(rows: &[Syntax]) -> Vec<String> {
         .collect();
     each.sort();
     each
+}
+
+/// A list written `... (distinct ROW)` holds each row once, by what the row
+/// shows and in the order of that, in the program that wrote it and in one
+/// that reads the branch, asked and live: of two things that show the same one
+/// may go and the row stays, and it goes with the last.
+#[dialog_common::test]
+async fn it_lists_each_equal_row_once() -> Result<()> {
+    const SELECT: &str = "(select (l:1 :list/shape {:x ?x}))";
+    const ITEM: &str =
+        "(?l :list/name _) (?i :item/list ?l) (?i :item/title ?t) (?i :item/price ?p)";
+    let facts = r#"
+        (assert (l:1 :list/name "Corner" :list/owner "Bob"))
+        (assert (l:2 :list/name "Corner" :list/owner "Ann"))
+        (assert (l:3 :list/name "Market" :list/owner "Ann"))
+        (assert (i:9 :item/list l:1 :item/title "Milk" :item/price 10))
+        (assert (i:2 :item/list l:1 :item/title "Milk" :item/price 3))
+        (assert (i:1 :item/list l:1 :item/title "Tea" :item/price 4))
+        (assert (i:4 :item/list l:2 :item/title "Milk" :item/price 3))
+        (assert (i:5 :item/list l:2 :item/title "Eggs" :item/price 3))"#;
+    let changes = [
+        // One of two of one title is called something else, and back.
+        r#"(assert (i:9 :item/title "Oats"))"#,
+        r#"(assert (i:9 :item/title "Milk"))"#,
+        // One of them goes, and then the last.
+        "(retract (i:9 :item/list l:1))",
+        "(retract (i:2 :item/list l:1))",
+    ];
+    // Beside each value what it is first, and after each change.
+    let cases = [
+        (
+            "[... (distinct ?t)]",
+            ITEM,
+            [
+                r#"["Milk" "Tea"]"#,
+                r#"["Milk" "Oats" "Tea"]"#,
+                r#"["Milk" "Tea"]"#,
+                r#"["Milk" "Tea"]"#,
+                r#"["Tea"]"#,
+            ],
+        ),
+        (
+            "[... (distinct {:text ?t})]",
+            ITEM,
+            [
+                r#"[{:text "Milk"} {:text "Tea"}]"#,
+                r#"[{:text "Milk"} {:text "Oats"} {:text "Tea"}]"#,
+                r#"[{:text "Milk"} {:text "Tea"}]"#,
+                r#"[{:text "Milk"} {:text "Tea"}]"#,
+                r#"[{:text "Tea"}]"#,
+            ],
+        ),
+        // Numbers by how great they are.
+        (
+            "[... (distinct ?p)]",
+            ITEM,
+            ["[3 4 10]", "[3 4 10]", "[3 4 10]", "[3 4]", "[4]"],
+        ),
+        (
+            "[... (distinct [?t ?p])]",
+            ITEM,
+            [
+                r#"[["Milk" 3] ["Milk" 10] ["Tea" 4]]"#,
+                r#"[["Milk" 3] ["Oats" 10] ["Tea" 4]]"#,
+                r#"[["Milk" 3] ["Milk" 10] ["Tea" 4]]"#,
+                r#"[["Milk" 3] ["Tea" 4]]"#,
+                r#"[["Tea" 4]]"#,
+            ],
+        ),
+        // A row that shows its item is one of the item.
+        (
+            "[... (distinct {:i ?i :text ?t})]",
+            ITEM,
+            [
+                r#"[{:i i:1 :text "Tea"} {:i i:2 :text "Milk"} {:i i:9 :text "Milk"}]"#,
+                r#"[{:i i:1 :text "Tea"} {:i i:2 :text "Milk"} {:i i:9 :text "Oats"}]"#,
+                r#"[{:i i:1 :text "Tea"} {:i i:2 :text "Milk"} {:i i:9 :text "Milk"}]"#,
+                r#"[{:i i:1 :text "Tea"} {:i i:2 :text "Milk"}]"#,
+                r#"[{:i i:1 :text "Tea"}]"#,
+            ],
+        ),
+        // As many as a count beside it says.
+        (
+            "[(count ?t) ... (distinct ?t)]",
+            ITEM,
+            [
+                r#"[2 "Milk" "Tea"]"#,
+                r#"[3 "Milk" "Oats" "Tea"]"#,
+                r#"[2 "Milk" "Tea"]"#,
+                r#"[2 "Milk" "Tea"]"#,
+                r#"[1 "Tea"]"#,
+            ],
+        ),
+        // Two shops of one name are one, with what either sells.
+        (
+            "[... (distinct {:shop ?n :by [... (distinct ?o)] :many (count ?i) :items [... (distinct ?t)]})]",
+            "(?l :list/name _) (?s :list/name ?n) (?s :list/owner ?o) (?i :item/list ?s) (?i :item/title ?t)",
+            [
+                r#"[{:shop "Corner" :by ["Ann" "Bob"] :many 5 :items ["Eggs" "Milk" "Tea"]} {:shop "Market" :by ["Ann"] :many 0 :items []}]"#,
+                r#"[{:shop "Corner" :by ["Ann" "Bob"] :many 5 :items ["Eggs" "Milk" "Oats" "Tea"]} {:shop "Market" :by ["Ann"] :many 0 :items []}]"#,
+                r#"[{:shop "Corner" :by ["Ann" "Bob"] :many 5 :items ["Eggs" "Milk" "Tea"]} {:shop "Market" :by ["Ann"] :many 0 :items []}]"#,
+                r#"[{:shop "Corner" :by ["Ann" "Bob"] :many 4 :items ["Eggs" "Milk" "Tea"]} {:shop "Market" :by ["Ann"] :many 0 :items []}]"#,
+                // The other shop sells milk still.
+                r#"[{:shop "Corner" :by ["Ann" "Bob"] :many 3 :items ["Eggs" "Milk" "Tea"]} {:shop "Market" :by ["Ann"] :many 0 :items []}]"#,
+            ],
+        ),
+    ];
+    let (env, peer) = test_session_with_peer().await;
+    let repo = test_repo(&env, &peer).await;
+    for (at, (value, premises, expected)) in cases.into_iter().enumerate() {
+        let branch = repo
+            .branch(format!("once{at}"))
+            .open()
+            .perform(&env)
+            .await?;
+        let mut author = Program::open(&branch, &env).await?;
+        author
+            .write(&format!(
+                "(rule (deduce (l:1 :list/shape {{:x {value}}})) {})",
+                premises.replace("?l", "l:1")
+            ))
+            .await?;
+        author.write(facts).await?;
+        let reader = Program::open(&branch, &env).await?;
+        let mut live = reader.keep(SELECT).await?;
+        let mut shown = Vec::new();
+        let written = |value: &str| -> Result<Vec<Value>> {
+            values(&parse(&format!("(l:1 :list/shape {{:x {value}}})"))?)
+        };
+        for (at, expected) in expected.iter().enumerate() {
+            let after = match at {
+                0 => "at first",
+                _ => changes[at - 1],
+            };
+            if at > 0 {
+                author.write(after).await?;
+            }
+            let expected = written(expected)?;
+            assert_eq!(author.ask(SELECT).await?, expected, "{value} {after}");
+            assert_eq!(reader.ask(SELECT).await?, expected, "{value} {after}");
+            // A program started now, as after a restart.
+            let started = Program::open(&branch, &env).await?;
+            assert_eq!(started.ask(SELECT).await?, expected, "{value} {after}");
+            if let Some(rows) = live.poll(&env).await? {
+                shown = rows;
+            }
+            assert_eq!(values(&shown)?, expected, "{value} live {after}");
+        }
+    }
+    Ok(())
+}
+
+/// The rows of the one list `answers` holds, each as text, in one order.
+fn listed(answers: &[Syntax]) -> Result<Vec<String>> {
+    let [Syntax::Application(_, answer)] = answers else {
+        bail!("one answer: {answers:?}");
+    };
+    let Some(Syntax::Map(fields)) = answer.items.last() else {
+        bail!("a record: {answers:?}");
+    };
+    let [(_, Syntax::Tuple(rows))] = fields.as_slice() else {
+        bail!("one list: {answers:?}");
+    };
+    let mut rows: Vec<String> = rows.iter().map(ToString::to_string).collect();
+    rows.sort();
+    Ok(rows)
+}
+
+/// A set of what another rule concludes, `... (distinct ?r)`, holds each of
+/// those values whole and once. Two shops of one name that sell other things
+/// are two, each with its own, and two that are equal to the last item one, in
+/// the program that wrote the rules as in any other, asked and live. So where
+/// the other rule counts too, and where a third rule holds the whole.
+#[dialog_common::test]
+async fn it_lists_each_value_of_another_rule_whole_and_once() -> Result<()> {
+    const FACTS: &str = r#"
+        (assert (l:1 :list/name "Corner")) (assert (l:2 :list/name "Corner"))
+        (assert (l:3 :list/name "Home")) (assert (l:4 :list/name "Home"))
+        (assert (i:1 :item/list l:1 :item/title "Milk"))
+        (assert (i:2 :item/list l:1 :item/title "Eggs"))
+        (assert (i:3 :item/list l:2 :item/title "Air"))"#;
+    // What is written, and then what stands beside each shop's name.
+    let steps = [
+        (
+            "",
+            vec![
+                ("Corner", vec!["Air"]),
+                ("Corner", vec!["Eggs", "Milk"]),
+                ("Home", vec![]),
+            ],
+        ),
+        // One of two equal ones gets an item, and loses it.
+        (
+            r#"(assert (i:4 :item/list l:4 :item/title "Tea"))"#,
+            vec![
+                ("Corner", vec!["Air"]),
+                ("Corner", vec!["Eggs", "Milk"]),
+                ("Home", vec![]),
+                ("Home", vec!["Tea"]),
+            ],
+        ),
+        (
+            "(retract (i:4 :item/list l:4))",
+            vec![
+                ("Corner", vec!["Air"]),
+                ("Corner", vec!["Eggs", "Milk"]),
+                ("Home", vec![]),
+            ],
+        ),
+        // The two others come to sell the same.
+        (
+            r#"(assert (i:1 :item/title "Air")) (retract (i:2 :item/list l:1))"#,
+            vec![("Corner", vec!["Air"]), ("Home", vec![])],
+        ),
+    ];
+    let (env, peer) = test_session_with_peer().await;
+    let repo = test_repo(&env, &peer).await;
+    for (at, counts) in [false, true].into_iter().enumerate() {
+        let branch = repo.branch(format!("whole{at}")).open().perform(&env);
+        let branch = branch.await?;
+        let mut author = Program::open(&branch, &env).await?;
+        let holds = match counts {
+            false => "[... (distinct ?t)]",
+            true => "(count ?t)",
+        };
+        for rule in [
+            "(concept :shop/shape :the app.shop/shape :as any)".to_string(),
+            format!(
+                "(rule (deduce (?l :shop/shape {{:items {holds} :shop ?n}}))
+                   (?l :list/name ?n) (?i :item/list ?l) (?i :item/title ?t))"
+            ),
+            "(rule (deduce (all:shops :list/shape {:rows [... (distinct ?r)]}))
+               (?l :shop/shape ?r))"
+                .into(),
+            "(rule (deduce (all:shops :list/read {:held ?v})) (all:shops :list/shape ?v))".into(),
+            FACTS.into(),
+        ] {
+            author.write(&rule).await?;
+        }
+        let reader = Program::open(&branch, &env).await?;
+        let select = "(select (all:shops :list/shape ?v))";
+        let mut kept = [
+            (author.keep(select).await?, vec![]),
+            (reader.keep(select).await?, vec![]),
+        ];
+        for (change, shops) in &steps {
+            author.write(change).await?;
+            let mut expected: Vec<String> = shops
+                .iter()
+                .map(|(name, items)| {
+                    let holds = match counts {
+                        false => format!("{items:?}").replace(',', ""),
+                        true => items.len().to_string(),
+                    };
+                    format!("{{:items {holds} :shop {name:?}}}")
+                })
+                .collect();
+            expected.sort();
+            // Two shops of one name and one item each are equal by their count.
+            expected.dedup();
+            let answered = author.rows(select).await?;
+            assert_eq!(listed(&answered)?, expected, "{change}");
+            assert_eq!(reader.rows(select).await?, answered, "{change}");
+            for (live, shown) in &mut kept {
+                if let Some(rows) = live.poll(&env).await? {
+                    *shown = rows;
+                }
+                assert_eq!(*shown, answered, "{change}, kept live");
+            }
+            let held = "(select (all:shops :list/read ?v))";
+            assert_eq!(author.ask(held).await?, reader.ask(held).await?, "{change}");
+        }
+    }
+    Ok(())
 }

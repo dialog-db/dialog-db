@@ -1191,7 +1191,7 @@ async fn it_stores_each_view_as_it_did() -> Result<()> {
         [item.as_str(), list.as_str()],
         [
             "rule:3qkTyHdumFFYZgdKBdznMbfkrri28h2EuDyPpPn5q3Fi",
-            "rule:GaBmYduAE821RgHKGSkesuUXpWSG3FWZxexWuMFcuqXK"
+            "rule:9mzNcgPdTgFwpBpKMpLdtzRstTnSWy6utw2Y9dFAc2XH"
         ],
         "{FORMAT}"
     );
@@ -1558,7 +1558,8 @@ async fn it_follows_a_view_through_every_sync() -> Result<()> {
         (title("Oat milk"), Did::Edited(1)),
         // The view of an item, which the list's places.
         (BOLD.to_string(), Did::Drawn),
-        (title("Rye"), Did::Edited(1)),
+        // It shows no item, only the name: another row stands for another name.
+        (title("Rye"), Did::Edited(2)),
         (HEADED.to_string(), Did::Drawn),
         // An item is on the page no more.
         (title("Bread"), Did::Nothing),

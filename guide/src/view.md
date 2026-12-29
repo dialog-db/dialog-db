@@ -82,6 +82,8 @@ Three things are new.
 
 **A handler can read what was typed.** The form's handler gives the command's `:shop` from the row and its `:name` from the event: `.currentTarget.elements.name.value` is the text in the field called `name`. A handler may read a short, fixed set of such paths, the value of a field among them, and any other is refused. A view is data that someone else's device may have written, and it cannot read a cookie. `:prevent-default true` keeps the browser from sending the form anywhere.
 
+**`distinct` is a set.** Each row is there once, by what it shows, and the rows stand in the order of that. In `[:ul ... (distinct [:li ?name])]` two items called "Milk" are one line, which goes when the last of them does. The rows here send their item from a button, so two of one name are two lines, and each stays the same element when its item is called something else. It is the same around a list inside a row: two shops called "Corner" are one row with the items of both. To keep them apart, show the shop itself in the row, or place a view of the shop, `... (distinct ?card)`: each card has the items of its own shop. (Such cards have one limit: two that are alike to the last item are drawn twice.) For another order, name what to order by: `... {?name ?row}`.
+
 The page is the shops, spread the same way:
 
 ```clj
@@ -199,7 +201,7 @@ So far there is one phone and one person. The next chapter brings in Alice.
 |---|---|
 | `(view/html (?e :name MARKUP) condition…)` | A rule whose fact holds markup, checked as HTML, under `:html` |
 | `[:tag {attributes} inside…]` | An element. The record of attributes may be left out |
-| `... (distinct ?x)` in markup | Every `?x` the conditions give, one after another |
+| `... (distinct ?x)` in markup | Every `?x` the conditions give, each once, one after another |
 | `(?e :name {:html ?x})` as a condition | The markup of another view |
 | `:onclick (:command! {…})` | When the event happens, invoke the command, built from this row |
 | `:onsubmit {:assert (:command! {…}) :prevent-default true}` | The same, and keep the browser from doing what it would |
