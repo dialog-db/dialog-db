@@ -104,7 +104,8 @@ pub fn said(row: &dialog_notation::Syntax) -> String {
                     .iter()
                     .map(|(key, value)| (key.clone(), ordered(value)))
                     .collect();
-                entries.sort_by_key(|(key, _)| key.to_string());
+                // One named as a type, `:any`, is written with its colon alone.
+                entries.sort_by_key(|(key, _)| key.to_string().replace(':', ""));
                 Syntax::Map(entries)
             }
             Syntax::Tuple(items) => Syntax::Tuple(items.iter().map(ordered).collect()),
