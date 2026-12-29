@@ -9,7 +9,7 @@
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::{Context as _, Result};
-use dialog_capability::identity::{Fields, READS_UP_TO};
+use dialog_capability::identity::{Fields, MINTS};
 use dialog_common::Blake3Hash as NodeHash;
 use dialog_corpus::history::{
     Edition, History as _, Origin, RECORD_SIGNING_DOMAIN, Region, TreeHistory, Version, Watermark,
@@ -742,7 +742,7 @@ async fn mended_head_awaits_migration<S: PeerSpace, F: AsyncFn() -> Result<Disk<
         us.pull(1).await?;
         let mended = us.head()?;
         assert_ne!(mended.version(), older, "{case}: a head was minted");
-        assert_eq!(mended.format.level()?, READS_UP_TO, "{case}: by us");
+        assert_eq!(mended.format.level()?, MINTS, "{case}: by us");
         us.is_sound_to_read(&case).await?;
         assert!(us.branch.needs_migration(&us.session).await?, "{case}");
         let refused = us
