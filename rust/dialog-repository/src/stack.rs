@@ -1052,6 +1052,12 @@ mod withdrawn_layers_tests;
 mod layer_change_tests;
 
 #[cfg(test)]
+mod derived_entry_tests;
+
+#[cfg(test)]
+mod own_layer_tests;
+
+#[cfg(test)]
 mod typed_write_tests;
 #[cfg(test)]
 mod written_through_tests;
