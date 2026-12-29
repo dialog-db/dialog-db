@@ -14,6 +14,28 @@ says how to cut a release.
 
 ## Unreleased
 
+### Breaking: a rule to install comes with its definition
+
+[#PRNO](https://github.com/dialog-db/dialog-db/pull/PRNO), for [#1664](https://github.com/dialog-db/dialog-db/issues/1664).
+
+The notation makes the `Definition` of a rule from what its author wrote, and gives
+it beside the rule the engine runs. Until now a definition could only be read back
+from the engine's rule, with the names and types the compile had put in.
+
+What this changes for you:
+
+- `Step::Deduce` and `Step::Induce` hold a `Defined`: `rule`, the engine's, and
+  `definition`. It derefs to the engine's rule. Where you moved or cloned that out
+  of its box, take `rule.rule`. `Shaped::stored` holds the same.
+- A definition says a type once. A write of a variable that a fact of the rule
+  gives its type does not say the type again, so the two spellings are one
+  definition. A `distinct` in a write is always picked by `claim-one`.
+
+Compatibility and migration: nothing stored changes, since no rule is named by its
+definition yet.
+
+Why: a rule is to be named by what was written, and shown as that.
+
 ### A rule that adds to a number it reads gets a warning
 
 [#2377](https://github.com/dialog-db/dialog-db/pull/2377), for [#2184](https://github.com/dialog-db/dialog-db/issues/2184).
