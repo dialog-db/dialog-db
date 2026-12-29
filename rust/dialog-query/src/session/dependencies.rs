@@ -4617,23 +4617,24 @@ mod tests {
             vec![read, beside]
         };
         // By the two entries the rule that asks is of no cycle, and stays. By the
-        // whole collection `x` reads itself, whatever derives `y`, and the entry
-        // of the rule that asks.
-        for (back, needs) in [
-            (entry(text("y")), &[][..]),
-            (entry(var("any")), &[2usize, 3][..]),
-        ] {
+        // whole collection `x` reads the entry of the rule that asks, which is on
+        // the cycle then: with what derives `y` where it asks `y`, and without
+        // it where it asks `x`.
+        for (back, whole) in [(entry(text("y")), false), (entry(var("any")), true)] {
             let back = concluding(text("x"), vec![back]);
-            for (what, asks) in [
+            for (what, asks, needs) in [
                 (
                     "an entry of its own, deduced",
                     concluding(text("z"), vec![deduced("app.list/x")]),
+                    &[2usize, 3][..],
                 ),
                 (
                     "an entry of its own, cause",
                     concluding(text("z"), of_cause("app.list/y")),
+                    &[1, 2, 3],
                 ),
             ] {
+                let needs = if whole { needs } else { &[] };
                 let rules = [&base, &on, &back, &asks];
                 for order in orders(rules.len()) {
                     let program: Vec<DeductiveRule> =
