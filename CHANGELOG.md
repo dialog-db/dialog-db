@@ -14,47 +14,31 @@ says how to cut a release.
 
 ## Unreleased
 
-### Breaking: a list of rows inside a list stays a list
+### In a loop of rules, a head that names a type concludes that type alone
 
-[#2428](https://github.com/dialog-db/dialog-db/pull/2428), for [#2420](https://github.com/dialog-db/dialog-db/issues/2420).
+[#2427](https://github.com/dialog-db/dialog-db/pull/2427), for [#2334](https://github.com/dialog-db/dialog-db/issues/2334).
 
-```clj
-(rule (deduce (?shop :shop/line [?name [... (distinct ?item)]]))
-  (?shop :shop/name ?name) (?i :item/shop ?shop) (?i :item/name ?item))
-
-(select (?shop :shop/line ?line))
-```
-
-answers `["Market" ["Milk" "Rye"]]`, as it is written. It answered
-`["Market" "Milk" "Rye"]`, which is `[?name ... (distinct ?item)]`.
+A rule that writes `p/a` as an `integer:` from a read of `p/c` that names no
+type hands on the integers of `p/c`. Where `p/c` is in turn made of `p/a`, it
+handed on the texts as well.
 
 What this changes for you:
 
-- Write `... ROW` in the list itself where the rows are to be its items. That is
-  how an element of a page takes its children, and under `:html` a list of rows
-  inside an element is refused, as before. An element kept under another name is a
-  list like any other: `[:ul [... (distinct [:li ?n])]]` in a `:shop/all` is
-  `[:ul [[:li "Milk"]]]`.
-- Rows with nothing in them are an empty list. A shop with no items gives
-  `["Empty" []]`, where it gave `["Empty"]`.
-- `[?name [... (distinct ?item)] (option ?note)]` gives `["Corner" ["Eggs"]]` for
-  a shop with no note, which had no list.
-- `... PATTERN` that marks a part `(option ?x)`, as in
-  `(?b :board/lines [... [?item (option ?note)]])`, is refused in what a select or
-  a rule reads, with `CollectedError::MemberMissing`. It lost every list with an
-  item without that part, and said nothing. The error says how to read the items
-  one at a time, `(?all collection-member [?item (option ?note)])`. The item
-  itself is always there, and `[... (option ?x)]` is `[... ?x]`, as before.
+- A read of such a relation no longer answers values that the rule's head
+  cannot conclude. A live query does not either.
+- Of a relation of one value the answer was another value: `3`, the newest of
+  `p/c`, where the head takes texts. Now it is the newest text, as it is outside
+  a loop.
+- It takes rules that lead back to themselves, a head that names a type, and a
+  read of the loop that names none. A rule in the notation names the type at the
+  read, and answers as before.
 
-Why: what a rule builds is what its author wrote, and a row is not left out
-without a word.
+Why: a premise is read as the type that the whole rule gives its variable, and
+one that reads the loop itself was read as it was written.
 
-#### Compatibility and migration
-
-- Nothing is rewritten. A rule with a list of rows inside a list is stored as
-  another rule than before. The stored one runs on and gives the flat list, so
-  uninstall it when you submit its text again. An older release reads the new one.
-- A stored rule that reads by such a `... PATTERN` runs as before.
+Compatibility and migration: nothing stored changes. A stored rule of this kind,
+your own or a peer's, answers right from the upgrade on, without being written
+again. 0.5.0 answers it with the values too many.
 
 ### A command invoked again after another one is the one that holds
 
@@ -431,6 +415,48 @@ said so. The mark says it, as it does in a condition, a record and a head.
   and its form is kept beside the rule as it is now written. One that marks text, an
   attribute or a handler is stored as other rules than before.
 - Facts are not touched.
+
+### Breaking: a list of rows inside a list stays a list
+
+[#2428](https://github.com/dialog-db/dialog-db/pull/2428), for [#2420](https://github.com/dialog-db/dialog-db/issues/2420).
+
+```clj
+(rule (deduce (?shop :shop/line [?name [... (distinct ?item)]]))
+  (?shop :shop/name ?name) (?i :item/shop ?shop) (?i :item/name ?item))
+
+(select (?shop :shop/line ?line))
+```
+
+answers `["Market" ["Milk" "Rye"]]`, as it is written. It answered
+`["Market" "Milk" "Rye"]`, which is `[?name ... (distinct ?item)]`.
+
+What this changes for you:
+
+- Write `... ROW` in the list itself where the rows are to be its items. That is
+  how an element of a page takes its children, and under `:html` a list of rows
+  inside an element is refused, as before. An element kept under another name is a
+  list like any other: `[:ul [... (distinct [:li ?n])]]` in a `:shop/all` is
+  `[:ul [[:li "Milk"]]]`.
+- Rows with nothing in them are an empty list. A shop with no items gives
+  `["Empty" []]`, where it gave `["Empty"]`.
+- `[?name [... (distinct ?item)] (option ?note)]` gives `["Corner" ["Eggs"]]` for
+  a shop with no note, which had no list.
+- `... PATTERN` that marks a part `(option ?x)`, as in
+  `(?b :board/lines [... [?item (option ?note)]])`, is refused in what a select or
+  a rule reads, with `CollectedError::MemberMissing`. It lost every list with an
+  item without that part, and said nothing. The error says how to read the items
+  one at a time, `(?all collection-member [?item (option ?note)])`. The item
+  itself is always there, and `[... (option ?x)]` is `[... ?x]`, as before.
+
+Why: what a rule builds is what its author wrote, and a row is not left out
+without a word.
+
+#### Compatibility and migration
+
+- Nothing is rewritten. A rule with a list of rows inside a list is stored as
+  another rule than before. The stored one runs on and gives the flat list, so
+  uninstall it when you submit its text again. An older release reads the new one.
+- A stored rule that reads by such a `... PATTERN` runs as before.
 
 ### A concept that may have no value says so on every device
 
@@ -2672,6 +2698,39 @@ Why: no rule a peer can write may stop a replica from working.
 #### Compatibility and migration
 
 - Nothing stored is rewritten, and no rule changes its identity.
+
+### Breaking: a number written with its type is held to the claim, as the bare number is
+
+[#2357](https://github.com/dialog-db/dialog-db/pull/2357), for [#2204](https://github.com/dialog-db/dialog-db/issues/2204).
+
+`(natural 1)`, a number written with its type, is taken into a claim where the
+bare `1` is, and refused where that is refused. It was taken into a claim of
+any type when written by the relation's own name. In the primitive form it was
+refused wherever its type was not the claim's.
+
+What this changes for you:
+
+- `(assert (c:1 :c/v (natural 1)))` into a `text`, a `boolean`, an `entity`, a
+  `keyword` or a listing is refused, and so are `(integer -1)` into a `natural`,
+  `(natural 300)` into a `natural8` and `(float 1.5)` into a `natural`. Each was
+  stored. A read by the claim found nothing, or gave `1` for the `1.5`.
+- A read is held to the claim too: `(select (?e :c/v (float 1.5)))` of a
+  `natural` is refused as the bare `1.5` is, in a rule and under `unless` as
+  well. It was accepted. To find what was stored wrongly, claim the relation by
+  another name `:as any` and read it by that.
+- In the primitive form `(natural 1)` into a `float` or a `natural8`, and
+  `(integer 1)` into a `natural`, are taken. So a rule that is taken is taken in
+  the form it is stored in.
+- Of a name claimed for several types, the claim that takes the number is the
+  one that is written, as for the bare number.
+
+Why: what a check accepts has to be found afterwards, and to be the value that
+was written.
+
+#### Compatibility and migration
+
+- Nothing is rewritten. A fact written so before stays as it is stored: a
+  number in a claim of text is still found by no read of that claim.
 
 ### Breaking: what is said of a use of a macro is stored
 
