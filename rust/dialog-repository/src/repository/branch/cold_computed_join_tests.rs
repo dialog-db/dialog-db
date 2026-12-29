@@ -175,7 +175,7 @@ async fn rounds(things: usize, rules: &[DeduceDescriptor]) -> Result<Vec<(Vec<us
             .perform(&env)
             .await?
             .context("the replica adopts the head")?;
-        let env = env.on_demand();
+        let env = env.on_demand().await;
         let predicate: ConceptDescriptor = serde_json::from_value(json!({
             "with": { "x": { "the": format!("r{at}/v"), "cardinality": "many" } }
         }))?;
