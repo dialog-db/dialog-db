@@ -1,0 +1,90 @@
+b2404	ring 200	ring n=200 premises=201 0.026s rule:9N3qJPqYJTBtx4br8NYcumJLiFh4gkXwumWdKZWL3WjB VmHWM:	   13564 kB
+b2404-base	ring 200	ring n=200 premises=201 0.177s rule:6iKpK1Kvt9PGHE7bTtqp7zW5khcLPX5buqnqHG7EQPkk VmHWM:	   13944 kB
+b2404	ring 1000	ring n=1000 premises=1001 0.168s rule:2BeqeXFs6Xi7oKUiBCs5kZXUVdbDVF33NssRw4oJE3sK VmHWM:	   25276 kB
+b2404-base	ring 1000	ring n=1000 premises=1001 3.636s rule:6zXXygCX1NYJVHfFPqz6HXxACdq77Yi22xGY63zKBFpB VmHWM:	   29872 kB
+b2404	ring2 500	ring2 n=500 premises=1001 0.145s rule:4DcU4qj3x4E5GbtST8tu95AQbe6G1EYpDouUokEJ2ed3 VmHWM:	   22888 kB
+b2404-base	ring2 500	ring2 n=500 premises=1001 2.218s rule:3maDgk5HggPbnwcadJEoYqWKtpbTTYJwzRkSrUWYJi66 VmHWM:	   27996 kB
+b2404	chain 1000	chain n=1000 premises=1000 1.454s rule:CB5e9cYQBjYQRPn1QhD4peKSZwWx61WN4Bg1eNyps3bt VmHWM:	   25228 kB
+b2404-base	chain 1000	chain n=1000 premises=1000 1.506s rule:CB5e9cYQBjYQRPn1QhD4peKSZwWx61WN4Bg1eNyps3bt VmHWM:	   24696 kB
+b2404	rings6 600	rings6 n=600 premises=601 0.120s rule:5Ep1kYfNX3YUHaw1tnFt4h3rb7fpPWmLmhoTxWp33jqV VmHWM:	   19252 kB
+b2404-base	rings6 600	rings6 n=600 premises=601 15.671s rule:EwWte1KmqEQaHBdznsxJUP4niKSxzTN68iJtJq2tphxg VmHWM:	   22756 kB
+b2404	complete 24	complete n=24 premises=553 0.089s rule:6aiNJ4MwhebjJkp8pArjPz7BNVUNHTV6jwkVW2a4jVmx VmHWM:	   16692 kB
+b2404-base	complete 24	complete n=24 premises=553 0.494s rule:8QQnhg43UD8EBDUYwHjTZCmWP6EQHEuB4YmtzxvDtHQL VmHWM:	   18436 kB
+b2404	complete 40	complete n=40 premises=1561 0.173s rule:F4GXwE9hSaccfAm2YYt8qjZWfmcFKmWjn5TddRKFB9sS VmHWM:	   27740 kB
+b2404-base	complete 40	complete n=40 premises=1561 3.461s rule:FH8G3HwZ2Ur68dbYPzwXKfwA8oxozKVWG96kk5jwdJo4 VmHWM:	   35528 kB
+b2404	bipartite 20	bipartite n=20 premises=401 0.044s rule:Dkcr51r92792EJtBR3y5BHtijYG7aaPZb8MiPRwBvgX5 VmHWM:	   14532 kB
+b2404-base	bipartite 20	bipartite n=20 premises=401 0.846s rule:J6C8hDcoqf1nzcLe76FEFVmMGegfPQL5LN6TvTN7ovfY VmHWM:	   17056 kB
+b2404	bipartite 40	bipartite n=40 premises=1601 0.150s rule:GYtSdmcrzsZ11WPzwfaa2D6NpLzYtYbb9NcQ4GzDjcNc VmHWM:	   28128 kB
+b2404-base	bipartite 40	bipartite n=40 premises=1601 12.291s rule:CdVp5y7WjWtXx9XkrjZXRCfwTZMzYU4bDg7A8kh45J1G VmHWM:	   38876 kB
+b2404	pairs 500	pairs n=500 premises=501 0.012s rule:TWSWM79xXAf8mTiFuq5uLPHbhKPbW8XE8jjNFiDAz9r VmHWM:	   15896 kB
+b2404-base	pairs 500	pairs n=500 premises=501 0.014s rule:TWSWM79xXAf8mTiFuq5uLPHbhKPbW8XE8jjNFiDAz9r VmHWM:	   15352 kB
+b2404	grid 100	grid n=100 premises=401 0.067s rule:xGGkpiGjjaG7gcHxRnZ8D3AUhvoqo1hmWJ6GELhKCP2 VmHWM:	   15240 kB
+b2404-base	grid 100	grid n=100 premises=401 0.208s rule:124vgBTnfa5Ee6Ytq16vJ28mm2m5K94wtEQFL8xvgPKL VmHWM:	   16788 kB
+b2404	grid 400	grid n=400 premises=1601 0.299s rule:DxyCL95Q55JxXzHYM1HXeH7SFHt7gn8oVaQe59MRTedR VmHWM:	   28980 kB
+b2404-base	grid 400	grid n=400 premises=1601 0.664s rule:5urRKLx9Yv6YooJYhA6qCMvWkAZozBHP7AeY2Fnph86H VmHWM:	   37536 kB
+b2404	rook 64	rook n=64 premises=897 0.213s rule:G7U76bsyUBVCsKAzUFRJRd1ARaFFFsaz49XnimGovAj8 VmHWM:	   20376 kB
+b2404-base	rook 64	rook n=64 premises=897 0.495s rule:DDh9mDWkLAbhtyRK3ksrxymQyH1a3N7mdVUaLFaD1D7k VmHWM:	   24736 kB
+b2404	rook 100	rook n=100 premises=1801 0.561s rule:EZbfYB3UrVCa31sM3GHrP6LGkKGtZk6nqs2UMT1qthW8 VmHWM:	   30244 kB
+b2404-base	rook 100	rook n=100 premises=1801 1.629s rule:EwEfi3jaNrY25MLnucrvPmo6EnrB2p6SGFCRHuZbMzrj VmHWM:	   39260 kB
+b2404	paley 61	paley n=61 premises=1831 0.276s rule:4iZTKBuCbUywonbkN637tavhjXxUL2VHKK5rCKmqLRU3 VmHWM:	   30596 kB
+b2404-base	paley 61	paley n=61 premises=1831 0.361s rule:6pzJXvboona9PjHez6UrENqi9CG1P7ibG3gfLbbnqK4W VmHWM:	   39552 kB
+b2404	paley 101	paley n=101 premises=5051 0.755s rule:8QQ88bdKVhqsS2jWpcEBhw2yWmHiZkkWx3Y5aGJ8yoQo VmHWM:	   65728 kB
+b2404-base	paley 101	paley n=101 premises=5051 1.090s rule:HdxLcgSZWqTfY2thJDViwLfq39xZ1PcExBsJTZUxvoYm VmHWM:	   93416 kB
+b2404	tournament 59	tournament n=59 premises=1712 0.186s rule:7tJHGiUaEgHryUH1qfRnvj1Sdnvu8UWxDQPSwtD4LT9s VmHWM:	   29240 kB
+b2404-base	tournament 59	tournament n=59 premises=1712 0.318s rule:HwjZZtnHQQE81hV1i79v7sW9mbzNPmfBtkrHt3DvSWfW VmHWM:	   37796 kB
+b2404	latin 64	latin n=64 premises=1345 0.268s rule:B5bUL4yxsSuVHzLet8BEfazJRkmLuRg2GEbNuUz4nNjb VmHWM:	   25228 kB
+b2404-base	latin 64	latin n=64 premises=1345 0.503s rule:8tjj7JU5Z2BCgXzt3SRne5DjhwFj3cijyRGSB4pehppJ VmHWM:	   35108 kB
+b2404	latin 100	latin n=100 premises=2701 0.850s rule:9AQ5ba7WZp2UTXQUoyTseTfU6vgcbcgpKR5nr372vyz5 VmHWM:	   40276 kB
+b2404-base	latin 100	latin n=100 premises=2701 1.437s rule:E9z3dBZKhuB7wfooZEoGRkRcBvBAfYQHp8Tt7upj6rH4 VmHWM:	   65792 kB
+b2404	cubic 200	cubic n=200 premises=601 1.221s rule:HJrVv7XvXVtQboxo3v9L8MpLdR2eynU1gWueqnCTVfJv VmHWM:	   18348 kB
+b2404-base	cubic 200	cubic n=200 premises=601 3.156s rule:4XHZg4ny17EkY6GH7YLcJjsnZn2EkftH4nLwfhnJCsd1 VmHWM:	   99908 kB
+b2404	cubic 600	cubic n=600 premises=1801 11.877s rule:5ppjAjZwH5LG7LiS4GdAbNwGMxjN92tr7LXwuLwouDX1 VmHWM:	   36396 kB
+b2404-base	cubic 600	cubic n=600 premises=1801 39.464s rule:YTzWFt6dBgQQHubQL11Fw1eE7shoQjiXQxE89kCNcoC VmHWM:	  749952 kB
+b2404	cubics 800	cubics n=800 premises=2401 0.334s rule:42sJgD9fEkYxDQEwwKXGn5HG1LmjUxzg6e8RTMoEmEga VmHWM:	   38676 kB
+b2404-base	cubics 800	cubics n=800 premises=2401 44.002s REFUSED The rule's variables are too symmetric to name canonically: telling
+b2404	cube 128	cube n=128 premises=897 0.191s rule:8LqufuKaJw55HQgBhpTFZyCUWje81R1LQos532GD34he VmHWM:	   20144 kB
+b2404-base	cube 128	cube n=128 premises=897 0.488s rule:8peheMivgMQSWWp5Wq4ghbFQDowKcXLeVekxrKZQAHJQ VmHWM:	   24848 kB
+b2404	cube 512	cube n=512 premises=4609 2.207s rule:BbiLvRSAJKLNkSwyQCfP4ZASCPPQQbTEJEiydnEUeHoK VmHWM:	   62636 kB
+b2404-base	cube 512	cube n=512 premises=4609 5.618s rule:HeC5gtPw2Gy9rGsgau2CWUaRTx4HTgadrnQCfY8gy95K VmHWM:	   88488 kB
+b2404	cficubic 12	cficubic n=12 premises=217 0.182s rule:D4ZVS1Dq3ZQsix4FXjiFfZ2oYSwvs8WVDKu7MzjwZB6W VmHWM:	   13456 kB
+b2404-base	cficubic 12	cficubic n=12 premises=217 0.532s rule:6KonrjU6bbrqhQ51vuW6EQ1YhZrTJKVmPMgPwnAZ42R2 VmHWM:	   16744 kB
+b2404	cficubic 20	cficubic n=20 premises=361 1.272s rule:4JsYpudPL7ubL13GzDD1A3mz6PterZ1jFwaREEq8UDPg VmHWM:	   15924 kB
+b2404-base	cficubic 20	cficubic n=20 premises=361 4.425s rule:9yBVmLNzCsEbQ6FGD7ummKXYSebivfKX9XbpuMzzSRue VmHWM:	   34028 kB
+b2404	cficubic 26	cficubic n=26 premises=469 3.460s rule:2iXCKnSmY3ZJJJ3YoPtNSBgTxEucxcYX9zSQVsYTS3Ds VmHWM:	   18048 kB
+b2404-base	cficubic 26	cficubic n=26 premises=469 9.285s rule:Es8HYYA3UMLvR1FQjaNxNQbA7Ewvo5ZQSM8bkihsGqVy VmHWM:	   50424 kB
+b2404	cficubic 40	cficubic n=40 premises=721 2.914s REFUSED The rule's variables are too symmetric to name canonically: telling 
+b2404-base	cficubic 40	over 45 s
+b2404	plane 3	plane n=3 premises=53 0.016s rule:4EruaDyAGLQgSugxUJphLJR4mX2cP6gABZSiWC2mvgaE VmHWM:	   11228 kB
+b2404-base	plane 3	plane n=3 premises=53 0.029s rule:68aoFRF5SYKDfEQmdtsuzBz76mv7fw36WqhrfCk1b8QL VmHWM:	   11080 kB
+b2404	plane 5	plane n=5 premises=187 0.234s rule:66aVVoMKuyWKoqRfH9NgtRubEHQpEXLopAs3P1JsKYF4 VmHWM:	   13152 kB
+b2404-base	plane 5	plane n=5 premises=187 0.097s rule:BpggYYbXrX6x9rLmdWV9vJA71HMYKP7xPJbifFPza7rc VmHWM:	   13200 kB
+b2404	plane 7	plane n=7 premises=457 2.026s REFUSED The rule's variables are too symmetric to name canonically: telling them
+b2404-base	plane 7	plane n=7 premises=457 0.397s rule:CMXs6VqTzAVddqKcRnPGtWMkAeYpR8QR4JKd5XxAXLtF VmHWM:	   18196 kB
+b2404	multipede 10	multipede n=10 premises=161 0.018s rule:AWHCNa3wZqcJcchB154jyhWjYxKTUCZSHvGk4AjmbbKc VmHWM:	   12532 kB
+b2404-base	multipede 10	multipede n=10 premises=161 0.041s rule:BaYTRzE59MAxSVvisVLLViVxjeXpLyxBkQ8rQpQ2FCfM VmHWM:	   12948 kB
+b2404	multipede 20	multipede n=20 premises=321 0.056s rule:EhoooEQWzq18gUMr3eU5ZnRz4ktPAEFj1pzHe7adzSjp VmHWM:	   14456 kB
+b2404-base	multipede 20	multipede n=20 premises=321 0.212s rule:3EA2KDyxBMMurRKYtZ4Z1HpPsMhWApuuH27Rqspc1wE1 VmHWM:	   16956 kB
+b2404	multipede 40	multipede n=40 premises=641 0.222s rule:2xnFTzL8pMcAs2tKDbo1BsWQbNHo7VuWDDv9uaLCvB4k VmHWM:	   18532 kB
+b2404-base	multipede 40	multipede n=40 premises=641 1.121s rule:3dxwJscq9jBBCtNPHR8b86aXfRB68YZbKSjzcss2X9rr VmHWM:	   41116 kB
+b2404	multipede 80	multipede n=80 premises=1281 3.561s rule:FusnUtazoj1o2852JHBSLo7iy9zp2BkZFRKMgC2zxnnW VmHWM:	   29444 kB
+b2404-base	multipede 80	over 45 s
+b2404	petersens 40	petersens n=40 premises=1201 0.220s rule:5e83iy782jAyPuqVV8nimCB2SUBZLN54mF1FqvrBfSNr VmHWM:	   24580 kB
+b2404-base	petersens 40	petersens n=40 premises=1201 38.214s rule:AAZNKipDAD2oQb38grMaFMKPCAPunT2h1tLefuNtKeeu VmHWM:	   26888 kB
+b2404	ringsof 30	ringsof n=30 premises=463 0.042s rule:Cd1FoMsWAi1AmhuAe6gNF9vvEHSacBVEB54PfZneun1M VmHWM:	   17556 kB
+b2404-base	ringsof 30	ringsof n=30 premises=463 12.423s REFUSED The rule's variables are too symmetric to name canonically: telling 
+b2404	alike 1000	alike n=1000 premises=2001 0.239s rule:4x2e22t9KbTGBURMceico6yVVsgKzuYM4AMsLce7dKdM VmHWM:	   33820 kB
+b2404-base	alike 1000	alike n=1000 premises=2001 1.465s rule:9GA1KxtBzKBgGVFqXWGgWpNL6CudXWuUKUPPJcUs5njM VmHWM:	  102984 kB
+b2404	set 200	set n=200 premises=201 0.027s rule:HqepxdNiqQ3YUozGV8PoBrJ61um1VY7dJwrGPK6bG5Rd VmHWM:	   13800 kB
+b2404-base	set 200	set n=200 premises=201 44.786s rule:8QowBKk7ZiyzHBNg4UqXNGKj9ACTueqqZdNggpZ4oiZW VmHWM:	  246380 kB
+b2404	set 1000	set n=1000 premises=1001 0.329s rule:BHEtvXPcukZPVgAyZq8y5hbuNjm97u7MqNPZFdLKF7pu VmHWM:	   26164 kB
+b2404-base	set 1000	over 45 s
+b2404	setring 100	setring n=100 premises=101 0.017s rule:5hSNwaPuANSjwXZeTvgTLgagRkaSwLNUvESNT4gbEtif VmHWM:	   12756 kB
+b2404-base	setring 100	setring n=100 premises=101 3.671s REFUSED The rule's variables are too symmetric to name canonically: telling 
+b2404	setring 300	setring n=300 premises=301 0.065s rule:62HUTTLifwBqrjzw3AuWodhWVhpDwvNVXY65z2EAp53R VmHWM:	   16780 kB
+b2404-base	setring 300	setring n=300 premises=301 34.468s REFUSED The rule's variables are too symmetric to name canonically: telling
+b2404	fields 60	fields n=60 premises=62 0.008s rule:EfVcojg79Nm7Kx6UZQ7VZJFhjfvHVaLQpLS8TyMcagDe VmHWM:	   11652 kB
+b2404-base	fields 60	fields n=60 premises=62 0.502s rule:CtD1qnteMWWyGBvnJBUHMcirZdvniWUdTEbmXeDmdnKv VmHWM:	   11580 kB
+b2404	fields 200	fields n=200 premises=202 0.023s rule:92MYhfX8T8B5Xw45xxEenp9vBUTBxPrN2dqJ9zk9dFZM VmHWM:	   13800 kB
+b2404-base	fields 200	over 45 s
+b2404	quotients 1000	quotients n=1000 premises=2002 0.348s rule:EjLdkzzwoNAv9tmC8kFdL8tfUuyaJtCCJGjeQuTTqMCW VmHWM:	   36576 kB
+b2404-base	quotients 1000	quotients n=1000 premises=2002 5.574s rule:ADH2pfny3ENSA4rxYSwrs9EvcHN642WzFWZwEAkSPVp4 VmHWM:	  182388 kB

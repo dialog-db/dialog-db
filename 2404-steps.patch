@@ -1,0 +1,16 @@
+diff --git a/rust/dialog-query/src/rule/canonical/numbering.rs b/rust/dialog-query/src/rule/canonical/numbering.rs
+index 186c44b3..2c3d23bc 100644
+--- a/rust/dialog-query/src/rule/canonical/numbering.rs
++++ b/rust/dialog-query/src/rule/canonical/numbering.rs
+@@ -37,7 +37,10 @@ use super::{Atom, Colour, Occurrences, absorb, begin, hash, hash_all};
+ /// counted from the parts it met, each once, which no writing of the rule
+ /// changes, so a rule is given up in every writing or in none.
+ pub fn labelling(locals: &[String], atoms: &[Atom]) -> Option<Vec<String>> {
+-    numbered(locals, atoms, SEARCH_BOUND).0
++    let bound = std::env::var("BOUND").ok().and_then(|it| it.parse().ok()).unwrap_or(SEARCH_BOUND);
++    let (order, cost) = numbered(locals, atoms, bound);
++    if cost.steps > 1000 { eprintln!("COST {cost:?} {}", order.is_some()); }
++    order
+ }
+ 
+ /// The most steps the search for one numbering is given: for each part it has

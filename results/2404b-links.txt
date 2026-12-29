@@ -1,0 +1,54 @@
+keyed writes: 23 graphs, 23 identities, split 0, merged 0, exact split 0, body another 0, refused 0
+
+writes: 21 graphs, 21 identities, split 0, merged 0, exact split 0, body another 0, refused 0
+
+equalities: 15 graphs, 15 identities, split 0, merged 0, exact split 0, body another 0, refused 0
+
+unless reads: 20 graphs, 20 identities, split 0, merged 0, exact split 0, body another 0, refused 0
+
+head tuples: 12 graphs, 12 identities, split 0, merged 0, exact split 0, body another 0, refused 0
+
+head rests: 17 graphs, 17 identities, split 0, merged 0, exact split 0, body another 0, refused 0
+
+fields keys: 19 graphs, 19 identities, split 0, merged 0, exact split 0, body another 0, refused 0
+
+reads: 19 graphs, 19 identities, split 0, merged 0, exact split 0, body another 0, refused 0
+
+retold layers: 17 graphs, 17 identities, split 0, merged 0, exact split 0, body another 0, refused 0
+
+head runs: 19 graphs, 19 identities, split 0, merged 0, exact split 0, body another 0, refused 0
+
+head maps: 16 graphs, 16 identities, split 0, merged 0, exact split 0, body another 0, refused 0
+
+fields layers: 22 graphs, 22 identities, split 0, merged 0, exact split 0, body another 0, refused 0
+
+unless equality tuples: 17 graphs, 17 identities, split 0, merged 0, exact split 0, body another 0, refused 0
+
+unless fields pairs: 22 graphs, 22 identities, split 0, merged 0, exact split 0, body another 0, refused 0
+
+fields rests: 16 graphs, 16 identities, split 0, merged 0, exact split 0, body another 0, refused 0
+
+fields key as a pair: 19 graphs, 19 identities, split 0, merged 0, exact split 0, body another 0, refused 0
+
+head sets: 18 graphs, 18 identities, split 0, merged 0, exact split 0, body another 0, refused 0
+
+equality tuples: 23 graphs, 23 identities, split 0, merged 0, exact split 0, body another 0, refused 0
+
+fields pair in a layer: 18 graphs, 18 identities, split 0, merged 0, exact split 0, body another 0, refused 0
+
+head sets in tuples: 14 graphs, 14 identities, split 0, merged 0, exact split 0, body another 0, refused 0
+
+fields pairs: 18 graphs, 18 identities, split 0, merged 0, exact split 0, body another 0, refused 0
+
+head set in a set: 19 graphs, 19 identities, split 0, merged 0, exact split 0, body another 0, refused 0
+
+fields sets: 17 graphs, 17 identities, split 0, merged 0, exact split 0, body another 0, refused 0
+
+fields maps: 20 graphs, 20 identities, split 0, merged 0, exact split 0, body another 0, refused 0
+
+fields of one concept each: 18 graphs, 18 identities, split 0, merged 0, exact split 0, body another 0, refused 0
+
+equality sets: 18 graphs, 18 identities, split 0, merged 0, exact split 0, body another 0, refused 0
+
+head tuples with a set each: 19 graphs, 19 identities, split 0, merged 0, exact split 0, body another 0, refused 0
+

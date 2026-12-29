@@ -88,3 +88,17 @@ set to the two programs:
 - `peer.py`: what 0.6 does of its peer, and whether 0.5.1 still opens the space.
 - `turns.py N`, `turns5.py N`: N random turns of both releases on one store. After
   each step both read the list. In `turns5.py` 0.5.1 always makes the store.
+
+# For the second review of #2404
+
+At 064a9b2dec35de1949714b2ecc2dfd13e15fff5c, against integration at 95123d7f4. Built
+as for the first (`build.sh`; `zz_names.rs` needs a link in each harness's `src/bin`).
+
+- `zz_names`: which stored folds go by the name a commit gives them. `zz_names < bodies.hex`
+  over the corpus on both commits. `zz_names rename` gives each the name of the commit it
+  is built on; `results/2404b-integration-folds.hex` holds what integration names the 496
+  that moved. `awk '{print "fold" NR " " $0}' it | review-repo` commits them.
+- `zz_time` has more shapes: `SHAPE=affine N=11`, `plane 7`, `planes 11`, `cficubic`,
+  `drawn` (triple systems drawn at random), `theirs` (the one of `refuse_tests`).
+  `shapes.sh` runs all on both commits.
+- `2404-steps.patch`: prints what a search cost, and takes the bound from `BOUND`.

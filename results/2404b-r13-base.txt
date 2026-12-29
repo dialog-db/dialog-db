@@ -1,0 +1,26 @@
+  holding {"<": 111, "=(": 633, "==": 524, "concept": 841, "f log": 665, "fold count": 149, "fold list": 167, "in log": 340, "k log": 133, "keyed": 157, "l log": 238, "map": 872, "math/sum": 161, "members": 1631, "read": 3506, "rest": 550, "retract": 1130, "tuple": 1453, "unless": 1206, "w out": 3019, "wk": 482}
+seed 13: 3506 compiled, 2125 with a symmetry, 3493 forms, 3493 identities, 13 met again; 2494 refused
+  refused 1668: Type inference failed: 
+  refused 131: log.k/[symbol] 
+  refused 119: Rule concept:BKeSy7aRtbgpDFB1GCXLvAPVDRm9z7eDKix79E5cBhxf 
+  refused 56: Rule concept:D1P4UnfVCsAEtqEPF45KJYK5cSpzFdPNMUNmeor5e4vW 
+  refused 48: Symbol(Relation("log/r", [108, 111, 103, 47, 114, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 
+  refused 46: Symbol(Relation("log/p", [108, 111, 103, 47, 112, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 
+  refused 43: Symbol(Relation("log/q", [108, 111, 103, 47, 113, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 
+  refused 39: Rule concept:99h6hbWe8sa6TVbCwEBcvpyVf54bv1fNZNVYpr52a2vd 
+  refused 26: Rule concept:HFdajhxtRdPfX9fxo9ChieknzYx239tjnpyig7jPAv5A 
+  refused 24: Rule concept:HWHrxpuPkYZSD3UQRqrDN9yq44wdRTevset38jURrk8z 
+  refused 17: Rule concept:EEY9pRuqCSQd1prkEq1TWNKG37oTRFt7Z5cfzTdfGWHg 
+  refused 16: Rule concept:8tZNDfgY98P7Go8kQbhWXe9Se7pGEvToYRu6oH7bJTQ8 
+FAULT split: 6
+rule(when{concept(_ fields{f log/b(rest(rest(B0 _ A0 ) B0 ) ) } ) } assert{wk out.k(ent B0 B0 ) } retract{} )
+
+{"deduce":[{"attribute":{"cardinality":"many","the":{"domain":"out.k","keyed":"dictionary"}},"is":{"?":{"name":"f0"}},"key":{"?":{"name":"f0"}},"of":{"entity:":"ent:one"}}],"when":[{"assert":{"with":{"f0":{"cardinality":"many","the":"log/b"}}},"where":{"f0":{"match":{"...":{"?":{"name":"f0"}},"tuple":[{"...":{"?":{"name":"k0"}},"tuple":[{"?":{"name":"f0"}},{"?":{}}]}]}},"this":{"?":{}}}}]}
+{"deduce":[{"attribute":{"cardinality":"many","the":{"domain":"out.k","keyed":"dictionary"}},"is":{"?":{"name":"longer"}},"key":{"?":{"name":"longer"}},"of":{"entity:":"ent:one"}}],"when":[{"assert":{"with":{"f1":{"cardinality":"many","the":"log/b"}}},"where":{"f1":{"match":{"...":{"?":{"name":"longer"}},"tuple":[{"...":{"?":{"name":"~1"}},"tuple":[{"?":{"name":"longer"}},{"?":{}}]}]}},"this":{"?":{}}}},{"assert":{"with":{"f1":{"cardinality":"many","the":"log/b"}}},"where":{"f1":{"match":{"...":{"?":{"name":"longer"}},"tuple":[{"...":{"?":{"name":"~1"}},"tuple":[{"?":{"name":"longer"}},{"?":{}}]}]}},"this":{"?":{}}}}]}
+
+rule(when{concept(_ fields{f log/a(map(_ ) ) l log/a(A0 A0 ) l log/a(C0 C0 ) } ) } assert{w out/x(C0 A0 ) } retract{} )
+
+{"deduce":[{"attribute":{"cardinality":"many","the":"out/x"},"is":{"?":{"name":"k0"}},"of":{"?":{"name":"~0"}}}],"when":[{"assert":{"with":{"f1":{"cardinality":"many","the":"log/a"},"f2":{"as":"entity:","cardinality":"many","in":{"?":{"name":"f0"}},"the":"log/a"},"f3":{"as":"entity:","cardinality":"many","in":{"?":{"name":"f4"}},"the":"log/a"}}},"where":{"f0":{"?":{"name":"~0"}},"f1":{"match":{"map":[[{"text:":"k0"},{"?":{}}]]}},"f2":{"?":{"name":"~0"}},"f3":{"?":{"name":"k0"}},"f4":{"?":{"name":"k0"}},"this":{"?":{}}}},{"assert":{"with":{"f1":{"cardinality":"many","the":"log/a"},"f2":{"as":"entity:","cardinality":"many","in":{"?":{"name":"f0"}},"the":"log/a"},"f3":{"as":"entity:","cardinality":"many","in":{"?":{"name":"f4"}},"the":"log/a"}}},"where":{"f0":{"?":{"name":"~0"}},"f1":{"match":{"map":[[{"text:":"k0"},{"?":{}}]]}},"f2":{"?":{"name":"~0"}},"f3":{"?":{"name":"k0"}},"f4":{"?":{"name":"k0"}},"this":{"?":{}}}}]}
+{"deduce":[{"attribute":{"cardinality":"many","the":"out/x"},"is":{"?":{"name":"longer"}},"of":{"?":{"name":"k0"}}}],"when":[{"assert":{"with":{"f0":{"as":"entity:","cardinality":"many","in":{"?":{"name":"f4"}},"the":"log/a"},"f2":{"as":"entity:","cardinality":"many","in":{"?":{"name":"f5"}},"the":"log/a"},"f3":{"cardinality":"many","the":"log/a"}}},"where":{"f0":{"?":{"name":"longer"}},"f2":{"?":{"name":"k0"}},"f3":{"match":{"map":[[{"text:":"k0"},{"?":{}}]]}},"f4":{"?":{"name":"longer"}},"f5":{"?":{"name":"k0"}},"this":{"?":{}}}}]}
+
+faults: [("split", 6)]

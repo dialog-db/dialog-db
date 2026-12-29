@@ -1,0 +1,26 @@
+  holding {"<": 494, "=(": 2653, "==": 2112, "concept": 3312, "f log": 2612, "fold count": 549, "fold list": 661, "in log": 1235, "k log": 515, "keyed": 697, "l log": 954, "map": 3379, "math/sum": 730, "members": 6392, "read": 14052, "rest": 2270, "retract": 4517, "tuple": 5698, "unless": 4915, "w out": 12180, "wk": 1867}
+seed 13: 14052 compiled, 8479 with a symmetry, 13872 forms, 13872 identities, 180 met again; 9948 refused
+  refused 6665: Type inference failed: 
+  refused 568: log.k/[symbol] 
+  refused 437: Rule concept:BKeSy7aRtbgpDFB1GCXLvAPVDRm9z7eDKix79E5cBhxf 
+  refused 216: Rule concept:D1P4UnfVCsAEtqEPF45KJYK5cSpzFdPNMUNmeor5e4vW 
+  refused 205: Symbol(Relation("log/q", [108, 111, 103, 47, 113, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 
+  refused 197: Symbol(Relation("log/r", [108, 111, 103, 47, 114, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 
+  refused 188: Symbol(Relation("log/p", [108, 111, 103, 47, 112, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 
+  refused 142: Rule concept:99h6hbWe8sa6TVbCwEBcvpyVf54bv1fNZNVYpr52a2vd 
+  refused 109: Rule concept:HFdajhxtRdPfX9fxo9ChieknzYx239tjnpyig7jPAv5A 
+  refused 88: Rule concept:HWHrxpuPkYZSD3UQRqrDN9yq44wdRTevset38jURrk8z 
+  refused 82: Rule concept:FXerdUk7a6srE6qjQkXXBuwwSBSheeVqNXKooZyUzYx 
+  refused 75: Rule concept:EEY9pRuqCSQd1prkEq1TWNKG37oTRFt7Z5cfzTdfGWHg 
+FAULT split: 24
+rule(when{concept(_ fields{f log/a(tuple(_ A0 ) ) } ) } assert{w out/y(ent tuple(A0 ) ) } retract{} )
+
+{"deduce":[{"attribute":{"cardinality":"many","the":"out/y"},"is":{"match":{"tuple":[{"?":{"name":"k0"}}]}},"of":{"entity:":"ent:one"}}],"when":[{"assert":{"with":{"f0":{"cardinality":"many","the":"log/a"}}},"where":{"f0":{"match":{"tuple":[{"?":{}},{"?":{"name":"k0"}}]}},"this":{"?":{}}}}]}
+{"deduce":[{"attribute":{"cardinality":"many","the":"out/y"},"is":{"match":{"tuple":[{"?":{"name":"~1"}}]}},"of":{"entity:":"ent:one"}}],"when":[{"assert":{"with":{"f1":{"cardinality":"many","the":"log/a"}}},"where":{"f1":{"match":{"tuple":[{"?":{}},{"?":{"name":"~1"}}]}},"this":{"?":{}}}},{"assert":{"with":{"f1":{"cardinality":"many","the":"log/a"}}},"where":{"f1":{"match":{"tuple":[{"?":{}},{"?":{"name":"~1"}}]}},"this":{"?":{}}}}]}
+
+rule(when{concept(_ fields{f log/a(tuple(tuple(C0 _ ) ) ) } ) } assert{w out/y(C0 members{members{C0 } } ) } retract{} )
+
+{"deduce":[{"attribute":{"cardinality":"many","the":"out/y"},"is":{"match":{"members":[{"members":[{"?":{"name":"~0"}}]}]}},"of":{"?":{"name":"~0"}}}],"when":[{"assert":{"with":{"f0":{"cardinality":"many","the":"log/a"}}},"where":{"f0":{"match":{"tuple":[{"tuple":[{"?":{"name":"~0"}},{"?":{}}]}]}},"this":{"?":{}}}}]}
+{"deduce":[{"attribute":{"cardinality":"many","the":"out/y"},"is":{"match":{"members":[{"members":[{"?":{"name":"x"}}]}]}},"of":{"?":{"name":"x"}}}],"when":[{"assert":{"with":{"f1":{"cardinality":"many","the":"log/a"}}},"where":{"f1":{"match":{"tuple":[{"tuple":[{"?":{"name":"x"}},{"?":{}}]}]}},"this":{"?":{}}}},{"assert":{"with":{"f1":{"cardinality":"many","the":"log/a"}}},"where":{"f1":{"match":{"tuple":[{"tuple":[{"?":{"name":"x"}},{"?":{}}]}]}},"this":{"?":{}}}}]}
+
+faults: [("split", 24)]
