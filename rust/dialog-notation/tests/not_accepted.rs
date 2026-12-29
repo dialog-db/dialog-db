@@ -195,11 +195,11 @@ async fn it_refuses_the_older_rule() -> Result<()> {
         ),
         (
             r#"(rule (assert (todo:1 :todo/title "x")))"#,
-            "reads nothing",
+            "reads no command and no fact",
         ),
         (
             r#"(rule (retract (todo:9 :todo/title "beside")))"#,
-            "reads nothing",
+            "reads no command and no fact",
         ),
         (
             "(rule (report (?t :todo/title ?x)) (?t :todo/title ?x))",
