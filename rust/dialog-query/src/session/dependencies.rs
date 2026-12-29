@@ -4648,13 +4648,12 @@ mod tests {
             .collect()
     }
 
-    /// Where the entries of a keyed collection are on a cycle and a rule of it
-    /// asks one of them what no row keeps, the last installed of the cycle goes,
-    /// and no other: whether the cycle is by the
-    /// two entries or by the whole collection. The report names the rule that
-    /// asks.
+    /// A rule that asks an entry of a cycle what no row of it keeps stands where
+    /// it is off the cycle, which is by two other entries. Where one of those
+    /// reads the whole collection, the rule is on the cycle: the last installed
+    /// of it goes, and no other, and the report names the rule that asks.
     #[dialog_common::test]
-    fn it_sets_aside_the_last_installed_of_a_rule_that_asks_an_entry_and_its_cycle() {
+    fn it_sets_aside_the_last_installed_of_a_cycle_a_rule_on_it_asks_by_an_entry() {
         let base = concluding(text("x"), vec![fact("base/item", "list", var("item"))]);
         let on = concluding(text("y"), vec![entry(text("x"))]);
         let of_cause = |the: &str| {
@@ -4664,30 +4663,34 @@ mod tests {
             beside["where"]["cause"] = var("cause");
             vec![read, beside]
         };
-        // By the whole collection `x` reads itself, whatever derives `y`.
-        for (back, needs) in [
-            (entry(text("y")), &[1usize, 2, 3][..]),
-            (entry(var("any")), &[2, 3][..]),
-        ] {
+        for (back, whole) in [(entry(text("y")), false), (entry(var("any")), true)] {
             let back = concluding(text("x"), vec![back]);
-            for (what, asks) in [
+            // The cycle of a rule that asks `x` is that rule and `back`, and of
+            // one that asks `y` also `on`, by which `y` is of `x`.
+            for (what, asks, on_it) in [
                 (
                     "an entry of its own, deduced",
                     concluding(text("z"), vec![deduced("app.list/x")]),
+                    &[2usize, 3][..],
                 ),
                 (
                     "an entry of its own, cause",
                     concluding(text("z"), of_cause("app.list/y")),
+                    &[1, 2, 3][..],
                 ),
             ] {
+                let needs = if whole { on_it } else { &[] };
                 let rules = [&base, &on, &back, &asks];
                 for order in orders(rules.len()) {
                     let program: Vec<DeductiveRule> =
                         order.iter().map(|at| rules[*at].clone()).collect();
                     let analysis = analysed(&program).expect("they stand");
                     let aside = analysis.quarantined();
-                    let last = order.iter().rfind(|at| needs.contains(at));
-                    let last = rules[*last.expect("one of them")];
+                    let Some(last) = order.iter().rfind(|at| needs.contains(at)) else {
+                        assert!(aside.is_empty(), "{what}, {order:?}: {aside:?}");
+                        continue;
+                    };
+                    let last = rules[*last];
                     let asked_by = match last.this() == asks.this() {
                         true => vec![],
                         false => vec![asks.this()],
