@@ -76,7 +76,7 @@ async fn rows(notebook: &mut Notebook, select: &str) -> Result<Vec<String>> {
 #[dialog_common::test]
 async fn it_refuses_what_is_not_written_so_and_writes_nothing() -> Result<()> {
     type Refused = fn(&Error) -> bool;
-    let cases: [(&str, Refused, &str); 24] = [
+    let cases: [(&str, Refused, &str); 26] = [
         (
             r#"(n:1 :n/a "x")"#,
             |error| matches!(error, Error::Bare(..)),
@@ -152,8 +152,18 @@ async fn it_refuses_what_is_not_written_so_and_writes_nothing() -> Result<()> {
             |error| matches!(error, Error::Bare(..)),
             "say `(assert FACT)` of it with its entity and its values written out",
         ),
-        // A command is not retracted, whether its entity is left open or
-        // written out, and neither refusal says to write it the other way.
+        (
+            r#"(assert (?n :n/go! {:x "x"}))"#,
+            |error| matches!(error, Error::Refused(_)),
+            "or invoke it from a rule whose premises bind it, `(rule premise… (assert FACT))`",
+        ),
+        // A command is not retracted, whether its entity is left out, left
+        // open or written out, and no refusal says to write it another way.
+        (
+            r#"(retract (:n/go! {:x "x"}))"#,
+            |error| matches!(error, Error::Unsupported(_)),
+            "retracts a command: what that means is not decided",
+        ),
         (
             r#"(retract (?n :n/go! {:x "x"}))"#,
             |error| matches!(error, Error::Unsupported(_)),
@@ -378,6 +388,7 @@ async fn it_keeps_the_last_of_several_commands_to_one_entity() -> Result<()> {
 async fn it_keeps_the_last_of_several_commands_to_a_derived_entity() -> Result<()> {
     const HEAR: &str =
         "(concept :n/say :the xyz.n/say :as text) (concept :n/heard :the xyz.n/heard :as text)
+        (concept :n/all :the xyz.n :as {text text})
         (rule (?t :n/say! ?x) @name :n/h (assert (?t :n/heard ?x)))";
     let mut notebook = Notebook::open().await?;
     notebook.submit(HEAR).await?;
@@ -387,12 +398,18 @@ async fn it_keeps_the_last_of_several_commands_to_a_derived_entity() -> Result<(
         .first()
         .and_then(|row| row.strip_prefix('(')?.split(' ').next())
         .ok_or_else(|| anyhow::anyhow!("no command was received: {heard:?}"))?;
-    // `a` derives the entity, in the spelling with no entity and in two
-    // that write it out; `b` is another command to that entity.
+    // `a` derives the entity, written with no entity and with it written
+    // out. `b` is another command to that entity, in each way one writes
+    // the attribute: its relation, an `induce`, and a key of a collection
+    // over the attributes of its domain.
     let bare = r#"(:n/say! "a")"#.to_string();
     let to = |text: &str| format!(r#"(assert ({derived} :n/say! "{text}"))"#);
     let induced = |text: &str| format!(r#"(induce {{:assert #{{({derived} :n/say! "{text}")}}}})"#);
+    let keyed = format!(r#"(assert ({derived} :n/all! {{"say" "b"}}))"#);
     for (invoked, heard, steps) in [
+        (vec![bare.clone(), keyed.clone(), bare.clone()], "a", 3),
+        (vec![to("a"), keyed.clone(), to("a"), to("a")], "a", 3),
+        (vec![to("a"), keyed], "b", 2),
         (vec![to("a"), to("b"), to("a")], "a", 3),
         (vec![bare.clone(), to("b"), bare.clone()], "a", 3),
         (vec![bare.clone(), to("b"), to("a"), bare.clone()], "a", 3),

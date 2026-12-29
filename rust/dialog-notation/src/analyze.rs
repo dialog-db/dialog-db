@@ -607,38 +607,44 @@ fn writes(rule: &Syntax) -> bool {
     }
 }
 
-/// What the commands of a document last say, by the entity and the relation
-/// of each. It is read up to a tree only as a repeat is met, so a document
-/// that repeats nothing pays nothing for it.
+/// Which form of a document last invokes a command on each entity. It is
+/// read up to a tree only as a repeat is met, so a document that repeats
+/// nothing pays nothing for it.
 #[derive(Default)]
 struct Invoked {
     /// How many trees it has read.
     read: usize,
-    /// What the last command of each entity and relation says.
-    last: std::collections::HashMap<(Entity, String), Syntax>,
+    /// The last tree that invokes a command on each entity.
+    last: std::collections::HashMap<Entity, usize>,
 }
 
 impl Invoked {
-    /// Whether a later one of `trees` invoked a command on the entity and the
-    /// relation of one that `trees[first]` invokes, with another value: that
-    /// one stands now, and `trees[first]` written again replaces it.
+    /// Whether another form of `trees` invoked a command on an entity
+    /// `trees[first]` invokes one on, after the last that is written as it
+    /// is. That one may stand now, so `trees[first]` written again is no
+    /// repeat. Only the entity is compared, not what is said of it: one
+    /// attribute is written in several ways, by its own relation, as a
+    /// member of a record and under a key of a collection, and a command
+    /// invoked once more than it need be changes no answer.
     fn replaced(&mut self, trees: &[Syntax], first: usize) -> bool {
-        for tree in &trees[self.read..] {
-            for (at, is) in commands(tree) {
-                self.last.insert(at, is);
+        for (at, tree) in trees.iter().enumerate().skip(self.read) {
+            for entity in invoked_on(tree) {
+                self.last.insert(entity, at);
             }
         }
         self.read = trees.len();
-        commands(&trees[first])
-            .iter()
-            .any(|(at, is)| self.last.get(at) != Some(is))
+        invoked_on(&trees[first]).iter().any(|entity| {
+            self.last
+                .get(entity)
+                .is_some_and(|last| trees[*last] != trees[first])
+        })
     }
 }
 
-/// The commands `tree` invokes where it stands: the entity and the relation
-/// of each, and what it says. A rule invokes none there.
-fn commands(tree: &Syntax) -> Vec<((Entity, String), Syntax)> {
-    use crate::phase::primitive::{Definition, The};
+/// The entities `tree` invokes commands on where it stands. A rule invokes
+/// none there.
+fn invoked_on(tree: &Syntax) -> Vec<Entity> {
+    use crate::phase::primitive::Definition;
     let Ok(definition) = Definition::read(tree) else {
         return Vec::new();
     };
@@ -648,17 +654,14 @@ fn commands(tree: &Syntax) -> Vec<((Entity, String), Syntax)> {
     {
         return Vec::new();
     }
-    let invoked = definition.assert.into_iter().filter_map(|fact| {
-        match (fact.layer.as_label(), &fact.of, &fact.the) {
-            (
-                Some(crate::primitive::CHANNEL),
-                Syntax::Constant(dialog_query::Value::Entity(of)),
-                The::Attribute(the),
-            ) => Some(((of.clone(), the.to_string()), fact.is)),
+    let invoked = definition.assert.into_iter();
+    invoked
+        .filter(|fact| fact.layer.as_label() == Some(crate::primitive::CHANNEL))
+        .filter_map(|fact| match fact.of {
+            Syntax::Constant(dialog_query::Value::Entity(of)) => Some(of),
             _ => None,
-        }
-    });
-    invoked.collect()
+        })
+        .collect()
 }
 
 /// What a document defines and retracts, as its check found it: what

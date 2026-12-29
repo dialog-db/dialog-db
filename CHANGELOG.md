@@ -26,11 +26,15 @@ repeat of the first and dropped.
 What this changes for you:
 
 - `(:n/say! "a") (assert (E :n/say! "b")) (:n/say! "a")`, with `E` the entity
-  `(:n/say! "a")` derives, leaves "a". A command written several times with
-  no other to its entity between is still one invocation and one step.
-- `(retract (?t :n/say! "x"))` is refused with `Error::Unsupported`, as it is
-  with its entity written out: what retracting a command means is not decided.
-  It was `Error::Refused`, and said to write the entity out.
+  `(:n/say! "a")` derives, leaves "a", whichever way the one between writes
+  the attribute. `(:n/say! "a")` written again, or as its `assert`, with no
+  other command to its entity between is still one invocation and one step.
+- `(retract (?t :n/say! "x"))` and `(retract (:n/say! "x"))` are refused with
+  `Error::Unsupported`, as the retract is with its entity written out: what
+  retracting a command means is not decided. They were `Error::Refused` and
+  `Error::Subjectless`, and said to write the entity.
+- `(assert (?t :n/say! "x"))` is no longer told to become a deduction, which
+  concludes no command, but a rule that asserts it.
 - A bare fact with a variable or `_` in it is no longer told to be put in an
   `assert` as it stands, which is refused too. `Error::Bare` has a second
   field that says whether one stands in it.

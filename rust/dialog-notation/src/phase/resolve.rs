@@ -3769,6 +3769,16 @@ fn resolved(
                 relations.undeclared(name),
             ));
         }
+        // The entity named, the retract of a command is refused all the
+        // same, so that is what is said of it.
+        None if role == Role::Retract
+            && relation.as_label().is_some_and(|name| name.ends_with('!')) =>
+        {
+            return Err((
+                member.written(&[Segment::Operator]),
+                super::compile::retracts_a_command(&format!("(retract {form})")),
+            ));
+        }
         None => {
             return Err((
                 member.written(&[Segment::Operator]),

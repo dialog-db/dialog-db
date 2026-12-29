@@ -20,7 +20,8 @@
 //! it is written ([`settle`]).
 //!
 //! A `retract` names what it retracts: one written with no subject is
-//! refused where it is resolved, [`Error::Subjectless`].
+//! refused where it is resolved, [`Error::Subjectless`], and a command is
+//! refused however it is named, [`Error::Unsupported`].
 
 use std::collections::BTreeSet;
 
@@ -177,6 +178,11 @@ pub(crate) fn settle(definition: &mut Definition, written: &Core) -> Result<(), 
                     member.form,
                     written.kind.word(),
                     match written.kind {
+                        // A deduction concludes no command.
+                        Kind::Assert if super::compile::control(fact) => {
+                            ", or invoke it from a rule whose premises bind it, \
+                             `(rule premise… (assert FACT))`"
+                        }
                         Kind::Assert => {
                             ", or add the premises that say when it holds, `(rule (deduce HEAD) premise…)`"
                         }
