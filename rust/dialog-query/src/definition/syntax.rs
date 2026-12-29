@@ -23,7 +23,7 @@
 //! A peer can write an index entry a rule does not bear out, so a reader
 //! compares what is stored with [`SyntaxRule::facts`].
 
-use super::named::{NamedDefinition, NamedError};
+use super::named::{NamedDefinition, NamedError, SIZE};
 use super::word::word;
 use super::{
     CanonicalError, Deduce, Definition, Fact, Gathered, Items, Member, Premise, Shape, Term, The,
@@ -229,12 +229,17 @@ fn relation(the: &The) -> Option<&Relation> {
 impl SyntaxRule {
     /// `definition` as a branch stores it, where it is about syntax.
     pub fn new(definition: &Definition) -> Result<SyntaxRule, SyntaxRuleError> {
-        Self::of(definition.named()?)
+        let named = definition.named()?;
+        let size = named.size();
+        if size > SIZE {
+            return Err(CanonicalError::Large { size }.into());
+        }
+        Self::of(named)
     }
 
     /// The rule stored as `value` under `entity`. Both may come from anyone.
     pub fn read(entity: &Entity, value: &Value) -> Result<SyntaxRule, SyntaxRuleError> {
-        Self::of(NamedDefinition::read(entity, value)?)
+        Self::of(NamedDefinition::read_canonical(entity, value)?)
     }
 
     fn of(named: NamedDefinition) -> Result<SyntaxRule, SyntaxRuleError> {

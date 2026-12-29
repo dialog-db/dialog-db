@@ -419,25 +419,16 @@ fn it_says_where_the_type_of_a_part_goes() {
 /// as that, and not as malformed.
 #[dialog_common::test]
 fn it_says_that_a_part_cannot_be_said() {
-    for (is, has) in [
-        ("[?1 ... ?2 ?3]", "items after the rest"),
-        ("[?1 ... _ 3]", "items after the rest"),
-        ("[?1 ... [?2 ?3]]", "a pattern after `...`"),
-        ("[?1 ... {}]", "a pattern after `...`"),
-        ("[?1 ... 2]", "a pattern after `...`"),
-        ("#{... ?1}", "a pattern of a set"),
-    ] {
-        let refused = Definition::read(&reading(is));
-        assert!(
-            matches!(&refused, Err(ReadError::Unsaid { what, .. }) if *what == has),
-            "{is}: {refused:?}"
-        );
-    }
+    let refused = Definition::read(&reading("#{... ?1}"));
+    assert!(
+        matches!(&refused, Err(ReadError::Unsaid { what, .. }) if *what == "a pattern of a set"),
+        "{refused:?}"
+    );
     // What no release is to write is malformed there too.
     for (is, part) in [
         ("[... ?1 ...]", Part::Rest),
         ("`#{:a ... (f ?1)}", Part::Term),
-        ("[?1 ... ... ?2]", Part::Term),
+        ("[?1 ... ... ?2]", Part::Rest),
         ("`(?1 ... ?2 ...)", Part::Rest),
         ("[?1 ... ?2 ?]", Part::Term),
         ("[? ... ?1 ?2]", Part::Term),
@@ -453,7 +444,7 @@ fn it_says_that_a_part_cannot_be_said() {
     // What no release is to write is malformed there too.
     for (is, part) in [
         ("[... ?1 ...]", Part::Rest),
-        ("[?1 ... ... ?2]", Part::Term),
+        ("[?1 ... ... ?2]", Part::Rest),
         ("`(?1 ... ?2 ...)", Part::Rest),
         ("[?1 ... ?2 ?]", Part::Term),
         ("[? ... ?1 ?2]", Part::Term),
@@ -575,7 +566,7 @@ fn it_refuses_what_the_grammar_does_not_have() {
         ("(text ?1 ?2)", Part::Term),
         ("...", Part::Term),
         ("?", Part::Term),
-        ("[... ... ?1]", Part::Term),
+        ("[... ... ?1]", Part::Rest),
         ("[1 ...]", Part::Rest),
         ("`(1 ... )", Part::Rest),
         ("{... [?1]}", Part::Rest),
@@ -2191,6 +2182,93 @@ fn it_takes_a_write_given_twice_for_one() {
         rule.when.push(rule.when[0].clone());
     }
     assert_eq!(definition.canonical(), Ok(once));
+}
+
+/// A definition made in memory may hold a member of a set twice, or say a part
+/// twice with its sets in another order. It is one with that which says each
+/// once, in a premise and in a write.
+#[dialog_common::test]
+fn it_takes_a_member_of_a_set_given_twice_for_one() {
+    const SET: &str = "`#{[?1 ?2] [?2 ?3] [?3 ?1] [?2 7]}";
+    fn set(is: &mut Shape) -> &mut Vec<Shape> {
+        match is {
+            Shape::Set(members) => members,
+            other => panic!("{other:?} is no set"),
+        }
+    }
+    fn read(rule: &mut Deduce, at: usize) -> &mut Vec<Shape> {
+        match &mut rule.when[at] {
+            Member::Holds(Premise::Fact(fact)) => set(&mut fact.is),
+            other => panic!("{other:?} is no fact"),
+        }
+    }
+    fn written(rule: &mut Deduce, at: usize) -> &mut Vec<Shape> {
+        match &mut rule.assert[at].is {
+            Written::Each(is) => set(is),
+            other => panic!("{other:?} is no value"),
+        }
+    }
+    fn again(members: &mut Vec<Shape>) {
+        members.push(members[0].clone());
+    }
+    type Change = fn(&mut Deduce);
+    let changes: [(&str, Change); 8] = [
+        ("a member read twice", |rule| again(read(rule, 0))),
+        ("the members read in another order", |rule| {
+            read(rule, 0).reverse()
+        }),
+        ("a premise twice, in another order", |rule| {
+            rule.when.push(rule.when[0].clone());
+            read(rule, 1).reverse();
+        }),
+        ("a premise twice, one with a member twice", |rule| {
+            rule.when.push(rule.when[0].clone());
+            again(read(rule, 1));
+        }),
+        ("a member written twice", |rule| again(written(rule, 0))),
+        ("the members written in another order", |rule| {
+            written(rule, 0).reverse()
+        }),
+        ("a write twice, in another order", |rule| {
+            rule.assert.push(rule.assert[0].clone());
+            written(rule, 1).reverse();
+        }),
+        ("a write twice, one with a member twice", |rule| {
+            rule.assert.push(rule.assert[0].clone());
+            again(written(rule, 1));
+        }),
+    ];
+    let said = value(&format!(
+        "(deduce {{:when #{{(_ dialog/claim-one {{:the :a/b :of ?0 :is {SET}}})}} \
+         :assert #{{(_ dialog/claim-one {{:the :c/d :of ?0 :is {SET}}})}}}})"
+    ));
+    let definition = Definition::read(&said).expect("a definition");
+    let once = definition.canonical().expect("a canonical value");
+    for (what, change) in changes {
+        let mut other = definition.clone();
+        let Definition::Deduce(rule) = &mut other else {
+            panic!("no deduction");
+        };
+        change(rule);
+        assert_eq!(other.canonical(), Ok(once.clone()), "{what}");
+    }
+}
+
+/// An `unless` over one fact of two relations leaves out what holds both, and
+/// two of one relation each leave out what holds either: two rules.
+#[dialog_common::test]
+fn it_tells_one_absent_pair_from_two_absent_facts() {
+    let fact = |the: &str, is: &str| format!("(_ dialog/claim-one {{:the {the} :of ?0 :is {is}}})");
+    let (a, c) = (fact(":m/a", "5"), fact(":m/c", "3"));
+    let two = holding(&format!("(unless {a}) (unless {c})"));
+    let two = Definition::read(&two).expect("a definition");
+    two.canonical().expect("a canonical value");
+    // One `unless` of both has no words yet, so it can not be taken for the two.
+    let one = holding(&format!("(unless #{{{a} {c}}})"));
+    assert!(matches!(
+        Definition::read(&one),
+        Err(ReadError::Expected { .. })
+    ));
 }
 
 /// The items of `{0}`, named from `from`, each of three tags that differ. With

@@ -364,7 +364,7 @@ impl Making {
     /// A part of a list or a set after a backtick: what it is as data, a variable
     /// of it bare and its type beside. Beside it stand as well what is data and
     /// would be read as a variable there, the `?t` of `'(app/do ?t)`, and a
-    /// record with an entry that may be missing.
+    /// record with an entry of a type that may be missing.
     fn data(&mut self, node: &Syntax) -> Result<Value, Error> {
         if !says_more(node) {
             let value = node.value()?;
@@ -391,13 +391,16 @@ impl Making {
                 set(held)
             }
             Syntax::Map(entries)
-                if entries
-                    .iter()
-                    .any(|(_, held)| super::option(held).is_some() && says_more(held)) =>
+                if entries.iter().any(|(_, held)| {
+                    super::option(held)
+                        .is_some_and(|held| super::typed(held).is_some() && says_more(held))
+                }) =>
             {
                 let record = self.quoted(node)?;
                 self.beside(record)
             }
+            // `(option ?x)` stands under its key as it does anywhere: it is a
+            // list of the word and the variable.
             Syntax::Map(entries) => self.entries(entries, Self::data),
             Syntax::Application(_, operand) if node.applies() == Some(TYPED) => {
                 let [typed] = operand.items.as_slice() else {

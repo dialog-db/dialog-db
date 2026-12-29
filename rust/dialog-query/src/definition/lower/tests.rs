@@ -343,9 +343,8 @@ fn it_refuses_what_the_engine_does_not_run() {
         (of_a("(distinct ?2)"), OfSyntax::Gathered),
         ("(keyword ?1)".into(), OfSyntax::Node),
         ("(unless (keyword ?1))".into(), OfSyntax::Node),
-        (of_a("`(a ... (b ?2))"), OfSyntax::Spread),
-        (of_a("`(... ?2 b)"), OfSyntax::Spread),
-        (of_a("`(a #{?2 1})"), OfSyntax::Set),
+        (of_a("`(... ?2 b ... ?3)"), OfSyntax::Spread),
+        (of_a("`(a #{(... (... ?2 b ... ?3))})"), OfSyntax::Spread),
         (of_a("`(a {?2 ?3})"), OfSyntax::Entry),
         (of_a("`(a {:k ?4 ... {?2 ?3}})"), OfSyntax::Entry),
     ] {
@@ -356,8 +355,7 @@ fn it_refuses_what_the_engine_does_not_run() {
         );
     }
     for (written, said) in [
-        ("`(a #{?1 1})", OfSyntax::Set),
-        ("`(... ?1 b)", OfSyntax::Spread),
+        ("`(... ?1 b ... ?1)", OfSyntax::Spread),
         ("`(a {?1 1})", OfSyntax::Entry),
     ] {
         let error = is(written);
@@ -1337,17 +1335,18 @@ fn it_declares_the_type_said_of_a_number_written() {
     }
 }
 
-/// A blank side of a comparison is refused, but for an `=`: there it is a
-/// variable that nothing else names, which any value is equal to.
+/// A blank side of a comparison is refused, but for an `=` that must hold:
+/// there it is a variable that nothing else names.
 #[dialog_common::test]
-async fn it_compares_a_blank_only_by_an_equality() -> anyhow::Result<()> {
+async fn it_compares_a_blank_only_where_it_must_equal() -> anyhow::Result<()> {
     let one = "(_ dialog/claim-one {:the :a/n :of ?0 :is ?1})";
     for held in [
         "(_ dialog/>= ?1)",
         "(?1 dialog/< _)",
         "((natural _) dialog/> 3)",
         "(unless (_ dialog/> ?1))",
-        "(unless (_ dialog/= _))",
+        "(unless (_ dialog/= ?1))",
+        "(unless (?1 dialog/= (natural _)))",
     ] {
         let error = refused(&concluding(&format!("{one} {held}"), "?1"));
         assert!(
@@ -1361,11 +1360,6 @@ async fn it_compares_a_blank_only_by_an_equality() -> anyhow::Result<()> {
             "{held}: {error}"
         );
     }
-    let error = refused(&concluding(
-        &format!("{one} (unless (?1 dialog/= (natural _)))"),
-        "?1",
-    ));
-    assert!(matches!(error, LowerError::TypedInUnless(_)), "{error}");
     let facts = [Value::UnsignedInt(4)];
     for held in [
         "(_ dialog/= ?1)",
@@ -1377,15 +1371,6 @@ async fn it_compares_a_blank_only_by_an_equality() -> anyhow::Result<()> {
     }
     let nothing = |held: &str| refused(&concluding(&format!("{one} {held}"), "?1"));
     assert!(matches!(nothing("(_ dialog/= _)"), LowerError::Rule(_)));
-    for held in [
-        "(unless (_ dialog/= ?1))",
-        "(unless (?1 dialog/= _))",
-        "(unless ({:k ?1} dialog/= _))",
-        "(unless (_ dialog/= [?1 1]))",
-    ] {
-        let form = concluding(&format!("{one} {held}"), "?1");
-        assert_eq!(answers(&form, &facts).await?, [], "{held}");
-    }
     Ok(())
 }
 
@@ -1685,4 +1670,287 @@ async fn it_keeps_the_type_a_coalesce_gives_its_value_through() -> anyhow::Resul
         }
     }
     Ok(())
+}
+
+/// A definition says each pattern a rule is written with: what each of the
+/// items after a rest is, the last items, and the parts of a set. Its rule
+/// reads what the pattern says, and gives back the same definition.
+#[dialog_common::test]
+async fn it_reads_items_and_members_by_a_pattern() -> anyhow::Result<()> {
+    let one = "(_ dialog/claim-one {:the :a/n :of ?0 :is ?9})";
+    let holding = [
+        value("[1 2 3]"),
+        value("[1 [2 5] [3 5]]"),
+        value("[[2 5]]"),
+        value("(1 2 3)"),
+        value("#{1 2 3}"),
+        value("#{1 [2 5] [3 5]}"),
+        value("7"),
+    ];
+    for (is, concluded, expected) in [
+        ("[1 ... ?1 3]", "?1", vec![value("[2]")]),
+        ("[... _ 3]", "true", vec![value("true")]),
+        ("[1 ... [?1 5]]", "?1", vec![value("[2 3]")]),
+        ("[... [?1 5]]", "?1", vec![value("[2]")]),
+        ("[1 ... [?1 5] [3 5]]", "?1", vec![value("[2]")]),
+        ("`(1 ... ?1 3)", "?1", vec![value("(2)")]),
+        (
+            "`#{1 (... ?1)}",
+            "?1",
+            vec![value("#{2 3}"), value("#{[2 5] [3 5]}")],
+        ),
+        (
+            // A variable of what each member is is not one value, and is written
+            // as what it is of each.
+            "`#{1 (... [?1 5])}",
+            "`#{0 (... ?1)}",
+            vec![value("#{0 2 3}")],
+        ),
+    ] {
+        for text in [
+            concluding(&one.replace("?9", is), concluded),
+            concluding(&format!("{one} (?9 dialog/= {is})"), concluded),
+        ] {
+            let form = definition(&text);
+            let found = answers(&text, &holding).await?;
+            let mut expected = expected.clone();
+            expected.sort_by_key(|value| format!("{value:?}"));
+            assert_eq!(found, expected, "{text}");
+            let back = Definition::try_from(&deduced(&text))?;
+            assert_eq!(back.canonical(), form.canonical(), "{text}");
+        }
+    }
+    Ok(())
+}
+
+/// A set that is written is the set of what its parts are, and one in a premise
+/// has parts that say which members each takes.
+#[dialog_common::test]
+async fn it_writes_the_set_of_what_its_parts_are() -> anyhow::Result<()> {
+    let one = "(_ dialog/claim-one {:the :a/n :of ?0 :is ?1})";
+    let text = concluding(one, "`#{1 ?1}");
+    let facts = [Value::UnsignedInt(1), Value::UnsignedInt(2)];
+    assert_eq!(
+        answers(&text, &facts).await?,
+        [value("#{1 2}"), value("#{1}")]
+    );
+    let back = Definition::try_from(&deduced(&text))?;
+    assert_eq!(back.canonical(), definition(&text).canonical());
+    let error = refused(&concluding(&one.replace("?1", "`#{1 ?1}"), "true"));
+    assert!(matches!(error, LowerError::Set(_)), "{error}");
+    Ok(())
+}
+
+/// A collection is parted into the members that fit a pattern and the others.
+/// What the pattern names is its own, so a definition that shares a name with
+/// the rest of the rule is refused, and two partitions share none.
+#[dialog_common::test]
+async fn it_parts_a_collection_by_a_pattern() -> anyhow::Result<()> {
+    let one = "(_ dialog/claim-one {:the :a/n :of ?0 :is ?1})";
+    let parting = |by: &str, gives: &str| {
+        format!("({{:of ?1 :by {by}}} dialog/collection-partition {gives})")
+    };
+    let facts = [value("[[1 1] [1 2] 3]")];
+    for (premises, is, expected) in [
+        (
+            parting("[1 _]", "{:match ?2 :rest ?3}"),
+            "[?2 ?3]",
+            "[[[1 1] [1 2]] [3]]",
+        ),
+        (
+            parting("[?4 ?4]", "{:match ?2 :rest ?3}"),
+            "[?2 ?3]",
+            "[[[1 1]] [[1 2] 3]]",
+        ),
+        (parting("[?4 ?4]", "{:rest ?3}"), "?3", "[[1 2] 3]"),
+        (
+            format!(
+                "{} ({{:of ?2 :by [?5 ?5]}} dialog/collection-partition {{:match ?3}})",
+                parting("[1 ?4]", "{:match ?2}").replace("?4", "_")
+            ),
+            "?3",
+            "[[1 1]]",
+        ),
+        (
+            format!(
+                "{} {}",
+                parting("[?4 ?4]", "{:match ?2}"),
+                parting("[_ ?5 ... ?5]", "{:rest ?3}")
+            ),
+            "[?2 ?3]",
+            "[[[1 1]] [[1 1] [1 2] 3]]",
+        ),
+    ] {
+        let text = concluding(&format!("{one} {premises}"), is);
+        assert_eq!(answers(&text, &facts).await?, [value(expected)], "{text}");
+        let back = Definition::try_from(&deduced(&text))?;
+        assert_eq!(back.canonical(), definition(&text).canonical(), "{text}");
+    }
+    for premises in [
+        parting("[?0 ?0]", "{:match ?2}"),
+        parting("[?1 _]", "{:match ?2}"),
+        parting("[?2 _]", "{:match ?2}"),
+        format!(
+            "{} {}",
+            parting("[?4 ?4]", "{:match ?2}"),
+            parting("[?4 ?4]", "{:rest ?3}")
+        ),
+    ] {
+        let error = refused(&concluding(&format!("{one} {premises}"), "true"));
+        assert!(
+            matches!(error, LowerError::Shared(_)),
+            "{premises}: {error}"
+        );
+    }
+    for (premise, missing) in [
+        ("({:of ?1} dialog/collection-partition {:match ?2})", "by"),
+        (
+            "({:by [_ _]} dialog/collection-partition {:match ?2})",
+            "of",
+        ),
+    ] {
+        let error = refused(&concluding(&format!("{one} {premise}"), "true"));
+        assert!(
+            matches!(&error, LowerError::MissingCell { cell, .. } if cell == missing),
+            "{premise}: {error}"
+        );
+    }
+    Ok(())
+}
+
+/// Under `unless` a blank equals a record or a list of values, which holds
+/// wherever each is there.
+#[dialog_common::test]
+async fn it_asks_whether_a_record_is_a_value() -> anyhow::Result<()> {
+    let one = "(_ dialog/claim-one {:the :a/n :of ?0 :is ?1})
+               (_ dialog/claim-one {:the :a/b :of ?0 :is (option ?2)})";
+    for (held, count) in [
+        ("(unless (_ dialog/= {:k ?1}))", 0),
+        // A member that is not there leaves a record of the others, and no list.
+        ("(unless ({:k ?2} dialog/= _))", 0),
+        ("(unless ([?2 2] dialog/= _))", 1),
+        ("(unless (_ dialog/= [?1 2]))", 0),
+    ] {
+        let text = concluding(&format!("{one} {held}"), "true");
+        let found = answers(&text, &[Value::UnsignedInt(1)]).await?;
+        assert_eq!(found.len(), count, "{held}");
+        let back = Definition::try_from(&deduced(&text))?;
+        assert_eq!(back.canonical(), definition(&text).canonical(), "{held}");
+    }
+    Ok(())
+}
+
+/// A form a rule writes or reads, a list, holds what may be left out under a
+/// key, and data that would read as a variable there. Its definition says the
+/// first as a form does, `(option ?0)`, and the second beside the list, once
+/// however often the data stands.
+#[dialog_common::test]
+async fn it_says_what_a_form_may_leave_out_and_data_like_a_variable() -> anyhow::Result<()> {
+    let one = "(_ dialog/claim-one {:the :a/n :of ?0 :is ?1})
+               (_ dialog/claim-one {:the :a/b :of ?0 :is (option ?2)})";
+    let form = "`(:a/do {:n ?1 :note (option ?2)})";
+    let text = concluding(one, form);
+    let facts = [Value::UnsignedInt(1)];
+    assert_eq!(answers(&text, &facts).await?, [value("(:a/do {:n 1})")]);
+    let back = Definition::try_from(&deduced(&text))?;
+    assert_eq!(back.canonical(), definition(&text).canonical());
+
+    let taken = concluding(
+        &format!(
+            "(_ dialog/claim-one {{:the :a/n :of ?0 :is {}}})",
+            form.replace("?1", "1")
+        ),
+        "{:note (option ?2)}",
+    );
+    let facts = [value("(:a/do {:n 1})"), value("(:a/do {:n 1 :note 5})")];
+    let found = answers(&taken, &facts).await?;
+    assert_eq!(found, [value("{:note 5}"), value("{}")]);
+    let back = Definition::try_from(&deduced(&taken))?;
+    assert_eq!(back.canonical(), definition(&taken).canonical());
+
+    // The engine's rule holds the data in the list.
+    let data = Pattern::from(value("(f ?who)"));
+    let held = |name: &str| {
+        Pattern::list([
+            data.clone(),
+            Pattern::from(EngineTerm::<Any>::var(name.to_string())),
+        ])
+    };
+    let mut rules = Vec::new();
+    for twice in [false, true] {
+        let mut read = AttributeDescriptor::over(
+            Attribute::Relation(attribute::Relation::from("a/n".parse::<CorpusRelation>()?)),
+            "",
+            Cardinality::One,
+            None,
+        );
+        read = read.in_layer(EngineTerm::from(memory_layer()));
+        let write = write::Write::new(read, EngineTerm::<Any>::var("e"), held("x"));
+        let mut when: Vec<Proposition> = vec![
+            serde_json::from_value(
+                json!({ "assert": { "the": { "symbol:": "a/b" }, "cardinality": "one" },
+                        "where": { "of": var("e"), "is": var("x") } }),
+            )?,
+            constraint::Constraint::Equality(Equality::between(
+                EngineTerm::<Any>::var("y"),
+                held("x"),
+            ))
+            .into(),
+        ];
+        if twice {
+            when.push(when[1].clone());
+        }
+        let descriptor = InduceDescriptor {
+            induce: write::Induce {
+                when,
+                unless: Vec::new(),
+                assert: vec![write],
+                retract: Vec::new(),
+                needs: Vec::new(),
+                label: Label {
+                    trigger: Trigger::new(std::iter::once("a/b".to_string())),
+                },
+            },
+        };
+        let form = Definition::try_from(&descriptor.compile()?)?;
+        let Lowered::Induce(lowered) = form.lower()? else {
+            panic!("an induction");
+        };
+        assert_eq!(
+            Definition::try_from(&*lowered)?.canonical(),
+            form.canonical()
+        );
+        rules.push(form.canonical()?);
+    }
+    assert_eq!(rules[0], rules[1]);
+    Ok(())
+}
+
+/// The parts of a set have no order: a definition is the same in whatever one
+/// they are written, read or written, and so is the rule it is of.
+#[dialog_common::test]
+fn it_is_one_definition_however_the_parts_of_a_set_are_written() {
+    let one = "(_ dialog/claim-one {:the :a/n :of ?0 :is ?1})";
+    let parts = ["1", "[2 5]", "(... [?2 5])", "(... {:k ?3})", "(... ?4)"];
+    let mut read = BTreeSet::new();
+    let mut lowered = BTreeSet::new();
+    for turn in 0..parts.len() {
+        let mut turned = parts;
+        turned.rotate_left(turn);
+        for parts in [
+            turned.join(" "),
+            turned.map(|part| part.replace("?2", "?7")).join(" "),
+        ] {
+            let text = concluding(
+                &format!("{one} (?1 dialog/= `#{{{parts}}})"),
+                "`#{(... ?4)}",
+            );
+            let form = definition(&text);
+            read.insert(form.canonical().expect("a value").reference().to_string());
+            let back = Definition::try_from(&rule(&form)).expect("a definition");
+            lowered.insert(back.canonical().expect("a value").reference().to_string());
+        }
+    }
+    assert_eq!(read.len(), 1);
+    assert_eq!(read, lowered);
 }

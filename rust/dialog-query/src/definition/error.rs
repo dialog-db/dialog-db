@@ -363,9 +363,9 @@ pub enum Unsayable {
     /// What has no spelling in a list that holds a variable.
     #[error("{0} is no part of a list")]
     PartOfList(String),
-    /// A pattern of a set, or one that says what each item of a list is or
-    /// what its last items are.
-    #[error("it holds the pattern {0}, and a rule written so has no such pattern yet")]
+    /// A set built by what a premise compares with it, where a set in a premise
+    /// is taken apart.
+    #[error("it builds the set in {0}, and a set in a premise is taken apart")]
     Pattern(String),
     /// Relations a rule needs another to derive.
     #[error("it needs a rule to derive {0}")]
@@ -396,7 +396,7 @@ pub enum CanonicalError {
     Alike,
     /// It is larger than a definition is stored.
     #[error(
-        "it is {size} bytes, and a definition is at most {}",
+        "it is {size} bytes, and a rule about syntax is at most {}",
         super::named::SIZE
     )]
     Large {

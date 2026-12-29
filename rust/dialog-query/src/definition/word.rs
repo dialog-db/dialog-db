@@ -35,6 +35,19 @@ pub(super) const BY: &str = "by";
 /// Stands before what the value a `max` or a `min` picks has to be.
 pub(super) const AS: &str = "as";
 
+/// The keys of what parts a collection by a pattern. Its name is
+/// [`PARTITION`](crate::formula::name::PARTITION).
+pub(super) mod partition {
+    /// The list or the set that is parted.
+    pub(in crate::definition) const OF: &str = "of";
+    /// The pattern its members are told by.
+    pub(in crate::definition) const BY: &str = "by";
+    /// The members that fit it.
+    pub(in crate::definition) const MATCH: &str = "match";
+    /// The others.
+    pub(in crate::definition) const REST: &str = "rest";
+}
+
 /// The symbol a word of no domain is. `None` where it is too long for one, or
 /// holds a zero byte.
 pub(super) fn symbol(word: &str) -> Option<Value> {

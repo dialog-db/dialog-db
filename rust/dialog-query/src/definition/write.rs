@@ -379,32 +379,6 @@ pub(super) fn member_of_set(held: &Shape) -> Result<Draft, WriteError> {
     }
 }
 
-/// The items of a list or a tuple as they are written under a quasiquote.
-fn quoted_sequence(items: &Items) -> Result<Vec<Draft>, WriteError> {
-    let mut written = Vec::with_capacity(items.first.len());
-    for (at, held) in items.first.iter().enumerate() {
-        let Shape::Spread(spread) = held else {
-            written.push(quoted(held)?);
-            continue;
-        };
-        // One before a variable, and last, is the rest, and is held as that.
-        let last = at + 1 == items.first.len() && items.rest.is_none();
-        if last
-            && matches!(
-                **spread,
-                Shape::Term(Term::Variable { .. } | Term::Blank { .. })
-            )
-        {
-            return unwritable(Part::Rest, format!("{held:?}"));
-        }
-        written.extend([words(word::REST)?, quoted(spread)?]);
-    }
-    if let Some(taken) = &items.rest {
-        written.extend([words(word::REST)?, rest(taken, quoted)?]);
-    }
-    Ok(written)
-}
-
 /// `held` as it is written under a quasiquote, where all is data but a
 /// variable, a blank and `...`.
 fn quoted(held: &Shape) -> Result<Draft, WriteError> {
@@ -414,8 +388,8 @@ fn quoted(held: &Shape) -> Result<Draft, WriteError> {
             each,
             rest,
         } => record(entries, each.as_deref(), rest.as_deref(), quoted),
-        Shape::Tuple(items) => Ok(Draft::Tuple(quoted_sequence(items)?)),
-        Shape::List(items) => list(quoted_sequence(items)?),
+        Shape::Tuple(items) => Ok(Draft::Tuple(sequence(items, quoted)?)),
+        Shape::List(items) => list(sequence(items, quoted)?),
         Shape::Set(members) => Ok(Draft::Set(
             members
                 .iter()
@@ -450,12 +424,26 @@ fn rest(rest: &Term, inside: Inside) -> Result<Draft, WriteError> {
     }
 }
 
+/// The items of a list or a tuple, each as `inside` writes it.
 fn sequence(items: &Items, inside: Inside) -> Result<Vec<Draft>, WriteError> {
-    let mut written = items
-        .first
-        .iter()
-        .map(inside)
-        .collect::<Result<Vec<_>, _>>()?;
+    let mut written = Vec::with_capacity(items.first.len());
+    for (at, held) in items.first.iter().enumerate() {
+        let Shape::Spread(spread) = held else {
+            written.push(inside(held)?);
+            continue;
+        };
+        // One before a variable, and last, is the rest, and is held as that.
+        let last = at + 1 == items.first.len() && items.rest.is_none();
+        if last
+            && matches!(
+                **spread,
+                Shape::Term(Term::Variable { .. } | Term::Blank { .. })
+            )
+        {
+            return unwritable(Part::Rest, format!("{held:?}"));
+        }
+        written.extend([words(word::REST)?, inside(spread)?]);
+    }
     if let Some(taken) = &items.rest {
         written.extend([words(word::REST)?, rest(taken, inside)?]);
     }
