@@ -1369,20 +1369,28 @@ impl<'a> QueryEnv<'a> {
     }
 
     /// Every row of `rows`, an evaluation over this environment, driving
-    /// what it asks for ahead ([`Driven`]) where this environment is
-    /// [driving](Self::driving) and a line can fetch what it lacks.
+    /// what it asks for ahead ([`drive`](Self::drive)).
     pub(crate) async fn collect<S>(&self, rows: S) -> Result<Vec<Match>, EvaluationError>
     where
         S: Selection,
     {
+        self.drive(rows.try_collect()).await
+    }
+
+    /// What `reading` answers, which evaluates over this environment, driving
+    /// what it asks for ahead ([`Driven`]) where this environment is
+    /// [driving](Self::driving) and a line can fetch what it lacks. What is
+    /// asked for ahead outside of this is fetched by nobody: the evaluation
+    /// then waits for each lookup after the other.
+    pub(crate) async fn drive<F: Future>(&self, reading: F) -> F::Output {
         let ambient = self.ahead.ambient.get().filter(|_| self.fetches());
         let Some(ambient) = ambient.cloned() else {
-            return rows.try_collect().await;
+            return reading.await;
         };
         let sources = self.sources.clone();
-        Driven::new(Box::pin(rows), sources, self.env, ambient, self.ahead())
-            .try_collect()
-            .await
+        let reading = pin!(stream::once(reading));
+        let mut driven = Driven::new(reading, sources, self.env, ambient, self.ahead());
+        driven.next().await.expect("a future answers once")
     }
 
     /// This environment, whose rows are driven beside the hints of
@@ -7950,7 +7958,7 @@ mod rule_tests {
     wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
     use super::*;
-    use crate::helpers::{Counting, connect, test_repo};
+    use crate::helpers::{Counting, arrive, connect, test_repo};
     use crate::{Branch, Repository, Transaction};
     use dialog_corpus::Update as _;
     use dialog_credentials::Credential;
@@ -9190,6 +9198,62 @@ mod rule_tests {
             branch.rule_cache().reused() > reused,
             "a commit without a rule must not rebuild the rule set"
         );
+        Ok(())
+    }
+
+    /// A rule that arrived is compiled by the first commit or read that needs
+    /// it and then kept while it stands: the commits after it that write what
+    /// it reads, and the reads between them, compile none. So is one a session
+    /// lays over its reads without storing it.
+    #[dialog_common::test]
+    async fn it_compiles_a_rule_once_for_the_commits_and_reads_after() -> anyhow::Result<()> {
+        let (operator, profile) = test_session_with_peer().await;
+        let repo = test_repo(&operator, &profile).await;
+        let branch = repo.branch("main").open().perform(&operator).await?;
+        let mut changes = Changes::new();
+        employee_from_person().assert(&mut changes);
+        arrive(&branch, &operator, changes).await?;
+        let branch = repo.branch("main").open().perform(&operator).await?;
+
+        judged::take();
+        let mut assembled = None;
+        for (count, name) in ["alice", "bob", "carol"].into_iter().enumerate() {
+            let person: Entity = format!("id:{name}").parse()?;
+            branch
+                .transaction()
+                .assert(the!("org/person-name").of(person).is(name.to_string()))
+                .commit()
+                .publish()
+                .perform(&operator)
+                .await?;
+            for _ in 0..2 {
+                let employees = query_employees(&branch, &operator).await?;
+                assert_eq!(employees.len(), count + 1);
+            }
+            let now = branch.rule_cache().assembled();
+            assert_eq!(*assembled.get_or_insert(now), now, "after {name}");
+        }
+        assert_eq!(judged::take(), 1, "one rule, compiled once");
+
+        // A rule no commit stores, over the same branch.
+        let own = rule_with_person_attr("org/person-nickname");
+        for _ in 0..3 {
+            let mut terms = Parameters::new();
+            terms.insert("this".into(), Term::var("this"));
+            terms.insert("name".into(), Term::var("name"));
+            let rows: Vec<ConceptConclusion> = branch
+                .query()
+                .with(own.clone())
+                .select(ConceptQuery {
+                    predicate: employee_descriptor(),
+                    terms,
+                })
+                .perform(&operator)
+                .try_vec()
+                .await?;
+            assert_eq!(rows.len(), 3);
+        }
+        assert_eq!(judged::take(), 1, "the session's rule, compiled once");
         Ok(())
     }
 
