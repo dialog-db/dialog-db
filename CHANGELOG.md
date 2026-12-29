@@ -7266,10 +7266,8 @@ What this changes for you:
   debug build, and take 3.5.
 - A save that wakes an effect, and writes a value that a rule concludes from a
   layer that is away, lands, and the effect waits for the layer as it does
-  where it reads the layer itself (#1782). So does a save that wakes an effect
-  with an `unless` that a rule concludes and that names no layer: it was
-  refused while any layer was away. Which value the effect is to read is not
-  known before. The effect fires at the first commit through a stack that
+  where it reads the layer itself (#1782). Which value the effect is to read is
+  not known before. The effect fires at the first commit through a stack that
   finds the layer back. Where it raises an error then, it is set aside under
   `dialog.rule/set-aside` and waits no more. The save is refused, as in #1782,
   where no later commit could make up for the effect.
