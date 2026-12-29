@@ -390,8 +390,10 @@ impl<'a> Order<'a> {
     }
 
     /// The reads that `way`, which takes the one at `index` for `price`, has
-    /// no reason not to take first: each finds the entities of one relation by
-    /// a value, as that one does, and costs what it does. They are told apart
+    /// no reason not to take first: each finds the same entities by a value,
+    /// in one relation, as that one does, and costs what it does. Two that find
+    /// different ones are not two ways to begin one join: whichever is read
+    /// later is read in full for each row of the other. They are told apart
     /// by their shape alone, which says nothing of how many facts either
     /// finds. That is known where the plan runs
     /// ([`Conjunction::others`](super::Conjunction::others)).
@@ -404,7 +406,8 @@ impl<'a> Order<'a> {
         }
         let kind = |at: usize| {
             let rank = self.rank(way, at);
-            (rank.any_relation, rank.several, rank.written, rank.latest)
+            let kind = (rank.any_relation, rank.several, rank.written, rank.latest);
+            (kind, self.found(at))
         };
         let begun = kind(index);
         let mut rivals: Vec<usize> = way
@@ -414,6 +417,15 @@ impl<'a> Order<'a> {
         rivals.sort_by(|one, other| self.compare(way, *one, *other));
         rivals.truncate(RIVALS);
         rivals
+    }
+
+    /// The variable the entities that the premise at `index` reads go to.
+    fn found(&self, index: usize) -> Option<&str> {
+        match &self.costs.premises[index] {
+            Premise::Assert(Proposition::Attribute(query)) => query.of().name(),
+            Premise::Assert(Proposition::Concept(query)) => query.terms.get("this")?.name(),
+            _ => None,
+        }
     }
 
     /// Whether the premise at `index` reads one relation by a value that is

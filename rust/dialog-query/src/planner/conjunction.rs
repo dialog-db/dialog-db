@@ -193,6 +193,16 @@ impl Conjunction {
         self
     }
 
+    /// This plan, begun with the read it was planned with, whichever of its
+    /// [`others`](Self::others) finds fewest: for the rules of a recursion. Its
+    /// rounds follow one another through entities that no round knows ahead, so
+    /// each may wait for a block of its own, and one that a longer read had
+    /// fetched is one it need not wait for.
+    pub fn as_planned(mut self) -> Self {
+        self.others = None;
+        self
+    }
+
     /// This plan, each step of it that makes a value told apart as
     /// `maker`'s: what a row left out because the value is past a limit is
     /// said to be left out of ([`LeavesOut`]). `maker` is asked for only
@@ -1694,6 +1704,32 @@ mod tests {
             for (at, rows) in answers.iter().enumerate() {
                 assert_eq!(rows, &answers[0], "{a} {b}, begun with the read {at}");
             }
+        }
+        Ok(())
+    }
+
+    /// Two reads by a value that find different entities are no two ways to
+    /// begin one join: whichever is read later is read for each row of the
+    /// other, so counting what each finds says nothing of which to take first.
+    #[dialog_common::test]
+    fn it_begins_with_a_read_of_other_entities_for_no_count() -> anyhow::Result<()> {
+        let read = |the: Relation, of: &str, value: &str, cause: &str| {
+            Premise::Assert(Proposition::Attribute(Box::new(AttributeQuery::new(
+                Term::from(the),
+                Term::<Entity>::var(of),
+                Term::constant(value.to_string()),
+                Term::var(cause),
+                Some(Cardinality::Many),
+            ))))
+        };
+        for (second, begun) in [("this", Some(1)), ("that", None)] {
+            let premises = vec![
+                read(the!("test/a"), "this", "most", "c1"),
+                read(the!("test/b"), second, "rare", "c2"),
+            ];
+            let plan = Planner::from(premises).plan(&Environment::new())?;
+            let others = plan.others.as_ref().map(|it| it.len());
+            assert_eq!(others, begun, "the second read finds ?{second}");
         }
         Ok(())
     }
