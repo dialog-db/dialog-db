@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### Two revisions of a layer that each claim the other no longer stop a sync
 
-For [#2408](https://github.com/dialog-db/dialog-db/issues/2408).
+[#2485](https://github.com/dialog-db/dialog-db/pull/2485), for [#2408](https://github.com/dialog-db/dialog-db/issues/2408).
 
 A sync merges the revisions that replicas point a durable layer at, and leaves
 out each one that another says it has seen. Where two said so of each other,
