@@ -134,6 +134,8 @@ use crate::{
 
 mod kept;
 use kept::Kept;
+mod walked;
+pub(crate) use walked::Walked;
 
 /// How many touched entities a maintained poll re-derives at once.
 /// Measured on the catch-up soak's hundred-entity poll (#646): a
@@ -1556,13 +1558,13 @@ where
             // stack or another handle. The layer is then read where the
             // new head points it, and the query re-evaluates.
             // A branch that held nothing holds only what arrived, and with no
-            // row kept there is none to maintain. So the query is asked anew,
-            // which reads what it asks for, once, where the difference is
-            // every fact there is. But only where this replica holds all of
-            // that: the walk fetches the tree in a few wide rounds, which
-            // leaves the queries polled after it nothing to wait for.
+            // row kept there is none to maintain. The first query polled then
+            // walks what arrived, which is every fact there is, and so brings
+            // the tree here in a few wide rounds. One polled after it is asked
+            // anew, which reads what it asks for alone, unless it lacks a
+            // block of that.
             let arrived = head_moved && self.revision.is_none() && self.results.is_empty();
-            let anew = arrived && {
+            let anew = arrived && self.branch.walked().is(current.as_ref()) && {
                 let reading = self
                     .reading(env, current.as_ref(), &session, &memories)
                     .await?;
@@ -2191,6 +2193,9 @@ where
             }
         }
 
+        if pinned.is_none() {
+            self.branch.walked().set(current.as_ref());
+        }
         if subjects.is_empty() {
             Ok(Touched::Nothing)
         } else {
@@ -6710,14 +6715,6 @@ mod tests {
         let repo = test_repo(&operator, &profile).await;
         let branch = repo.branch("main").open().perform(&operator).await?;
 
-        // A branch that held nothing is asked anew once it holds something.
-        branch
-            .transaction()
-            .assert(the!("page/title").of(Entity::new()?).is("T".to_string()))
-            .commit()
-            .publish()
-            .perform(&operator)
-            .await?;
         let mut subscription = branch.subscribe(names_query());
         subscription.poll(&operator).await?.expect("initial");
 

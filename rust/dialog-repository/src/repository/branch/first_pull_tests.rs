@@ -1,14 +1,15 @@
 //! The first poll of a live query after the first pull of its branch (#2203).
 //!
-//! The query is asked anew where the replica holds all of what it reads, and
-//! walks what the pull brought where it does not: asked anew there, a query
-//! waits for each block it comes by, and so does each one polled after it.
+//! The first query polled walks what the pull brought, which fetches the tree
+//! in a few wide rounds. Those polled after it are asked anew.
 
 use anyhow::{Context as _, Result};
 use dialog_capability::Provider;
 use dialog_corpus::{Changes, FetchBudget, Speculation, Value};
 use dialog_peer::helpers::{Seed, test_session_with_peer};
-use dialog_query::{ConceptDescriptor, ConceptQuery, Parameters, Term};
+use dialog_query::{
+    ConceptConclusion, ConceptDescriptor, ConceptQuery, Output as _, Parameters, Term,
+};
 use futures_util::future::join_all;
 use serde_json::{Map, json};
 
@@ -28,6 +29,9 @@ const ENTITIES: usize = 3000;
 
 /// How many lists there are.
 const LISTS: usize = 100;
+
+/// How many entities hold a text too large for the tree.
+const PAGES: usize = 3;
 
 /// The round trips that fetch the whole tree, a level of it in each.
 const TREE: usize = 3;
@@ -84,12 +88,23 @@ impl Reads {
 /// pulled for the first time. The replica fetches nothing on a guess, or
 /// `ahead`, what a read may want next.
 async fn pulled(reads: Reads, open: usize, ahead: bool) -> Result<(Env, Branch, Live)> {
+    let (env, branch, live) = opened(reads, open, ahead).await?;
+    pull(&branch, &env).await?;
+    Ok((env, branch, live))
+}
+
+/// As [`pulled`], before the pull.
+async fn opened(reads: Reads, open: usize, ahead: bool) -> Result<(Env, Branch, Live)> {
     let (env, branch) = tracking(&Seed::new(REPLICA), async |_, upstream, operator| {
         let mut facts = Vec::new();
         for at in 0..ENTITIES {
             let text = Value::String(format!("{at:0>60}"));
             facts.push(fact(&list(at % LISTS), &entity(at), text.clone())?);
             facts.push(fact("item/width", &entity(at), text)?);
+        }
+        for at in 0..PAGES {
+            let text = Value::String(format!("{at}").repeat(20_000));
+            facts.push(fact("page/text", &entity(at), text)?);
         }
         upstream
             .transaction()
@@ -111,7 +126,6 @@ async fn pulled(reads: Reads, open: usize, ahead: bool) -> Result<(Env, Branch, 
         one.poll(&env).await?;
         live.push(one);
     }
-    pull(&branch, &env).await?;
     Ok((env, branch, live))
 }
 
@@ -167,55 +181,95 @@ async fn it_takes_no_trip_more_for_a_first_pull_it_does_not_hold() -> Result<()>
     Ok(())
 }
 
-/// Where all of it is here, each query that has something to read is asked
-/// anew, and one that finds nothing too.
+/// One query walks what a pull brought, however many are open, and those polled
+/// after it are asked anew. Polled at once, none is after another, and each
+/// walks.
 #[dialog_common::test]
-async fn it_asks_anew_for_a_first_pull_it_holds() -> Result<()> {
+async fn it_walks_once_for_a_first_pull() -> Result<()> {
     for reads in Reads::ALL {
-        // The first replica's poll fetches the tree, for the one after it.
-        let (env, _, mut live) = pulled(reads, 2, false).await?;
-        let first = poll(&mut live[..1], false, &env).await?;
-        env.reset();
-        let second = poll(&mut live[1..], false, &env).await?;
-        assert_eq!((first, second), ((reads.rows(1), 0), (reads.rows(1), 0)));
-        assert_eq!(env.fetched_blocks().0, 0, "{reads:?}: all of it is here");
-        let counts = |at: usize| (live[at].recomputes(), live[at].maintenances());
-        assert_eq!(counts(1), (2, 0), "{reads:?}: asked anew");
-        assert_eq!(counts(0).0, 1, "{reads:?}: the first walked");
+        for (together, walks) in [(false, 1), (true, 10)] {
+            let (env, _, mut live) = pulled(reads, 10, false).await?;
+            let moved = poll(&mut live, together, &env).await?;
+            assert_eq!(moved, (reads.rows(10), 0), "{reads:?}");
+            // The poll before the pull evaluated each query once.
+            let walked = live.iter().filter(|one| one.recomputes() == 1);
+            assert_eq!(walked.count(), walks, "{reads:?}, together: {together}");
+        }
+        // As a page polls: `Stack::settle` polls one after another.
+        let (env, branch, _) = opened(reads, 0, false).await?;
+        let stack = branch.stack().perform(&env).await?;
+        let mut readers = Vec::new();
+        for at in 0..10 {
+            readers.push(stack.subscribe(reads.query(at)?));
+        }
+        stack.settle(&env).await?;
+        pull(&branch, &env).await?;
+        stack.schedule_poll();
+        stack.settle(&env).await?;
+        let rows: usize = readers.iter().map(|one| one.results().len()).sum();
+        assert_eq!(rows, reads.rows(10), "{reads:?}, settled");
+        let walked = readers.iter().filter(|one| one.recomputes() == 1);
+        assert_eq!(walked.count(), 1, "{reads:?}, settled");
     }
     Ok(())
 }
 
-/// A replica that holds the list a query reads and not the widths it joins it
-/// with comes to the first one missing half way. The rows it had by then
-/// count for nothing: each comes once.
+/// A page that reads a list once, and then has a live query over it, saves
+/// with no network.
+///
+/// The save finds its blocks here only since the live query walked what the
+/// pull brought, and with it fetched the whole tree. Asked anew, the query
+/// finds all it reads here and fetches nothing, and the save is refused. That a
+/// page with no live query is refused is #2322, which is to have the pull bring
+/// what a save needs. Until then this walk is what carries it.
 #[dialog_common::test]
-async fn it_goes_the_old_way_from_a_block_missing_half_way() -> Result<()> {
-    let orders = Order::ALL.into_iter();
-    for (order, ahead) in orders.flat_map(|order| [(order, false), (order, true)]) {
-        let (env, branch, mut live) = pulled(Reads::Joined, 1, ahead).await?;
-        // Another reader of the branch fetched the list alone.
-        let mut beside = branch.subscribe(Reads::List.query(0)?);
-        beside.poll(&env).await?;
-        assert_ne!(env.fetched_blocks().0, 0, "the list is fetched");
+async fn it_saves_offline_once_a_live_query_was_polled() -> Result<()> {
+    for download in [Download::MinimalRanges, Download::QueriedRanges] {
+        for reads in Reads::ALL {
+            let (env, branch, mut live) = opened(reads, 2, false).await?;
+            branch.pull(download.clone()).perform(&env).await?;
+            let once = branch.query();
+            let once = once.select(reads.query(0)?).perform(&env);
+            let _: Vec<ConceptConclusion> = once.try_vec().await?;
+            poll(&mut live, false, &env).await?;
+
+            // Every block the save reads is here, so it needs no network.
+            env.reset();
+            for of in [entity(0), entity(1), "id:new".to_string()] {
+                let mine = fact(&list(0), &of, Value::String("mine".into()))?;
+                let mine = [mine].into_iter().collect::<Changes>();
+                let commit = branch.transaction().integrate(mine).commit();
+                commit.publish().perform(&env).await?;
+                branch.refresh(&env).await?;
+                let case = format!("{download:?}, {reads:?}, {of}");
+                assert_eq!(env.fetched_blocks().0, 0, "{case}");
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The walk brings the tree and not the values too large for it, but those of
+/// what its own query reads. A query polled after it that reads one is not asked
+/// anew: it walks, and the rows it had found by then count for nothing.
+#[dialog_common::test]
+async fn it_walks_where_a_value_it_reads_is_not_here() -> Result<()> {
+    for order in Order::ALL {
+        let (env, branch, _) = opened(Reads::Nothing, 0, false).await?;
+        let mut live = vec![
+            branch.subscribe(Reads::List.query(0)?),
+            branch.subscribe(holding(&["page/text"])?),
+        ];
+        poll(&mut live, false, &env).await?;
+        pull(&branch, &env).await?;
+        poll(&mut live[..1], false, &env).await?;
         env.reset();
-        let (moved, rounds) = env.rounds(order, poll(&mut live, false, &env)).await;
-        assert_eq!(
-            moved?,
-            (Reads::Joined.rows(1), 0),
-            "{order:?}, ahead: {ahead}"
-        );
-        assert!(
-            rounds.len() <= TREE,
-            "{order:?}, ahead: {ahead}: {rounds:?}"
-        );
-        assert_eq!(
-            live[0].recomputes(),
-            1,
-            "{order:?}, ahead: {ahead}: not asked anew"
-        );
-        assert!(live[0].poll(&env).await?.is_none(), "nothing more moved");
-        assert_eq!(live[0].results().len(), Reads::Joined.rows(1));
+        let (moved, rounds) = env.rounds(order, poll(&mut live[1..], false, &env)).await;
+        assert_eq!(moved?, (PAGES, 0), "{order:?}");
+        assert_ne!(rounds.len(), 0, "{order:?}: the values were not here");
+        assert_eq!(live[1].recomputes(), 1, "{order:?}: not asked anew");
+        assert!(live[1].poll(&env).await?.is_none(), "nothing more moved");
+        assert_eq!(live[1].results().len(), PAGES);
     }
     Ok(())
 }
