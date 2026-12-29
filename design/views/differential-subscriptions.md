@@ -980,7 +980,11 @@ storing and syncing. That includes views" (#2041). Built
   of those that stand equal from the source that ranks first, off a cycle of
   rules and on one (`it_joins_and_elects_alike_in_every_order`,
   `it_counts_a_row_as_from_its_newest_derivation_in_every_order`). It stands
-  as they do together, which may be above each of them, as before. A pick
+  as they do together, which may be above each of them, as before. One
+  read is short of this: a concept of several fields on a cycle that reads
+  a field in several layers at once joins the layers' rows by what each
+  stands as together, so the source it keeps may differ from a read off the
+  cycle. It is the same on every replica. A pick
   (`last`, `max`, `min`) asks no source and keeps the hash (#2426).
   What is left is where the views read different facts: a plain read may find
   one subject's value from one view and another's from the other, and an edit

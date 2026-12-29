@@ -887,7 +887,9 @@ impl InMemoryAnswerTable {
             }
             // What a held row displaces grows in place, below, and another
             // rule may become its source.
-            let sourced = held.at(at).installed != answer.installed;
+            let known = held.at(at);
+            let sourced =
+                known.installed != answer.installed || known.sourced() != answer.sourced();
             if let Some(carried) = &mut self.carried
                 && (sourced || !answer.displaced.is_empty())
             {
