@@ -1744,7 +1744,10 @@ async fn control_rename_scenario<S: PeerSpace>(
         // The `seen` rule written again naming `channel:`, as its author
         // would, with its index facts, beside the old body. Its body alone is
         // what an uninstall leaves (see `unindexed_body_scenario`).
-        channel[1].assert_into(&mut stored);
+        match channel[1].clone() {
+            Decoded::Deductive(rule) => rule.assert(&mut stored),
+            Decoded::Inductive(rule) => rule.assert(&mut stored),
+        }
         // What else an earlier release wrote naming `control:`: a channel
         // it declared `control:mail`, and a fact whose value is the
         // loopback, as a rule binding a ping's layer recorded it.
