@@ -1262,6 +1262,47 @@ What this changes for you:
 Why: a page that shows the tree had to be written against the engine's own form
 of a rule.
 
+### Breaking: a read under `unless` is of the type its variable has outside
+
+[#2338](https://github.com/dialog-db/dialog-db/pull/2338), for [#1851](https://github.com/dialog-db/dialog-db/issues/1851).
+The rule in full: [notes/polarity-and-negation.md](./notes/polarity-and-negation.md).
+
+A read of a relation that holds one value a subject chooses among the values of
+its type. Under `unless` it chose among the values of every type, whatever the
+premises beside it said of the variable. Say `:item/note` takes `any` value, and
+eggs had the note `"free range"` and then the newer `:organic`. With a premise
+that gives `?n` the text `"free range"`, both of these held for eggs:
+
+```clojure
+(select (?s :shelf/label* ?n) (?i :item/kind _) (?i :item/note ?n))
+(select (?s :shelf/label* ?n) (?i :item/kind _) (unless (?i :item/note ?n)))
+```
+
+The second now holds for none of what the first holds for. One premise and the
+same one under `unless` part the rows: each row is kept by one of the two. An
+`unless` of several premises keeps the rows where none of them holds, as before.
+
+What this changes for you:
+
+- A row goes from the answer of an `unless` where its relation takes more types
+  than the variable has outside, a subject holds a value of each, and the newest
+  is of another type. It was in the answer beside its opposite.
+- A type written outside reaches inside, `([:done :todo] ?v)` too. One written
+  inside still says nothing of the rows outside.
+- A relation claimed of one type answers as before, and so does a number that
+  the two read each in its own way, as a `natural` and a `float`.
+- To ask what the newest value is of any type, read it in a rule of its own and
+  put `unless` over what that rule concludes.
+
+Why: `unless` says that its premise does not hold, so the two may not both hold
+of one row.
+
+#### Compatibility and migration
+
+- Nothing stored or synced changes. A rule that is stored answers by this from
+  the upgrade on, and an older release goes on answering it as before, so two
+  replicas on different releases may differ in what such an `unless` leaves out.
+
 ### Breaking: one or every value is said where a relation is used
 
 [#2028](https://github.com/dialog-db/dialog-db/pull/2028), for [#1955](https://github.com/dialog-db/dialog-db/issues/1955).
