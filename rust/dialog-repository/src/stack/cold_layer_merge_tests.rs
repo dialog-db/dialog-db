@@ -611,7 +611,7 @@ async fn commit_malformed<S: PeerSpace>(
         count: 9,
     };
     let (key, entry) = context_entry(&Origin::from([0xEE; 32]), &watermark);
-    let mut edited = tree.edit().insert(key, entry, &store).await?;
+    let edited = tree.edit().insert(key, entry, &store).await?;
     let mut delta = ArchiveDelta::zero();
     let edited = edited.persist(delta.nodes())?;
     persist(&branch.subject(), &mut delta, operator).await?;
