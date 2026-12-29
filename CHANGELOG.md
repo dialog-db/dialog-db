@@ -14,6 +14,32 @@ says how to cut a release.
 
 ## Unreleased
 
+### A command invoked again after another one is the one that holds
+
+For [#1278](https://github.com/dialog-db/dialog-db/issues/1278).
+
+Of several commands to one entity in a submission the last holds. That was
+not so where the entity is the one a command derives from its payload: "a",
+then "b", then "a" again left "b", since the second "a" was taken for a
+repeat of the first and dropped.
+
+What this changes for you:
+
+- `(:n/say! "a") (assert (E :n/say! "b")) (:n/say! "a")`, with `E` the entity
+  `(:n/say! "a")` derives, leaves "a". A command written several times with
+  no other to its entity between is still one invocation and one step.
+- `(retract (?t :n/say! "x"))` is refused with `Error::Unsupported`, as it is
+  with its entity written out: what retracting a command means is not decided.
+  It was `Error::Refused`, and said to write the entity out.
+- A bare fact with a variable or `_` in it is no longer told to be put in an
+  `assert` as it stands, which is refused too. `Error::Bare` has a second
+  field that says whether one stands in it.
+
+Nothing stored or synced changes its form.
+
+Why: a repeat was told by its form alone, whatever came between, so the
+answer was the one before last with nothing said.
+
 ### A deduction may read a command, and no message calls it a mistake
 
 [#2352](https://github.com/dialog-db/dialog-db/pull/2352)

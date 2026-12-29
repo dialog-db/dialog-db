@@ -163,6 +163,12 @@ pub(crate) fn settle(definition: &mut Definition, written: &Core) -> Result<(), 
         // `_` in a retract is every entity, a pattern and not left open.
         let every = written.kind == Kind::Retract && fact.of == Syntax::Blank;
         if !every && matches!(fact.of, Syntax::Variable(_) | Syntax::Blank) {
+            // Its entity written out, the retract of a command is refused
+            // all the same, so that is what is said of it.
+            if written.kind == Kind::Retract && super::compile::control(fact) {
+                let form = format!("(retract {})", member.form);
+                return Err((member.at.clone(), super::compile::retracts_a_command(&form)));
+            }
             return Err((
                 member.at.clone(),
                 Error::Refused(format!(

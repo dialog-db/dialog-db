@@ -187,6 +187,7 @@ impl State {
         // it with every rule before it.
         let mut numbered: std::collections::HashMap<u64, Vec<usize>> =
             std::collections::HashMap::new();
+        let mut invoked = Invoked::default();
         for (at, rules) in done {
             // A select answers as it is written, by the relation its head
             // names, so one is a repeat only of the same select: two may
@@ -227,7 +228,7 @@ impl State {
                         primitives.push(rule);
                         self.origin.push(at);
                     }
-                    Some(first) if !writes(&rule) => {
+                    Some(first) if !writes(&rule) && !invoked.replaced(&primitives, first) => {
                         let earlier = self.origin[first];
                         if earlier != at && !self.repeats.contains(&(at, earlier)) {
                             self.repeats.push((at, earlier));
@@ -584,8 +585,9 @@ fn read_listings<'a>(tree: &'a Syntax, words: &crate::phase::Words, found: &mut 
 /// written again it writes again: `(assert (x:1 :n/v 1))`, `(retract …)`
 /// or an `induce` with no premise. An `induce` with premises is a rule,
 /// installed once however often it is written, and a command of the
-/// entity its relation and payload derive is one invocation, sent once
-/// however often a document sends it. A command of any other entity is a
+/// entity its relation and payload derive is one invocation, made once
+/// however often a document writes it, unless another command to that
+/// entity came between ([`Invoked`]). A command of any other entity is a
 /// write like the rest: of several to one entity the last is the one
 /// that holds, so a repeat of the first is no repeat after another.
 fn writes(rule: &Syntax) -> bool {
@@ -603,6 +605,60 @@ fn writes(rule: &Syntax) -> bool {
                 || !crate::phase::subject::derives(fact)
         }),
     }
+}
+
+/// What the commands of a document last say, by the entity and the relation
+/// of each. It is read up to a tree only as a repeat is met, so a document
+/// that repeats nothing pays nothing for it.
+#[derive(Default)]
+struct Invoked {
+    /// How many trees it has read.
+    read: usize,
+    /// What the last command of each entity and relation says.
+    last: std::collections::HashMap<(Entity, String), Syntax>,
+}
+
+impl Invoked {
+    /// Whether a later one of `trees` invoked a command on the entity and the
+    /// relation of one that `trees[first]` invokes, with another value: that
+    /// one stands now, and `trees[first]` written again replaces it.
+    fn replaced(&mut self, trees: &[Syntax], first: usize) -> bool {
+        for tree in &trees[self.read..] {
+            for (at, is) in commands(tree) {
+                self.last.insert(at, is);
+            }
+        }
+        self.read = trees.len();
+        commands(&trees[first])
+            .iter()
+            .any(|(at, is)| self.last.get(at) != Some(is))
+    }
+}
+
+/// The commands `tree` invokes where it stands: the entity and the relation
+/// of each, and what it says. A rule invokes none there.
+fn commands(tree: &Syntax) -> Vec<((Entity, String), Syntax)> {
+    use crate::phase::primitive::{Definition, The};
+    let Ok(definition) = Definition::read(tree) else {
+        return Vec::new();
+    };
+    if definition.kind == crate::phase::core::Kind::Deduce
+        || !definition.when.is_empty()
+        || !definition.unless.is_empty()
+    {
+        return Vec::new();
+    }
+    let invoked = definition.assert.into_iter().filter_map(|fact| {
+        match (fact.layer.as_label(), &fact.of, &fact.the) {
+            (
+                Some(crate::primitive::CHANNEL),
+                Syntax::Constant(dialog_query::Value::Entity(of)),
+                The::Attribute(the),
+            ) => Some(((of.clone(), the.to_string()), fact.is)),
+            _ => None,
+        }
+    });
+    invoked.collect()
 }
 
 /// What a document defines and retracts, as its check found it: what
