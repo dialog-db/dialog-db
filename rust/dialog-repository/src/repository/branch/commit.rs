@@ -900,7 +900,7 @@ where
             None => Stamp::Fresh(version),
         };
         let deferring = self.deferred.is_some();
-        let batch = dialog_corpus::BufferedBatch::apply_telling(
+        let mut batch = dialog_corpus::BufferedBatch::apply_telling(
             source.spine(),
             &tree,
             &store,
@@ -917,44 +917,39 @@ where
         .await?;
         // What the tree did nothing for is a change after all where a rule
         // concludes another value over the one stored: it lands in this
-        // batch, under its version.
-        let batch = match self.deferred {
-            Some((deferred, aside)) if !unchanged.is_empty() => {
-                let (landing, without) = Box::pin(deferred.judge(unchanged)).await?;
-                aside.extend(without);
-                match landing.is_empty() {
-                    true => batch,
-                    false => {
-                        Box::pin(batch.then_apply_telling(
-                            &store,
-                            stamp,
-                            stream::iter(landing),
-                            self.scope,
-                            dialog_corpus::tree::Told {
-                                recorded: Some(&mut recorded),
-                                ..Default::default()
-                            },
-                        ))
-                        .await?
-                    }
-                }
+        // batch, under its version. The batch is large: it stays where it is
+        // unless more is written to it.
+        if let Some((deferred, aside)) = self.deferred
+            && !unchanged.is_empty()
+        {
+            let (landing, without) = Box::pin(deferred.judge(unchanged)).await?;
+            aside.extend(without);
+            if !landing.is_empty() {
+                batch = Box::pin(batch.then_apply_telling(
+                    &store,
+                    stamp,
+                    stream::iter(landing),
+                    self.scope,
+                    dialog_corpus::tree::Told {
+                        recorded: Some(&mut recorded),
+                        ..Default::default()
+                    },
+                ))
+                .await?;
             }
-            _ => batch,
-        };
-        let mut batch = if self.machinery.is_empty() {
-            batch
-        } else {
+        }
+        if !self.machinery.is_empty() {
             // Boxed: the second pass over the write path is a large future.
             // It writes under the version the first pass just used, so it
             // amends that version.
-            Box::pin(batch.then_apply(
+            batch = Box::pin(batch.then_apply(
                 &store,
                 Stamp::Amend(version),
                 stream::iter(self.machinery),
                 WriteScope::Machinery,
             ))
-            .await?
-        };
+            .await?;
+        }
         // Machinery entries count as changes: a commit carrying only a
         // blob-index tombstone still advances the head.
         let changed = batch.changed() || !self.entries.is_empty();

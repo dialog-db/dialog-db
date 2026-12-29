@@ -70,6 +70,7 @@ use crate::{
 };
 use dialog_capability::history::Origin;
 use dialog_capability::{Capability, Did, Fork, Provider};
+use dialog_common::time::{Duration, sleep};
 use dialog_common::{ConditionalSync, Holds};
 use dialog_corpus::history::{CausalityCache, Context, ContextCache, RevisionRecord, Version};
 use dialog_corpus::tree::CorpusNode;
@@ -99,6 +100,7 @@ use std::iter::repeat_n;
 use std::mem::take;
 use std::pin::pin;
 use std::slice::from_ref;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 
 /// A staged chain of commits on a branch: minted, persisted, invisible.
@@ -2279,21 +2281,26 @@ where
     }
     // Beside everything the commit waits for from the first round to the
     // write: what is read ahead may hold what a read of the commit waits for,
-    // so once begun it is run on or dropped, never left standing. It begins
-    // when the commit first asks a remote: one that finds all it reads here
-    // reads nothing more.
+    // so once begun it is run on, to its end and past the write. Dropped with a
+    // block still on its way, it would leave the next commit to ask for that
+    // one again, or not, by which of the two came first. A remote that does not
+    // answer holds the commit up for [`HELD_UP`] at most. It begins when the
+    // commit first asks a remote: one that finds all it reads here reads
+    // nothing more.
     let parent = amend.is_none().then_some(line.1);
     let mut log = written.log().iter();
     let retracts = log.any(|(_, _, change)| change.asserted().is_none());
     let reads_ahead =
         deferred.is_some() || retracts || written.holds_rules() || written.holds_effects();
+    let begun = AtomicBool::new(false);
     let mut ahead = OptionFuture::from(reads_ahead.then(|| {
         let overlay = shared_metadata(from_ref(&view), &operator);
         let composite = composite.clone();
         let fetching = Routes::of(env).asked();
-        let written = &written;
+        let (written, begun) = (&written, &begun);
         Box::pin(async move {
             fetching.await;
+            begun.store(true, Ordering::Relaxed);
             succession::look_ahead(composite, overlay, written, parent, env).await;
         })
     }))
@@ -2342,40 +2349,39 @@ where
     // Twice at most: once the writes are settled they are not again.
     let mut stimulus = transients;
     let ran = loop {
-        let induction = induce(
-            &view,
-            Reads {
-                composite: &composite,
-                durables: stack.map_or(&[], |stack| &stack.durables),
-                stacked: stack.is_some(),
-                state: stack.map(|stack| &*stack.state),
-                asleep,
-                declarations: written.declarations(),
-                restates: written.restates(),
-                report: written.report(),
-            },
-            Writes {
-                changes: &mut changes,
-                deferred: deferred.as_mut(),
-            },
-            stimulus,
-            Some(Held {
-                layers: &held,
-                creates: through_stack,
-                durable: &durable,
-            }),
-            env,
-        );
-        let induction = Box::pin(async { beside(pin!(induction), &mut ahead).await });
-        let raced = match idle.take() {
-            Some((idle, start)) => match select(induction, idle).await {
-                Either::Left((induced, _)) => Ok(induced?),
-                Either::Right((settled, _)) => Err((settled, start)),
-            },
-            None => Ok(induction.await?),
+        let raced = {
+            // Pinned where it is made, and waited for in one place: it is
+            // large, each move of it costs, and what is held at two waits
+            // shares its room with nothing else of this commit's.
+            let mut induction = pin!(induce(
+                &view,
+                Reads {
+                    composite: &composite,
+                    durables: stack.map_or(&[], |stack| &stack.durables),
+                    stacked: stack.is_some(),
+                    state: stack.map(|stack| &*stack.state),
+                    asleep,
+                    declarations: written.declarations(),
+                    restates: written.restates(),
+                    report: written.report(),
+                },
+                Writes {
+                    changes: &mut changes,
+                    deferred: deferred.as_mut(),
+                },
+                stimulus,
+                Some(Held {
+                    layers: &held,
+                    creates: through_stack,
+                    durable: &durable,
+                }),
+                env,
+            ));
+            let induction = pin!(beside(induction.as_mut(), &mut ahead));
+            first(induction, idle.take()).await
         };
         let induced = match raced {
-            Ok(induced) => induced,
+            Ok(induced) => induced?,
             Err(((cells, without), start)) => {
                 succession::replace(&mut changes, cells);
                 if let Some(deferred) = &mut deferred {
@@ -2627,6 +2633,9 @@ where
         &mut ahead,
     )
     .await?;
+    if begun.load(Ordering::Relaxed) && !ahead.is_terminated() {
+        select(&mut ahead, pin!(sleep(HELD_UP))).await;
+    }
     drop(ahead);
     // What a rule derived and was set aside, and a rule a write was settled
     // without, is reported in `session:`,
@@ -3535,6 +3544,11 @@ async fn retracts_beside(
     Ok(())
 }
 
+/// The longest a commit that has all it needs waits for what it reads ahead.
+/// A remote that answers does so sooner. One that says nothing must not keep
+/// a save from ending that does not need its answer.
+const HELD_UP: Duration = Duration::from_secs(1);
+
 /// What `work` answers, with `ahead` run while it waits. `work` is pinned
 /// where it stands: a commit's is large, and is not moved for this.
 pub(super) async fn beside<T, A>(
@@ -3544,6 +3558,21 @@ pub(super) async fn beside<T, A>(
     match select(work, ahead).await {
         Either::Left((answer, _)) => answer,
         Either::Right((_, work)) => work.await,
+    }
+}
+
+/// What `work` answers, or what `other` does with what came beside it, if that
+/// one answers first.
+async fn first<T, S, With>(
+    work: impl Future<Output = T> + Unpin,
+    other: Option<(impl Future<Output = S> + Unpin, With)>,
+) -> Result<T, (S, With)> {
+    let Some((other, with)) = other else {
+        return Ok(work.await);
+    };
+    match select(work, other).await {
+        Either::Left((answer, _)) => Ok(answer),
+        Either::Right((answer, _)) => Err((answer, with)),
     }
 }
 

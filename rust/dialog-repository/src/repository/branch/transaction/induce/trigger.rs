@@ -609,11 +609,6 @@ impl Trigger {
             .collect()
     }
 
-    /// The relations the effect fires on.
-    pub(super) fn relations(&self) -> &[Relation] {
-        &self.relations
-    }
-
     /// The relations `rule` replaces the value of at the entity a row of the
     /// trigger is about.
     pub(super) fn replaces(&self, rule: &InductiveRule) -> BTreeSet<Relation> {

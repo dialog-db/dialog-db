@@ -108,7 +108,7 @@ use futures_util::future::{self, Either, join, join_all, try_join, try_join_all,
 use futures_util::{FutureExt as _, StreamExt as _, TryStreamExt};
 
 use super::batch::beside;
-use super::succession::{self, Derives, cells_ahead, relations_ahead, replace};
+use super::succession::{self, Derives, cells_ahead, replace};
 use super::{DurableLayer, StackContext};
 use crate::Ephemeral;
 use crate::Moment;
@@ -3484,18 +3484,12 @@ async fn foresee<Env: RuleEnv>(
         .driving(Provider::<dialog_corpus::Speculation>::execute(env, ()).await);
     // A premise is read once the rules concluding it are known, which may take
     // a block of the rule index. What is stored of the entity that woke the
-    // rule is asked for beside that, and what is stored of a derived trigger
-    // beside what the rules conclude of it.
-    let mut relations = BTreeSet::new();
+    // rule is asked for beside that.
     let mut cells = HashSet::new();
     for (_, rule, trigger) in &firing {
         cells.extend(trigger.cells(rule, &rows, &stimulus, &derived));
-        if trigger.derived(&derived) {
-            relations.extend(trigger.relations().iter().cloned());
-        }
     }
-    let cells = cells_ahead(&view, cells);
-    let mut stored = join(cells, relations_ahead(&view, relations)).fuse();
+    let mut stored = cells_ahead(&view, cells).fuse();
     let fired = firing.iter().map(async |(entity, rule, trigger)| {
         // Each entity's rows apart, so none waits for another's.
         let mut seeds: BTreeMap<Entity, Vec<Fact>> = BTreeMap::new();

@@ -8,6 +8,7 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::{Context as _, Result};
 use dialog_common::Blake3Hash;
+use dialog_common::time::{Duration, Instant};
 use dialog_corpus::{
     Changes, DialogCorpusError, Entity, Selector, Statement as _, Update as _, Value, ValueDataType,
 };
@@ -25,6 +26,8 @@ use futures_util::TryStreamExt as _;
 use serde_json::{Value as Json, json};
 use std::ops::Range;
 use std::result::Result as StdResult;
+#[cfg(not(target_arch = "wasm32"))]
+use tokio::time::Instant as TokioInstant;
 
 #[cfg(not(target_arch = "wasm32"))]
 use crate::helpers::filesystem_session_with_peer;
@@ -2781,13 +2784,15 @@ async fn it_rewrites_once_on_the_filesystem() -> Result<()> {
     rewrites_once(filesystem_session_with_peer(root.path()).await?).await
 }
 
-/// What a commit reads ahead and turns out not to need neither fails it nor
-/// holds it up. A write of a new value needs no rule's answer; the read ahead
-/// asks for one, of a store that fails or that never answers.
-#[dialog_common::test]
-async fn it_waits_for_no_block_it_only_read_ahead() -> Result<()> {
+/// Writes a new value, which needs no rule's answer, while the read ahead asks
+/// for one of a store that fails or that never answers. Gives how long each
+/// write took by the clock `now`.
+async fn writes_beside_a_failing_read_ahead(
+    now: impl Fn() -> Duration,
+) -> Result<Vec<(Fault, Duration)>> {
     let peers = test_session_with_peer().await;
     let env = &peers.0;
+    let mut taken = Vec::new();
     for cell in Cell::ALL {
         let repo = test_repo(&peers.0, &peers.1).await;
         let branch = repo.branch("main").open().perform(env).await?;
@@ -2834,12 +2839,92 @@ async fn it_waits_for_no_block_it_only_read_ahead() -> Result<()> {
                 failing.fault(block.clone(), fault);
             }
             let other = cold(&format!("{fault:?}")).await?;
+            let begun = now();
             write(&other, &failing).await?;
+            taken.push((fault, now() - begun));
             assert!(failing.failed() > 0, "{context}: nothing was read ahead");
             other.refresh(env).await?;
             let other = Line::Branch(Box::new(other));
             assert_eq!(other.stored(env, cell).await?, text("new"), "{context}");
         }
+    }
+    Ok(taken)
+}
+
+/// What a commit reads ahead and turns out not to need neither fails it nor
+/// keeps it from ending.
+#[dialog_common::test]
+async fn it_waits_for_no_block_it_only_read_ahead() -> Result<()> {
+    let begun = Instant::now();
+    writes_beside_a_failing_read_ahead(|| begun.elapsed()).await?;
+    Ok(())
+}
+
+/// Where the read ahead fails, the commit ends at once. Where it is never
+/// answered, the commit ends a second later. Native only, since only there can
+/// the clock be stopped. That the commit ends in a browser too is what
+/// [`it_waits_for_no_block_it_only_read_ahead`] tests.
+#[cfg(not(target_arch = "wasm32"))]
+#[tokio::test(start_paused = true)]
+async fn it_is_held_up_a_second_by_a_read_ahead_that_is_never_answered() -> Result<()> {
+    let begun = TokioInstant::now();
+    for (fault, taken) in writes_beside_a_failing_read_ahead(|| begun.elapsed()).await? {
+        // The timer counts in milliseconds, and rounds up.
+        let held_up = taken.as_millis();
+        match fault {
+            Fault::Silent => assert!((1000..=1001).contains(&held_up), "{held_up} ms"),
+            _ => assert_eq!(held_up, 0, "{fault:?}"),
+        }
+    }
+    Ok(())
+}
+
+/// What a commit reads ahead it leaves held for the next one, whichever of
+/// its reads is answered last. The next save fetches as many blocks in as many
+/// round trips after a commit whose own reads were all answered first, which
+/// ends while a block read ahead is still on its way.
+#[dialog_common::test]
+async fn it_leaves_no_block_it_asked_for_to_the_next_commit() -> Result<()> {
+    let peers = test_session_with_peer().await;
+    let env = &peers.0;
+    for cell in Cell::ALL {
+        let repo = test_repo(&peers.0, &peers.1).await;
+        let branch = repo.branch("main").open().perform(env).await?;
+        let line = Line::Branch(Box::new(branch.clone()));
+        let the = cell.relation()?.to_string();
+        let mut rules = unrelated_rules(1_000)?;
+        cell.deriving()?.assert(&mut rules);
+        line.commit(env, rules).await?;
+        line.commit(env, one("doc/key", cell.key().unwrap_or("a"))?)
+            .await?;
+        line.commit(env, one(&the, "held")?).await?;
+        line.commit(env, one("doc/label", "concluded")?).await?;
+        let head = branch.revision().expect("a head");
+
+        let mut next = Vec::new();
+        for order in Order::ALL {
+            let name = format!("{order:?}");
+            let other = repo.branch(&*name).open().perform(env).await?;
+            other.reset(head.clone()).perform(env).await?;
+            HeldCaches::of(env).release(&repo.did());
+            let other = repo.branch(&*name).load().perform(env).await?;
+            let cold = Counting::new(env.clone()).as_remote();
+            // The save, and the same again: the second needs what rules
+            // conclude, which the first only read ahead.
+            let mut taken = Vec::new();
+            for _ in 0..2 {
+                let write = other.transaction().assert(one(&the, "new")?);
+                let write = write.commit().publish().perform(&cold);
+                let (landed, rounds) = cold.rounds(order, write).await;
+                landed?;
+                taken.push(rounds);
+            }
+            next.push((order, taken.pop()));
+        }
+        assert!(
+            next.iter().all(|(_, rounds)| *rounds == next[0].1),
+            "{cell:?}: {next:?}"
+        );
     }
     Ok(())
 }

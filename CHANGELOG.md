@@ -7151,8 +7151,12 @@ What this changes for you:
   and what a new revision takes of the one before it. Over a remote the first
   write of a relation some rule concludes fetches those rules' blocks, needed
   or not. In the commit after a pull, what an effect reads of the entity that
-  woke it is read ahead too. What is read ahead in vain neither fails a commit
-  nor holds it up.
+  woke it is read ahead too. What is read ahead in vain fails no commit. A
+  commit does wait for it, so that the next one does not ask for it again: to
+  its end, or for a second where the remote answered what the commit needed and
+  does not answer this. A read ahead that fails ends the wait at once. Before, a
+  commit waited for the rules that conclude what it writes however long the
+  remote took, and failed where it could not read them.
 - A commit that saves a rule or an effect reads its rows ahead as well. On a
   replica that holds none of a branch of 300 effects, saving one again
   unchanged takes 3 round trips where it took 6, and saving a new one 4 where

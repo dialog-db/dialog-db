@@ -46,7 +46,6 @@ use dialog_search_tree::{
 };
 use futures_util::Stream;
 use std::fmt::{Debug, Formatter, Result as FmtResult};
-use std::future::Future;
 use std::mem::take;
 use std::ops::RangeInclusive;
 use std::sync::{Arc, Mutex, Weak};
@@ -54,7 +53,6 @@ use std::sync::{Arc, Mutex, Weak};
 use crate::history::{RecordEntries, Version};
 use crate::tree::{Corpus, Replaced, Stamp, Told, WriteScope, write_instructions_telling};
 use crate::{Datum, DialogCorpusError, Instruction, Key, State};
-use tracing::{Instrument as _, info_span};
 
 /// The buffered counterpart of [`Corpus`].
 ///
@@ -542,16 +540,17 @@ impl BufferedBatch {
     /// that one of them replaced for a moment can come back in a merge. It is
     /// empty for a batch that amends nothing.
     #[allow(clippy::too_many_arguments)]
-    pub fn apply_telling<'a, S, I>(
+    #[tracing::instrument(skip_all, name = "apply_batch_reusing")]
+    pub async fn apply_telling<S, I>(
         slot: &SpineSlot,
-        tree: &'a Corpus,
-        store: &'a S,
+        tree: &Corpus,
+        store: &S,
         stamp: Stamp,
         replaced: Replaced,
         instructions: I,
         scope: WriteScope,
-        told: Told<'a>,
-    ) -> impl Future<Output = Result<Self, DialogCorpusError>> + use<'a, S, I>
+        told: Told<'_>,
+    ) -> Result<Self, DialogCorpusError>
     where
         S: Provider<nodes::Read<CorpusNode>>
             + Provider<nodes::Preload<CorpusNode>>
@@ -570,7 +569,7 @@ impl BufferedBatch {
             Some(slot.clone()),
             told,
         )
-        .instrument(info_span!("apply_batch_reusing"))
+        .await
     }
 
     #[allow(clippy::too_many_arguments)]
