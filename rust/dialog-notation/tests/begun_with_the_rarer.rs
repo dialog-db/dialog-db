@@ -11,14 +11,14 @@
 use anyhow::{Context as _, Result};
 use dialog_capability::Provider;
 use dialog_common::helpers::entropy;
-use dialog_corpus::{Cardinality, Changes, Statement as _, Update as _, Value};
+use dialog_corpus::{Cardinality, Changes, Update as _, Value};
 use dialog_effects::credential::prelude::*;
 use dialog_effects::storage::{Directory, Location};
 use dialog_notation::compiler::check;
 use dialog_notation::{Analyzer, answer, apply, check_on};
 use dialog_peer::helpers::{Seed, unique_name};
 use dialog_remote_fs::{FsAddress, simulation};
-use dialog_repository::{Download, RepositoryExt as _, SiteAddress, contact};
+use dialog_repository::{CommitError, Download, RepositoryExt as _, SiteAddress, contact};
 use dialog_storage::provider::FileSystem;
 use dialog_storage::resource::Resource as _;
 use dialog_varsig::Principal as _;
@@ -38,7 +38,7 @@ fn held(at: usize) -> Vec<(&'static str, Value)> {
         ("app.a/v", Value::String(format!("t{own}"))),
         ("app.b/v", Value::String(format!("t{own}"))),
     ];
-    if at % 8 == 0 {
+    if at.is_multiple_of(8) {
         held.push(("app.a/v", Value::from(4u128)));
         held.push(("app.b/v", Value::from(4u128)));
         held.push(("app.c/v", Value::from(5u128)));
@@ -101,10 +101,7 @@ async fn trips(entities: usize, texts: &[&str]) -> Result<Vec<(u128, Vec<String>
         }
     }
     upstream
-        .transaction()
-        .integrate(facts)
-        .commit()
-        .publish()
+        .transact(async |transaction| Ok::<_, CommitError>(transaction.integrate(facts.clone())))
         .perform(&operator)
         .await?;
     upstream.refresh(&operator).await?;
