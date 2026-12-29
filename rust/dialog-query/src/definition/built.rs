@@ -540,7 +540,10 @@ impl Body {
                     true => optional(is),
                     false => is,
                 },
-                deduced: None,
+                deduced: field
+                    .descriptor()
+                    .reads_deduced_alone()
+                    .then_some(Term::Constant(Value::Boolean(true))),
             }));
         }
         Ok(facts)

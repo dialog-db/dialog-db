@@ -275,6 +275,11 @@ impl DynamicAttributeQuery {
         self.every().written_only()
     }
 
+    /// Whether this read takes deduced facts alone (`deduced: true`).
+    pub(crate) fn deduced_only(&self) -> bool {
+        self.every().deduced_only()
+    }
+
     /// The [`Selector`] this scan would issue against a store *given*
     /// the bindings in `source`, resolving each term to a constant where the
     /// row binds it. This is the same selector the scan's own evaluation
@@ -795,7 +800,11 @@ impl DynamicAttributeQuery {
             }
             Term::Variable { name: None, .. } => {}
         }
-        if !self.deduced().is_blank() {
+        // A read of deduced facts alone reads another set of rows, and asks
+        // nothing of each. One that binds whether a fact was deduced asks.
+        if self.deduced_only() {
+            descriptor = descriptor.deduced_alone();
+        } else if !self.deduced().is_blank() {
             terms.insert(DEDUCED.to_string(), Term::<Any>::from(self.deduced()));
         }
         if !self.cause().is_blank() {

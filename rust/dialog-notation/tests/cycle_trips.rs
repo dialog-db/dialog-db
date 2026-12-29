@@ -28,7 +28,7 @@ use dialog_varsig::Principal as _;
 /// How many entities have a value of each relation.
 const HELD: usize = 1000;
 
-const CLAIMS: &str = "(concept :n/e :the app.n/e :as text) (concept :n/i :the app.n/e :as integer)
+const CLAIMS: &str = "(concept :n/o :the app.n/o :as any) (concept :n/e :the app.n/e :as text) (concept :n/i :the app.n/e :as integer)
      (concept :n/any :the app.n/e :as any)";
 
 /// What the entity at `at` holds: a text, an integer, or both.
@@ -272,6 +272,75 @@ async fn it_reads_a_relation_in_several_ways_in_the_trips_of_one() -> Result<()>
                     .any(|(requests, one)| requests > one);
             if dear {
                 dearer.push((layers, ahead, name, trips, requests));
+            }
+        }
+    }
+    assert_eq!(dearer, []);
+    Ok(())
+}
+
+/// A read of what rules deduced alone, `:deduced true`, waits for no more trips
+/// and asks for no more blocks than the same read of all there is, on a cycle
+/// and off, and reads no stored fact of the relation: none of them is in its
+/// answer (#2331).
+#[tokio::test(start_paused = true)]
+async fn it_reads_what_was_deduced_alone_in_no_trip_more() -> Result<()> {
+    let _alone = simulation::counting().await;
+    const ALONE: &str = "(_ claim-many {:the :app.n/e :of ?p :is ?v :deduced true})";
+    const EVERY: &str = "(_ claim-many {:the :app.n/e :of ?p :is ?v})";
+    let programs = [
+        ("off", r#"(rule (deduce (?p :n/any* "b")) (?p :a/e 1))"#.to_string()),
+        (
+            "on",
+            r#"(rule (deduce (?p :n/any* "b")) (?p :a/e 1)) (rule (deduce (?p :n/any* "c")) (?p :n/any* "b"))"#
+                .to_string(),
+        ),
+    ];
+    let texts = ["(select (?p :n/o* ?v))", "(select (id:0001 :n/o* ?v))"];
+    let mut dearer = Vec::new();
+    for (layers, ahead) in [(1, false), (1, true), (3, false), (3, true)] {
+        for (name, rules) in &programs {
+            let mut both = Vec::new();
+            for read in [EVERY, ALONE] {
+                let inner = match read {
+                    ALONE => rules.replace(
+                        r#"(?p :n/any* "b"))"#,
+                        r#"(_ claim-many {:the :app.n/e :of ?p :is "b" :deduced true}))"#,
+                    ),
+                    _ => rules.clone(),
+                };
+                // The head of the first rule is no read.
+                let inner = inner.replacen(
+                    r#"(deduce (_ claim-many {:the :app.n/e :of ?p :is "b" :deduced true}))"#,
+                    r#"(deduce (?p :n/any* "b"))"#,
+                    1,
+                );
+                let rules = format!(
+                    "(concept :a/e :the app.a/e :as integer) {inner} (rule (deduce (?p :n/o* ?v)) {read})"
+                );
+                let costs = costs(&rules, &texts, layers, ahead).await?;
+                let trips: Vec<u128> = costs.iter().map(|cost| cost.trips).collect();
+                let requests: Vec<u64> = costs.iter().map(|cost| cost.requests).collect();
+                let rows: Vec<usize> = costs
+                    .iter()
+                    .map(|cost| cost.answers.concat().len())
+                    .collect();
+                // Seen with `--nocapture`.
+                println!(
+                    "{layers} layers, ahead {ahead}, {name}, {}: trips {trips:?}, requests {requests:?}, rows {rows:?}",
+                    if read == ALONE { "deduced" } else { "all" }
+                );
+                both.push((trips, requests, rows));
+            }
+            let [(waits, asks, _), (trips, requests, rows)] = &both[..] else {
+                unreachable!("two reads");
+            };
+            // `id:0001` alone holds the number 1.
+            assert_eq!(*rows, [if *name == "on" { 2 } else { 1 }; 2]);
+            if trips.iter().zip(waits).any(|(one, other)| one > other)
+                || requests.iter().zip(asks).any(|(one, other)| one > other)
+            {
+                dearer.push((layers, ahead, *name, both));
             }
         }
     }

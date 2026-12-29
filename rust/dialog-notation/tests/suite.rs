@@ -86,6 +86,8 @@ mod cycle_pick;
 mod cycle_trips;
 #[path = "declared_names.rs"]
 mod declared_names;
+#[path = "deduced_in_a_cycle.rs"]
+mod deduced_in_a_cycle;
 #[path = "deep_chain.rs"]
 mod deep_chain;
 #[path = "deep_keyed_chain.rs"]

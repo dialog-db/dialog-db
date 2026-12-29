@@ -2037,15 +2037,18 @@ where
         // A concept read in other layers than before, or a relation read
         // through another type or of every value where it was of the last, is
         // another copy of its stored facts, and the same rules.
+        // A read of what rules deduce alone copies no stored fact.
+        let own = usize::from(bundle.reads_stored());
         let taken = match known {
-            Some(_) => 1,
+            Some(_) => own,
             None => usize::MAX,
         };
         let mut rules = Vec::new();
-        let installs = iter::once(None).chain(bundle.installs().iter().cloned().map(Some));
+        let installs = bundle.installs().iter().cloned().map(Some);
+        let installs = iter::repeat_n(None, own).chain(installs);
         for (at, (rule, installed)) in bundle.rules().zip(installs).take(taken).enumerate() {
-            // The concept's own rule comes first.
-            let stored = at == 0;
+            // The concept's own rule comes first, where it is read.
+            let stored = at < own;
             let identity = rule.compiled_identity();
             let since = installed.map(|installed| match &identity {
                 Some(rule) => analysis.in_force_since(rule, &installed).clone(),

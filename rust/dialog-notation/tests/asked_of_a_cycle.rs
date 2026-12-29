@@ -1,5 +1,5 @@
 //! A relation derived on a cycle of rules does not keep on its rows whether
-//! one was deduced, so a rule of the cycle asking for it, `:deduced true`, or
+//! one was deduced, so a rule of the cycle asking for it, `:deduced ?d`, or
 //! for one value by an order, has no answer (#1429). It is refused where it
 //! is saved, with nothing written, whichever of it and the rule closing the
 //! cycle comes last. Where a pull brings the two together, no save can refuse
@@ -113,7 +113,7 @@ fn asking(relation: &str) -> Vec<String> {
     vec![
         format!("(?x :d/link* ?y) (?y :o/{relation}* (max ?v))"),
         format!(
-            "(?x :d/link* ?y) (_ claim-many {{:the :app.o/{relation} :of ?y :is ?v :deduced true}})"
+            "(?x :d/link* ?y) (_ claim-many {{:the :app.o/{relation} :of ?y :is ?v :deduced ?d}})"
         ),
     ]
 }

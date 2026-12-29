@@ -1254,7 +1254,7 @@ impl ConceptQuery {
             if let Some(exact) = rules.exact()
                 && (app.layer_free() || app.layer_constant())
                 && (app.predicate.attribute_field().is_some() || exact.rule.single_valued())
-                && stored_absent(&exact.attributes, env).await?
+                && (!rules.reads_stored() || stored_absent(&exact.attributes, env).await?)
                 && let Some(plan) =
                     rules.plan_exact(&app.seeds(app.election(&rules).is_some()), &first)
             {

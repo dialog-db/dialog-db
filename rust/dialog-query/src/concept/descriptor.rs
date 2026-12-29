@@ -371,6 +371,14 @@ impl ConceptDescriptor {
             .clone()
     }
 
+    /// Whether this is an attribute concept read for what rules deduce alone:
+    /// its [implicit rule](Self::implicit_rule), which reads what is stored,
+    /// is then no rule of it.
+    pub(crate) fn reads_deduced_alone(&self) -> bool {
+        self.attribute_field()
+            .is_some_and(|(_, field)| field.descriptor().reads_deduced_alone())
+    }
+
     /// A weak handle on the implicit rule, to check it is freed with the
     /// descriptor.
     #[cfg(test)]

@@ -83,6 +83,7 @@ use crate::proposition::Proposition;
 use crate::proposition::shaped::{Selected, Shaped};
 use crate::rule::deductive::DeductiveRule;
 use crate::rule::statement::{Reach, half_name, on_entity};
+use crate::selective::Ranking;
 use crate::term::Term;
 use crate::types::{Any, Type};
 use dialog_corpus::NameShape;
@@ -557,7 +558,7 @@ fn attribute_edges(read: &crate::AttributeQuery, polarity: Polarity) -> [Option<
     let collection = read
         .unrewritten_collection_read()
         .map(|(query, ranking, _)| {
-            let asks = query.asks(ranking.as_ref()).is_some();
+            let asks = asked_of_entries(&query, ranking.as_ref()).is_some();
             let polarity = match polarity.tests_absence() {
                 true => polarity,
                 false if asks => Polarity::Unkept,
@@ -582,19 +583,35 @@ fn unkept(rule: &DeductiveRule) -> Vec<(Node, FactDetail)> {
             _ => None,
         })
         .flat_map(|read| {
+            let relation = read.relation_read().and_then(|(query, ranking)| {
+                let asked = query.asks(ranking.as_ref())?;
+                Some((query, asked))
+            });
             let collection = read.unrewritten_collection_read();
-            let collection = collection.map(|(query, ranking, _)| (query, ranking));
-            [read.relation_read(), collection]
+            let collection = collection.and_then(|(query, ranking, _)| {
+                let asked = asked_of_entries(&query, ranking.as_ref())?;
+                Some((query, asked))
+            });
+            [relation, collection]
         })
         .flatten()
-        .filter_map(|(query, ranking)| {
-            let asked = query.asks(ranking.as_ref())?;
-            Some((
+        .map(|(query, asked)| {
+            (
                 Node::Concept(ProgramAnalysis::node(&query.predicate)),
                 asked,
-            ))
+            )
         })
         .collect()
+}
+
+/// What `query`, a read of the entries of a keyed collection elected by
+/// `ranking`, asks that no row of a cycle keeps. Such a read is joined from no
+/// table, so one of deduced entries alone is answered in no cycle either.
+fn asked_of_entries(query: &ConceptQuery, ranking: Option<&Ranking>) -> Option<FactDetail> {
+    let alone = query.predicate.reads_deduced_alone();
+    query
+        .asks(ranking)
+        .or_else(|| alone.then_some(FactDetail::Deduced))
 }
 
 /// The key a read of a keyed collection's attribute concept binds its

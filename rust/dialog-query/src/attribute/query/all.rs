@@ -283,11 +283,16 @@ impl AttributeQueryAll {
         self.deduced == boxed_layer::Deduced::Written
     }
 
+    /// Whether this read takes deduced facts alone (`deduced: true`).
+    pub(crate) fn deduced_only(&self) -> bool {
+        self.deduced == boxed_layer::Deduced::Inferred
+    }
+
     /// Whether this scan can yield no row at all: under `deduced: true`,
     /// as a scan reads written facts, and under a `cause` that is not
     /// every claim's ([`CAUSE`]), as no claim has another.
     pub(crate) fn matches_none(&self) -> bool {
-        self.deduced == boxed_layer::Deduced::Inferred
+        self.deduced_only()
             || matches!(&self.cause, Term::Constant(cause)
                 if !matches!(cause, Value::Bytes(bytes) if *bytes == CAUSE))
     }

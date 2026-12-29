@@ -8,8 +8,6 @@
 //! transactions rather than queries and will be installed via a
 //! separate path in the future.
 
-use std::iter;
-
 use super::adornment::Adornment;
 use super::dispatch::Guards;
 use super::fixpoint::Continuation;
@@ -375,10 +373,17 @@ impl ConceptRules {
         &self.implicit
     }
 
+    /// Whether what is stored is read, by the implicit rule: it is, but for a
+    /// read of what rules deduce alone.
+    pub fn reads_stored(&self) -> bool {
+        !self.implicit.conclusion().reads_deduced_alone()
+    }
+
     /// Whether a [plan](Self::plan) holds the implicit rule's conjunction,
-    /// first: it does unless the implicit rule folds.
+    /// first: it does unless the implicit rule folds, or is not read
+    /// ([`reads_stored`](Self::reads_stored)).
     pub(crate) fn plans_implicit(&self) -> bool {
-        self.implicit.reduce().is_empty()
+        self.reads_stored() && self.implicit.reduce().is_empty()
     }
 
     /// The explicitly installed rules (does not include the implicit rule).
@@ -425,9 +430,11 @@ impl ConceptRules {
 
     /// Every rule for this concept: the implicit rule (derived from
     /// the descriptor) followed by the installed ones. This is the
-    /// rule set the program-level dependency analysis walks.
+    /// rule set the program-level dependency analysis walks. Without the
+    /// implicit one for a read of what rules deduce alone.
     pub fn rules(&self) -> impl Iterator<Item = &DeductiveRule> {
-        iter::once(&self.implicit).chain(self.installed.iter())
+        let implicit = self.reads_stored().then_some(&self.implicit);
+        implicit.into_iter().chain(self.installed.iter())
     }
 
     /// The installed *reducing* rules — those carrying a `reduce`
@@ -441,9 +448,7 @@ impl ConceptRules {
     /// relation declares a selective aggregator: it folds the field's
     /// claims with the aggregator.
     pub fn reducing(&self) -> impl Iterator<Item = &DeductiveRule> {
-        iter::once(&self.implicit)
-            .chain(self.installed.iter())
-            .filter(|rule| !rule.reduce().is_empty())
+        self.rules().filter(|rule| !rule.reduce().is_empty())
     }
 
     /// This bundle for a read in `layers`, without the rules that conclude
@@ -564,16 +569,15 @@ impl ConceptRules {
         // a small branch costs, so neither is planned twice. Reducing
         // rules never join the disjunction: their folded rows are
         // computed separately (see [`Self::reducing`]).
-        let implicit = if self.selecting {
-            plan_implicit()
-        } else {
-            self.implicit
-                .conclusion()
-                .implicit_plan(adornment, plan_implicit)
-        };
         // A selecting rule that folds an aggregating field is computed with
         // the reducing rules, so it does not join the disjunction either.
-        let implicit = self.implicit.reduce().is_empty().then_some(implicit);
+        let implicit = self.plans_implicit().then(|| match self.selecting {
+            true => plan_implicit(),
+            false => self
+                .implicit
+                .conclusion()
+                .implicit_plan(adornment, plan_implicit),
+        });
         let plan: Disjunction = implicit
             .into_iter()
             .chain(
@@ -616,7 +620,7 @@ impl ConceptRules {
         let operands = self.implicit.conclusion().sorted_operands();
         let adornment = Adornment::derive(&operands, terms, matched);
         let scope = adornment.into_environment(&operands);
-        let implicit = self.implicit.reduce().is_empty().then(|| {
+        let implicit = self.plans_implicit().then(|| {
             let plan = || self.implicit.plan(&scope);
             let planned = if self.selecting {
                 plan()

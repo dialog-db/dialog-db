@@ -17,6 +17,7 @@ use merkle_reference::{Reference, Type as ReferenceType};
 use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
 use std::fmt::{Display, Formatter, Result as FmtResult};
+use std::ops::Not;
 use std::str::FromStr;
 
 /// A validated attribute–value pair with the cardinality it is written
@@ -365,13 +366,23 @@ struct Rare {
     /// a write with none lands in the primary. No part of the
     /// attribute's identity: one attribute's rows may lie on any layer.
     layer: Option<Term<Entity>>,
+    /// Whether what rules deduce is read alone, and nothing that is stored: a
+    /// read with `:deduced true` ([`deduced_alone`]). Of one read as it runs,
+    /// as the layer is no part of the identity, and never written down.
+    ///
+    /// [`deduced_alone`]: AttributeDescriptor::deduced_alone
+    deduced: bool,
 }
 
 impl Rare {
     /// The parts held as a descriptor holds them: `None` when there are
     /// none.
     fn boxed(among: Vec<Value>, layer: Option<Term<Entity>>) -> Option<Box<Self>> {
-        let rare = Self { among, layer };
+        let rare = Self {
+            among,
+            layer,
+            deduced: false,
+        };
         (rare != Self::default()).then(|| Box::new(rare))
     }
 }
@@ -406,6 +417,15 @@ struct Wire {
     select: Option<IgnoredAny>,
     #[serde(rename = "in", default, skip_serializing_if = "Option::is_none")]
     layer: Option<Term<Entity>>,
+    /// Whether what rules deduce is read alone. Spelled so that a rule the
+    /// engine rewrote to read so has an identity of its own, which its plans
+    /// are cached by. Such a rule is not stored, and this is not read back.
+    #[serde(
+        rename = "deduced",
+        skip_deserializing,
+        skip_serializing_if = "Not::not"
+    )]
+    deduced: bool,
 }
 
 /// A cardinality as an attribute's wire form spells it: `one` or
@@ -537,7 +557,11 @@ impl TryFrom<Wire> for AttributeDescriptor {
 
 impl From<AttributeDescriptor> for Wire {
     fn from(descriptor: AttributeDescriptor) -> Self {
-        let Rare { among, layer } = descriptor.rare.map(|rare| *rare).unwrap_or_default();
+        let Rare {
+            among,
+            layer,
+            deduced,
+        } = descriptor.rare.map(|rare| *rare).unwrap_or_default();
         let content = if among.is_empty() {
             descriptor.content_type.map(As::Kind)
         } else {
@@ -554,6 +578,7 @@ impl From<AttributeDescriptor> for Wire {
             pick: None,
             select: None,
             layer,
+            deduced,
         }
     }
 }
@@ -578,6 +603,7 @@ impl AttributeDescriptor {
             pick: None,
             select,
             layer,
+            deduced: false,
         })
     }
 
@@ -630,6 +656,18 @@ impl AttributeDescriptor {
     pub fn in_layer(mut self, layer: Term<Entity>) -> Self {
         self.rare_mut().layer = Some(layer);
         self
+    }
+
+    /// This descriptor reading what rules deduce alone, and nothing stored.
+    pub(crate) fn deduced_alone(mut self) -> Self {
+        self.rare_mut().deduced = true;
+        self
+    }
+
+    /// Whether what rules deduce is read alone
+    /// ([`deduced_alone`](Self::deduced_alone)).
+    pub(crate) fn reads_deduced_alone(&self) -> bool {
+        self.rare.as_deref().is_some_and(|rare| rare.deduced)
     }
 
     /// The layer the attribute reads from and writes to, when the

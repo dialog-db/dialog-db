@@ -331,14 +331,16 @@ impl DeductiveRule {
         let mut splits: BTreeSet<usize> = BTreeSet::new();
         let mut read =
             |query: &AttributeQuery, optional: bool, at: Option<usize>| -> Option<Proposition> {
-                // A read of written facts alone is the scan it is. A read
-                // asking for a fact's cause, its layer or whether it was deduced
-                // stays an attribute read, which reads the deduced facts
+                // A read of written facts alone is the scan it is. One of
+                // deduced facts alone reads the attribute concept without what
+                // is stored. A read asking for a fact's cause, its layer or
+                // whether it was deduced stays an attribute read, which reads the deduced facts
                 // beside the written ones as it is evaluated and binds what
                 // it asks of each (see `AttributeQuery::evaluate`).
+                let alone = query.deduced_only();
                 if query.written_only()
                     || !query.cause().is_blank()
-                    || !query.deduced().is_blank()
+                    || !(query.deduced().is_blank() || alone)
                     || query.layer().name().is_some()
                 {
                     return None;
@@ -359,7 +361,7 @@ impl DeductiveRule {
                             (relation, None)
                         } else {
                             let (collection, key) = query.collection()?;
-                            if !derived(&collection) {
+                            if alone || !derived(&collection) {
                                 return None;
                             }
                             (collection, Some(Term::Constant(Value::String(key?))))
@@ -370,7 +372,7 @@ impl DeductiveRule {
                     } => {
                         let at = at?;
                         let (collection, _) = query.collection()?;
-                        if !derived(&collection) {
+                        if alone || !derived(&collection) {
                             return None;
                         }
                         let (split, key) = key_split(body, self.conclusion(), at, name)?;
@@ -402,6 +404,9 @@ impl DeductiveRule {
                     AttributeDescriptor::over(relation, "", query.cardinality(), None);
                 if let layer @ Term::Constant(_) = query.layer() {
                     attribute = attribute.in_layer(layer.clone());
+                }
+                if alone {
+                    attribute = attribute.deduced_alone();
                 }
                 let field = ConceptFieldDescriptor::required(attribute);
                 Some(Proposition::Concept(ConceptQuery {

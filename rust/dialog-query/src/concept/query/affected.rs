@@ -150,7 +150,7 @@ where
         queue.extend(derived_concepts(body.premises(), env).await?);
     }
     while let Some(descriptor) = queue.pop() {
-        if !seen.insert(descriptor.this()) {
+        if !seen.insert(reading(&descriptor)) {
             continue;
         }
         let bundle = Provider::<SelectRules>::execute(env, descriptor).await?;
@@ -582,16 +582,16 @@ where
         queue.extend(derived_concepts(&premises, env).await?);
         premises.clear();
         // What the premise itself reads.
-        let own = own.get_or_insert_with(|| -> BTreeSet<Entity> {
-            queue.iter().map(ConceptDescriptor::this).collect()
+        let own = own.get_or_insert_with(|| -> BTreeSet<ConceptRead> {
+            queue.iter().map(reading).collect()
         });
         let Some(descriptor) = queue.pop() else {
             return Ok(reads);
         };
-        if !seen.insert(descriptor.this()) {
+        if !seen.insert(reading(&descriptor)) {
             continue;
         }
-        let beneath = !own.contains(&descriptor.this());
+        let beneath = !own.contains(&reading(&descriptor));
         let bundle = Provider::<SelectRules>::execute(env, descriptor).await?;
         reads.recurs |= bundle.recursion().is_some();
         reads.folds_beneath |= beneath && bundle.reducing().next().is_some();
@@ -875,6 +875,9 @@ struct Slots<'p> {
     bind: Bind,
     /// Whether the premise reads one of its cell's values.
     one: bool,
+    /// Whether the premise reads what is stored: not one of deduced facts
+    /// alone, which a stored fact binds nothing into.
+    stored: bool,
 }
 
 fn attribute_premise(premise: &Premise) -> Option<Slots<'_>> {
@@ -885,6 +888,7 @@ fn attribute_premise(premise: &Premise) -> Option<Slots<'_>> {
             is: query.is(),
             bind: Bind::Exact { negated: false },
             one: query.cardinality() == Cardinality::One,
+            stored: !query.deduced_only(),
         }),
         Premise::Assert(Proposition::OptionalAttribute(query)) => Some(Slots {
             the: query.query().the(),
@@ -892,6 +896,7 @@ fn attribute_premise(premise: &Premise) -> Option<Slots<'_>> {
             is: query.is(),
             bind: Bind::Optional,
             one: query.query().cardinality() == Cardinality::One,
+            stored: !query.query().deduced_only(),
         }),
         Premise::Unless(Negation(Proposition::Attribute(query))) => Some(Slots {
             the: query.the(),
@@ -899,6 +904,7 @@ fn attribute_premise(premise: &Premise) -> Option<Slots<'_>> {
             is: query.is(),
             bind: Bind::Exact { negated: true },
             one: query.cardinality() == Cardinality::One,
+            stored: !query.deduced_only(),
         }),
         _ => None,
     }
@@ -914,7 +920,7 @@ fn reading_attribute<'r>(
     let attribute = Value::from(Relation::from(fact.the.clone()));
     premises.iter().filter_map(move |premise| {
         let slots = attribute_premise(premise)?;
-        reads_relation(slots.the, &attribute).then_some(slots.bind)
+        (slots.stored && reads_relation(slots.the, &attribute)).then_some(slots.bind)
     })
 }
 
@@ -968,7 +974,12 @@ where
         // subject only, so each side reads the value it has there.
         if let Some(slots) = attribute_premise(premise) {
             let Slots {
-                the, of, is, bind, ..
+                the,
+                of,
+                is,
+                bind,
+                stored,
+                ..
             } = slots;
             // A cell of the head's own, read as one value: which value is
             // read may change with any claim of it, so the head is reached
@@ -981,7 +992,7 @@ where
                 // A fact of a relation the premise does not read binds
                 // nothing into it: a keyed collection's premise reads
                 // its domain's entries alone.
-                if !reads_relation(the, &attribute) {
+                if !stored || !reads_relation(the, &attribute) {
                     continue;
                 }
                 if own {
@@ -1174,7 +1185,17 @@ struct Reachable {
     /// row it gains may then be one it loses another for, which the side
     /// of the change does not say.
     picks: bool,
-    targets: Vec<Entity>,
+    targets: Vec<ConceptRead>,
+}
+
+/// A concept, and whether what rules deduce of it is read alone: such a read
+/// reaches what its rules read, and not what is stored under it, which another
+/// read of the same concept does.
+type ConceptRead = (Entity, bool);
+
+/// The read of a concept that `descriptor` is.
+fn reading(descriptor: &ConceptDescriptor) -> ConceptRead {
+    (descriptor.this(), descriptor.reads_deduced_alone())
 }
 
 /// Every relation read by the rules deriving `roots`, and by those deriving
@@ -1192,7 +1213,7 @@ where
     let mut found = BTreeSet::new();
     let mut queue = roots;
     while let Some(concept) = queue.pop() {
-        if !found.insert(concept.this()) {
+        if !found.insert(reading(&concept)) {
             continue;
         }
         let bundle = Provider::<SelectRules>::execute(env, concept).await?;
@@ -1256,7 +1277,7 @@ where
     let mut touched = Vec::new();
     for read in reads.iter().flatten() {
         let mut beneath = BTreeSet::new();
-        let mut queue = vec![read.target.concept.this()];
+        let mut queue = vec![reading(&read.target.concept)];
         while let Some(entity) = queue.pop() {
             if beneath.insert(entity.clone()) {
                 queue.extend(reachable[&entity].targets.iter().cloned());
@@ -1267,7 +1288,7 @@ where
         }
         // A pick further down gains one row and loses another, and only
         // the first is followed from there up.
-        let root = read.target.concept.this();
+        let root = reading(&read.target.concept);
         if beneath
             .iter()
             .any(|entity| *entity != root && reachable[entity].picks)
@@ -1294,7 +1315,7 @@ where
     for (premises, reads) in bodies.iter().zip(reads) {
         let mut found = Vec::new();
         for read in reads {
-            let root = read.target.concept.this();
+            let root = reading(&read.target.concept);
             let Some(heads) = affected.get(&read.target.key()) else {
                 continue;
             };
@@ -1371,14 +1392,14 @@ async fn reachable<'a, Env>(
     roots: Vec<ConceptDescriptor>,
     changes: &[Change<'_>],
     env: &'a Env,
-) -> Result<HashMap<Entity, Reachable>, EvaluationError>
+) -> Result<HashMap<ConceptRead, Reachable>, EvaluationError>
 where
     Env: crate::Scope<'a>,
 {
     let mut found = HashMap::new();
     let mut queue = roots;
     while let Some(descriptor) = queue.pop() {
-        let entity = descriptor.this();
+        let entity = reading(&descriptor);
         if found.contains_key(&entity) {
             continue;
         }
@@ -1400,7 +1421,7 @@ where
                 .iter()
                 .any(|change| reading_attribute(premises, change.fact).next().is_some());
             let mut reads = reads_of(premises, env).await?;
-            reads.retain(|read| read.target.concept.this() != entity);
+            reads.retain(|read| reading(&read.target.concept) != entity);
             // Electing among stored claims is learned of from the claims:
             // the caller counts every claim of a cell that is read so as
             // moved with one of them (`elected_attributes`).
@@ -1413,7 +1434,7 @@ where
                     read_slot(&premises[read.premise]).is_none_or(|(_, _, picks)| picks)
                 });
             for read in reads {
-                node.targets.push(read.target.concept.this());
+                node.targets.push(reading(&read.target.concept));
                 queue.push(read.target.concept);
             }
         }

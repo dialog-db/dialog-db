@@ -170,7 +170,7 @@ impl Exit {
         let rows = match &reading {
             Exiting::Elected {
                 lens: Some(kind), ..
-            } => {
+            } if rules.reads_stored() => {
                 let own = rules.implicit();
                 fixpoint::with_stored_of(rows, concept, own, kind, env, descent).await?
             }

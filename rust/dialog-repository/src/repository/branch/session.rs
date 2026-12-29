@@ -5881,10 +5881,13 @@ impl BodyMemo for QueryEnv<'_> {
 impl QueryEnv<'_> {
     /// `bundle` carrying this query's retained fixpoint, when a polling
     /// subscription is evaluating `concept` recursively. Attached per
-    /// query, never cached: it belongs to the subscription.
+    /// query, never cached: it belongs to the subscription. A read of what
+    /// rules deduce of the concept alone is another than the one kept.
     fn continuing(&self, concept: &Entity, bundle: ConceptRules) -> ConceptRules {
         match &self.fixpoint {
-            Some((entity, continuation)) if entity == concept && bundle.recursion().is_some() => {
+            Some((entity, continuation))
+                if entity == concept && bundle.recursion().is_some() && bundle.reads_stored() =>
+            {
                 bundle.with_continuation(continuation.clone())
             }
             _ => bundle,

@@ -103,9 +103,10 @@ enum LayerRead {
 /// fields: what tells one read of a concept's stored facts from another.
 /// Empty where no field names one, as in most reads, so that such a read
 /// allocates nothing for it. In a cycle of rules, with what else tells one
-/// read of a relation from another ([`through`](Self::through)).
+/// read of a relation from another ([`through`](Self::through)). Last, whether
+/// what rules deduce is read alone, and no stored fact.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub struct LayersRead(Arc<[LayerRead]>, Option<Kind>, bool);
+pub struct LayersRead(Arc<[LayerRead]>, Option<Kind>, bool, bool);
 
 impl LayersRead {
     /// The layers a read of `concept` with `terms` reads its fields in. A
@@ -134,15 +135,20 @@ impl LayersRead {
             fields.map(|(_, field)| read(field.descriptor().layer()))
         };
         match layers().all(|read| read == LayerRead::Every) {
-            true => Self(Arc::default(), None, false),
-            false => Self(layers().collect(), None, false),
+            true => Self(Arc::default(), None, false, concept.reads_deduced_alone()),
+            false => Self(
+                layers().collect(),
+                None,
+                false,
+                concept.reads_deduced_alone(),
+            ),
         }
     }
 
     /// This read, of a relation through `kind`, where it is read through a
     /// type, and of the `last` value of a cell or of each.
     pub(crate) fn through(self, kind: Option<Kind>, last: bool) -> Self {
-        Self(self.0, kind, last)
+        Self(self.0, kind, last, self.3)
     }
 
     /// The type the relation is read through, if it is read through one.
