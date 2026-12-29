@@ -1,0 +1,125 @@
+diff --git a/rust/dialog-query/src/rule/deductive/head.rs b/rust/dialog-query/src/rule/deductive/head.rs
+index 4487ac56..ff477e76 100644
+--- a/rust/dialog-query/src/rule/deductive/head.rs
++++ b/rust/dialog-query/src/rule/deductive/head.rs
+@@ -71,8 +71,20 @@ fn may_leave_missing(premise: &Premise) -> bool {
+     if let Proposition::Concept(query) = proposition
+         && always_present(query)
+     {
++        // Review: the short answer is held against the schema's.
++        assert!(!asked(premise), "the shortcut says no, the schema yes: {premise:?}");
++        #[cfg(test)]
++        SHORT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+         return false;
+     }
++    asked(premise)
++}
++
++#[cfg(test)]
++static SHORT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
++
++/// What the schema answers.
++fn asked(premise: &Premise) -> bool {
+     let (schema, params) = (premise.schema(), premise.parameters());
+     schema.iter().any(|(slot, field)| match params.slot(slot) {
+         Some((_, Some(pattern))) => {
+@@ -510,6 +522,99 @@ mod tests {
+         Ok(())
+     }
+ 
++    /// Review of #2417: every field, two at a time, with every term.
++    #[test]
++    fn review_every_field_with_every_term() {
++        use crate::types::Any;
++        use dialog_corpus::Entity;
++        use serde_json::{Value as Json, json};
++        let var = |name: &str, kind: Json| match kind {
++            Json::Null => json!({"?": {"name": name}}),
++            kind => json!({"?": {"name": name, "type": {"type": kind}}}),
++        };
++        let mut fields: Vec<Json> = Vec::new();
++        for the in [json!("doc/v"), json!({"symbol:": "doc/w"}), json!({"domain": "app.list", "keyed": "dictionary"})] {
++            for kind in [None, Some("text:"), Some("natural:"), Some("integer:"), Some("float:"), Some("entity:"), Some("symbol:"), Some("boolean:"), Some("bytes:"), Some("any:"), Some("composite:")] {
++                for extra in [json!({}), json!({"optional": true}), json!({"cardinality": "many"}), json!({"in": "memory:"}),
++                    json!({"in": {"?": {"name": "where"}}}), json!({"in": {"?": {"name": "where"}}, "optional": true}),
++                    json!({"conforms": {"with": {"t": {"the": "doc/t", "as": "text:"}}}}),
++                    json!({"conforms": {"with": {"t": {"the": "doc/t", "as": "text:"}, "s": {"the": "doc/s", "optional": true}}}})] {
++                    let mut field = json!({"the": the});
++                    if let Some(kind) = kind { field["as"] = json!(kind); }
++                    for (key, value) in extra.as_object().unwrap() { field[key] = value.clone(); }
++                    fields.push(field);
++                }
++            }
++        }
++        let terms = |name: &str| -> Vec<Json> {
++            let mut terms = vec![json!("a"), json!(1), json!(null), json!({"?": {}}), var(name, Json::Null)];
++            for kind in [json!({"text": {}}), json!({"entity": {}}), json!({"text": {}, "option": {}}), json!({"entity": {}, "option": {}}), json!({"option": {}}), json!({"uint": {}, "int": {}})] {
++                terms.push(var(name, kind.clone()));
++                terms.push(json!({"?": {"type": {"type": kind}}}));
++            }
++            for inside in [var(name, Json::Null), var(name, json!({"text": {}, "option": {}}))] {
++                terms.push(json!({"match": {"map": [[{"text:": "k"}, inside]]}}));
++                terms.push(json!({"match": {"tuple": [inside]}}));
++                terms.push(json!({"match": {"tuple": [{"map": [[{"text:": "k"}, inside]]}]}}));
++            }
++            terms
++        };
++        let listing = |name: &str, optional: bool| {
++            let kind = Kind::from(ValueType::Entity).with_among(["doc:1".parse::<Entity>().unwrap(), "doc:2".parse().unwrap()]).unwrap();
++            Term::<Any>::Variable { name: Some(name.into()), descriptor: Any(Some(if optional { kind.optional() } else { kind })) }
++        };
++        let (mut made, mut refused, mut short, mut yes, mut missed) = (0, 0, 0, 0, 0);
++        let mut hold = |premise: Premise| {
++            let Premise::Assert(Proposition::Concept(query)) = &premise else { return };
++            let (one, other) = (always_present(query), asked(&premise));
++            assert!(!(one && other), "the shortcut says no, the schema yes: {premise:?}");
++            made += 1;
++            short += usize::from(one);
++            yes += usize::from(other);
++            missed += usize::from(!one && !other);
++        };
++        for (at, field) in fields.iter().enumerate() {
++            // Alone, beside a plain field, and beside one that may be missing.
++            let plain = json!({"the": "doc/there", "as": "text:"});
++            let missing = json!({"the": "doc/there", "optional": true});
++            for beside in [None, Some(&plain), Some(&missing), Some(&fields[(at * 7 + 3) % fields.len()])] {
++                let mut with = json!({"v": field});
++                if let Some(beside) = beside { with["u"] = beside.clone(); }
++                for term in terms("v") {
++                    for (extra, held) in [("this", var("this", Json::Null)), ("this", json!({"?": {"name": "this", "type": {"type": {"entity": {}, "option": {}}}}})),
++                        ("where", var("where", Json::Null)), ("where", var("where", json!({"entity": {}, "option": {}}))),
++                        ("v/key", var("k", Json::Null)), ("v/key", var("k", json!({"text": {}, "option": {}}))), ("u", var("u", Json::Null)), ("u", var("u", json!({"text": {}, "option": {}})))] {
++                        let mut whole = json!({"this": var("this", Json::Null), "v": term});
++                        let extra = match extra { "v/key" => The::key_operand("v"), extra => extra.to_string() };
++                        whole[&extra] = held;
++                        match serde_json::from_value::<Proposition>(json!({"assert": {"with": with}, "where": whole})) {
++                            Ok(premise) => {
++                                if let Proposition::Concept(query) = &premise {
++                                    for (slot, optional) in [("v", false), ("v", true), ("this", false), ("u", true)] {
++                                        let mut query = query.clone();
++                                        query.terms.insert(slot.into(), listing(slot, optional));
++                                        hold(Premise::Assert(Proposition::Concept(query)));
++                                    }
++                                }
++                                hold(Premise::Assert(premise));
++                            }
++                            Err(_) => refused += 1,
++                        }
++                    }
++                }
++            }
++        }
++        println!("{made} premises, {refused} spellings refused; shortcut {short}, schema yes {yes}, asked for nothing {missed}");
++        assert!(short > 1000 && yes > 1000);
++    }
++
++    /// Review: how often the library's tests took the shortcut, run last.
++    #[test]
++    #[ignore]
++    fn zz_review_count() {
++        println!("shortcut taken {}", SHORT.load(std::sync::atomic::Ordering::Relaxed));
++    }
++
+     /// A premise that may leave a value missing is told from one that never
+     /// does: by a field that may be, by a term that takes nothing, and not by
+     /// a term that is no variable.

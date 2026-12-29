@@ -40,3 +40,8 @@ The corpus, in full:
 To see `zz_links` find a fault, build it with `together.premise(...)` in
 `canonical.rs` left out: fields by key, by layer, by pair, and patterns under an
 `unless` equality then split.
+
+For #2417 at feaf58cdb: `shortcut-2417.patch` holds the short answer of
+`may_leave_missing` against the schema's wherever it is taken, and compares the two
+over fields and terms: `cargo test -p dialog-query --lib -- --nocapture review_every`,
+then the whole library's tests.
