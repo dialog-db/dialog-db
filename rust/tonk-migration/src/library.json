@@ -1,0 +1,3079 @@
+{
+ "concepts": {
+  "adhoc/route": {
+   "fields": [
+    "branch",
+    "entity",
+    "model",
+    "repo",
+    "view"
+   ],
+   "full": "xyz.tonk.adhoc/route",
+   "short": "adhoc/route"
+  },
+  "agent-connection": {
+   "fields": [
+    "status"
+   ],
+   "full": "xyz.tonk/agent-connection",
+   "short": "tonk/agent-connection"
+  },
+  "agent/session": {
+   "fields": [
+    "created-at",
+    "reason",
+    "title"
+   ],
+   "full": "xyz.tonk.agent/session",
+   "short": "agent/session"
+  },
+  "artifact/route": {
+   "fields": [
+    "branch",
+    "entity",
+    "model",
+    "repo"
+   ],
+   "full": "xyz.tonk.artifact/route",
+   "short": "artifact/route"
+  },
+  "asset": {
+   "fields": [
+    "media-type",
+    "name"
+   ],
+   "full": "xyz.tonk/asset",
+   "short": "tonk/asset"
+  },
+  "authorization": {
+   "fields": [
+    "proof",
+    "remote"
+   ],
+   "full": "xyz.tonk/authorization",
+   "short": "tonk/authorization"
+  },
+  "blank": {
+   "fields": [
+    "subject"
+   ],
+   "full": "xyz.tonk/blank",
+   "short": "tonk/blank"
+  },
+  "blob": {
+   "fields": [
+    "content-type",
+    "name"
+   ],
+   "full": "xyz.tonk/blob",
+   "short": "tonk/blob"
+  },
+  "block/chain": {
+   "fields": [],
+   "full": "xyz.tonk.notebook.block/next",
+   "short": "block/next"
+  },
+  "block/edit": {
+   "fields": [
+    "notebook",
+    "source",
+    "subject"
+   ],
+   "full": "xyz.tonk.block/edit",
+   "short": "block/edit"
+  },
+  "block/insert": {
+   "fields": [
+    "next",
+    "notebook",
+    "prev",
+    "source"
+   ],
+   "full": "xyz.tonk.notebook/insert",
+   "short": "block/insert"
+  },
+  "block/inserted-position": {
+   "fields": [],
+   "full": "xyz.tonk.notebook.block/inserted-at",
+   "short": "block/inserted-at"
+  },
+  "block/move": {
+   "fields": [
+    "from",
+    "key",
+    "notebook",
+    "subject"
+   ],
+   "full": "xyz.tonk.block/move",
+   "short": "block/move"
+  },
+  "block/place": {
+   "fields": [
+    "key",
+    "notebook",
+    "subject"
+   ],
+   "full": "xyz.tonk.block/place",
+   "short": "block/place"
+  },
+  "block/position": {
+   "fields": [],
+   "full": "xyz.tonk.notebook.block/at",
+   "short": "block/at"
+  },
+  "block/remove": {
+   "fields": [
+    "key",
+    "notebook",
+    "subject"
+   ],
+   "full": "xyz.tonk.block/remove",
+   "short": "block/remove"
+  },
+  "block/stray-entry": {
+   "fields": [],
+   "full": "xyz.tonk.notebook.block/stray-at",
+   "short": "block/stray-at"
+  },
+  "code-editor/language": {
+   "fields": [
+    "name",
+    "source",
+    "word"
+   ],
+   "full": "xyz.tonk.code-editor/language",
+   "short": "code-editor/language"
+  },
+  "code-editor/language/word": {
+   "fields": [],
+   "full": "xyz.tonk.code-editor.language/word",
+   "short": "language/word"
+  },
+  "command/answered": {
+   "fields": [],
+   "full": "dialog.command/answered",
+   "short": "command/answered"
+  },
+  "command/failed": {
+   "fields": [],
+   "full": "dialog.command/failed",
+   "short": "command/failed"
+  },
+  "command/invoked": {
+   "fields": [
+    "at",
+    "concept"
+   ],
+   "full": "xyz.tonk.command/invoked",
+   "short": "command/invoked"
+  },
+  "command/progress": {
+   "fields": [],
+   "full": "dialog.command/progress",
+   "short": "command/progress"
+  },
+  "command/unhandled": {
+   "fields": [],
+   "full": "dialog.command/unhandled",
+   "short": "command/unhandled"
+  },
+  "component": {
+   "fields": [
+    "module"
+   ],
+   "full": "xyz.tonk/component",
+   "short": "tonk/component"
+  },
+  "credential": {
+   "fields": [
+    "link",
+    "seed"
+   ],
+   "full": "xyz.tonk/credential",
+   "short": "tonk/credential"
+  },
+  "db/branch": {
+   "fields": [
+    "edition",
+    "name",
+    "replica",
+    "revision",
+    "tree"
+   ],
+   "full": "xyz.tonk.db/branch",
+   "short": "db/branch"
+  },
+  "db/session": {
+   "fields": [
+    "branch",
+    "operator",
+    "profile"
+   ],
+   "full": "xyz.tonk.db/session",
+   "short": "db/session"
+  },
+  "directory/route": {
+   "fields": [
+    "branch",
+    "model",
+    "repo"
+   ],
+   "full": "xyz.tonk.directory/route",
+   "short": "directory/route"
+  },
+  "element": {
+   "fields": [
+    "description"
+   ],
+   "full": "xyz.tonk/element",
+   "short": "tonk/element"
+  },
+  "inspector": {
+   "fields": [
+    "source"
+   ],
+   "full": "xyz.tonk/inspector",
+   "short": "tonk/inspector"
+  },
+  "intent": {
+   "fields": [
+    "command",
+    "expression"
+   ],
+   "full": "xyz.tonk/intent",
+   "short": "tonk/intent"
+  },
+  "intent/action": {
+   "fields": [
+    "name"
+   ],
+   "full": "xyz.tonk.intent/action",
+   "short": "intent/action"
+  },
+  "intent/answer": {
+   "fields": [
+    "ask",
+    "readings"
+   ],
+   "full": "xyz.tonk.intent/answer",
+   "short": "intent/answer"
+  },
+  "intent/expression": {
+   "fields": [
+    "input",
+    "selection",
+    "site",
+    "time"
+   ],
+   "full": "xyz.tonk.intent/expression",
+   "short": "tonk/expression"
+  },
+  "intent/interpret": {
+   "fields": [
+    "expression",
+    "input",
+    "site",
+    "time"
+   ],
+   "full": "xyz.tonk/intent-interpret",
+   "short": "tonk/intent-interpret"
+  },
+  "intent/reading": {
+   "fields": [
+    "ask",
+    "claim",
+    "command",
+    "completion",
+    "display",
+    "entities",
+    "input",
+    "listed",
+    "nouns",
+    "rank",
+    "score",
+    "text"
+   ],
+   "full": "xyz.tonk.intent/reading",
+   "short": "intent/reading"
+  },
+  "intent/suggest": {
+   "fields": [
+    "expression",
+    "input",
+    "max",
+    "memory",
+    "now",
+    "site",
+    "subject"
+   ],
+   "full": "xyz.tonk/intent-suggest",
+   "short": "tonk/intent-suggest"
+  },
+  "invitation": {
+   "fields": [
+    "access",
+    "code",
+    "link",
+    "remote"
+   ],
+   "full": "xyz.tonk/invitation",
+   "short": "tonk/invitation"
+  },
+  "invitation/listed": {
+   "fields": [
+    "listed-at"
+   ],
+   "full": "xyz.tonk.invitation/listed",
+   "short": "invitation/listed"
+  },
+  "invitation/minted": {
+   "fields": [
+    "minted-at"
+   ],
+   "full": "xyz.tonk.invitation/minted",
+   "short": "invitation/minted"
+  },
+  "invocation": {
+   "fields": [
+    "invoked",
+    "of"
+   ],
+   "full": "xyz.tonk/invocation",
+   "short": "tonk/invocation"
+  },
+  "invocation/answered": {
+   "fields": [],
+   "full": "xyz.tonk.invocation/answered",
+   "short": "invocation/answered"
+  },
+  "invocation/failed": {
+   "fields": [],
+   "full": "xyz.tonk.invocation/failed",
+   "short": "invocation/failed"
+  },
+  "invocation/output": {
+   "fields": [],
+   "full": "xyz.tonk.invocation/output",
+   "short": "invocation/output"
+  },
+  "invocation/state": {
+   "fields": [],
+   "full": "xyz.tonk.invocation/state",
+   "short": "invocation/state"
+  },
+  "invocation/unhandled": {
+   "fields": [],
+   "full": "xyz.tonk.invocation/unhandled",
+   "short": "invocation/unhandled"
+  },
+  "issue": {
+   "fields": [
+    "description",
+    "priority",
+    "status",
+    "title",
+    "type"
+   ],
+   "full": "io.gozala.issue/item",
+   "short": "issue/item"
+  },
+  "library/component": {
+   "fields": [
+    "name"
+   ],
+   "full": "xyz.tonk.library/component",
+   "short": "library/component"
+  },
+  "library/install": {
+   "fields": [
+    "component",
+    "time"
+   ],
+   "full": "xyz.tonk.library/install",
+   "short": "library/install"
+  },
+  "member": {
+   "fields": [
+    "member",
+    "name",
+    "role"
+   ],
+   "full": "xyz.tonk/member",
+   "short": "tonk/member"
+  },
+  "member/account": {
+   "fields": [
+    "name"
+   ],
+   "full": "xyz.tonk.member/account",
+   "short": "member/account"
+  },
+  "member/expel": {
+   "fields": [
+    "member"
+   ],
+   "full": "xyz.tonk.member/expel",
+   "short": "member/expel"
+  },
+  "notebook": {
+   "fields": [],
+   "full": "xyz.tonk.notebook/title",
+   "short": "notebook/title"
+  },
+  "notebook/block": {
+   "fields": [
+    "notebook",
+    "source"
+   ],
+   "full": "xyz.tonk.notebook/block",
+   "short": "notebook/block"
+  },
+  "notebook/blocks": {
+   "fields": [],
+   "full": "xyz.tonk.notebook",
+   "short": "notebook/at"
+  },
+  "notebook/index-route": {
+   "fields": [
+    "branch",
+    "repo"
+   ],
+   "full": "xyz.tonk.notebook/index-route",
+   "short": "notebook/index-route"
+  },
+  "notebook/named": {
+   "fields": [],
+   "full": "xyz.tonk.notebook/title",
+   "short": "notebook/title"
+  },
+  "notebook/retitle": {
+   "fields": [
+    "subject",
+    "title"
+   ],
+   "full": "xyz.tonk.notebook/retitle",
+   "short": "notebook/retitle"
+  },
+  "notebook/retitled": {
+   "fields": [],
+   "full": "xyz.tonk.invocation/output",
+   "short": "invocation/output"
+  },
+  "notebook/route": {
+   "fields": [
+    "branch",
+    "entity",
+    "repo"
+   ],
+   "full": "xyz.tonk.notebook/route",
+   "short": "notebook/route"
+  },
+  "portal": {
+   "fields": [
+    "content"
+   ],
+   "full": "xyz.tonk/portal",
+   "short": "tonk/portal"
+  },
+  "profile/rename": {
+   "fields": [
+    "name"
+   ],
+   "full": "xyz.tonk.profile/rename",
+   "short": "profile/rename"
+  },
+  "prose": {
+   "fields": [
+    "content"
+   ],
+   "full": "xyz.tonk/prose",
+   "short": "tonk/prose"
+  },
+  "prose/edit": {
+   "fields": [
+    "content",
+    "subject"
+   ],
+   "full": "xyz.tonk.prose/edit",
+   "short": "prose/edit"
+  },
+  "route": {
+   "fields": [
+    "concept",
+    "path"
+   ],
+   "full": "xyz.tonk/route",
+   "short": "tonk/route"
+  },
+  "seed/available": {
+   "fields": [
+    "replaces",
+    "source"
+   ],
+   "full": "xyz.tonk.seed/available",
+   "short": "seed/available"
+  },
+  "seed/install": {
+   "fields": [
+    "prior",
+    "version"
+   ],
+   "full": "xyz.tonk.seed/install",
+   "short": "seed/install"
+  },
+  "seed/installed": {
+   "fields": [
+    "prior",
+    "version"
+   ],
+   "full": "xyz.tonk.seed/installed",
+   "short": "seed/installed"
+  },
+  "seed/name": {
+   "fields": [
+    "entity"
+   ],
+   "full": "xyz.tonk.seed/name",
+   "short": "seed/name"
+  },
+  "seed/route": {
+   "fields": [
+    "concept",
+    "path"
+   ],
+   "full": "xyz.tonk.seed/route",
+   "short": "seed/route"
+  },
+  "share/blocked": {
+   "fields": [],
+   "full": "xyz.tonk.share/blocked",
+   "short": "share/blocked"
+  },
+  "site": {
+   "fields": [
+    "anchor",
+    "branch",
+    "branch-entity",
+    "concept",
+    "path",
+    "profile-branch",
+    "replica",
+    "route",
+    "selection",
+    "space"
+   ],
+   "full": "xyz.tonk/site",
+   "short": "tonk/site"
+  },
+  "site/select": {
+   "fields": [
+    "site",
+    "text",
+    "time"
+   ],
+   "full": "xyz.tonk/site-select",
+   "short": "tonk/site-select"
+  },
+  "space": {
+   "fields": [
+    "kind",
+    "name",
+    "subject"
+   ],
+   "full": "xyz.tonk/space",
+   "short": "tonk/space"
+  },
+  "space/enable-sync": {
+   "fields": [
+    "name",
+    "remote"
+   ],
+   "full": "xyz.tonk.space/enable-sync",
+   "short": "space/enable-sync"
+  },
+  "space/route": {
+   "fields": [
+    "branch",
+    "replica",
+    "repo"
+   ],
+   "full": "xyz.tonk.space/route",
+   "short": "space/route"
+  },
+  "state": {
+   "fields": [
+    "status"
+   ],
+   "full": "xyz.tonk/state",
+   "short": "tonk/state"
+  },
+  "state/reported": {
+   "fields": [],
+   "full": "xyz.tonk.state/reported",
+   "short": "state/reported"
+  },
+  "table": {
+   "fields": [],
+   "full": "xyz.tonk.table/name",
+   "short": "table/name"
+  },
+  "table/cell": {
+   "fields": [
+    "at",
+    "content",
+    "sheet",
+    "style"
+   ],
+   "full": "xyz.tonk.table/cell",
+   "short": "table/cell"
+  },
+  "table/cell-content": {
+   "fields": [],
+   "full": "xyz.tonk.table.cell/content",
+   "short": "cell/content"
+  },
+  "table/cell-style": {
+   "fields": [],
+   "full": "xyz.tonk.table.cell/style",
+   "short": "cell/style"
+  },
+  "table/clear-cell": {
+   "fields": [
+    "cell"
+   ],
+   "full": "xyz.tonk.table/clear-cell",
+   "short": "table/clear-cell"
+  },
+  "table/column": {
+   "fields": [
+    "at",
+    "sheet",
+    "width"
+   ],
+   "full": "xyz.tonk.table/column",
+   "short": "table/column"
+  },
+  "table/column-width": {
+   "fields": [],
+   "full": "xyz.tonk.table.column/width",
+   "short": "column/width"
+  },
+  "table/create-cell": {
+   "fields": [
+    "at",
+    "content",
+    "sheet",
+    "time"
+   ],
+   "full": "xyz.tonk.table/create-cell",
+   "short": "table/create-cell"
+  },
+  "table/create-column": {
+   "fields": [
+    "at",
+    "sheet",
+    "time",
+    "width"
+   ],
+   "full": "xyz.tonk.table/create-column",
+   "short": "table/create-column"
+  },
+  "table/create-row": {
+   "fields": [
+    "at",
+    "height",
+    "sheet",
+    "time"
+   ],
+   "full": "xyz.tonk.table/create-row",
+   "short": "table/create-row"
+  },
+  "table/create-sheet": {
+   "fields": [
+    "name",
+    "order",
+    "table",
+    "time"
+   ],
+   "full": "xyz.tonk.table/create-sheet",
+   "short": "table/create-sheet"
+  },
+  "table/edit-cell": {
+   "fields": [
+    "cell",
+    "content"
+   ],
+   "full": "xyz.tonk.table/edit-cell",
+   "short": "table/edit-cell"
+  },
+  "table/rename-sheet": {
+   "fields": [
+    "name",
+    "sheet"
+   ],
+   "full": "xyz.tonk.table/rename-sheet",
+   "short": "table/rename-sheet"
+  },
+  "table/resize-column": {
+   "fields": [
+    "column",
+    "width"
+   ],
+   "full": "xyz.tonk.table/resize-column",
+   "short": "table/resize-column"
+  },
+  "table/resize-row": {
+   "fields": [
+    "height",
+    "row"
+   ],
+   "full": "xyz.tonk.table/resize-row",
+   "short": "table/resize-row"
+  },
+  "table/row": {
+   "fields": [
+    "at",
+    "height",
+    "sheet"
+   ],
+   "full": "xyz.tonk.table/row",
+   "short": "table/row"
+  },
+  "table/row-height": {
+   "fields": [],
+   "full": "xyz.tonk.table.row/height",
+   "short": "row/height"
+  },
+  "table/sheet": {
+   "fields": [
+    "name",
+    "order",
+    "table"
+   ],
+   "full": "xyz.tonk.table/sheet",
+   "short": "table/sheet"
+  },
+  "table/sheet-name": {
+   "fields": [],
+   "full": "xyz.tonk.table.sheet/name",
+   "short": "sheet/name"
+  },
+  "tasks/console": {
+   "fields": [
+    "branch",
+    "repo"
+   ],
+   "full": "xyz.tonk.tasks/console",
+   "short": "tasks/console"
+  },
+  "tonk/agent-handoff-state": {
+   "fields": [
+    "account",
+    "link",
+    "status"
+   ],
+   "full": "xyz.tonk/agent-handoff-state",
+   "short": "tonk/agent-handoff-state"
+  },
+  "tonk/agent-invite": {
+   "fields": [
+    "account",
+    "link",
+    "name"
+   ],
+   "full": "xyz.tonk/agent-invite",
+   "short": "tonk/agent-invite"
+  },
+  "tonk/agent-provider": {
+   "fields": [
+    "provider"
+   ],
+   "full": "xyz.tonk/agent-provider",
+   "short": "tonk/agent-provider"
+  },
+  "tonk/agent-space": {
+   "fields": [
+    "kind"
+   ],
+   "full": "xyz.tonk/agent-space",
+   "short": "tonk/agent-space"
+  },
+  "tonk/agents": {
+   "fields": [
+    "markdown"
+   ],
+   "full": "xyz.tonk/agents",
+   "short": "tonk/agents"
+  },
+  "tonk/identity": {
+   "fields": [
+    "did",
+    "name"
+   ],
+   "full": "xyz.tonk/identity",
+   "short": "tonk/identity"
+  },
+  "tonk/invite": {
+   "fields": [
+    "time"
+   ],
+   "full": "xyz.tonk/invite",
+   "short": "tonk/invite"
+  },
+  "tonk/load": {
+   "fields": [
+    "path"
+   ],
+   "full": "xyz.tonk/load",
+   "short": "tonk/load"
+  },
+  "tonk/rename-repository": {
+   "fields": [
+    "name",
+    "subject"
+   ],
+   "full": "xyz.tonk/rename-repository",
+   "short": "tonk/rename-repository"
+  },
+  "tonk/replica": {
+   "fields": [
+    "profile",
+    "subject"
+   ],
+   "full": "xyz.tonk/replica",
+   "short": "tonk/replica"
+  },
+  "tonk/repository": {
+   "fields": [
+    "description",
+    "name"
+   ],
+   "full": "xyz.tonk/repository",
+   "short": "tonk/repository"
+  },
+  "tonk/space": {
+   "fields": [
+    "kind",
+    "name",
+    "subject"
+   ],
+   "full": "xyz.tonk/space",
+   "short": "tonk/space"
+  },
+  "tonk/sync": {
+   "fields": [
+    "status"
+   ],
+   "full": "xyz.tonk/sync",
+   "short": "tonk/sync"
+  },
+  "tree-inspector/buffer": {
+   "fields": [],
+   "full": "xyz.tonk.tree-inspector.buffer/span",
+   "short": "tree-buffer/span"
+  },
+  "tree-inspector/close": {
+   "fields": [
+    "exploration",
+    "node",
+    "time"
+   ],
+   "full": "xyz.tonk.tree-inspector/close",
+   "short": "tree-inspector/close"
+  },
+  "tree-inspector/console": {
+   "fields": [
+    "branch",
+    "entity",
+    "repo"
+   ],
+   "full": "xyz.tonk.tree-inspector/console",
+   "short": "tree-inspector/console"
+  },
+  "tree-inspector/exploration": {
+   "fields": [],
+   "full": "xyz.tonk.tree-inspector.exploration/started",
+   "short": "tree-inspector/started"
+  },
+  "tree-inspector/explore": {
+   "fields": [
+    "root",
+    "time"
+   ],
+   "full": "xyz.tonk.tree-inspector/explore",
+   "short": "tree-inspector/explore"
+  },
+  "tree-inspector/fetch": {
+   "fields": [],
+   "full": "dialog.node.fetch/node",
+   "short": "tree-inspector/fetch"
+  },
+  "tree-inspector/fetched": {
+   "fields": [],
+   "full": "dialog.node.fetched/node",
+   "short": "tree-inspector/fetched"
+  },
+  "tree-inspector/held": {
+   "fields": [],
+   "full": "xyz.tonk.tree-inspector.node/held",
+   "short": "tree-inspector/held"
+  },
+  "tree-inspector/open": {
+   "fields": [
+    "exploration",
+    "node",
+    "time"
+   ],
+   "full": "xyz.tonk.tree-inspector/open",
+   "short": "tree-inspector/open"
+  },
+  "tree-inspector/opened": {
+   "fields": [],
+   "full": "xyz.tonk.tree-inspector.exploration/open",
+   "short": "tree-inspector/open-node"
+  },
+  "tree-inspector/probe": {
+   "fields": [],
+   "full": "dialog.node.probe/node",
+   "short": "tree-inspector/probe"
+  },
+  "tree-inspector/probed": {
+   "fields": [],
+   "full": "dialog.node.probed/node",
+   "short": "tree-inspector/probed"
+  },
+  "tree-inspector/rank": {
+   "fields": [],
+   "full": "xyz.tonk.tree-inspector.entry/rank",
+   "short": "tree-entry/rank"
+  },
+  "tree-inspector/spill": {
+   "fields": [],
+   "full": "xyz.tonk.tree-inspector.spill/value",
+   "short": "tree-spill/value"
+  },
+  "version-control/comment": {
+   "fields": [
+    "author",
+    "body",
+    "revision",
+    "time"
+   ],
+   "full": "xyz.tonk.version-control/comment",
+   "short": "version-control/comment"
+  },
+  "version-control/comment-on": {
+   "fields": [
+    "body",
+    "revision",
+    "time"
+   ],
+   "full": "xyz.tonk.version-control/comment-on",
+   "short": "version-control/comment-on"
+  },
+  "version-control/console": {
+   "fields": [
+    "branch",
+    "entity",
+    "repo"
+   ],
+   "full": "xyz.tonk.version-control/console",
+   "short": "version-control/console"
+  },
+  "version-control/head": {
+   "fields": [
+    "name",
+    "revision"
+   ],
+   "full": "xyz.tonk.version-control/head",
+   "short": "version-control/head"
+  },
+  "version-control/parent": {
+   "fields": [],
+   "full": "dialog.revision/parent",
+   "short": "revision/parent"
+  },
+  "version-control/revision": {
+   "fields": [
+    "authority",
+    "edition",
+    "issuer"
+   ],
+   "full": "xyz.tonk.version-control/revision",
+   "short": "version-control/revision"
+  },
+  "version-control/session": {
+   "fields": [],
+   "full": "dialog.session/profile",
+   "short": "session/profile"
+  },
+  "version-control/uncomment": {
+   "fields": [
+    "comment"
+   ],
+   "full": "xyz.tonk.version-control/uncomment",
+   "short": "version-control/uncomment"
+  },
+  "workspace/shell": {
+   "fields": [
+    "branch",
+    "replica",
+    "repo",
+    "space"
+   ],
+   "full": "xyz.tonk.workspace/shell",
+   "short": "workspace/shell"
+  }
+ },
+ "relations": {
+  "db.name/referent": [
+   "name/referent",
+   "entity"
+  ],
+  "dialog.branch/edition": [
+   "branch/edition",
+   "natural"
+  ],
+  "dialog.branch/name": [
+   "branch/name",
+   "text"
+  ],
+  "dialog.branch/replica": [
+   "branch/replica",
+   "entity"
+  ],
+  "dialog.branch/revision": [
+   "branch/revision",
+   "entity"
+  ],
+  "dialog.branch/tree": [
+   "branch/tree",
+   "entity"
+  ],
+  "dialog.command/answered": [
+   "command/answered",
+   "entity"
+  ],
+  "dialog.command/failed": [
+   "command/failed",
+   "text"
+  ],
+  "dialog.command/progress": [
+   "command/progress",
+   "entity"
+  ],
+  "dialog.command/unhandled": [
+   "command/unhandled",
+   "boolean"
+  ],
+  "dialog.node.fetch/node": [
+   "tree-inspector/fetch",
+   "entity"
+  ],
+  "dialog.node.fetched/local": [
+   "tree-inspector/fetched-local",
+   "boolean"
+  ],
+  "dialog.node.fetched/node": [
+   "tree-inspector/fetched",
+   "entity"
+  ],
+  "dialog.node.probe/node": [
+   "tree-inspector/probe",
+   "entity"
+  ],
+  "dialog.node.probed/local": [
+   "tree-inspector/probed-local",
+   "boolean"
+  ],
+  "dialog.node.probed/node": [
+   "tree-inspector/probed",
+   "entity"
+  ],
+  "dialog.replica/peer": [
+   "replica/peer",
+   "entity"
+  ],
+  "dialog.replica/subject": [
+   "replica/subject",
+   "entity"
+  ],
+  "dialog.revision/authority": [
+   "revision/authority",
+   "entity"
+  ],
+  "dialog.revision/edition": [
+   "revision/edition",
+   "natural64"
+  ],
+  "dialog.revision/issuer": [
+   "revision/issuer",
+   "entity"
+  ],
+  "dialog.revision/parent": [
+   "revision/parent",
+   "entity"
+  ],
+  "dialog.session/branch": [
+   "session/branch",
+   "entity"
+  ],
+  "dialog.session/operator": [
+   "session/operator",
+   "entity"
+  ],
+  "dialog.session/profile": [
+   "session/profile",
+   "entity"
+  ],
+  "io.gozala.issue/blocks": [
+   "issue/blocks",
+   "entity"
+  ],
+  "io.gozala.issue/description": [
+   "issue/description",
+   "text"
+  ],
+  "io.gozala.issue/priority": [
+   "issue/priority",
+   "entity"
+  ],
+  "io.gozala.issue/status": [
+   "issue/status",
+   "entity"
+  ],
+  "io.gozala.issue/title": [
+   "issue/title",
+   "text"
+  ],
+  "io.gozala.issue/type": [
+   "issue/type",
+   "entity"
+  ],
+  "io.gozala.prose/content": [
+   "prose/content",
+   "text"
+  ],
+  "tonk.dialog.asset/media-type": [
+   "asset/media-type",
+   "text"
+  ],
+  "tonk.dialog.asset/name": [
+   "asset/name",
+   "text"
+  ],
+  "tonk.dialog.branch/upstream": [
+   "branch/upstream",
+   "entity"
+  ],
+  "tonk.dialog.intent.action/name": [
+   "action/name",
+   "text"
+  ],
+  "tonk.dialog.intent.answer/ask": [
+   "answer/ask",
+   "entity"
+  ],
+  "tonk.dialog.intent.answer/readings": [
+   "answer/readings",
+   "natural"
+  ],
+  "tonk.dialog.intent.attribute/role": [
+   "attribute/role",
+   "text"
+  ],
+  "tonk.dialog.intent.expression/input": [
+   "expression/input",
+   "text"
+  ],
+  "tonk.dialog.intent.expression/selection": [
+   "expression/selection",
+   "text"
+  ],
+  "tonk.dialog.intent.expression/site": [
+   "expression/site",
+   "entity"
+  ],
+  "tonk.dialog.intent.expression/time": [
+   "expression/time",
+   "float"
+  ],
+  "tonk.dialog.intent.reading/ask": [
+   "reading/ask",
+   "entity"
+  ],
+  "tonk.dialog.intent.reading/claim": [
+   "reading/claim",
+   "text"
+  ],
+  "tonk.dialog.intent.reading/command": [
+   "reading/command",
+   "entity"
+  ],
+  "tonk.dialog.intent.reading/completion": [
+   "reading/completion",
+   "text"
+  ],
+  "tonk.dialog.intent.reading/display": [
+   "reading/display",
+   "text"
+  ],
+  "tonk.dialog.intent.reading/entities": [
+   "reading/entities",
+   "text"
+  ],
+  "tonk.dialog.intent.reading/input": [
+   "reading/input",
+   "text"
+  ],
+  "tonk.dialog.intent.reading/listed": [
+   "reading/listed",
+   "boolean"
+  ],
+  "tonk.dialog.intent.reading/nouns": [
+   "reading/nouns",
+   "text"
+  ],
+  "tonk.dialog.intent.reading/rank": [
+   "reading/rank",
+   "natural"
+  ],
+  "tonk.dialog.intent.reading/score": [
+   "reading/score",
+   "float"
+  ],
+  "tonk.dialog.intent.reading/text": [
+   "reading/text",
+   "text"
+  ],
+  "tonk.dialog.intent/command": [
+   "intent/command",
+   "entity"
+  ],
+  "tonk.dialog.intent/expression": [
+   "intent/expression",
+   "entity"
+  ],
+  "tonk.dialog.peer/address": [
+   "peer/address",
+   "bytes"
+  ],
+  "tonk.dialog.replica/active-branch": [
+   "replica/active-branch",
+   "entity"
+  ],
+  "xyz.tonk.account.view/label": [
+   "account-view/label",
+   "{:html any}"
+  ],
+  "xyz.tonk.adhoc.route.view/ui": [
+   "adhoc-route-view/ui",
+   "{:html any}"
+  ],
+  "xyz.tonk.adhoc/route": [
+   "adhoc/route",
+   "{:entity entity :model text :view text :repo text :branch text}"
+  ],
+  "xyz.tonk.agent-connection.view/directory": [
+   "agent-connection-view/directory",
+   "{:html any}"
+  ],
+  "xyz.tonk.agent-connection.view/ui": [
+   "agent-connection-view/ui",
+   "{:html any}"
+  ],
+  "xyz.tonk.agent-connection/status": [
+   "agent-connection/status",
+   "text"
+  ],
+  "xyz.tonk.agent-handoff-state.view/ui": [
+   "agent-handoff-state-view/ui",
+   "{:html any}"
+  ],
+  "xyz.tonk.agent-handoff/account": [
+   "agent-handoff/account",
+   "entity"
+  ],
+  "xyz.tonk.agent-handoff/link": [
+   "agent-handoff/link",
+   "text"
+  ],
+  "xyz.tonk.agent-handoff/mode": [
+   "agent-handoff/mode",
+   "text"
+  ],
+  "xyz.tonk.agent-handoff/status": [
+   "agent-handoff/status",
+   "text"
+  ],
+  "xyz.tonk.agent-invite.view/ui": [
+   "agent-invite-view/ui",
+   "{:html any}"
+  ],
+  "xyz.tonk.agent-invite/account": [
+   "agent-invite/account",
+   "entity"
+  ],
+  "xyz.tonk.agent-invite/link": [
+   "agent-invite/link",
+   "text"
+  ],
+  "xyz.tonk.agent-session/created-at": [
+   "agent-session/created-at",
+   "natural"
+  ],
+  "xyz.tonk.agent-session/reason": [
+   "agent-session/reason",
+   "entity"
+  ],
+  "xyz.tonk.agent-session/title": [
+   "agent-session/title",
+   "text"
+  ],
+  "xyz.tonk.agent-space/provider": [
+   "agent-space/provider",
+   "text"
+  ],
+  "xyz.tonk.agent/session": [
+   "agent/session",
+   "{:created-at natural :title text :reason entity}"
+  ],
+  "xyz.tonk.artifact.route.view/ui": [
+   "artifact-route-view/ui",
+   "{:html any}"
+  ],
+  "xyz.tonk.artifact/route": [
+   "artifact/route",
+   "{:entity entity :model text :repo text :branch text}"
+  ],
+  "xyz.tonk.asset.view/ui": [
+   "asset-view/ui",
+   "{:html any}"
+  ],
+  "xyz.tonk.authorization/proof": [
+   "authorization/proof",
+   "text"
+  ],
+  "xyz.tonk.authorization/remote": [
+   "authorization/remote",
+   "text"
+  ],
+  "xyz.tonk.blank.view/ui": [
+   "blank-view/ui",
+   "{:html any}"
+  ],
+  "xyz.tonk.blob.view/ui": [
+   "blob-view/ui",
+   "{:html any}"
+  ],
+  "xyz.tonk.blob/content-type": [
+   "blob/content-type",
+   "text"
+  ],
+  "xyz.tonk.blob/name": [
+   "blob/name",
+   "text"
+  ],
+  "xyz.tonk.branch/name": [
+   "track/name",
+   "text"
+  ],
+  "xyz.tonk.branch/replica": [
+   "track/replica",
+   "entity"
+  ],
+  "xyz.tonk.code-editor.language/name": [
+   "language/name",
+   "text"
+  ],
+  "xyz.tonk.code-editor.language/source": [
+   "language/source",
+   "text"
+  ],
+  "xyz.tonk.code-editor.language/word": [
+   "language/word",
+   "text"
+  ],
+  "xyz.tonk.code-editor/language": [
+   "code-editor/language",
+   "{:name text :word text :source text}"
+  ],
+  "xyz.tonk.command.expel-member/member": [
+   "expel-member/member",
+   "entity"
+  ],
+  "xyz.tonk.command.install-component/component": [
+   "install-component/component",
+   "entity"
+  ],
+  "xyz.tonk.command/answered": [
+   "tonk/command-answered",
+   "{:by entity}"
+  ],
+  "xyz.tonk.command/concept": [
+   "command/concept",
+   "entity"
+  ],
+  "xyz.tonk.command/failed": [
+   "tonk/command-failed",
+   "{:reason text}"
+  ],
+  "xyz.tonk.command/invoked": [
+   "command/invoked",
+   "{:at float :concept entity}"
+  ],
+  "xyz.tonk.command/invoked-at": [
+   "command/invoked-at",
+   "float"
+  ],
+  "xyz.tonk.command/progress": [
+   "tonk/command-progress",
+   "{:state entity}"
+  ],
+  "xyz.tonk.command/unhandled": [
+   "tonk/command-unhandled",
+   "{:unhandled boolean}"
+  ],
+  "xyz.tonk.component.view/directory": [
+   "component-view/directory",
+   "{:html any}"
+  ],
+  "xyz.tonk.component.view/ui": [
+   "component-view/ui",
+   "{:html any}"
+  ],
+  "xyz.tonk.component/module": [
+   "component/module",
+   "text"
+  ],
+  "xyz.tonk.connection-invite-controls.view/ui": [
+   "connection-invite-controls-view/ui",
+   "{:html any}"
+  ],
+  "xyz.tonk.credential/link": [
+   "credential/link",
+   "text"
+  ],
+  "xyz.tonk.credential/seed": [
+   "credential/seed",
+   "text"
+  ],
+  "xyz.tonk.db/branch": [
+   "db/branch",
+   "{:name text :replica entity :tree entity :revision entity :edition natural}"
+  ],
+  "xyz.tonk.db/session": [
+   "db/session",
+   "{:profile entity :operator entity :branch entity}"
+  ],
+  "xyz.tonk.directory.route.view/ui": [
+   "directory-route-view/ui",
+   "{:html any}"
+  ],
+  "xyz.tonk.directory/route": [
+   "directory/route",
+   "{:model text :repo text :branch text}"
+  ],
+  "xyz.tonk.element.attribute": [
+   "element/attribute",
+   "{text text}"
+  ],
+  "xyz.tonk.element.getter": [
+   "element/getter",
+   "{text text}"
+  ],
+  "xyz.tonk.element.method": [
+   "element/method",
+   "{text text}"
+  ],
+  "xyz.tonk.element.setter": [
+   "element/setter",
+   "{text text}"
+  ],
+  "xyz.tonk.element/description": [
+   "element/description",
+   "text"
+  ],
+  "xyz.tonk.identity/did": [
+   "identity/did",
+   "entity"
+  ],
+  "xyz.tonk.identity/name": [
+   "identity/name",
+   "text"
+  ],
+  "xyz.tonk.inspector.view/directory": [
+   "inspector-view/directory",
+   "{:html any}"
+  ],
+  "xyz.tonk.inspector.view/ui": [
+   "inspector-view/ui",
+   "{:html any}"
+  ],
+  "xyz.tonk.inspector/source": [
+   "inspector/source",
+   "text"
+  ],
+  "xyz.tonk.intent/action": [
+   "intent/action",
+   "{:name text}"
+  ],
+  "xyz.tonk.intent/answer": [
+   "intent/answer",
+   "{:ask entity :readings natural}"
+  ],
+  "xyz.tonk.intent/expression": [
+   "tonk/expression",
+   "{:input text :site entity :time float :selection (option text)}"
+  ],
+  "xyz.tonk.intent/reading": [
+   "intent/reading",
+   "{:ask entity :rank natural :score float :command entity :text text :display text :nouns text :listed boolean :entities text :input (option text) :completion (option text) :claim (option text)}"
+  ],
+  "xyz.tonk.invitation-execution/listed-at": [
+   "invitation-execution/listed-at",
+   "natural"
+  ],
+  "xyz.tonk.invitation-execution/minted-at": [
+   "invitation-execution/minted-at",
+   "natural"
+  ],
+  "xyz.tonk.invitation.view/ui": [
+   "invitation-view/ui",
+   "{:html any}"
+  ],
+  "xyz.tonk.invitation/listed": [
+   "invitation/listed",
+   "{:listed-at natural}"
+  ],
+  "xyz.tonk.invitation/minted": [
+   "invitation/minted",
+   "{:minted-at natural}"
+  ],
+  "xyz.tonk.invocation/answered": [
+   "invocation/answered",
+   "entity"
+  ],
+  "xyz.tonk.invocation/failed": [
+   "invocation/failed",
+   "text"
+  ],
+  "xyz.tonk.invocation/invoked": [
+   "invocation/invoked",
+   "float"
+  ],
+  "xyz.tonk.invocation/of": [
+   "invocation/of",
+   "entity"
+  ],
+  "xyz.tonk.invocation/output": [
+   "invocation/output",
+   "entity"
+  ],
+  "xyz.tonk.invocation/state": [
+   "invocation/state",
+   "entity"
+  ],
+  "xyz.tonk.invocation/unhandled": [
+   "invocation/unhandled",
+   "boolean"
+  ],
+  "xyz.tonk.library.component.view/label": [
+   "library-component-view/label",
+   "{:html any}"
+  ],
+  "xyz.tonk.library.component/name": [
+   "component/name",
+   "text"
+  ],
+  "xyz.tonk.library/component": [
+   "library/component",
+   "{:name text}"
+  ],
+  "xyz.tonk.library/install": [
+   "library/install",
+   "{:component entity :time float}"
+  ],
+  "xyz.tonk.member.account/name": [
+   "account/name",
+   "text"
+  ],
+  "xyz.tonk.member.view/directory": [
+   "member-view/directory",
+   "{:html any}"
+  ],
+  "xyz.tonk.member.view/ui": [
+   "member-view/ui",
+   "{:html any}"
+  ],
+  "xyz.tonk.member/account": [
+   "member/account",
+   "{:name text}"
+  ],
+  "xyz.tonk.member/expel": [
+   "member/expel",
+   "{:member entity}"
+  ],
+  "xyz.tonk.membership/member": [
+   "membership/member",
+   "entity"
+  ],
+  "xyz.tonk.membership/name": [
+   "membership/name",
+   "text"
+  ],
+  "xyz.tonk.membership/role": [
+   "membership/role",
+   "entity"
+  ],
+  "xyz.tonk.meta/branch": [
+   "meta/branch",
+   "{:name text :replica entity :revision entity}"
+  ],
+  "xyz.tonk.meta/replica": [
+   "meta/replica",
+   "{:subject entity :profile entity}"
+  ],
+  "xyz.tonk.notebook": [
+   "notebook/at",
+   "{position entity}"
+  ],
+  "xyz.tonk.notebook.block/at": [
+   "block/at",
+   "text"
+  ],
+  "xyz.tonk.notebook.block/inserted-at": [
+   "block/inserted-at",
+   "text"
+  ],
+  "xyz.tonk.notebook.block/next": [
+   "block/next",
+   "entity"
+  ],
+  "xyz.tonk.notebook.block/notebook": [
+   "block/notebook",
+   "entity"
+  ],
+  "xyz.tonk.notebook.block/source": [
+   "block/source",
+   "text"
+  ],
+  "xyz.tonk.notebook.block/stray-at": [
+   "block/stray-at",
+   "text"
+  ],
+  "xyz.tonk.notebook.retitle/subject": [
+   "retitle/subject",
+   "entity"
+  ],
+  "xyz.tonk.notebook.view/block-row": [
+   "notebook/block-row",
+   "{:html any}"
+  ],
+  "xyz.tonk.notebook.view/directory": [
+   "notebook/directory",
+   "{:html any}"
+  ],
+  "xyz.tonk.notebook.view/index-item": [
+   "notebook/index-item",
+   "{:html any}"
+  ],
+  "xyz.tonk.notebook.view/index-page": [
+   "notebook/index-page",
+   "{:html any}"
+  ],
+  "xyz.tonk.notebook.view/order": [
+   "notebook/order",
+   "{:html any}"
+  ],
+  "xyz.tonk.notebook.view/page": [
+   "notebook/page",
+   "{:html any}"
+  ],
+  "xyz.tonk.notebook.view/ui": [
+   "notebook/ui",
+   "{:html any}"
+  ],
+  "xyz.tonk.notebook/block": [
+   "notebook/block",
+   "{:notebook entity :source text}"
+  ],
+  "xyz.tonk.notebook/index-route": [
+   "notebook/index-route",
+   "{:repo text :branch text}"
+  ],
+  "xyz.tonk.notebook/route": [
+   "notebook/route",
+   "{:entity entity :repo text :branch text}"
+  ],
+  "xyz.tonk.notebook/title": [
+   "notebook/title",
+   "text"
+  ],
+  "xyz.tonk.portal.view/ui": [
+   "portal-view/ui",
+   "{:html any}"
+  ],
+  "xyz.tonk.portal/content": [
+   "portal/content",
+   "text"
+  ],
+  "xyz.tonk.profile/rename": [
+   "profile/rename",
+   "{:name text}"
+  ],
+  "xyz.tonk.prose.view/directory": [
+   "prose-view/directory",
+   "{:html any}"
+  ],
+  "xyz.tonk.prose.view/ui": [
+   "prose-view/ui",
+   "{:html any}"
+  ],
+  "xyz.tonk.prose/edit": [
+   "prose/edit",
+   "{:subject entity :content text}"
+  ],
+  "xyz.tonk.replica/kind": [
+   "replica/kind",
+   "entity"
+  ],
+  "xyz.tonk.replica/name": [
+   "replica/name",
+   "text"
+  ],
+  "xyz.tonk.replica/profile": [
+   "held/profile",
+   "entity"
+  ],
+  "xyz.tonk.replica/subject": [
+   "tonk-replica/subject",
+   "entity"
+  ],
+  "xyz.tonk.repo/agents": [
+   "repo/agents",
+   "text"
+  ],
+  "xyz.tonk.repo/description": [
+   "repo/description",
+   "text"
+  ],
+  "xyz.tonk.repo/kind": [
+   "repo/kind",
+   "entity"
+  ],
+  "xyz.tonk.repo/name": [
+   "repo/name",
+   "text"
+  ],
+  "xyz.tonk.repository.view/label": [
+   "repository-view/label",
+   "{:html any}"
+  ],
+  "xyz.tonk.repository.view/title": [
+   "repository-view/title",
+   "{:html any}"
+  ],
+  "xyz.tonk.repository.view/ui": [
+   "repository-view/ui",
+   "{:html any}"
+  ],
+  "xyz.tonk.route/concept": [
+   "route/concept",
+   "entity"
+  ],
+  "xyz.tonk.route/path": [
+   "route/path",
+   "text"
+  ],
+  "xyz.tonk.seed/available": [
+   "seed/available",
+   "{:source text :replaces entity}"
+  ],
+  "xyz.tonk.seed/install": [
+   "seed/install",
+   "{:prior entity :version text}"
+  ],
+  "xyz.tonk.seed/install-version": [
+   "seed/install-version",
+   "text"
+  ],
+  "xyz.tonk.seed/installed": [
+   "seed/installed",
+   "{:prior entity :version text}"
+  ],
+  "xyz.tonk.seed/name": [
+   "seed/name",
+   "{:entity entity}"
+  ],
+  "xyz.tonk.seed/prior": [
+   "seed/prior",
+   "entity"
+  ],
+  "xyz.tonk.seed/replaces": [
+   "seed/replaces",
+   "entity"
+  ],
+  "xyz.tonk.seed/route": [
+   "seed/route",
+   "{:path text :concept entity}"
+  ],
+  "xyz.tonk.seed/source": [
+   "seed/source",
+   "text"
+  ],
+  "xyz.tonk.seed/version": [
+   "seed/version",
+   "text"
+  ],
+  "xyz.tonk.share.blocked.view/ui": [
+   "share-blocked-view/ui",
+   "{:html any}"
+  ],
+  "xyz.tonk.share/blocked": [
+   "share/blocked",
+   "text"
+  ],
+  "xyz.tonk.share/blocked-record": [
+   "tonk/share-blocked",
+   "{:blocked text :detail text :time float}"
+  ],
+  "xyz.tonk.share/detail": [
+   "share/detail",
+   "text"
+  ],
+  "xyz.tonk.share/time": [
+   "share/time",
+   "float"
+  ],
+  "xyz.tonk.site.view/ui": [
+   "site-view/ui",
+   "{:html any}"
+  ],
+  "xyz.tonk.site/anchor": [
+   "site/anchor",
+   "text"
+  ],
+  "xyz.tonk.site/branch": [
+   "site/branch",
+   "text"
+  ],
+  "xyz.tonk.site/branch-entity": [
+   "site/branch-entity",
+   "entity"
+  ],
+  "xyz.tonk.site/concept": [
+   "site/concept",
+   "entity"
+  ],
+  "xyz.tonk.site/entity": [
+   "site/entity",
+   "entity"
+  ],
+  "xyz.tonk.site/model": [
+   "site/model",
+   "text"
+  ],
+  "xyz.tonk.site/path": [
+   "site/path",
+   "text"
+  ],
+  "xyz.tonk.site/profile-branch": [
+   "site/profile-branch",
+   "text"
+  ],
+  "xyz.tonk.site/replica": [
+   "site/replica",
+   "entity"
+  ],
+  "xyz.tonk.site/repo": [
+   "site/repo",
+   "text"
+  ],
+  "xyz.tonk.site/route": [
+   "site/route",
+   "entity"
+  ],
+  "xyz.tonk.site/selection": [
+   "site/selection",
+   "text"
+  ],
+  "xyz.tonk.site/space": [
+   "site/space",
+   "text"
+  ],
+  "xyz.tonk.site/view": [
+   "site/view",
+   "text"
+  ],
+  "xyz.tonk.space.route.view/ui": [
+   "space-route-view/ui",
+   "{:html any}"
+  ],
+  "xyz.tonk.space/enable-sync": [
+   "space/enable-sync",
+   "{:name text :remote text}"
+  ],
+  "xyz.tonk.space/route": [
+   "space/route",
+   "{:replica entity :repo text :branch text}"
+  ],
+  "xyz.tonk.state.view/label": [
+   "state-view/label",
+   "{:html any}"
+  ],
+  "xyz.tonk.state/reported": [
+   "state/reported",
+   "text"
+  ],
+  "xyz.tonk.state/status": [
+   "state/status",
+   "text"
+  ],
+  "xyz.tonk.sync/status": [
+   "sync/status",
+   "entity"
+  ],
+  "xyz.tonk.table.cell/at": [
+   "cell/at",
+   "text"
+  ],
+  "xyz.tonk.table.cell/content": [
+   "cell/content",
+   "text"
+  ],
+  "xyz.tonk.table.cell/sheet": [
+   "cell/sheet",
+   "entity"
+  ],
+  "xyz.tonk.table.cell/style": [
+   "cell/style",
+   "text"
+  ],
+  "xyz.tonk.table.column/at": [
+   "column/at",
+   "text"
+  ],
+  "xyz.tonk.table.column/sheet": [
+   "column/sheet",
+   "entity"
+  ],
+  "xyz.tonk.table.column/width": [
+   "column/width",
+   "text"
+  ],
+  "xyz.tonk.table.row/at": [
+   "row/at",
+   "text"
+  ],
+  "xyz.tonk.table.row/height": [
+   "row/height",
+   "text"
+  ],
+  "xyz.tonk.table.row/sheet": [
+   "row/sheet",
+   "entity"
+  ],
+  "xyz.tonk.table.sheet/name": [
+   "sheet/name",
+   "text"
+  ],
+  "xyz.tonk.table.sheet/order": [
+   "sheet/order",
+   "text"
+  ],
+  "xyz.tonk.table.sheet/table": [
+   "sheet/table",
+   "entity"
+  ],
+  "xyz.tonk.table.view/cell-row": [
+   "table/cell-row",
+   "{:html any}"
+  ],
+  "xyz.tonk.table.view/column-row": [
+   "table/column-row",
+   "{:html any}"
+  ],
+  "xyz.tonk.table.view/directory": [
+   "table/directory",
+   "{:html any}"
+  ],
+  "xyz.tonk.table.view/rowsize-row": [
+   "table/rowsize-row",
+   "{:html any}"
+  ],
+  "xyz.tonk.table.view/sheet-row": [
+   "table/sheet-row",
+   "{:html any}"
+  ],
+  "xyz.tonk.table.view/ui": [
+   "table/ui",
+   "{:html any}"
+  ],
+  "xyz.tonk.table/cell": [
+   "table/cell",
+   "{:at text :content text :sheet entity :style (option text)}"
+  ],
+  "xyz.tonk.table/clear-cell": [
+   "table/clear-cell",
+   "{:cell entity}"
+  ],
+  "xyz.tonk.table/column": [
+   "table/column",
+   "{:at text :sheet entity :width text}"
+  ],
+  "xyz.tonk.table/name": [
+   "table/name",
+   "text"
+  ],
+  "xyz.tonk.table/row": [
+   "table/row",
+   "{:at text :height text :sheet entity}"
+  ],
+  "xyz.tonk.table/sheet": [
+   "table/sheet",
+   "{:name text :order text :table entity}"
+  ],
+  "xyz.tonk.tasks.console.view/ui": [
+   "tasks-console-view/ui",
+   "{:html any}"
+  ],
+  "xyz.tonk.tasks/console": [
+   "tasks/console",
+   "{:repo text :branch text}"
+  ],
+  "xyz.tonk.transplant/origin": [
+   "transplant/origin",
+   "entity"
+  ],
+  "xyz.tonk.transplant/revision": [
+   "transplant/revision",
+   "any"
+  ],
+  "xyz.tonk.transplant/tree": [
+   "transplant/tree",
+   "text"
+  ],
+  "xyz.tonk.tree-console/node": [
+   "tree-console/node",
+   "{:exploration entity :node entity}"
+  ],
+  "xyz.tonk.tree-console/ui": [
+   "tree-console/ui",
+   "{:html any}"
+  ],
+  "xyz.tonk.tree-inspector.blob/blob": [
+   "tree-blob/blob",
+   "entity"
+  ],
+  "xyz.tonk.tree-inspector.blob/size": [
+   "tree-blob/size",
+   "natural"
+  ],
+  "xyz.tonk.tree-inspector.buffer/span": [
+   "tree-buffer/span",
+   "entity"
+  ],
+  "xyz.tonk.tree-inspector.claim/cause": [
+   "tree-claim/cause",
+   "natural"
+  ],
+  "xyz.tonk.tree-inspector.claim/collapsed": [
+   "tree-claim/collapsed",
+   "natural"
+  ],
+  "xyz.tonk.tree-inspector.claim/retraction": [
+   "tree-claim/retraction",
+   "boolean"
+  ],
+  "xyz.tonk.tree-inspector.claim/supersedes": [
+   "tree-claim/supersedes",
+   "natural"
+  ],
+  "xyz.tonk.tree-inspector.entry/at": [
+   "tree-entry/at",
+   "natural"
+  ],
+  "xyz.tonk.tree-inspector.entry/key": [
+   "tree-entry/key",
+   "entity"
+  ],
+  "xyz.tonk.tree-inspector.entry/rank": [
+   "tree-entry/rank",
+   "natural"
+  ],
+  "xyz.tonk.tree-inspector.entry/segment": [
+   "tree-entry/segment",
+   "entity"
+  ],
+  "xyz.tonk.tree-inspector.entry/state": [
+   "tree-entry/state",
+   "text"
+  ],
+  "xyz.tonk.tree-inspector.exploration/names": [
+   "tree-inspector/names",
+   "entity"
+  ],
+  "xyz.tonk.tree-inspector.exploration/open": [
+   "tree-inspector/open-node",
+   "entity"
+  ],
+  "xyz.tonk.tree-inspector.exploration/started": [
+   "tree-inspector/started",
+   "float"
+  ],
+  "xyz.tonk.tree-inspector.node/anchor-selector": [
+   "tree-node/anchor-selector",
+   "natural"
+  ],
+  "xyz.tonk.tree-inspector.node/count": [
+   "tree-node/count",
+   "natural"
+  ],
+  "xyz.tonk.tree-inspector.node/entry-overhead": [
+   "tree-node/entry-overhead",
+   "natural"
+  ],
+  "xyz.tonk.tree-inspector.node/fanout-exponent": [
+   "tree-node/fanout-exponent",
+   "natural"
+  ],
+  "xyz.tonk.tree-inspector.node/frame-ceiling-factor": [
+   "tree-node/frame-ceiling-factor",
+   "natural"
+  ],
+  "xyz.tonk.tree-inspector.node/held": [
+   "tree-inspector/held",
+   "boolean"
+  ],
+  "xyz.tonk.tree-inspector.node/inline-n": [
+   "tree-node/inline-n",
+   "natural"
+  ],
+  "xyz.tonk.tree-inspector.node/key-overhead": [
+   "tree-node/key-overhead",
+   "natural"
+  ],
+  "xyz.tonk.tree-inspector.node/kind": [
+   "tree-node/kind",
+   "text"
+  ],
+  "xyz.tonk.tree-inspector.node/link-overhead": [
+   "tree-node/link-overhead",
+   "natural"
+  ],
+  "xyz.tonk.tree-inspector.node/max-segment": [
+   "tree-node/max-segment",
+   "natural"
+  ],
+  "xyz.tonk.tree-inspector.node/max-separator": [
+   "tree-node/max-separator",
+   "natural"
+  ],
+  "xyz.tonk.tree-inspector.node/novelty": [
+   "tree-node/novelty",
+   "natural"
+  ],
+  "xyz.tonk.tree-inspector.node/scale": [
+   "tree-node/scale",
+   "natural"
+  ],
+  "xyz.tonk.tree-inspector.node/size": [
+   "tree-node/size",
+   "natural"
+  ],
+  "xyz.tonk.tree-inspector.node/spill-prefix": [
+   "tree-node/spill-prefix",
+   "natural"
+  ],
+  "xyz.tonk.tree-inspector.node/version": [
+   "tree-node/version",
+   "natural"
+  ],
+  "xyz.tonk.tree-inspector.part/at": [
+   "tree-part/at",
+   "natural"
+  ],
+  "xyz.tonk.tree-inspector.part/kind": [
+   "tree-part/kind",
+   "text"
+  ],
+  "xyz.tonk.tree-inspector.part/text": [
+   "tree-part/text",
+   "text"
+  ],
+  "xyz.tonk.tree-inspector.span/at": [
+   "tree-span/at",
+   "natural"
+  ],
+  "xyz.tonk.tree-inspector.span/child": [
+   "tree-span/child",
+   "entity"
+  ],
+  "xyz.tonk.tree-inspector.span/novelty": [
+   "tree-span/novelty",
+   "natural"
+  ],
+  "xyz.tonk.tree-inspector.span/parent": [
+   "tree-span/parent",
+   "entity"
+  ],
+  "xyz.tonk.tree-inspector.span/rank": [
+   "tree-span/rank",
+   "natural"
+  ],
+  "xyz.tonk.tree-inspector.span/scale": [
+   "tree-span/scale",
+   "natural"
+  ],
+  "xyz.tonk.tree-inspector.span/separator": [
+   "tree-span/separator",
+   "entity"
+  ],
+  "xyz.tonk.tree-inspector.spill/value": [
+   "tree-spill/value",
+   "entity"
+  ],
+  "xyz.tonk.tree-inspector.value/bytes": [
+   "tree-value/bytes",
+   "bytes"
+  ],
+  "xyz.tonk.tree-inspector.value/size": [
+   "tree-value/size",
+   "natural"
+  ],
+  "xyz.tonk.tree-inspector.version/edition": [
+   "tree-version/edition",
+   "natural"
+  ],
+  "xyz.tonk.tree-inspector.version/origin": [
+   "tree-version/origin",
+   "bytes"
+  ],
+  "xyz.tonk.tree-inspector/close": [
+   "tree-inspector/close",
+   "{:exploration entity :node entity :time float}"
+  ],
+  "xyz.tonk.tree-inspector/console": [
+   "tree-inspector/console",
+   "{:repo text :branch text :entity (option entity)}"
+  ],
+  "xyz.tonk.tree-inspector/explore": [
+   "tree-inspector/explore",
+   "{:root entity :time float}"
+  ],
+  "xyz.tonk.tree-inspector/open": [
+   "tree-inspector/open",
+   "{:exploration entity :node entity :time float}"
+  ],
+  "xyz.tonk.tree-inspector/root": [
+   "tree-inspector/root",
+   "boolean"
+  ],
+  "xyz.tonk.tree-row/root": [
+   "tree-row/root",
+   "{:html any}"
+  ],
+  "xyz.tonk.vc-console/ui": [
+   "vc-console/ui",
+   "{:html any}"
+  ],
+  "xyz.tonk.vc-row/comment": [
+   "vc-row/comment",
+   "{:html any}"
+  ],
+  "xyz.tonk.vc-row/head": [
+   "vc-row/head",
+   "{:html any}"
+  ],
+  "xyz.tonk.vc-row/member": [
+   "vc-row/member",
+   "{:html any}"
+  ],
+  "xyz.tonk.vc-row/revision": [
+   "vc-row/revision",
+   "{:html any}"
+  ],
+  "xyz.tonk.vc-row/session": [
+   "vc-row/session",
+   "{:html any}"
+  ],
+  "xyz.tonk.version-control.comment/author": [
+   "comment/author",
+   "entity"
+  ],
+  "xyz.tonk.version-control.comment/body": [
+   "comment/body",
+   "text"
+  ],
+  "xyz.tonk.version-control.comment/revision": [
+   "comment/revision",
+   "entity"
+  ],
+  "xyz.tonk.version-control.comment/time": [
+   "comment/time",
+   "float"
+  ],
+  "xyz.tonk.version-control/comment": [
+   "version-control/comment",
+   "{:revision entity :body text :time float :author entity}"
+  ],
+  "xyz.tonk.version-control/comment-on": [
+   "version-control/comment-on",
+   "{:revision entity :body text :time float}"
+  ],
+  "xyz.tonk.version-control/console": [
+   "version-control/console",
+   "{:repo text :branch text :entity (option entity)}"
+  ],
+  "xyz.tonk.version-control/head": [
+   "version-control/head",
+   "{:name text :revision entity}"
+  ],
+  "xyz.tonk.version-control/revision": [
+   "version-control/revision",
+   "{:issuer entity :authority entity :edition natural64}"
+  ],
+  "xyz.tonk.version-control/uncomment": [
+   "version-control/uncomment",
+   "{:comment entity}"
+  ],
+  "xyz.tonk.workspace.shell.view/ui": [
+   "workspace-shell-view/ui",
+   "{:html any}"
+  ],
+  "xyz.tonk.workspace/shell": [
+   "workspace/shell",
+   "{:space text :branch text :replica entity :repo text}"
+  ],
+  "xyz.tonk/agent-connection": [
+   "tonk/agent-connection",
+   "{:status text}"
+  ],
+  "xyz.tonk/agent-handoff": [
+   "tonk/agent-handoff",
+   "{:time float}"
+  ],
+  "xyz.tonk/agent-handoff-state": [
+   "tonk/agent-handoff-state",
+   "{:status text :link text :account entity}"
+  ],
+  "xyz.tonk/agent-invite": [
+   "tonk/agent-invite",
+   "{:name text :link text :account entity}"
+  ],
+  "xyz.tonk/agent-provider": [
+   "tonk/agent-provider",
+   "{:provider text}"
+  ],
+  "xyz.tonk/agent-space": [
+   "tonk/agent-space",
+   "{:kind entity}"
+  ],
+  "xyz.tonk/agents": [
+   "tonk/agents",
+   "{:markdown text}"
+  ],
+  "xyz.tonk/asset": [
+   "tonk/asset",
+   "{:media-type text :name text}"
+  ],
+  "xyz.tonk/authorization": [
+   "tonk/authorization",
+   "{:proof text :remote text}"
+  ],
+  "xyz.tonk/blank": [
+   "tonk/blank",
+   "{:subject entity}"
+  ],
+  "xyz.tonk/blob": [
+   "tonk/blob",
+   "{:content-type text :name text}"
+  ],
+  "xyz.tonk/component": [
+   "tonk/component",
+   "{:module text}"
+  ],
+  "xyz.tonk/connection-invite-controls": [
+   "tonk/connection-invite-controls",
+   "{:mode text}"
+  ],
+  "xyz.tonk/credential": [
+   "tonk/credential",
+   "{:seed text :link text}"
+  ],
+  "xyz.tonk/element": [
+   "tonk/element",
+   "{:description text}"
+  ],
+  "xyz.tonk/identity": [
+   "tonk/identity",
+   "{:did entity :name text}"
+  ],
+  "xyz.tonk/inspector": [
+   "tonk/inspector",
+   "{:source text}"
+  ],
+  "xyz.tonk/intent": [
+   "tonk/intent",
+   "{:expression entity :command entity}"
+  ],
+  "xyz.tonk/intent-interpret": [
+   "tonk/intent-interpret",
+   "{:expression entity :input text :site entity :time float}"
+  ],
+  "xyz.tonk/intent-suggest": [
+   "tonk/intent-suggest",
+   "{:now float :input (option text) :max (option natural) :subject (option entity) :site (option entity) :expression (option entity) :memory (option text)}"
+  ],
+  "xyz.tonk/invitation": [
+   "tonk/invitation",
+   "{:link text :access text :remote text :code text}"
+  ],
+  "xyz.tonk/invite": [
+   "tonk/invite",
+   "{:time float}"
+  ],
+  "xyz.tonk/invocation": [
+   "tonk/invocation",
+   "{:invoked float :of entity}"
+  ],
+  "xyz.tonk/load": [
+   "tonk/load",
+   "{:path text}"
+  ],
+  "xyz.tonk/member": [
+   "tonk/member",
+   "{:member entity :role entity :name text}"
+  ],
+  "xyz.tonk/new-agent-invite": [
+   "tonk/new-agent-invite",
+   "{:time float :fresh text}"
+  ],
+  "xyz.tonk/portal": [
+   "tonk/portal",
+   "{:content text}"
+  ],
+  "xyz.tonk/prose": [
+   "tonk/prose",
+   "{:content text}"
+  ],
+  "xyz.tonk/rename-repository": [
+   "tonk/rename-repository",
+   "{:subject entity :name text}"
+  ],
+  "xyz.tonk/replica": [
+   "tonk/replica",
+   "{:subject entity :profile entity}"
+  ],
+  "xyz.tonk/repository": [
+   "tonk/repository",
+   "{:name text :description (option text)}"
+  ],
+  "xyz.tonk/route": [
+   "tonk/route",
+   "{:path text :concept entity}"
+  ],
+  "xyz.tonk/site": [
+   "tonk/site",
+   "{:path text :anchor text :space text :branch text :replica entity :branch-entity entity :profile-branch text :route entity :concept entity :selection (option text)}"
+  ],
+  "xyz.tonk/site-select": [
+   "tonk/site-select",
+   "{:site entity :text text :time float}"
+  ],
+  "xyz.tonk/space": [
+   "tonk/space",
+   "{:name text :subject entity :kind entity}"
+  ],
+  "xyz.tonk/state": [
+   "tonk/state",
+   "{:status text}"
+  ],
+  "xyz.tonk/sync": [
+   "tonk/sync",
+   "{:status entity}"
+  ],
+  "xyz.tonk/transplant": [
+   "tonk/transplant",
+   "{:origin entity :revision any :tree text}"
+  ]
+ },
+ "taken": {
+  "account-active-view/recovery-setup": "xyz.tonk.account.active.view/recovery-setup",
+  "account-link-view/label": "xyz.tonk.account.link.view/label",
+  "account-linking-view/notice": "xyz.tonk.account.linking.view/notice",
+  "account-name-view/directory": "xyz.tonk.account.name.view/directory",
+  "account-name-view/editable": "xyz.tonk.account.name.view/editable",
+  "account-passkey-view/directory": "xyz.tonk.account.passkey.view/directory",
+  "account-registered-view/deletion": "xyz.tonk.account.registered.view/deletion",
+  "account-registered-view/email": "xyz.tonk.account.registered.view/email",
+  "account-registered-view/link-email": "xyz.tonk.account.registered.view/link-email",
+  "account-registered-view/settings": "xyz.tonk.account.registered.view/settings",
+  "account-status-view/notice": "xyz.tonk.account.status.view/notice",
+  "account-view/label": "xyz.tonk.account.view/label",
+  "account/activated-at": "xyz.tonk.account/activated-at",
+  "account/active": "xyz.tonk.account/active",
+  "account/add": "xyz.tonk.account/add",
+  "account/customer-email": "xyz.tonk.account/customer-email",
+  "account/device-link": "xyz.tonk.account/device-link",
+  "account/display-name": "xyz.tonk.account/display-name",
+  "account/link": "xyz.tonk.account/link",
+  "account/linking": "xyz.tonk.account/linking",
+  "account/name": "xyz.tonk.member.account/name",
+  "account/onboarding": "xyz.tonk.account/onboarding",
+  "account/onboarding-custodian": "xyz.tonk.account/onboarding-custodian",
+  "account/onboarding-minted-at": "xyz.tonk.account/onboarding-minted-at",
+  "account/onboarding-retired-at": "xyz.tonk.account/onboarding-retired-at",
+  "account/passkey": "xyz.tonk.account/passkey",
+  "account/provider-address": "xyz.tonk.account/provider-address",
+  "account/registered": "xyz.tonk.account/registered",
+  "account/registered-at": "xyz.tonk.account/registered-at",
+  "account/resend-activation": "xyz.tonk.account/resend-activation",
+  "account/sealed-inbox": "xyz.tonk.account/sealed-inbox",
+  "account/status": "xyz.tonk.account/status",
+  "account/status-case": "xyz.tonk.account/status-case",
+  "account/status-first": "xyz.tonk.account/status-first",
+  "account/suspended": "xyz.tonk.account/suspended",
+  "account/suspended-at": "xyz.tonk.account/suspended-at",
+  "account/suspension-reason": "xyz.tonk.account/suspension-reason",
+  "action/name": "tonk.dialog.intent.action/name",
+  "adhoc-route-view/ui": "xyz.tonk.adhoc.route.view/ui",
+  "adhoc/route": "xyz.tonk.adhoc/route",
+  "agent-connection-view/directory": "xyz.tonk.agent-connection.view/directory",
+  "agent-connection-view/ui": "xyz.tonk.agent-connection.view/ui",
+  "agent-connection/status": "xyz.tonk.agent-connection/status",
+  "agent-handoff-state-view/ui": "xyz.tonk.agent-handoff-state.view/ui",
+  "agent-handoff/account": "xyz.tonk.agent-handoff/account",
+  "agent-handoff/link": "xyz.tonk.agent-handoff/link",
+  "agent-handoff/mode": "xyz.tonk.agent-handoff/mode",
+  "agent-handoff/status": "xyz.tonk.agent-handoff/status",
+  "agent-invite-view/ui": "xyz.tonk.agent-invite.view/ui",
+  "agent-invite/account": "xyz.tonk.agent-invite/account",
+  "agent-invite/link": "xyz.tonk.agent-invite/link",
+  "agent-session/created-at": "xyz.tonk.agent-session/created-at",
+  "agent-session/reason": "xyz.tonk.agent-session/reason",
+  "agent-session/title": "xyz.tonk.agent-session/title",
+  "agent-space/provider": "xyz.tonk.agent-space/provider",
+  "agent-view/label": "xyz.tonk.agent.view/label",
+  "agent/connect": "xyz.tonk.agent/connect",
+  "agent/name": "xyz.tonk.agent/name",
+  "agent/session": "xyz.tonk.agent/session",
+  "answer/ask": "tonk.dialog.intent.answer/ask",
+  "answer/readings": "tonk.dialog.intent.answer/readings",
+  "artifact-route-view/ui": "xyz.tonk.artifact.route.view/ui",
+  "artifact/route": "xyz.tonk.artifact/route",
+  "asset-view/ui": "xyz.tonk.asset.view/ui",
+  "asset/media-type": "tonk.dialog.asset/media-type",
+  "asset/name": "tonk.dialog.asset/name",
+  "attribute/role": "tonk.dialog.intent.attribute/role",
+  "authorization/proof": "xyz.tonk.authorization/proof",
+  "authorization/remote": "xyz.tonk.authorization/remote",
+  "blank-view/ui": "xyz.tonk.blank.view/ui",
+  "blob-view/ui": "xyz.tonk.blob.view/ui",
+  "blob/content-type": "xyz.tonk.blob/content-type",
+  "blob/name": "xyz.tonk.blob/name",
+  "block/at": "xyz.tonk.notebook.block/at",
+  "block/edit": "xyz.tonk.block/edit",
+  "block/insert": "xyz.tonk.notebook/insert",
+  "block/inserted-at": "xyz.tonk.notebook.block/inserted-at",
+  "block/move": "xyz.tonk.block/move",
+  "block/next": "xyz.tonk.notebook.block/next",
+  "block/notebook": "xyz.tonk.notebook.block/notebook",
+  "block/place": "xyz.tonk.block/place",
+  "block/remove": "xyz.tonk.block/remove",
+  "block/source": "xyz.tonk.notebook.block/source",
+  "block/stray-at": "xyz.tonk.notebook.block/stray-at",
+  "branch/edition": "dialog.branch/edition",
+  "branch/name": "dialog.branch/name",
+  "branch/replica": "dialog.branch/replica",
+  "branch/revision": "dialog.branch/revision",
+  "branch/tree": "dialog.branch/tree",
+  "branch/upstream": "tonk.dialog.branch/upstream",
+  "cell/at": "xyz.tonk.table.cell/at",
+  "cell/content": "xyz.tonk.table.cell/content",
+  "cell/sheet": "xyz.tonk.table.cell/sheet",
+  "cell/style": "xyz.tonk.table.cell/style",
+  "ceremony-status-view/settings": "xyz.tonk.ceremony.status.view/settings",
+  "ceremony/ceremony": "xyz.tonk.ceremony/ceremony",
+  "ceremony/detail": "xyz.tonk.ceremony/detail",
+  "ceremony/state": "xyz.tonk.ceremony/state",
+  "ceremony/status": "xyz.tonk.ceremony/status",
+  "choice/command": "tonk.dialog.intent.choice/command",
+  "choice/input": "tonk.dialog.intent.choice/input",
+  "choice/time": "tonk.dialog.intent.choice/time",
+  "code-editor/language": "xyz.tonk.code-editor/language",
+  "column/at": "xyz.tonk.table.column/at",
+  "column/sheet": "xyz.tonk.table.column/sheet",
+  "column/width": "xyz.tonk.table.column/width",
+  "command/answered": "dialog.command/answered",
+  "command/concept": "xyz.tonk.command/concept",
+  "command/failed": "dialog.command/failed",
+  "command/invoked": "xyz.tonk.command/invoked",
+  "command/invoked-at": "xyz.tonk.command/invoked-at",
+  "command/progress": "dialog.command/progress",
+  "command/unhandled": "dialog.command/unhandled",
+  "comment/author": "xyz.tonk.version-control.comment/author",
+  "comment/body": "xyz.tonk.version-control.comment/body",
+  "comment/revision": "xyz.tonk.version-control.comment/revision",
+  "comment/time": "xyz.tonk.version-control.comment/time",
+  "component-view/directory": "xyz.tonk.component.view/directory",
+  "component-view/ui": "xyz.tonk.component.view/ui",
+  "component/module": "xyz.tonk.component/module",
+  "component/name": "xyz.tonk.library.component/name",
+  "connection-invite-controls-view/ui": "xyz.tonk.connection-invite-controls.view/ui",
+  "credential/link": "xyz.tonk.credential/link",
+  "credential/seed": "xyz.tonk.credential/seed",
+  "db/branch": "xyz.tonk.db/branch",
+  "db/session": "xyz.tonk.db/session",
+  "device/created-at": "xyz.tonk.device/created-at",
+  "device/profile": "xyz.tonk.device/profile",
+  "device/reason": "xyz.tonk.device/reason",
+  "device/title": "xyz.tonk.device/title",
+  "devtools/inspect": "xyz.tonk.devtools/inspect",
+  "directory-route-view/ui": "xyz.tonk.directory.route.view/ui",
+  "directory/route": "xyz.tonk.directory/route",
+  "element/attribute": "xyz.tonk.element.attribute",
+  "element/description": "xyz.tonk.element/description",
+  "element/getter": "xyz.tonk.element.getter",
+  "element/method": "xyz.tonk.element.method",
+  "element/setter": "xyz.tonk.element.setter",
+  "expel-member/member": "xyz.tonk.command.expel-member/member",
+  "expression/input": "tonk.dialog.intent.expression/input",
+  "expression/selection": "tonk.dialog.intent.expression/selection",
+  "expression/site": "tonk.dialog.intent.expression/site",
+  "expression/time": "tonk.dialog.intent.expression/time",
+  "fab/dock": "xyz.tonk.fab/dock",
+  "held/profile": "xyz.tonk.replica/profile",
+  "held/subject": "xyz.tonk.replica/subject",
+  "hub-view/ui": "xyz.tonk.hub.view/ui",
+  "hub/opened": "xyz.tonk.hub/opened",
+  "hub/pinned": "xyz.tonk.hub/pinned",
+  "identity/did": "xyz.tonk.identity/did",
+  "identity/name": "xyz.tonk.identity/name",
+  "inspector-route-view/ui": "xyz.tonk.inspector.route.view/ui",
+  "inspector-view/directory": "xyz.tonk.inspector.view/directory",
+  "inspector-view/ui": "xyz.tonk.inspector.view/ui",
+  "inspector/route": "xyz.tonk.inspector/route",
+  "inspector/source": "xyz.tonk.inspector/source",
+  "install-component/component": "xyz.tonk.command.install-component/component",
+  "intent/action": "xyz.tonk.intent/action",
+  "intent/answer": "xyz.tonk.intent/answer",
+  "intent/choice": "xyz.tonk.intent/choice",
+  "intent/command": "tonk.dialog.intent/command",
+  "intent/expression": "tonk.dialog.intent/expression",
+  "intent/pick": "xyz.tonk.intent/pick",
+  "intent/reading": "xyz.tonk.intent/reading",
+  "invitation-execution/listed-at": "xyz.tonk.invitation-execution/listed-at",
+  "invitation-execution/minted-at": "xyz.tonk.invitation-execution/minted-at",
+  "invitation-view/ui": "xyz.tonk.invitation.view/ui",
+  "invitation/listed": "xyz.tonk.invitation/listed",
+  "invitation/minted": "xyz.tonk.invitation/minted",
+  "invite-agent/agent": "xyz.tonk.invite-agent/agent",
+  "invite-agent/space": "xyz.tonk.invite-agent/space",
+  "invite-email/space": "xyz.tonk.invite-email/space",
+  "invocation/answered": "xyz.tonk.invocation/answered",
+  "invocation/failed": "xyz.tonk.invocation/failed",
+  "invocation/invoked": "xyz.tonk.invocation/invoked",
+  "invocation/of": "xyz.tonk.invocation/of",
+  "invocation/output": "xyz.tonk.invocation/output",
+  "invocation/state": "xyz.tonk.invocation/state",
+  "invocation/unhandled": "xyz.tonk.invocation/unhandled",
+  "issue/blocks": "io.gozala.issue/blocks",
+  "issue/description": "io.gozala.issue/description",
+  "issue/item": "io.gozala.issue/item",
+  "issue/priority": "io.gozala.issue/priority",
+  "issue/status": "io.gozala.issue/status",
+  "issue/title": "io.gozala.issue/title",
+  "issue/type": "io.gozala.issue/type",
+  "join-failure-view/ui": "xyz.tonk.join.failure.view/ui",
+  "join-route-view/ui": "xyz.tonk.join.route.view/ui",
+  "join-status-view/directory": "xyz.tonk.join.status.view/directory",
+  "join/failure": "xyz.tonk.join/failure",
+  "join/kind": "xyz.tonk.join/kind",
+  "join/reason": "xyz.tonk.join/reason",
+  "join/route": "xyz.tonk.join/route",
+  "join/status": "xyz.tonk.join/status",
+  "language/name": "xyz.tonk.code-editor.language/name",
+  "language/source": "xyz.tonk.code-editor.language/source",
+  "language/word": "xyz.tonk.code-editor.language/word",
+  "library-component-view/label": "xyz.tonk.library.component.view/label",
+  "library/component": "xyz.tonk.library/component",
+  "library/install": "xyz.tonk.library/install",
+  "link/account": "xyz.tonk.link/account",
+  "member-view/directory": "xyz.tonk.member.view/directory",
+  "member-view/ui": "xyz.tonk.member.view/ui",
+  "member/account": "xyz.tonk.member/account",
+  "member/expel": "xyz.tonk.member/expel",
+  "membership/member": "xyz.tonk.membership/member",
+  "membership/name": "xyz.tonk.membership/name",
+  "membership/role": "xyz.tonk.membership/role",
+  "meta/branch": "xyz.tonk.meta/branch",
+  "meta/replica": "xyz.tonk.meta/replica",
+  "model-choice/model": "xyz.tonk.model-choice/model",
+  "model-choice/provider": "xyz.tonk.model-choice/provider",
+  "name/referent": "db.name/referent",
+  "not-found-view/ui": "xyz.tonk.not-found.view/ui",
+  "notebook/at": "xyz.tonk.notebook",
+  "notebook/block": "xyz.tonk.notebook/block",
+  "notebook/block-row": "xyz.tonk.notebook.view/block-row",
+  "notebook/directory": "xyz.tonk.notebook.view/directory",
+  "notebook/index-item": "xyz.tonk.notebook.view/index-item",
+  "notebook/index-page": "xyz.tonk.notebook.view/index-page",
+  "notebook/index-route": "xyz.tonk.notebook/index-route",
+  "notebook/order": "xyz.tonk.notebook.view/order",
+  "notebook/page": "xyz.tonk.notebook.view/page",
+  "notebook/retitle": "xyz.tonk.notebook/retitle",
+  "notebook/retitled": "xyz.tonk.invocation/output",
+  "notebook/route": "xyz.tonk.notebook/route",
+  "notebook/title": "xyz.tonk.notebook/title",
+  "notebook/ui": "xyz.tonk.notebook.view/ui",
+  "pause-sync/space": "xyz.tonk.pause-sync/space",
+  "peer/address": "tonk.dialog.peer/address",
+  "phrase/created-at": "xyz.tonk.recovery.phrase/created-at",
+  "pick/command": "tonk.dialog.intent.pick/command",
+  "pick/time": "tonk.dialog.intent.pick/time",
+  "pick/value": "tonk.dialog.intent.pick/value",
+  "portal-view/ui": "xyz.tonk.portal.view/ui",
+  "portal/content": "xyz.tonk.portal/content",
+  "profile-row-view/active": "xyz.tonk.profile.row.view/active",
+  "profile-row-view/directory": "xyz.tonk.profile.row.view/directory",
+  "profile-row-view/settings": "xyz.tonk.profile.row.view/settings",
+  "profile/display-name": "xyz.tonk.profile/display-name",
+  "profile/name": "xyz.tonk.profile/name",
+  "profile/rename": "xyz.tonk.profile/rename",
+  "profile/row": "xyz.tonk.profile/row",
+  "prose-view/directory": "xyz.tonk.prose.view/directory",
+  "prose-view/ui": "xyz.tonk.prose.view/ui",
+  "prose/content": "io.gozala.prose/content",
+  "prose/edit": "xyz.tonk.prose/edit",
+  "publish/space": "xyz.tonk.publish/space",
+  "reading/ask": "tonk.dialog.intent.reading/ask",
+  "reading/claim": "tonk.dialog.intent.reading/claim",
+  "reading/command": "tonk.dialog.intent.reading/command",
+  "reading/completion": "tonk.dialog.intent.reading/completion",
+  "reading/display": "tonk.dialog.intent.reading/display",
+  "reading/entities": "tonk.dialog.intent.reading/entities",
+  "reading/input": "tonk.dialog.intent.reading/input",
+  "reading/listed": "tonk.dialog.intent.reading/listed",
+  "reading/nouns": "tonk.dialog.intent.reading/nouns",
+  "reading/rank": "tonk.dialog.intent.reading/rank",
+  "reading/score": "tonk.dialog.intent.reading/score",
+  "reading/text": "tonk.dialog.intent.reading/text",
+  "recovery-phrase-view/directory": "xyz.tonk.recovery.phrase.view/directory",
+  "recovery/created-at": "xyz.tonk.recovery/created-at",
+  "recovery/created-on": "xyz.tonk.recovery/created-on",
+  "recovery/credential-id": "xyz.tonk.recovery/credential-id",
+  "recovery/display-name": "xyz.tonk.recovery/display-name",
+  "recovery/name": "xyz.tonk.recovery/name",
+  "recovery/passkey": "xyz.tonk.recovery/passkey",
+  "recovery/phrase": "xyz.tonk.recovery/phrase",
+  "rename-space/space": "xyz.tonk.rename-repository/space",
+  "replica/active-branch": "tonk.dialog.replica/active-branch",
+  "replica/check-failure": "xyz.tonk.replica/check-failure",
+  "replica/checked": "xyz.tonk.replica/checked",
+  "replica/checking": "xyz.tonk.replica/checking",
+  "replica/kind": "xyz.tonk.replica/kind",
+  "replica/name": "xyz.tonk.replica/name",
+  "replica/peer": "dialog.replica/peer",
+  "replica/profile": "xyz.tonk.replica/profile",
+  "replica/status": "xyz.tonk.replica/status",
+  "replica/subject": "dialog.replica/subject",
+  "replica/sync-enabled": "xyz.tonk.replica/sync-enabled",
+  "repo/agents": "xyz.tonk.repo/agents",
+  "repo/description": "xyz.tonk.repo/description",
+  "repo/kind": "xyz.tonk.repo/kind",
+  "repo/name": "xyz.tonk.repo/name",
+  "repository-view/label": "xyz.tonk.repository.view/label",
+  "repository-view/title": "xyz.tonk.repository.view/title",
+  "repository-view/ui": "xyz.tonk.repository.view/ui",
+  "retitle/subject": "xyz.tonk.notebook.retitle/subject",
+  "revision/authority": "dialog.revision/authority",
+  "revision/edition": "dialog.revision/edition",
+  "revision/issuer": "dialog.revision/issuer",
+  "revision/parent": "dialog.revision/parent",
+  "roster/active": "xyz.tonk.roster/active",
+  "roster/label": "xyz.tonk.roster/label",
+  "roster/name": "xyz.tonk.roster/name",
+  "roster/provider": "xyz.tonk.roster/provider",
+  "route/concept": "xyz.tonk.route/concept",
+  "route/path": "xyz.tonk.route/path",
+  "row/at": "xyz.tonk.table.row/at",
+  "row/height": "xyz.tonk.table.row/height",
+  "row/sheet": "xyz.tonk.table.row/sheet",
+  "secret/kind": "xyz.tonk.secret/kind",
+  "secret/message": "xyz.tonk.secret/message",
+  "secret/message-record": "xyz.tonk.secret/message-record",
+  "secret/principal": "xyz.tonk.secret/principal",
+  "secret/seed": "xyz.tonk.secret/seed",
+  "secret/sender": "xyz.tonk.secret/sender",
+  "secret/to": "xyz.tonk.secret/to",
+  "seed-route-view/ui": "xyz.tonk.seed.route.view/ui",
+  "seed/available": "xyz.tonk.seed/available",
+  "seed/install": "xyz.tonk.seed/install",
+  "seed/install-version": "xyz.tonk.seed/install-version",
+  "seed/installed": "xyz.tonk.seed/installed",
+  "seed/name": "xyz.tonk.seed/name",
+  "seed/prior": "xyz.tonk.seed/prior",
+  "seed/replaces": "xyz.tonk.seed/replaces",
+  "seed/route": "xyz.tonk.seed/route",
+  "seed/source": "xyz.tonk.seed/source",
+  "seed/version": "xyz.tonk.seed/version",
+  "session/branch": "dialog.session/branch",
+  "session/operator": "dialog.session/operator",
+  "session/profile": "dialog.session/profile",
+  "share-blocked-view/ui": "xyz.tonk.share.blocked.view/ui",
+  "share/blocked": "xyz.tonk.share/blocked",
+  "share/detail": "xyz.tonk.share/detail",
+  "share/time": "xyz.tonk.share/time",
+  "sheet/name": "xyz.tonk.table.sheet/name",
+  "sheet/order": "xyz.tonk.table.sheet/order",
+  "sheet/table": "xyz.tonk.table.sheet/table",
+  "site-view/ui": "xyz.tonk.site.view/ui",
+  "site/anchor": "xyz.tonk.site/anchor",
+  "site/branch": "xyz.tonk.site/branch",
+  "site/branch-entity": "xyz.tonk.site/branch-entity",
+  "site/concept": "xyz.tonk.site/concept",
+  "site/entity": "xyz.tonk.site/entity",
+  "site/id": "xyz.tonk.site/id",
+  "site/model": "xyz.tonk.site/model",
+  "site/path": "xyz.tonk.site/path",
+  "site/profile-branch": "xyz.tonk.site/profile-branch",
+  "site/replica": "xyz.tonk.site/replica",
+  "site/repo": "xyz.tonk.site/repo",
+  "site/request": "xyz.tonk.site/request",
+  "site/request-record": "xyz.tonk.site/request-record",
+  "site/request-time": "xyz.tonk.site/request-time",
+  "site/rest": "xyz.tonk.site/rest",
+  "site/route": "xyz.tonk.site/route",
+  "site/selection": "xyz.tonk.site/selection",
+  "site/space": "xyz.tonk.site/space",
+  "site/space-branch": "xyz.tonk.site/space-branch",
+  "site/space-branch-state": "xyz.tonk.site/space-branch-state",
+  "site/space-repo": "xyz.tonk.site/space-repo",
+  "site/url": "xyz.tonk.site/url",
+  "site/view": "xyz.tonk.site/view",
+  "space-chrome-view/ui": "xyz.tonk.space.chrome.view/ui",
+  "space-missing-branch-view/ui": "xyz.tonk.space.missing-branch.view/ui",
+  "space-owned-view/deletion": "xyz.tonk.space.owned.view/deletion",
+  "space-route-view/ui": "xyz.tonk.space.route.view/ui",
+  "space-view/directory": "xyz.tonk.space.view/directory",
+  "space-view/downloading": "xyz.tonk.space.view/downloading",
+  "space-view/label": "xyz.tonk.space.view/label",
+  "space-view/name": "xyz.tonk.space.view/name",
+  "space-view/pinned": "xyz.tonk.space.view/pinned",
+  "space/chrome": "xyz.tonk.space/chrome",
+  "space/color": "xyz.tonk.space/color",
+  "space/connect": "xyz.tonk.space/connect",
+  "space/create": "xyz.tonk.space/create",
+  "space/create-branch": "xyz.tonk.space/create-branch",
+  "space/description": "xyz.tonk.space/description",
+  "space/enable-sync": "xyz.tonk.space/enable-sync",
+  "space/founded-at": "xyz.tonk.space/founded-at",
+  "space/home-address": "xyz.tonk.space/home-address",
+  "space/icon": "xyz.tonk.space/icon",
+  "space/invite-agent": "xyz.tonk.space/invite-agent",
+  "space/invite-email": "xyz.tonk.space/invite-email",
+  "space/missing-branch": "xyz.tonk.space/missing-branch",
+  "space/name": "xyz.tonk.space/name",
+  "space/owned": "xyz.tonk.space/owned",
+  "space/owner": "xyz.tonk.space/owner",
+  "space/presence": "xyz.tonk.space/presence",
+  "space/presence-case": "xyz.tonk.space/presence-case",
+  "space/presence-first": "xyz.tonk.space/presence-first",
+  "space/provided": "xyz.tonk.space/provided",
+  "space/provider": "xyz.tonk.space/provider",
+  "space/publish": "xyz.tonk.space/publish",
+  "space/remove": "xyz.tonk.space/remove",
+  "space/replica": "xyz.tonk.space/replica",
+  "space/replica-status": "xyz.tonk.space/replica-status",
+  "space/replicate": "xyz.tonk.space/replicate",
+  "space/replicating": "xyz.tonk.space/replicating",
+  "space/replicating-record": "xyz.tonk.space/replicating-record",
+  "space/route": "xyz.tonk.space/route",
+  "space/share-link": "xyz.tonk.space/share-link",
+  "space/subject": "xyz.tonk.space/subject",
+  "space/sync": "xyz.tonk.space/sync",
+  "space/sync-case": "xyz.tonk.space/sync-case",
+  "space/sync-first": "xyz.tonk.space/sync-first",
+  "space/synced": "xyz.tonk.space/synced",
+  "space/unpublish": "xyz.tonk.space/unpublish",
+  "space/view-members": "xyz.tonk.space/view-members",
+  "state-view/label": "xyz.tonk.state.view/label",
+  "state/reported": "xyz.tonk.state/reported",
+  "state/status": "xyz.tonk.state/status",
+  "sync/enabled": "xyz.tonk.sync/enabled",
+  "sync/status": "xyz.tonk.sync/status",
+  "table/cell": "xyz.tonk.table/cell",
+  "table/cell-row": "xyz.tonk.table.view/cell-row",
+  "table/clear-cell": "xyz.tonk.table/clear-cell",
+  "table/column": "xyz.tonk.table/column",
+  "table/column-row": "xyz.tonk.table.view/column-row",
+  "table/create-cell": "xyz.tonk.table/create-cell",
+  "table/create-column": "xyz.tonk.table/create-column",
+  "table/create-row": "xyz.tonk.table/create-row",
+  "table/create-sheet": "xyz.tonk.table/create-sheet",
+  "table/directory": "xyz.tonk.table.view/directory",
+  "table/edit-cell": "xyz.tonk.table/edit-cell",
+  "table/name": "xyz.tonk.table/name",
+  "table/rename-sheet": "xyz.tonk.table/rename-sheet",
+  "table/resize-column": "xyz.tonk.table/resize-column",
+  "table/resize-row": "xyz.tonk.table/resize-row",
+  "table/row": "xyz.tonk.table/row",
+  "table/rowsize-row": "xyz.tonk.table.view/rowsize-row",
+  "table/sheet": "xyz.tonk.table/sheet",
+  "table/sheet-row": "xyz.tonk.table.view/sheet-row",
+  "table/ui": "xyz.tonk.table.view/ui",
+  "tasks-console-view/ui": "xyz.tonk.tasks.console.view/ui",
+  "tasks/console": "xyz.tonk.tasks/console",
+  "tonk-replica/subject": "xyz.tonk.replica/subject",
+  "tonk/add-passkey": "xyz.tonk/add-passkey",
+  "tonk/add-profile": "xyz.tonk/add-profile",
+  "tonk/add-recovery-phrase": "xyz.tonk/add-recovery-phrase",
+  "tonk/agent": "xyz.tonk/agent",
+  "tonk/agent-connection": "xyz.tonk/agent-connection",
+  "tonk/agent-handoff": "xyz.tonk/agent-handoff",
+  "tonk/agent-handoff-state": "xyz.tonk/agent-handoff-state",
+  "tonk/agent-invite": "xyz.tonk/agent-invite",
+  "tonk/agent-provider": "xyz.tonk/agent-provider",
+  "tonk/agent-space": "xyz.tonk/agent-space",
+  "tonk/agents": "xyz.tonk/agents",
+  "tonk/asset": "xyz.tonk/asset",
+  "tonk/authorization": "xyz.tonk/authorization",
+  "tonk/authorize-device": "xyz.tonk/authorize-device",
+  "tonk/blank": "xyz.tonk/blank",
+  "tonk/blob": "xyz.tonk/blob",
+  "tonk/check-update": "xyz.tonk/check-update",
+  "tonk/command-answered": "xyz.tonk.command/answered",
+  "tonk/command-failed": "xyz.tonk.command/failed",
+  "tonk/command-progress": "xyz.tonk.command/progress",
+  "tonk/command-unhandled": "xyz.tonk.command/unhandled",
+  "tonk/component": "xyz.tonk/component",
+  "tonk/connection-invite-controls": "xyz.tonk/connection-invite-controls",
+  "tonk/credential": "xyz.tonk/credential",
+  "tonk/delete-account": "xyz.tonk/delete-account",
+  "tonk/element": "xyz.tonk/element",
+  "tonk/expression": "xyz.tonk.intent/expression",
+  "tonk/finish-sign-in-via": "xyz.tonk/finish-sign-in-via",
+  "tonk/home": "xyz.tonk/home",
+  "tonk/hub": "xyz.tonk/hub",
+  "tonk/identity": "xyz.tonk/identity",
+  "tonk/inspector": "xyz.tonk/inspector",
+  "tonk/intent": "xyz.tonk/intent",
+  "tonk/intent-interpret": "xyz.tonk/intent-interpret",
+  "tonk/intent-suggest": "xyz.tonk/intent-suggest",
+  "tonk/invitation": "xyz.tonk/invitation",
+  "tonk/invite": "xyz.tonk/invite",
+  "tonk/invocation": "xyz.tonk/invocation",
+  "tonk/join": "xyz.tonk/join",
+  "tonk/load": "xyz.tonk/load",
+  "tonk/member": "xyz.tonk/member",
+  "tonk/model-choice": "xyz.tonk/model-choice",
+  "tonk/new-agent-invite": "xyz.tonk/new-agent-invite",
+  "tonk/not-found": "xyz.tonk/not-found",
+  "tonk/pause-sync": "xyz.tonk/pause-sync",
+  "tonk/portal": "xyz.tonk/portal",
+  "tonk/prose": "xyz.tonk/prose",
+  "tonk/rename-repository": "xyz.tonk/rename-repository",
+  "tonk/replica": "xyz.tonk/replica",
+  "tonk/repository": "xyz.tonk/repository",
+  "tonk/route": "xyz.tonk/route",
+  "tonk/share-blocked": "xyz.tonk.share/blocked-record",
+  "tonk/sign-in-via": "xyz.tonk/sign-in-via",
+  "tonk/sign-out": "xyz.tonk/sign-out",
+  "tonk/site": "xyz.tonk/site",
+  "tonk/site-select": "xyz.tonk/site-select",
+  "tonk/space": "xyz.tonk/space",
+  "tonk/state": "xyz.tonk/state",
+  "tonk/switch-profile": "xyz.tonk/switch-profile",
+  "tonk/sync": "xyz.tonk/sync",
+  "tonk/transplant": "xyz.tonk/transplant",
+  "track/name": "xyz.tonk.branch/name",
+  "track/replica": "xyz.tonk.branch/replica",
+  "transplant/origin": "xyz.tonk.transplant/origin",
+  "transplant/revision": "xyz.tonk.transplant/revision",
+  "transplant/tree": "xyz.tonk.transplant/tree",
+  "tree-blob/blob": "xyz.tonk.tree-inspector.blob/blob",
+  "tree-blob/size": "xyz.tonk.tree-inspector.blob/size",
+  "tree-buffer/span": "xyz.tonk.tree-inspector.buffer/span",
+  "tree-claim/cause": "xyz.tonk.tree-inspector.claim/cause",
+  "tree-claim/collapsed": "xyz.tonk.tree-inspector.claim/collapsed",
+  "tree-claim/retraction": "xyz.tonk.tree-inspector.claim/retraction",
+  "tree-claim/supersedes": "xyz.tonk.tree-inspector.claim/supersedes",
+  "tree-console/node": "xyz.tonk.tree-console/node",
+  "tree-console/ui": "xyz.tonk.tree-console/ui",
+  "tree-entry/at": "xyz.tonk.tree-inspector.entry/at",
+  "tree-entry/key": "xyz.tonk.tree-inspector.entry/key",
+  "tree-entry/rank": "xyz.tonk.tree-inspector.entry/rank",
+  "tree-entry/segment": "xyz.tonk.tree-inspector.entry/segment",
+  "tree-entry/state": "xyz.tonk.tree-inspector.entry/state",
+  "tree-inspector/close": "xyz.tonk.tree-inspector/close",
+  "tree-inspector/console": "xyz.tonk.tree-inspector/console",
+  "tree-inspector/explore": "xyz.tonk.tree-inspector/explore",
+  "tree-inspector/fetch": "dialog.node.fetch/node",
+  "tree-inspector/fetched": "dialog.node.fetched/node",
+  "tree-inspector/fetched-local": "dialog.node.fetched/local",
+  "tree-inspector/held": "xyz.tonk.tree-inspector.node/held",
+  "tree-inspector/names": "xyz.tonk.tree-inspector.exploration/names",
+  "tree-inspector/open": "xyz.tonk.tree-inspector/open",
+  "tree-inspector/open-node": "xyz.tonk.tree-inspector.exploration/open",
+  "tree-inspector/probe": "dialog.node.probe/node",
+  "tree-inspector/probed": "dialog.node.probed/node",
+  "tree-inspector/probed-local": "dialog.node.probed/local",
+  "tree-inspector/root": "xyz.tonk.tree-inspector/root",
+  "tree-inspector/started": "xyz.tonk.tree-inspector.exploration/started",
+  "tree-node/anchor-selector": "xyz.tonk.tree-inspector.node/anchor-selector",
+  "tree-node/count": "xyz.tonk.tree-inspector.node/count",
+  "tree-node/entry-overhead": "xyz.tonk.tree-inspector.node/entry-overhead",
+  "tree-node/fanout-exponent": "xyz.tonk.tree-inspector.node/fanout-exponent",
+  "tree-node/frame-ceiling-factor": "xyz.tonk.tree-inspector.node/frame-ceiling-factor",
+  "tree-node/inline-n": "xyz.tonk.tree-inspector.node/inline-n",
+  "tree-node/key-overhead": "xyz.tonk.tree-inspector.node/key-overhead",
+  "tree-node/kind": "xyz.tonk.tree-inspector.node/kind",
+  "tree-node/link-overhead": "xyz.tonk.tree-inspector.node/link-overhead",
+  "tree-node/max-segment": "xyz.tonk.tree-inspector.node/max-segment",
+  "tree-node/max-separator": "xyz.tonk.tree-inspector.node/max-separator",
+  "tree-node/novelty": "xyz.tonk.tree-inspector.node/novelty",
+  "tree-node/scale": "xyz.tonk.tree-inspector.node/scale",
+  "tree-node/size": "xyz.tonk.tree-inspector.node/size",
+  "tree-node/spill-prefix": "xyz.tonk.tree-inspector.node/spill-prefix",
+  "tree-node/version": "xyz.tonk.tree-inspector.node/version",
+  "tree-part/at": "xyz.tonk.tree-inspector.part/at",
+  "tree-part/kind": "xyz.tonk.tree-inspector.part/kind",
+  "tree-part/text": "xyz.tonk.tree-inspector.part/text",
+  "tree-row/root": "xyz.tonk.tree-row/root",
+  "tree-span/at": "xyz.tonk.tree-inspector.span/at",
+  "tree-span/child": "xyz.tonk.tree-inspector.span/child",
+  "tree-span/novelty": "xyz.tonk.tree-inspector.span/novelty",
+  "tree-span/parent": "xyz.tonk.tree-inspector.span/parent",
+  "tree-span/rank": "xyz.tonk.tree-inspector.span/rank",
+  "tree-span/scale": "xyz.tonk.tree-inspector.span/scale",
+  "tree-span/separator": "xyz.tonk.tree-inspector.span/separator",
+  "tree-spill/value": "xyz.tonk.tree-inspector.spill/value",
+  "tree-value/bytes": "xyz.tonk.tree-inspector.value/bytes",
+  "tree-value/size": "xyz.tonk.tree-inspector.value/size",
+  "tree-version/edition": "xyz.tonk.tree-inspector.version/edition",
+  "tree-version/origin": "xyz.tonk.tree-inspector.version/origin",
+  "ucan/audience": "dialog.ucan/audience",
+  "ucan/command": "dialog.ucan/command",
+  "ucan/delegation": "xyz.tonk.ucan/delegation",
+  "ucan/expiration": "dialog.ucan/expiration",
+  "ucan/issuer": "dialog.ucan/issuer",
+  "ucan/subject": "dialog.ucan/subject",
+  "unpublish/space": "xyz.tonk.unpublish/space",
+  "vc-console/ui": "xyz.tonk.vc-console/ui",
+  "vc-row/comment": "xyz.tonk.vc-row/comment",
+  "vc-row/head": "xyz.tonk.vc-row/head",
+  "vc-row/member": "xyz.tonk.vc-row/member",
+  "vc-row/revision": "xyz.tonk.vc-row/revision",
+  "vc-row/session": "xyz.tonk.vc-row/session",
+  "version-control/comment": "xyz.tonk.version-control/comment",
+  "version-control/comment-on": "xyz.tonk.version-control/comment-on",
+  "version-control/console": "xyz.tonk.version-control/console",
+  "version-control/head": "xyz.tonk.version-control/head",
+  "version-control/revision": "xyz.tonk.version-control/revision",
+  "version-control/uncomment": "xyz.tonk.version-control/uncomment",
+  "workspace-shell-view/ui": "xyz.tonk.workspace.shell.view/ui",
+  "workspace/shell": "xyz.tonk.workspace/shell"
+ }
+}
