@@ -14,6 +14,20 @@ says how to cut a release.
 
 ## Unreleased
 
+### A long fraction given to a whole number's claim is refused with what to write
+
+[#PRNO](https://github.com/dialog-db/dialog-db/pull/PRNO).
+
+`(float 1.5)` given to a claim typed `natural` is refused with `write the whole number
+meant`. A fraction of more digits than a float holds, `(float 1.1234567890123456789)`, was
+refused without that advice.
+
+What this changes for you:
+
+- The refusal says it for every fraction. What is refused is the same as before.
+
+Why: one mistake has one message, however many digits it is written with.
+
 ### In a loop of rules, a head that names a type concludes that type alone
 
 [#2427](https://github.com/dialog-db/dialog-db/pull/2427), for [#2334](https://github.com/dialog-db/dialog-db/issues/2334).
