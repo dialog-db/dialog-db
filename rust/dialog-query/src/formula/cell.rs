@@ -146,15 +146,18 @@ impl Cell {
     /// kindless cell accepts anything; a kindless term is accepted
     /// by any cell (inference resolves it at rule-compile time).
     pub fn check(&self, param: &Term<Any>) -> Result<(), FieldTypeError> {
-        // A natural written out in the signed image of a scheme, `2` as a
-        // difference, is the integer it is: a natural `7 - 5` is `2`.
-        let kind = match (self.signed, param) {
-            (true, Term::Constant(Value::UnsignedInt(natural)))
-                if i128::try_from(*natural).is_ok() =>
-            {
-                Some(Kind::from(ValueType::SignedInt))
-            }
-            _ => param.kind(),
+        // A number written out where the row gives the type is of each type it
+        // adapts to: `2` as a difference is the integer it is, `7 - 5` of
+        // naturals, and one past every integer is a float. Elsewhere one held
+        // by its digits is the number arithmetic computes with.
+        let literal = match param {
+            Term::Constant(value) if self.computes() => Numeric::literal(value),
+            _ => None,
+        };
+        let kind = match literal {
+            Some(number) if self.scheme.is_some() => Some(Kind::from(number.admissible())),
+            Some(number) => Some(Kind::from(Value::from(number).data_type())),
+            None => param.kind(),
         };
         match (self.content_type(), kind) {
             (None, _) | (_, None) => Ok(()),
@@ -169,6 +172,15 @@ impl Cell {
                 }
             }
         }
+    }
+
+    /// Whether this cell is of a number arithmetic computes with, which a
+    /// decimal is not.
+    pub(crate) fn computes(&self) -> bool {
+        self.content_type.as_ref().is_some_and(|kind| {
+            let types = kind.primitive_part();
+            types.contains(ValueType::Float) && !types.contains(ValueType::Decimal)
+        })
     }
 
     /// The number written out as `param`, as the one type of number this

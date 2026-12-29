@@ -1196,13 +1196,15 @@ where
         Ok(self.apply(select).await?.1)
     }
 
-    /// The entity of the rule `text`, one effect, installs.
+    /// The entity of the rule `text`, one effect, installs, or is stored as
+    /// already.
     async fn install(&mut self, text: &str) -> Result<Entity> {
         let (did, _) = self.apply(text).await?;
         let installed: Vec<Entity> = did
             .iter()
             .filter_map(|did| match did {
-                Did::Installed(Installation::Induction, Some(rule)) => Some(rule.clone()),
+                Did::Installed(Installation::Induction, Some(rule))
+                | Did::Stored(Installation::Induction, rule) => Some(rule.clone()),
                 _ => None,
             })
             .collect();
