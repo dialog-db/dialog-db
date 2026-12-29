@@ -1,0 +1,286 @@
+{
+ "relations": {
+  "task-item": {
+   "title": "my.item/title",
+   "size": "my.item/size",
+   "label": "my.item/label"
+  },
+  "titled": {
+   "title": "my.item/title"
+  },
+  "big-item": {
+   "size-of": "my.big/size"
+  },
+  "item-state": {
+   "state": "my.item/state"
+  }
+ },
+ "spaces": {
+  "v0.6.17-v0.9.5": {
+   "as v0.6.17 left it": {
+    "task-item": [
+     {
+      "this": "did:key:z6Mk5ZRo3HADmuiBBkmQGo8Xo85vMBnVa2VV6Tt4ZTchQRFt",
+      "title": "Alpha",
+      "size": 4.0,
+      "label": "red"
+     },
+     {
+      "this": "did:key:z6Mk7zQZBcQruKMm7YfL7ZX3Tp1URFdc6yofHQ1Vf4GAXT7s",
+      "title": "Gamma",
+      "size": 40.0,
+      "label": "blue"
+     },
+     {
+      "this": "did:key:z6Mk8TcjqBubu2ev14CbKBCUWuTjJubiXgNE5UF9Pmjw1ERt",
+      "title": "Beta",
+      "size": 12.5,
+      "label": "blue"
+     }
+    ],
+    "titled": [
+     {
+      "this": "did:key:z6Mk5ZRo3HADmuiBBkmQGo8Xo85vMBnVa2VV6Tt4ZTchQRFt",
+      "title": "Alpha"
+     },
+     {
+      "this": "did:key:z6Mk7zQZBcQruKMm7YfL7ZX3Tp1URFdc6yofHQ1Vf4GAXT7s",
+      "title": "Gamma"
+     },
+     {
+      "this": "did:key:z6Mk8TcjqBubu2ev14CbKBCUWuTjJubiXgNE5UF9Pmjw1ERt",
+      "title": "Beta"
+     }
+    ],
+    "big-item": [
+     {
+      "this": "did:key:z6Mk7zQZBcQruKMm7YfL7ZX3Tp1URFdc6yofHQ1Vf4GAXT7s",
+      "size-of": 40.0
+     },
+     {
+      "this": "did:key:z6Mk8TcjqBubu2ev14CbKBCUWuTjJubiXgNE5UF9Pmjw1ERt",
+      "size-of": 12.5
+     }
+    ],
+    "item-state": [
+     {
+      "this": "did:key:z6Mk5ZRo3HADmuiBBkmQGo8Xo85vMBnVa2VV6Tt4ZTchQRFt",
+      "state": "done"
+     },
+     {
+      "this": "did:key:z6Mk7zQZBcQruKMm7YfL7ZX3Tp1URFdc6yofHQ1Vf4GAXT7s",
+      "state": "open"
+     },
+     {
+      "this": "did:key:z6Mk8TcjqBubu2ev14CbKBCUWuTjJubiXgNE5UF9Pmjw1ERt",
+      "state": "open"
+     }
+    ]
+   },
+   "as v0.9.5 left it": {
+    "task-item": [
+     {
+      "this": "did:key:z6Mk5ZRo3HADmuiBBkmQGo8Xo85vMBnVa2VV6Tt4ZTchQRFt",
+      "title": "Alpha",
+      "size": 4.0,
+      "label": "red"
+     },
+     {
+      "this": "did:key:z6Mk7zQZBcQruKMm7YfL7ZX3Tp1URFdc6yofHQ1Vf4GAXT7s",
+      "title": "Gamma",
+      "size": 40.0,
+      "label": "blue"
+     },
+     {
+      "this": "did:key:z6Mk8TcjqBubu2ev14CbKBCUWuTjJubiXgNE5UF9Pmjw1ERt",
+      "title": "Beta",
+      "size": 12.5,
+      "label": "blue"
+     },
+     {
+      "this": "did:key:z6Mk8qiWcfY6or8dV4PtXcw5mCbcahJ6ZD7ubd983VDULKja",
+      "title": "Delta",
+      "size": 77.0,
+      "label": "green"
+     }
+    ],
+    "titled": [
+     {
+      "this": "did:key:z6Mk5ZRo3HADmuiBBkmQGo8Xo85vMBnVa2VV6Tt4ZTchQRFt",
+      "title": "Alpha"
+     },
+     {
+      "this": "did:key:z6Mk7zQZBcQruKMm7YfL7ZX3Tp1URFdc6yofHQ1Vf4GAXT7s",
+      "title": "Gamma"
+     },
+     {
+      "this": "did:key:z6Mk8TcjqBubu2ev14CbKBCUWuTjJubiXgNE5UF9Pmjw1ERt",
+      "title": "Beta"
+     },
+     {
+      "this": "did:key:z6Mk8qiWcfY6or8dV4PtXcw5mCbcahJ6ZD7ubd983VDULKja",
+      "title": "Delta"
+     }
+    ],
+    "big-item": [
+     {
+      "this": "did:key:z6Mk7zQZBcQruKMm7YfL7ZX3Tp1URFdc6yofHQ1Vf4GAXT7s",
+      "size-of": 40.0
+     },
+     {
+      "this": "did:key:z6Mk8TcjqBubu2ev14CbKBCUWuTjJubiXgNE5UF9Pmjw1ERt",
+      "size-of": 12.5
+     },
+     {
+      "this": "did:key:z6Mk8qiWcfY6or8dV4PtXcw5mCbcahJ6ZD7ubd983VDULKja",
+      "size-of": 77.0
+     }
+    ],
+    "item-state": [
+     {
+      "this": "did:key:z6Mk5ZRo3HADmuiBBkmQGo8Xo85vMBnVa2VV6Tt4ZTchQRFt",
+      "state": "open"
+     },
+     {
+      "this": "did:key:z6Mk7zQZBcQruKMm7YfL7ZX3Tp1URFdc6yofHQ1Vf4GAXT7s",
+      "state": "open"
+     },
+     {
+      "this": "did:key:z6Mk8TcjqBubu2ev14CbKBCUWuTjJubiXgNE5UF9Pmjw1ERt",
+      "state": "open"
+     },
+     {
+      "this": "did:key:z6Mk8qiWcfY6or8dV4PtXcw5mCbcahJ6ZD7ubd983VDULKja",
+      "state": "open"
+     }
+    ]
+   }
+  },
+  "v0.7.0-v0.9.5": {
+   "as v0.7.0 left it": {
+    "task-item": [
+     {
+      "this": "did:key:z6Mk5pKSM7KQzzHarTLcWxDbXDB2tPAgvoF4Npo3b6MTPqYt",
+      "title": "Beta",
+      "size": 12.5,
+      "label": "blue"
+     },
+     {
+      "this": "did:key:z6MkBXfmM7R57b1xEwLvYyHDMFH7UT8ZsbWxTisx2vpC7Fk",
+      "title": "Gamma",
+      "size": 40.0,
+      "label": "blue"
+     },
+     {
+      "this": "did:key:z6MkCAPiXePHgDk88r7aS2FcTggXRoVEptXojBB8bi613BaK",
+      "title": "Alpha",
+      "size": 4.0,
+      "label": "red"
+     }
+    ],
+    "titled": [
+     {
+      "this": "did:key:z6Mk5pKSM7KQzzHarTLcWxDbXDB2tPAgvoF4Npo3b6MTPqYt",
+      "title": "Beta"
+     },
+     {
+      "this": "did:key:z6MkBXfmM7R57b1xEwLvYyHDMFH7UT8ZsbWxTisx2vpC7Fk",
+      "title": "Gamma"
+     },
+     {
+      "this": "did:key:z6MkCAPiXePHgDk88r7aS2FcTggXRoVEptXojBB8bi613BaK",
+      "title": "Alpha"
+     }
+    ],
+    "big-item": [
+     {
+      "this": "did:key:z6Mk5pKSM7KQzzHarTLcWxDbXDB2tPAgvoF4Npo3b6MTPqYt",
+      "size-of": 12.5
+     },
+     {
+      "this": "did:key:z6MkBXfmM7R57b1xEwLvYyHDMFH7UT8ZsbWxTisx2vpC7Fk",
+      "size-of": 40.0
+     }
+    ]
+   },
+   "as v0.9.5 left it": {
+    "task-item": [
+     {
+      "this": "did:key:z6Mk5pKSM7KQzzHarTLcWxDbXDB2tPAgvoF4Npo3b6MTPqYt",
+      "title": "Beta",
+      "size": 12.5,
+      "label": "blue"
+     },
+     {
+      "this": "did:key:z6Mk8qiWcfY6or8dV4PtXcw5mCbcahJ6ZD7ubd983VDULKja",
+      "title": "Delta",
+      "size": 77.0,
+      "label": "green"
+     },
+     {
+      "this": "did:key:z6MkBXfmM7R57b1xEwLvYyHDMFH7UT8ZsbWxTisx2vpC7Fk",
+      "title": "Gamma",
+      "size": 40.0,
+      "label": "blue"
+     },
+     {
+      "this": "did:key:z6MkCAPiXePHgDk88r7aS2FcTggXRoVEptXojBB8bi613BaK",
+      "title": "Alpha",
+      "size": 4.0,
+      "label": "red"
+     }
+    ],
+    "titled": [
+     {
+      "this": "did:key:z6Mk5pKSM7KQzzHarTLcWxDbXDB2tPAgvoF4Npo3b6MTPqYt",
+      "title": "Beta"
+     },
+     {
+      "this": "did:key:z6Mk8qiWcfY6or8dV4PtXcw5mCbcahJ6ZD7ubd983VDULKja",
+      "title": "Delta"
+     },
+     {
+      "this": "did:key:z6MkBXfmM7R57b1xEwLvYyHDMFH7UT8ZsbWxTisx2vpC7Fk",
+      "title": "Gamma"
+     },
+     {
+      "this": "did:key:z6MkCAPiXePHgDk88r7aS2FcTggXRoVEptXojBB8bi613BaK",
+      "title": "Alpha"
+     }
+    ],
+    "big-item": [
+     {
+      "this": "did:key:z6Mk5pKSM7KQzzHarTLcWxDbXDB2tPAgvoF4Npo3b6MTPqYt",
+      "size-of": 12.5
+     },
+     {
+      "this": "did:key:z6Mk8qiWcfY6or8dV4PtXcw5mCbcahJ6ZD7ubd983VDULKja",
+      "size-of": 77.0
+     },
+     {
+      "this": "did:key:z6MkBXfmM7R57b1xEwLvYyHDMFH7UT8ZsbWxTisx2vpC7Fk",
+      "size-of": 40.0
+     }
+    ],
+    "item-state": [
+     {
+      "this": "did:key:z6Mk5pKSM7KQzzHarTLcWxDbXDB2tPAgvoF4Npo3b6MTPqYt",
+      "state": "open"
+     },
+     {
+      "this": "did:key:z6Mk8qiWcfY6or8dV4PtXcw5mCbcahJ6ZD7ubd983VDULKja",
+      "state": "open"
+     },
+     {
+      "this": "did:key:z6MkBXfmM7R57b1xEwLvYyHDMFH7UT8ZsbWxTisx2vpC7Fk",
+      "state": "open"
+     },
+     {
+      "this": "did:key:z6MkCAPiXePHgDk88r7aS2FcTggXRoVEptXojBB8bi613BaK",
+      "state": "done"
+     }
+    ]
+   }
+  }
+ }
+}

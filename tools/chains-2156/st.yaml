@@ -1,0 +1,13 @@
+concept!: &item-state
+  description: "where an item stands"
+  with:
+    state: {description: "open or done", the: my.item/state, as: text}
+---
+rule!:
+  description: "an item starts open"
+  assert!: item-state
+  when:
+    - assert: titled
+      where: { this: ?this, title: ?t }
+    - assert: "=="
+      where: { this: ?state, is: "open" }

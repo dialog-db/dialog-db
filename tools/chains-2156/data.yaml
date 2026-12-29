@@ -1,0 +1,14 @@
+task-item!: &alpha
+  title: "Alpha"
+  size: 4.0
+  label: "red"
+---
+task-item!: &beta
+  title: "Beta"
+  size: 12.5
+  label: "blue"
+---
+task-item!: &gamma
+  title: "Gamma"
+  size: 40.0
+  label: "blue"
