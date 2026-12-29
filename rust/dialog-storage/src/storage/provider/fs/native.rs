@@ -7,6 +7,7 @@
 use super::{FileReader, FileSystem, FileSystemError, FileSystemHandle, Swap};
 use crate::resource::Resource;
 use async_stream::try_stream;
+use dialog_common::ConditionalSend;
 use dialog_effects::storage::{Directory, Location};
 use futures_util::lock::{Mutex as AsyncMutex, OwnedMutexGuard};
 use parking_lot::Mutex;
@@ -574,8 +575,8 @@ fn share_secret(file: &std::fs::File, path: &Path) -> io::Result<()> {
 /// the change that lands last stands, as for two made at once.
 async fn in_turn<T, F>(handle: &FileSystemHandle, change: F) -> Result<T, FileSystemError>
 where
-    T: Send + 'static,
-    F: FnOnce(&Path) -> io::Result<T> + Send + 'static,
+    T: ConditionalSend + 'static,
+    F: FnOnce(&Path) -> io::Result<T> + ConditionalSend + 'static,
 {
     let path: PathBuf = handle.try_into()?;
     let turn = turn(&path).lock_owned().await;
