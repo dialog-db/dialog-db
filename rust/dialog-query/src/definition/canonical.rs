@@ -144,6 +144,27 @@ impl Definition {
         Ok(value)
     }
 
+    /// The number each variable has in [`canonical`](Self::canonical), by its
+    /// name here.
+    pub(crate) fn numbers(&self) -> Result<BTreeMap<String, String>, CanonicalError> {
+        let mut parts = settled(self)?.draft()?;
+        let names = names_in(&mut parts)?;
+        let rule = Rule::new(&mut parts)?;
+        let Numbered { order, .. } = rule.graph.number(usize::MAX)?;
+        let named = order.into_iter().filter(|at| *at < rule.variables);
+        let numbers: BTreeMap<usize, String> = (named.enumerate())
+            .map(|(number, at)| (at, number.to_string()))
+            .collect();
+        Ok((names.into_iter().zip(&rule.places))
+            .filter_map(|(name, at)| Some((name, numbers.get(at)?.clone())))
+            .collect())
+    }
+
+    /// The names of its variables.
+    pub(crate) fn variables(&self) -> Result<BTreeSet<String>, CanonicalError> {
+        Ok(names_in(&mut opened(&self.write()?))?.into_iter().collect())
+    }
+
     /// The definition that has `value` as its canonical value, which is how a
     /// rule that someone else wrote is read. It refuses any other value of a
     /// rule. To say so it goes over the value a few times, which takes as long
@@ -323,6 +344,19 @@ fn variables<'a>(
         }
     }
     Ok(())
+}
+
+/// The name at each place of a definition where a variable stands, in the
+/// order [`members`] and [`variables`] meet them in.
+fn names_in(value: &mut Draft) -> Result<Vec<String>, WriteError> {
+    let mut names = Vec::new();
+    for (_, member) in members(value) {
+        variables(member, Mode::Plain, &mut Vec::new(), &mut |held, _| {
+            names.push(variable(held).unwrap_or_default().to_string());
+            Ok(())
+        })?;
+    }
+    Ok(names)
 }
 
 /// The members of the sets of a definition, each with the key it is under.

@@ -1173,9 +1173,7 @@ pub(super) async fn upgraded<Env: RuleEnv>(
     // under its own entity is dated anew, not moved.
     let mut leaves: BTreeMap<Entity, BTreeSet<Entity>> = BTreeMap::new();
     for fact in left {
-        if let Value::Bytes(body) = &fact.is
-            && let Some(to) = moved_to(body).filter(|to| *to != fact.of)
-        {
+        if let Some(to) = moved_to(&fact.is).filter(|to| *to != fact.of) {
             leaves.entry(to).or_default().insert(fact.of.clone());
         }
     }
@@ -1238,9 +1236,7 @@ pub(super) async fn upgraded<Env: RuleEnv>(
                 Ok(bodies) => {
                     let mut held: BTreeMap<Entity, BTreeSet<Entity>> = BTreeMap::new();
                     for (of, is, _) in bodies {
-                        if let Value::Bytes(body) = &is
-                            && let Some(to) = moved_to(body).filter(|to| *to != of)
-                        {
+                        if let Some(to) = moved_to(&is).filter(|to| *to != of) {
                             held.entry(to).or_default().insert(of);
                         }
                     }

@@ -545,7 +545,7 @@ async fn an_upgrade_installs_no_rule_uninstalled_before_it() -> Result<()> {
             install(&branch, &operator, installed_by_main(name)).await?;
             uninstall(&branch, &operator, &rule.this()).await?;
             let body = stored(&branch, &operator, "dialog.rule/source", &rule.this()).await?;
-            assert_eq!(body, vec![Value::Bytes(rule.encode())]);
+            assert_eq!(body, vec![rule.stored()]);
         } else {
             uninstall(&branch, &operator, &earlier).await?;
         }
@@ -773,7 +773,7 @@ async fn an_upgraded_rule_is_stored_in_the_current_format() -> Result<()> {
         .map_err(anyhow::Error::msg)?;
     assert_eq!(
         stored(&branch, &operator, "dialog.rule/source", &identity).await?,
-        vec![Value::Bytes(main.encode())],
+        vec![main.stored()],
         "one body, in the current format"
     );
     assert_ne!(
@@ -819,7 +819,7 @@ async fn a_body_in_an_earlier_format_is_rewritten() -> Result<()> {
     };
     branch
         .transaction()
-        .retract(body(Value::Bytes(rule.encode())))
+        .retract(body(rule.stored()))
         .assert(body(Value::Bytes(format2.clone())))
         .commit()
         .publish()
@@ -836,7 +836,7 @@ async fn a_body_in_an_earlier_format_is_rewritten() -> Result<()> {
     assert!(upgraded.reinstalled.is_empty());
     assert_eq!(
         stored(&branch, &operator, "dialog.rule/source", &identity).await?,
-        vec![Value::Bytes(rule.encode())],
+        vec![rule.stored()],
         "the format 2 body is gone and the current one is stored"
     );
     commit(
@@ -894,7 +894,7 @@ async fn a_respelled_rule_shares_its_body() -> Result<()> {
     }
     assert_eq!(
         stored(&branch, &operator, "dialog.rule/source", &identity).await?,
-        vec![Value::Bytes(first.encode())],
+        vec![first.stored()],
         "one body for both spellings"
     );
     branch

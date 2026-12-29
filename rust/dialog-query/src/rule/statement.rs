@@ -501,7 +501,7 @@ impl Statement for &DeductiveRule {
         update.record(
             source_attr(),
             rule_entity.clone(),
-            Value::Bytes(self.encode()),
+            self.stored(),
             dialog_corpus::Cardinality::Many,
         );
         for reads in reads_entities(self) {
@@ -532,11 +532,7 @@ impl Statement for &DeductiveRule {
             rule_entity.clone(),
             Value::Entity(self.conclusion().this()),
         );
-        update.unrecord(
-            source_attr(),
-            rule_entity.clone(),
-            Value::Bytes(self.encode()),
-        );
+        update.unrecord(source_attr(), rule_entity.clone(), self.stored());
         for reads in reads_entities(self) {
             update.unrecord(reads_attr(), rule_entity.clone(), Value::Entity(reads));
         }
@@ -572,7 +568,7 @@ impl Statement for &InductiveRule {
         update.record(
             source_attr(),
             rule_entity.clone(),
-            Value::Bytes(self.encode()),
+            self.stored(),
             dialog_corpus::Cardinality::Many,
         );
         for induces in induces_entities(self) {
@@ -603,11 +599,7 @@ impl Statement for &InductiveRule {
 
     fn retract(self, update: &mut impl Update) {
         let rule_entity = self.this();
-        update.unrecord(
-            source_attr(),
-            rule_entity.clone(),
-            Value::Bytes(self.encode()),
-        );
+        update.unrecord(source_attr(), rule_entity.clone(), self.stored());
         for induces in induces_entities(self) {
             update.unrecord(induces_attr(), rule_entity.clone(), Value::Entity(induces));
         }

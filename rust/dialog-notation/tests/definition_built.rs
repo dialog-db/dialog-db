@@ -129,7 +129,18 @@ fn agree(built: Result<Definition, BuildError>, others: &[Definition]) {
 }
 
 fn deduced(conclusion: ConceptDescriptor, when: Vec<Premise>) -> Result<Definition, BuildError> {
-    Definition::try_from(&DeductiveRule::new(conclusion, when).expect("a rule"))
+    said(DeductiveRule::new(conclusion, when))
+}
+
+/// The definition of `rule`, or why there is none, for which it does not
+/// compile.
+#[track_caller]
+fn said(rule: Result<DeductiveRule, TypeError>) -> Result<Definition, BuildError> {
+    match rule {
+        Ok(rule) => Definition::try_from(&rule),
+        Err(TypeError::NoDefinition { why }) => Err(*why),
+        Err(other) => panic!("a rule: {other}"),
+    }
 }
 
 fn var(name: &str) -> Term<Any> {
@@ -702,14 +713,20 @@ fn it_refuses_the_type_of_a_part_of_a_list_that_must_not_hold() {
     );
 }
 
-/// `?0` as data reads as a variable in a list that holds one.
+/// `?x` as data reads as a variable in a list that holds one, so it stands
+/// beside the list.
 #[dialog_common::test]
-fn it_refuses_a_mark_as_data_in_a_list() {
+fn it_builds_a_mark_as_data_beside_its_list() {
     let mark = Term::<Any>::Constant(symbol("?x"));
-    assert_eq!(
-        refused(payload(Pattern::list([mark, var("second")]))),
-        Unsayable::PartOfList("?x".into())
-    );
+    let built = |mark: Term<Any>| {
+        let premise = payload(Pattern::list([mark, var("second")]));
+        let built = deduced(out(), vec![named(), premise]).expect("a definition");
+        built.canonical().expect("a canonical value")
+    };
+    let marked = built(mark);
+    assert_ne!(marked, built(var("x")), "it is no variable");
+    let back = Definition::read_canonical(&marked).expect("a definition");
+    assert_eq!(back.canonical().expect("a canonical value"), marked);
 }
 
 mod person {
@@ -1106,27 +1123,24 @@ fn it_refuses_a_rule_the_grammar_does_not_have() {
         var("this"),
         var("out"),
     );
-    let rule = DeductiveRule::deduce(vec![layered], vec![named()]).expect("a rule");
     assert_eq!(
-        Definition::try_from(&rule),
+        said(DeductiveRule::deduce(vec![layered], vec![named()])),
         Err(BuildError::Write {
             the: "demo.probe/out".into(),
             why: Unsayable::ChannelConclusion,
         })
     );
     let rule = DeductiveRule::new(out(), vec![named()])
-        .and_then(|rule| rule.needing(vec!["demo.probe/name".into()]))
-        .expect("a rule");
+        .and_then(|rule| rule.needing(vec!["demo.probe/name".into()]));
     assert!(matches!(
-        Definition::try_from(&rule),
+        said(rule),
         Err(BuildError::Rule(Unsayable::Needs(_)))
     ));
     // No premise of it says that it needs this one.
     let rule = DeductiveRule::new(out(), vec![named()])
-        .and_then(|rule| rule.needing(vec!["dialog.n.f.abc/count".into()]))
-        .expect("a rule");
+        .and_then(|rule| rule.needing(vec!["dialog.n.f.abc/count".into()]));
     assert_eq!(
-        Definition::try_from(&rule),
+        said(rule),
         Err(BuildError::Rule(Unsayable::Needs(
             "dialog.n.f.abc/count".into()
         )))
@@ -1189,10 +1203,10 @@ fn it_refuses_a_field_the_grammar_does_not_have() {
     );
 }
 
-/// The grammar has these patterns under a quasiquote alone, so the refusal
-/// names the one that was written.
+/// Each member of a list, what stands after a run, and the members of a set
+/// that fit.
 #[dialog_common::test]
-fn it_refuses_a_pattern_the_grammar_does_not_have() {
+fn it_builds_every_pattern_over_the_members_of_a_collection() {
     let member = || Pattern::Term(var("member"));
     let each = Pattern::List(ListPattern::new([]).with_each(Pattern::tuple([member()])));
     let last = Pattern::List(
@@ -1201,12 +1215,15 @@ fn it_refuses_a_pattern_the_grammar_does_not_have() {
             .with_after([member()]),
     );
     let set = Pattern::set([SetPart::run(member())]).expect("a set pattern");
-    for pattern in [each, last, set] {
-        let written = pattern.to_string();
-        match refused(payload(pattern)) {
-            Unsayable::Pattern(named) => assert_eq!(named, written),
-            other => panic!("a refusal of {written}: {other:?}"),
-        }
+    for (pattern, is) in [
+        (each, "[... [?member]]"),
+        (last, "[... ?before ?member]"),
+        (set, "#{... ?member}"),
+    ] {
+        beside_form(
+            vec![payload(pattern)],
+            &format!("(_ dialog/claim-one {{:the :demo.probe/payload :of ?e :is {is}}})"),
+        );
     }
 }
 
@@ -1335,9 +1352,12 @@ fn it_refuses_a_constant_its_relation_does_not_have() {
                 assert: vec![write],
                 retract: Vec::new(),
             };
-            Definition::try_from(&InductiveRule::induce(writes, vec![named()]).expect("a rule"))
+            match InductiveRule::induce(writes, vec![named()]) {
+                Err(TypeError::NoDefinition { why }) => Err(*why),
+                other => panic!("no definition says it: {other:?}"),
+            }
         } else {
-            Definition::try_from(&deduced.expect("a rule"))
+            said(deduced)
         };
         match built {
             Err(BuildError::Write { why, .. }) => assert_eq!(why, wants),

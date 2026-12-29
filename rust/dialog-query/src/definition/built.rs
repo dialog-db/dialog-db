@@ -723,7 +723,11 @@ impl Body {
                 None => Layer::Unsaid,
                 Some(layer) => read_layer(layer)?,
             },
-            pick: pick(write.attribute.cardinality(), None)?,
+            pick: match &is {
+                // What the engine writes as many, said as an author does.
+                Written::Fold(Fold::Distinct(_)) => Pick::One,
+                _ => pick(write.attribute.cardinality(), None)?,
+            },
             the: entry(write.the(), write.key.as_ref())?,
             of: bare(&write.of)?,
             is,

@@ -47,15 +47,12 @@ impl Slots {
     /// this release reads none of them.
     pub(super) fn of(rule: &Entity, bodies: &[Value]) -> Option<Self> {
         let body = bodies.iter().find_map(|body| {
-            let Value::Bytes(body) = body else {
-                return None;
-            };
-            let deduces = DeductiveRule::decode(body).ok();
+            let deduces = DeductiveRule::restore(body).ok();
             let deduces = deduces.filter(|body| body.stored_as(rule));
             if let Some(body) = deduces {
                 return serde_json::to_value(&body).ok();
             }
-            let induces = InductiveRule::decode(body).ok();
+            let induces = InductiveRule::restore(body).ok();
             let induces = induces.filter(|body| body.stored_as(rule))?;
             serde_json::to_value(&induces).ok()
         })?;

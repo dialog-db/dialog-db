@@ -817,7 +817,7 @@ async fn moves<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> Resul
     let minted = mint_apart(&repo, &operator, "rows", note("doc:30")?).await?;
     let before: Entity = "rule:11111111111111111111111111111111".parse()?;
     let rule = effect(None, None)?;
-    let body = Value::Bytes(rule.encode());
+    let body = rule.stored();
     for (case, here, last) in [
         ("arrives", false, note("doc:7")?),
         ("arrives-woken", false, done(&["doc:2"])?),
@@ -893,7 +893,7 @@ async fn moves_again<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) ->
     let minted = mint_apart(&repo, &operator, "rows", note("doc:30")?).await?;
     let before: Entity = "rule:11111111111111111111111111111111".parse()?;
     let rule = effect(None, None)?;
-    let body = Value::Bytes(rule.encode());
+    let body = rule.stored();
     for here in [true, false] {
         for (way, away) in [
             ("there", vec![]),

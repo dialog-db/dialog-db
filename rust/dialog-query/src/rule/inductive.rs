@@ -19,6 +19,7 @@ pub mod descriptor;
 use crate::attribute::Relation;
 use crate::concept::descriptor::ConceptDescriptor;
 use crate::corpus::Entity;
+use crate::definition::{Definition, Lowered, NamedDefinition};
 use crate::error::TypeError;
 use crate::identity;
 use crate::pattern::{self, Pattern};
@@ -73,7 +74,7 @@ impl InductiveRule {
     /// [`DeductiveRule::new`](crate::rule::DeductiveRule::new) is what
     /// the evaluator does at runtime.
     pub fn new(conclusion: ConceptDescriptor, premises: Vec<Premise>) -> Result<Self, TypeError> {
-        <Self as Compile>::compile(conclusion, premises)
+        <Self as Compile>::compile(conclusion, premises)?.defined()
     }
 
     /// Analyze a rule whose firing *retracts* the facts of `conclusion`
@@ -83,14 +84,50 @@ impl InductiveRule {
         conclusion: ConceptDescriptor,
         premises: Vec<Premise>,
     ) -> Result<Self, TypeError> {
-        concluding::<Self>(conclusion, Polarity::Retract, premises)
+        concluding::<Self>(conclusion, Polarity::Retract, premises)?.defined()
     }
 
     /// Analyze a rule making `writes` from `premises`: each write its
     /// own attribute, entity, value and polarity. One match asserts and
     /// retracts all of them in one commit, the retractions first.
     pub fn induce(writes: Writes, premises: Vec<Premise>) -> Result<Self, TypeError> {
+        Self::undefined(writes, premises)?.defined()
+    }
+
+    /// [`induce`](Self::induce), of a rule whose definition is not taken yet.
+    pub(crate) fn undefined(writes: Writes, premises: Vec<Premise>) -> Result<Self, TypeError> {
         compile_writes::<Self>(None, writes, premises)
+    }
+
+    /// This rule under the name of its [definition](crate::definition), which
+    /// is what it is stored as; refused where no definition says it.
+    pub(crate) fn defined(mut self) -> Result<Self, TypeError> {
+        if self.analysis.definition.is_none() {
+            let definition = Definition::try_from(&self);
+            self.analysis.defined(definition)?;
+        }
+        Ok(self)
+    }
+
+    /// This rule as the one `definition` names: read from it, or written of
+    /// the same text. The two are not compared.
+    pub(crate) fn defined_as(mut self, definition: Arc<NamedDefinition>) -> Self {
+        self.analysis.definition = Some(definition);
+        self
+    }
+
+    /// The definition this rule is stored as, with the entity that names it.
+    fn named_definition(&self) -> Option<&NamedDefinition> {
+        self.analysis.definition.as_deref()
+    }
+
+    /// The value this rule is stored as under [`this`](Self::this): its
+    /// definition.
+    pub fn stored(&self) -> Value {
+        match self.named_definition() {
+            Some(named) => named.value().clone(),
+            None => Value::Bytes(self.encode()),
+        }
     }
 
     /// The polarity every write of this rule shares, or `None` when it
@@ -154,6 +191,12 @@ impl InductiveRule {
     /// This rule needing each relation `needs` names derived, as
     /// [`DeductiveRule::needing`](crate::DeductiveRule::needing) says.
     pub fn needing(self, needs: Vec<String>) -> Result<Self, TypeError> {
+        self.undefined_needing(needs)?.defined()
+    }
+
+    /// [`needing`](Self::needing), of a rule whose definition is not taken
+    /// yet, or no longer the one it was.
+    pub(crate) fn undefined_needing(self, needs: Vec<String>) -> Result<Self, TypeError> {
         match self.analysis.needing(needs)? {
             None => Ok(self),
             Some(analysis) => Ok(InductiveRule { analysis }),
@@ -171,6 +214,12 @@ impl InductiveRule {
     /// Each relation of the trigger is one the rule reads where it must
     /// hold, `when`.
     pub fn labeled(self, label: Label) -> Result<Self, TypeError> {
+        self.undefined_labeled(label)?.defined()
+    }
+
+    /// [`labeled`](Self::labeled), of a rule whose definition is not taken
+    /// yet, or no longer the one it was.
+    pub(crate) fn undefined_labeled(self, label: Label) -> Result<Self, TypeError> {
         for trigger in label.trigger.iter().flat_map(Trigger::relations) {
             // A relation's name first: a trigger that is none is refused
             // as one, not as one the rule does not read.
@@ -334,6 +383,24 @@ impl InductiveRule {
         self.this() == *entity
     }
 
+    /// The rule stored as `value`, its definition, under the entity that
+    /// names it.
+    pub fn restore(value: &Value) -> Result<Self, body::BodyError> {
+        let undecodable = |reason: String| body::BodyError::Undecodable(reason);
+        let named = NamedDefinition::of(value).map_err(|error| undecodable(error.to_string()))?;
+        match named.lower() {
+            Ok(Lowered::Induce(rule)) => Ok(*rule),
+            Ok(_) => Err(undecodable("it is not a rule that writes".to_string())),
+            Err(error) => Err(body::BodyError::IllTyped(error.to_string())),
+        }
+    }
+
+    /// The entity the release before this one stored this rule under, beside
+    /// the body [`encode`](Self::encode) gives.
+    pub fn earlier_identity(&self) -> Entity {
+        self.identity()
+    }
+
     /// This rule's stored body: its canonical spelling in the format of
     /// a set of writes. Every rule that compiles has one: each premise
     /// it can hold, a direct attribute read included, has a spelling.
@@ -356,7 +423,10 @@ impl InductiveRule {
     /// keyed `induce`, so an inductive rule never collides with the
     /// deductive rule of the same body. Every rule that compiles has one.
     pub fn this(&self) -> Entity {
-        self.identity()
+        match self.named_definition() {
+            Some(named) => named.entity().clone(),
+            None => self.identity(),
+        }
     }
 
     /// Rebuild a rule from a stored body, in this release's format or an

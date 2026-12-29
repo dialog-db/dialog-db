@@ -31,6 +31,7 @@ use crate::attribute::{Relation, The};
 use crate::concept::descriptor::ConceptDescriptor;
 use crate::constraint::Constraint;
 use crate::corpus::Type as ValueType;
+use crate::definition::{BuildError, Definition, NamedDefinition};
 use crate::error::{AnalysisError, TypeError};
 use crate::formula::FormulaQuery;
 use crate::formula::decimal::{bound, declaration};
@@ -228,6 +229,10 @@ pub struct AnalyzedRule {
     /// compiles. `None` for a rule the engine writes for itself, which takes
     /// its spelling on first ask (`DeductiveRule::canonical_spelling`).
     pub canonical: Option<Arc<Identity>>,
+    /// The definition the rule is stored as and named by, for a rule its
+    /// writer compiles or one read from where it is stored. `None` for a rule
+    /// the engine writes for itself.
+    pub definition: Option<Arc<NamedDefinition>>,
     /// The rule's head as a set of writes, over the working spelling's
     /// variables: what it asserts and retracts. `None` for a folding
     /// rule, whose head is `conclusion` and its folds.
@@ -261,6 +266,21 @@ pub struct Authored {
 }
 
 impl AnalyzedRule {
+    /// This analysis with the name of the definition `definition` gives, where
+    /// it has none yet; the refusal of a rule that no definition says.
+    pub(crate) fn defined(
+        &mut self,
+        definition: Result<Definition, BuildError>,
+    ) -> Result<(), TypeError> {
+        let definition =
+            definition.map_err(|why| TypeError::NoDefinition { why: Box::new(why) })?;
+        let named = definition.named().map_err(|error| TypeError::Unnamed {
+            reason: error.to_string(),
+        })?;
+        self.definition = Some(Arc::new(named));
+        Ok(())
+    }
+
     /// The relations this rule needs derived (see
     /// [`DeductiveRule::needing`](crate::DeductiveRule::needing)): none
     /// for a rule the engine writes for itself.
@@ -311,6 +331,7 @@ impl AnalyzedRule {
             });
         };
         let mut analysis = self.clone();
+        analysis.definition = None;
         analysis.canonical = Some(Arc::new(Identity {
             needs,
             ..(**identity).clone()
@@ -342,6 +363,7 @@ impl AnalyzedRule {
             return Ok(None);
         }
         let mut analysis = self.clone();
+        analysis.definition = None;
         analysis.canonical = Some(Arc::new(Identity {
             label,
             ..(**identity).clone()
@@ -362,6 +384,7 @@ impl AnalyzedRule {
             reduce: Vec::new(),
             authored: None,
             canonical: None,
+            definition: None,
             writes: None,
             shaped: true,
             unheld: None,
@@ -1141,6 +1164,7 @@ pub(crate) fn analyze_head(
         reduce: entries,
         authored: None,
         canonical: None,
+        definition: None,
         writes: writes.map(|writes| Arc::new(writes.clone())),
         shaped: writes.is_none(),
         unheld,

@@ -58,11 +58,13 @@
 use crate::CommitError;
 use crate::placement::memory_layer;
 use crate::repository::branch::session::{Composite, Erased, select_from_source};
-use crate::repository::branch::upgrade::{Decoded, Read, moved_to};
+use crate::repository::branch::upgrade::{Decoded, Read};
 use crate::repository::source::Source;
+use crate::rules::is_body;
 use dialog_corpus::selector::Constrained;
 use dialog_corpus::tree::is_rule_storage;
 use dialog_corpus::{Change, Changes, Entity, Relation, Selector, Value};
+use dialog_query::definition::{NamedDefinition, NamedError};
 use dialog_query::rule::body::{FORMAT, format_of};
 use dialog_query::rule::source::names_attr;
 use dialog_query::rule::statement::{
@@ -70,7 +72,7 @@ use dialog_query::rule::statement::{
 };
 use futures_util::TryStreamExt as _;
 use futures_util::future::try_join_all;
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::iter::once;
 use std::sync::LazyLock;
 
@@ -96,7 +98,7 @@ pub(crate) fn retracted_rules(changes: &Changes) -> Vec<Entity> {
     let body: &Relation = &SOURCE;
     let mut entities: Vec<Entity> = Vec::new();
     for (of, the, change) in changes.iter() {
-        if matches!(change, Change::Retract(Value::Bytes(_)))
+        if matches!(change, Change::Retract(was) if is_body(was))
             && the == body
             && !entities.contains(of)
         {
@@ -151,10 +153,10 @@ pub(crate) async fn withdraw_uninstalled_rules(
         let bodies = held.into_iter().filter(|(the, _, _)| the == body);
         let mut withdraw = Vec::new();
         for (_, _, is) in bodies {
-            let Value::Bytes(bytes) = is else {
+            if !is_body(&is) {
                 continue;
-            };
-            let own = match Decoded::read(&bytes) {
+            }
+            let own = match Decoded::read(&is) {
                 Read::Rule(rule) => {
                     let identity = rule.identity();
                     for place in places(source, env, &rule).await? {
@@ -162,16 +164,17 @@ pub(crate) async fn withdraw_uninstalled_rules(
                             withdraw_at(source, env, changes, &place, &identity).await?;
                         }
                     }
-                    moved_to(&bytes).as_ref() == Some(entity) && rule.encode() == bytes
+                    identity == *entity && rule.stored() == is
                 }
                 // One of a newer release is not this one's to judge: it is no
                 // rule here, and no upgrade here installs it.
-                Read::Unmapped(_) | Read::Undecodable => {
-                    format_of(&bytes).is_some_and(|format| format > FORMAT)
-                }
+                Read::Unmapped(_) | Read::Undecodable => match &is {
+                    Value::Bytes(bytes) => format_of(bytes).is_some_and(|format| format > FORMAT),
+                    _ => matches!(NamedDefinition::of(&is), Err(NamedError::Newer { .. })),
+                },
             };
             if !own {
-                withdraw.push(Change::Retract(Value::Bytes(bytes)));
+                withdraw.push(Change::Retract(is));
             }
         }
         if !withdraw.is_empty() {
@@ -200,7 +203,7 @@ async fn places(
         if *the != conclusion && *the != induces {
             continue;
         }
-        let earlier = rule.earlier_conclusions().map(Value::Entity);
+        let earlier = rule.earlier_conclusions().into_iter().map(Value::Entity);
         for is in once(change.value().clone()).chain(earlier) {
             if !probes.contains(&(the.clone(), is.clone())) {
                 probes.push((the.clone(), is));
@@ -224,22 +227,23 @@ async fn places(
 /// The bodies `changes` retracts from and asserts under `entity`, each
 /// net of the other: a body retracted and then asserted again is
 /// asserted, and the other way round.
-fn written_bodies(changes: &Changes, entity: &Entity) -> (Vec<Vec<u8>>, Vec<Vec<u8>>) {
+fn written_bodies(changes: &Changes, entity: &Entity) -> (Vec<Value>, Vec<Value>) {
     let body: &Relation = &SOURCE;
-    let mut retracted: Vec<Vec<u8>> = Vec::new();
-    let mut asserted: Vec<Vec<u8>> = Vec::new();
+    let mut retracted: Vec<Value> = Vec::new();
+    let mut asserted: Vec<Value> = Vec::new();
     for (of, the, change) in changes.iter() {
         if of != entity || the != body {
             continue;
         }
-        let Value::Bytes(bytes) = change.value() else {
+        let written = change.value();
+        if !is_body(written) {
             continue;
-        };
-        retracted.retain(|held| held != bytes);
-        asserted.retain(|held| held != bytes);
+        }
+        retracted.retain(|held| held != written);
+        asserted.retain(|held| held != written);
         match change {
-            Change::Retract(_) | Change::RetractThrough(..) => retracted.push(bytes.clone()),
-            Change::Assert(..) | Change::AssertThrough(..) => asserted.push(bytes.clone()),
+            Change::Retract(_) | Change::RetractThrough(..) => retracted.push(written.clone()),
+            Change::Assert(..) | Change::AssertThrough(..) => asserted.push(written.clone()),
         }
     }
     (retracted, asserted)
@@ -251,13 +255,13 @@ fn written_bodies(changes: &Changes, entity: &Entity) -> (Vec<Vec<u8>>, Vec<Vec<
 pub(crate) fn withdrawn_rules<'w>(
     writes: impl Iterator<Item = (&'w Entity, &'w Value, bool)>,
 ) -> BTreeSet<Entity> {
-    let mut last: BTreeMap<(&Entity, &[u8]), bool> = BTreeMap::new();
+    let mut last: HashMap<(&Entity, &Value), bool> = HashMap::new();
     for (of, is, asserted) in writes {
-        if let Value::Bytes(body) = is {
-            last.insert((of, body), asserted);
+        if is_body(is) {
+            last.insert((of, is), asserted);
         }
     }
-    let belongs = |of: &Entity, body: &[u8]| matches!(Decoded::read(body), Read::Rule(rule) if rule.identity() == *of);
+    let belongs = |of: &Entity, body: &Value| matches!(Decoded::read(body), Read::Rule(rule) if rule.identity() == *of);
     let (mut gone, mut stays) = (BTreeSet::new(), BTreeSet::new());
     for ((of, body), asserted) in last {
         let seen = if asserted { &mut stays } else { &mut gone };
@@ -392,17 +396,17 @@ pub(crate) async fn withdraw_retracted_rules(
 ) -> Result<(), CommitError> {
     for entity in entities {
         let (retracted, asserted) = written_bodies(changes, entity);
-        let belongs = |bytes: &[u8]| match Decoded::read(bytes) {
+        let belongs = |body: &Value| match Decoded::read(body) {
             Read::Rule(rule) if rule.identity() == *entity => Some(rule),
             _ => None,
         };
         // Only a retraction of the rule that belongs here withdraws it:
         // moving another rule's body off the entity leaves this one, and
         // a commit writing a body of the rule here installs it again.
-        let Some(rule) = retracted.iter().find_map(|bytes| belongs(bytes)) else {
+        let Some(rule) = retracted.iter().find_map(belongs) else {
             continue;
         };
-        if asserted.iter().any(|bytes| belongs(bytes).is_some()) {
+        if asserted.iter().any(|body| belongs(body).is_some()) {
             continue;
         }
         let places = places(source, env, &rule).await?;
@@ -432,16 +436,13 @@ async fn withdraw_at(
     .await?;
     let mut withdraw: Vec<Change> = Vec::new();
     for (_, _, is) in held {
-        let Value::Bytes(bytes) = is else {
-            continue;
-        };
-        if retracted.contains(&bytes) {
+        if !is_body(&is) || retracted.contains(&is) {
             continue;
         }
-        if let Read::Rule(decoded) = Decoded::read(&bytes)
+        if let Read::Rule(decoded) = Decoded::read(&is)
             && decoded.identity() == *rule
         {
-            withdraw.push(Change::Retract(Value::Bytes(bytes)));
+            withdraw.push(Change::Retract(is));
         }
     }
     // The engine's own retraction, written as machinery where nothing
@@ -528,12 +529,10 @@ async fn settle_at(
     // A body this release does not read: what it needs is not known.
     let mut opaque = false;
     let mut left: Vec<Decoded> = Vec::new();
-    let held = held.into_iter().filter_map(|(_, _, is)| match is {
-        Value::Bytes(bytes) if !retracted.contains(&bytes) => Some(bytes),
-        _ => None,
-    });
-    for bytes in held.chain(asserted) {
-        match Decoded::read(&bytes) {
+    let held = held.into_iter().map(|(_, _, is)| is);
+    let held = held.filter(|is| is_body(is) && !retracted.contains(is));
+    for body in held.chain(asserted) {
+        match Decoded::read(&body) {
             Read::Rule(decoded) => left.push(decoded),
             Read::Unmapped(_) | Read::Undecodable => opaque = true,
         }

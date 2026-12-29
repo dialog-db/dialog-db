@@ -138,7 +138,7 @@ async fn cause_and_layer_scenario<S: PeerSpace>(
         .await?;
     assert_eq!(
         sources(&repo, session, &rule.this()).await?,
-        vec![Value::Bytes(rule.encode())],
+        vec![rule.stored()],
         "installed under its identity with the body it encodes"
     );
 

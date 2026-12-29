@@ -700,7 +700,7 @@ async fn retract_scenario<S: PeerSpace>(operator: &Peer<S, Session>, peer: &Peer
         .retract(RuleFact {
             the: source_attr(),
             of: entity.clone(),
-            is: Value::Bytes(rule.encode()),
+            is: rule.stored(),
         })
         .commit()
         .publish()
@@ -1047,7 +1047,7 @@ async fn orphaned_scenario<S: PeerSpace>(
         .retract(RuleFact {
             the: source_attr(),
             of: rule.this(),
-            is: Value::Bytes(rule.encode()),
+            is: rule.stored(),
         })
         .commit()
         .publish()
@@ -1423,7 +1423,7 @@ async fn followed_scenario<S: PeerSpace>(
     arrive(&branch, operator, mapped(&described.this(), &[of_body])).await?;
     let body = |assert: bool| {
         let mut changes = Changes::new();
-        let source = Value::Bytes(described.encode());
+        let source = described.stored();
         match assert {
             true => changes.associate(
                 source_attr(),

@@ -1673,12 +1673,7 @@ async fn needing_rename_scenario<S: PeerSpace>(
     let (control, channel) = (needing("control:")?, needing("channel:")?);
     let mut stored = Changes::new();
     for rule in &control {
-        associate(
-            &mut stored,
-            source_attr(),
-            &rule.this(),
-            Value::Bytes(rule.encode()),
-        );
+        associate(&mut stored, source_attr(), &rule.this(), rule.stored());
     }
     arrive(&branch, operator, stored).await?;
     branch.refresh(operator).await?;
@@ -1700,7 +1695,7 @@ async fn needing_rename_scenario<S: PeerSpace>(
             .into_iter()
             .map(|fact| fact.is)
             .collect();
-        assert_eq!(held, vec![Value::Bytes(new.encode())]);
+        assert_eq!(held, vec![new.stored()]);
     }
     let again = branch.upgrade_rules().perform(operator).await?;
     assert_eq!(again.revision, None, "{again:?}");
@@ -1839,7 +1834,7 @@ async fn control_rename_scenario<S: PeerSpace>(
             }
             assert_eq!(
                 sources(new.this()).await?,
-                vec![Value::Bytes(new.encode())],
+                vec![new.stored()],
                 "format 3 {format_3}: {} holds the renamed body alone",
                 new.this()
             );
@@ -2086,12 +2081,7 @@ async fn ordered_layer_scenario<S: PeerSpace>(
     ];
     let mut stored = Changes::new();
     for rule in rules {
-        associate(
-            &mut stored,
-            source_attr(),
-            &rule.this(),
-            Value::Bytes(rule.encode()),
-        );
+        associate(&mut stored, source_attr(), &rule.this(), rule.stored());
     }
     arrive(&branch, operator, stored).await?;
     branch.refresh(operator).await?;
@@ -2871,12 +2861,7 @@ async fn synced_control_rule<S: PeerSpace>(
     let control = ping(Some("control:"))?;
     let earlier = ping(None)?.this();
     let mut stored = Changes::new();
-    associate(
-        &mut stored,
-        source_attr(),
-        &earlier,
-        Value::Bytes(control.encode()),
-    );
+    associate(&mut stored, source_attr(), &earlier, control.stored());
     arrive(branch, operator, stored).await?;
     branch.refresh(operator).await?;
     Ok((control, earlier))
@@ -3093,7 +3078,7 @@ async fn left_beside_moved_scenario<S: PeerSpace>(
                 .into_iter()
                 .map(|fact| fact.is)
                 .collect::<Vec<_>>(),
-            vec![Value::Bytes(landed.encode())],
+            vec![landed.stored()],
             "{other}: the body that moved, under its own identity"
         );
 

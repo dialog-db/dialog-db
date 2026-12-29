@@ -158,7 +158,7 @@ async fn upgraded_scenario<S: PeerSpace>(
     );
     assert_eq!(
         sources(&repo, session, &rule.this()).await?,
-        vec![Value::Bytes(rule.encode())],
+        vec![rule.stored()],
         "under its identity, with the body this release writes"
     );
     assert!(

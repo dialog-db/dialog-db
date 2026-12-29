@@ -21,6 +21,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::mem;
+use std::sync::Arc;
 
 use thiserror::Error;
 
@@ -29,7 +30,8 @@ use super::settle::{premise_of, terms_of};
 use super::write::{spelled_premise, spelled_shape};
 use super::{
     Comparison, Constraint, Deduce, Definition, Fact, Fold, Formula, Gathered, Induce, Items,
-    Kind as Said, Layer, Member, Pick, Premise, Shape, Term, The, Write, Written, word,
+    Kind as Said, Layer, Member, NamedDefinition, Pick, Premise, Shape, Term, The, Write, Written,
+    word,
 };
 use crate::attribute::{self, AttributeDescriptor, Keyed, The as Attribute};
 use crate::concept::descriptor::{ConceptDescriptor, ConceptFieldDescriptor};
@@ -314,6 +316,9 @@ pub enum LowerError {
     /// A record that is none.
     #[error("{0}")]
     Record(#[from] MapPatternError),
+    /// A rule whose variables cannot be told apart, so it has no name.
+    #[error("the rule has no canonical form: {0}")]
+    Unnamed(String),
     /// The rule the premises and writes make is refused.
     #[error("{0}")]
     Rule(#[from] TypeError),
@@ -362,11 +367,38 @@ fn misplaced<T>(place: Place, found: impl Into<Found>) -> Result<T, LowerError> 
 }
 
 impl Definition {
-    /// The rule this is to the engine, planned, or why it is none.
+    /// The rule this is to the engine, planned, or why it is none. It has the
+    /// name of this definition.
     pub fn lower(&self) -> Result<Lowered, LowerError> {
+        // Lowered first: why a definition is no rule says more than why it has
+        // no name.
+        let lowered = self.lowered()?;
+        let named = (self.named()).map_err(|error| LowerError::Unnamed(error.to_string()))?;
+        Ok(lowered.defined_as(named))
+    }
+
+    fn lowered(&self) -> Result<Lowered, LowerError> {
         match self {
             Definition::Deduce(rule) => rule.lower().map(|rule| Lowered::Deduce(Box::new(rule))),
             Definition::Induce(rule) => rule.lower().map(|rule| Lowered::Induce(Box::new(rule))),
+        }
+    }
+}
+
+impl NamedDefinition {
+    /// The rule this is to the engine, planned, under its own name, or why it
+    /// is none.
+    pub fn lower(&self) -> Result<Lowered, LowerError> {
+        Ok(self.definition().lowered()?.defined_as(self.clone()))
+    }
+}
+
+impl Lowered {
+    fn defined_as(self, named: NamedDefinition) -> Self {
+        let named = Arc::new(named);
+        match self {
+            Lowered::Deduce(rule) => Lowered::Deduce(Box::new(rule.defined_as(named))),
+            Lowered::Induce(rule) => Lowered::Induce(Box::new(rule.defined_as(named))),
         }
     }
 }
@@ -401,7 +433,7 @@ impl Deduce {
                 needs,
             },
         }
-        .compile()?;
+        .compile_undefined()?;
         // A layer that the premises bind to what is no entity.
         if let Some(name) = rule.misplaced().and_then(EngineTerm::name) {
             return misplaced(Place::Layer, Found(name.to_string()));
@@ -444,7 +476,7 @@ impl Induce {
                 },
             },
         }
-        .compile()?)
+        .compile_undefined()?)
     }
 }
 

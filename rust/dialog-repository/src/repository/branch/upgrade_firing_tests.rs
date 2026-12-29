@@ -118,7 +118,7 @@ async fn stored<S: PeerSpace>(
     facts: &[(&str, &str, Value)],
 ) -> Result<()> {
     let source = source_attr().to_string();
-    let mut all = vec![(source.as_str(), BEFORE, Value::Bytes(rule.encode()))];
+    let mut all = vec![(source.as_str(), BEFORE, rule.stored())];
     all.extend(facts.iter().cloned());
     arrived(branch, session, &all).await
 }
@@ -413,7 +413,7 @@ async fn twice_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>
                     &rule.this().to_string()
                 )
                 .await?,
-                vec![Value::Bytes(rule.encode())],
+                vec![rule.stored()],
                 "{the}: one body is left"
             );
             assert_eq!(
@@ -811,7 +811,7 @@ async fn ended_and_moved_again_scenario<S: PeerSpace>(
     // to the head the rules ran up to, so it is put back by hand.
     let source = source_attr().to_string();
     let cat = [
-        (source.as_str(), BEFORE, Value::Bytes(rule.encode())),
+        (source.as_str(), BEFORE, rule.stored()),
         ("user/name", "id:cat", text("Cat")),
         (visits, "id:cat", natural(1)),
     ];
@@ -897,7 +897,7 @@ async fn derived_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<
     let main = repo.branch("main").open().perform(session).await?;
     let source = source_attr().to_string();
     let facts = [
-        (source.as_str(), DERIVES, Value::Bytes(derives.encode())),
+        (source.as_str(), DERIVES, derives.stored()),
         ("user/name", "id:ann", text("Ann")),
         ("out/label", "id:ann", text("Edited")),
     ];

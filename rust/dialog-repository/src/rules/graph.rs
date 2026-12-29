@@ -47,14 +47,14 @@ use std::slice::from_ref;
 use std::sync::{Arc, LazyLock};
 
 use dialog_common::Blake3Hash;
-use dialog_corpus::{Cardinality, Change, Changes, Value};
+use dialog_corpus::{Cardinality, Change, Changes};
 use dialog_query::session::{Named, ProgramAnalysis, RuleNames};
 use dialog_query::{DeductiveRule, Entity, Type};
 use hashbrown::hash_map::EntryRef;
 use hashbrown::{HashMap, HashSet};
 
 use super::error::{Hydrated, RuleError, stored};
-use super::{Root, RuleCache, builtin_rules, derives_attr, reads_attr, source_attr};
+use super::{Root, RuleCache, builtin_rules, derives_attr, is_body, reads_attr, source_attr};
 
 /// What an entity holding rule bodies is, in one line or layer.
 pub(crate) struct Body {
@@ -143,7 +143,7 @@ impl RuleEdit {
     fn held(judged: Result<Hydrated, RuleError>, shared: &mut Shared) -> Option<Self> {
         match judged {
             Ok(Hydrated::Deductive(rule)) => Some(Self::written(&rule, shared)),
-            Ok(Hydrated::Inductive(_))
+            Ok(Hydrated::Inductive(_) | Hydrated::Syntax(_))
             | Err(
                 RuleError::Forged
                 | RuleError::Reserved { .. }
@@ -182,14 +182,15 @@ impl RuleEdit {
                 }
                 continue;
             }
-            let Value::Bytes(bytes) = change.value() else {
+            let body = change.value();
+            if !is_body(body) {
                 continue;
-            };
+            }
             // One the commit was asked to write was judged a stored rule
             // before it was let in.
             let edit = match own.names(of) {
                 Some(names) => Some(Self::Written(names.clone())),
-                None => Self::held(stored(cache.judged(of, bytes)), &mut shared),
+                None => Self::held(stored(cache.judged(of, body)), &mut shared),
             };
             let edit = match (change, edit) {
                 (_, Some(Self::Unread)) => return None,

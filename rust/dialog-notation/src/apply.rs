@@ -791,9 +791,8 @@ async fn staged<T: Stage + Read<E>, E: Reader>(
                         && matches!(&claim.is, dialog_corpus::Value::Entity(on)
                             if on.to_string().starts_with(&folded))
                 }) && facts.iter().any(|claim| {
-                    matches!(&claim.is, Value::Bytes(body)
-                        if dialog_query::DeductiveRule::decode(body)
-                            .is_ok_and(|rule| dialog_query::notation::fold::names(&rule)))
+                    dialog_query::DeductiveRule::restore(&claim.is)
+                        .is_ok_and(|rule| dialog_query::notation::fold::names(&rule))
                 }) {
                     return Err(ApplyError::Generated(rule.clone()));
                 }
@@ -860,21 +859,31 @@ fn goes_with_rule(the: &str) -> bool {
         || the.starts_with(dialog_corpus::tree::META)
 }
 
-/// Whether `claim` is a body of a format a newer release writes.
+/// Whether `claim` is a rule of a version a newer release writes.
 fn is_newer(claim: &dialog_query::Claim) -> bool {
+    use dialog_query::definition::{NamedDefinition, NamedError};
     use dialog_query::rule::body::{FORMAT, format_of};
-    matches!(&claim.is, Value::Bytes(body) if format_of(body).is_some_and(|of| of > FORMAT))
+    match &claim.is {
+        Value::Bytes(body) => format_of(body).is_some_and(|of| of > FORMAT),
+        body => matches!(NamedDefinition::of(body), Err(NamedError::Newer { .. })),
+    }
 }
 
 /// Whether `claim` is the body of the rule `entity`.
 fn is_rule(entity: &Entity, claim: &dialog_query::Claim) -> bool {
     match &claim.is {
         Value::Bytes(body) => {
-            dialog_query::DeductiveRule::decode(body).is_ok_and(|rule| rule.this() == *entity)
-                || dialog_query::InductiveRule::decode(body)
-                    .is_ok_and(|rule| rule.this() == *entity)
+            let deduces = dialog_query::DeductiveRule::decode(body);
+            let writes = dialog_query::InductiveRule::decode(body);
+            deduces.is_ok_and(|rule| rule.earlier_identity() == *entity)
+                || writes.is_ok_and(|rule| rule.earlier_identity() == *entity)
         }
-        body => dialog_query::definition::syntax::SyntaxRule::read(entity, body).is_ok(),
+        body => {
+            dialog_query::DeductiveRule::restore(body).is_ok_and(|rule| rule.this() == *entity)
+                || dialog_query::InductiveRule::restore(body)
+                    .is_ok_and(|rule| rule.this() == *entity)
+                || dialog_query::definition::syntax::SyntaxRule::read(entity, body).is_ok()
+        }
     }
 }
 

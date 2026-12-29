@@ -327,7 +327,7 @@ async fn it_files_a_rule_stored_without_its_entry_when_asserted_again() -> Resul
     earlier.record(
         "dialog.rule/source".parse()?,
         rule.this(),
-        Value::Bytes(rule.encode()),
+        rule.stored(),
         Cardinality::Many,
     );
     earlier.record(

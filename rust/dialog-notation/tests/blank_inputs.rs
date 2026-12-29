@@ -33,7 +33,7 @@ const FORMS: [&str; 5] = [
 ];
 
 /// Premises that need a value where a blank stands, and the part it is.
-const BLANK: [(&str, &str); 18] = [
+const BLANK: [(&str, &str); 17] = [
     ("(?a > _)", "its right side"),
     ("(_ < ?a)", "its left side"),
     ("(_ >= 3)", "its left side"),
@@ -51,10 +51,6 @@ const BLANK: [(&str, &str); 18] = [
     ("({:of _ :by 2} math-quotient 1)", "`:of`"),
     ("(_ math-floor _)", "its input"),
     ("(_ boolean-not _)", "its input"),
-    (
-        "({:of _ :by [1 _]} collection-partition {:match _ :rest _})",
-        "`:of`",
-    ),
 ];
 
 /// An `=` neither side of which is ever a value: each holds a blank, at some

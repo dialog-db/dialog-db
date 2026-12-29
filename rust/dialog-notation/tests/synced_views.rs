@@ -1147,7 +1147,7 @@ async fn it_draws_no_view_whose_rule_is_gone() -> Result<()> {
     });
     let rule = rule.context("the rule of the view")?;
     let mut changes = Changes::new();
-    changes.dissociate(source_attr(), rule.this(), Value::Bytes(rule.encode()));
+    changes.dissociate(source_attr(), rule.this(), rule.stored());
     arrive(&branch, &env, changes).await?;
     let (rows, drawn, _) = Program::open(&branch, &env).await?.ask(SHOWN).await?;
     assert_eq!((rows.len(), drawn), (0, false));

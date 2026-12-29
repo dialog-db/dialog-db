@@ -101,10 +101,6 @@ pub(crate) struct Canonical {
     pub reduce: Vec<(String, ReduceSpec)>,
     /// The canonical spelling, which the identity hashes.
     pub identity: Identity,
-    /// The labelling the canonical spelling was made by: each variable
-    /// as given, to its name in the identity. What a rule's source map
-    /// is read from ([`SourceMap::of_labels`](crate::rule::source::SourceMap::of_labels)).
-    pub labels: Rename,
 }
 
 /// A rule in its canonical spelling.
@@ -559,7 +555,6 @@ pub(crate) fn canonicalize(
         premises,
         reduce,
         identity,
-        labels: names,
     })
 }
 
@@ -828,7 +823,6 @@ fn respell(
             premises,
             reduce: Vec::new(),
             identity,
-            labels: names,
         },
     ))
 }

@@ -471,7 +471,7 @@ async fn peer_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>)
         .assert(AttributeStatement {
             the: "kill/bytes".parse()?,
             of: command,
-            is: Value::Bytes(unrelated.encode()),
+            is: unrelated.stored(),
             cardinality: Some(Cardinality::Many),
         })
         .commit()

@@ -131,7 +131,7 @@ async fn upgraded_scenario<S: PeerSpace>(
     assert!(upgraded.unmapped.is_empty(), "{upgraded:?}");
     assert_eq!(
         sources(&repo, session, &rule.this()).await?,
-        vec![Value::Bytes(rule.encode())],
+        vec![rule.stored()],
         "under its identity, with the body this release writes"
     );
     assert_eq!(
@@ -213,7 +213,7 @@ async fn wide_bound_scenario<S: PeerSpace>(
     );
     assert_eq!(
         sources(&repo, session, &bounded.this()).await?,
-        vec![Value::Bytes(bounded.encode())],
+        vec![bounded.stored()],
         "under the bounded rule's identity, with its body"
     );
     assert_eq!(
@@ -499,7 +499,7 @@ async fn bound_spelling_scenario<S: PeerSpace>(
             .await?;
         assert_eq!(
             sources(&repo, session, &whole.this()).await?,
-            vec![Value::Bytes(whole.encode())],
+            vec![whole.stored()],
             "{member}: one body under the rule's identity"
         );
         assert_eq!(
@@ -743,7 +743,7 @@ async fn two_bound_spellings_scenario<S: PeerSpace>(
         branch.refresh(session).await?;
         let mut stored = sources(&repo, session, &rule.this()).await?;
         stored.sort_by_key(|value| format!("{value:?}"));
-        let mut both = vec![Value::Bytes(rule.encode()), Value::Bytes(other)];
+        let mut both = vec![rule.stored(), Value::Bytes(other)];
         both.sort_by_key(|value| format!("{value:?}"));
         assert_eq!(stored, both, "{member}: two bodies under one entity");
 
@@ -758,7 +758,7 @@ async fn two_bound_spellings_scenario<S: PeerSpace>(
         assert!(upgraded.undecodable.is_empty(), "{member}: {upgraded:?}");
         assert_eq!(
             sources(&repo, session, &rule.this()).await?,
-            vec![Value::Bytes(rule.encode())],
+            vec![rule.stored()],
             "{member}: one body after the upgrade"
         );
         assert_eq!(
@@ -1084,7 +1084,7 @@ async fn infinite_bound_scenario<S: PeerSpace>(
         );
         assert_eq!(
             sources(&repo, session, &int.this()).await?,
-            vec![Value::Bytes(int.encode())],
+            vec![int.stored()],
             "{label}: one body, {{int}}'s"
         );
         let branch = repo.branch("main").load().perform(session).await?;
@@ -1455,7 +1455,7 @@ async fn shared_entity_scenario<S: PeerSpace>(
     );
     assert_eq!(
         sources(&repo, session, &integer.this()).await?,
-        vec![Value::Bytes(integer.encode())],
+        vec![integer.stored()],
         "{left:?}: the moved rule is under its identity, in the body this release writes"
     );
     let mut derived = kept(&repo, session, &integer).await?;

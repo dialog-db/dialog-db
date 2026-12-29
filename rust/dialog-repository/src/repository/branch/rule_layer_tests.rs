@@ -215,7 +215,7 @@ async fn three_spellings_scenario<S: PeerSpace>(
     for rule in [&channel, &any, &memory] {
         assert_eq!(
             sources(&repo, session, &rule.this()).await?,
-            vec![Value::Bytes(rule.encode())],
+            vec![rule.stored()],
             "{}: its own body, and only it",
             rule.this()
         );
@@ -239,7 +239,7 @@ async fn two_readers_scenario<S: PeerSpace>(
     for rule in [&channel, &memory] {
         assert_eq!(
             sources(&repo, session, &rule.this()).await?,
-            vec![Value::Bytes(rule.encode())],
+            vec![rule.stored()],
             "{}: its own body, and only it",
             rule.this()
         );
@@ -329,7 +329,7 @@ async fn upgraded_scenario<S: PeerSpace>(
         );
         assert_eq!(
             sources(&repo, session, &rule.this()).await?,
-            vec![Value::Bytes(rule.encode())],
+            vec![rule.stored()],
             "{}: its own body, and only it",
             rule.this()
         );
@@ -341,7 +341,7 @@ async fn upgraded_scenario<S: PeerSpace>(
     if beside {
         assert_eq!(
             sources(&repo, session, &shared).await?,
-            vec![Value::Bytes(any.encode())],
+            vec![any.stored()],
             "the reader of any layer keeps its body, and only it"
         );
     } else {
@@ -418,12 +418,12 @@ async fn two_bodies_beside_a_kept_rule_scenario<S: PeerSpace>(
     );
     assert_eq!(
         sources(&repo, session, &shared).await?,
-        vec![Value::Bytes(any.encode())],
+        vec![any.stored()],
         "the reader of any layer keeps its body, and only it"
     );
     assert_eq!(
         sources(&repo, session, &channel.this()).await?,
-        vec![Value::Bytes(channel.encode())],
+        vec![channel.stored()],
         "the channel: reader under its identity, in the current format"
     );
     assert_eq!(
@@ -684,7 +684,7 @@ async fn stamp_scenario<S: PeerSpace>(
         .perform(session)
         .await?;
     let held = sources(&repo, session, &rule.this()).await?;
-    assert_eq!(held, vec![Value::Bytes(rule.encode())], "installed");
+    assert_eq!(held, vec![rule.stored()], "installed");
     let Some(Value::Bytes(body)) = held.first() else {
         panic!("a body: {held:?}");
     };
@@ -775,7 +775,7 @@ async fn optional_pong_scenario<S: PeerSpace>(
         .perform(session)
         .await?;
     let held = sources(&repo, session, &rule.this()).await?;
-    assert_eq!(held, vec![Value::Bytes(rule.encode())], "installed");
+    assert_eq!(held, vec![rule.stored()], "installed");
     let Some(Value::Bytes(body)) = held.first() else {
         panic!("a body: {held:?}");
     };
@@ -848,7 +848,7 @@ async fn twice_optional_scenario<S: PeerSpace>(
         .perform(session)
         .await?;
     let held = sources(&repo, session, &rule.this()).await?;
-    assert_eq!(held, vec![Value::Bytes(rule.encode())], "installed");
+    assert_eq!(held, vec![rule.stored()], "installed");
     let Some(Value::Bytes(body)) = held.first() else {
         panic!("a body: {held:?}");
     };
@@ -950,7 +950,7 @@ async fn stamped_in_this_scenario<S: PeerSpace>(
         .await?;
     assert_eq!(
         sources(&repo, session, &rule.this()).await?,
-        vec![Value::Bytes(rule.encode())],
+        vec![rule.stored()],
         "installed"
     );
     let stack = branch.stack().perform(session).await?;

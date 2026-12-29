@@ -226,6 +226,31 @@ fn relation(the: &The) -> Option<&Relation> {
     }
 }
 
+impl Definition {
+    /// Whether the rule is about syntax, of any version: it reads a form or
+    /// says what one comes to. Every other rule is run over facts.
+    pub fn is_about_syntax(&self) -> bool {
+        let Definition::Deduce(Deduce {
+            when,
+            assert,
+            names,
+        }) = self
+        else {
+            return false;
+        };
+        let read = |member: &Member| {
+            let (Member::Holds(premise) | Member::Unless(premise)) = member;
+            let the = match premise {
+                Premise::Fact(Fact { the, .. }) | Premise::Gathered(Gathered { the, .. }) => the,
+                _ => return false,
+            };
+            relation(the).is_some_and(of_syntax)
+        };
+        let concluded = |write: &Write| matches!(&write.the, The::Relation(the) if CONCLUDED.contains(&the.as_str()));
+        !names.is_empty() || when.iter().any(read) || assert.iter().any(concluded)
+    }
+}
+
 impl SyntaxRule {
     /// `definition` as a branch stores it, where it is about syntax.
     pub fn new(definition: &Definition) -> Result<SyntaxRule, SyntaxRuleError> {

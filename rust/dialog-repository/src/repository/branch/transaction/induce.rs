@@ -120,8 +120,8 @@ use crate::repository::source::View;
 use crate::rules::error::{Derived, Held, set_aside_cell};
 use crate::rules::error::{Hydrated, judge as judge_body};
 use crate::rules::{
-    TriggerFootprint, derives_attr, on_attr, own_body, reads_attr, source_attr, source_bodies,
-    sources_of, transient_attr,
+    TriggerFootprint, derives_attr, is_body, on_attr, own_body, reads_attr, source_attr,
+    source_bodies, sources_of, transient_attr,
 };
 use crate::stack::durable::{Durables, Local, Unread, claims, corrupt, judge, read_failure};
 use crate::stack::effect::invoked;
@@ -1002,7 +1002,7 @@ where
             // The rules whose body arrived, and where.
             let mut embodied: BTreeSet<(Holder, Entity)> = BTreeSet::new();
             let mut installed_deductive: BTreeSet<Entity> = BTreeSet::new();
-            let mut withdrawn: Vec<(&Entity, &Vec<u8>)> = Vec::new();
+            let mut withdrawn: Vec<(&Entity, &Value)> = Vec::new();
             let arriving = |at: &usize| round == 1 && arrived.contains(at);
             // The index rows of deductive rules that left the primary as they
             // arrived there: a peer wrote what was held there too, and the
@@ -1028,23 +1028,20 @@ where
                 _ => BTreeSet::new(),
             };
             // The bodies that arrived, each where the same may have left.
-            let bodied: BTreeSet<(&Entity, &Entity, &Vec<u8>)> = match round {
+            let bodied: HashSet<(&Entity, &Entity, &Value)> = match round {
                 1 => stimulus
                     .placed(arrived)
                     .filter(own)
                     .filter_map(|(layer, row)| match row {
-                        Instruction::Assert(
-                            Fact {
-                                the,
-                                of,
-                                is: Value::Bytes(bytes),
-                            },
-                            _,
-                        ) if *the == *SOURCE => Some((layer, of, bytes)),
+                        Instruction::Assert(Fact { the, of, is: body }, _)
+                            if *the == *SOURCE && is_body(body) =>
+                        {
+                            Some((layer, of, body))
+                        }
                         _ => None,
                     })
                     .collect(),
-                _ => BTreeSet::new(),
+                _ => HashSet::new(),
             };
             let again = |layer: &Entity, row: &Fact| match &row.is {
                 Value::Entity(key) => held.contains(&(layer, &row.the, &row.of, key)),
@@ -1069,17 +1066,11 @@ where
                     }
                     Instruction::Assert(a, _) | Instruction::Retract(a)
                         if round == 1 && pass.settled(&a.of) => {}
-                    Instruction::Assert(
-                        Fact {
-                            the,
-                            of,
-                            is: Value::Bytes(bytes),
-                        },
-                        _,
-                    ) if *the == *SOURCE
-                        && arriving(&at)
-                        && pass.installs(at, layer, of)
-                        && judge_body(of, bytes).is_ok() =>
+                    Instruction::Assert(Fact { the, of, is: body }, _)
+                        if *the == *SOURCE
+                            && arriving(&at)
+                            && pass.installs(at, layer, of)
+                            && judge_body(of, body).is_ok() =>
                     {
                         embodied.extend(holder(layer).map(|holder| (holder, of.clone())));
                     }
@@ -1098,16 +1089,14 @@ where
                     Instruction::Assert(a, _) if a.the == derives && arriving(&at) => {
                         installed_deductive.insert(a.of.clone());
                     }
-                    Instruction::Retract(Fact {
-                        the,
-                        of,
-                        is: Value::Bytes(bytes),
-                    }) if *the == *SOURCE && arriving(&at) => {
-                        match bodied.contains(&(layer, of, bytes)) {
+                    Instruction::Retract(Fact { the, of, is: body })
+                        if *the == *SOURCE && arriving(&at) && is_body(body) =>
+                    {
+                        match bodied.contains(&(layer, of, body)) {
                             true => {
                                 redated.insert(of.clone());
                             }
-                            false => withdrawn.push((of, bytes)),
+                            false => withdrawn.push((of, body)),
                         }
                     }
                     _ => {}
@@ -1142,9 +1131,9 @@ where
                 bodies.extend(deductive.await?);
             }
             // The body a retraction names is in the retraction.
-            for (entity, bytes) in withdrawn {
+            for (entity, body) in withdrawn {
                 if let Ok(Hydrated::Deductive(body)) =
-                    dispatch.view.rule_cache().stored(entity, bytes)
+                    dispatch.view.rule_cache().stored(entity, body)
                 {
                     bodies.push(body);
                 }
@@ -2093,7 +2082,7 @@ struct OverlayTriggers {
     /// `on:` entity → deductive-rule entities asserted, by holder.
     reads: HashMap<Entity, Vec<(Holder, Entity)>>,
     /// Rule entity → every `dialog.rule/source` body asserted there.
-    sources: HashMap<Entity, Vec<Vec<u8>>>,
+    sources: HashMap<Entity, Vec<Value>>,
     /// Rule entity → where those bodies are asserted.
     holders: HashMap<Entity, BTreeSet<Holder>>,
     /// Concepts marked transient.
@@ -2229,19 +2218,19 @@ impl OverlayTriggers {
             }
         } else if *attribute == *SOURCE {
             match change {
-                Change::Assert(Value::Bytes(bytes), _) => {
+                Change::Assert(body, _) if is_body(body) => {
                     let holders = self.holders.entry(entity.clone()).or_default();
                     holders.insert(holder.clone());
                     let bodies = self.sources.entry(entity.clone()).or_default();
-                    if !bodies.contains(bytes) {
-                        bodies.push(bytes.clone());
+                    if !bodies.contains(body) {
+                        bodies.push(body.clone());
                     }
                     // Taken back and then saved in one batch, it stands.
-                    if !self.removed.is_empty() && judge_body(entity, bytes).is_ok() {
+                    if !self.removed.is_empty() && judge_body(entity, body).is_ok() {
                         self.removed.remove(&(holder.clone(), entity.clone()));
                     }
                 }
-                Change::Retract(Value::Bytes(bytes)) if judge_body(entity, bytes).is_ok() => {
+                Change::Retract(body) if judge_body(entity, body).is_ok() => {
                     self.removed.insert((holder.clone(), entity.clone()));
                 }
                 _ => {}
@@ -2774,7 +2763,7 @@ impl<'a> Dispatch<'a> {
         env: &Env,
     ) -> Result<Option<Hydrated>, CommitError> {
         let cache = self.view.rule_cache();
-        let own = |bodies: Vec<Vec<u8>>| {
+        let own = |bodies: Vec<Value>| {
             own_body(bodies, |body| cache.stored(entity, body)).and_then(Result::ok)
         };
         for held in [&overlay.sources, &self.held.sources] {
@@ -3076,7 +3065,7 @@ impl<'a> Dispatch<'a> {
         &self,
         entity: &Entity,
         env: &Env,
-    ) -> Result<Vec<Vec<u8>>, CommitError>
+    ) -> Result<Vec<Value>, CommitError>
     where
         Env: Provider<BlobRead>
             + Provider<Get>

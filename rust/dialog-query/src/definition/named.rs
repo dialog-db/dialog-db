@@ -144,6 +144,15 @@ impl Definition {
     }
 }
 
+/// The definition stored as `value`, whatever entity it stands under. `None`
+/// where it is none this release reads.
+pub(crate) fn definition_of(value: &Value) -> Option<Definition> {
+    let (_, version, canonical) = unstamped(value)?;
+    (1..=VERSION)
+        .contains(&version)
+        .then(|| Definition::read(&canonical).ok())?
+}
+
 impl NamedDefinition {
     /// The definition stored as `value` under `entity`, or why there is none.
     /// Both may come from anyone.
@@ -171,6 +180,14 @@ impl NamedDefinition {
             value: value.clone(),
             definition: Definition::read(&canonical)?,
         })
+    }
+
+    /// [`read`](Self::read) of a value whatever it stands under, with the
+    /// entity it is the definition of.
+    pub fn of(value: &Value) -> Result<NamedDefinition, NamedError> {
+        let (kind, version, _) = unstamped(value).ok_or(NamedError::Unversioned)?;
+        let entity = self::entity(&kind, version, value).map_err(|_| NamedError::Unversioned)?;
+        Self::read(&entity, value)
     }
 
     /// [`read`](Self::read) of a definition in its canonical form alone, of at

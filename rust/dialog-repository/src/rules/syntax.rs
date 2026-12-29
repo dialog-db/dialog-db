@@ -61,7 +61,7 @@ use futures_util::future::try_join_all;
 
 use crate::repository::fetch::alongside;
 use crate::repository::source::Source;
-use crate::rules::error::{RuleError, judge_definition};
+use crate::rules::error::{RuleError, judge_syntax};
 use crate::rules::{derives_attr, operator_attr, reads_attr, source_attr, stored_source_selector};
 use crate::{Branch, CommitError, Select};
 
@@ -550,12 +550,13 @@ impl SyntaxRules {
     fn judge(&mut self, entity: Entity, facts: Vec<(Fact, Standing)>) {
         let mut errors = Vec::new();
         for (fact, standing) in facts {
-            // Bytes are the body of an ordinary rule, which concludes facts
-            // and takes no part in a compile.
+            // Bytes are what an earlier release stored a rule over facts as.
             if matches!(fact.is, Value::Bytes(_)) {
                 continue;
             }
-            match judge_definition(&entity, &fact.is) {
+            match judge_syntax(&entity, &fact.is) {
+                // A rule over facts takes no part in a compile.
+                Err(RuleError::NotAboutSyntax) => {}
                 // One value alone is what the entity names.
                 Ok(rule) => {
                     let installed = Installed::Committed(standing);

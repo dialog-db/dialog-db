@@ -85,6 +85,7 @@ use dialog_corpus::tree::selector_range;
 use dialog_corpus::{Entity, Fact, Key, Relation, Selector, Statement, Update, Value};
 use dialog_query::concept::descriptor::ConceptDescriptor;
 use dialog_query::concept::query::{ConceptRules, Exact, Installed, PlanCache};
+use dialog_query::definition::syntax::SyntaxRule;
 use dialog_query::formula::revision::{RevisionParentQuery, RevisionQuery, RevisionSlotQuery};
 use dialog_query::rule::statement::{Reach, derives_entities};
 use dialog_query::selection::Standing;
@@ -221,14 +222,16 @@ pub(crate) fn rule_entities(conclusion_claims: Vec<Fact>) -> Vec<Entity> {
 /// more than one: a peer writes what it likes there, and an earlier
 /// release stored some rules in two formats. Which of them is the
 /// entity's rule is told by [`own_body`], never by which comes first.
-pub(crate) fn source_bodies(source_claims: Vec<Fact>) -> Vec<Vec<u8>> {
-    source_claims
-        .into_iter()
-        .filter_map(|a| match a.is {
-            Value::Bytes(bytes) => Some(bytes),
-            _ => None,
-        })
-        .collect()
+pub(crate) fn source_bodies(source_claims: Vec<Fact>) -> Vec<Value> {
+    let bodies = source_claims.into_iter().map(|fact| fact.is);
+    bodies.filter(is_body).collect()
+}
+
+/// Whether `value` can be what a rule is stored as: a definition, or the
+/// bytes a release before this one stored. Any other value under
+/// `dialog.rule/source` says nothing of a rule.
+pub(crate) fn is_body(value: &Value) -> bool {
+    matches!(value, Value::Composite(_) | Value::Bytes(_))
 }
 
 /// What the entity holding `bodies` is, each judged by `judged`: the rule
@@ -239,10 +242,12 @@ pub(crate) fn source_bodies(source_claims: Vec<Fact>) -> Vec<Vec<u8>> {
 /// ([`RuleError::nearness`](error::RuleError::nearness)), the smallest of
 /// two as near. `None` where there is no body.
 pub(crate) fn own_body(
-    mut bodies: Vec<Vec<u8>>,
-    mut judged: impl FnMut(&[u8]) -> Result<error::Hydrated, error::RuleError>,
+    mut bodies: Vec<Value>,
+    mut judged: impl FnMut(&Value) -> Result<error::Hydrated, error::RuleError>,
 ) -> Option<Result<error::Hydrated, error::RuleError>> {
-    bodies.sort();
+    if bodies.len() > 1 {
+        bodies.sort_by_cached_key(Value::to_bytes);
+    }
     let mut refused: Option<error::RuleError> = None;
     for body in &bodies {
         match judged(body) {
@@ -548,7 +553,7 @@ fn projection_rule(conclusion: ConceptDescriptor, formula: FormulaQuery) -> Dedu
     .with_deduced(Term::from(false))
     .into();
 
-    DeductiveRule::new(conclusion, vec![slot.into(), scan, formula.into()])
+    DeductiveRule::unstored(conclusion, vec![slot.into(), scan, formula.into()])
         .expect("the revision projection rule compiles")
 }
 
@@ -899,6 +904,9 @@ pub(crate) struct RuleContent {
     bodies: Cache<BodyKey, DeductiveRule>,
     /// Hydrated inductive bodies, keyed like `bodies`.
     inductive: Cache<BodyKey, InductiveRule>,
+    /// The rules about syntax met where rules over facts are looked for. Few
+    /// are, so the cache is made with the first.
+    syntax: OnceLock<Cache<BodyKey, Box<SyntaxRule>>>,
     /// Why a stored body is no rule on this release, keyed like
     /// `bodies`: what [`judge`](error::judge) found, so a body that did
     /// not compile is judged once, as one that did. Built on the first
@@ -928,6 +936,7 @@ impl RuleContent {
             heads: Cache::with_capacity(capacity),
             bodies: Cache::with_capacity(capacity),
             inductive: Cache::with_capacity(capacity),
+            syntax: OnceLock::new(),
             failures: OnceLock::new(),
             selecting: Cache::with_capacity(capacity),
         }
@@ -939,6 +948,7 @@ impl RuleContent {
             + self.bodies.len()
             + self.inductive.len()
             + self.failures.get().map_or(0, Cache::len)
+            + self.syntax.get().map_or(0, Cache::len)
             + self.selecting.len()
     }
 
@@ -1152,27 +1162,33 @@ impl LeftOut {
 }
 
 /// Where a rule body sits in a rule cache: the entity it is stored under
-/// and the hash of its bytes. A cache probes once per read of a body, and
+/// and the hash of its bytes, with whether they are a definition's. A cache probes once per read of a body, and
 /// a commit once per body it writes, so the key hashes as little as keeps
 /// it apart: the entity's name once (its derived hash also covers the
 /// key bytes the name determines) and a prefix of the body's hash, which
 /// is uniform already. The entity is hashed in full, by the cache's keyed
 /// hasher: a refused body is remembered under every entity a writer
 /// stores it under, and those entries must not share a bucket. Two keys
-/// are equal only when both halves are.
+/// are equal only when every part is: the bytes of a definition stored as
+/// bytes are none, and are not remembered as one.
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct BodyKey(Entity, Blake3Hash);
+struct BodyKey(Entity, bool, Blake3Hash);
 
 impl BodyKey {
-    fn of(rule: &Entity, bytes: &[u8]) -> Self {
-        Self(rule.clone(), Blake3Hash::hash(bytes))
+    fn of(rule: &Entity, body: &Value) -> Self {
+        let (defined, hash) = match body {
+            Value::Composite(definition) => (true, Blake3Hash::hash(&definition.to_bytes())),
+            Value::Bytes(bytes) => (false, Blake3Hash::hash(bytes)),
+            other => (false, Blake3Hash::hash(&other.to_bytes())),
+        };
+        Self(rule.clone(), defined, hash)
     }
 }
 
 impl Hash for BodyKey {
     fn hash<H: Hasher>(&self, state: &mut H) {
         state.write(self.0.as_str().as_bytes());
-        let digest = self.1.as_bytes();
+        let digest = self.2.as_bytes();
         let mut prefix = [0u8; 8];
         prefix.copy_from_slice(&digest[..8]);
         state.write_u64(u64::from_le_bytes(prefix));
@@ -1899,20 +1915,24 @@ impl RuleCache {
         self.content.selecting.insert(key, selecting);
     }
 
-    /// What the body `bytes` stored under `rule` is on this release, the
+    /// What `body`, stored under `rule`, is on this release, the
     /// rule or why it is none, from what an earlier read found when one
     /// found it, and otherwise judged and remembered.
     pub(crate) fn judged(
         &self,
         rule: &Entity,
-        bytes: &[u8],
+        body: &Value,
     ) -> Result<error::Hydrated, error::RuleError> {
-        let key = BodyKey::of(rule, bytes);
+        let key = BodyKey::of(rule, body);
         if let Some(body) = self.content.bodies.get_cached(&key) {
             return Ok(error::Hydrated::Deductive(body));
         }
         if let Some(body) = self.content.inductive.get_cached(&key) {
             return Ok(error::Hydrated::Inductive(body));
+        }
+        let syntax = self.content.syntax.get();
+        if let Some(body) = syntax.and_then(|syntax| syntax.get_cached(&key)) {
+            return Ok(error::Hydrated::Syntax(body));
         }
         if let Some(failure) = self
             .content
@@ -1922,13 +1942,19 @@ impl RuleCache {
         {
             return Err(failure);
         }
-        let judged = error::judge(rule, bytes);
+        let judged = error::judge(rule, body);
         match &judged {
             Ok(error::Hydrated::Deductive(body)) => {
                 self.content.bodies.insert(key, body.clone());
             }
             Ok(error::Hydrated::Inductive(body)) => {
                 self.content.inductive.insert(key, body.clone());
+            }
+            Ok(error::Hydrated::Syntax(body)) => {
+                self.content
+                    .syntax
+                    .get_or_init(|| Cache::with_capacity(FAILURES))
+                    .insert(key, body.clone());
             }
             Err(failure) => {
                 self.content
@@ -1940,35 +1966,35 @@ impl RuleCache {
         judged
     }
 
-    /// What the body `bytes` stored on a branch under `rule` is
+    /// What `body`, stored on a branch under `rule`, is
     /// ([`error::stored_as`]): [`judged`](Self::judged), and no rule where
     /// it concludes a relation only the notation lays.
     pub(crate) fn stored(
         &self,
         rule: &Entity,
-        bytes: &[u8],
+        body: &Value,
     ) -> Result<error::Hydrated, error::RuleError> {
         // What a body concludes of the laid relations is not remembered:
         // telling it compares each concluded relation's domain with the
         // namespace and allocates nothing unless one is laid
         // ([`error::laid`]), which costs less than a cache reserves.
-        error::stored(self.judged(rule, bytes))
+        error::stored(self.judged(rule, body))
     }
 
-    /// Whether `rule` stored as `bytes` was judged no rule before, and
+    /// Whether `rule` stored as `body` was judged no rule before, and
     /// remembered.
     #[cfg(test)]
-    pub(crate) fn failure(&self, rule: &Entity, bytes: &[u8]) -> Option<error::RuleError> {
+    pub(crate) fn failure(&self, rule: &Entity, body: &Value) -> Option<error::RuleError> {
         self.content
             .failures
             .get()?
-            .get_cached(&BodyKey::of(rule, bytes))
+            .get_cached(&BodyKey::of(rule, body))
     }
 
-    /// The body `rule` decoded to from `bytes`, if decoded before.
+    /// The rule `rule` was read as from `body`, if decoded before.
     #[cfg(test)]
-    pub(crate) fn body(&self, rule: &Entity, bytes: &[u8]) -> Option<DeductiveRule> {
-        self.content.bodies.get_cached(&BodyKey::of(rule, bytes))
+    pub(crate) fn body(&self, rule: &Entity, body: &Value) -> Option<DeductiveRule> {
+        self.content.bodies.get_cached(&BodyKey::of(rule, body))
     }
 
     /// The committed trigger footprint if scanned at `head`; `None` if

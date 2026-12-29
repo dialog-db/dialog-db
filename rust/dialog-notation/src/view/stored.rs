@@ -230,7 +230,7 @@ impl Body {
 /// `rule`, which a branch is to hold: what no replica reads back is refused
 /// where it is written, before the commit would.
 fn readable(rule: DeductiveRule) -> Result<DeductiveRule, Error> {
-    match DeductiveRule::decode(&rule.encode()) {
+    match DeductiveRule::restore(&rule.stored()) {
         Ok(_) => Ok(rule),
         Err(error) => Err(Error::Refused(format!(
             "the value is nested too deep for a replica to read its rule back: conclude a part of \

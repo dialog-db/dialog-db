@@ -8,7 +8,7 @@ use super::once::once;
 use super::tie::untied;
 use super::write::{member_of_set, shape};
 use super::{
-    Comparison, Constraint, Definition, Fact, Fold, Formula, Gathered, Items, Layer, Member,
+    Comparison, Constraint, Definition, Fact, Fold, Formula, Gathered, Items, Layer, Member, Pick,
     Premise, Shape, Term, The, Write, WriteError, Written,
 };
 use crate::corpus::{Draft, Value};
@@ -40,6 +40,10 @@ pub(super) fn settled(definition: &Definition) -> Result<Definition, WriteError>
         {
             terms_of(fits, false, &mut |term, _| near(term));
             ordered(fits);
+        }
+        // `distinct` writes every value it gathers, whichever is said.
+        if let Written::Fold(Fold::Distinct(_)) = &write.is {
+            write.pick = Pick::One;
         }
         names_of_write(write, &mut written);
     }

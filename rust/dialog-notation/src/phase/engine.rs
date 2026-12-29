@@ -18,7 +18,7 @@
 //! | `Constraint::StartsWith` | `(?a starts-with "p")` |
 //! | `Constraint::TypeOf` | `(text ?a)` |
 //! | `Constraint::Coalesce` | `({:source ?a :fallback ?b} coalesce ?c)` |
-//! | `Constraint::Partition` | `({:of ?a :by PATTERN} collection-partition {:match ?b :rest ?c})` |
+//! | `Constraint::Partition` | `({:of ?a :by PATTERN} PARTITION {:match ?b :rest ?c})`, as the lowering of a rule about syntax says it |
 //! | `Resolver` | `(?n tree-node {:kind ?k …})` |
 
 use std::collections::BTreeMap;

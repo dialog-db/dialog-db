@@ -327,7 +327,7 @@ async fn moved_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>
     );
     assert_eq!(
         sources(&repo, session, &rule.this()).await?,
-        vec![Value::Bytes(rule.encode())],
+        vec![rule.stored()],
         "under its identity, in this release's body"
     );
     assert!(
@@ -460,11 +460,11 @@ async fn deduced_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<
         );
         assert_eq!(
             sources(&repo, session, &written.this()).await?,
-            vec![Value::Bytes(written.encode())],
+            vec![written.stored()],
             "beside {beside}: under its own entity"
         );
         let stays = match beside {
-            true => vec![Value::Bytes(both.encode())],
+            true => vec![both.stored()],
             false => Vec::new(),
         };
         assert_eq!(
@@ -544,7 +544,7 @@ async fn conformed_scenario<S: PeerSpace>(
     for rule in &layered {
         assert_eq!(
             sources(&repo, session, &rule.this()).await?,
-            vec![Value::Bytes(rule.encode())],
+            vec![rule.stored()],
             "under its own entity"
         );
     }
@@ -638,7 +638,7 @@ async fn layer_named_like_a_field_scenario<S: PeerSpace>(
             );
             assert_eq!(
                 sources(&repo, session, &rule.this()).await?,
-                vec![Value::Bytes(rule.encode())],
+                vec![rule.stored()],
                 "{order:?}: one body"
             );
         }
@@ -1005,7 +1005,7 @@ async fn two_bodies_scenario<S: PeerSpace>(
         rule.write(&branch, session, false).await?;
         let mut held = sources(&repo, session, &entity).await?;
         held.sort_by_key(|value| format!("{value:?}"));
-        let mut both = vec![Value::Bytes(before.clone()), Value::Bytes(rule.encode())];
+        let mut both = vec![Value::Bytes(before.clone()), rule.stored()];
         both.sort_by_key(|value| format!("{value:?}"));
         assert_eq!(held, both, "installed again, the entity holds both bodies");
         assert!(
@@ -1051,7 +1051,7 @@ async fn two_bodies_scenario<S: PeerSpace>(
         assert_eq!(upgraded.rewritten, vec![entity.clone()], "{upgraded:?}");
         assert_eq!(
             sources(&repo, session, &entity).await?,
-            vec![Value::Bytes(rule.encode())],
+            vec![rule.stored()],
             "the upgrade leaves the one body this release writes"
         );
         assert!(
@@ -1703,10 +1703,7 @@ async fn body_without_indexes_scenario<S: PeerSpace>(
         &branch,
         session,
         &elsewhere,
-        vec![(
-            source_attr().as_str().to_string(),
-            Value::Bytes(rule.encode()),
-        )],
+        vec![(source_attr().as_str().to_string(), rule.stored())],
     )
     .await?;
 
@@ -1714,7 +1711,7 @@ async fn body_without_indexes_scenario<S: PeerSpace>(
     let branch = repo.branch("main").load().perform(session).await?;
     assert_eq!(
         sources(&repo, session, &elsewhere).await?,
-        vec![Value::Bytes(rule.encode())],
+        vec![rule.stored()],
         "the body indexed nowhere is not found, and stays"
     );
     let upgraded = branch.upgrade_rules().perform(session).await?;
