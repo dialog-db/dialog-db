@@ -5,15 +5,8 @@ on:
   # ready (`ready_for_review`) and run on every push after that. Pushes to
   # drafts took 42% of a day's runner time (2026-12-28), and jobs waited
   # up to an hour for a runner.
-  #
-  # `closed` runs nothing. It is here to end the run of a pull request
-  # that merged or closed: the event is of the pull request's group below,
-  # so it cancels the run in progress, and its own jobs are all skipped
-  # (`lint_nix`, which every other job needs). GitHub leaves such a run
-  # going otherwise: on 2026-12-29 fourteen of sixty runners were testing
-  # pull requests that had merged.
   pull_request:
-    types: [opened, synchronize, reopened, ready_for_review, closed]
+    types: [opened, synchronize, reopened, ready_for_review]
   push:
     branches:
       - main
@@ -36,9 +29,10 @@ concurrency:
   # refs cancel a run a newer push replaces. On feat/notation-integration
   # the `tests` job alone gives way to a newer merge (see there).
   #
-  # A pull request is one group by its number, whatever the event. Its ref
-  # would not do: the `closed` event of one that merged carries the ref of
-  # the branch it merged into, and would then cancel nothing.
+  # A pull request is one group by its number, and
+  # `end-closed-run.yml` names the same group to end its run when it
+  # merges or closes. Its ref would not do there: the `closed` event of a
+  # pull request that merged carries the ref of the branch it merged into.
   group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || ((github.ref == 'refs/heads/main' || github.ref == 'refs/heads/feat/layered-todo-m1' || github.ref == 'refs/heads/feat/notation-integration' || github.ref == 'refs/heads/feat/m1.1') && github.sha || github.ref) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.ref != 'refs/heads/main' && github.ref != 'refs/heads/feat/layered-todo-m1' && github.ref != 'refs/heads/feat/notation-integration' && github.ref != 'refs/heads/feat/m1.1') }}
 
@@ -52,8 +46,6 @@ permissions:
 jobs:
   lint_nix:
     name: 'Lint Nix'
-    # Not for a closed pull request: see `on.pull_request` above.
-    if: github.event.action != 'closed'
     runs-on: 'ubuntu-latest'
     steps:
       - uses: actions/checkout@v4
@@ -298,7 +290,7 @@ jobs:
   delta_report:
     name: 'Delta report'
     needs: ['perf', 'soak_sync']
-    if: always() && github.event_name == 'pull_request' && !github.event.pull_request.draft && github.event.action != 'closed'
+    if: ${{ !cancelled() && github.event_name == 'pull_request' && !github.event.pull_request.draft }}
     runs-on: 'ubuntu-latest'
     permissions:
       contents: read
