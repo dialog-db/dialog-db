@@ -555,6 +555,24 @@ async fn it_refuses_a_block_that_unpacks_past_the_limit(
     Ok(())
 }
 
+/// A refusal that says its body is packed, and has none, is still read as the
+/// refusal it is. Native only: a browser unpacks before this crate sees the
+/// answer. What it makes of a refusal `it_tells_the_reader_what_went_wrong` pins.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_reads_the_status_of_a_refusal_said_to_be_packed(
+    address: SlowObjectsAddress,
+) -> anyhow::Result<()> {
+    let client = Client::new(&address);
+    let missing = client.bytes(LARGE, "status-404-packed".into()).await?;
+    assert_eq!(missing, None);
+
+    let refused = client.bytes(LARGE, "status-403-packed".into()).await;
+    let error = refused.expect_err("refused").downcast::<ArchiveError>()?;
+    assert!(matches!(error, ArchiveError::Authorization(_)), "{error:?}");
+    Ok(())
+}
+
 /// A blob is handed on as it arrives, so a read of one asks for it plain.
 /// Native only: a browser asks for every object packed, and unpacks it.
 /// Reading a blob there `it_reads_past_blobs_left_unread` pins.

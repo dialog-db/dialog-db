@@ -7,7 +7,7 @@
 use dialog_capability::access::AuthorizeError;
 use dialog_effects::Rejection;
 use dialog_effects::blob::{BlobError, BlobReader, BlobSource};
-use dialog_remote_s3::{BLOCK_ENCODING, S3Error, http_client, whole};
+use dialog_remote_s3::{BLOCK_ENCODING, S3Error, UNPACKS, http_client, whole};
 use dialog_remote_ucan_s3::UcanAuthorization;
 use dialog_ucan_core::{Container, ContainerError, InvocationChain, Tag};
 use dialog_varsig::AnySignature;
@@ -365,7 +365,7 @@ fn sending(
         .0
         .iter()
         .eq(["use", "get", "archive", "block"]);
-    if block && cfg!(not(target_arch = "wasm32")) {
+    if block && UNPACKS {
         request = request.header("Accept-Encoding", BLOCK_ENCODING);
     }
     if let Some(payload) = payload {

@@ -107,7 +107,10 @@ async fn serve(stream: TcpStream, seen: Arc<Mutex<Seen>>) -> anyhow::Result<()> 
         // Whatever a store or the network to it may do in place of an answer.
         if let Some(status) = name.strip_prefix("status-") {
             let status = status.split('-').next().unwrap_or_default();
-            let refused = head(0).replacen("200 OK", &format!("{status} Refused"), 1);
+            let mut refused = head(0).replacen("200 OK", &format!("{status} Refused"), 1);
+            if name.ends_with("packed") {
+                refused = says_packed(&refused);
+            }
             writer.write_all(refused.as_bytes()).await?;
             continue;
         }
@@ -124,8 +127,7 @@ async fn serve(stream: TcpStream, seen: Arc<Mutex<Seen>>) -> anyhow::Result<()> 
             let mut packer = GzEncoder::new(Vec::new(), Compression::fast());
             packer.write_all(&vec![b'x'; size])?;
             let body = packer.finish()?;
-            let encoded = "Content-Encoding: gzip\r\nCache-Control";
-            let head = head(body.len()).replacen("Cache-Control", encoded, 1);
+            let head = says_packed(&head(body.len()));
             writer.write_all(head.as_bytes()).await?;
             writer.write_all(&body).await?;
             note(|seen| seen.packed += 1);
@@ -165,5 +167,14 @@ fn head(length: usize) -> String {
     format!(
         "HTTP/1.1 200 OK\r\nContent-Length: {length}\r\nCache-Control: no-store\r\n\
          Access-Control-Allow-Origin: *\r\nAccess-Control-Allow-Headers: *\r\n\r\n"
+    )
+}
+
+/// `head`, saying that the body is packed.
+fn says_packed(head: &str) -> String {
+    head.replacen(
+        "Cache-Control",
+        "Content-Encoding: gzip\r\nCache-Control",
+        1,
     )
 }

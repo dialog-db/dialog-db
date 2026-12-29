@@ -21,17 +21,21 @@ says how to cut a release.
 A native client can now read a block that a remote sends with
 `Content-Encoding: gzip`, as browsers already do by themselves. It says so
 when it asks for one, over S3 and over the access service. No remote packs
-blocks yet: this is so that one may later, without shutting out replicas of
-this release. A block's name stays the hash of its own bytes.
+blocks yet: this is so that replicas of this release gain from one that does,
+and can read a block that is stored packed. A block's name stays the hash of
+its own bytes.
 
 What this changes for you:
 
 - A native read of a block sends `Accept-Encoding: gzip`. Reads of blobs,
   byte ranges and cells, and all writes, are sent as before.
-- An answer that unpacks to more than `dialog_remote_s3::UNPACKED_LIMIT`,
-  16 MiB, is refused, natively, with `ArchiveError::Storage`. A block sent
-  plain has no such limit, so whoever packs sends a larger one plain. In a
-  browser the browser unpacks, and this crate has no say in how much.
+- A packed answer of more than `dialog_remote_s3::UNPACKED_LIMIT`, 16 MiB,
+  before or after unpacking, is refused, natively, with
+  `ArchiveError::Storage`. A block sent plain has no such limit, so whoever
+  packs must send a larger one plain. In a browser the browser unpacks, and
+  this crate has no say in how much.
+- An answer that names an encoding other than gzip is refused with an error
+  that names it, where its bytes failed the hash check before.
 - `dialog_remote_s3::whole` reads a response's body and unpacks it. It is
   what to use in place of `reqwest`'s `Response::bytes` for a block.
 
