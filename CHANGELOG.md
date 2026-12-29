@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### A select that names `:channel` reads the channel alone
 
-PRLINK, for [#2348](https://github.com/dialog-db/dialog-db/issues/2348).
+[#2350](https://github.com/dialog-db/dialog-db/pull/2350), for [#2348](https://github.com/dialog-db/dialog-db/issues/2348).
 
 `(select (?item :grocery/name ?name :in :channel))`, and the same with `!`,
 answered with the facts of every other layer. A rule with that condition was
