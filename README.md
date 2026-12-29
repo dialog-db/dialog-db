@@ -104,3 +104,9 @@ as for the first (`build.sh`; `zz_names.rs` needs a link in each harness's `src/
 - `2404-steps.patch`: prints what a search cost, and takes the bound from `BOUND`.
 - `2404-lone-side.patch`: a trial. A side of an equality has a key of its own only where the
   equality holds two variables. All 496 folds keep the name integration gives them.
+
+### The second heads of #2421 and #2422
+
+- `results/2421b-*`: the 400 random runs of both releases and `look.py` at f520225c5.
+- `results/2422d-review.txt`: `review_*` of `2422-review.patch` at e23d3ede (`2422c-review.txt` at 425662fc6).
+- On a machine of 16 GB the tests of `dialog-repository` and the suite of `dialog-notation` compile only without optimising those crates: pass `--config profile.dev.package.dialog-repository.opt-level=0 --config profile.test.package.dialog-repository.opt-level=0`, and the same two for `dialog-notation`, and the first for `dialog-query`.
