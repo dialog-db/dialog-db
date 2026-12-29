@@ -395,3 +395,64 @@ async fn it_asks_what_held_before_in_no_more_round_trips() -> Result<()> {
     }
     Ok(())
 }
+
+/// A rule with no trigger that reads two facts writes for the one that
+/// changed, also where the commit says the other again.
+#[dialog_common::test]
+async fn it_follows_a_fact_written_beside_one_said_again() -> Result<()> {
+    let var = |name: &str| json!({ "?": { "name": name } });
+    let read = |the: &str, is: &str, kind: &str| {
+        json!({
+            "assert": { "the": { "symbol:": the }, "cardinality": "one" },
+            "where": { "of": var("this"), "is": { "?": { "name": is, "type": { "type": { kind: {} } } } }, "in": "memory:" }
+        })
+    };
+    let rule: InductiveRule = serde_json::from_value(json!({
+        "assert!": { "with": { "name": { "the": "log.effect/name", "as": "text:" } } },
+        "when": [read("plain/name", "name", "text"), read("plain/count", "count", "int")]
+    }))?;
+    let (session, peer) = test_session_with_peer().await;
+    let repository = crate::helpers::test_repo(&session, &peer).await;
+    let branch = repository.branch("main").open().perform(&session).await?;
+    branch
+        .transaction()
+        .assert(rule)
+        .commit()
+        .publish()
+        .perform(&session)
+        .await?;
+    for name in ["Milk", "Oat milk", "Skimmed milk"] {
+        let item = [
+            text("plain/name", "item:milk", name)?,
+            Instruction::Assert(
+                Fact {
+                    the: "plain/count".parse()?,
+                    of: "item:milk".parse()?,
+                    is: Value::SignedInt(1),
+                },
+                Cardinality::One,
+            ),
+        ];
+        branch
+            .transaction()
+            .integrate(item.into_iter().collect::<Changes>())
+            .commit()
+            .publish()
+            .perform(&session)
+            .await?;
+        let said = Selector::new().the("log.effect/name".parse()?);
+        let said: Vec<_> = branch
+            .claims()
+            .select(said)
+            .perform(&session)
+            .await?
+            .collect::<Vec<_>>()
+            .await;
+        let said: Vec<_> = said
+            .into_iter()
+            .map(|fact| Ok(fact?.value()?))
+            .collect::<Result<_>>()?;
+        assert_eq!(said, [Value::String(name.into())]);
+    }
+    Ok(())
+}
