@@ -14,40 +14,6 @@ says how to cut a release.
 
 ## Unreleased
 
-### A save that meets a missing block takes away no rows
-
-[dialog-db/dialog-db#2372](https://github.com/dialog-db/dialog-db/pull/2372)
-
-A replica may hold a part of a durable layer. With the remote away, a write
-into it can need a block that is not here, and is refused with
-`CommitError::LayerUnread`. That refusal also held the whole layer as unread:
-every read of it through the open stack failed from then on, with the remote
-back too, until the next sync or a new open. So did a commit into the primary
-that landed while an effect of it waited for such a block. Now a read goes on
-answering what it answered before, and fails only where it needs a missing
-block itself.
-
-What this changes for you:
-
-- After a write refused with `LayerUnread`, reads of the layer answer as
-  before, and `Stack::set_aside` does not report the layer.
-- The same write made again asks for the block again. It lands as soon as a
-  store within reach answers, without a sync. It was refused at once before,
-  whatever was within reach by then.
-- While an effect waits for a block of a layer (`Stack::waiting`), the layer
-  is still reported, writes into it are still refused until the next sync,
-  and reads of it now answer.
-- A commit refused as its rule could not read a layer gives
-  `DialogCorpusError::UnreadLayer`, or `LayerUnread` where it writes into the
-  layer, on every run.
-- A layer whose newest claim this replica cannot read (its tree, its
-  declarations or its rules are not here) fails its reads as before.
-
-Why: a write reads blocks that no read needs, so what a write misses says
-nothing of what a read can answer. 0.5.0 read on after such a refusal.
-
-Compatibility and migration: nothing stored or synced changes.
-
 ### A deduction may read a command, and no message calls it a mistake
 
 [#2352](https://github.com/dialog-db/dialog-db/pull/2352)
@@ -2524,6 +2490,40 @@ way a rule could conclude another.
 - No release has stored a pick in a head, so nothing a release stored changes. A
   rule saved by a build in between keeps concluding what it picks, whatever its
   concept takes, until it is saved again.
+
+### A save that meets a missing block takes away no rows
+
+[dialog-db/dialog-db#2372](https://github.com/dialog-db/dialog-db/pull/2372)
+
+A replica may hold a part of a durable layer. With the remote away, a write
+into it can need a block that is not here, and is refused with
+`CommitError::LayerUnread`. That refusal also held the whole layer as unread:
+every read of it through the open stack failed from then on, with the remote
+back too, until the next sync or a new open. So did a commit into the primary
+that landed while an effect of it waited for such a block. Now a read goes on
+answering what it answered before, and fails only where it needs a missing
+block itself.
+
+What this changes for you:
+
+- After a write refused with `LayerUnread`, reads of the layer answer as
+  before, and `Stack::set_aside` does not report the layer.
+- The same write made again asks for the block again. It lands as soon as a
+  store within reach answers, without a sync. It was refused at once before,
+  whatever was within reach by then.
+- While an effect waits for a block of a layer (`Stack::waiting`), the layer
+  is still reported, writes into it are still refused until the next sync,
+  and reads of it now answer.
+- A commit refused as its rule could not read a layer gives
+  `DialogCorpusError::UnreadLayer`, or `LayerUnread` where it writes into the
+  layer, on every run.
+- A layer whose newest claim this replica cannot read (its tree, its
+  declarations or its rules are not here) fails its reads as before.
+
+Why: a write reads blocks that no read needs, so what a write misses says
+nothing of what a read can answer. 0.5.0 read on after such a refusal.
+
+Compatibility and migration: nothing stored or synced changes.
 
 ### Breaking: a name with no slash is short for the same name under `dialog/`
 
