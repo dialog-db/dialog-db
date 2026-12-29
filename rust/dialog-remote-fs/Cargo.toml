@@ -43,6 +43,9 @@ dialog-remote-fs = { path = ".", features = ["helpers"] }
 dialog-repository = { workspace = true }
 dialog-peer = { workspace = true, features = ["helpers"] }
 dialog-network = { workspace = true }
+dialog-effects = { workspace = true }
+dialog-capability = { workspace = true }
+tempfile = { workspace = true }
 dialog-corpus = { workspace = true }
 anyhow = { workspace = true }
 dialog-common = { workspace = true, features = ["helpers"] }
