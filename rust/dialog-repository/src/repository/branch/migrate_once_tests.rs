@@ -1700,3 +1700,63 @@ async fn it_leaves_a_match_whole() -> Result<()> {
     }
     Ok(())
 }
+
+/// A branch that was deleted and made again before it is migrated agrees with
+/// the one it was made beside, on the origin of its name, as 0.5.0 makes it
+/// again, and on one of its own (#2402).
+#[dialog_common::test]
+async fn it_agrees_with_a_branch_made_again() -> Result<()> {
+    use dialog_capability::Subject;
+    use dialog_effects::MethodExt as _;
+    use dialog_effects::branch::prelude::*;
+    for own in [false, true] {
+        for replaces in [false, true] {
+            let when = format!("an origin of its own: {own}, replaces: {replaces}");
+            let store = Store::open(DEVICES).await?;
+            let main = store.branch("main").await?;
+            let other = store.branch("other").await?;
+            let head = other.revision().expect("a head");
+            let subject = Subject::from(other.of().clone());
+            if own {
+                let delete = subject.clone().voider().branches().branch("other");
+                delete
+                    .delete(Some(head.clone()))
+                    .perform(&store.session)
+                    .await?;
+            } else {
+                let cells = store.repo.branch("other");
+                for cell in [cells.revision(), cells.induction()] {
+                    cell.resolve().perform(&store.session).await?;
+                    cell.retract().perform(&store.session).await?;
+                }
+            }
+            let make = subject.writer().branches().branch("other").create();
+            make.revision(head.clone()).perform(&store.session).await?;
+            let other = store.branch("other").await?;
+            assert_eq!(other.own_line().entity().is_some(), own, "{when}");
+            assert!(other.needs_migration(&store.session).await?, "{when}");
+            for branch in [&main, &other] {
+                match replaces {
+                    true => store.replace(branch, library()?).await?,
+                    false => store.migrate(branch).await?,
+                };
+                assert!(!branch.needs_migration(&store.session).await?, "{when}");
+            }
+            let migrated = other.revision().expect("a head");
+            assert_eq!(migrated.origin() == head.origin(), !own, "{when}");
+            store.pull(&other, &main).await?;
+            store
+                .writes(&other, "plain/note", "id:three", "synced")
+                .await?;
+            store.pull(&main, &other).await?;
+            let trees = [&main, &other].map(|branch| branch.revision().expect("a head").tree);
+            assert_eq!(trees[0], trees[1], "{when}");
+            store
+                .writes(&main, "plain/note", "id:three", "after")
+                .await?;
+            store.holds(&main, &KEPT, &when).await?;
+            store.holds(&other, &KEPT, &when).await?;
+        }
+    }
+    Ok(())
+}

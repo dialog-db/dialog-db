@@ -1905,6 +1905,7 @@ dependencies = [
  "getrandom 0.2.16",
  "serde",
  "serde_json",
+ "tempfile",
  "thiserror 2.0.18",
  "tokio",
  "wasm-bindgen-test",

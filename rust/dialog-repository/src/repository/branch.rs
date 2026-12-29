@@ -66,6 +66,8 @@ pub use fetch::*;
 mod import;
 pub use import::*;
 
+pub(crate) mod line;
+
 mod load;
 pub use load::*;
 
@@ -120,6 +122,7 @@ use shown::Shown;
 
 pub(crate) mod transaction;
 
+pub(crate) mod repair;
 mod twin;
 pub use transaction::*;
 
@@ -166,6 +169,8 @@ mod cold_unless_tests;
 #[cfg(test)]
 mod concept_layer_tests;
 #[cfg(test)]
+mod concept_number_tests;
+#[cfg(test)]
 mod cycle_growth_tests;
 #[cfg(test)]
 mod cycle_pick_tests;
@@ -173,6 +178,8 @@ mod cycle_pick_tests;
 mod cycle_type_tests;
 #[cfg(test)]
 mod cycle_way_tests;
+#[cfg(test)]
+mod damaged_tests;
 #[cfg(test)]
 mod derived_optional_tests;
 #[cfg(test)]
@@ -235,6 +242,10 @@ mod long_recursion_tests;
 mod long_rule_tests;
 #[cfg(test)]
 mod lookup_by_value_tests;
+#[cfg(test)]
+mod made_again_tests;
+#[cfg(test)]
+mod malformed_tests;
 #[cfg(test)]
 mod many_negated_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -400,6 +411,9 @@ pub struct Branch {
     /// The revision whose tree each sync base in `tracking` is, written
     /// after it (see `upstream::Bases`). Replica-local.
     bases: Cell<upstream::Bases>,
+    /// What this branch mints under in place of its name, where one of its
+    /// name was deleted before it. Replica-local.
+    line: line::OwnLine,
     /// The merges this branch dropped, whose records its next revisions
     /// carry.
     dropped: dropped::Dropped,
@@ -780,6 +794,7 @@ pub(crate) struct LayerMetadata {
 struct CommitIdentity {
     profile: Did,
     issuer: Did,
+    line: Option<Entity>,
     entity: Entity,
     origin: Origin,
 }
@@ -979,7 +994,7 @@ impl Branch {
     {
         resolve_readable(&self.revision, &self.shown, env).await?;
         self.tracking.resolve().perform(env).await?;
-        self.bases.resolve().perform(env).await?;
+        self.line.resolve(env).await?;
         self.load_dropped();
         Ok(())
     }
@@ -996,7 +1011,7 @@ impl Branch {
         Env: Provider<memory::Resolve> + ConditionalSync,
     {
         resolve_readable(&self.revision, &self.shown, env).await?;
-        self.bases.resolve().perform(env).await?;
+        self.line.resolve(env).await?;
         self.load_dropped();
         Ok(())
     }
@@ -1179,8 +1194,14 @@ impl Branch {
         self.rewrite_cache.clone()
     }
 
+    /// The line this branch mints on, where it is not its name's.
+    pub(crate) fn own_line(&self) -> &line::OwnLine {
+        &self.line
+    }
+
     /// The branch entity and version-control origin this branch commits
-    /// under, for the given (profile, issuer) pair — memoized, since the
+    /// under, for the given (profile, issuer) pair: the entity of its name,
+    /// or that of its [line](Self::own_line) — memoized, since the
     /// derivation (blake3 + base58 + URI parse) is a pure function of its
     /// inputs and the pair is stable for the lifetime of a session.
     pub(crate) fn commit_identity(&self, profile: &Did, issuer: &Did) -> (Entity, Origin) {
@@ -1188,17 +1209,23 @@ impl Branch {
             .identity_cache
             .lock()
             .expect("commit identity memo poisoned");
+        let line = self.line.entity();
         if let Some(identity) = memo.as_ref()
             && identity.profile == *profile
             && identity.issuer == *issuer
+            && identity.line == line
         {
             return (identity.entity.clone(), identity.origin);
         }
-        let entity = crate::branch_of(self.of(), profile, self.name());
+        let entity = match &line {
+            Some(line) => line.clone(),
+            None => crate::branch_of(self.of(), profile, self.name()),
+        };
         let origin = crate::origin_of(&entity, issuer);
         *memo = Some(CommitIdentity {
             profile: profile.clone(),
             issuer: issuer.clone(),
+            line,
             entity: entity.clone(),
             origin,
         });
