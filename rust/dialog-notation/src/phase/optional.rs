@@ -227,18 +227,20 @@ fn plain_in(node: &Syntax, into: &mut Vec<String>) {
 
 /// The refusal of each `... PATTERN` in `read` that marks a variable
 /// `(option …)`: a variable of it holds what it took of every item side by
-/// side, and an item without the part would give nothing to stand there.
+/// side, and an item without the part would give nothing to stand there. The
+/// item itself is always there, so `[... (option ?x)]` is `[... ?x]`.
 fn unaligned(read: &Syntax) -> Vec<Error> {
     if is_data(read) || is_rows(read) {
         return Vec::new();
     }
-    if let Some(each) = rest_of(read)
+    let each = rest_of(read).map(|each| option(each).unwrap_or(each));
+    if let Some(each) = each
         && let Some(name) = marked_within(each)
     {
         return vec![Error::Collected(CollectedError::MemberMissing {
             name: name.into(),
             part: read.to_string().into(),
-            each: option(each).unwrap_or(each).to_string().into(),
+            each: each.to_string().into(),
         })];
     }
     match read {

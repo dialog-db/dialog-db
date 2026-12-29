@@ -122,14 +122,19 @@ answers `["Market" ["Milk" "Rye"]]`, as it is written. It answered
 What this changes for you:
 
 - Write `... ROW` in the list itself where the rows are to be its items. In an
-  element of a page both still give the rows as its children.
+  element of a page, under `:html`, both still give the rows as its children.
+  An element kept under another name is a list like any other:
+  `[:ul [... (distinct [:li ?n])]]` in a `:shop/all` is `[:ul [[:li "Milk"]]]`.
+- Rows with nothing in them are an empty list. A shop with no items gives
+  `["Empty" []]`, where it gave `["Empty"]`.
 - `[?name [... (distinct ?item)] (option ?note)]` gives `["Corner" ["Eggs"]]` for
   a shop with no note, which had no list.
 - `... PATTERN` that marks a part `(option ?x)`, as in
   `(?b :board/lines [... [?item (option ?note)]])`, is refused in what a select or
   a rule reads, with `CollectedError::MemberMissing`. It lost every list with an
   item without that part, and said nothing. The error says how to read the items
-  one at a time, `(?all collection-member [?item (option ?note)])`.
+  one at a time, `(?all collection-member [?item (option ?note)])`. The item
+  itself is always there, and `[... (option ?x)]` is `[... ?x]`, as before.
 
 Why: what a rule builds is what its author wrote, and a row is not left out
 without a word.
