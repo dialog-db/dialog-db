@@ -26,7 +26,7 @@ fn compiled(word: &str) -> DeductiveRule {
         .steps()
         .iter()
         .find_map(|step| match step {
-            Step::Deduce(rule) => Some(rule.as_ref().clone()),
+            Step::Deduce(rule) => Some(rule.rule.clone()),
             _ => None,
         })
         .unwrap_or_else(|| panic!("{text}: {:?}", checked.diagnostics()))
@@ -105,7 +105,7 @@ fn it_says_the_type_of_a_write_whichever_read_is_first() {
         let analyzer = Analyzer::new().expect("an analyzer");
         let checked = check(&analyzer, &format!("{claims} {body}"));
         let rule = checked.steps().iter().find_map(|step| match step {
-            Step::Deduce(rule) => Some(rule.as_ref().clone()),
+            Step::Deduce(rule) => Some(rule.rule.clone()),
             _ => None,
         });
         let rule = rule.unwrap_or_else(|| panic!("{body}: {:?}", checked.diagnostics()));
@@ -163,7 +163,7 @@ fn it_keeps_the_definition_of_a_rule_that_ties_a_number() {
             &format!("{claims} (deduce {{:when #{{{body}}} :assert #{{{head}}}}})"),
         );
         let rule = checked.steps().iter().find_map(|step| match step {
-            Step::Deduce(rule) => Some(rule.as_ref().clone()),
+            Step::Deduce(rule) => Some(rule.rule.clone()),
             _ => None,
         });
         let rule = rule.unwrap_or_else(|| panic!("{body}: {:?}", checked.diagnostics()));
@@ -239,7 +239,7 @@ fn it_lowers_the_definition_of_a_rule_to_the_rule() {
         let analyzer = Analyzer::new().expect("an analyzer");
         let checked = check(&analyzer, &format!("{claims} {body}"));
         let Some(rule) = checked.steps().iter().find_map(|step| match step {
-            Step::Deduce(rule) => Some(rule.as_ref().clone()),
+            Step::Deduce(rule) => Some(rule.rule.clone()),
             _ => None,
         }) else {
             moved.push(format!("{body}\n  {:?}", checked.diagnostics()));

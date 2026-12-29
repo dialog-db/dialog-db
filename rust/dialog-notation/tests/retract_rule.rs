@@ -496,7 +496,7 @@ async fn retracts_a_rule_stored_in_an_earlier_format<E: Writer>(
         .analyzed
         .iter()
         .find_map(|tree| match compile(tree).ok()?.as_slice() {
-            [Step::Deduce(rule)] => Some((**rule).clone()),
+            [Step::Deduce(rule)] => Some(rule.rule.clone()),
             _ => None,
         })
         .ok_or_else(|| anyhow::anyhow!("no deductive rule"))?;

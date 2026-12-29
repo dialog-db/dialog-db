@@ -96,7 +96,7 @@ fn induced(text: &str) -> Result<Vec<dialog_query::InductiveRule>> {
         .steps()
         .iter()
         .filter_map(|step| match step {
-            Step::Induce(rule) => Some((**rule).clone()),
+            Step::Induce(rule) => Some(rule.rule.clone()),
             _ => None,
         })
         .collect())

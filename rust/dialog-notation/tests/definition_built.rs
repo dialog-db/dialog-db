@@ -99,8 +99,8 @@ fn written(text: &str) -> Definition {
         panic!("one rule: {refused:?}");
     };
     match step {
-        Step::Deduce(rule) => Definition::try_from(&**rule),
-        Step::Induce(rule) => Definition::try_from(&**rule),
+        Step::Deduce(rule) => Definition::try_from(&rule.rule),
+        Step::Induce(rule) => Definition::try_from(&rule.rule),
         other => panic!("a rule: {other:?}"),
     }
     .expect("a definition")

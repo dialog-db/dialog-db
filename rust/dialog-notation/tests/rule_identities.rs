@@ -348,7 +348,8 @@ fn the_rules_ported_to_effect_are_what_they_were_but_their_label() -> Result<()>
             if let Step::Induce(rule) = step
                 && !rule.label().is_empty()
             {
-                let bare = (**rule)
+                let bare = rule
+                    .rule
                     .clone()
                     .labeled(dialog_query::rule::canonical::Label::default())?;
                 unlabeled.push(format!("induce {}", bare.this()));

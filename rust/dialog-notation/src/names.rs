@@ -543,7 +543,11 @@ pub(crate) async fn standing<S: Read<E>, E: Reader>(
             Step::Induce(rule) => vec![rule.this()],
             Step::Shaped(shaped) => {
                 let replaced = shaped.replaced.as_deref();
-                let rules = shaped.stored.iter().chain(replaced);
+                let rules = shaped
+                    .stored
+                    .iter()
+                    .map(|stored| &stored.rule)
+                    .chain(replaced);
                 rules.map(|rule| rule.this()).collect()
             }
             _ => Vec::new(),

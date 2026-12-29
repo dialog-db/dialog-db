@@ -41,6 +41,7 @@ use super::lower::{Hole, Level, Line};
 use super::mount::{Chain, Edit, Holes, Path, RowKey};
 use super::plan::{Condition, Layer, Layered, Why};
 use crate::Error;
+use crate::compile::Defined;
 use crate::phase::primitive::Fact;
 use crate::primitive::{DISTINCT, FOLDS, IN, LIST, OPTIONAL, QUASIQUOTE, QUOTE};
 use crate::syntax::{Parameters, Syntax};
@@ -145,7 +146,7 @@ pub struct Shaped {
     /// never makes a view count `0` or gather nothing.
     pub laid: Vec<DeductiveRule>,
     /// The rules it is stored as, the author's last ([`super::stored`]).
-    pub stored: Vec<DeductiveRule>,
+    pub stored: Vec<Defined<DeductiveRule>>,
     /// What [`stored`](Self::stored) was made of: its value and premises as
     /// written, a read of another shape a read, and the fact it concludes.
     pub(crate) stored_of: Option<Arc<(Syntax, Vec<Syntax>, Fact)>>,
@@ -163,7 +164,7 @@ pub struct Shaped {
 impl Shaped {
     /// The rule its author wrote, of the rules it is stored as.
     pub fn rule(&self) -> Option<&DeductiveRule> {
-        self.stored.last()
+        self.stored.last().map(|stored| &stored.rule)
     }
 }
 
@@ -1958,11 +1959,9 @@ impl PartialEq for Shaped {
             replaced,
             reads,
         } = self;
-        let same = |one: &[DeductiveRule], other: &[DeductiveRule]| {
-            let (one, other) = (one.iter(), other.iter());
-            one.map(DeductiveRule::this)
-                .eq(other.map(DeductiveRule::this))
-        };
+        let rules = |of: &[DeductiveRule]| of.iter().map(DeductiveRule::this).collect::<Vec<_>>();
+        let kept =
+            |of: &[Defined<DeductiveRule>]| of.iter().map(|of| of.this()).collect::<Vec<_>>();
         name == &other.name
             && entity == &other.entity
             && subject == &other.subject
@@ -1976,12 +1975,10 @@ impl PartialEq for Shaped {
             && stored_of == &other.stored_of
             && source == &other.source
             && reads == &other.reads
-            && same(laid, &other.laid)
-            && same(stored, &other.stored)
-            && same(
-                replaced.as_deref().map_or(&[], std::slice::from_ref),
-                other.replaced.as_deref().map_or(&[], std::slice::from_ref),
-            )
+            && rules(laid) == rules(&other.laid)
+            && kept(stored) == kept(&other.stored)
+            && replaced.as_deref().map(DeductiveRule::this)
+                == other.replaced.as_deref().map(DeductiveRule::this)
     }
 }
 

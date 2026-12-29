@@ -662,11 +662,11 @@ async fn staged<T: Stage + Read<E>, E: Reader>(
             // A rule is kept on the branch, one that holds a struct too.
             Step::Deduce(rule) => {
                 did.push(Did::Installed(Installation::Deduction, Some(rule.this())));
-                transaction.assert((**rule).clone())
+                transaction.assert(rule.rule.clone())
             }
             Step::Induce(rule) => {
                 did.push(Did::Installed(Installation::Induction, Some(rule.this())));
-                transaction.assert((**rule).clone())
+                transaction.assert(rule.rule.clone())
             }
             Step::Syntax(rule) => {
                 let entity = rule.entity().clone();
@@ -701,7 +701,7 @@ async fn staged<T: Stage + Read<E>, E: Reader>(
                 }
                 for rule in &shaped.stored {
                     did.push(Did::Installed(Installation::Deduction, Some(rule.this())));
-                    transaction = transaction.assert(rule.clone());
+                    transaction = transaction.assert(rule.rule.clone());
                 }
                 if let (Some(rule), Some(source)) = (shaped.rule(), &shaped.source) {
                     transaction = transaction.assert(crate::view::synced::beside(rule, source));

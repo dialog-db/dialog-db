@@ -598,7 +598,7 @@ async fn it_takes_a_rule_an_earlier_release_stored_once_upgraded() -> Result<()>
         .steps()
         .iter()
         .find_map(|step| match step {
-            Step::Deduce(rule) => Some((**rule).clone()),
+            Step::Deduce(rule) => Some(rule.rule.clone()),
             _ => None,
         })
         .context("the concept's rule")?;

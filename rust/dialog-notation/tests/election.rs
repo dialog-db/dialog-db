@@ -2684,7 +2684,7 @@ async fn a_stored_distinct_fold_round_trips_and_answers_on_a_peer() -> Result<()
         .steps()
         .iter()
         .find_map(|step| match step {
-            Step::Deduce(rule) => Some((**rule).clone()),
+            Step::Deduce(rule) => Some(rule.rule.clone()),
             _ => None,
         })
         .context("a stored rule")?;
@@ -2726,7 +2726,7 @@ async fn it_elects_beside_a_distinct_however_its_write_is_picked() -> Result<()>
     let mut rules = 0;
     for step in checked.steps() {
         let Step::Deduce(rule) = step else { continue };
-        let Definition::Deduce(said) = Definition::try_from(&**rule)? else {
+        let Definition::Deduce(said) = Definition::try_from(&rule.rule)? else {
             bail!("a deduction");
         };
         let lowered = [Pick::One, Pick::Many].map(|pick| {

@@ -23,12 +23,14 @@
 //! something close.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Deref;
 use std::sync::LazyLock;
 
 use dialog_corpus::{Entity, Relation, Value};
 #[cfg(feature = "repository")]
 use dialog_query::attribute::query::all::AttributeQueryAll;
 use dialog_query::concept::descriptor::ConceptStatement;
+use dialog_query::definition::Definition;
 use dialog_query::definition::syntax::SyntaxRule;
 use dialog_query::error::TypeError;
 use dialog_query::formula::name::{engine, respelled};
@@ -55,6 +57,34 @@ use crate::primitive::{
 };
 use crate::syntax::{self, Parameters, Syntax};
 
+/// A rule to install, and what it is as its author wrote it.
+#[derive(Debug, Clone)]
+pub struct Defined<R> {
+    /// The rule the engine plans and runs.
+    pub rule: R,
+    /// The definition, made of what was written once its names are resolved
+    /// and of nothing the engine's rule is given beside. `None` of a rule the
+    /// notation makes of its own older tree, which has none to hand.
+    pub definition: Option<Definition>,
+}
+
+impl<R> From<R> for Defined<R> {
+    fn from(rule: R) -> Self {
+        Defined {
+            rule,
+            definition: None,
+        }
+    }
+}
+
+impl<R> Deref for Defined<R> {
+    type Target = R;
+
+    fn deref(&self) -> &R {
+        &self.rule
+    }
+}
+
 /// One thing to do with a branch.
 ///
 /// An embedder applies a document's steps with
@@ -78,9 +108,9 @@ pub enum Step {
     /// A command to issue: facts that hold for one round.
     Issue(ConceptStatement),
     /// A rule to install, deriving a relation.
-    Deduce(Box<DeductiveRule>),
+    Deduce(Box<Defined<DeductiveRule>>),
     /// A rule to install, writing when its premises come to hold.
-    Induce(Box<InductiveRule>),
+    Induce(Box<Defined<InductiveRule>>),
     /// A rule about syntax to store, for the forms its operator is applied
     /// in: what [`check`](crate::check()) makes of one.
     Syntax(Box<SyntaxRule>),
@@ -1784,13 +1814,17 @@ pub(crate) fn ruled(rule: Rule, form: &Syntax) -> Result<Vec<Step>, Error> {
     }
     let mut steps = match &rule.head {
         Head::Derive(read) => vec![deduce(&rule, read)?],
-        Head::Assert(read) => vec![Step::Induce(Box::new(induce(&rule, read, "assert!")?))],
-        Head::Retract(read) => vec![Step::Induce(Box::new(induce(&rule, read, "retract!")?))],
+        Head::Assert(read) => vec![Step::Induce(Box::new(
+            induce(&rule, read, "assert!")?.into(),
+        ))],
+        Head::Retract(read) => vec![Step::Induce(Box::new(
+            induce(&rule, read, "retract!")?.into(),
+        ))],
         Head::Hold(read) => {
             let issuing = induce(&rule, read, "assert!")?;
             vec![
                 Step::Transient(issuing.conclusion().this()),
-                Step::Induce(Box::new(issuing)),
+                Step::Induce(Box::new(issuing.into())),
             ]
         }
         Head::Report(read) => {
@@ -2147,7 +2181,7 @@ pub(crate) fn rule_of(
                 .compile()
                 .and_then(DeductiveRule::strict)
                 .map_err(|error| rule_refused(error, &first))?;
-            Step::Deduce(Box::new(concluding_somewhere(rule)?))
+            Step::Deduce(Box::new(concluding_somewhere(rule)?.into()))
         }
         Kind::Induce => {
             let needs = folds_read(&body);
@@ -2160,7 +2194,8 @@ pub(crate) fn rule_of(
                 descriptor
                     .compile()
                     .and_then(InductiveRule::strict)
-                    .map_err(|error| rule_refused(error, &first))?,
+                    .map_err(|error| rule_refused(error, &first))?
+                    .into(),
             ))
         }
     }];
@@ -4778,7 +4813,7 @@ fn deduce(rule: &Rule, read: &Read) -> Result<Step, Error> {
     }
     let (written, patterns) = concluding(rule, read, "deduce")?;
     deductive(written, patterns, |error| rule_refused(error, read))
-        .map(|rule| Step::Deduce(Box::new(rule)))
+        .map(|rule| Step::Deduce(Box::new(rule.into())))
 }
 
 fn induce(rule: &Rule, read: &Read, head: &str) -> Result<InductiveRule, Error> {
@@ -5487,8 +5522,8 @@ mod tests {
     /// A compiled rule as Dialog-DB reads it, written out.
     fn written(step: &Step) -> Json {
         match step {
-            Step::Deduce(rule) => serde_json::to_value(rule).unwrap(),
-            Step::Induce(rule) => serde_json::to_value(rule).unwrap(),
+            Step::Deduce(rule) => serde_json::to_value(&rule.rule).unwrap(),
+            Step::Induce(rule) => serde_json::to_value(&rule.rule).unwrap(),
             other => panic!("not a rule: {other:?}"),
         }
     }
