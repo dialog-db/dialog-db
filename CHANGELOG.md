@@ -31,6 +31,9 @@ What this changes for you:
   gives its type does not say the type again, so the two spellings are one
   definition. An effect's write still says a type of numbers, since it finds what
   is stored by it. A `distinct` in a write is always picked by `claim-one`.
+- Of the 10,000 random definitions whose names a test pins, one has another name:
+  a deduction with `(:memory dialog/claim-one {:the :a/b :of {0} :is (integer {4})})`
+  in `:when` that asserted `:is (integer {4})`. It asserts `:is {4}` now.
 
 Compatibility and migration: nothing stored changes, since no rule is named by its
 definition yet.
