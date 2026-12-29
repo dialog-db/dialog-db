@@ -24,31 +24,31 @@ use tokio::runtime::{Builder, Runtime};
 
 /// `app/do` of the corpus, and the forms over it.
 const CORE_FORM: &str = r#"
-(claim (:app.do/assert* any) :app.do.form/assert)
-(claim (:app.do/retract* any) :app.do.form/retract)
-(claim (:app.do/writes* boolean) :app.do.form/writes)
-(concept (?f :app.do/assert* ?fact)
+(concept :app-do/assert :the app.do.form/assert :as any)
+(concept :app-do/retract :the app.do.form/retract :as any)
+(concept :app-do/writes :the app.do.form/writes :as boolean)
+(rule (deduce (?f :app-do/assert* ?fact))
   (?f :syntax-form `(app/do {:effect #{... ?effects} ... _}))
   (?effects collection-member ?effect)
   (?effect = `(assert ?fact)))
-(concept (?f :app.do/retract* ?fact)
+(rule (deduce (?f :app-do/retract* ?fact))
   (?f :syntax-form `(app/do {:effect #{... ?effects} ... _}))
   (?effects collection-member ?effect)
   (?effect = `(retract ?fact)))
-(concept (?f :app.do/writes* true) (?f :app.do/assert* _))
-(concept (?f :app.do/writes* true) (?f :app.do/retract* _))
-(concept (?f :syntax-induction* `(induce {:when #{... ?premise} :assert ?asserts :retract ?retracts}))
+(rule (deduce (?f :app-do/writes* true)) (?f :app-do/assert* _))
+(rule (deduce (?f :app-do/writes* true)) (?f :app-do/retract* _))
+(rule (deduce (?f :syntax-induction* `(induce {:when #{... ?premise} :assert ?asserts :retract ?retracts})))
   (?f :syntax-form `(app/do {:when (option #{... ?premise}) ... _}))
-  (?f :app.do/writes* true)
-  (?f :app.do/assert* (distinct ?asserts))
-  (?f :app.do/retract* (distinct ?retracts)))
+  (?f :app-do/writes* true)
+  (?f :app-do/assert* (distinct ?asserts))
+  (?f :app-do/retract* (distinct ?retracts)))
 "#;
 
 /// The rule of the `at`th word: one pattern and one template, to an
 /// `app/do`.
 fn rule(at: usize) -> String {
     format!(
-        "(concept (?f :syntax-expansion* `(app/do {{:effect #{{(assert ?fact)}} :when #{{... ?premise}}}}))
+        "(rule (deduce (?f :syntax-expansion* `(app/do {{:effect #{{(assert ?fact)}} :when #{{... ?premise}}}})))
            (?f :syntax-form `(many/w{at} ?fact ... ?premise)))\n"
     )
 }
@@ -61,7 +61,7 @@ fn usage(at: usize, nth: usize) -> Result<Syntax> {
 }
 
 /// The guide's `app/greet`: one step to a core form.
-const GREET: &str = "(concept (?f :syntax-expansion* `(assert (?who :app/greeting ?text)))
+const GREET: &str = "(rule (deduce (?f :syntax-expansion* `(assert (?who :app/greeting ?text))))
   (?f :syntax-form `(app/greet ?who ?text)))\n";
 
 fn greeting(nth: usize) -> Result<Syntax> {

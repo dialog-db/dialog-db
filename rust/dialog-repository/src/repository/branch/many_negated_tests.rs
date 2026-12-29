@@ -136,12 +136,11 @@ async fn not_dark<S: PeerSpace>(
 /// The layers in which a stored tag is not "dark".
 const STORED: [&str; 3] = ["doc:1 memory:", "doc:2 memory:", "doc:2 session:"];
 
-/// A deduced shade is in no layer, so one read in the layer of the row
-/// hides none.
-const DEDUCED: [&str; 6] = [
-    "doc:0 memory:",
+/// A deduced shade is in memory, whichever layer the tag it is deduced
+/// from is in, so one read in the layer of the row hides the row in memory
+/// of each document dark anywhere.
+const DEDUCED: [&str; 4] = [
     "doc:0 session:",
-    "doc:1 memory:",
     "doc:1 session:",
     "doc:2 memory:",
     "doc:2 session:",

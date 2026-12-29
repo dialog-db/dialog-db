@@ -113,9 +113,9 @@ fn checked(input: &str, name: &str, read: &str, gives: &str) -> Checked {
     check(
         &analyzer,
         &format!(
-            "(claim (:t/a {read}) :xyz.t/a)
-             (claim (:t/b {read}) :xyz.t/b)
-             (claim (:t/c {gives}) :xyz.t/c)
+            "(concept :t/a :the xyz.t/a :as {read})
+             (concept :t/b :the xyz.t/b :as {read})
+             (concept :t/c :the xyz.t/c :as {gives})
              (deduce {{:when   #{{(?x :t/a ?a) (?x :t/b ?b) ({input} {name} ?c)}}
                        :assert #{{(?x :t/c ?c)}}}})"
         ),

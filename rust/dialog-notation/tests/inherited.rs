@@ -12,17 +12,17 @@ use anyhow::Result;
 mod session;
 use session::Notebook;
 
-const CLAIMS: &str = "(claim (:p/lo integer) :app.p/lo)
-(claim (:p/up entity) :app.p/up)
-(claim (:rule/error text) :dialog.rule/error)";
+const CLAIMS: &str = "(concept :p/lo :the app.p/lo :as integer)
+(concept :p/up :the app.p/up :as entity)
+(concept :rule/error :the dialog.rule/error :as text)";
 
 const CHAIN: &str = "(assert (p:1 :p/lo 3)) (assert (p:2 :p/up p:1)) (assert (p:3 :p/up p:2))";
 
 const VALUES: &str = "(select (?p :k/a ?v))";
 const ERRORS: &str = "(select (?r :rule/error ?why))";
 
-const BASE: &str = "(deduce (?p :k/a ?t) (?p :p/lo ?t))";
-const STEP: &str = "(deduce (?p :k/a ?t) (?p :p/up ?q) (?q :k/a ?t))";
+const BASE: &str = "(rule (deduce (?p :k/a ?t)) (?p :p/lo ?t))";
+const STEP: &str = "(rule (deduce (?p :k/a ?t)) (?p :p/up ?q) (?q :k/a ?t))";
 
 /// The type of `:k/a`, the rule that starts it and the rule that passes it
 /// along, and what a thing whose `:p/lo` is 3 has.
@@ -31,29 +31,34 @@ const FORMS: [(&str, &str, &str, &str); 7] = [
     (
         "integer",
         BASE,
-        "(deduce (?p :k/a ?t) (?q :k/a ?t) (?p :p/up ?q))",
+        "(rule (deduce (?p :k/a ?t)) (?q :k/a ?t) (?p :p/up ?q))",
         "3",
     ),
     ("any", BASE, STEP, "3"),
     (
         "{:at integer}",
-        "(deduce (?p :k/a {:at ?t}) (?p :p/lo ?t))",
+        "(rule (deduce (?p :k/a {:at ?t})) (?p :p/lo ?t))",
         STEP,
         "{:at 3}",
     ),
     (
         "{:at integer}",
-        "(deduce (?p :k/a {:at ?t}) (?p :p/lo ?t))",
-        "(deduce (?p :k/a {:at ?t}) (?p :p/up ?q) (?q :k/a {:at ?t}))",
+        "(rule (deduce (?p :k/a {:at ?t})) (?p :p/lo ?t))",
+        "(rule (deduce (?p :k/a {:at ?t})) (?p :p/up ?q) (?q :k/a {:at ?t}))",
         "{:at 3}",
     ),
     (
         "any",
-        "(deduce (?p :k/a {:at ?t}) (?p :p/lo ?t))",
+        "(rule (deduce (?p :k/a {:at ?t})) (?p :p/lo ?t))",
         STEP,
         "{:at 3}",
     ),
-    ("entity", "(deduce (?p :k/a ?p) (?p :p/lo ?t))", STEP, "p:1"),
+    (
+        "entity",
+        "(rule (deduce (?p :k/a ?p)) (?p :p/lo ?t))",
+        STEP,
+        "p:1",
+    ),
 ];
 
 async fn opened(texts: &[&str]) -> Result<Notebook> {
@@ -77,7 +82,7 @@ async fn values(texts: &[&str]) -> Result<Vec<String>> {
 #[dialog_common::test]
 async fn it_takes_a_value_from_its_parent() -> Result<()> {
     for (kind, base, step, value) in FORMS {
-        let claim = format!("(claim (:k/a {kind}) :app.k/a)");
+        let claim = format!("(concept :k/a :the app.k/a :as {kind})");
         let rows: Vec<String> = (1..=3).map(|p| format!("(p:{p} :k/a {value})")).collect();
         for rules in [[base, step], [step, base]] {
             let apart = [CLAIMS, &claim, rules[0], rules[1], CHAIN];
@@ -93,7 +98,7 @@ async fn it_takes_a_value_from_its_parent() -> Result<()> {
 /// candidates of a relation of one value are elected.
 #[dialog_common::test]
 async fn it_has_the_newest_of_its_own_value_and_its_parents() -> Result<()> {
-    let claim = "(claim (:k/a integer) :app.k/a)";
+    let claim = "(concept :k/a :the app.k/a :as integer)";
     let own = "(assert (p:2 :p/lo 7))";
     let kept = [CLAIMS, claim, BASE, STEP, CHAIN, own];
     assert_eq!(
@@ -112,7 +117,7 @@ async fn it_has_the_newest_of_its_own_value_and_its_parents() -> Result<()> {
 /// and none has any without.
 #[dialog_common::test]
 async fn it_takes_a_value_round_a_loop_of_parents() -> Result<()> {
-    let claim = "(claim (:k/a integer) :app.k/a)";
+    let claim = "(concept :k/a :the app.k/a :as integer)";
     let parents = "(assert (p:1 :p/up p:3)) (assert (p:2 :p/up p:1)) (assert (p:3 :p/up p:2))";
     let texts = [CLAIMS, claim, BASE, STEP, parents];
     assert_eq!(values(&texts).await?, Vec::<String>::new());
@@ -129,12 +134,12 @@ async fn it_takes_a_value_round_a_loop_of_parents() -> Result<()> {
 /// reported, and the relation answers without it.
 #[dialog_common::test]
 async fn it_sets_aside_a_rule_that_decides_on_the_value() -> Result<()> {
-    let claim = "(claim (:k/a integer) :app.k/a)";
+    let claim = "(concept :k/a :the app.k/a :as integer)";
     for step in [
-        "(deduce (?p :k/a ?t) (?p :p/up ?q) (?q :k/a ?t) (?t < 9))",
-        "(deduce (?p :k/a ?t) (?p :p/up ?q) (?q :k/a ?t) (?q :p/lo ?t))",
-        "(deduce (?p :k/a 4) (?p :p/up ?q) (?q :k/a 3))",
-        "(deduce (?p :k/a 4) (?p :p/up ?q) (unless (?q :k/a 3)))",
+        "(rule (deduce (?p :k/a ?t)) (?p :p/up ?q) (?q :k/a ?t) (?t < 9))",
+        "(rule (deduce (?p :k/a ?t)) (?p :p/up ?q) (?q :k/a ?t) (?q :p/lo ?t))",
+        "(rule (deduce (?p :k/a 4)) (?p :p/up ?q) (?q :k/a 3))",
+        "(rule (deduce (?p :k/a 4)) (?p :p/up ?q) (unless (?q :k/a 3)))",
     ] {
         let mut notebook = opened(&[CLAIMS, claim, BASE, CHAIN, step]).await?;
         let (errors, _) = notebook.submit(ERRORS).await?;
@@ -157,22 +162,22 @@ async fn it_sets_aside_a_rule_that_makes_a_value_of_the_one_it_reads() -> Result
     for (kind, step) in [
         (
             "integer",
-            &*format!("(deduce (?p :k/a ?u) (?p :p/up ?q) (?q :k/a ?t) {count})"),
+            &*format!("(rule (deduce (?p :k/a ?u)) (?p :p/up ?q) (?q :k/a ?t) {count})"),
         ),
         (
             "integer",
-            &*format!("(deduce (?p :k/a ?u) (?p :k/a ?t) {count})"),
+            &*format!("(rule (deduce (?p :k/a ?u)) (?p :k/a ?t) {count})"),
         ),
         (
             "any",
-            "(deduce (?p :k/a {:at ?t}) (?p :p/up ?q) (?q :k/a ?t))",
+            "(rule (deduce (?p :k/a {:at ?t})) (?p :p/up ?q) (?q :k/a ?t))",
         ),
         (
             "any",
-            "(deduce (?p :k/a {:at {:at ?t}}) (?p :p/up ?q) (?q :k/a {:at ?t}))",
+            "(rule (deduce (?p :k/a {:at {:at ?t}})) (?p :p/up ?q) (?q :k/a {:at ?t}))",
         ),
     ] {
-        let claim = format!("(claim (:k/a {kind}) :app.k/a)");
+        let claim = format!("(concept :k/a :the app.k/a :as {kind})");
         let mut notebook = opened(&[CLAIMS, &claim, BASE, loops]).await?;
         let aside = usize::from(kind == "integer");
         let saved = notebook.submitted(step).await;
@@ -198,7 +203,7 @@ async fn it_sets_aside_a_rule_that_makes_a_value_of_the_one_it_reads() -> Result
 /// they say).
 #[dialog_common::test]
 async fn it_keeps_a_rule_beside_one_that_decides() -> Result<()> {
-    let decides = "(deduce (?p :k/a ?t) (?p :p/up ?q) (?q :k/a ?t) (?q :p/lo ?t))";
+    let decides = "(rule (deduce (?p :k/a ?t)) (?p :p/up ?q) (?q :k/a ?t) (?q :p/lo ?t))";
     for (relation, value) in [
         (":k/a", "?t"),
         (":k/b", "?t"),
@@ -208,10 +213,8 @@ async fn it_keeps_a_rule_beside_one_that_decides() -> Result<()> {
         (":m/size", "?size"),
     ] {
         let named = |text: &str| text.replace(":k/a", relation).replace("?t", value);
-        let claim = format!(
-            "(claim ({relation} integer) :app{}",
-            relation.replace(':', ".")
-        ) + ")";
+        let claim =
+            format!("(concept {relation} :the app{}", relation.replace(':', ".")) + " :as integer)";
         let select = format!("(select (?p {relation} ?v))");
         let [base, step, decides] = [BASE, STEP, decides].map(named);
         for rules in [
@@ -266,9 +269,10 @@ fn orders<'a>(rules: &[&'a str]) -> Vec<Vec<&'a str>> {
 /// are saved. In one document as well, where a refusal saves none of it.
 #[dialog_common::test]
 async fn it_keeps_a_rule_beside_one_that_makes_a_value() -> Result<()> {
-    let record = "(deduce (?p :k/a {:at ?t}) (?p :p/w ?q) (?q :k/a ?t))";
-    let other = "(deduce (?p :k/a {:to ?t}) (?p :p/w ?q) (?q :k/a ?t))";
-    let sum = "(deduce (?p :k/a ?u) (?p :p/w ?q) (?q :k/a ?t) ({:of ?t :with 1} math-sum ?u))";
+    let record = "(rule (deduce (?p :k/a {:at ?t})) (?p :p/w ?q) (?q :k/a ?t))";
+    let other = "(rule (deduce (?p :k/a {:to ?t})) (?p :p/w ?q) (?q :k/a ?t))";
+    let sum =
+        "(rule (deduce (?p :k/a ?u)) (?p :p/w ?q) (?q :k/a ?t) ({:of ?t :with 1} math-sum ?u))";
     let facts = "(assert (p:3 :p/w p:2)) (assert (p:4 :p/up p:2)) (assert (p:2 :p/up p:1)) \
                  (assert (p:1 :p/lo 3))";
     for (kind, making) in [
@@ -276,7 +280,9 @@ async fn it_keeps_a_rule_beside_one_that_makes_a_value() -> Result<()> {
         ("integer", vec![sum]),
         ("any", vec![record, other]),
     ] {
-        let claims = format!("(claim (:k/a {kind}) :app.k/a) (claim (:p/w entity) :app.p/w)");
+        let claims = format!(
+            "(concept :k/a :the app.k/a :as {kind}) (concept :p/w :the app.p/w :as entity)"
+        );
         for rules in orders(&[vec![BASE, STEP], making.clone()].concat()) {
             let together = rules.join("\n");
             for documents in [rules.clone(), vec![&*together]] {
@@ -315,9 +321,9 @@ async fn it_keeps_a_rule_beside_one_that_makes_a_value() -> Result<()> {
 /// no value and decides on none: it is kept, and answers.
 #[dialog_common::test]
 async fn it_keeps_a_rule_that_writes_the_record_it_reads() -> Result<()> {
-    let base = "(concept (?t :k/n {:left ?n}) (?t :k/o ?n))";
-    let again = "(concept (?t :k/n {:left ?n}) (?t :k/n {:left ?n}))";
-    let claims = "(claim (:k/o integer) :app.k/o) (claim (:rule/error text) :dialog.rule/error)";
+    let base = "(rule (deduce (?t :app.k/n {:left ?n})) (?t :k/o ?n))";
+    let again = "(rule (deduce (?t :app.k/n {:left ?n})) (?t :app.k/n {:left ?n}))";
+    let claims = "(concept :k/o :the app.k/o :as integer) (concept :rule/error :the dialog.rule/error :as text)";
     for rules in [[base, again], [again, base]] {
         let together = rules.join("\n");
         for documents in [rules.to_vec(), vec![&*together]] {
@@ -329,8 +335,8 @@ async fn it_keeps_a_rule_that_writes_the_record_it_reads() -> Result<()> {
             for document in &documents {
                 notebook.submit(document).await?;
             }
-            let (rows, _) = notebook.submit("(select (?t :k/n ?v))").await?;
-            assert_eq!(rows, ["(t:1 :k/n {:left 4})"], "{documents:?}");
+            let (rows, _) = notebook.submit("(select (?t :app.k/n ?v))").await?;
+            assert_eq!(rows, ["(t:1 :app.k/n {:left 4})"], "{documents:?}");
             let (errors, _) = notebook.submit(ERRORS).await?;
             assert!(errors.is_empty(), "{documents:?}: {errors:?}");
         }

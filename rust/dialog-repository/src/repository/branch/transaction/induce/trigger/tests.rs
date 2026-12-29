@@ -10,6 +10,7 @@
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 mod owed;
+mod reach;
 
 use std::collections::HashSet;
 
@@ -42,6 +43,17 @@ fn text(the: &str, layer: Option<&str>) -> Json {
     }
 }
 
+/// The `unless` of an effect that writes the text `name` of `with` into `the`:
+/// there is nothing left to do where it is there. `with` says the layer it is
+/// written into, and nothing else is read.
+fn guard(name: &str, with: Json) -> Json {
+    let var = |name: &str| json!({ "?": { "name": name } });
+    json!([{
+        "assert": { "with": { "written": with } },
+        "where": { "this": var("this"), "written": var(name) }
+    }])
+}
+
 /// On `cmd/done`, read in `on`, copies `doc/title` into `log/seen` of
 /// `into`.
 fn effect(on: Option<&str>, into: Option<&str>) -> Result<InductiveRule> {
@@ -57,7 +69,8 @@ fn effect(on: Option<&str>, into: Option<&str>) -> Result<InductiveRule> {
                 "assert": { "with": { "title": text("doc/title", None) } },
                 "where": { "this": var("this"), "title": var("seen") }
             }
-        ]
+        ],
+        "unless": guard("seen", text("log/seen", into.or(Some(PRIMARY))))
     }))?;
     Ok(rule.labeled(Label {
         trigger: Some("cmd/done".into()),

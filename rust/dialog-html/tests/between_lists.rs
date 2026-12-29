@@ -182,16 +182,16 @@ const SELECT: &str = "(select (?p :z/view {:html ?view}))";
 /// A page with three relations to items, and an item's text, notes and
 /// the items under it.
 const CLAIMS: &str = r#"
-    (claim (:z/title text) :xyz.z/title)
-    (claim (:z/open* entity) {:the :xyz.z/open :cardinality :many})
-    (claim (:z/done* entity) {:the :xyz.z/done :cardinality :many})
-    (claim (:z/late* entity) {:the :xyz.z/late :cardinality :many})
-    (claim (:z/text text) :xyz.z/text)
-    (claim (:z/note* text) {:the :xyz.z/note :cardinality :many})
-    (claim (:z/part* entity) {:the :xyz.z/part :cardinality :many})
-    (claim (:z/view {:html any}) :xyz.z/view)
-    (claim (:z/finish {:item entity}) :xyz.z/finish)
-    (claim (:z/reopen {:item entity :said text}) :xyz.z/reopen)
+    (concept :z/title :the xyz.z/title :as text)
+    (concept :z/open :the xyz.z/open :as entity)
+    (concept :z/done :the xyz.z/done :as entity)
+    (concept :z/late :the xyz.z/late :as entity)
+    (concept :z/text :the xyz.z/text :as text)
+    (concept :z/note :the xyz.z/note :as text)
+    (concept :z/part :the xyz.z/part :as entity)
+    (concept :z/view :the xyz.z/view :as {:html any})
+    (concept :z/finish :the xyz.z/finish :as {:item entity})
+    (concept :z/reopen :the xyz.z/reopen :as {:item entity :said text})
 "#;
 
 /// The view of the issue: two lists of one tag, whose text the lists
@@ -199,8 +199,8 @@ const CLAIMS: &str = r#"
 const PLAIN: &str = r#"
     (view/html (?p :z/view ?view)
       (?p :z/title _) (?p :z/open* ?a) (?p :z/done* ?b)
-      (?view = [:main [:ul ... #{[:li {:of ?a} "open"]}]
-                      [:ol ... #{[:li {:of ?b} "done"]}]]))"#;
+      (?view = [:main [:ul ... (distinct [:li {:of ?a} "open"])]
+                      [:ol ... (distinct [:li {:of ?b} "done"])]]))"#;
 
 /// Lists that differ in everything: the tag, the attributes, whether an
 /// event is bound and what it posts, and the lists inside a row.
@@ -211,11 +211,11 @@ const UNLIKE: &str = r#"
       (?p :z/done* ?b) (?b :z/text ?bt)
       (?p :z/late* ?c) (?c :z/note* ?m)
       (?view = [:main
-        [:ul ... #{[:li {:title ?at :onclick (:z/finish! {:item ?a})} ?at
-                     [:ul ... #{[:li ?n]}]]}]
-        [:div ... #{[:p {:lang "en" :of ?b
-                         :onclick (:z/reopen! {:item ?b :said .target.value})} "done " ?bt]}]
-        [:ol ... #{[:li {:of ?c} [:b "late"] [:ol ... #{[:i ?m]}]]}]]))"#;
+        [:ul ... (distinct [:li {:title ?at :onclick (:z/finish! {:item ?a})} ?at
+                     [:ul ... (distinct [:li ?n])]])]
+        [:div ... (distinct [:p {:lang "en" :of ?b
+                         :onclick (:z/reopen! {:item ?b :said .target.value})} "done " ?bt])]
+        [:ol ... (distinct [:li {:of ?c} [:b "late"] [:ol ... (distinct [:i ?m])]])]]))"#;
 
 /// A list inside a row, and one beside that row's list: an item goes from
 /// one depth to another, and between the rows of one repeat.
@@ -225,10 +225,10 @@ const NESTED: &str = r#"
       (?p :z/open* ?a) (?a :z/part* ?q) (?a :z/late* ?r)
       (?p :z/done* ?b)
       (?view = [:main
-        [:ul ... #{[:li {:of ?a}
-                     [:ul ... #{[:li {:onclick (:z/finish! {:item ?q})} "part"]}]
-                     [:div ... #{[:p {:of ?r} "late"]}]]}]
-        [:ol ... #{[:li {:of ?b} "done"]}]]))"#;
+        [:ul ... (distinct [:li {:of ?a}
+                     [:ul ... (distinct [:li {:onclick (:z/finish! {:item ?q})} "part"])]
+                     [:div ... (distinct [:p {:of ?r} "late"])]])]
+        [:ol ... (distinct [:li {:of ?b} "done"])]]))"#;
 
 /// The case of the issue: the item is drawn as the second list draws it,
 /// and as nothing of the first.
@@ -305,6 +305,70 @@ async fn it_gives_an_item_the_events_and_lists_of_the_list_it_enters() -> Result
         vec!["z/finish!".into()],
     ];
     assert_eq!(seen, expected);
+    Ok(())
+}
+
+/// An event of a row of a list in a list posts a value that may be missing
+/// where there is one, and is there without it where there is none, whether or
+/// not the row shows the value too.
+#[dialog_common::test]
+async fn it_posts_a_value_that_may_be_missing_from_a_list_in_a_list() -> Result<()> {
+    for (row, bare, noted) in [
+        (
+            "[:li {:onclick (:z/tell! {:item ?q :said ?s})} \"part\"]",
+            "<li onclick>part</li>",
+            "<li onclick>part</li>",
+        ),
+        (
+            "[:li {:onclick (:z/tell! {:item ?q :said ?s})} \"part\" [:b ?s]]",
+            "<li onclick>part</li>",
+            "<li onclick>part<b>late</b></li>",
+        ),
+    ] {
+        let mut notebook = Notebook::open().await?;
+        write(&mut notebook, CLAIMS).await?;
+        write(
+            &mut notebook,
+            &format!(
+                "(concept :z/tell :the xyz.z/tell :as {{:item entity :said (option text)}})
+                 (view/html (?p :z/view ?view)
+                   (?p :z/title _) (?p :z/open* ?a) (?a :z/part* ?q)
+                   (?q :z/text (option ?s))
+                   (?view = [:main ... (distinct [:ul {{:of ?a}} ... (distinct {row})])]))"
+            ),
+        )
+        .await?;
+        write(
+            &mut notebook,
+            r#"(assert (page:1 :z/title "Home" :z/open* e:1)) (assert (e:1 :z/part* e:5))"#,
+        )
+        .await?;
+        let mut live = notebook.page(SELECT, Page::default()).await?;
+        for (change, drawn, said) in [
+            ("", bare, "(:z/tell! {:item e:5})"),
+            (
+                r#"(assert (e:5 :z/text "late"))"#,
+                noted,
+                r#"(:z/tell! {:item e:5 :said "late"})"#,
+            ),
+            (
+                r#"(retract (e:5 :z/text "late"))"#,
+                bare,
+                "(:z/tell! {:item e:5})",
+            ),
+        ] {
+            if !change.is_empty() {
+                write(&mut notebook, change).await?;
+            }
+            frame(&mut notebook, &mut live).await?;
+            let (html, posted) = held(&live)?;
+            assert_eq!(html, format!("<main><ul of=\"e:1\">{drawn}</ul></main>"));
+            let [command] = posted.as_slice() else {
+                anyhow::bail!("one event: {posted:?}");
+            };
+            assert_eq!(command.text()?, said, "{change}");
+        }
+    }
     Ok(())
 }
 

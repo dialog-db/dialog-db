@@ -18,19 +18,19 @@ mod session;
 use session::Notebook;
 
 const CLAIMS: &str = r#"
-(claim (:src/n natural) :xyz.src/n)
-(claim (:src/i integer) :xyz.src/i)
-(claim (:src/f float) :xyz.src/f)
-(claim (:src/any any) :xyz.src/any)
-(claim (:src/t text) :xyz.src/t)
-(claim (:src/e entity) :xyz.src/e)
-(claim (:src/m* natural) :xyz.src/m)
-(claim (:dst/fs* float) :xyz.dst/fs)
-(claim (:dst/n natural) :xyz.dst/n)
-(claim (:dst/i integer) :xyz.dst/i)
-(claim (:dst/f float) :xyz.dst/f)
-(claim (:dst/f2 float) :xyz.dst/f2)
-(claim (:dst/any any) :xyz.dst/any)"#;
+(concept :src/n :the xyz.src/n :as natural)
+(concept :src/i :the xyz.src/i :as integer)
+(concept :src/f :the xyz.src/f :as float)
+(concept :src/any :the xyz.src/any :as any)
+(concept :src/t :the xyz.src/t :as text)
+(concept :src/e :the xyz.src/e :as entity)
+(concept :src/m :the xyz.src/m :as natural)
+(concept :dst/fs :the xyz.dst/fs :as float)
+(concept :dst/n :the xyz.dst/n :as natural)
+(concept :dst/i :the xyz.dst/i :as integer)
+(concept :dst/f :the xyz.dst/f :as float)
+(concept :dst/f2 :the xyz.dst/f2 :as float)
+(concept :dst/any :the xyz.dst/any :as any)"#;
 
 /// The refusals of `document` checked after [`CLAIMS`].
 fn refusals(document: &str) -> Vec<Error> {
@@ -72,7 +72,7 @@ async fn it_divides_as_floats_whatever_the_operands() -> Result<()> {
         "(?p :src/any ?x) ({:of ?x :by 2.0} math-quotient ?r)",
     ] {
         for rule in [
-            format!("(deduce (?p :dst/f ?r) {premises})"),
+            format!("(rule (deduce (?p :dst/f ?r)) {premises})"),
             format!(
                 "(induce {{:when   #{{{premises}}}
                               :assert #{{(?p :dst/any ?r)}}}})"
@@ -101,7 +101,7 @@ async fn it_divides_as_floats_whatever_the_operands() -> Result<()> {
     ] {
         for (rule, read) in [
             (
-                format!("(deduce (?p :dst/f ?r) {premises})"),
+                format!("(rule (deduce (?p :dst/f ?r)) {premises})"),
                 "(select (?p :dst/f ?v))",
             ),
             (
@@ -130,7 +130,7 @@ async fn it_divides_as_floats_whatever_the_operands() -> Result<()> {
 async fn it_refuses_a_quotient_into_a_natural_or_an_integer_field() -> Result<()> {
     for (rule, declared, read) in [
         (
-            "(deduce (?p :dst/n ?r) (?p :src/n ?x) ({:of ?x :by 2} math-quotient ?r))",
+            "(rule (deduce (?p :dst/n ?r)) (?p :src/n ?x) ({:of ?x :by 2} math-quotient ?r))",
             "natural",
             "(select (?p :dst/n ?v))",
         ),
@@ -171,7 +171,7 @@ async fn it_refuses_a_quotient_into_a_natural_or_an_integer_field() -> Result<()
 /// of `-7 / 2` is `-4`.
 #[dialog_common::test]
 async fn it_divides_whole_numbers_by_the_floor_of_the_quotient() -> Result<()> {
-    let rule = "(deduce (?p :dst/i ?r) (?p :src/i ?x) ({:of ?x :by 2} math-quotient ?q) \
+    let rule = "(rule (deduce (?p :dst/i ?r)) (?p :src/i ?x) ({:of ?x :by 2} math-quotient ?q) \
                 (?q math-floor ?r))";
     assert!(refusals(rule).is_empty(), "{:?}", refusals(rule));
     for (value, floor) in [(7, 3), (-7, -4)] {
@@ -188,8 +188,8 @@ async fn it_divides_whole_numbers_by_the_floor_of_the_quotient() -> Result<()> {
 #[dialog_common::test]
 async fn it_keeps_a_quotient_concluded_into_a_float_field() -> Result<()> {
     let mut notebook = notebook(&[
-        "(claim (:wide/f float) :xyz.dst/f2)",
-        "(deduce (?p :dst/f2 ?r) (?p :src/n ?x) ({:of ?x :by 3} math-quotient ?r))",
+        "(concept :wide/f :the xyz.dst/f2 :as float)",
+        "(rule (deduce (?p :dst/f2 ?r)) (?p :src/n ?x) ({:of ?x :by 3} math-quotient ?r))",
         "(assert (e:1 :src/n 1))",
     ])
     .await?;
@@ -217,7 +217,7 @@ async fn it_keeps_a_quotient_concluded_into_a_float_field() -> Result<()> {
 async fn it_answers_nothing_of_a_division_by_an_integer_zero() -> Result<()> {
     for by in ["n", "i"] {
         let rule = format!(
-            "(deduce (?p :dst/any ?r) (?p :src/n ?x) (?p :src/e ?d) (?d :src/{by} ?y) \
+            "(rule (deduce (?p :dst/any ?r)) (?p :src/n ?x) (?p :src/e ?d) (?d :src/{by} ?y) \
              ({{:of ?x :by ?y}} math-quotient ?r))"
         );
         let zero =
@@ -243,22 +243,22 @@ async fn it_answers_nothing_of_a_division_by_an_integer_zero() -> Result<()> {
 async fn it_refuses_a_quotient_of_a_layer_or_of_what_is_no_number() -> Result<()> {
     for (rule, variable, bound) in [
         (
-            "(deduce (?p :dst/fs* ?r) (?p :src/m* ?x :in ?l) ({:of ?l :by 2} math-quotient ?r))",
+            "(rule (deduce (?p :dst/fs* ?r)) (?p :src/m* ?x :in ?l) ({:of ?l :by 2} math-quotient ?r))",
             "?l",
             "entity",
         ),
         (
-            "(deduce (?p :dst/fs* ?r) (?p :src/m* ?x :in ?l) ({:of 2 :by ?l} math-quotient ?r))",
+            "(rule (deduce (?p :dst/fs* ?r)) (?p :src/m* ?x :in ?l) ({:of 2 :by ?l} math-quotient ?r))",
             "?l",
             "entity",
         ),
         (
-            "(deduce (?p :dst/f ?r) (?p :src/t ?t) ({:of ?t :by 2} math-quotient ?r))",
+            "(rule (deduce (?p :dst/f ?r)) (?p :src/t ?t) ({:of ?t :by 2} math-quotient ?r))",
             "?t",
             "text",
         ),
         (
-            "(deduce (?p :dst/f ?r) (?p :src/e ?e) ({:of 2 :by ?e} math-quotient ?r))",
+            "(rule (deduce (?p :dst/f ?r)) (?p :src/e ?e) ({:of 2 :by ?e} math-quotient ?r))",
             "?e",
             "entity",
         ),
@@ -287,6 +287,167 @@ async fn it_refuses_a_quotient_of_a_layer_or_of_what_is_no_number() -> Result<()
         for read in ["(select (?p :dst/fs* ?v))", "(select (?p :dst/f ?v))"] {
             let (rows, _) = notebook.submit(read).await?;
             assert!(rows.is_empty(), "{rule} wrote {rows:?}");
+        }
+    }
+    Ok(())
+}
+
+/// The least and the greatest whole number of each sign about the last a
+/// float holds all of, 2^53, and the ends of 64 bits.
+const WHOLE: [i128; 13] = [
+    7,
+    -7,
+    9_007_199_254_740_991,
+    9_007_199_254_740_992,
+    9_007_199_254_740_993,
+    -9_007_199_254_740_991,
+    -9_007_199_254_740_992,
+    -9_007_199_254_740_993,
+    9_223_372_036_854_775_807,
+    -9_223_372_036_854_775_807,
+    9_223_372_036_854_775_808,
+    -9_223_372_036_854_775_808,
+    18_446_744_073_709_551_615,
+];
+
+/// A whole number that no float holds exactly divides, and is divided, as the
+/// float nearest it (#2154): the quotient has a result, whichever way the
+/// rule is written. It had none, and its row was gone.
+#[dialog_common::test]
+async fn it_divides_a_whole_number_no_float_holds_as_the_nearest() -> Result<()> {
+    for number in WHOLE {
+        let field = if number < 0 { ":src/i" } else { ":src/n" };
+        let near = number as f64;
+        for (formula, quotient) in [
+            ("{:of ?x :by 1}", near),
+            ("{:of ?x :by 2}", near / 2.0),
+            ("{:of 1 :by ?x}", 1.0 / near),
+            ("{:of ?x :by ?x}", 1.0),
+            (&format!("{{:of {number} :by 1}}"), near),
+        ] {
+            let premises = format!("(?p {field} ?x) ({formula} math-quotient ?r)");
+            for rule in [
+                format!("(rule (deduce (?p :dst/f ?r)) {premises})"),
+                format!("(deduce {{:when #{{{premises}}} :assert #{{(?p :dst/f ?r)}}}})"),
+            ] {
+                let fact = format!("(assert (e:1 {field} {number}))");
+                let mut notebook = notebook(&[&rule, &fact]).await?;
+                let (rows, _) = notebook.submit("(select (?p :dst/f ?v))").await?;
+                let answered: Vec<f64> = rows
+                    .iter()
+                    .filter_map(|row| {
+                        row.trim_end_matches(')')
+                            .split(' ')
+                            .next_back()?
+                            .parse()
+                            .ok()
+                    })
+                    .collect();
+                assert_eq!(answered, [quotient], "{rule} over {number}: {rows:?}");
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Under `unless` a quotient leaves out the rows it holds of and no other
+/// (#2154): a rule and the one with the opposite premise part the numbers.
+#[dialog_common::test]
+async fn it_keeps_under_unless_what_a_quotient_does_not_hold_of() -> Result<()> {
+    for field in [":src/n", ":src/i"] {
+        let numbers: Vec<i128> = WHOLE
+            .into_iter()
+            .filter(|number| match field {
+                ":src/i" => i64::try_from(*number).is_ok(),
+                _ => *number >= 0,
+            })
+            .collect();
+        let facts: String = numbers
+            .iter()
+            .map(|number| {
+                format!(
+                    "(assert (e:{} {field} {number}))",
+                    number.unsigned_abs() as i128 + i128::from(*number < 0) * (1 << 100)
+                )
+            })
+            .collect();
+        for quotient in [
+            "({:of ?x :by 1} math-quotient 7)",
+            "({:of ?x :by 1} math-quotient 9007199254740992.0)",
+            "({:of ?x :by 1} math-quotient 5.5)",
+            "({:of 1 :by ?x} math-quotient 5)",
+            "({:of ?x :by ?x} math-quotient 1)",
+        ] {
+            let found = format!(
+                "(deduce {{:when #{{(?p {field} ?x) {quotient}}} :assert #{{(?p :dst/any ?x)}}}})"
+            );
+            let kept = format!(
+                "(deduce {{:when #{{(?p {field} ?x) (unless {quotient})}} :assert #{{(?p :dst/any ?x)}}}})"
+            );
+            let mut rows = Vec::new();
+            for rule in [&found, &kept] {
+                let mut notebook = notebook(&[rule, &facts]).await?;
+                rows.extend(notebook.submit("(select (?p :dst/any ?v))").await?.0);
+            }
+            rows.sort();
+            let every = {
+                let mut notebook = notebook(&[&facts]).await?;
+                let read = format!("(select (?p {field} ?v))");
+                let mut every = notebook.submit(&read).await?.0;
+                for row in &mut every {
+                    *row = row.replace(field, ":dst/any");
+                }
+                every.sort();
+                every
+            };
+            assert_eq!(rows, every, "{field} {quotient}");
+        }
+    }
+    Ok(())
+}
+
+/// The nearest float is what the quotient takes in, and nothing else (#1120):
+/// a variable that is its operand and is also joined, compared, tied or read under
+/// `unless` is the whole number itself there, in every order of the premises.
+#[dialog_common::test]
+async fn it_joins_the_operand_of_a_quotient_as_the_number_it_is() -> Result<()> {
+    let facts = "(assert (e:1 :src/n 9007199254740993)) (assert (e:1 :src/f 9007199254740992.0)) \
+                 (assert (e:2 :src/n 9007199254740992)) (assert (e:2 :src/f 9007199254740992.0)) \
+                 (assert (e:1 :src/any 9007199254740992.0)) \
+                 (assert (e:2 :src/any 9007199254740992.0)) \
+                 (assert (e:1 :src/m* 9007199254740992)) (assert (e:2 :src/m* 9007199254740992))";
+    for (beside, subjects) in [
+        ("(?p :src/f ?y) (?x >= ?y) (?x <= ?y)", &["e:2"][..]),
+        ("(?p :src/f ?y) (?x > ?y)", &["e:1"]),
+        ("(?p :src/f ?y) (unless (?x > ?y))", &["e:2"]),
+        ("(?x > 9007199254740992.0)", &["e:1"]),
+        ("(unless (?p :src/any ?x))", &["e:1"]),
+        ("(?p :src/m* ?x)", &["e:2"]),
+        ("(?x = 9007199254740993)", &["e:1"]),
+        ("(?x = 9007199254740992)", &["e:2"]),
+        ("(?p :src/f ?y) (unless (?x = ?y))", &["e:1"]),
+        ("(unless (?p :src/m* ?x))", &["e:1"]),
+        ("(unless (?x = 9007199254740992))", &["e:1"]),
+        ("(unless (?x = 9007199254740993))", &["e:2"]),
+        ("(?x > 9007199254740992)", &["e:1"]),
+    ] {
+        let read = "(?p :src/n ?x)";
+        let quotient = "({:of ?x :by 1} math-quotient ?r)";
+        for premises in [
+            [read, quotient, beside],
+            [beside, quotient, read],
+            [quotient, beside, read],
+        ] {
+            let premises = premises.join(" ");
+            let rule = format!("(deduce {{:when #{{{premises}}} :assert #{{(?p :dst/f ?r)}}}})");
+            let mut notebook = notebook(&[&rule, facts]).await?;
+            let (mut rows, _) = notebook.submit("(select (?p :dst/f ?v))").await?;
+            rows.sort();
+            let found: Vec<&str> = rows
+                .iter()
+                .filter_map(|row| row.trim_start_matches('(').split(' ').next())
+                .collect();
+            assert_eq!(found, subjects, "{premises}: {rows:?}");
         }
     }
     Ok(())

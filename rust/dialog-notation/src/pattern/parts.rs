@@ -24,7 +24,7 @@ use dialog_query::{
 use std::cell::RefCell;
 use std::collections::HashMap;
 
-use super::{dots, field_name, rank, rest_of};
+use super::{as_written, dots, rank, rest_of};
 use crate::syntax::Syntax;
 use dialog_corpus::Value;
 
@@ -209,6 +209,9 @@ fn ordered(wanted: &[&Syntax]) -> Result<Vec<usize>, SetPatternError> {
 
 /// Whether `pattern` holds a variable or a blank, at any depth.
 fn holds_variable(pattern: &Syntax) -> bool {
+    if as_written(pattern).is_some() {
+        return false;
+    }
     match pattern {
         Syntax::Variable(_) | Syntax::Blank => true,
         Syntax::Constant(_) | Syntax::Reference(_) => false,
@@ -323,6 +326,9 @@ impl Shape {
     }
 
     fn of(&mut self, pattern: &Syntax) -> Pattern {
+        if let Some(Ok(value)) = as_written(pattern).map(Syntax::value) {
+            return Pattern::Term(Term::Constant(value));
+        }
         match pattern {
             Syntax::Variable(name) => Pattern::Term(Term::var(name.as_str())),
             Syntax::Blank => Pattern::Term(Term::blank()),
@@ -384,30 +390,8 @@ impl Shape {
             }
             Syntax::Application(operator, operand) => {
                 let operator = self.of(operator);
-                // A call of one struct of field names takes a call's
-                // named parts as well as its one part.
-                if is_struct_call(pattern) {
-                    let untold = self.untold();
-                    return Self::tagged("(", [operator, untold]);
-                }
-                let items = self.sequence(&operand.items);
-                // The first rest that is a variable or `_` takes the
-                // named parts the pattern does not name.
-                let open = operand
-                    .items
-                    .iter()
-                    .filter_map(rest_of)
-                    .any(|rest| matches!(rest, Syntax::Variable(_) | Syntax::Blank));
-                let named = operand
-                    .terms
-                    .iter()
-                    .map(|(label, value)| (Value::String(label.clone()), value))
-                    .collect();
-                let named = match self.keyed(named, open) {
-                    Some(named) => named,
-                    None => self.untold(),
-                };
-                Self::tagged("(", [operator, items, named])
+                let items = self.sequence(&operand.parts());
+                Self::tagged("(", [operator, items])
             }
         }
     }
@@ -437,7 +421,7 @@ impl Shape {
         Pattern::List(ListPattern::tuple(before).with_each(each).with_after(after))
     }
 
-    /// The named parts of a call, or the entries of a map: each key
+    /// The fields of a call, or the entries of a map: each key
     /// with what it holds, where `(option ?x)` is a member that may be
     /// absent. `None` where a part that may be absent is more than a
     /// variable, which no pattern of the engine says.
@@ -477,23 +461,6 @@ fn is_entry(repeated: &Syntax) -> bool {
         }
         _ => false,
     }
-}
-
-/// Whether `pattern` is a call of one struct of field names
-/// ([`super::struct_call`]).
-fn is_struct_call(pattern: &Syntax) -> bool {
-    let Syntax::Application(_, operand) = pattern else {
-        return false;
-    };
-    let ([fields @ Syntax::Map(entries)], true) =
-        (operand.items.as_slice(), operand.terms.is_empty())
-    else {
-        return false;
-    };
-    !crate::select::is_set(fields)
-        && entries
-            .iter()
-            .all(|(key, _)| field_name(key).is_some_and(|name| !name.is_empty()))
 }
 
 #[cfg(test)]

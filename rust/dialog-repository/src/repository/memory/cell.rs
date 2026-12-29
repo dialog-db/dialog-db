@@ -99,6 +99,10 @@ pub struct Cache<T, Codec: Clone = CborEncoder> {
     /// as their answers tell it. Locked before `state`, which is written
     /// while it is held.
     pub order: Arc<Mutex<RequestOrder>>,
+    /// The cache that several cells of one name tell what the store
+    /// answered them, beside what each holds for itself. `None` for a cell
+    /// that tells no other.
+    pub told: Option<Arc<Cache<T, Codec>>>,
 }
 
 /// What a cell knows of the order its store applied its requests in.
@@ -185,15 +189,35 @@ impl RequestOrder {
 pub(super) struct Request<T, Codec: Clone> {
     cache: Cache<T, Codec>,
     began: u64,
+    /// When it began by the order of the cache this one tells.
+    told: Option<u64>,
 }
 
 impl<T, Codec: Clone> Request<T, Codec> {
+    /// This request as the cache told of it counts it: a request of its
+    /// own there, so the answers of all the cells that tell that cache are
+    /// put in the order the store applied them in.
+    fn told(&mut self) -> Option<Self> {
+        let cache = self.cache.told.as_deref()?.clone();
+        let began = self.told.take()?;
+        Some(Self {
+            cache,
+            began,
+            told: None,
+        })
+    }
+}
+
+impl<T: Clone, Codec: Clone> Request<T, Codec> {
     /// The store answered a read with `edition`, `None` for an empty cell.
     ///
     /// Not held when a write replaced it while the read was out, or when
     /// the cache holds the answer of a request begun after this one: what
     /// is held is then as new as anything this read is asked for.
-    pub(super) fn read(self, edition: Option<Edition<T>>) {
+    pub(super) fn read(mut self, edition: Option<Edition<T>>) {
+        if let Some(told) = self.told() {
+            told.read(edition.clone());
+        }
         let mut order = self.cache.order.lock();
         let found = edition.as_ref().map(|edition| &edition.version);
         let replaced = (order.landed.iter())
@@ -212,7 +236,10 @@ impl<T, Codec: Clone> Request<T, Codec> {
     /// put, or put again what this one replaced, since that one came
     /// after. Nor when the cache holds what a request begun after this one
     /// found, unless that is the version this one replaced.
-    pub(super) fn landed(self, from: Option<Version>, edition: Option<Edition<T>>) {
+    pub(super) fn landed(mut self, from: Option<Version>, edition: Option<Edition<T>>) {
+        if let Some(told) = self.told() {
+            told.landed(from.clone(), edition.clone());
+        }
         let mut order = self.cache.order.lock();
         let mut state = self.cache.state.write();
         let to = edition.as_ref().map(|edition| edition.version.clone());
@@ -239,6 +266,7 @@ impl<T, Codec: Clone> Request<T, Codec> {
 
 impl<T, Codec: Clone> Drop for Request<T, Codec> {
     fn drop(&mut self) {
+        drop(self.told());
         self.cache.order.lock().end(self.began);
     }
 }
@@ -247,8 +275,10 @@ impl<T, Codec: Clone> Cache<T, Codec> {
     /// A request about to be made of the store this caches a cell of.
     pub(super) fn request(&self) -> Request<T, Codec> {
         let began = self.order.lock().begin();
+        let told = self.told.as_ref().map(|told| told.order.lock().begin());
         Request {
             began,
+            told,
             cache: self.clone(),
         }
     }
@@ -272,6 +302,19 @@ impl<T, Codec: Clone> Clone for Cache<T, Codec> {
             codec: self.codec.clone(),
             state: Arc::clone(&self.state),
             order: Arc::clone(&self.order),
+            told: self.told.clone(),
+        }
+    }
+}
+
+impl<T> Default for Cache<T> {
+    /// A cache holding nothing, that tells no other.
+    fn default() -> Self {
+        Self {
+            codec: CborEncoder,
+            state: SharedState::default(),
+            order: Arc::default(),
+            told: None,
         }
     }
 }
@@ -296,6 +339,12 @@ impl<T: Clone, Codec: Clone> Cache<T, Codec> {
             .read()
             .as_ref()
             .map(|o| o.edition.version.clone())
+    }
+
+    /// Whether the cached edition is at `version` (`None`: nothing cached),
+    /// asked without cloning either.
+    pub(crate) fn is_at(&self, version: Option<&Version>) -> bool {
+        self.state.read().as_ref().map(|o| &o.edition.version) == version
     }
 
     /// Update the cache with a new edition, observed now.
@@ -351,18 +400,25 @@ where
         edition: Option<memory::Edition<Vec<u8>>>,
         check: fn(&T) -> Result<(), ResolveError>,
     ) -> Result<(), ResolveError> {
-        request.read(match edition {
-            None => None,
-            Some(raw) => {
-                let content = self.decode(&raw.content).await?;
-                check(&content)?;
-                Some(memory::Edition {
-                    content,
-                    version: raw.version,
-                })
-            }
-        });
+        request.read(self.accept(edition, check).await?);
         Ok(())
+    }
+
+    /// `edition` decoded, where `check` accepts its content.
+    pub(super) async fn accept(
+        &self,
+        edition: Option<memory::Edition<Vec<u8>>>,
+        check: fn(&T) -> Result<(), ResolveError>,
+    ) -> Result<Option<Edition<T>>, ResolveError> {
+        let Some(raw) = edition else {
+            return Ok(None);
+        };
+        let content = self.decode(&raw.content).await?;
+        check(&content)?;
+        Ok(Some(memory::Edition {
+            content,
+            version: raw.version,
+        }))
     }
 }
 
@@ -419,12 +475,21 @@ impl<T> From<CellScope> for Cell<T> {
     fn from(capability: CellScope) -> Self {
         Self {
             capability,
-            cache: Cache {
-                codec: CborEncoder,
-                state: SharedState::default(),
-                order: Arc::default(),
-            },
+            cache: Cache::default(),
         }
+    }
+}
+
+impl<T> Cell<T> {
+    /// This cell, telling `cache` too what the store answers it.
+    ///
+    /// For what several cells of one name learn between them: each keeps
+    /// what it was itself last answered, and `cache` holds the newest any
+    /// of them was. A cell that is dropped, or was answered long ago,
+    /// takes nothing from it.
+    pub(crate) fn telling(mut self, cache: &Arc<Cache<T>>) -> Self {
+        self.cache.told = Some(cache.clone());
+        self
     }
 }
 
@@ -456,7 +521,7 @@ where
     /// Whether the cached edition is at `version` (`None`: nothing cached),
     /// asked without cloning either.
     pub fn is_at(&self, version: Option<&memory::Version>) -> bool {
-        self.cache.state.read().as_ref().map(|o| &o.edition.version) == version
+        self.cache.is_at(version)
     }
 
     /// The version of the cached edition, without cloning its content.
@@ -621,6 +686,22 @@ where
     where
         Env: dialog_capability::Provider<memory::Publish>,
     {
+        self.publish_as(content, env, |landed| landed()).await
+    }
+
+    /// [`publish`](Self::publish), with `show` called once the store has
+    /// taken the content, and not at all where it refuses it. What it is
+    /// given moves the shared cache, and it must call that: it decides what
+    /// else changes beside it, before any other reader looks.
+    pub(crate) async fn publish_as<Env, R>(
+        self,
+        content: T,
+        env: &Env,
+        show: impl FnOnce(&mut dyn FnMut()) -> R,
+    ) -> Result<R, PublishError>
+    where
+        Env: dialog_capability::Provider<memory::Publish>,
+    {
         let bytes = self.cell.cache.encode(&content).await?;
         let request = self.cell.cache.request();
         let version = self
@@ -629,8 +710,12 @@ where
             .publish(bytes, self.expected.clone())
             .perform(env)
             .await?;
-        request.landed(self.expected, Some(Edition { content, version }));
-        Ok(())
+        let mut landed = Some((request, self.expected, Edition { content, version }));
+        Ok(show(&mut || {
+            if let Some((request, expected, edition)) = landed.take() {
+                request.landed(expected, Some(edition));
+            }
+        }))
     }
 }
 

@@ -20,36 +20,39 @@ mod session;
 use session::Notebook;
 
 const CLAIMED: &str = "
-    (claim (:z/title text) :app.z/title)
-    (claim (:z/log {text entity}) :app.z.log)
-    (claim (:z/n integer) :app.z/n)
-    (claim (:z/measure* any) :app.z/measure)
-    (claim (:z/on entity) :app.z/on)
-    (claim (:z/entries natural) :app.z/entries)
-    (claim (:z/view {:html any}) :app.z/view)
-    (deduce (?p :z/entries (count ?m)) (?p :z/log {?k ?m}))
-    (concept (?p :z/top {:n (max ?n)}) (?p :z/title _) (?p :z/log {?k ?m}) (?m :z/n ?n))";
+    (concept :z/title :the app.z/title :as text)
+    (concept :z/log :the app.z.log :as {text entity})
+    (concept :z/n :the app.z/n :as integer)
+    (concept :z/measure :the app.z/measure :as any)
+    (concept :z/on :the app.z/on :as entity)
+    (concept :z/entries :the app.z/entries :as natural)
+    (concept :z/view :the app.z/view :as {:html any})
+    (rule (deduce (?p :z/entries (count ?m))) (?p :z/log {?k ?m}))
+    (concept :z/top :the app.z/top :as {:n any})
+    (rule (deduce (?p :z/top {:n (max ?n)})) (?p :z/title _) (?p :z/log {?k ?m}) (?m :z/n ?n))";
 
 /// Views of a page that read its log without the key.
-const VIEWS: [&str; 7] = [
+const VIEWS: [&str; 8] = [
     // The entries, and their count.
     "(?p :z/title _) (?p :z/log {?k ?m})
-     (?v = [:main [:p (count ?m)] [:ul ... #{[:li {:of ?m}]}]])",
+     (?v = [:main [:p (count ?m)] [:ul ... (distinct [:li {:of ?m}])]])",
     // The entries alone.
-    "(?p :z/title _) (?p :z/log {?k ?m}) (?v = [:ul ... #{[:li {:of ?m}]}])",
+    "(?p :z/title _) (?p :z/log {?k ?m}) (?v = [:ul ... (distinct [:li {:of ?m}])])",
     // What each entry says.
     "(?p :z/title _) (?p :z/log {?k ?m}) (?m :z/n ?n)
-     (?v = [:ul ... #{[:li ?n]}])",
+     (?v = [:ul ... (distinct [:li ?n])])",
     // A list in each row of a list.
     "(?p :z/title _) (?p :z/log {?k ?m}) (?m :z/log {?j ?o})
-     (?v = [:ul ... #{[:li {:of ?m} ... #{[:b {:of ?o}]}]}])",
+     (?v = [:ul ... (distinct [:li {:of ?m} ... (distinct [:b {:of ?o}])])])",
     // The keys, counted.
     "(?p :z/title _) (?p :z/log {?k ?m}) (?v = [:p (count ?k)])",
     // The keys counted, beside the entities counted and listed.
     "(?p :z/title _) (?p :z/log {?k ?m}) (?p :z/log {?j ?o}) (?p :z/log {?i ?q})
-     (?v = [:main [:p (count ?k)] [:b (count ?o)] [:ul ... #{[:li {:of ?q}]}]])",
+     (?v = [:main [:p (count ?k)] [:b (count ?o)] [:ul ... (distinct [:li {:of ?q}])]])",
     // The key shown.
     "(?p :z/title _) (?p :z/log {?k ?m}) (?v = [:ul ... {?k [:li {:of ?m}]}])",
+    // The key shown, in a set.
+    "(?p :z/title _) (?p :z/log {?k ?m}) (?v = [:ul ... (distinct [:li {:of ?m} ?k])])",
 ];
 
 /// Selects of the same read: its rows, and folds of them.

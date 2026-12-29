@@ -21,6 +21,8 @@
 //!             |  {:domain :domain :name term}
 //!             |  {:domain :domain :name term :by :position}
 //! fold       ::= (count ?0) | (distinct ?0) | (list ?0 by ?1)
+//!             |  (max ?0 of?) | (max ?0 by ?1 of?)          and min
+//! of         ::= as shape                    of blanks and constants alone
 //! formula    ::= (shape name shape)          dialog/math-sum, dialog/coalesce, …
 //! constraint ::= (shape name shape)          dialog/=, dialog/<, dialog/<=,
 //!                                            dialog/>, dialog/>=, dialog/starts-with
@@ -174,8 +176,9 @@ impl PartialEq for Definition {
 pub struct Deduce {
     /// `:when`: what holds, and what does not.
     pub when: Vec<Member>,
-    /// `:assert`: what it concludes, at least one. A conclusion is in no
-    /// layer, so the layer of each is [`Layer::Unsaid`].
+    /// `:assert`: what it concludes, at least one, each in the layer it says.
+    /// One in the primary is said by [`Layer::Unsaid`] alone, and one in a
+    /// channel is no conclusion.
     pub assert: Vec<Write>,
     /// `:names`: what the names its templates write mean. Left out where there
     /// is none.
@@ -192,9 +195,9 @@ pub struct Induce {
     /// `:retract`: the facts it retracts. Left out where there is none. One
     /// of the two holds a fact.
     pub retract: Vec<Write>,
-    /// `:on`: of the relations its premises read, the one whose arrival fires
-    /// the rule.
-    pub on: Option<Relation>,
+    /// `:on`: of the relations its premises read, those whose arrival fires
+    /// the rule: one, or a set of several. Empty where it is not written.
+    pub on: Vec<Relation>,
 }
 
 /// A member of `:when`.
@@ -305,6 +308,20 @@ pub enum Fold {
         /// The position.
         by: Term,
     },
+    /// `(max ?0)`, `(min ?0)`, or `(max ?0 by ?1)`: the one of them that
+    /// ranks greatest, or least, by itself or by what stands after `by`.
+    Pick {
+        /// Whether the greatest stands, or the least.
+        greatest: bool,
+        /// Of what.
+        of: Term,
+        /// What each is ranked by, where not by itself.
+        by: Option<Term>,
+        /// What the one picked has to be, `as ([:low :mid] _)`, where the
+        /// relation does not hold every value: a shape that names no
+        /// variable.
+        fits: Option<Shape>,
+    },
 }
 
 impl Fold {
@@ -313,6 +330,7 @@ impl Fold {
         match self {
             Fold::Count(of) | Fold::Distinct(of) => vec![of],
             Fold::List { of, by } => vec![of, by],
+            Fold::Pick { of, by, .. } => [Some(of), by.as_ref()].into_iter().flatten().collect(),
         }
     }
 }
@@ -326,6 +344,22 @@ pub enum Layer {
     Unsaid,
     /// The layer a variable is bound to.
     Variable(String),
+}
+
+impl Layer {
+    /// Whether a write says its layer so: of an `induce` (`layered`), any
+    /// said, and of a `deduce` any but a channel, the primary by `_`.
+    fn is_written(&self, layered: bool) -> bool {
+        match self {
+            Layer::Unsaid => !layered,
+            Layer::Variable(_) => true,
+            Layer::Named(layer) => {
+                layered
+                    || !(*layer == dialog_corpus::memory_layer()
+                        || dialog_corpus::is_channel(layer))
+            }
+        }
+    }
 }
 
 /// Which of the values of an entity's relation a read takes, and how a write

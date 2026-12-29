@@ -1,3 +1,4 @@
+use super::archive::routes::Tracked;
 use super::memory::Cell;
 use crate::rules::SharedRuleCache;
 use crate::{CacheBudget, Ephemeral, RemoteFallback, ResolveError, Revision};
@@ -111,9 +112,14 @@ mod subscription;
 pub use subscription::*;
 
 mod set_upstream;
+
+pub(crate) mod shown;
 pub use set_upstream::*;
+use shown::Shown;
 
 pub(crate) mod transaction;
+
+mod twin;
 pub use transaction::*;
 
 pub(crate) mod upstream;
@@ -130,6 +136,10 @@ pub use upstream::*;
 ))]
 mod integration_tests;
 
+#[cfg(test)]
+mod absent_field_tests;
+#[cfg(test)]
+mod asked_cycle_tests;
 #[cfg(test)]
 mod attributes_tests;
 #[cfg(test)]
@@ -149,11 +159,19 @@ mod cold_number_join_tests;
 #[cfg(test)]
 mod cold_report_tests;
 #[cfg(test)]
+mod cold_retract_tests;
+#[cfg(test)]
+mod cold_scan_tests;
+#[cfg(test)]
 mod concept_layer_tests;
 #[cfg(test)]
 mod cycle_growth_tests;
 #[cfg(test)]
 mod cycle_pick_tests;
+#[cfg(test)]
+mod cycle_type_tests;
+#[cfg(test)]
+mod cycle_way_tests;
 #[cfg(test)]
 mod derived_optional_tests;
 #[cfg(test)]
@@ -181,7 +199,11 @@ mod first_fact_tests;
 #[cfg(test)]
 mod format_tests;
 #[cfg(test)]
+mod handles_tests;
+#[cfg(test)]
 mod head_type_tests;
+#[cfg(test)]
+mod import_tests;
 #[cfg(test)]
 mod isolation_tests;
 #[cfg(test)]
@@ -199,13 +221,19 @@ mod laid_refusal_tests;
 #[cfg(test)]
 mod last_across_layers_tests;
 #[cfg(test)]
+mod layer_rules_tests;
+#[cfg(test)]
 mod list_rule_tests;
+#[cfg(test)]
+mod live_recursion_tests;
 #[cfg(test)]
 mod log_tests;
 #[cfg(test)]
 mod long_recursion_tests;
 #[cfg(test)]
 mod long_rule_tests;
+#[cfg(test)]
+mod lookup_by_value_tests;
 #[cfg(test)]
 mod many_negated_tests;
 #[cfg(test)]
@@ -217,13 +245,19 @@ mod named_layer_tests;
 #[cfg(test)]
 pub(crate) mod nested_value_tests;
 #[cfg(test)]
+mod never_holds_tests;
+#[cfg(test)]
 mod one_relation_twice_tests;
 #[cfg(test)]
 mod optional_field_tests;
 #[cfg(test)]
 mod optional_layer_tests;
 #[cfg(test)]
+mod other_attribute_tests;
+#[cfg(test)]
 mod overlay_standing_tests;
+#[cfg(test)]
+mod own_field_tests;
 #[cfg(test)]
 mod paging_tests;
 #[cfg(test)]
@@ -312,6 +346,10 @@ mod supplied_tests;
 #[cfg(test)]
 mod syntax_rule_tests;
 #[cfg(test)]
+mod tied_beyond_floats_tests;
+#[cfg(test)]
+mod twin_tests;
+#[cfg(test)]
 mod typed_read_tests;
 #[cfg(test)]
 mod typed_recursion_tests;
@@ -325,6 +363,8 @@ mod unfit_value_tests;
 mod unmet_bounds_tests;
 #[cfg(test)]
 mod unparsed_key_tests;
+#[cfg(test)]
+mod unread_record_tests;
 #[cfg(test)]
 mod untriggered_effect_tests;
 #[cfg(test)]
@@ -395,6 +435,9 @@ pub struct Branch {
     /// the caches; every change mints an instant subscriptions
     /// maintain from. See [`Ephemeral`].
     overlay: Ephemeral,
+    /// What makes a write show in the head and in the memory layers at
+    /// once. See [`Shown`].
+    shown: Shown,
     /// Shared plan cache for the deductive rules resolved on this branch,
     /// keyed by content-addressed `(rule, adornment)`. Handed to each
     /// per-query `ConceptRules` assembly so a re-assembled rule set reuses
@@ -455,8 +498,8 @@ pub struct Branch {
     layer_metadata_cache: LayerMetadataMemo,
     /// Which address answered last, per peer, as the host's connection to
     /// it records it. Filled when the branch resolves its upstreams, and
-    /// shared by every clone, so a remote built from a route fails over
-    /// as the host's connection does rather than starting afresh.
+    /// shared by every handle of the branch, so a remote built from a route
+    /// fails over as the host's connection does rather than starting afresh.
     answers: Answers,
     /// Where the environment this branch was opened through hydrates its
     /// subject's blocks from: the branch registered there when it opened
@@ -490,15 +533,23 @@ pub(crate) fn readable_head(head: &Revision) -> Result<(), ResolveError> {
 /// it enters the cell, so no handle ever holds a refused head, and a read
 /// or commit through one later is refused again rather than reading the
 /// newer tree. Every resolve into a branch handle's head cell goes through
-/// here.
+/// here, and a write that waits for the head it finds lands with it
+/// ([`Shown::found`]).
 pub(crate) async fn resolve_readable<Env>(
     cell: &Cell<Revision>,
+    shown: &Shown,
     env: &Env,
 ) -> Result<(), ResolveError>
 where
     Env: Provider<memory::Resolve>,
 {
-    cell.resolve().perform_checked(env, readable_head).await
+    let show = |read: &mut dyn FnMut()| {
+        shown.found(|| {
+            read();
+            cell.content()
+        })
+    };
+    cell.resolve().perform_as(env, readable_head, show).await
 }
 
 /// The error a head this release does not read is refused with.
@@ -580,6 +631,8 @@ pub(crate) struct Writer {
     /// from the issuer alone that such a head is its own writer's doing;
     /// this record can.
     adopted: Mutex<Option<Version>>,
+    /// Where the branch's blocks come from, as any handle last learned it.
+    tracked: Tracked,
 }
 
 impl Writer {
@@ -587,7 +640,14 @@ impl Writer {
         Self {
             lock: AsyncMutex::new(()),
             adopted: Mutex::new(None),
+            tracked: Tracked::default(),
         }
+    }
+
+    /// Where the branch's blocks come from: one record for every handle,
+    /// told by each what its tracking cell is answered.
+    pub(crate) fn tracked(&self) -> &Tracked {
+        &self.tracked
     }
 
     /// The writer of the branch `key` names among `writers`, shared with
@@ -732,6 +792,11 @@ impl Branch {
         &self.overlay
     }
 
+    /// What a write is shown under, and a poll takes its state under.
+    pub(crate) fn shown(&self) -> &Shown {
+        &self.shown
+    }
+
     /// Returns the current revision of this branch, or `None` if the branch
     /// has no commits yet (equivalent to an orphan branch in git).
     pub fn revision(&self) -> Option<Revision> {
@@ -863,11 +928,6 @@ impl Branch {
         &self.routes
     }
 
-    /// Which address answered last, per peer, as this branch has connected.
-    pub(crate) fn answers(&self) -> &Answers {
-        &self.answers
-    }
-
     /// Every upstream, pulled from or pushed to.
     pub fn upstreams(&self) -> Upstreams {
         self.pulls()
@@ -912,7 +972,7 @@ impl Branch {
     where
         Env: Provider<memory::Resolve> + ConditionalSync,
     {
-        resolve_readable(&self.revision, env).await?;
+        resolve_readable(&self.revision, &self.shown, env).await?;
         self.tracking.resolve().perform(env).await?;
         self.bases.resolve().perform(env).await?;
         self.load_dropped();
@@ -930,7 +990,7 @@ impl Branch {
     where
         Env: Provider<memory::Resolve> + ConditionalSync,
     {
-        resolve_readable(&self.revision, env).await?;
+        resolve_readable(&self.revision, &self.shown, env).await?;
         self.bases.resolve().perform(env).await?;
         self.load_dropped();
         Ok(())
@@ -1010,7 +1070,11 @@ impl Branch {
 
     /// Import facts into this branch from the given importer.
     ///
-    /// Each fact read from the importer is committed as an assertion.
+    /// What [`export`](Self::export) wrote goes back in, rules and other
+    /// definitions among it. The file is not trusted: what a commit would not
+    /// take from an application, or not install as a rule, stays out, the rest
+    /// goes in as one commit, and [`ImportedFacts::left_out`] says what stayed
+    /// out and why.
     pub fn import<I: Importer>(&self, importer: I) -> Import<'_, I> {
         Import::new(self, importer)
     }

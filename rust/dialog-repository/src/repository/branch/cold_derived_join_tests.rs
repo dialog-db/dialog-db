@@ -77,8 +77,7 @@ async fn upstream(held: usize, layers: &[Entity]) -> Result<Upstream> {
 /// The rows a read of `made/both` answers, and the blocks of each round trip
 /// it takes a new replica of `upstream`, fetching ahead or not.
 async fn cold(upstream: &Upstream, layered: bool, ahead: bool) -> Result<(usize, Vec<usize>)> {
-    let (branch, env) = upstream.replica().await?;
-    let env = if ahead { env } else { env.on_demand() };
+    let (branch, env) = upstream.replica(ahead).await?;
     let read: Proposition = serde_json::from_value(reads("made/both", "a"))?;
     let query = PremiseQuery::new(vec![Premise::Assert(read)], ["x", "a"])?;
     let (rows, rounds) = if layered {
@@ -183,8 +182,7 @@ async fn it_asks_ahead_in_the_layer_it_reads_alone() -> Result<()> {
     for (the, limit) in [("made/a", 6), ("card/b", 7)] {
         let mut blocks = Vec::new();
         for ahead in [true, false] {
-            let (branch, env) = upstream.replica().await?;
-            let env = if ahead { env } else { env.on_demand() };
+            let (branch, env) = upstream.replica(ahead).await?;
             let premises = [in_primary("card/to", "x", "y"), in_primary(the, "y", "a")]
                 .into_iter()
                 .map(|read| Ok(Premise::Assert(serde_json::from_value(read)?)))

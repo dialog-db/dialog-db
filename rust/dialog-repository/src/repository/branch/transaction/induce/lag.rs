@@ -47,8 +47,8 @@ use crate::repository::branch::upgrade::moved_to;
 use crate::repository::source::{Source, View};
 use crate::rules::{derives_attr, on_attr, reads_attr, source_attr};
 use crate::stack::durable::{
-    Local, Nodes, Noting, Pointed, Unread, cell, claims as indexed, first_standing, judge,
-    on_entity, read_claim, read_failure, tree_named, unreadable_claim,
+    Local, Noting, Pointed, Unread, cell, claims as indexed, first_standing, judge, on_entity,
+    read_claim, read_failure, tree_named, unreadable_claim,
 };
 use crate::{CommitError, Index, Revision, Routes, TreeEnv, TreeReference};
 
@@ -1061,10 +1061,8 @@ async fn layers<'a, Env: RuleEnv>(
         })
     });
     let landing = async {
-        if let Some(head) = view.revision()
-            && !reading.is_empty()
-        {
-            landing(changes, &head.tree, archive, store).await;
+        if !reading.is_empty() {
+            landing(view, changes, env).await;
         }
     };
     let received = {
@@ -1212,21 +1210,22 @@ fn beyond<'r>(
 /// How many cells [`landing`] reads ahead.
 const LANDING: usize = 64;
 
-/// Read where the facts `changes` writes into the primary at `head` land,
-/// beside what the layers received: writing a fact reads its cell in the
-/// entity index, and the commit then finds it held once its rules have run.
+/// Read where the facts `changes` writes into the primary at the head of
+/// `view` land, beside what a commit waits for before it writes them: writing
+/// a fact reads its cell in the entity index, and the commit then finds it
+/// held once its rules have run.
 ///
 /// It only reads ahead. The commit makes the same reads, and answers for one
 /// that fails.
-async fn landing(
-    changes: &Changes,
-    head: &TreeReference,
-    archive: &ArchiveScope,
-    store: &dyn TreeEnv,
-) {
+pub(super) async fn landing<Env: RuleEnv>(view: &View<'_>, changes: &Changes, env: &Env) {
+    let (Some(branch), Some(head)) = (view.branch(), view.revision()) else {
+        return;
+    };
+    let archive = &ArchiveScope::new(branch.subject());
+    let store = erased(env);
     let cells: BTreeSet<_> = changes.iter().map(|(of, the, _)| (of, the)).collect();
     let cells = cells.into_iter().take(LANDING);
-    join_all(cells.map(|(of, the)| on_entity(archive, head, the, of, store))).await;
+    join_all(cells.map(|(of, the)| on_entity(archive, &head.tree, the, of, store))).await;
 }
 
 fn pass_over(layer: &Entity, why: &Unread) {
@@ -1312,7 +1311,7 @@ async fn received(
     Moved { durable, ran, .. }: &Moved<'_>,
     archive: &ArchiveScope,
     store: &dyn TreeEnv,
-    earlier: &dyn Nodes,
+    earlier: &dyn TreeEnv,
 ) -> Result<Received, CommitError> {
     let before: Vec<&TreeReference> = ran.over().collect();
     let stands = durable.revision.as_ref().map(|revision| &revision.tree);
@@ -1505,7 +1504,7 @@ async fn difference(
     archive: &ArchiveScope,
     then: Option<&TreeReference>,
     now: &TreeReference,
-    earlier: &dyn Nodes,
+    earlier: &dyn TreeEnv,
     store: &dyn TreeEnv,
 ) -> Result<Difference, CommitError> {
     // Walk the tree diff over the EAV region only: each changed fact
@@ -1514,7 +1513,6 @@ async fn difference(
     let subject = Subject::from(archive.subject().clone());
     // The all-zero hash is read as the empty tree.
     let previous = then.map_or([0; 32], |tree| *tree.hash());
-    let now_nodes: &dyn Nodes = &store;
     let previous = Index::at(subject.clone(), NodeHash::from(previous));
     let next = Index::at(subject, NodeHash::from(*now.hash()));
 
@@ -1524,7 +1522,7 @@ async fn difference(
     ];
     // The whole difference is read, so its blocks are asked for together.
     let mode = Prefetch::Eager;
-    let diff = previous.differentiate_within_with(&next, &scope, &earlier, &now_nodes, mode);
+    let diff = previous.differentiate_within_with(&next, &scope, &earlier, &store, mode);
     let mut diff = Box::pin(diff);
 
     let pointer = branch_tree_attr();

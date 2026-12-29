@@ -1,5 +1,6 @@
 use std::sync::{Arc, Mutex};
 
+use super::shown::Shown;
 use crate::repository::archive::routes;
 use crate::repository::branch::induction::OwedCell;
 use crate::{Branch, BranchReference, Ephemeral, HeldCaches, ResolveError};
@@ -45,9 +46,14 @@ impl OpenBranch {
         }
 
         let revision = self.branch.revision();
-        super::resolve_readable(&revision, env).await?;
+        let shown = Shown::default();
+        super::resolve_readable(&revision, &shown, env).await?;
 
-        let tracking = self.branch.tracking();
+        // What this handle learns of what the branch tracks, from here on,
+        // the handles of the branch know together.
+        let held = HeldCaches::of(env);
+        let writer = Branch::writer_of(env, &self.branch);
+        let tracking = self.branch.tracking().telling(writer.tracked().cell());
         tracking.resolve().perform(env).await?;
 
         let bases = self.branch.bases();
@@ -56,9 +62,7 @@ impl OpenBranch {
         let induction = self.branch.induction();
         induction.resolve().perform(env).await?;
 
-        let held = HeldCaches::of(env);
         let caches = held.branch(&self.branch);
-        let writer = Branch::writer_of(env, &self.branch);
 
         let branch = Branch {
             writer: writer.clone(),
@@ -83,7 +87,8 @@ impl OpenBranch {
             dropped: caches.dropped,
             layer_metadata_cache: caches.metadata,
             overlay: Ephemeral::session_store(),
-            answers: Arc::default(),
+            shown,
+            answers: writer.tracked().answers().clone(),
             routes: held.routes(),
         };
         branch.load_dropped();

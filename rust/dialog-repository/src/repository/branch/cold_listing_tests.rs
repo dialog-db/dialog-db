@@ -1,10 +1,16 @@
 //! A read typed by a listing of entities chooses among them as a read of a
 //! type does: over a replica that holds none of the tree it fetches what
-//! the read without the listing fetches, in as many round trips.
+//! the read without the listing fetches, in as many round trips, on demand
+//! and fetching ahead. A rule that writes into a listing reads by its cases,
+//! so this is what that costs it.
 
 use anyhow::{Context as _, Result};
+use dialog_capability::Provider;
 use dialog_common::helpers::entropy;
-use dialog_corpus::{Cardinality, Changes, Entity, Fact, Instruction, Statement as _, Value};
+use dialog_corpus::{
+    Cardinality, Changes, Entity, Fact, FetchBudget, Instruction, Speculation, Statement as _,
+    Value,
+};
 use dialog_credentials::SignerCredential;
 use dialog_effects::credential::prelude::*;
 use dialog_effects::storage::{Directory, Location};
@@ -20,7 +26,7 @@ use dialog_storage::provider::{FileSystem, storage::VolatileSpace};
 use dialog_storage::resource::Resource as _;
 use serde_json::json;
 
-use crate::helpers::{Counting, connect};
+use crate::helpers::{Counting, Order, connect};
 use crate::{
     Branch, Download, LayerDeclaration, LayerType, Repository, RepositoryExt as _, SiteAddress,
 };
@@ -101,9 +107,18 @@ impl Upstream {
     }
 
     /// A replica that adopted the head and holds none of its tree, with the
-    /// environment that counts what a read of it fetches.
-    pub(super) async fn replica(&self) -> Result<(Branch, Counting<Peer<VolatileSpace, Session>>)> {
+    /// environment that counts what a read of it fetches. `ahead` is whether
+    /// it fetches what it is hinted.
+    pub(super) async fn replica(
+        &self,
+        ahead: bool,
+    ) -> Result<(Branch, Counting<Peer<VolatileSpace, Session>>)> {
         let (session, peer) = test_session_with_peer().await;
+        if !ahead {
+            Provider::<Speculation>::execute(&session, ())
+                .await
+                .set_budget(FetchBudget::ZERO);
+        }
         let access = self.repository.access();
         peer.access()
             .save(
@@ -136,10 +151,11 @@ impl Upstream {
 }
 
 /// How many rows a read of every card's state answers, how many blocks it
-/// fetches and the longest run of fetches one after another, over a replica
-/// that adopted a head of [`CARDS`] cards and holds none of its tree.
-/// `states` is the listing the read is typed by, none for a bare read.
-async fn cold_read(states: Option<&[&str]>) -> Result<(usize, u64, usize)> {
+/// fetches and in how many round trips, over a replica that adopted a head of
+/// [`CARDS`] cards and holds none of its tree. `states` is the listing the
+/// read is typed by, none for a bare read, and `ahead` whether it fetches
+/// what it is hinted.
+async fn cold_read(states: Option<&[String]>, ahead: bool) -> Result<(usize, u64, usize)> {
     let held = (0..CARDS)
         .map(|at| {
             Ok(Instruction::Assert(
@@ -152,7 +168,10 @@ async fn cold_read(states: Option<&[&str]>) -> Result<(usize, u64, usize)> {
             ))
         })
         .collect::<Result<Changes>>()?;
-    let (branch, env) = Upstream::new(vec![held], &[]).await?.replica().await?;
+    let (branch, env) = Upstream::new(vec![held], &[])
+        .await?
+        .replica(ahead)
+        .await?;
     let state = match states {
         None => Term::var("state"),
         Some(states) => {
@@ -170,39 +189,45 @@ async fn cold_read(states: Option<&[&str]>) -> Result<(usize, u64, usize)> {
     terms.insert("this".into(), Term::var("this"));
     terms.insert("state".into(), state);
     env.reset();
-    let rows = branch
-        .query()
-        .select(ConceptQuery {
-            predicate: serde_json::from_value(json!({ "with": {
-                "state": { "the": "card/state", "as": "entity:" }
-            }}))?,
-            terms,
+    let session = branch.query();
+    let query = session.select(ConceptQuery {
+        predicate: serde_json::from_value(json!({ "with": {
+            "state": { "the": "card/state", "as": "entity:" }
+        }}))?,
+        terms,
+    });
+    let (rows, rounds) = env
+        .rounds(Order::Together, async {
+            query.perform(&env).try_vec().await
         })
-        .perform(&env)
-        .try_vec()
-        .await?;
-    Ok((
-        rows.len(),
-        env.count("Hydrate"),
-        env.longest_serial_fetch_run(),
-    ))
+        .await;
+    Ok((rows?.len(), env.count("Hydrate"), rounds.len()))
 }
 
 #[dialog_common::test]
 async fn it_fetches_for_a_listing_what_a_bare_read_fetches() -> Result<()> {
-    let (rows, fetched, serial) = cold_read(None).await?;
-    assert_eq!(rows, CARDS);
-    assert!(fetched > 1, "the read is cold: {fetched} blocks");
-    for (states, expected) in [
-        (&["todo:"][..], CARDS.div_ceil(3)),
-        (&["todo:", "doing:", "done:"][..], CARDS),
-        (&["gone:"][..], 0),
-    ] {
-        assert_eq!(
-            cold_read(Some(states)).await?,
-            (expected, fetched, serial),
-            "{states:?}: rows, blocks fetched, fetches one after another"
-        );
+    let listed = |states: &[&str]| states.iter().map(|state| state.to_string()).collect();
+    let many: Vec<String> = (0..300)
+        .map(|at| format!("state{at}:"))
+        .chain(listed(&["todo:", "doing:", "done:"]))
+        .collect();
+    for ahead in [false, true] {
+        let (rows, fetched, trips) = cold_read(None, ahead).await?;
+        assert_eq!(rows, CARDS);
+        assert!(fetched > 1, "the read is cold: {fetched} blocks");
+        for (states, expected) in [
+            (listed(&["todo:"]), CARDS.div_ceil(3)),
+            (listed(&["todo:", "doing:", "done:"]), CARDS),
+            (many.clone(), CARDS),
+            (listed(&["gone:"]), 0),
+        ] {
+            assert_eq!(
+                cold_read(Some(&states), ahead).await?,
+                (expected, fetched, trips),
+                "{} cases, ahead {ahead}: rows, blocks fetched, round trips",
+                states.len()
+            );
+        }
     }
     Ok(())
 }

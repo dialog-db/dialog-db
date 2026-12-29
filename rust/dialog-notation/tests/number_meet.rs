@@ -19,10 +19,10 @@ mod session;
 use session::Notebook;
 
 const CLAIMS: &str = r#"
-(claim (:a/n natural) :xyz.a/n)
-(claim (:a/i integer) :xyz.a/i)
-(claim (:a/f float) :xyz.a/f)
-(claim (:a/t text) :xyz.a/t)"#;
+(concept :a/n :the xyz.a/n :as natural)
+(concept :a/i :the xyz.a/i :as integer)
+(concept :a/f :the xyz.a/f :as float)
+(concept :a/t :the xyz.a/t :as text)"#;
 
 /// The subjects of `rows`, each once.
 fn subjects(rows: &[String]) -> BTreeSet<String> {
@@ -139,18 +139,21 @@ async fn it_matches_two_number_types_by_exact_value_in_every_spelling() -> Resul
                 for (install, read) in [
                     (
                         format!(
-                            "(claim (:d{rule}/any any) :xyz.d{rule}/any)\n(deduce (?p :d{rule}/any ?p) {body})"
+                            "(concept :d{rule}/any :the xyz.d{rule}/any :as any)\n(rule (deduce (?p :d{rule}/any ?p)) {body})"
                         ),
                         format!("(select (?p :d{rule}/any ?q))"),
                     ),
                     (
                         format!(
-                            "(claim (:r{rule}/any any) :xyz.r{rule}/any)\n(deduce (?p :r{rule}/any ?x) {body})"
+                            "(concept :r{rule}/any :the xyz.r{rule}/any :as any)\n(rule (deduce (?p :r{rule}/any ?x)) {body})"
                         ),
                         format!("(select (?p :r{rule}/any ?q))"),
                     ),
                     (
-                        format!("(concept (?p :c{rule}/k {{:x ?x}}) {body})"),
+                        format!(
+                            "(concept :c{rule}/k :the demo.c{rule}/k :as {{:x any}})
+                                 (rule (deduce (?p :c{rule}/k {{:x ?x}})) {body})"
+                        ),
                         format!("(select (?p :c{rule}/k {{:x ?v}}))"),
                     ),
                 ] {
@@ -180,9 +183,9 @@ async fn it_concludes_the_number_both_reads_hold() -> Result<()> {
     let mut notebook = notebook(&facts()).await?;
     let (_, said) = notebook
         .submit(
-            "(claim (:dst/n natural) :xyz.dst/n)\n(claim (:dst/i integer) :xyz.dst/i)\n\
-             (deduce (?p :dst/n ?x) (?p :a/n ?x) (?p :a/i ?x))\n\
-             (deduce (?p :dst/i ?x) (?p :a/i ?x) (?p :a/f ?x))",
+            "(concept :dst/n :the xyz.dst/n :as natural)\n(concept :dst/i :the xyz.dst/i :as integer)\n\
+             (rule (deduce (?p :dst/n ?x)) (?p :a/n ?x) (?p :a/i ?x))\n\
+             (rule (deduce (?p :dst/i ?x)) (?p :a/i ?x) (?p :a/f ?x))",
         )
         .await?;
     assert!(said.iter().all(|said| said.refusal.is_none()), "{said:?}");
@@ -226,18 +229,21 @@ async fn it_answers_each_rule_alike_after_later_rules_are_installed() -> Result<
         for (install, read) in [
             (
                 format!(
-                    "(claim (:d{rule}/any any) :xyz.d{rule}/any)\n(deduce (?p :d{rule}/any ?p) {body})"
+                    "(concept :d{rule}/any :the xyz.d{rule}/any :as any)\n(rule (deduce (?p :d{rule}/any ?p)) {body})"
                 ),
                 format!("(select (?p :d{rule}/any ?q))"),
             ),
             (
                 format!(
-                    "(claim (:r{rule}/any any) :xyz.r{rule}/any)\n(deduce (?p :r{rule}/any ?x) {body})"
+                    "(concept :r{rule}/any :the xyz.r{rule}/any :as any)\n(rule (deduce (?p :r{rule}/any ?x)) {body})"
                 ),
                 format!("(select (?p :r{rule}/any ?q))"),
             ),
             (
-                format!("(concept (?p :c{rule}/k {{:x ?x}}) {body})"),
+                format!(
+                    "(concept :c{rule}/k :the demo.c{rule}/k :as {{:x any}})
+                         (rule (deduce (?p :c{rule}/k {{:x ?x}})) {body})"
+                ),
                 format!("(select (?p :c{rule}/k {{:x ?v}}))"),
             ),
         ] {
@@ -359,8 +365,8 @@ async fn it_joins_a_concluded_relation_by_exact_value() -> Result<()> {
     let mut notebook = notebook(&concluded_facts()).await?;
     let (_, said) = notebook
         .submit(
-            "(claim (:dn/v natural) :xyz.dn/v)\n(claim (:di/v integer) :xyz.di/v)\n\
-             (claim (:df/v float) :xyz.df/v)",
+            "(concept :dn/v :the xyz.dn/v :as natural)\n(concept :di/v :the xyz.di/v :as integer)\n\
+             (concept :df/v :the xyz.df/v :as float)",
         )
         .await?;
     assert!(said.iter().all(|said| said.refusal.is_none()), "{said:?}");
@@ -385,10 +391,10 @@ async fn it_joins_a_concluded_relation_by_exact_value() -> Result<()> {
     // A rule into each relation that derives nothing changes nothing.
     let (_, said) = notebook
         .submit(
-            "(claim (:e/n natural) :xyz.e/n)\n(claim (:e/i integer) :xyz.e/i)\n\
-             (claim (:e/f float) :xyz.e/f)\n\
-             (deduce (?p :dn/v ?x) (?p :e/n ?x))\n(deduce (?p :di/v ?x) (?p :e/i ?x))\n\
-             (deduce (?p :df/v ?x) (?p :e/f ?x))",
+            "(concept :e/n :the xyz.e/n :as natural)\n(concept :e/i :the xyz.e/i :as integer)\n\
+             (concept :e/f :the xyz.e/f :as float)\n\
+             (rule (deduce (?p :dn/v ?x)) (?p :e/n ?x))\n(rule (deduce (?p :di/v ?x)) (?p :e/i ?x))\n\
+             (rule (deduce (?p :df/v ?x)) (?p :e/f ?x))",
         )
         .await?;
     assert!(said.iter().all(|said| said.refusal.is_none()), "{said:?}");
@@ -402,8 +408,8 @@ async fn it_joins_a_concluded_relation_by_exact_value() -> Result<()> {
     // Each relation concludes its base relation's numbers.
     let (_, said) = notebook
         .submit(
-            "(deduce (?p :dn/v ?x) (?p :a/n ?x))\n(deduce (?p :di/v ?x) (?p :a/i ?x))\n\
-             (deduce (?p :df/v ?x) (?p :a/f ?x))",
+            "(rule (deduce (?p :dn/v ?x)) (?p :a/n ?x))\n(rule (deduce (?p :di/v ?x)) (?p :a/i ?x))\n\
+             (rule (deduce (?p :df/v ?x)) (?p :a/f ?x))",
         )
         .await?;
     assert!(said.iter().all(|said| said.refusal.is_none()), "{said:?}");
@@ -431,9 +437,16 @@ async fn it_joins_a_concluded_relation_by_exact_value() -> Result<()> {
                 for body in [body, against] {
                     let k = format!(":k{rule}/v");
                     for install in [
-                        format!("(claim ({k}* any) :xyz.k{rule}/v)\n(deduce (?q {k}* ?p) {body})"),
-                        format!("(claim ({k}r any) :xyz.k{rule}/vr)\n(deduce (?q {k}r ?y) {body})"),
-                        format!("(concept (?q :c{rule}/k {{:y ?y}}) {body})"),
+                        format!(
+                            "(concept {k} :the xyz.k{rule}/v :as any)\n(rule (deduce (?q {k}* ?p)) {body})"
+                        ),
+                        format!(
+                            "(concept {k}r :the xyz.k{rule}/vr :as any)\n(rule (deduce (?q {k}r ?y)) {body})"
+                        ),
+                        format!(
+                            "(concept :c{rule}/k :the demo.c{rule}/k :as {{:y any}})
+                                 (rule (deduce (?q :c{rule}/k {{:y ?y}})) {body})"
+                        ),
                     ] {
                         let (_, said) = notebook.submit(&install).await?;
                         if let Some(refused) = said.iter().find_map(|said| said.refusal.as_ref()) {
@@ -472,7 +485,9 @@ async fn it_joins_a_concluded_relation_by_exact_value() -> Result<()> {
 
     // A relation of many values a subject reads its candidates alike.
     let (_, said) = notebook
-        .submit("(claim (:dm/v* float) :xyz.dm/v)\n(deduce (?p :dm/v* ?x) (?p :a/f ?x))")
+        .submit(
+            "(concept :dm/v :the xyz.dm/v :as float)\n(rule (deduce (?p :dm/v* ?x)) (?p :a/f ?x))",
+        )
         .await?;
     assert!(said.iter().all(|said| said.refusal.is_none()), "{said:?}");
     for (_, other, others) in CONCLUDED {
@@ -539,7 +554,9 @@ async fn it_refuses_an_option_read_across_number_types_in_every_spelling() -> Re
         ("xyz.a/i", "x:2", Value::SignedInt(4)),
     ])
     .await?;
-    notebook.submit("(claim (:a/k* entity) :out.a/k)").await?;
+    notebook
+        .submit("(concept :a/k :the out.a/k :as entity)")
+        .await?;
     let mut wrong = Vec::new();
     for (at, body) in [
         "(?q :a/n ?y) (?q :a/f (option ?y))",
@@ -562,13 +579,16 @@ async fn it_refuses_an_option_read_across_number_types_in_every_spelling() -> Re
     .enumerate()
     {
         notebook
-            .submit(&format!("(claim (:o{at}/k* entity) :out.o{at}/k)"))
+            .submit(&format!("(concept :o{at}/k :the out.o{at}/k :as entity)"))
             .await?;
         for document in [
             format!("(select {body})"),
-            format!("(deduce (?q :a/k* ?q) {body})"),
-            format!("(deduce (?q :o{at}/k* ?q) {body})"),
-            format!("(concept (?q :oc{at}/k {{:q ?q}}) {body})"),
+            format!("(rule (deduce (?q :a/k* ?q)) {body})"),
+            format!("(rule (deduce (?q :o{at}/k* ?q)) {body})"),
+            format!(
+                "(concept :oc{at}/k :the demo.oc{at}/k :as {{:q entity}})
+                     (rule (deduce (?q :oc{at}/k {{:q ?q}})) {body})"
+            ),
         ] {
             let refused = notebook.submit(&document).await;
             let fits = matches!(
@@ -590,7 +610,9 @@ async fn it_refuses_an_option_read_across_number_types_in_every_spelling() -> Re
 #[dialog_common::test]
 async fn it_concludes_a_met_number_into_either_of_its_types() -> Result<()> {
     let mut notebook = notebook(&facts()).await?;
-    notebook.submit("(claim (:h/i integer) :xyz.h/i)").await?;
+    notebook
+        .submit("(concept :h/i :the xyz.h/i :as integer)")
+        .await?;
     for (at, (claim, body, subjects)) in [
         (
             "float",
@@ -614,7 +636,7 @@ async fn it_concludes_a_met_number_into_either_of_its_types() -> Result<()> {
     {
         notebook
             .submit(&format!(
-                "(claim (:w{at}/v* {claim}) :xyz.w{at}/v) (deduce (?p :w{at}/v* ?x) {body})"
+                "(concept :w{at}/v :the xyz.w{at}/v :as {claim}) (rule (deduce (?p :w{at}/v* ?x)) {body})"
             ))
             .await?;
         assert_eq!(
@@ -624,7 +646,7 @@ async fn it_concludes_a_met_number_into_either_of_its_types() -> Result<()> {
         );
     }
     notebook
-        .submit("(deduce (?p :h/i ?y) (?p :a/i ?x) (?p :a/f ?y) (?x = ?y))")
+        .submit("(rule (deduce (?p :h/i ?y)) (?p :a/i ?x) (?p :a/f ?y) (?x = ?y))")
         .await?;
     assert_eq!(
         answered(&mut notebook, "(select (?p :h/i ?v))").await?,
@@ -669,10 +691,10 @@ async fn it_concludes_a_tied_number_in_a_deduce_as_the_narrower_type() -> Result
     {
         let mut notebook = notebook(&facts()).await?;
         let read = read.replace("{at}", &at.to_string());
-        let claims = format!("(claim (:h{at}/v {claim}) :xyz.h{at}/v)");
+        let claims = format!("(concept :h{at}/v :the xyz.h{at}/v :as {claim})");
         let (_, said) = notebook.submit(&claims).await?;
         assert!(said.iter().all(|said| said.refusal.is_none()), "{said:?}");
-        let document = format!("(deduce (?p :h{at}/v ?y) {body})");
+        let document = format!("(rule (deduce (?p :h{at}/v ?y)) {body})");
         match notebook.submit(&document).await {
             Ok((_, said)) if said.iter().all(|said| said.refusal.is_none()) => {}
             other => {
@@ -719,11 +741,11 @@ async fn it_keeps_a_deduce_tie_to_a_number_exact() -> Result<()> {
     {
         let mut notebook = notebook(&facts()).await?;
         let (_, said) = notebook
-            .submit(&format!("(claim (:k{at}/v {claim}) :xyz.k{at}/v)"))
+            .submit(&format!("(concept :k{at}/v :the xyz.k{at}/v :as {claim})"))
             .await?;
         assert!(said.iter().all(|said| said.refusal.is_none()), "{said:?}");
         let selected = answered(&mut notebook, &format!("(select {body})")).await?;
-        let document = format!("(deduce (?p :k{at}/v ?x) {body})");
+        let document = format!("(rule (deduce (?p :k{at}/v ?x)) {body})");
         match notebook.submit(&document).await {
             Ok((_, said)) if said.iter().all(|said| said.refusal.is_none()) => {}
             other => {
@@ -743,42 +765,35 @@ async fn it_keeps_a_deduce_tie_to_a_number_exact() -> Result<()> {
 }
 
 /// A number tied to a variable read where the body must hold and under
-/// `unless` by a type that cannot hold it is answered, not refused: the
-/// `unless` excludes nothing for that number, so the body holds of each
-/// row its positive read matches. The integers that are no natural `-3`
-/// are x:3, and the floats `3.5` that are no integer are x:4, in the
-/// select and the deduce alike. Whether a number written into such a read
-/// is accepted too is #1171.
+/// `unless` by a type that cannot hold it is refused, as one written into the
+/// read under `unless` is: the `unless` would leave nothing out (the
+/// maintainer, 2026-12-22, on #1171: refused "in every spelling").
 #[dialog_common::test]
-async fn it_answers_a_tie_its_negated_read_cannot_hold() -> Result<()> {
-    let mut wrong = Vec::new();
-    for (at, (body, expected)) in [
-        ("(?p :a/i ?x) (unless (?p :a/n ?x)) (?x = -3)", "x:3"),
-        ("(?p :a/f ?x) (unless (?p :a/i ?x)) (?x = 3.5)", "x:4"),
-    ]
-    .into_iter()
-    .enumerate()
-    {
+async fn it_refuses_a_tie_its_negated_read_cannot_hold() -> Result<()> {
+    for body in [
+        "(?p :a/i ?x) (unless (?p :a/n ?x)) (?x = -3)",
+        "(?p :a/f ?x) (unless (?p :a/i ?x)) (?x = 3.5)",
+    ] {
         let mut notebook = notebook(&facts()).await?;
         let (_, said) = notebook
-            .submit(&format!("(claim (:u{at}/v any) :xyz.u{at}/v)"))
+            .submit("(concept :u/v :the xyz.u/v :as any)")
             .await?;
         assert!(said.iter().all(|said| said.refusal.is_none()), "{said:?}");
-        let selected = answered(&mut notebook, &format!("(select {body})")).await?;
-        let document = format!("(deduce (?p :u{at}/v ?x) {body})");
-        match notebook.submit(&document).await {
-            Ok((_, said)) if said.iter().all(|said| said.refusal.is_none()) => {}
-            other => {
-                wrong.push(format!("{document}: {:?}", other.map(|(_, said)| said)));
-                continue;
-            }
-        }
-        let concluded = answered(&mut notebook, &format!("(select (?p :u{at}/v ?v))")).await?;
-        if selected != set(&[expected]) || concluded != selected {
-            wrong.push(format!("{body}: select {selected:?}, deduce {concluded:?}"));
+        for document in [
+            format!("(select {body})"),
+            format!("(rule (deduce (?p :u/v ?x)) {body})"),
+            format!("(deduce {{:when #{{{body}}} :assert #{{(?p :u/v ?x)}}}})"),
+        ] {
+            let refused = notebook.submit(&document).await;
+            assert!(
+                matches!(
+                    refused.as_ref().map_err(|error| error.downcast_ref()),
+                    Err(Some(dialog_notation::Error::Refused(why))) if why.contains("is no ")
+                ),
+                "{document}: {refused:?}"
+            );
         }
     }
-    assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
     Ok(())
 }
 
@@ -792,7 +807,7 @@ async fn it_answers_a_tie_its_negated_read_cannot_hold() -> Result<()> {
 async fn it_refuses_a_number_tied_to_a_read_that_cannot_hold_it_in_every_form() -> Result<()> {
     let mut notebook = notebook(&facts()).await?;
     let (_, said) = notebook
-        .submit("(claim (:s/n8 natural8) :xyz.s/n8)")
+        .submit("(concept :s/n8 :the xyz.s/n8 :as natural8)")
         .await?;
     assert!(said.iter().all(|said| said.refusal.is_none()), "{said:?}");
     let mut wrong = Vec::new();
@@ -810,13 +825,15 @@ async fn it_refuses_a_number_tied_to_a_read_that_cannot_hold_it_in_every_form() 
     .enumerate()
     {
         let (_, said) = notebook
-            .submit(&format!("(claim (:d{at}/v any) :xyz.d{at}/v)"))
+            .submit(&format!(
+                "(concept :d{at}/v :the xyz.d{at}/v :as any) (concept :oc{at}/k :the xyz.oc{at}/k :as {{:x any}})"
+            ))
             .await?;
         assert!(said.iter().all(|said| said.refusal.is_none()), "{said:?}");
         for document in [
             format!("(select {body})"),
-            format!("(deduce (?p :d{at}/v ?x) {body})"),
-            format!("(concept (?p :oc{at}/k {{:x ?x}}) {body})"),
+            format!("(rule (deduce (?p :d{at}/v ?x)) {body})"),
+            format!("(rule (deduce (?p :oc{at}/k {{:x ?x}})) {body})"),
         ] {
             let refused = notebook.submit(&document).await;
             let fits = matches!(

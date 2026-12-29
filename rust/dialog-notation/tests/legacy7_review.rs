@@ -18,37 +18,37 @@ mod session;
 use session::Notebook;
 
 const CLAIMS: &str = r#"
-(claim (:a/n natural) :xyz.a/n)
-(claim (:a/n8 natural8) :xyz.a/n8)
-(claim (:a/i integer) :xyz.a/i)
-(claim (:a/f float) :xyz.a/f)
-(claim (:a/f2 float) :xyz.a/f2)
-(claim (:a/any any) :xyz.a/any)
-(claim (:r/n natural) :xyz.r/n)
-(claim (:r/n8 natural8) :xyz.r/n8)
-(claim (:r/i integer) :xyz.r/i)
-(claim (:r/f float) :xyz.r/f)
-(claim (:r/f2 float) :xyz.r/f2)
-(claim (:a/n16 natural16) :xyz.a/n16)
-(claim (:a/i8 integer8) :xyz.a/i8)
-(claim (:b/f2 float) :xyz.b/f2)
-(claim (:c/n8 natural8) :xyz.c/n8)
-(claim (:c/n16 natural16) :xyz.c/n16)
-(claim (:c/n natural) :xyz.c/n)
-(claim (:c/i integer) :xyz.c/i)
-(claim (:c/i8 integer8) :xyz.c/i8)
-(claim (:c/f float) :xyz.c/f)
-(claim (:c/f2 float) :xyz.c/f2)
-(claim (:c/n8-any any) :xyz.c/n8)
-(claim (:c/rec {:v natural8}) :xyz.c/rec)
-(claim (:c/recn {:v natural}) :xyz.c/recn)
-(claim (:c/k {:v natural}) :xyz.c/k)
-(claim (:app/title text) :xyz.app/title)
-(claim (:app/page {:html any}) :xyz.app/page)
-(claim (:app/n {:n natural}) :xyz.app/n)
-(claim (:app/n8 {:n natural8}) :xyz.app/n8)
-(claim (:dst/any any) :xyz.dst/any)
-(claim (:item/page {:html any}) :xyz.item/page)"#;
+(concept :a/n :the xyz.a/n :as natural)
+(concept :a/n8 :the xyz.a/n8 :as natural8)
+(concept :a/i :the xyz.a/i :as integer)
+(concept :a/f :the xyz.a/f :as float)
+(concept :a/f2 :the xyz.a/f2 :as float)
+(concept :a/any :the xyz.a/any :as any)
+(concept :r/n :the xyz.r/n :as natural)
+(concept :r/n8 :the xyz.r/n8 :as natural8)
+(concept :r/i :the xyz.r/i :as integer)
+(concept :r/f :the xyz.r/f :as float)
+(concept :r/f2 :the xyz.r/f2 :as float)
+(concept :a/n16 :the xyz.a/n16 :as natural16)
+(concept :a/i8 :the xyz.a/i8 :as integer8)
+(concept :b/f2 :the xyz.b/f2 :as float)
+(concept :c/n8 :the xyz.c/n8 :as natural8)
+(concept :c/n16 :the xyz.c/n16 :as natural16)
+(concept :c/n :the xyz.c/n :as natural)
+(concept :c/i :the xyz.c/i :as integer)
+(concept :c/i8 :the xyz.c/i8 :as integer8)
+(concept :c/f :the xyz.c/f :as float)
+(concept :c/f2 :the xyz.c/f2 :as float)
+(concept :c/n8-any :the xyz.c/n8 :as any)
+(concept :c/rec :the xyz.c/rec :as {:v natural8})
+(concept :c/recn :the xyz.c/recn :as {:v natural})
+(concept :c/k :the xyz.c/k :as {:v natural})
+(concept :app/title :the xyz.app/title :as text)
+(concept :app/page :the xyz.app/page :as {:html any})
+(concept :app/n :the xyz.app/n :as {:n natural})
+(concept :app/n8 :the xyz.app/n8 :as {:n natural8})
+(concept :dst/any :the xyz.dst/any :as any)
+(concept :item/page :the xyz.item/page :as {:html any})"#;
 
 /// The refusals of `document` checked after [`CLAIMS`].
 fn refusals(document: &str) -> Vec<Error> {
@@ -187,7 +187,7 @@ const OPS: [Op; 4] = [
 /// `deduce` in short, or the core `induce` that asserts or retracts it.
 fn written(kind: &str, head: &str, body: &str) -> String {
     match kind {
-        "deduce" => format!("(deduce {head} {body})"),
+        "deduce" => format!("(deduce {{:when #{{{body}}} :assert #{{{head}}}}})"),
         write => format!("(induce {{:when #{{{body}}} :{write} #{{{head}}}}})"),
     }
 }
@@ -545,27 +545,27 @@ async fn it_concludes_nothing_past_a_sized_types_range() -> Result<()> {
     let mut wrong = Vec::new();
     for (rule, read, expected) in [
         (
-            "(deduce (?p :c/n8 ?r) (?p :a/n8 ?x) ({:of ?x :with 100} math-sum ?r))",
+            "(rule (deduce (?p :c/n8 ?r)) (?p :a/n8 ?x) ({:of ?x :with 100} math-sum ?r))",
             "(select (?p :c/n8-any ?v))",
             vec!["(x:2 :c/n8-any 120)"],
         ),
         (
-            "(deduce (?p :c/rec {:v ?r}) (?p :a/n8 ?x) ({:of ?x :times 2} math-product ?r))",
+            "(rule (deduce (?p :c/rec {:v ?r})) (?p :a/n8 ?x) ({:of ?x :times 2} math-product ?r))",
             "(select (?p :c/rec ?v))",
             vec!["x:2"],
         ),
         (
-            "(deduce (?p :c/i8 ?r) (?p :a/i8 ?x) ({:of ?x :with 100} math-sum ?r))",
+            "(rule (deduce (?p :c/i8 ?r)) (?p :a/i8 ?x) ({:of ?x :with 100} math-sum ?r))",
             "(select (?p :c/i8 ?v))",
             vec!["x:3", "x:2"],
         ),
         (
-            "(deduce (?p :c/i8 ?r) (?p :a/i8 ?x) ({:of ?x :subtract 100} math-difference ?r))",
+            "(rule (deduce (?p :c/i8 ?r)) (?p :a/i8 ?x) ({:of ?x :subtract 100} math-difference ?r))",
             "(select (?p :c/i8 ?v))",
             vec!["x:1", "x:3"],
         ),
         (
-            "(deduce (?p :c/n16 ?r) (?p :a/n16 ?x) ({:of ?x :with 10000} math-sum ?r))",
+            "(rule (deduce (?p :c/n16 ?r)) (?p :a/n16 ?x) ({:of ?x :with 10000} math-sum ?r))",
             "(select (?p :c/n16 ?v))",
             vec!["x:2"],
         ),
@@ -673,7 +673,8 @@ async fn it_concludes_no_natural8_sum_through_an_equality_into_a_natural() -> Re
         ("xyz.a/n8", "x:2", Value::UnsignedInt(20)),
     ])
     .await?;
-    let rule = "(deduce (?p :c/n ?r) (?p :a/n8 ?x) ({:of ?x :with 100} math-sum ?s) (?r = ?s))";
+    let rule =
+        "(rule (deduce (?p :c/n ?r)) (?p :a/n8 ?x) ({:of ?x :with 100} math-sum ?s) (?r = ?s))";
     if refused_at_check(&refusals(rule)) {
         return Ok(());
     }
@@ -681,7 +682,11 @@ async fn it_concludes_no_natural8_sum_through_an_equality_into_a_natural() -> Re
     let found = rows(&mut notebook, "(select (?p :c/n ?v))")
         .await
         .map_err(|error| anyhow::anyhow!(error))?;
-    assert_eq!(found, ["(xyz.c x:2 n: 120)"], "accepted, and {found:?}");
+    assert_eq!(
+        found,
+        ["(xyz.c {:of x:2 :n 120})"],
+        "accepted, and {found:?}"
+    );
     Ok(())
 }
 
@@ -695,7 +700,8 @@ async fn it_reads_no_natural8_record_field_past_its_range() -> Result<()> {
         ("xyz.a/n8", "x:2", Value::UnsignedInt(20)),
     ])
     .await?;
-    let rule = "(deduce (?p :c/rec {:v ?r}) (?p :a/n8 ?x) ({:of ?x :times 2} math-product ?r))";
+    let rule =
+        "(rule (deduce (?p :c/rec {:v ?r})) (?p :a/n8 ?x) ({:of ?x :times 2} math-product ?r))";
     anyhow::ensure!(refusals(rule).is_empty(), "{:?}", refusals(rule));
     notebook.submit(rule).await?;
     let mut wrong = Vec::new();
