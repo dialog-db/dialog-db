@@ -74,9 +74,9 @@ async fn it_collects_entries_as_a_concept_answering_them_does() -> Result<()> {
     assert_eq!(
         outline(ANSWERED).await?,
         vec![
-            r#"(nb:1 :nb/outline {:title "Field notes" :blocks #{{:block block:a :key "N1"} {:block block:b :key "N2"}}})"#,
-            r#"(nb:2 :nb/outline {:title "Shared" :blocks #{{:block block:a :key "N1"} {:block block:a :key "N2"}}})"#,
-            r#"(nb:3 :nb/outline {:title "Untitled" :blocks #{}})"#,
+            r#"(nb:1 :nb/outline {:blocks #{{:block block:a :key "N1"} {:block block:b :key "N2"}} :title "Field notes"})"#,
+            r#"(nb:2 :nb/outline {:blocks #{{:block block:a :key "N1"} {:block block:a :key "N2"}} :title "Shared"})"#,
+            r#"(nb:3 :nb/outline {:blocks #{} :title "Untitled"})"#,
         ]
     );
     Ok(())
@@ -95,9 +95,9 @@ async fn it_collects_a_reads_variable_as_a_set() -> Result<()> {
         )
         .await?,
         vec![
-            r#"(nb:1 :nb/outline {:title "Field notes" :blocks #{block:a block:b}})"#,
-            r#"(nb:2 :nb/outline {:title "Shared" :blocks #{block:a}})"#,
-            r#"(nb:3 :nb/outline {:title "Untitled" :blocks #{}})"#,
+            r#"(nb:1 :nb/outline {:blocks #{block:a block:b} :title "Field notes"})"#,
+            r#"(nb:2 :nb/outline {:blocks #{block:a} :title "Shared"})"#,
+            r#"(nb:3 :nb/outline {:blocks #{} :title "Untitled"})"#,
         ]
     );
     Ok(())
@@ -241,8 +241,8 @@ async fn it_counts_a_member_of_the_read_that_binds_the_row() -> Result<()> {
     assert_eq!(
         report(&mut notebook, "(select (?t :c/r ?r))").await?,
         vec![
-            r#"(t:1 :c/r {:x "a" :all 2})"#,
-            r#"(t:2 :c/r {:x "b" :all 1})"#,
+            r#"(t:1 :c/r {:all 2 :x "a"})"#,
+            r#"(t:2 :c/r {:all 1 :x "b"})"#,
         ]
     );
     Ok(())
