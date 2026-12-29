@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### A cold read asks every layer ahead at once
 
-[#PRNO](https://github.com/dialog-db/dialog-db/pull/PRNO), part of [#1332](https://github.com/dialog-db/dialog-db/issues/1332).
+[#2461](https://github.com/dialog-db/dialog-db/pull/2461), part of [#1332](https://github.com/dialog-db/dialog-db/issues/1332).
 
 What a read is about to need is fetched ahead of it. Over a stack of layers that
 went one layer after another, so what it needed from the last layer waited for
