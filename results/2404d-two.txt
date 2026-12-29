@@ -1,0 +1,97 @@
+
+running 2 tests
+test repository::branch::set_aside_tests::review_two_names_filesystem ... filesystem plain: the name stays
+  other alone: answers [3]; the read leaves out []; dialog.rule/error (is it the other build's fold, why): Ok([])
+  here alone: answers [3]; the read leaves out []; dialog.rule/error (is it the other build's fold, why): Ok([])
+  other, here: answers [3]; the read leaves out []; dialog.rule/error (is it the other build's fold, why): Ok([])
+  here, other: answers [3]; the read leaves out []; dialog.rule/error (is it the other build's fold, why): Ok([])
+filesystem typed1: the name stays
+  other alone: answers [3]; the read leaves out []; dialog.rule/error (is it the other build's fold, why): Ok([])
+  here alone: answers [3]; the read leaves out []; dialog.rule/error (is it the other build's fold, why): Ok([])
+  other, here: answers [3]; the read leaves out []; dialog.rule/error (is it the other build's fold, why): Ok([])
+  here, other: answers [3]; the read leaves out []; dialog.rule/error (is it the other build's fold, why): Ok([])
+filesystem typed2: the name moves
+  other alone: answers []; the read leaves out ["reserved"]; dialog.rule/error (is it the other build's fold, why): Ok([(true, "reserved: the rule concludes dialog.n.f.sxjja6knbe3qa5jdaf6whmldoa/count, which Dialog-DB keeps for itself, so")])
+  here alone: answers [3]; the read leaves out []; dialog.rule/error (is it the other build's fold, why): Ok([])
+  other, here: answers [3]; the read leaves out ["reserved"]; dialog.rule/error (is it the other build's fold, why): Ok([(true, "reserved: the rule concludes dialog.n.f.sxjja6knbe3qa5jdaf6whmldoa/count, which Dialog-DB keeps for itself, so")])
+  here, other: answers [3]; the read leaves out ["reserved"]; dialog.rule/error (is it the other build's fold, why): Ok([(true, "reserved: the rule concludes dialog.n.f.sxjja6knbe3qa5jdaf6whmldoa/count, which Dialog-DB keeps for itself, so")])
+filesystem typed3: the name moves
+  other alone: answers []; the read leaves out ["reserved"]; dialog.rule/error (is it the other build's fold, why): Ok([(true, "reserved: the rule concludes dialog.n.f.kzmje5omo3bbcfl5ejhm5dhkh4/count, which Dialog-DB keeps for itself, so")])
+  here alone: answers [3]; the read leaves out []; dialog.rule/error (is it the other build's fold, why): Ok([])
+  other, here: answers [3]; the read leaves out ["reserved"]; dialog.rule/error (is it the other build's fold, why): Ok([(true, "reserved: the rule concludes dialog.n.f.kzmje5omo3bbcfl5ejhm5dhkh4/count, which Dialog-DB keeps for itself, so")])
+  here, other: answers [3]; the read leaves out ["reserved"]; dialog.rule/error (is it the other build's fold, why): Ok([(true, "reserved: the rule concludes dialog.n.f.kzmje5omo3bbcfl5ejhm5dhkh4/count, which Dialog-DB keeps for itself, so")])
+filesystem ring2: the name moves
+  other alone: answers []; the read leaves out ["reserved"]; dialog.rule/error (is it the other build's fold, why): Ok([(true, "reserved: the rule concludes dialog.n.f.ct5zozw7cr6tlyptvwi22pqs7e/count, which Dialog-DB keeps for itself, so")])
+  here alone: answers [3]; the read leaves out []; dialog.rule/error (is it the other build's fold, why): Ok([])
+  other, here: answers [3]; the read leaves out ["reserved"]; dialog.rule/error (is it the other build's fold, why): Ok([(true, "reserved: the rule concludes dialog.n.f.ct5zozw7cr6tlyptvwi22pqs7e/count, which Dialog-DB keeps for itself, so")])
+  here, other: answers [3]; the read leaves out ["reserved"]; dialog.rule/error (is it the other build's fold, why): Ok([(true, "reserved: the rule concludes dialog.n.f.ct5zozw7cr6tlyptvwi22pqs7e/count, which Dialog-DB keeps for itself, so")])
+filesystem ring3: the name moves
+  other alone: answers []; the read leaves out ["reserved"]; dialog.rule/error (is it the other build's fold, why): Ok([(true, "reserved: the rule concludes dialog.n.f.5a7hn5lep3zkreenz2tzlkaoya/count, which Dialog-DB keeps for itself, so")])
+  here alone: answers [3]; the read leaves out []; dialog.rule/error (is it the other build's fold, why): Ok([])
+  other, here: answers [3]; the read leaves out ["reserved"]; dialog.rule/error (is it the other build's fold, why): Ok([(true, "reserved: the rule concludes dialog.n.f.5a7hn5lep3zkreenz2tzlkaoya/count, which Dialog-DB keeps for itself, so")])
+  here, other: answers [3]; the read leaves out ["reserved"]; dialog.rule/error (is it the other build's fold, why): Ok([(true, "reserved: the rule concludes dialog.n.f.5a7hn5lep3zkreenz2tzlkaoya/count, which Dialog-DB keeps for itself, so")])
+filesystem ring4: the name moves
+  other alone: answers []; the read leaves out ["reserved"]; dialog.rule/error (is it the other build's fold, why): Ok([(true, "reserved: the rule concludes dialog.n.f.zleddthiv42cbgflq5y2f4d3cq/count, which Dialog-DB keeps for itself, so")])
+  here alone: answers [3]; the read leaves out []; dialog.rule/error (is it the other build's fold, why): Ok([])
+  other, here: answers [3]; the read leaves out ["reserved"]; dialog.rule/error (is it the other build's fold, why): Ok([(true, "reserved: the rule concludes dialog.n.f.zleddthiv42cbgflq5y2f4d3cq/count, which Dialog-DB keeps for itself, so")])
+  here, other: answers [3]; the read leaves out ["reserved"]; dialog.rule/error (is it the other build's fold, why): Ok([(true, "reserved: the rule concludes dialog.n.f.zleddthiv42cbgflq5y2f4d3cq/count, which Dialog-DB keeps for itself, so")])
+filesystem ring5: the name moves
+  other alone: answers []; the read leaves out ["reserved"]; dialog.rule/error (is it the other build's fold, why): Ok([(true, "reserved: the rule concludes dialog.n.f.sjvcupgxv5h335uwosm7wjzugm/count, which Dialog-DB keeps for itself, so")])
+  here alone: answers [3]; the read leaves out []; dialog.rule/error (is it the other build's fold, why): Ok([])
+  other, here: answers [3]; the read leaves out ["reserved"]; dialog.rule/error (is it the other build's fold, why): Ok([(true, "reserved: the rule concludes dialog.n.f.sjvcupgxv5h335uwosm7wjzugm/count, which Dialog-DB keeps for itself, so")])
+  here, other: answers [3]; the read leaves out ["reserved"]; dialog.rule/error (is it the other build's fold, why): Ok([(true, "reserved: the rule concludes dialog.n.f.sjvcupgxv5h335uwosm7wjzugm/count, which Dialog-DB keeps for itself, so")])
+filesystem ring6: the name moves
+  other alone: answers []; the read leaves out ["reserved"]; dialog.rule/error (is it the other build's fold, why): Ok([(true, "reserved: the rule concludes dialog.n.f.ruke7ndhllo2urqj4bn25q6j7m/count, which Dialog-DB keeps for itself, so")])
+  here alone: answers [3]; the read leaves out []; dialog.rule/error (is it the other build's fold, why): Ok([])
+  other, here: answers [3]; the read leaves out ["reserved"]; dialog.rule/error (is it the other build's fold, why): Ok([(true, "reserved: the rule concludes dialog.n.f.ruke7ndhllo2urqj4bn25q6j7m/count, which Dialog-DB keeps for itself, so")])
+  here, other: answers [3]; the read leaves out ["reserved"]; dialog.rule/error (is it the other build's fold, why): Ok([(true, "reserved: the rule concludes dialog.n.f.ruke7ndhllo2urqj4bn25q6j7m/count, which Dialog-DB keeps for itself, so")])
+ok
+test repository::branch::set_aside_tests::review_two_names_volatile ... volatile plain: the name stays
+  other alone: answers [3]; the read leaves out []; dialog.rule/error (is it the other build's fold, why): Ok([])
+  here alone: answers [3]; the read leaves out []; dialog.rule/error (is it the other build's fold, why): Ok([])
+  other, here: answers [3]; the read leaves out []; dialog.rule/error (is it the other build's fold, why): Ok([])
+  here, other: answers [3]; the read leaves out []; dialog.rule/error (is it the other build's fold, why): Ok([])
+volatile typed1: the name stays
+  other alone: answers [3]; the read leaves out []; dialog.rule/error (is it the other build's fold, why): Ok([])
+  here alone: answers [3]; the read leaves out []; dialog.rule/error (is it the other build's fold, why): Ok([])
+  other, here: answers [3]; the read leaves out []; dialog.rule/error (is it the other build's fold, why): Ok([])
+  here, other: answers [3]; the read leaves out []; dialog.rule/error (is it the other build's fold, why): Ok([])
+volatile typed2: the name moves
+  other alone: answers []; the read leaves out ["reserved"]; dialog.rule/error (is it the other build's fold, why): Ok([(true, "reserved: the rule concludes dialog.n.f.sxjja6knbe3qa5jdaf6whmldoa/count, which Dialog-DB keeps for itself, so")])
+  here alone: answers [3]; the read leaves out []; dialog.rule/error (is it the other build's fold, why): Ok([])
+  other, here: answers [3]; the read leaves out ["reserved"]; dialog.rule/error (is it the other build's fold, why): Ok([(true, "reserved: the rule concludes dialog.n.f.sxjja6knbe3qa5jdaf6whmldoa/count, which Dialog-DB keeps for itself, so")])
+  here, other: answers [3]; the read leaves out ["reserved"]; dialog.rule/error (is it the other build's fold, why): Ok([(true, "reserved: the rule concludes dialog.n.f.sxjja6knbe3qa5jdaf6whmldoa/count, which Dialog-DB keeps for itself, so")])
+volatile typed3: the name moves
+  other alone: answers []; the read leaves out ["reserved"]; dialog.rule/error (is it the other build's fold, why): Ok([(true, "reserved: the rule concludes dialog.n.f.kzmje5omo3bbcfl5ejhm5dhkh4/count, which Dialog-DB keeps for itself, so")])
+  here alone: answers [3]; the read leaves out []; dialog.rule/error (is it the other build's fold, why): Ok([])
+  other, here: answers [3]; the read leaves out ["reserved"]; dialog.rule/error (is it the other build's fold, why): Ok([(true, "reserved: the rule concludes dialog.n.f.kzmje5omo3bbcfl5ejhm5dhkh4/count, which Dialog-DB keeps for itself, so")])
+  here, other: answers [3]; the read leaves out ["reserved"]; dialog.rule/error (is it the other build's fold, why): Ok([(true, "reserved: the rule concludes dialog.n.f.kzmje5omo3bbcfl5ejhm5dhkh4/count, which Dialog-DB keeps for itself, so")])
+volatile ring2: the name moves
+  other alone: answers []; the read leaves out ["reserved"]; dialog.rule/error (is it the other build's fold, why): Ok([(true, "reserved: the rule concludes dialog.n.f.ct5zozw7cr6tlyptvwi22pqs7e/count, which Dialog-DB keeps for itself, so")])
+  here alone: answers [3]; the read leaves out []; dialog.rule/error (is it the other build's fold, why): Ok([])
+  other, here: answers [3]; the read leaves out ["reserved"]; dialog.rule/error (is it the other build's fold, why): Ok([(true, "reserved: the rule concludes dialog.n.f.ct5zozw7cr6tlyptvwi22pqs7e/count, which Dialog-DB keeps for itself, so")])
+  here, other: answers [3]; the read leaves out ["reserved"]; dialog.rule/error (is it the other build's fold, why): Ok([(true, "reserved: the rule concludes dialog.n.f.ct5zozw7cr6tlyptvwi22pqs7e/count, which Dialog-DB keeps for itself, so")])
+volatile ring3: the name moves
+  other alone: answers []; the read leaves out ["reserved"]; dialog.rule/error (is it the other build's fold, why): Ok([(true, "reserved: the rule concludes dialog.n.f.5a7hn5lep3zkreenz2tzlkaoya/count, which Dialog-DB keeps for itself, so")])
+  here alone: answers [3]; the read leaves out []; dialog.rule/error (is it the other build's fold, why): Ok([])
+  other, here: answers [3]; the read leaves out ["reserved"]; dialog.rule/error (is it the other build's fold, why): Ok([(true, "reserved: the rule concludes dialog.n.f.5a7hn5lep3zkreenz2tzlkaoya/count, which Dialog-DB keeps for itself, so")])
+  here, other: answers [3]; the read leaves out ["reserved"]; dialog.rule/error (is it the other build's fold, why): Ok([(true, "reserved: the rule concludes dialog.n.f.5a7hn5lep3zkreenz2tzlkaoya/count, which Dialog-DB keeps for itself, so")])
+volatile ring4: the name moves
+  other alone: answers []; the read leaves out ["reserved"]; dialog.rule/error (is it the other build's fold, why): Ok([(true, "reserved: the rule concludes dialog.n.f.zleddthiv42cbgflq5y2f4d3cq/count, which Dialog-DB keeps for itself, so")])
+  here alone: answers [3]; the read leaves out []; dialog.rule/error (is it the other build's fold, why): Ok([])
+  other, here: answers [3]; the read leaves out ["reserved"]; dialog.rule/error (is it the other build's fold, why): Ok([(true, "reserved: the rule concludes dialog.n.f.zleddthiv42cbgflq5y2f4d3cq/count, which Dialog-DB keeps for itself, so")])
+  here, other: answers [3]; the read leaves out ["reserved"]; dialog.rule/error (is it the other build's fold, why): Ok([(true, "reserved: the rule concludes dialog.n.f.zleddthiv42cbgflq5y2f4d3cq/count, which Dialog-DB keeps for itself, so")])
+volatile ring5: the name moves
+  other alone: answers []; the read leaves out ["reserved"]; dialog.rule/error (is it the other build's fold, why): Ok([(true, "reserved: the rule concludes dialog.n.f.sjvcupgxv5h335uwosm7wjzugm/count, which Dialog-DB keeps for itself, so")])
+  here alone: answers [3]; the read leaves out []; dialog.rule/error (is it the other build's fold, why): Ok([])
+  other, here: answers [3]; the read leaves out ["reserved"]; dialog.rule/error (is it the other build's fold, why): Ok([(true, "reserved: the rule concludes dialog.n.f.sjvcupgxv5h335uwosm7wjzugm/count, which Dialog-DB keeps for itself, so")])
+  here, other: answers [3]; the read leaves out ["reserved"]; dialog.rule/error (is it the other build's fold, why): Ok([(true, "reserved: the rule concludes dialog.n.f.sjvcupgxv5h335uwosm7wjzugm/count, which Dialog-DB keeps for itself, so")])
+volatile ring6: the name moves
+  other alone: answers []; the read leaves out ["reserved"]; dialog.rule/error (is it the other build's fold, why): Ok([(true, "reserved: the rule concludes dialog.n.f.ruke7ndhllo2urqj4bn25q6j7m/count, which Dialog-DB keeps for itself, so")])
+  here alone: answers [3]; the read leaves out []; dialog.rule/error (is it the other build's fold, why): Ok([])
+  other, here: answers [3]; the read leaves out ["reserved"]; dialog.rule/error (is it the other build's fold, why): Ok([(true, "reserved: the rule concludes dialog.n.f.ruke7ndhllo2urqj4bn25q6j7m/count, which Dialog-DB keeps for itself, so")])
+  here, other: answers [3]; the read leaves out ["reserved"]; dialog.rule/error (is it the other build's fold, why): Ok([(true, "reserved: the rule concludes dialog.n.f.ruke7ndhllo2urqj4bn25q6j7m/count, which Dialog-DB keeps for itself, so")])
+ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 3091 filtered out; finished in 2.15s
+

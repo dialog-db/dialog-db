@@ -116,3 +116,12 @@ as for the first (`build.sh`; `zz_names.rs` needs a link in each harness's `src/
 - `2433-review.patch`, on 2cfe0eda8: `review_sleeper_*` (one handle that slept through a delete) and `review_random` (random steps of several handles of one name; `RUNS`, `SEED`, `STEPS`, and `AWAKE=1` to refresh a handle before it writes or pulls). `cargo test -p dialog-repository --lib review_ -- --nocapture`.
 - `2433-every-commit.patch`: the trial that asks for the name's line on every commit.
 - `results/2433-random-awake.txt`, `results/2433-random.txt`, and `results/2433-random-trial.txt` with the trial.
+
+### For the third review of #2404
+
+At 8fa8865224bff65d08926a4512d725f83f0133d5, against integration at 8cbc6ac71.
+
+- `zz_two.rs`: folds and the rules that read them, as the commit it is built on names them. Build it on both.
+- `2404-two-names.patch`: `review_two_names_*` stores both pairs on one branch. Run `cargo test -p dialog-repository --lib review_two -- --nocapture` with `TWO_OTHER` and `TWO_HERE` set to `results/two-base.txt` and `results/two-pr.txt`.
+- `results/2404d-*`: what it and the earlier programs printed.
+- `results/2433-trial-suite.txt`: the branch and stack tests with `2433-every-commit.patch`, stopped before the end.

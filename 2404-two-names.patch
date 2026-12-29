@@ -1,0 +1,74 @@
+diff --git a/rust/dialog-repository/src/repository/branch/set_aside_tests.rs b/rust/dialog-repository/src/repository/branch/set_aside_tests.rs
+index 011697a71..18e958fe8 100644
+--- a/rust/dialog-repository/src/repository/branch/set_aside_tests.rs
++++ b/rust/dialog-repository/src/repository/branch/set_aside_tests.rs
+@@ -632,3 +632,69 @@ async fn it_sets_aside_a_rule_whose_key_is_no_text_on_a_filesystem() -> Result<(
+     let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+     keyed_scenario(&session, &peer).await
+ }
++
++/// Review of #2404: a fold and its reader stored under the name another build
++/// gave the fold, beside the pair under the name of this one. `TWO_OTHER` and
++/// `TWO_HERE` name what `zz_two` printed on each.
++async fn review_two<S: PeerSpace>((session, peer): (Peer<S, Session>, Peer<S>), root: &str) -> Result<()> {
++    let repo = test_repo(&session, &peer).await;
++    let pairs = |name: &str| -> Result<Vec<(String, String, Vec<DeductiveRule>)>> {
++        let mut all: Vec<(String, String, Vec<DeductiveRule>)> = Vec::new();
++        for line in std::fs::read_to_string(std::env::var(name)?)?.lines() {
++            let parts: Vec<&str> = line.split(' ').collect();
++            let body: Vec<u8> = (0..parts[3].len() / 2).map(|at| u8::from_str_radix(&parts[3][2 * at..2 * at + 2], 16)).collect::<Result<_, _>>()?;
++            let rule = DeductiveRule::decode(&body).map_err(anyhow::Error::msg)?;
++            if parts[1] == "fold" { all.push((parts[0].into(), parts[2].into(), vec![rule])) } else { all.last_mut().expect("a fold").2.push(rule) }
++        }
++        Ok(all)
++    };
++    let of: Entity = "id:one".parse()?;
++    for ((kind, old, other), (_, new, here)) in pairs("TWO_OTHER")?.into_iter().zip(pairs("TWO_HERE")?) {
++        println!("{root} {kind}: the name {}", if old == new { "stays" } else { "moves" });
++        for order in ["other alone", "here alone", "other, here", "here, other"] {
++            let branch = repo.branch(format!("{kind}-{}", order.replace([' ', ','], "-"))).open().perform(&session).await?;
++            let mut facts = Changes::new();
++            for value in ["x", "y", "z"] {
++                facts.associate("log/v".parse()?, of.clone(), Value::String(value.into()), Cardinality::Many);
++            }
++            let one: Entity = "id:a".parse()?;
++            for the in ["log/a", "log/b", "log/to"] { facts.associate(the.parse()?, of.clone(), Value::Entity(one.clone()), Cardinality::Many); }
++            facts.associate("log/to".parse()?, one.clone(), Value::Entity(one.clone()), Cardinality::Many);
++            facts.associate("log/c".parse()?, one.clone(), Value::Entity(one.clone()), Cardinality::Many);
++            arrive(&branch, &session, facts).await?;
++            for who in order.split(", ").map(|it| it.trim_end_matches(" alone")) {
++                if who == "other" {
++                    plant(&branch, &session, other.clone()).await?;
++                } else {
++                    for rule in here.clone() {
++                        #[allow(deprecated)]
++                        branch.transaction().assert(rule).commit().publish().perform(&session).await?;
++                    }
++                }
++                branch.refresh(&session).await?;
++            }
++            let (answers, out) = read::<S, u64>(&branch, &session, ("app/total", &std::env::var("TWO_AS").unwrap_or("natural:".into())), Some(&of)).await
++                .or_else(|error| { println!("  {order}: ERROR {error}"); anyhow::Ok((vec![], vec![])) })?;
++            let predicate: ConceptDescriptor = serde_json::from_value(json!({ "with": { "code": { "the": "dialog.rule/error", "as": "text:" } } }))?;
++            let mut terms = Parameters::new();
++            terms.insert("this".into(), Term::<Any>::var("this"));
++            terms.insert("code".into(), Term::<Any>::var("code"));
++            let set = branch.query().select(ConceptQuery { predicate, terms }).perform(&session).try_report().await;
++            let set = set.map(|(rows, _)| rows.iter().map(|row| (row.get::<Entity>("this").is_ok_and(|it| it == other[0].this()), row.get::<String>("code").unwrap_or_default().chars().take(110).collect::<String>())).collect::<Vec<_>>());
++            println!("  {order}: answers {:?}; the read leaves out {:?}; dialog.rule/error (is it the other build's fold, why): {set:?}", answers.iter().map(|it| &it.1).collect::<Vec<_>>(), out.iter().map(|it| it.1).collect::<Vec<_>>());
++        }
++    }
++    Ok(())
++}
++
++#[dialog_common::test]
++async fn review_two_names_volatile() -> Result<()> {
++    review_two(test_session_with_peer().await, "volatile").await
++}
++
++#[cfg(not(target_arch = "wasm32"))]
++#[dialog_common::test]
++async fn review_two_names_filesystem() -> Result<()> {
++    let root = tempfile::tempdir()?;
++    review_two(filesystem_session_with_peer(root.path()).await?, "filesystem").await
++}
