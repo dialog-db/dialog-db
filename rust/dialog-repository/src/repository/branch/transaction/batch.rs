@@ -2255,9 +2255,14 @@ where
         ))
         .await?;
     }
-    let uninstalled = withdraw::uninstalled_rules(&changes);
+    // An upgrade takes a body from an entity to install it elsewhere. It
+    // uninstalls nothing, and a body it leaves there stays.
+    let mut uninstalled = match written.restates() {
+        true => Vec::new(),
+        false => withdraw::uninstalled_rules(&changes),
+    };
     if !uninstalled.is_empty() {
-        Box::pin(withdraw::withdraw_uninstalled_rules(
+        uninstalled = Box::pin(withdraw::withdraw_uninstalled_rules(
             &view.to_source(),
             &uninstalled,
             &mut changes,
@@ -2328,6 +2333,7 @@ where
         Box::pin(withdraw::settle_retracted_rules(
             &view.to_source(),
             &retracted,
+            &uninstalled,
             &mut changes,
             env,
         ))
