@@ -432,28 +432,25 @@ where
     Ok(())
 }
 
-/// The first commit of a device that has made none labels what no other device
-/// ran the rule over: the rule came from one, and the item from another. The
-/// edit that came with them stands. It is so where the device asks something
-/// first, too.
-async fn fills_at_the_first_commit<S: PeerSpace + 'static>(
+/// The first commit of a device that has made none takes what it pulled as
+/// met: an item that came from a device without the rule stays unlabelled
+/// there. The next commit of the device that wrote the item labels it once the
+/// rule is there, and so does the next one of the device that wrote the rule,
+/// whatever they write, and all three end alike.
+async fn leaves_an_item_to_who_wrote_it<S: PeerSpace + 'static>(
     operator: Peer<S, Session>,
     repository: Repository,
 ) -> Result<()>
 where
     Peer<S, Session>: Writer,
 {
-    // After how many of the two pulls the device asks, if it does.
-    let asking = [None, Some(1), Some(2)];
-    let runs = RULES
-        .iter()
-        .flat_map(|rule| asking.map(|asks| (rule, asks)));
-    for ((reads, body), asks) in runs {
+    let unrelated = r#"(concept :o/note :the app.o/note :as text) (assert (o:1 :o/note "Hi"))"#;
+    let milked = [r#"(i:milk :g/label* "Milk")"#];
+    let runs = RULES.iter().flat_map(|rule| [(rule, true), (rule, false)]);
+    for ((reads, body), by_writer) in runs {
+        let case = format!("{reads}, by the writer of the item: {by_writer}");
         let mut ruled = notebook(&operator, &repository).await?;
         ruled.submit(&labels(body)).await?;
-        ruled.submit(&item("i:oats", "Oats")).await?;
-        let edit = r#"(assert (i:oats :g/label "Rolled oats"))"#;
-        ruled.submit(edit).await?;
         let mut plain = notebook(&operator, &repository).await?;
         plain.submit(&item("i:milk", "Milk")).await?;
 
@@ -463,34 +460,28 @@ where
         // It knows the relations, with nothing written.
         assert!(new.check(CONCEPTS).refusals().next().is_none());
         bring(&mut new, &ruled).await?;
-        if asks == Some(1) {
-            let oats = label(&mut new, "i:oats").await?;
-            assert_eq!(
-                oats,
-                [r#"(i:oats :g/label* "Rolled oats")"#],
-                "{reads}, {asks:?}"
-            );
-        }
         bring(&mut new, &plain).await?;
-        if asks == Some(2) {
-            let oats = label(&mut new, "i:oats").await?;
-            assert_eq!(
-                oats,
-                [r#"(i:oats :g/label* "Rolled oats")"#],
-                "{reads}, {asks:?}"
-            );
-        }
         new.submit(&item("i:eggs", "Eggs")).await?;
-        let milk = label(&mut new, "i:milk").await?;
-        assert_eq!(milk, [r#"(i:milk :g/label* "Milk")"#], "{reads}, {asks:?}");
+        let none: [&str; 0] = [];
+        assert_eq!(label(&mut new, "i:milk").await?, none, "{case}");
         let eggs = label(&mut new, "i:eggs").await?;
-        assert_eq!(eggs, [r#"(i:eggs :g/label* "Eggs")"#], "{reads}, {asks:?}");
-        let oats = label(&mut new, "i:oats").await?;
-        assert_eq!(
-            oats,
-            [r#"(i:oats :g/label* "Rolled oats")"#],
-            "{reads}, {asks:?}"
-        );
+        assert_eq!(eggs, [r#"(i:eggs :g/label* "Eggs")"#], "{case}");
+
+        let (one, other) = match by_writer {
+            true => (&mut plain, &mut ruled),
+            false => (&mut ruled, &mut plain),
+        };
+        bring(one, &new).await?;
+        one.submit(unrelated).await?;
+        assert_eq!(label(one, "i:milk").await?, milked, "{case}");
+        pull(&mut new, one).await?;
+        pull(other, &new).await?;
+        pull(one, other).await?;
+        for desk in [one, other, &mut new] {
+            assert_eq!(label(desk, "i:milk").await?, milked, "{case}: all");
+            let eggs = label(desk, "i:eggs").await?;
+            assert_eq!(eggs, [r#"(i:eggs :g/label* "Eggs")"#], "{case}: all");
+        }
     }
     Ok(())
 }
@@ -615,6 +606,101 @@ where
     Ok(())
 }
 
+/// A commit's own change is followed by a rule after a triggered one, whatever
+/// a pull brings beside it: the shelf of the item it renames is written over,
+/// and the one that came stands.
+async fn follows_its_own_change_beside_a_pull<S: PeerSpace + 'static>(
+    operator: Peer<S, Session>,
+    repository: Repository,
+) -> Result<()>
+where
+    Peer<S, Session>: Writer,
+{
+    let mut desk = notebook(&operator, &repository).await?;
+    desk.submit(
+        "(induce {:on :g/title :when #{(?i :g/title ?t) (unless (?i :g/label ?t))}
+            :assert #{(?i :g/label ?t)}})",
+    )
+    .await?;
+    desk.submit("(induce {:when #{(?i :g/label ?label)} :assert #{(?i :g/shelf ?label)}})")
+        .await?;
+    desk.submit(&item("i:milk", "Milk")).await?;
+    desk.submit(r#"(assert (i:milk :g/shelf "3"))"#).await?;
+    let mut plain = notebook(&operator, &repository).await?;
+    plain.submit(&item("i:eggs", "Eggs")).await?;
+    plain.submit(r#"(assert (i:eggs :g/shelf "4"))"#).await?;
+    bring(&mut desk, &plain).await?;
+    desk.submit(&item("i:milk", "Oat milk")).await?;
+    for (id, shelf) in [("i:milk", "Oat milk"), ("i:eggs", "4")] {
+        let shelved = desk
+            .submit(&format!("(select ({id} :g/shelf* ?s))"))
+            .await?
+            .0;
+        assert_eq!(shelved, [format!(r#"({id} :g/shelf* "{shelf}")"#)]);
+    }
+    Ok(())
+}
+
+/// A rule that a pull brings fills too, and leaves an edit made in the commit
+/// it first runs in.
+async fn fills_by_a_rule_a_pull_brings<S: PeerSpace + 'static>(
+    operator: Peer<S, Session>,
+    repository: Repository,
+) -> Result<()>
+where
+    Peer<S, Session>: Writer,
+{
+    for (reads, body) in RULES {
+        let mut desk = notebook(&operator, &repository).await?;
+        desk.submit(&item("i:milk", "Milk")).await?;
+        desk.submit(&item("i:eggs", "Eggs")).await?;
+        let mut other = notebook(&operator, &repository).await?;
+        other.submit(&labels(body)).await?;
+        bring(&mut desk, &other).await?;
+        desk.submit(r#"(assert (i:milk :g/label "Oat milk"))"#)
+            .await?;
+        let milk = label(&mut desk, "i:milk").await?;
+        assert_eq!(milk, [r#"(i:milk :g/label* "Oat milk")"#], "{reads}");
+        let eggs = label(&mut desk, "i:eggs").await?;
+        assert_eq!(eggs, [r#"(i:eggs :g/label* "Eggs")"#], "{reads}");
+    }
+    Ok(())
+}
+
+/// A rule that only takes back does so for what a pull brings, and so does one
+/// that ends its match by the fact its deduced one follows from, where nothing
+/// it would write is there.
+async fn takes_back_for_a_pull<S: PeerSpace + 'static>(
+    operator: Peer<S, Session>,
+    repository: Repository,
+) -> Result<()>
+where
+    Peer<S, Session>: Writer,
+{
+    for (body, brought) in [
+        (
+            "(induce {:when #{(?i :g/gone true)} :retract #{(?i :g/title _)}})",
+            "(assert (i:milk :g/gone true))",
+        ),
+        (
+            "(induce {:when #{(?i :g/named ?t)} :retract #{(?i :g/title _)}
+                :assert #{(?i :g/label ?t)}})",
+            "",
+        ),
+    ] {
+        let mut desk = notebook(&operator, &repository).await?;
+        desk.submit(body).await?;
+        let mut plain = notebook(&operator, &repository).await?;
+        plain
+            .submit(&format!("{} {brought}", item("i:milk", "Milk")))
+            .await?;
+        pull(&mut desk, &plain).await?;
+        let title = desk.submit("(select (i:milk :g/title* ?t))").await?.0;
+        assert!(title.is_empty(), "{body}: {title:?}");
+    }
+    Ok(())
+}
+
 /// A rule that ends its match by what it writes replaces what came with it: it
 /// takes the title it read, or reads the label it writes.
 async fn replaces_where_it_ends_its_match<S: PeerSpace + 'static>(
@@ -704,9 +790,9 @@ on_both_providers! {
     fills_what_a_pull_left_empty:
         it_fills_what_a_pull_left_empty_on_a_volatile_branch,
         it_fills_what_a_pull_left_empty_on_a_filesystem_branch;
-    fills_at_the_first_commit:
-        it_fills_at_the_first_commit_on_a_volatile_branch,
-        it_fills_at_the_first_commit_on_a_filesystem_branch;
+    leaves_an_item_to_who_wrote_it:
+        it_leaves_an_item_to_who_wrote_it_on_a_volatile_branch,
+        it_leaves_an_item_to_who_wrote_it_on_a_filesystem_branch;
     fills_after_another_rule:
         it_fills_after_another_rule_on_a_volatile_branch,
         it_fills_after_another_rule_on_a_filesystem_branch;
@@ -716,6 +802,15 @@ on_both_providers! {
     fills_after_a_rule_that_replaces:
         it_fills_after_a_rule_that_replaces_on_a_volatile_branch,
         it_fills_after_a_rule_that_replaces_on_a_filesystem_branch;
+    follows_its_own_change_beside_a_pull:
+        it_follows_its_own_change_beside_a_pull_on_a_volatile_branch,
+        it_follows_its_own_change_beside_a_pull_on_a_filesystem_branch;
+    fills_by_a_rule_a_pull_brings:
+        it_fills_by_a_rule_a_pull_brings_on_a_volatile_branch,
+        it_fills_by_a_rule_a_pull_brings_on_a_filesystem_branch;
+    takes_back_for_a_pull:
+        it_takes_back_for_a_pull_on_a_volatile_branch,
+        it_takes_back_for_a_pull_on_a_filesystem_branch;
     replaces_where_it_ends_its_match:
         it_replaces_where_it_ends_its_match_on_a_volatile_branch,
         it_replaces_where_it_ends_its_match_on_a_filesystem_branch;

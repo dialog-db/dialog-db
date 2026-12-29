@@ -134,6 +134,26 @@ impl Stimulus {
         })
     }
 
+    /// The rows that are not at `range`.
+    pub(super) fn outside(&self, range: &Range<usize>) -> Vec<Instruction> {
+        let rows = self.rows.iter().enumerate();
+        let outside = rows.filter(|(at, _)| !range.contains(at));
+        outside.map(|(_, row)| row.clone()).collect()
+    }
+
+    /// The rows of cells that `written` does not write.
+    pub(super) fn without(&self, written: &Changes) -> Vec<Instruction> {
+        let written: HashSet<_> = written
+            .iter_in()
+            .map(|(_, of, the, _)| (of.clone(), the.clone()))
+            .collect();
+        let is_other = |row: &&Instruction| {
+            let fact = row.fact();
+            !written.contains(&(fact.of.clone(), fact.the.clone()))
+        };
+        self.rows.iter().filter(is_other).cloned().collect()
+    }
+
     /// Each run of rows, with its layer and where it begins.
     fn runs(&self) -> impl Iterator<Item = (&Entity, usize, &[Instruction])> + Clone {
         self.runs.iter().enumerate().map(|(at, (start, layer))| {
@@ -578,6 +598,30 @@ impl Trigger {
         self.guards
             .iter()
             .any(|guard| guard.is_lifted(retracted, asserted, derived))
+    }
+
+    /// Whether one of `rows` can have made `matched` hold: it writes a cell
+    /// the match reads the trigger by, or takes from one its guards read. A
+    /// row of another relation can too, of the same entity, where the round
+    /// `deduces` anything: what is read may follow from it. A match that says
+    /// none of its entities is taken for one they moved.
+    pub(super) fn is_moved_by(&self, matched: &Match, rows: &[Instruction], deduces: bool) -> bool {
+        let reads = self
+            .reads
+            .iter()
+            .chain(self.guards.iter().map(|it| &it.read));
+        let read = reads
+            .filter_map(|read| Some((&read.the, read.of(matched)?)))
+            .collect::<Vec<_>>();
+        if read.is_empty() {
+            return true;
+        }
+        rows.iter().any(|row| {
+            let fact = row.fact();
+            let moves =
+                |(the, of): &(&Reach, Entity)| *of == fact.of && (deduces || the.covers(&fact.the));
+            read.iter().any(moves)
+        })
     }
 
     /// The facts `matched` reads the trigger by, but for an entry of a

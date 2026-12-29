@@ -52,14 +52,16 @@ enum Copied {
     Unhidden,
     /// `plain/alias`, which a deductive rule concludes from `plain/name`.
     Deduced,
+    /// The facts of `plain/name`, also over what the copy holds.
+    Over,
 }
 
 impl Copied {
-    const ALL: [Self; 3] = [Self::Stored, Self::Unhidden, Self::Deduced];
+    const ALL: [Self; 4] = [Self::Stored, Self::Unhidden, Self::Deduced, Self::Over];
 
     fn relation(self) -> &'static str {
         match self {
-            Self::Stored | Self::Unhidden => "plain/name",
+            Self::Stored | Self::Unhidden | Self::Over => "plain/name",
             Self::Deduced => "plain/alias",
         }
     }
@@ -97,8 +99,8 @@ fn effect(at: usize, on: &str) -> Result<InductiveRule> {
     })?)
 }
 
-/// The rule that copies what `copied` says into `log.effect/name` where that says
-/// nothing.
+/// The rule that copies what `copied` says into `log.effect/name`, where that
+/// says nothing unless it is [`Copied::Over`].
 fn copies(trigger: Option<&str>, copied: Copied) -> Result<InductiveRule> {
     let var = |name: &str| json!({ "?": { "name": name } });
     let absent = |the: &str| {
@@ -107,10 +109,11 @@ fn copies(trigger: Option<&str>, copied: Copied) -> Result<InductiveRule> {
             "where": { "of": var("this"), "is": { "?": {} }, "in": "memory:" }
         })
     };
-    let mut unless = vec![absent("log.effect/name")];
-    if copied == Copied::Unhidden {
-        unless.push(absent("plain/gone"));
-    }
+    let unless = match copied {
+        Copied::Stored | Copied::Deduced => vec![absent("log.effect/name")],
+        Copied::Unhidden => vec![absent("log.effect/name"), absent("plain/gone")],
+        Copied::Over => Vec::new(),
+    };
     let rule: InductiveRule = serde_json::from_value(json!({
         "assert!": { "with": { "name": { "the": "log.effect/name", "as": "text:" } } },
         "when": [{

@@ -81,9 +81,6 @@ pub(super) struct Arrivals<'a> {
     pub(super) settled: BTreeSet<Entity>,
     /// What the rules do not run over in this commit.
     pub(super) owing: Outstanding,
-    /// Whether the replica took what it held as met and has run no rule
-    /// since.
-    pub(super) adopted: bool,
     /// Where the rules stand that run with the others, before this commit:
     /// `None` where nothing keeps it.
     pub(super) stand: Option<Stand>,
@@ -349,10 +346,7 @@ pub(super) async fn arrivals<'a, Env: RuleEnv>(
             at: head.clone(),
             owed: Vec::new(),
         };
-        let mut arrivals = Arrivals {
-            adopted: true,
-            ..Arrivals::default()
-        };
+        let mut arrivals = Arrivals::default();
         let left = reads.durables.iter().filter(|durable| in_part(durable));
         for durable in left {
             let archive = ArchiveScope::new(branch.subject());
@@ -365,12 +359,9 @@ pub(super) async fn arrivals<'a, Env: RuleEnv>(
         arrivals.stand = reads.stacked.then_some(now);
         return Ok(arrivals);
     };
-    // A commit that wrote nothing adopts too, and ran no rule.
-    let adopted = owed.adopted(&watermark);
     let still = watermark.tree == head.tree;
     if still && owes.is_empty() && !reads.durables.iter().any(in_part) {
         return Ok(Arrivals {
-            adopted,
             stand: reads.stacked.then(|| Stand {
                 at: watermark,
                 owed: Vec::new(),
@@ -414,7 +405,6 @@ pub(super) async fn arrivals<'a, Env: RuleEnv>(
         ));
         let mut arrivals = Arrivals {
             rows: vec![(memory_layer(), primary.rows)],
-            adopted,
             dated: within(&memory_layer(), dated).collect(),
             owing: Outstanding {
                 layers: owing.await?,
@@ -484,7 +474,6 @@ pub(super) async fn arrivals<'a, Env: RuleEnv>(
         lagging = Some(Box::pin(going_on).await?);
     }
     let mut arrivals = Arrivals {
-        adopted,
         rows: entered.rows,
         beside: entered.beside,
         rules: entered.rules,

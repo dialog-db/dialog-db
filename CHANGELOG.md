@@ -25,13 +25,17 @@ What this changes for you:
 
 - A device that pulls a name and the label somebody edited keeps the label, and
   so does a new device, and the first one when it pulls from them.
-- The first commit of a device that has made none writes the label of everybody
-  the pull brought and nobody labelled, where it changes something the rule
-  reads.
+- On a device that has committed nothing yet, what it pulled counts as what the
+  rule ran for already, as it does for a rule with an `:on`. Somebody named on a
+  device without the rule has no label there until a device that did commit, the
+  one that wrote the name or the one that wrote the rule, pulls and commits
+  again.
 - Where a device without the rule changes the name, the label stays as it is.
   To have it follow the name, deduce it. To have the rule write over any other
   label, add `(unless (?who :user/label ?name))`.
-- Nothing changes for a rule that writes or retracts something it reads, for one
+- Where a match would write several facts and one of them is there already, the
+  rule fills the others, and takes nothing back for that match.
+- Nothing changes for a rule that ends its match by what it writes, for one
   with an `:on`, a `(rule …)` among them, for a relation of many values, or for
   a commit made here.
 
