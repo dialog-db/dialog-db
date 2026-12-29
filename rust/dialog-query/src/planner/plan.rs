@@ -10,15 +10,17 @@ use crate::formula::query::FormulaQuery;
 use crate::matching::reads_several;
 use crate::negation::Negation;
 use crate::optional::OptionalAttributeQuery;
-use crate::pattern::Pattern;
+use crate::pattern::{self, Pattern};
 use crate::planner::Planner;
 use crate::proposition::Proposition;
 use crate::recall::Recall;
 use crate::resolver::ResolverQuery;
+use crate::rule::statement::{Reach, direct_reach};
 use crate::rule::types::TypeEnv;
 use crate::schema::Requirement;
 use crate::selection::Match;
 use crate::selection::Selection;
+use crate::source::DerivesRelation;
 use crate::stated;
 use crate::try_stream;
 use crate::type_system::Type as Kind;
@@ -27,6 +29,8 @@ use crate::types::Any;
 use crate::{ConceptDescriptor, Environment, Parameters, Premise, Term};
 use auto_enums::auto_enum;
 use core::pin::Pin;
+use dialog_capability::Provider;
+use dialog_corpus::{AtHand, EachAtHand, Selector};
 use futures_util::TryStreamExt;
 use futures_util::stream;
 use std::collections::BTreeSet;
@@ -513,9 +517,14 @@ where
             return;
         }
         // A bound the premise states is asked of what it reads: a fact
-        // whose value lies outside it denies nothing.
+        // whose value lies outside it denies nothing. What is read is the
+        // premise without it, looked up or read once.
         let (inner, bounds) = inner.denying()?;
-        let bulk = if candidates.len() >= BULK_NEGATION {
+        // On the heap: a chain of rules nests this stream once a rule, and
+        // the state of the question would be on the stack of each.
+        let bulk = if candidates.len() >= BULK_NEGATION
+            && !Box::pin(only_probes_at_hand(&inner, &candidates, env)).await?
+        {
             negate_in_bulk(&inner, &bounds, &candidates, env, &descent).await?
         } else {
             None
@@ -571,6 +580,67 @@ where
     }
 }
 
+/// Whether asking `inner` for each of `candidates` fetches nothing while
+/// reading its relation once would. A replica that read a fact of an entity
+/// often holds the entity's others beside it, and none of the relation's own
+/// leaves. A relation some rule derives is not looked at, since the rule
+/// reads others.
+///
+/// Where a replica never reads the relation this is asked every time, so one
+/// walk answers it for all the candidates: it costs what the leaves they lie
+/// in cost, however many the candidates are.
+async fn only_probes_at_hand<'a, Env>(
+    inner: &Plan,
+    candidates: &[Match],
+    env: &'a Env,
+) -> Result<bool, EvaluationError>
+where
+    Env: crate::Scope<'a>,
+{
+    let Premise::Assert(proposition) = inner.as_premise() else {
+        return Ok(false);
+    };
+    let (reach, entity) = match &proposition {
+        Proposition::Attribute(query) => (
+            direct_reach(&proposition),
+            Some(Term::<Any>::from(query.of().clone())),
+        ),
+        Proposition::Concept(query) => (
+            query
+                .predicate
+                .attribute_field()
+                .map(|(_, field)| Reach::of(field.the())),
+            query.terms.get("this").cloned(),
+        ),
+        _ => return Ok(false),
+    };
+    let (Some(Reach::Relation(the)), Some(entity)) = (reach, entity) else {
+        return Ok(false);
+    };
+    let relation = Selector::new().the(the.clone());
+    if Provider::<AtHand>::execute(env, relation.clone()).await
+        || Provider::<DerivesRelation>::execute(env, Reach::Relation(the)).await?
+    {
+        return Ok(false);
+    }
+    let mut entities = BTreeSet::new();
+    for candidate in candidates {
+        let of = match entity.as_constant() {
+            Some(of) => Some(of),
+            None => entity.name().and_then(|name| candidate.value_of(name)),
+        };
+        let Some(Value::Entity(of)) = of else {
+            return Ok(false);
+        };
+        entities.insert(of);
+    }
+    let lookups = entities
+        .into_iter()
+        .map(|of| relation.clone().of(of.clone()))
+        .collect();
+    Ok(Provider::<EachAtHand>::execute(env, lookups).await)
+}
+
 /// The candidates that pass `inner`'s negation, by reading the negated
 /// relation once, with nothing bound but the layers the candidates read it
 /// in, and hashing the candidates against it on the variables both bind.
@@ -624,19 +694,33 @@ where
     for name in &layers {
         bound.add(name.clone());
     }
-    let Ok(mut plan) = Planner::from(vec![premise]).plan(&bound) else {
+    // The types the rule gives the variables of the premise stand in its
+    // terms, and that of the whole of a list or a record it takes apart, with
+    // the types of what it holds. Planned alone it would be typed by itself,
+    // and a relation that declares no type would choose among all of its
+    // values. Lowered it says no type of a whole, and may name it anew, so
+    // each is taken by the slot it stands in.
+    let declared = premise.parameters();
+    let premises = pattern::lower(vec![premise]);
+    let Ok(mut types) = TypeEnv::infer(&premises) else {
         return Ok(None);
     };
-    // Planned alone, a concept read no longer sees the constant that the
-    // rule ties a variable of it to, so the values it chooses among come
-    // from the plan it stands for.
-    if let Plan::Concept(Header { narrowing, .. }, _) = inner {
-        for step in &mut plan.steps {
-            if let Plan::Concept(header, _) = step {
-                header.narrowing = narrowing.clone();
-            }
+    let read = premises.first().map(Premise::parameters);
+    for (slot, term) in read.iter().flat_map(Parameters::iter) {
+        let kind = declared.get(slot).and_then(Term::kind);
+        if let Some((name, kind)) = term.name().zip(kind) {
+            types.insert(name, kind);
         }
     }
+    for term in declared.leaves() {
+        if let Some((name, kind)) = term.name().zip(term.kind()) {
+            types.insert(name, kind);
+        }
+    }
+    let planner = Planner::with_types(premises, Arc::new(types));
+    let Ok(plan) = planner.plan(&bound) else {
+        return Ok(None);
+    };
     let key = |row: &Match| -> Option<Vec<u8>> {
         let mut bytes = Vec::new();
         for name in &shared {
@@ -708,14 +792,16 @@ where
 
 /// Rewrite a premise to reflect rule-level inferred types.
 ///
-/// Positive premises only: polarity discipline. The inferred env
-/// is an occurrence-typing fact about rows that survive the
+/// The inferred env is an occurrence-typing fact about rows that survive the
 /// positive premises ("?x is Present in every surviving row"), so
 /// it narrows positive premises: an attribute scan's `is` kind is
 /// stamped, and a [`OptionalAttributeQuery`] whose value variable was narrowed
-/// to non-optional is demoted to its wrapped scalar scan. A negated
-/// premise asks a hypothetical question about rows that do *not*
-/// survive it; it is typed in its own context and left untouched.
+/// to non-optional is demoted to its wrapped scalar scan.
+///
+/// Within a negated premise a read takes the type its variable has from the
+/// premises outside, so that it elects among the values the same read outside
+/// `unless` elects among, and fails of exactly the rows that one keeps
+/// ([`read_under_unless`]). What stands under `unless` types nothing outside.
 ///
 /// Called once when a [`Plan`] is built. The user-supplied premise
 /// stays untouched; the plan stores the rewritten working copy.
@@ -726,10 +812,9 @@ where
 /// `unless` as outside it, so `(?v = 0.1)` and `unless (?v = 0.1)` ask
 /// one question.
 ///
-/// So does the value of a variable an equality ties to a constant
-/// ([`TypeEnv::tied`]): `(?v = :a)` says which value `?v` is, so a read of
-/// it under `unless` elects among values of that kind, as it does with `:a`
-/// written in the variable's place.
+/// A variable an equality ties to a constant is of that constant's type under
+/// `unless` ([`TypeEnv::tied`]), as with `:a` written in the place of `?v`
+/// beside `(?v = :a)`.
 pub(crate) fn apply_types(premise: Premise, types: &TypeEnv) -> Premise {
     if types.is_empty() {
         return premise;
@@ -751,22 +836,22 @@ pub(crate) fn apply_types(premise: Premise, types: &TypeEnv) -> Premise {
             Negation(Proposition::Constraint(read_literals(constraint, types))),
         ),
         Premise::Unless(Negation(Proposition::Attribute(query))) => {
-            let kind = query.is().name().and_then(|name| types.tied(name));
-            let kind = kind.and_then(|kind| tied_kind(query.is(), kind));
+            let kind = read_under_unless(query.is(), None, types);
             Premise::Unless(Negation(Proposition::Attribute(match kind {
                 Some(kind) => Box::new((*query).with_type(kind)),
                 None => query,
             })))
         }
         Premise::Unless(Negation(Proposition::Concept(query))) => {
-            let terms = query.terms.map_terms(|term| {
-                term.name()
-                    .and_then(|name| Some((name, tied_kind(term, types.tied(name)?)?)))
-                    .map_or_else(
-                        || term.clone(),
-                        |(name, kind)| Term::typed_var(name.to_string(), kind),
-                    )
-            });
+            let mut terms = query.terms.clone();
+            for (field, term) in query.terms.iter() {
+                let declared = field_kind(&query.predicate, field);
+                if let Some((name, kind)) =
+                    term.name().zip(read_under_unless(term, declared, types))
+                {
+                    terms.insert(field.clone(), Term::typed_var(name.to_string(), kind));
+                }
+            }
             // A map or a list written in a field is of the shape it has with
             // the types the rule gives its variables.
             let terms = terms.of_shapes(|shape| Equality::typed_side(shape.clone(), types));
@@ -777,6 +862,34 @@ pub(crate) fn apply_types(premise: Premise, types: &TypeEnv) -> Premise {
         }
         unless @ Premise::Unless(_) => unless,
     }
+}
+
+/// The type a read under `unless` takes its variable `term` as, where that is
+/// another than its own: that of the constant the variable is tied to, or the
+/// values of its own type that are of the type the premises outside give it.
+/// A number is met by its value where the two read it in ways of their own, so
+/// the read keeps its own way, as it does outside `unless`
+/// ([`TypeEnv::reads_apart`]). `declared` is the type of the field a concept
+/// read has `term` in.
+fn read_under_unless(term: &Term<Any>, declared: Option<Kind>, types: &TypeEnv) -> Option<Kind> {
+    let name = term.name()?;
+    if let Some(tied) = types.tied(name) {
+        return tied_kind(term, tied);
+    }
+    // A row whose variable is absent is met by no read.
+    let outer = types.get(name)?.clone().required();
+    let own = term.kind().or(declared);
+    if let Some(stored) = as_stored(own.as_ref(), &outer) {
+        return Some(stored);
+    }
+    let Some(own) = own else {
+        return Some(outer);
+    };
+    let way = own.number_reading();
+    if way.is_some() && way != outer.number_reading() {
+        return None;
+    }
+    own.intersect(&outer).filter(|kind| *kind != own)
 }
 
 /// What `term`, a variable tied to a constant whose value is of `tied`, reads
@@ -1595,12 +1708,10 @@ mod tests {
         );
     }
 
-    /// Polarity discipline: `apply_types` leaves negated premises
-    /// untouched. The inferred env describes rows that survive the
-    /// positive premises; a negated subquery asks a hypothetical
-    /// question and is typed in its own context.
+    /// A read under `unless` takes the type its variable has from the
+    /// premises outside, and a type of its own stays where it is narrower.
     #[dialog_common::test]
-    fn it_leaves_negated_premises_untyped() {
+    fn it_types_negated_reads_as_the_premises_outside_do() {
         let env = {
             // Build an env via the public path: a one-premise rule
             // with a typed Term<String>. The single binding
@@ -1609,21 +1720,27 @@ mod tests {
             TypeEnv::infer(&premises).unwrap()
         };
 
-        // The negated attribute query uses `?name` untyped; the
-        // rewrite must not stamp the positive env onto it.
-        let neg = AttributeQuery::new(
-            Term::from(the!("person/nickname")),
-            Term::<Entity>::var("this"),
-            Term::var("name"),
-            Term::var("cause"),
-            Some(Cardinality::One),
-        );
-        let original = Premise::Unless(Negation(Proposition::Attribute(Box::new(neg))));
-
-        let rewritten = apply_types(original.clone(), &env);
+        let read = |is: Term<Any>| {
+            let query = AttributeQuery::new(
+                Term::from(the!("person/nickname")),
+                Term::<Entity>::var("this"),
+                is,
+                Term::var("cause"),
+                Some(Cardinality::One),
+            );
+            let premise = Premise::Unless(Negation(Proposition::Attribute(Box::new(query))));
+            let Premise::Unless(Negation(Proposition::Attribute(query))) =
+                apply_types(premise, &env)
+            else {
+                panic!("expected a negated read");
+            };
+            query.is().kind().and_then(|kind| kind.as_value_type())
+        };
+        assert_eq!(read(Term::var("name")), Some(ValueType::String));
         assert_eq!(
-            rewritten, original,
-            "negated premises are typed in their own context"
+            read(Term::<String>::var("name").into()),
+            Some(ValueType::String)
         );
+        assert_eq!(read(Term::var("other")), None);
     }
 }
