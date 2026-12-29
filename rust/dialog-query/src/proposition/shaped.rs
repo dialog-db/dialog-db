@@ -318,10 +318,7 @@ impl Read {
             into.push(parts.into());
         }
         if let Some(shape) = shape {
-            into.push(Premise::from(Constraint::Equality(Equality::between(
-                shape.whole,
-                shape.pattern.as_ref().clone(),
-            ))));
+            into.push(Premise::from(Constraint::Equality(Equality::read(shape))));
         }
     }
 }

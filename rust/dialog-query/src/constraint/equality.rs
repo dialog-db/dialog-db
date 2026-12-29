@@ -12,7 +12,7 @@
 use std::fmt;
 
 use crate::corpus::Type as ValueType;
-use crate::pattern::{Made, Pattern};
+use crate::pattern::{Made, Pattern, Shape};
 use crate::rule::types::TypeEnv;
 use crate::selection::Match;
 use crate::type_system::{Primitive, Type as Kind};
@@ -60,6 +60,10 @@ pub struct Equality {
     pub this: Pattern,
     /// The right-hand parameter of the equality constraint
     pub is: Pattern,
+    /// Whether `is` only takes apart what `this` holds, the whole a premise
+    /// read, and never builds it ([`Equality::read`]).
+    #[serde(skip)]
+    reads: bool,
 }
 
 /// The kind a side of an equality has: a leaf's own, and any composite's
@@ -138,6 +142,7 @@ impl Equality {
         Self {
             this: equal(self.this),
             is: equal(self.is),
+            reads: self.reads,
         }
     }
 
@@ -226,6 +231,7 @@ impl Equality {
         Self {
             this: Pattern::Term(this),
             is: Pattern::Term(is),
+            reads: false,
         }
     }
 
@@ -235,6 +241,27 @@ impl Equality {
         Self {
             this: this.into(),
             is: is.into(),
+            reads: false,
+        }
+    }
+
+    /// The equality of `shape`'s whole, which a premise beside it reads, with
+    /// its pattern. Where a member of the pattern may be missing, what is read
+    /// may be another record than the one the pattern builds, so the pattern
+    /// waits for the whole and takes it apart.
+    pub(crate) fn read(shape: Shape) -> Self {
+        let is = shape.pattern.as_ref().clone();
+        Self {
+            reads: is.may_miss(),
+            ..Self::between(shape.whole, is)
+        }
+    }
+
+    /// This equality between `this` and `is`, its sides spelled another way.
+    pub(crate) fn with_sides(&self, this: impl Into<Pattern>, is: impl Into<Pattern>) -> Self {
+        Self {
+            reads: self.reads,
+            ..Self::between(this, is)
         }
     }
 
@@ -244,12 +271,16 @@ impl Equality {
     pub fn schema(&self) -> Schema {
         let mut schema = Schema::new();
         let requirement = Requirement::new_group();
+        let (of_this, of_is) = match self.reads {
+            true => (Requirement::required(), Requirement::optional()),
+            false => (requirement.required(), requirement.required()),
+        };
         schema.insert(
             "this".into(),
             Field {
                 description: "Term that must be equal to the \"is\" term.".into(),
                 content_type: kind_of(&self.this),
-                requirement: requirement.required(),
+                requirement: of_this,
                 cardinality: Cardinality::One,
             },
         );
@@ -258,7 +289,7 @@ impl Equality {
             Field {
                 description: "Term that must be equal to the \"this\" term.".into(),
                 content_type: kind_of(&self.is),
-                requirement: requirement.required(),
+                requirement: of_is,
                 cardinality: Cardinality::One,
             },
         );
@@ -273,8 +304,8 @@ impl Equality {
         // A side that is only ever built, the set of what its parts
         // are, is no way to bind its variables from the other side.
         let ready = |side: &Pattern| side.is_bound(env) || !side.builds_only();
-        if (self.this.is_bound(env) | self.is.is_bound(env)) && ready(&self.this) && ready(&self.is)
-        {
+        let bound = self.this.is_bound(env) || (!self.reads && self.is.is_bound(env));
+        if bound && ready(&self.this) && ready(&self.is) {
             Some(EQUALITY_COST)
         } else {
             None
@@ -387,13 +418,38 @@ impl Equality {
                         }
                     }
                     (this, is) => {
-                        if let Some(extension) = Self::unify(base, this, is, &outgrown)? {
+                        let row = match self.reads {
+                            true => Self::unify_read(base, this, is)?,
+                            false => Self::unify(base, this, is, &outgrown)?,
+                        };
+                        if let Some(extension) = row {
                             yield extension;
                         }
                     }
                 }
             }
         }
+    }
+
+    /// One row of an equality that takes apart the whole a premise read
+    /// ([`Self::read`]): a whole that is missing is of no pattern.
+    fn unify_read(
+        base: Match,
+        whole: &Pattern,
+        pattern: &Pattern,
+    ) -> Result<Option<Match>, EvaluationError> {
+        let Some(value) = whole.make(&base)?.value() else {
+            return match whole.terms().iter().any(|term| base.lookup(term).is_err()) {
+                true => Err(EvaluationError::ConstraintViolation {
+                    constraint: format!("{whole} == {pattern}"),
+                }),
+                false => Ok(None),
+            };
+        };
+        let mut extension = base;
+        Ok(pattern
+            .unify_read(&value, &mut extension)?
+            .then_some(extension))
     }
 
     /// One row of an equality a side of which is a map

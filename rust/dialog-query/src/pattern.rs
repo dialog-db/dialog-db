@@ -1232,6 +1232,51 @@ impl Pattern {
         }
     }
 
+    /// [`Self::unify`] with `value` as a premise read it: a member that may be
+    /// missing is missing also where it holds a value its type does not have.
+    pub(crate) fn unify_read(
+        &self,
+        value: &Value,
+        row: &mut Match,
+    ) -> Result<bool, EvaluationError> {
+        match self {
+            Pattern::Term(_) => self.unify(value, row),
+            _ => self.take_apart_as(value, row, Taken::Read),
+        }
+    }
+
+    /// Whether a member of this pattern, or a list's last item, may be
+    /// missing. What a premise reads by such a pattern may be another value
+    /// than the one the pattern builds: a member that is missing for the
+    /// reader may hold a value its type does not have.
+    pub(crate) fn may_miss(&self) -> bool {
+        match self {
+            Pattern::Term(_) => false,
+            Pattern::Map(map) => map
+                .entries
+                .iter()
+                .any(|(_, part)| part.optional_member().is_some() || part.may_miss()),
+            Pattern::List(list) => {
+                list.optional_last().is_some()
+                    || list.items.iter().chain(list.after()).any(Pattern::may_miss)
+                    || list.each().is_some_and(Pattern::may_miss)
+            }
+            Pattern::Set(set) => set.parts().iter().any(|part| part.pattern().may_miss()),
+        }
+    }
+
+    /// Whether `row` leaves a member of this pattern that may be missing
+    /// without a value, so that what is read by it is not known.
+    fn misses(&self, row: &Match) -> bool {
+        self.may_miss() && {
+            let mut members = HashSet::new();
+            self.optional_members(&mut members);
+            members
+                .iter()
+                .any(|name| matches!(row.get(name), Some(Binding::Absent)))
+        }
+    }
+
     /// `value` as this pattern reads it, or `None` where it is no value of
     /// the pattern: each leaf the value its type reads there
     /// ([`Kind::view`]), so `{n: _}` of a natural reads a record of 4.3 as
@@ -1307,6 +1352,16 @@ impl Pattern {
     /// of such a field does: the pattern builds that number of what it
     /// binds ([`Self::build`]), and a pin (a blank) is never built.
     fn take_apart(&self, value: &Value, row: &mut Match) -> Result<bool, EvaluationError> {
+        self.take_apart_as(value, row, Taken::Whole)
+    }
+
+    /// [`Self::take_apart`], for a value taken as `taken` says.
+    fn take_apart_as(
+        &self,
+        value: &Value,
+        row: &mut Match,
+        taken: Taken,
+    ) -> Result<bool, EvaluationError> {
         let composite = match self {
             Pattern::Term(Term::Constant(constant)) => return Ok(value.same_number(constant)),
             Pattern::Term(term) => {
@@ -1353,7 +1408,15 @@ impl Pattern {
                         _ => return Ok(false),
                     };
                     held += 1;
-                    if !part.take_apart(value, row)? {
+                    // One the member's type does not have is missing for
+                    // who reads the member by it.
+                    if let Some(term) = taken.missing(part, value) {
+                        match absent(term, row)? {
+                            true => continue,
+                            false => return Ok(false),
+                        }
+                    }
+                    if !part.take_apart_as(value, row, taken)? {
                         return Ok(false);
                     }
                 }
@@ -1383,7 +1446,7 @@ impl Pattern {
                     && held + 1 == named
                 {
                     for (part, item) in pattern.items.iter().zip(composite.items()) {
-                        if !part.take_apart(&item, row)? {
+                        if !part.take_apart_as(&item, row, taken)? {
                             return Ok(false);
                         }
                     }
@@ -1395,11 +1458,17 @@ impl Pattern {
                 // Items are decoded as they are reached, so only the ones
                 // the pattern names, and the run only when it is bound.
                 let mut items = composite.items();
-                for part in &pattern.items {
+                for (at, part) in pattern.items.iter().enumerate() {
                     let Some(item) = items.next() else {
                         return Ok(false);
                     };
-                    if !part.take_apart(&item, row)? {
+                    if at + 1 == named
+                        && pattern.optional_last().is_some()
+                        && let Some(term) = taken.missing(part, &item)
+                    {
+                        return absent(term, row);
+                    }
+                    if !part.take_apart_as(&item, row, taken)? {
                         return Ok(false);
                     }
                 }
@@ -1448,7 +1517,7 @@ impl Pattern {
                     let Some(item) = items.next() else {
                         return Ok(false);
                     };
-                    if !part.take_apart(&item, row)? {
+                    if !part.take_apart_as(&item, row, taken)? {
                         return Ok(false);
                     }
                 }
@@ -1457,6 +1526,34 @@ impl Pattern {
             (Pattern::Set(pattern), CompositeKind::Set) => pattern.take(&composite, row),
             _ => Ok(false),
         }
+    }
+}
+
+/// What a pattern takes apart.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Taken {
+    /// A value that is to be the one the pattern builds.
+    Whole,
+    /// What is stored, as a premise reads it: an optional member, or a
+    /// list's optional last item, that holds a value its type does not have is
+    /// missing there, as a fact's own value is for a read by that type.
+    Read,
+}
+
+impl Taken {
+    /// The variable of `part`, an optional member, where `value`, which the
+    /// member holds, is missing for it.
+    fn missing<'a>(self, part: &'a Pattern, value: &Value) -> Option<&'a Term<Any>> {
+        let term = part.optional_member().filter(|_| self == Taken::Read)?;
+        let kind = term.kind()?.required();
+        // A number is one of the type where the type has that number.
+        let had = match value.data_type().is_number() {
+            true => kind
+                .view(value.clone())
+                .is_some_and(|read| reading_apart(term).is_some() || read.same_number(value)),
+            false => kind.admits(value),
+        };
+        (!had).then_some(term)
     }
 }
 
@@ -2071,17 +2168,18 @@ impl Shape {
     }
 
     /// The shape of `pattern` for one run of a premise. A pattern that
-    /// holds a blank is not one value, so each run of each premise
-    /// holding it gets a whole of its own, where two premises would
-    /// otherwise be joined on it.
+    /// holds a blank is not one value, nor is one with a member that may be
+    /// missing ([`Pattern::may_miss`]), so each run of each premise holding
+    /// it gets a whole of its own, where two premises would otherwise be
+    /// joined on it.
     pub fn of(pattern: Arc<Pattern>) -> Self {
         Self::numbered(pattern, || WHOLE_COUNTER.fetch_add(1, Ordering::Relaxed))
     }
 
     /// The shape of `pattern`, its whole told apart by what `number`
-    /// gives where the pattern holds a blank and so is not one value.
+    /// gives where the pattern is not one value.
     pub(crate) fn numbered(pattern: Arc<Pattern>, number: impl FnOnce() -> u64) -> Self {
-        let whole = if pattern.has_blank() {
+        let whole = if pattern.has_blank() || pattern.may_miss() {
             Term::var(format!("{pattern}#{}", number()))
         } else {
             Self::whole_of(&pattern)
@@ -2186,10 +2284,7 @@ pub(crate) fn lower_with(
                     terms,
                 })));
                 for shape in shapes {
-                    lowered.push(Premise::from(Constraint::Equality(Equality::between(
-                        shape.whole,
-                        shape.pattern.as_ref().clone(),
-                    ))));
+                    lowered.push(Premise::from(Constraint::Equality(Equality::read(shape))));
                 }
             }
             Premise::Assert(Proposition::Shaped(shaped)) if which == Lowering::Every => {
@@ -2223,7 +2318,7 @@ pub fn build<'a, M: Selection + 'a>(shapes: Arc<[Shape]>, selection: M) -> impl 
         for await row in selection {
             let mut row: Match = row?;
             for shape in shapes.iter() {
-                if row.contains(&shape.whole) {
+                if row.contains(&shape.whole) || shape.pattern.misses(&row) {
                     continue;
                 }
                 if let Some(value) = shape.pattern.make(&row)?.value() {
@@ -2257,7 +2352,7 @@ pub(crate) fn take_apart(
             continue;
         };
         let value = binding.as_value()?;
-        match pattern.unify(value, &mut matched) {
+        match pattern.unify_read(value, &mut matched) {
             Ok(true) => {}
             Ok(false) => return None,
             Err(error) => return Some(Err(error)),
