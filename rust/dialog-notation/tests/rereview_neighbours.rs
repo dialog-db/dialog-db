@@ -308,7 +308,7 @@ fn it_identifies_a_rule_by_the_float_its_numbers_are() {
     ] {
         let errors = refusals(refused);
         assert!(
-            matches!(errors.as_slice(), [Error::Refused(why)] if why.contains("1e400 is not a number a float holds")),
+            matches!(errors.as_slice(), [Error::Refused(why)] if why.contains("`1e400` is no float")),
             "{refused}: {errors:?}"
         );
     }
