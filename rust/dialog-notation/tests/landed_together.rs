@@ -9,15 +9,17 @@ use std::collections::BTreeMap;
 use std::slice::from_ref;
 
 use anyhow::{Context, Result, bail};
-use dialog_corpus::{Changes, Statement as _, Value};
+use dialog_corpus::{Changes, Entity, Statement as _, Value};
 use dialog_notation::apply::ApplyError;
 use dialog_notation::compiler::check;
 use dialog_notation::live::Reader;
+use dialog_notation::store::Read as _;
 use dialog_notation::{Analyzer, Checked, Error, Meta, Segment, Step, answer, apply, landed};
 use dialog_notation::{told_by, try_apart};
 use dialog_peer::helpers::{test_repo, test_session_with_peer};
-use dialog_query::DeductiveRule;
+use dialog_query::attribute::query::all::AttributeQueryAll;
 use dialog_query::rule::statement::{RuleFact, derives_attr, on_attr, source_attr};
+use dialog_query::{DeductiveRule, Relation, Term};
 use dialog_repository::helpers::{Counting, arrive};
 use dialog_repository::{Branch, CommitError, HeldCaches, RuleError};
 
@@ -1771,8 +1773,10 @@ fn levels(fetched: &[std::sync::Arc<Vec<u8>>]) -> Result<usize> {
 /// tree, by a replica of its own.
 ///
 /// Where the claims are told no name is looked up. Told without them the names are,
-/// and what the forms come to is asked for once the claims are read: one trip
-/// more, or two where a name has more claims than are guessed by.
+/// and beside them the rules stored as come of these forms, so an opening waits
+/// no longer. One of a rule stored without its form, saved in Rust say or by a
+/// release before, is asked for once the claims are read: one trip more, or two
+/// where a name has more claims than are guessed by.
 ///
 /// Native alone, as the remote is a directory. In a browser the same code
 /// asks, and `it_keeps_a_form_however_often_a_peer_claims_its_names` reads
@@ -1831,8 +1835,11 @@ async fn it_waits_for_no_form_in_doubt_that_few_claim() -> Result<()> {
     let every = every.join("\n");
     let mut wrong = Vec::new();
     for (case, mine) in MINE.into_iter().chain([("every kind", every.as_str())]) {
-        let trees = (0..TREES).flat_map(|more| [1, 7, 70].map(|peers| (peers, more)));
-        for (peers, more) in trees {
+        let trees = (0..TREES).flat_map(|more| [1, 7, 70].map(|peers| (peers, more, true)));
+        // Of every kind also where no rule says which form it came of.
+        let formless = [1, 7, 70].map(|peers| (peers, 0, false));
+        let formless = formless.into_iter().filter(|_| case == "every kind");
+        for (peers, more, formed) in trees.chain(formless) {
             // An entry ends a block by what it is, so a rule that always came to
             // one entity would meet the end of one on every tree or on none.
             let mine = ["c", "m", "p", "x", "y", "z", "gone"].iter().fold(
@@ -1882,6 +1889,15 @@ async fn it_waits_for_no_form_in_doubt_that_few_claim() -> Result<()> {
                 .collect();
             for text in &theirs {
                 land(&main, &[&[text]], &owner).await?;
+            }
+            if !formed {
+                let facts = stored(&main, &owner, "dialog.source/form").await?;
+                let mut gone = main.transaction();
+                for (of, is) in facts {
+                    let the = "dialog.source/form".parse()?;
+                    gone = gone.retract(RuleFact { the, of, is });
+                }
+                gone.commit().perform(&owner).await?;
             }
             main.push().perform(&owner).await?;
 
@@ -1952,6 +1968,7 @@ async fn it_waits_for_no_form_in_doubt_that_few_claim() -> Result<()> {
                 }
                 (_, taken) => taken == [height, height],
             });
+            eprintln!("ZZ {case}, {peers}, {more}, {formed}: {taken:?} {untold:?} {height}");
             // One more for the claims, and one where a name has more of them than
             // the rules of are guessed.
             let most = height + 1 + usize::from(peers == 70);
@@ -1964,6 +1981,20 @@ async fn it_waits_for_no_form_in_doubt_that_few_claim() -> Result<()> {
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
     Ok(())
+}
+
+/// The facts of `the` that `branch` holds.
+async fn stored<E: Reader>(branch: &Branch, env: &E, the: &str) -> Result<Vec<(Entity, Value)>> {
+    let facts = AttributeQueryAll::new(
+        Term::from(the.parse::<Relation>()?),
+        Term::var("of"),
+        Term::var("is"),
+        Term::var("cause"),
+    );
+    let facts = branch.read(facts, &[], env).await?.rows.into_iter();
+    Ok(facts
+        .map(|fact| (fact.of.clone(), fact.is.clone()))
+        .collect())
 }
 
 /// The rules `checked` stores, each by its entity.

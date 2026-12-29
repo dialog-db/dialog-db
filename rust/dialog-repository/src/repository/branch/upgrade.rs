@@ -193,7 +193,7 @@ use dialog_capability::{Fork, Provider};
 use dialog_common::{ConditionalSync, Holds};
 use dialog_corpus::Instruction;
 use dialog_corpus::tree::CorpusNode;
-use dialog_corpus::tree::{META, META_NAME, is_rule_storage};
+use dialog_corpus::tree::{META, META_NAME, SOURCE_FORM, is_rule_storage};
 use dialog_corpus::{
     Cardinality, Change, Changes, Entity, Relation as CorpusRelation, Selector, Statement as _,
     Value,
@@ -970,7 +970,7 @@ impl UpgradeRules<'_> {
                             None => upgraded.misnamed.push((stored.of.clone(), fact.is.clone())),
                         }
                     }
-                    if fact.the.as_str().starts_with(META) {
+                    if fact.the.as_str().starts_with(META) || fact.the.as_str() == SOURCE_FORM {
                         // A value no commit writes, which a peer's may be,
                         // stays where it is: it stops no rule.
                         let again = Change::Assert(fact.is.clone(), Cardinality::Many);

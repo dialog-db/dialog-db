@@ -1226,6 +1226,16 @@ impl Syntax {
         Ok(self.value()?.reference())
     }
 
+    /// What a rule the form comes to is stored with, to say so
+    /// ([`dialog_corpus::tree::SOURCE_FORM`]): the first 16 bytes of the
+    /// reference of the form, without what is said of it. `None` for a form no
+    /// value says.
+    #[cfg(feature = "repository")]
+    pub(crate) fn source(&self) -> Option<Value> {
+        let reference = self.bare().reference().ok()?;
+        Some(Value::Bytes(reference.as_bytes()[..16].to_vec()))
+    }
+
     /// The entity that names the tree: `form:` and its reference.
     ///
     /// This builds the tree's value to name it. A caller that holds

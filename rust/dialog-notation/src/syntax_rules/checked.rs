@@ -1392,6 +1392,11 @@ pub(super) fn said_of_text(
     };
     checked.step_forms.iter_mut().for_each(written_at);
     checked.declaration_forms.iter_mut().for_each(written_at);
+    // What a rule came of is the form of the text, and not what was made of it.
+    for (at, _, source) in &mut checked.came_of {
+        written_at(at);
+        *source = trees.get(*at).and_then(Syntax::source);
+    }
     for declaration in &mut checked.declarations {
         if let Declaration::Claim(claim) = declaration
             && let Some((from, _)) = origin.get(claim.source.index)

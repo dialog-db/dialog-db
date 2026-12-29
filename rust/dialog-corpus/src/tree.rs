@@ -1774,6 +1774,15 @@ pub fn is_rule_storage(the: &str) -> bool {
 /// rule is laid, or a peer's data.
 pub const SOURCE_STORAGE: [&str; 1] = ["dialog.source/names"];
 
+/// The attribute that says which form of a document a rule came of:
+/// `dialog.source/form`, on the rule's entity, the first 16 bytes of the
+/// form's reference. A rule several forms came to has one of each, and one
+/// saved without a document has none. It is no part of the rule's identity,
+/// and stands for as long as the rule is held: what uninstalls or retracts
+/// the rule withdraws it. A peer may write a false one, so it says where to
+/// look and nothing about what the rule answers. Written as [`META`]'s are.
+pub const SOURCE_FORM: &str = "dialog.source/form";
+
 /// Whether `the` is one of the attributes a source map is stored as
 /// ([`SOURCE_STORAGE`]).
 pub fn is_source_storage(the: &str) -> bool {
@@ -1845,9 +1854,9 @@ pub const CLAIM_VALUE: &str = "dialog.concept/value";
 
 /// Whether a statement may write `the` as the engine's own
 /// ([`Update::record`](crate::Update::record)): a rule's storage
-/// ([`RULE_STORAGE`]), a source map ([`SOURCE_STORAGE`]), what is said of
-/// a definition ([`META`]), a claim ([`CLAIM_VALUE`]) or one of
-/// [`ENGINE_WRITTEN`]. An attribute's
+/// ([`RULE_STORAGE`]), a source map ([`SOURCE_STORAGE`]), the form a rule
+/// came of ([`SOURCE_FORM`]), what is said of a definition ([`META`]), a
+/// claim ([`CLAIM_VALUE`]) or one of [`ENGINE_WRITTEN`]. An attribute's
 /// declaration ([`ATTRIBUTE_STORAGE`]) is none of them: no statement
 /// writes it, and the engine writes it as machinery alone. A cell of any other
 /// attribute a statement records is the application's, and refused where
@@ -1856,6 +1865,7 @@ pub const CLAIM_VALUE: &str = "dialog.concept/value";
 pub fn is_engine_written(the: &str) -> bool {
     is_rule_storage(the)
         || is_source_storage(the)
+        || the == SOURCE_FORM
         || the.starts_with(META)
         || the == CLAIM_VALUE
         || ENGINE_WRITTEN.contains(&the)

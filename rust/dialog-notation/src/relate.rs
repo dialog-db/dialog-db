@@ -112,6 +112,22 @@ pub(crate) fn take(trees: &mut [Syntax]) -> (BTreeMap<usize, Vec<Said>>, Vec<Dia
     (relations, misplaced)
 }
 
+/// The names `@name` says of the form `tree`, each the entity it is kept as.
+#[cfg(feature = "repository")]
+pub(crate) fn names(tree: &Syntax) -> Vec<Entity> {
+    let Syntax::Said(_, said) = tree else {
+        return Vec::new();
+    };
+    let names = said.iter().filter(|said| said.key == "name");
+    let names = names.flat_map(|said| &said.values);
+    names
+        .filter_map(|node| match typed("name", node, false) {
+            Ok(Value::Entity(name)) => Some(name),
+            _ => None,
+        })
+        .collect()
+}
+
 /// Whether anything is said of a form inside `tree`.
 fn says(tree: &Syntax) -> bool {
     match tree {

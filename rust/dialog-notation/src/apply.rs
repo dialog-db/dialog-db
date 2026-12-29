@@ -662,11 +662,11 @@ async fn staged<T: Stage + Read<E>, E: Reader>(
             // A rule is kept on the branch, one that holds a struct too.
             Step::Deduce(rule) => {
                 did.push(Did::Installed(Installation::Deduction, Some(rule.this())));
-                transaction.assert((**rule).clone())
+                came_of(checked, &rule.this(), transaction.assert((**rule).clone()))
             }
             Step::Induce(rule) => {
                 did.push(Did::Installed(Installation::Induction, Some(rule.this())));
-                transaction.assert((**rule).clone())
+                came_of(checked, &rule.this(), transaction.assert((**rule).clone()))
             }
             Step::Syntax(rule) => {
                 let entity = rule.entity().clone();
@@ -701,7 +701,7 @@ async fn staged<T: Stage + Read<E>, E: Reader>(
                 }
                 for rule in &shaped.stored {
                     did.push(Did::Installed(Installation::Deduction, Some(rule.this())));
-                    transaction = transaction.assert(rule.clone());
+                    transaction = came_of(checked, &rule.this(), transaction.assert(rule.clone()));
                 }
                 if let (Some(rule), Some(source)) = (shaped.rule(), &shaped.source) {
                     transaction = transaction.assert(crate::view::synced::beside(rule, source));
@@ -797,7 +797,10 @@ async fn staged<T: Stage + Read<E>, E: Reader>(
                 }) {
                     return Err(ApplyError::Generated(rule.clone()));
                 }
-                for claim in found {
+                // With what says which form it came of: here that says it is held.
+                let form = dialog_query::Relation::from(dialog_query::rule::source::form_attr());
+                let forms = facts.iter().filter(|claim| *claim.the() == form);
+                for claim in found.into_iter().chain(forms) {
                     transaction = withdraw(transaction, claim);
                 }
                 did.push(Did::Uninstalled(rule.clone()));
@@ -837,6 +840,28 @@ async fn staged<T: Stage + Read<E>, E: Reader>(
     ))
 }
 
+/// `transaction`, which keeps `rule`, with which forms of the document the rule
+/// came of: one that reads the document again finds the rule by them.
+fn came_of<T: Stage>(checked: &Checked, rule: &Entity, mut transaction: T) -> T {
+    let mut said = BTreeSet::new();
+    for (_, of, form) in &checked.came_of {
+        if of != rule {
+            continue;
+        }
+        let Some(Value::Bytes(form)) = form else {
+            continue;
+        };
+        if said.insert(form) {
+            transaction = transaction.assert(dialog_query::rule::statement::RuleFact {
+                the: dialog_query::rule::source::form_attr(),
+                of: rule.clone(),
+                is: Value::Bytes(form.clone()),
+            });
+        }
+    }
+    transaction
+}
+
 /// The refusal of the form at `at` for what the store holds, `error`.
 fn refused(checked: &Checked, at: usize, error: Error) -> ApplyError {
     let mut refused = Diagnostic::refused(None, vec![Segment::Item(at)], error);
@@ -848,8 +873,9 @@ fn refused(checked: &Checked, at: usize, error: Error) -> ApplyError {
 const RULE_FACTS: &str = "dialog.rule/";
 
 /// Whether a fact of `the` about a rule or a claim goes when it is
-/// retracted: what a rule is stored as, what the engine reported of it, and
-/// what its form said of it under `dialog.meta/`, which no document can retract on its own.
+/// retracted: what a rule is stored as, what the engine reported of it, which
+/// form it came of, and what that form said of it under `dialog.meta/`, which
+/// no document can retract on its own.
 ///
 /// A fact under a `dialog.rule/` name this release does not write is a
 /// peer's, of a later release say. It stays: a commit writes no such name,
@@ -857,6 +883,7 @@ const RULE_FACTS: &str = "dialog.rule/";
 /// is not known here.
 fn goes_with_rule(the: &str) -> bool {
     (the.starts_with(RULE_FACTS) && dialog_corpus::tree::is_engine_written(the))
+        || the == dialog_corpus::tree::SOURCE_FORM
         || the.starts_with(dialog_corpus::tree::META)
 }
 

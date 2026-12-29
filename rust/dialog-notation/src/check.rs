@@ -86,6 +86,10 @@ pub struct Checked {
     /// What the document defines and retracts, which
     /// [`Analyzer::applied`] puts in force.
     pub(crate) landing: Landing,
+    /// The rules it keeps, each with the form of the document it came of and
+    /// what its author's form is known by ([`Syntax::source`]).
+    #[cfg(feature = "repository")]
+    pub(crate) came_of: Vec<(usize, Entity, Option<Value>)>,
     /// What was in force in the analyzer it was checked by
     /// ([`Analyzer::is_current`]).
     pub(crate) edition: Edition,
@@ -220,6 +224,10 @@ impl Checked {
         {
             *at = taken.form(*at);
         }
+        #[cfg(feature = "repository")]
+        for (at, ..) in &mut self.came_of {
+            *at = taken.form(*at);
+        }
         for declaration in &mut self.declarations {
             let source = match declaration {
                 Declaration::Claim(claim) => &mut claim.source,
@@ -282,11 +290,26 @@ impl Checked {
                 #[cfg(feature = "repository")]
                 origin: Origins::default(),
                 landing: Landing::default(),
+                #[cfg(feature = "repository")]
+                came_of: Vec::new(),
                 edition: analyzer.edition(),
             },
             parsed.trees,
             relations,
         )
+    }
+
+    /// Say which of `trees`, its forms, each rule it keeps came of.
+    #[cfg(feature = "repository")]
+    fn tell_forms(&mut self, trees: &[Syntax]) {
+        let mut sources: BTreeMap<usize, Option<Value>> = BTreeMap::new();
+        let kept = self.landing.kept().map(|(at, rule)| {
+            let source = sources
+                .entry(at)
+                .or_insert_with(|| trees.get(at).and_then(Syntax::source));
+            (at, rule.clone(), source.clone())
+        });
+        self.came_of = kept.collect();
     }
 
     /// The definitions the forms gave, by the form: the rules `installed`
@@ -775,6 +798,8 @@ fn checked_without(
         checked.repeats = analysis.repeats.clone();
         let before = before.as_ref().unwrap_or(analyzer);
         checked.landing = trial.landing(before, trees.len(), &BTreeSet::new());
+        #[cfg(feature = "repository")]
+        checked.tell_forms(&trees);
     }
     checked
 }
@@ -1851,6 +1876,10 @@ fn read_forms(
     // said of it is among them.
     refused.extend(passed);
     checked.landing = trial.landing(before, trees.len(), &refused);
+    #[cfg(feature = "repository")]
+    if !landed {
+        checked.tell_forms(&trees);
+    }
     Ok(checked)
 }
 

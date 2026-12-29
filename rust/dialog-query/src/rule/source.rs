@@ -55,6 +55,12 @@ pub fn names_attr() -> CorpusRelation {
     the!("dialog.source/names").into()
 }
 
+/// The `dialog.source/form` attribute: the form of a document the rule came of
+/// ([`dialog_corpus::tree::SOURCE_FORM`]).
+pub fn form_attr() -> CorpusRelation {
+    the!("dialog.source/form").into()
+}
+
 /// The `dialog.source/invalid` attribute: a source map a branch holds
 /// and does not read, valued with why. Never stored: a branch answers it
 /// from the maps its layers hold, as it answers `dialog.rule/invalid`

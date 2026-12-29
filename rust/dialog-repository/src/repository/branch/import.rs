@@ -32,7 +32,9 @@ use std::mem::take;
 
 use dialog_capability::{Fork, Provider};
 use dialog_common::{ConditionalSend, ConditionalSync};
-use dialog_corpus::tree::{CorpusNode, META, is_attribute_storage, is_reserved, is_rule_storage};
+use dialog_corpus::tree::{
+    CorpusNode, META, SOURCE_FORM, is_attribute_storage, is_reserved, is_rule_storage,
+};
 use dialog_corpus::{Cardinality, DialogCorpusError, Entity, Fact, Importer, Instruction, Value};
 use dialog_effects::archive::Load as ArchiveLoad;
 use dialog_effects::archive::{Get, Import as ArchiveImport, Put};
@@ -125,7 +127,8 @@ struct Sorted {
     rules: BTreeMap<Entity, Vec<Fact>>,
     /// What is stored of each attribute declared.
     attributes: BTreeMap<Entity, Vec<Fact>>,
-    /// What is said of definitions by their authors, their names among it.
+    /// What is said of definitions by their authors, their names among it, and
+    /// the forms they came of.
     meta: Vec<Fact>,
 }
 
@@ -164,7 +167,7 @@ impl Sorted {
             self.rules.entry(fact.of.clone()).or_default().push(fact);
         } else if is_attribute_storage(the) {
             (self.attributes.entry(fact.of.clone()).or_default()).push(fact);
-        } else if the.starts_with(META) {
+        } else if the.starts_with(META) || the == SOURCE_FORM {
             self.meta.push(fact);
         } else if fact.the == transient_attr() && fact.is == Value::Boolean(true) {
             self.take(fact);

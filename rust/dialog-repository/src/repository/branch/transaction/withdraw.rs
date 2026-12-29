@@ -46,7 +46,8 @@
 //! are read: a rule a layer holds is retracted with its indexes there,
 //! and a body left beside it is inert, as nothing upgrades a layer.
 //!
-//! An uninstall takes a rule's index facts and leaves its body
+//! An uninstall takes a rule's index facts, and with them what says which form
+//! it came of, and leaves its body
 //! ([`uninstalled_rules`]). A body that `upgrade_rules` would install again is
 //! withdrawn with them: one stored for the rule under another entity, one in an
 //! earlier format, and one that is not of the entity uninstalled.
@@ -63,12 +64,12 @@ use dialog_corpus::selector::Constrained;
 use dialog_corpus::tree::is_rule_storage;
 use dialog_corpus::{Change, Changes, Entity, Relation, Selector, Value};
 use dialog_query::rule::body::{FORMAT, format_of};
-use dialog_query::rule::source::names_attr;
+use dialog_query::rule::source::{form_attr, names_attr};
 use dialog_query::rule::statement::{
     conclusion_attr, derives_attr, induces_attr, on_attr, source_attr,
 };
 use futures_util::TryStreamExt as _;
-use futures_util::future::try_join_all;
+use futures_util::future::{try_join, try_join_all};
 use std::collections::HashSet;
 use std::iter::once;
 use std::sync::LazyLock;
@@ -144,6 +145,10 @@ pub(crate) async fn withdraw_uninstalled_rules(
         if (held.iter()).any(|(the, _, is)| INDEXING.contains(the) && !taken(the, is)) {
             continue;
         }
+        let form = form_attr();
+        let (forms, held): (Vec<_>, Vec<_>) =
+            held.into_iter().partition(|(the, _, _)| *the == form);
+        withdraw_cell(changes, &form, entity, forms);
         let bodies = held.into_iter().filter(|(the, _, _)| the == body);
         let mut withdraw = Vec::new();
         for (_, _, is) in bodies {
@@ -350,28 +355,35 @@ pub(crate) async fn settle_retracted_rules(
     Ok(())
 }
 
-/// Withdraw every source map stored on the rule at `place`
-/// ([`dialog_query::rule::source`]), which no body is left at: a map
-/// says how a rule was written, and outlives no rule. A map the commit
-/// retracts itself, as a rule's retraction through its statement
-/// withdraws its own, is not retracted twice.
-async fn withdraw_maps(
+/// Withdraw what is stored on the rule at `place`, which no body is left at, of
+/// how it was written: every source map ([`dialog_query::rule::source`]) and
+/// each form it came of. They outlive no rule. One the commit retracts itself,
+/// as a rule's retraction through its statement withdraws its own map, is not
+/// retracted twice.
+async fn withdraw_written(
     source: &Source,
     env: &Erased,
     changes: &mut Changes,
     place: &Entity,
 ) -> Result<(), CommitError> {
-    let names = names_attr();
-    let held = stored(
-        source,
-        env,
-        Selector::new().the(names.clone()).of(place.clone()),
-    )
-    .await?;
+    let held = |the: Relation| stored(source, env, Selector::new().the(the).of(place.clone()));
+    let (names, forms) = try_join(held(names_attr()), held(form_attr())).await?;
+    withdraw_cell(changes, &names_attr(), place, names);
+    withdraw_cell(changes, &form_attr(), place, forms);
+    Ok(())
+}
+
+/// Retract each of `held`, facts of `the` of `place`, that `changes` does not.
+fn withdraw_cell(
+    changes: &mut Changes,
+    the: &Relation,
+    place: &Entity,
+    held: Vec<(Relation, Entity, Value)>,
+) {
     if held.is_empty() {
-        return Ok(());
+        return;
     }
-    let mut cell = changes.take_cell(&names, place);
+    let mut cell = changes.take_cell(the, place);
     for (_, _, is) in held {
         let retracted = cell
             .iter()
@@ -381,9 +393,8 @@ async fn withdraw_maps(
         }
     }
     // The engine's own retraction, written as machinery.
-    changes.mark_recorded(None, &names, place);
-    changes.put_cell(names, place.clone(), cell);
-    Ok(())
+    changes.mark_recorded(None, the, place);
+    changes.put_cell(the.clone(), place.clone(), cell);
 }
 
 /// Settle the index facts under `place` by the bodies left there once
@@ -417,9 +428,9 @@ async fn settle_at(
             Read::Unmapped(_) | Read::Undecodable => opaque = true,
         }
     }
-    // No body is left: the rule is gone, and its source maps with it.
+    // No body is left: the rule is gone, and what says how it was written with it.
     if left.is_empty() && !opaque {
-        withdraw_maps(source, env, changes, place).await?;
+        withdraw_written(source, env, changes, place).await?;
     }
     // The index facts a body left under the entity writes, which stay.
     let mut kept: HashSet<(Relation, Value)> = HashSet::new();

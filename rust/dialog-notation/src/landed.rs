@@ -3,11 +3,12 @@
 
 use std::borrow::Cow;
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque, btree_map};
 
 use dialog_corpus::{Entity, Value};
 use dialog_query::EvaluationError;
 use dialog_query::attribute::query::all::AttributeQueryAll;
+use dialog_query::rule::source::form_attr;
 use dialog_query::rule::statement::{
     derives_attr, finding_attrs, induces_attr, on_attr, reads_attr, source_attr, trigger_attr,
 };
@@ -322,12 +323,27 @@ pub async fn landed<E: Reader>(
         let looking = untold.look(&readings, &settled, branch, env);
         let asked = asked_first(&mut readings, &settled, branch, &mut told, true, env);
         let ((), found) = try_join(asked, looking).await?;
-        if untold.take(found) {
+        if untold.take(found, &mut told) {
             let whole = vec![untold.brought.is_empty(); made.len()];
             earlier = Some(readings.earlier(whole));
             continue;
         }
         let settled = at_rest(&mut readings, &mut aside, branch, &mut told, settled, env).await?;
+        // A form set aside for a rule that was taken to be absent and not asked
+        // for: the branch is asked, and all are read again.
+        let refused = settled.documents.iter().flat_map(Checked::refusals);
+        let unheld = refused
+            .filter(|said| matches!(&said.refusal, Some(Error::Unheld(..) | Error::Several(..))))
+            .count();
+        if !told.assumed.is_empty() && unheld > 0 {
+            for rule in std::mem::take(&mut told.assumed) {
+                told.held.remove(&rule);
+            }
+            told.asks_all = true;
+            let whole = vec![untold.brought.is_empty(); made.len()];
+            earlier = Some(readings.earlier(whole));
+            continue;
+        }
         break (settled, readings.says);
     };
     let effects = settled.documents.iter();
@@ -384,6 +400,13 @@ struct Asked {
     held: BTreeMap<Entity, bool>,
     /// What effects are called.
     names: Vec<Meta>,
+    /// Those told to be held by the form they came of alone.
+    by_form: BTreeSet<Entity>,
+    /// Those not asked for and taken to be absent: what else a form may have
+    /// come to that is told to have come to one of `by_form`.
+    assumed: BTreeSet<Entity>,
+    /// Whether nothing is to be taken to be absent any more.
+    asks_all: bool,
 }
 
 /// What a branch claims of the names that the documents told use and none of
@@ -401,6 +424,10 @@ struct Untold {
 
 /// What is found of names, and what was looked for.
 struct Found {
+    /// The rules stored as come of a form that uses such a name, and what they
+    /// are called.
+    rules: BTreeSet<Entity>,
+    called: Vec<Meta>,
     asked: BTreeSet<String>,
     claims: Vec<Claim>,
     /// Those found under a relation, each called by it.
@@ -440,13 +467,36 @@ impl Untold {
         }
         names.retain(|name| !given.contains(name));
         of.retain(|the| !given.contains(the) && known.kept_under(the).is_empty());
+        let (mut forms, mut calls) = (BTreeSet::new(), BTreeSet::new());
+        for (text, says) in readings.texts.iter().zip(&readings.says) {
+            for (at, form) in text.trees.iter().enumerate() {
+                let untold =
+                    || !used(form).is_disjoint(&names) || !relations(form).is_disjoint(&of);
+                if says.contains(&at) || !untold() {
+                    continue;
+                }
+                // The form of the text, which is what the rule was stored with.
+                let Some(form) = text.document.form(at) else {
+                    continue;
+                };
+                if let Some(Value::Bytes(form)) = form.source() {
+                    forms.insert(form);
+                }
+                calls.extend(crate::relate::names(form));
+            }
+        }
         async move {
             let asked: BTreeSet<String> = names.union(&of).cloned().collect();
             count_looked_up(asked.len());
-            let found = claims_of(names, of, branch, env).await;
-            let (claims, of_relations, set_aside) =
-                found.map_err(|error| EvaluationError::Store(error.to_string()))?;
+            let claims = async {
+                let found = claims_of(names, of, branch, env).await;
+                found.map_err(|error| EvaluationError::Store(error.to_string()))
+            };
+            let ((claims, of_relations, set_aside), (rules, called)) =
+                try_join(claims, came_of(branch, forms, calls, env)).await?;
             Ok(Found {
+                rules,
+                called,
                 asked,
                 claims,
                 of_relations,
@@ -455,8 +505,18 @@ impl Untold {
         }
     }
 
-    /// Take what was `found`, and say whether it is anything to read by.
-    fn take(&mut self, found: Found) -> bool {
+    /// Take what was `found`, the rules into `told`, and say whether it is
+    /// anything to read by.
+    fn take(&mut self, found: Found, told: &mut Asked) -> bool {
+        for rule in found.rules {
+            // What the branch said of the rule itself goes before.
+            if let btree_map::Entry::Vacant(held) = told.held.entry(rule.clone()) {
+                held.insert(true);
+                told.names
+                    .extend(found.called.iter().filter(|said| said.of == rule).cloned());
+                told.by_form.insert(rule);
+            }
+        }
         let before = self.claims.len() + self.brought.len();
         self.asked.extend(found.asked);
         self.set_aside.extend(found.set_aside);
@@ -561,12 +621,12 @@ impl Ahead {
         let looking = untold.look(&readings, &settled, branch, env);
         let asked = asked_first(&mut readings, &settled, branch, &mut told, true, env);
         let ((), hinted, found) = try_join3(asked, hinted, looking).await?;
-        untold.take(found);
         for stated in hinted {
             if told.held.insert(stated.rule, stated.held).is_none() {
                 told.names.extend(stated.names);
             }
         }
+        untold.take(found, &mut told);
         Ok(Ahead {
             told,
             untold,
@@ -589,17 +649,30 @@ async fn asked_first<E: Reader>(
     // Beside the rules, for each form that writes a name with several
     // claims, which rules it may have come to, and then what those stand
     // on.
-    let doubted = readings.doubted(settled, &told.held);
-    let guessed = match first {
+    let mut guessed = match first {
         true => readings.guessed(settled),
         false => BTreeSet::new(),
     };
+    let mut beside = BTreeSet::new();
+    if !told.asks_all {
+        readings.tell_forms(&told.by_form);
+        let (told_by_form, others) = readings.guesses_apart();
+        guessed.retain(|rule| others.contains(rule));
+        beside = told_by_form;
+    }
+    let doubted = readings.doubted(settled, &told.held);
     let documents = settled.documents.iter();
     let asked = ask(branch, documents, &mut told.held, &mut told.names, env);
     let asked = try_join(asked, standing(branch, doubted, env));
     let (((), standing), guessed) = try_join(asked, stated(branch, guessed, env)).await?;
     readings.standing.extend(standing);
     readings.state(guessed, &mut told.held, &mut told.names);
+    for rule in beside {
+        if let btree_map::Entry::Vacant(held) = told.held.entry(rule.clone()) {
+            held.insert(false);
+            told.assumed.insert(rule);
+        }
+    }
     Ok(())
 }
 
@@ -627,7 +700,7 @@ async fn at_rest<E: Reader>(
                 settled
             }
         };
-        let Asked { held, names } = &mut *told;
+        let Asked { held, names, .. } = &mut *told;
         let candidates = readings.candidates(&settled, held);
         let found = stated(branch, candidates, env).await?;
         readings.state(found, held, names);
@@ -1007,6 +1080,38 @@ fn holds<'a>(effect: bool, facts: impl Iterator<Item = &'a Relation>) -> bool {
             .any(|finding| *the == Relation::from(finding));
     }
     body && found
+}
+
+/// The rules of `branch` stored as come of one of `forms`, and what is called
+/// one of `calls`, all asked for together.
+async fn came_of<E: Reader>(
+    branch: &Branch,
+    forms: BTreeSet<Vec<u8>>,
+    calls: BTreeSet<Entity>,
+    env: &E,
+) -> Result<(BTreeSet<Entity>, Vec<Meta>), EvaluationError> {
+    let under = |the: Relation, is: Value| async move {
+        let facts = AttributeQueryAll::new(
+            Term::from(the),
+            Term::var("of"),
+            Term::Constant(is),
+            Term::var("cause"),
+        );
+        Ok::<_, EvaluationError>(branch.read(facts, &[], env).await?.rows)
+    };
+    let form = Relation::from(form_attr());
+    let forms = forms.into_iter().map(Value::Bytes);
+    let forms = try_join_all(forms.map(|is| under(form.clone(), is)));
+    let calls = calls.into_iter().map(Value::Entity);
+    let calls = try_join_all(calls.map(|is| under(the!("dialog.meta/name"), is)));
+    let (rules, called) = try_join(forms, calls).await?;
+    let rules = rules.into_iter().flatten().map(|fact| fact.of.clone());
+    let called = called.into_iter().flatten().map(|fact| Meta {
+        the: fact.the.clone().into(),
+        of: fact.of.clone(),
+        is: fact.is.clone(),
+    });
+    Ok((rules.collect(), called.collect()))
 }
 
 /// The rules of `branch` under each of `asked`, all asked for together.
@@ -1485,6 +1590,8 @@ struct Readings<'a> {
     stated: BTreeMap<Entity, BTreeSet<String>>,
     /// What is stored as the body of each.
     bodies: BTreeMap<Entity, Vec<Value>>,
+    /// The forms told of by a rule stored as come of them.
+    told_forms: BTreeSet<(usize, usize)>,
     /// The rules each form of each document was guessed to come to.
     guessed: BTreeMap<(usize, usize), BTreeSet<Entity>>,
     /// Every landing each document gave, once.
@@ -1599,6 +1706,7 @@ impl<'a> Readings<'a> {
             standing: BTreeMap::new(),
             stated: BTreeMap::new(),
             bodies: BTreeMap::new(),
+            told_forms: BTreeSet::new(),
             guessed: BTreeMap::new(),
             landings: vec![Vec::new(); texts.len()],
             made: vec![BTreeMap::new(); texts.len()],
@@ -1876,6 +1984,9 @@ impl<'a> Readings<'a> {
                     continue;
                 }
                 for (form, names) in self.forms[*at].iter().enumerate() {
+                    if self.told_forms.contains(&(*at, form)) {
+                        continue;
+                    }
                     if !names.contains(bare(name)) || self.says[*at].contains(&form) {
                         continue;
                     }
@@ -2434,12 +2545,34 @@ impl<'a> Readings<'a> {
         self.guessed.values().flatten().cloned().collect()
     }
 
+    /// Take each form guessed to come to one of `rules`, which are stored as
+    /// come of it, as told of by that: nothing else is asked about it.
+    fn tell_forms(&mut self, rules: &BTreeSet<Entity>) {
+        let told = self.guessed.iter();
+        let told = told.filter(|(_, guessed)| !guessed.is_disjoint(rules));
+        self.told_forms.extend(told.map(|(form, _)| *form));
+    }
+
+    /// The rules guessed of the forms told of by what is stored as come of them,
+    /// and those guessed of the others.
+    fn guesses_apart(&self) -> (BTreeSet<Entity>, BTreeSet<Entity>) {
+        let (mut told, mut others) = (BTreeSet::new(), BTreeSet::new());
+        for (form, guessed) in &self.guessed {
+            match self.told_forms.contains(form) {
+                true => told.extend(guessed.iter().cloned()),
+                false => others.extend(guessed.iter().cloned()),
+            }
+        }
+        (told, others)
+    }
+
     /// Take no rule guessed to tell of a form that is still not in force in
     /// `settled`, and say whether that leaves rules to ask the branch about.
     fn doubt_guesses(&mut self, settled: &Settled, held: &BTreeMap<Entity, bool>) -> bool {
         for (at, document) in settled.documents.iter().enumerate() {
             for form in self.amiss(at, document, held) {
                 self.guessed.remove(&(at, form));
+                self.told_forms.remove(&(at, form));
             }
         }
         !self.candidates(settled, held).is_empty()

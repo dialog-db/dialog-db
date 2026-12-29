@@ -28,7 +28,7 @@ use crate::corpus::{Entity, Value};
 use crate::proposition::shaped::Reads;
 use crate::rule::{DeductiveRule, InductiveRule, Rule};
 use crate::{Proposition, Statement, Update, the};
-use dialog_corpus::tree::{META, is_engine_written, is_rule_storage};
+use dialog_corpus::tree::{META, SOURCE_FORM, is_engine_written, is_rule_storage};
 use dialog_corpus::{NameShape, Relation as CorpusRelation, Symbol};
 
 /// The `dialog.rule/source` body attribute, validated at compile time.
@@ -433,9 +433,9 @@ fn triggers(rule: &InductiveRule) -> impl Iterator<Item = Value> {
 /// ([`dialog_corpus::tree::SOURCE_STORAGE`]) is withdrawn as the engine's
 /// own too, but asserted as an application's: no rule a commit installs
 /// carries a map, so a map asserted one fact at a time is no rule's. What
-/// is said of a definition ([`dialog_corpus::tree::META`]) is written and
-/// withdrawn as the engine's own, so that an upgrade moves it with its
-/// rule. The engine's report of a rule (`dialog.rule/set-aside`), where a
+/// is said of a definition ([`dialog_corpus::tree::META`]), and which form
+/// it came of ([`SOURCE_FORM`]), is written and withdrawn as the engine's
+/// own, so that an upgrade moves it with its rule. The engine's report of a rule (`dialog.rule/set-aside`), where a
 /// peer stored one, is withdrawn as the engine's own and asserted as an
 /// application's. A fact under any other attribute is written as an
 /// application's, so a commit refuses it where its attribute is reserved.
@@ -451,7 +451,8 @@ pub struct RuleFact {
 
 impl Statement for RuleFact {
     fn assert(self, update: &mut impl Update) {
-        if is_rule_storage(self.the.as_str()) || self.the.as_str().starts_with(META) {
+        let the = self.the.as_str();
+        if is_rule_storage(the) || the == SOURCE_FORM || the.starts_with(META) {
             update.record(self.the, self.of, self.is, dialog_corpus::Cardinality::Many);
         } else {
             update.associate(self.the, self.of, self.is, dialog_corpus::Cardinality::Many);
