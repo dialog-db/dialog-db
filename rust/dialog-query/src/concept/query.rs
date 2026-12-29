@@ -24,6 +24,7 @@ pub mod rules;
 mod turn;
 
 pub use plan_cache::{PLAN_CACHE_CAPACITY, PlanCache};
+use rules::by_source;
 pub use rules::{ConceptRules, Exact, Installed};
 
 use std::cmp::Ordering;
@@ -2218,7 +2219,7 @@ impl ConceptQuery {
                         // as the row it chose; one that computed a
                         // value, as the newest of those it folded.
                         standing: folded.standing.clone(),
-                        installed: None,
+                        installed: folded.installed.clone(),
                         deduced: true,
                         layer: Some(layer),
                         met: true,
@@ -3535,22 +3536,6 @@ trait Derivation {
     fn install(&mut self, installed: Option<Installed>);
 }
 
-/// How two candidates that stand equal rank by where they come from, before
-/// the hash of their values is asked: what is stored over what a rule
-/// gives, and of two rules' the one in force since later. A hash says
-/// nothing of what an author meant, and which rule came later does: a view
-/// defined again is read as the later one draws it (#2149). The order is
-/// total, so every replica that holds the same rules and facts elects alike
-/// in whatever order it meets the candidates.
-fn by_source(one: Option<&Installed>, other: Option<&Installed>) -> Ordering {
-    match (one, other) {
-        (None, None) => Ordering::Equal,
-        (None, Some(_)) => Ordering::Greater,
-        (Some(_), None) => Ordering::Less,
-        (Some(one), Some(other)) => one.cmp(other),
-    }
-}
-
 impl<T> Derivation for Entry<T> {
     fn value(&self) -> &Value {
         &self.value
@@ -3813,7 +3798,7 @@ impl Election {
             }
             let entry = Entry {
                 standing: answer.standing.clone(),
-                installed: None,
+                installed: answer.installed.clone(),
                 joined: false,
                 value,
                 identity,
@@ -4193,11 +4178,19 @@ where
         }
     }
     let head = HeadLayer::of(rule);
+    // Since when the rule is in force, for a row of it that stands equal
+    // with another's.
+    let this = rule.this();
+    let installed = (rules.installed().iter())
+        .zip(rules.installs())
+        .find(|(held, _)| held.this() == this)
+        .map(|(_, installed)| installed.clone());
     let answers = folded
         .iter()
         .filter_map(|matched| {
             let row = fixpoint::project_complete(rule.conclusion(), &operands, matched)?;
-            let answer = fixpoint::Answer::new(row, matched.standing());
+            let mut answer = fixpoint::Answer::new(row, matched.standing());
+            answer.installed = installed.clone();
             match own {
                 true => Some(answer),
                 false => Some(answer.in_layer(head.at(matched)?)),

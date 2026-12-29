@@ -57,7 +57,7 @@ use super::growth::{
 };
 use super::lookup::Lookup;
 use super::nesting::Descent;
-use super::rules::Installed;
+use super::rules::{Installed, by_source};
 use super::turn::Turn;
 use super::{ConceptQuery, Election, reads_any};
 use crate::attribute::layer::{HeadLayer, layer_slot};
@@ -91,6 +91,7 @@ use dialog_capability::Provider;
 use dialog_corpus::LayerId;
 use futures_util::TryStreamExt;
 use std::borrow::Cow;
+use std::cmp::Ordering;
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, hash_map};
 use std::ops::Deref;
@@ -221,11 +222,16 @@ impl Deref for Folded {
 /// as the facts it was bound from. `None` for a row no derivation bound
 /// from a fact, as for a value a formula computed.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct Answer {
     /// The derived conclusion.
     pub row: Row,
     /// The newest standing among the row's derivations.
     pub standing: Option<Standing>,
+    /// Since when the rule that gave the row is in force: of several, the
+    /// one that ranks first where candidates stand equal ([`by_source`]).
+    /// `None` of a row that is stored.
+    pub installed: Option<Installed>,
     /// Which reads of its concept find the row, where not all of those that
     /// find what is in the primary layer do.
     pub found: Option<Arc<Found>>,
@@ -279,6 +285,7 @@ impl Answer {
         Answer {
             row,
             standing,
+            installed: None,
             found: None,
             given: false,
             fields: Vec::new(),
@@ -348,6 +355,14 @@ impl Answer {
         raise(&mut self.standing, derived.standing.as_ref());
         self.displaced.extend(derived.displaced);
         self.given |= derived.given;
+        self.take_source(derived.installed);
+    }
+
+    /// Count as given by the rule in force since `installed` too.
+    fn take_source(&mut self, installed: Option<Installed>) {
+        if by_source(installed.as_ref(), self.installed.as_ref()) == Ordering::Greater {
+            self.installed = installed;
+        }
     }
 }
 
@@ -829,6 +844,7 @@ impl InMemoryAnswerTable {
             let known = held.at(at);
             if !known.gains(&answer) {
                 known.displaced.extend(answer.displaced);
+                known.take_source(answer.installed);
                 return false;
             }
             let mut raised = known.clone();
@@ -2821,6 +2837,7 @@ fn answer_complete(member: &Member, split: &SplitRule, matched: &Match) -> Optio
         fields: fields_of(&member.descriptor, &row, matched),
         row,
         standing: standing_of(&member.descriptor, matched),
+        installed: split.installed.clone(),
         found: split.found(matched)?,
         given: false,
         displaced: displaced_by(member, split, matched),
@@ -3324,6 +3341,7 @@ where
                 let answer = seed_answer(&member.descriptor, &member.operands, &matched);
                 if let Some(mut answer) = answer {
                     answer.found = found;
+                    answer.installed = split.installed.clone();
                     table.give(&ProgramAnalysis::node(&member.descriptor), answer);
                 }
             }

@@ -8,6 +8,7 @@
 //! transactions rather than queries and will be installed via a
 //! separate path in the future.
 
+use std::cmp::Ordering;
 use std::iter;
 
 use super::adornment::Adornment;
@@ -48,6 +49,22 @@ pub enum Installed {
     Committed(Standing),
     /// Asserted but not yet committed: newer than every committed rule.
     Pending,
+}
+
+/// How two candidates that stand equal rank by where they come from, before
+/// the hash of their values is asked: what is stored over what a rule
+/// gives, and of two rules' the one in force since later. A hash says
+/// nothing of what an author meant, and which rule came later does: a view
+/// defined again is read as the later one draws it (#2149). The order is
+/// total, so every replica that holds the same rules and facts elects alike
+/// in whatever order it meets the candidates.
+pub(crate) fn by_source(one: Option<&Installed>, other: Option<&Installed>) -> Ordering {
+    match (one, other) {
+        (None, None) => Ordering::Equal,
+        (None, Some(_)) => Ordering::Greater,
+        (Some(_), None) => Ordering::Less,
+        (Some(one), Some(other)) => one.cmp(other),
+    }
 }
 
 /// All rules for a single concept, with adornment-keyed plan caching.
