@@ -27,7 +27,8 @@ What this changes for you:
 
 - `(max ?v)` and `(min ?v)`, alone and with `:by`, answer over such numbers.
   They failed with `EvaluationError::Serialization`.
-- What a fold keeps of other values that rank alike is what it kept.
+- What a fold keeps of other values that rank alike is what it kept. Such a
+  number stands just before the decimal of it.
 - A formula whose outputs are remembered computes such an input each time, where
   it failed. Only those that read a revision are remembered.
 
