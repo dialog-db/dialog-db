@@ -521,7 +521,7 @@ impl Trigger {
             return None;
         }
         let fires = |reach: &Reach| relations.iter().any(|the| reach.covers(the));
-        let (premises, reads) = reading(rule, &rule.trigger_premises(), &fires);
+        let (premises, reads) = reading(rule, &rule.trigger_premises(), fires);
         let guards = guards(rule, &rule.trigger_premises(), fires);
         Some(Trigger {
             relations,

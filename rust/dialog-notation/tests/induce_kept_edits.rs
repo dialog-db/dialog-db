@@ -256,6 +256,45 @@ where
     Ok(())
 }
 
+/// A rule that only asks whether the branch stands at a revision keeps an
+/// edit, as one that doesn't ask. One that takes the revision holds anew at
+/// each, and writes again at the next commit to what it reads.
+async fn holds_anew_at_each_revision_it_takes<S: PeerSpace + 'static>(
+    operator: Peer<S, Session>,
+    repository: Repository,
+) -> Result<()>
+where
+    Peer<S, Session>: Writer,
+{
+    let label_only = "(?i :g/label ?title)";
+    let label_and_revision = "(?i :g/label ?title) (?i :g/seen ?revision)";
+    for (revision, writes, kept) in [
+        ("_", label_only, "Oat milk"),
+        ("?revision", label_and_revision, "Milk"),
+    ] {
+        let mut desk = notebook(&operator, &repository).await?;
+        desk.submit(
+            "(concept :g/revision :the dialog.branch/revision :as entity)
+             (concept :g/seen :the app.g/seen :as entity)",
+        )
+        .await?;
+        let reads = format!("(?i :g/title ?title) (_ :g/revision {revision} :in :session)");
+        let rule = format!("(induce {{:when #{{{reads}}} :assert #{{{writes}}}}})");
+        desk.submit(&rule).await?;
+        desk.submit(&item("i:milk", "Milk")).await?;
+        desk.submit(r#"(assert (i:milk :g/label "Oat milk"))"#)
+            .await?;
+        desk.submit(&item("i:eggs", "Eggs")).await?;
+
+        let eggs = label(&mut desk, "i:eggs").await?;
+        assert_eq!(eggs, [r#"(i:eggs :g/label* "Eggs")"#], "{reads}");
+        let milk = label(&mut desk, "i:milk").await?;
+        let expected = format!(r#"(i:milk :g/label* "{kept}")"#);
+        assert_eq!(milk, [expected], "{reads}");
+    }
+    Ok(())
+}
+
 async fn volatile() -> Result<(
     Peer<dialog_storage::provider::storage::VolatileSpace, Session>,
     Repository,
@@ -306,4 +345,7 @@ on_both_providers! {
     feeds_itself_and_ends:
         it_feeds_itself_and_ends_on_a_volatile_branch,
         it_feeds_itself_and_ends_on_a_filesystem_branch;
+    holds_anew_at_each_revision_it_takes:
+        it_holds_anew_at_each_revision_it_takes_on_a_volatile_branch,
+        it_holds_anew_at_each_revision_it_takes_on_a_filesystem_branch;
 }

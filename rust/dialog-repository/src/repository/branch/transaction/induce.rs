@@ -1543,14 +1543,15 @@ where
                 let comes_to_hold =
                     trigger.is_none() && !installed.contains(&entity) && !reads_records(&rule);
                 if comes_to_hold && stood.is_none() {
-                    stood = Some(match &previous {
+                    // Boxed, so a commit with no such rule does not carry it.
+                    stood = Some(Box::new(match &previous {
                         Some((view, landing)) => before(view, *landing),
                         None => pass.undone(&view, composite, changes),
-                    });
+                    }));
                 }
                 let mut emits = Emits {
                     rule: &entity,
-                    stood: stood.as_ref().filter(|_| comes_to_hold),
+                    stood: stood.as_deref().filter(|_| comes_to_hold),
                     novelty: &mut derived,
                     held_claims: &mut held,
                     transients: &mut emitted,
@@ -3671,16 +3672,53 @@ fn premise_reach(rule: &InductiveRule) -> PremiseReach {
     reach
 }
 
-/// Whether `rule` reads the records that wake no rule
-/// ([`induction_ignores`]).
+/// Whether `rule` takes something from the records that wake no rule
+/// ([`induction_ignores`]), such as the revision a branch stands at. That one
+/// is there at all moves with no commit, so a premise that only asks for it is
+/// none of these.
 fn reads_records(rule: &InductiveRule) -> bool {
-    let PremiseReach {
-        positive,
-        unless,
-        direct,
-    } = premise_reach(rule);
-    let mut reads = positive.iter().chain(&unless).chain(&direct);
-    reads.any(|read| matches!(read, Reach::Relation(the) if induction_ignores(the.as_str())))
+    use dialog_query::Negation;
+    use dialog_query::rule::statement::direct_reach;
+
+    let analysis = rule.analysis();
+    let authored = analysis.authored.as_ref();
+    let premises = authored.map_or(&analysis.premises, |authored| &authored.premises);
+    premises.iter().any(|premise| {
+        let (proposition, negated) = match premise {
+            Premise::Assert(proposition) => (proposition, false),
+            Premise::Unless(Negation(proposition)) => (proposition, true),
+        };
+        let record =
+            |the: &Reach| matches!(the, Reach::Relation(the) if induction_ignores(the.as_str()));
+        let reads = match proposition {
+            Proposition::Concept(query) => {
+                let mut fields = query.predicate.with().iter();
+                fields.any(|(_, field)| record(&Reach::of(field.descriptor().the())))
+            }
+            read => direct_reach(read).is_some_and(|the| record(&the)),
+        };
+        reads && (negated || !asks_only_for_one(proposition))
+    })
+}
+
+/// Whether `proposition` asks whether a fact is there, and says nothing of its
+/// value and names nothing by it.
+fn asks_only_for_one(proposition: &Proposition) -> bool {
+    let blank = |term: &Term<Any>| !term.is_constant() && term.name().is_none();
+    match proposition {
+        Proposition::Concept(query) => query
+            .terms
+            .iter()
+            .all(|(operand, term)| blank(term) || operand == "this" && term.is_constant()),
+        Proposition::Attribute(query) => {
+            let of = Term::<Any>::from(query.of());
+            (blank(&of) || of.is_constant())
+                && blank(query.is())
+                && blank(&Term::<Any>::from(query.cause()))
+                && Term::<Any>::from(query.layer()).name().is_none()
+        }
+        _ => false,
+    }
 }
 
 /// What a rule's premises read, as [`premise_reach`] splits it.

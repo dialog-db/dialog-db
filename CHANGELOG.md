@@ -41,6 +41,9 @@ What this changes for you:
 - A rule that was installed before there was anything to match is accepted, and
   keeps edits on the device where they are made. Without an `unless` it still
   runs for all that a pull brings, and writes over an edit that came with it.
+- A rule that takes a value from what each commit records, such as the revision
+  the branch stands at, holds anew at each revision. It writes over an edit at
+  the next commit to what it reads, and needs an `unless` to keep it.
 
 Why: a commit that names one person has no business with the label of another,
 and what it overwrote was lost on every device after the next sync.
@@ -79,7 +82,7 @@ Why: 1 is one value, whichever type it was written in.
 
 `(x:1 :a/float ?n) (x:1 :a/integer ?n)`, with 3.0 and 3 stored, can be answered
 by reading both facts side by side and comparing what they hold. That compared
-the numbers as they are stored, and 3.0 and 3 are stored apart.
+the numbers together with the type each is stored as.
 
 What this changes for you:
 
