@@ -256,31 +256,22 @@ where
     Ok(())
 }
 
-/// A rule that only asks whether the branch stands at a revision keeps an
-/// edit, as one that doesn't ask. One that takes the revision holds anew at
-/// each, and writes again at the next commit to what it reads.
-async fn holds_anew_at_each_revision_it_takes<S: PeerSpace + 'static>(
+/// A rule that also reads a record that wakes no rule, such as the revision a
+/// branch stands at, writes at each commit to what it reads. An `unless` keeps
+/// an edit there.
+async fn keeps_an_edit_beside_a_record_by_an_unless<S: PeerSpace + 'static>(
     operator: Peer<S, Session>,
     repository: Repository,
 ) -> Result<()>
 where
     Peer<S, Session>: Writer,
 {
-    let label_only = "(?i :g/label ?title)";
-    let label_and_revision = "(?i :g/label ?title) (?i :g/seen ?revision)";
-    for (revision, writes, kept) in [
-        ("_", label_only, "Oat milk"),
-        ("?revision", label_and_revision, "Milk"),
-    ] {
+    for (unless, kept) in [("", "Milk"), ("(unless (?i :g/label _))", "Oat milk")] {
         let mut desk = notebook(&operator, &repository).await?;
-        desk.submit(
-            "(concept :g/revision :the dialog.branch/revision :as entity)
-             (concept :g/seen :the app.g/seen :as entity)",
-        )
-        .await?;
-        let reads = format!("(?i :g/title ?title) (_ :g/revision {revision} :in :session)");
-        let rule = format!("(induce {{:when #{{{reads}}} :assert #{{{writes}}}}})");
-        desk.submit(&rule).await?;
+        desk.submit("(concept :g/revision :the dialog.branch/revision :as entity)")
+            .await?;
+        let reads = format!("(?i :g/title ?title) (_ :g/revision _ :in :session) {unless}");
+        desk.submit(&labels(&reads)).await?;
         desk.submit(&item("i:milk", "Milk")).await?;
         desk.submit(r#"(assert (i:milk :g/label "Oat milk"))"#)
             .await?;
@@ -370,9 +361,9 @@ on_both_providers! {
     feeds_itself_and_ends:
         it_feeds_itself_and_ends_on_a_volatile_branch,
         it_feeds_itself_and_ends_on_a_filesystem_branch;
-    holds_anew_at_each_revision_it_takes:
-        it_holds_anew_at_each_revision_it_takes_on_a_volatile_branch,
-        it_holds_anew_at_each_revision_it_takes_on_a_filesystem_branch;
+    keeps_an_edit_beside_a_record_by_an_unless:
+        it_keeps_an_edit_beside_a_record_by_an_unless_on_a_volatile_branch,
+        it_keeps_an_edit_beside_a_record_by_an_unless_on_a_filesystem_branch;
     writes_once_a_record_came:
         it_writes_once_a_record_came_on_a_volatile_branch,
         it_writes_once_a_record_came_on_a_filesystem_branch;
