@@ -11279,18 +11279,22 @@ only, while `(?p :a/i ?v) (?v = 4)` found the `4.3` as well.
 
 What this changes for you:
 
-- **The two spellings mean one thing**, and are one rule: in a select, a
-  `deduce`, an `assert` with premises, an effect, under `unless`, and in a
-  live query.
-- **Under `any`** nothing changes: a number is found as it is stored.
+- **The two spellings find the same things**, and are one rule: in a select, a
+  rule, an effect, under `unless`, and in a live query. They differ in one
+  place: a select of one relation of many values gives a row for each fact it
+  finds where the number is written, and one row where it is tied. With `4`,
+  `4.3` and `4.5` stored of one thing, `(?p :a/i* 4)` gives three.
+- **Under `any`** the answers are as they were: a number is found as it is
+  stored.
 - **Under `float`**, `9007199254740993` finds a stored `9007199254740993`,
   which a `float` reads as the float nearest it. No number written out found
   it.
 - **A number the type does not hold** is refused where it is written, as
   before: `4.3` under `integer`, `-4` under `natural`.
-- **What an `assert` concludes** of a number tied to a `float` read is the float
-  read, as in a `deduce`: `(assert (?p :k/d {:v ?v}) (?p :a/f ?v) (?v = 9007199254740993))`
-  gives `9007199254740992`, where it gave the number as written.
+- **What a rule concludes** of a number tied to a `float` read is the float
+  read: `(rule (deduce (?p :k/d {:v ?v})) (?p :a/f ?v) (?v = 9007199254740993))`
+  gives `9007199254740992`. A rule written with `assert` or `concept` gave the
+  number as written.
 - **Rust:** a number given to a concept's field is met by what the field reads:
   `4` of a field declared `natural:` finds a stored `4.3`, and `4.3` finds
   nothing.
@@ -11306,9 +11310,9 @@ What this changes for you:
   attributes' numbers in the range are fetched as well: 16,000 fractions of one
   are about 45 blocks ([#1889](https://github.com/dialog-db/dialog-db/issues/1889)).
   A row that is found now and was not costs what any row found costs: under
-  cardinality one its cell is read, to see which value wins. 1,000 fractions
-  from `4.0` to `4.999` under `integer` are found by `4` in 4 round trips, where
-  1 found the one `4.0`.
+  cardinality one its cell is read, to see which value wins, and the trips grow
+  with the rows: 4 for 1,000 entities that hold a fraction of 4, and 48 for
+  16,000, as in 0.5.0.
 - **A read over several layers** goes on in the layers that have answered while
   it waits for the others, and takes fewer round trips for it.
 
@@ -11324,6 +11328,8 @@ variable that is `4` found different rows was a surprise in every form.
   type. The older one stays and answers beside it until it is retracted. Under
   `any` a number written in the read makes the rule it was, and an `assert` that
   ties a number by `=` is another rule there too.
+- **An older release** reads such a rule as it reads `(?v = 4)` beside a
+  variable, for it is stored in the same bytes. No new form is stored.
 
 ### A concept that reads another concept's optional field keeps the rows without it
 
