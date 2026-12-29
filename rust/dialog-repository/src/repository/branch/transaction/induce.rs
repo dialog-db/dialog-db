@@ -123,8 +123,8 @@ use crate::repository::source::View;
 use crate::rules::error::{Derived, Held, set_aside_cell};
 use crate::rules::error::{Hydrated, judge as judge_body};
 use crate::rules::{
-    TriggerFootprint, derives_attr, on_attr, own_body, reads_attr, source_attr, source_bodies,
-    sources_of, stored_source_selector, transient_attr,
+    TriggerFootprint, derives_attr, on_attr, reads_attr, source_attr, source_bodies, sources_of,
+    stored_source_selector, transient_attr,
 };
 use crate::stack::durable::{
     Durables, Local, Unread, claims, corrupt, judge, on_entity, read_failure,
@@ -1200,7 +1200,7 @@ where
                     ) if *the == *SOURCE
                         && arriving(&at)
                         && pass.installs(at, layer, of)
-                        && judge_body(of, bytes).is_ok() =>
+                        && dispatch.view.rule_cache().judged(of, bytes).is_ok() =>
                     {
                         embodied.extend(holder(layer).map(|holder| (holder, of.clone())));
                     }
@@ -2829,7 +2829,8 @@ impl<'a> Dispatch<'a> {
                 Ok(rows.iter().any(|row| row.is == key))
             };
             let (filed, bodies) = try_join(files, line.committed_bodies(rule, env)).await?;
-            let own = filed && bodies.iter().any(|body| judge_body(rule, body).is_ok());
+            let own = filed
+                && (line.view.rule_cache().own(rule, bodies, false)).is_some_and(|own| own.is_ok());
             Ok::<_, CommitError>(own.then_some((at, rule)))
         }));
         let mut bodied: BTreeMap<Entity, Named> = BTreeMap::new();
@@ -2988,7 +2989,7 @@ impl<'a> Dispatch<'a> {
     /// ([`RuleCache::stored`](crate::RuleCache::stored)). This check is
     /// what makes the `dialog.rule/*` reserved-namespace carve-out safe.
     /// They hide no rule either: the body that hashes to the entity is
-    /// looked for beside them ([`own_body`]), and in the next place where
+    /// looked for beside them ([`own_body`](crate::rules::own_body)), and in the next place where
     /// none here does. Each is judged once and remembered either way.
     ///
     /// Where a committed index names the rule, only the lines `named` are
@@ -3005,9 +3006,7 @@ impl<'a> Dispatch<'a> {
         env: &Env,
     ) -> Result<Option<Hydrated>, CommitError> {
         let cache = self.view.rule_cache();
-        let own = |bodies: Vec<Vec<u8>>| {
-            own_body(bodies, |body| cache.stored(entity, body)).and_then(Result::ok)
-        };
+        let own = |bodies: Vec<Vec<u8>>| cache.own(entity, bodies, true).and_then(Result::ok);
         for held in [&overlay.sources, &self.held.sources] {
             if let Some(rule) = held.get(entity).cloned().and_then(own) {
                 return Ok(Some(rule));
