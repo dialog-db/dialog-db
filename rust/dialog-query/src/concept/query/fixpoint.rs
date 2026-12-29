@@ -83,6 +83,7 @@ use crate::source::{SelectRules, Settled, Unsettled};
 use crate::term::Term;
 use crate::type_system::Type as Kind;
 use crate::types::{Any, Typed};
+use crate::unmade::{LimitsMet, Maker};
 use crate::{Entity, Environment, Value};
 use core::fmt;
 use core::{iter, mem};
@@ -1654,6 +1655,11 @@ struct SplitRule {
 }
 
 impl SplitRule {
+    /// Whose the rule's premises are: the rules it is held under.
+    fn maker(&self) -> Maker {
+        Maker::held_as(self.held.as_slice(), self.rule.analysis()).about("this")
+    }
+
     /// Split `rule`, one of the concept `descriptor`'s in the component of
     /// `root`; `stored` where it is the concept's own. `named` is the
     /// spelling of each concept its rows are held under, the first met,
@@ -1737,9 +1743,11 @@ impl SplitRule {
         })
     }
 
-    /// `plan`, of premises of this rule. The concept's own rule reads each
-    /// value as it is stored.
+    /// `plan`, of premises of this rule, each step of it that makes a value
+    /// told apart as the rule's. The concept's own rule reads each value as it
+    /// is stored.
     fn reading(&self, plan: Conjunction) -> Conjunction {
+        let plan = plan.made_by(|| self.maker());
         if !self.stored {
             return plan;
         }
@@ -1865,7 +1873,10 @@ fn in_component(
         Premise::Assert(Proposition::Concept(query)) => (query.clone(), query.widens(), true),
         Premise::Unless(Negation(Proposition::Concept(query))) => (query.clone(), true, true),
         Premise::Assert(Proposition::Attribute(read)) => match read.relation_read() {
-            Some((query, _)) => (query, false, read.occurrence().is_some()),
+            Some((query, ranking)) => {
+                let plain = query.asks(ranking.as_ref()).is_none();
+                (query, false, plain)
+            }
             None => return Ok(None),
         },
         Premise::Unless(Negation(Proposition::Attribute(read))) => match read.relation_read() {
@@ -3409,6 +3420,7 @@ where
             }
             let plan = split.reading(split.rule.plan(&Environment::new()));
             let body = plan.evaluate_within(Match::eager().seed(), env, descent.clone());
+            let mut met = LimitsMet::new();
             let node = ProgramAnalysis::node(&member.descriptor);
             let mut give = |matched: Match| {
                 let Some(found) = split.found(&matched) else {
@@ -3422,10 +3434,14 @@ where
             };
             match split.rule.reducer() {
                 Some(reducer) if split.stored => {
-                    let held = reducer.fold_held(body, declared(&member.descriptor));
+                    let held = reducer.fold_held(body, declared(&member.descriptor), &mut met);
                     held.await?.into_iter().for_each(give);
                 }
-                Some(reducer) => reducer.fold(body).await?.into_iter().for_each(give),
+                Some(reducer) => reducer
+                    .fold(body, &mut met)
+                    .await?
+                    .into_iter()
+                    .for_each(give),
                 // Each row as it comes: a body may yield one very often.
                 None => {
                     let mut body = pin!(body);
@@ -3433,6 +3449,9 @@ where
                         give(matched);
                     }
                 }
+            }
+            for limit in met {
+                env.leave_out_of(&split.maker(), limit);
             }
         }
     }
@@ -3783,10 +3802,14 @@ where
             kind.without_interval(),
         )]);
     let body = plan.evaluate_within(Match::eager().seed(), env, descent.clone());
+    let mut met = LimitsMet::new();
     let found: Vec<Match> = match stored.reducer() {
-        Some(reducer) => reducer.fold_held(body, declared(root)).await?,
+        Some(reducer) => reducer.fold_held(body, declared(root), &mut met).await?,
         None => body.try_collect().await?,
     };
+    for limit in met {
+        env.leave_out_of(&stored.maker(), limit);
+    }
     let node = ProgramAnalysis::node(root);
     let mut table = InMemoryAnswerTable::default();
     let operands = operand_names(root);

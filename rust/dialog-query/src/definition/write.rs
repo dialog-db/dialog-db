@@ -1,5 +1,6 @@
 //! A [`Definition`] to its value.
 
+use super::settle::names_a_variable;
 use super::word::{self, keyword, symbol};
 use super::{
     Constraint, Definition, Fact, Fold, Formula, Gathered, Items, Kind, Layer, Member, Part, Pick,
@@ -221,7 +222,12 @@ fn fold(fold: &Fold) -> Result<Draft, WriteError> {
             words(word::BY)?,
             variable(by)?,
         ],
-        Fold::Pick { greatest, of, by } => {
+        Fold::Pick {
+            greatest,
+            of,
+            by,
+            fits,
+        } => {
             let pick = match greatest {
                 true => word::MAX,
                 false => word::MIN,
@@ -229,6 +235,12 @@ fn fold(fold: &Fold) -> Result<Draft, WriteError> {
             let mut parts = vec![words(pick)?, variable(of)?];
             if let Some(by) = by {
                 parts.extend([words(word::BY)?, variable(by)?]);
+            }
+            if let Some(fits) = fits {
+                if names_a_variable(fits) {
+                    return unwritable(Part::Fold, format!("{fold:?}"));
+                }
+                parts.extend([words(word::AS)?, shape(fits)?]);
             }
             parts
         }
@@ -318,6 +330,22 @@ fn term(term: &Term) -> Result<Draft, WriteError> {
         ),
         Term::Constant(value) if bare(value) => Ok(Draft::Value(value.clone())),
         Term::Constant(value) => list(vec![words(word::QUOTE)?, Draft::Value(value.clone())]),
+    }
+}
+
+/// `held` as the grammar writes it, or why it cannot be written.
+pub(super) fn spelled_shape(held: &Shape) -> String {
+    match shape(held).and_then(|held| held.value().map_err(WriteError::from)) {
+        Ok(value) => super::error::shown(&value),
+        Err(error) => error.to_string(),
+    }
+}
+
+/// `held` as the grammar writes it, or why it has no way to.
+pub(super) fn spelled_premise(held: &Premise) -> String {
+    match premise(held).and_then(|held| held.value().map_err(WriteError::from)) {
+        Ok(value) => super::error::shown(&value),
+        Err(error) => error.to_string(),
     }
 }
 

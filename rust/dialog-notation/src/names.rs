@@ -52,13 +52,14 @@ use dialog_query::Term;
 use dialog_query::attribute::query::DynamicAttributeQuery;
 use dialog_query::attribute::query::all::AttributeQueryAll;
 use dialog_query::error::EvaluationError;
-use dialog_query::rule::statement::{derives_attr, on_attr, on_entity};
-use futures_util::future::{Either, join, join_all, join3, select, try_join_all};
+use dialog_query::rule::statement::{derives_attr, on_attr, on_entity, source_attr};
+use futures_util::future::{Either, join, join_all, join3, join4, select, try_join_all};
 
 use crate::Error;
 use crate::analyze::Analyzer;
 use crate::check::Checked;
 use crate::claimed::{self, SetAside, Taken};
+use crate::competing::settled;
 use crate::compile::Step;
 use crate::declare::Declaration;
 use crate::diagnostic::Diagnostic;
@@ -67,6 +68,7 @@ use crate::parse::parse_document;
 use crate::phase::claim::{Claim, attribute_shape, bare, dialogs};
 use crate::phase::primitive::{Fact, The};
 use crate::store::Read;
+use crate::supplied::stored::{shown, tidy};
 use crate::syntax::Syntax;
 use crate::syntax_rules::{StoredRules, check, check_forms, is_marked};
 use crate::written::Segment;
@@ -433,6 +435,9 @@ pub(crate) struct Standing {
     /// What is said of a claim beside it: another name, `@name`, and a
     /// description.
     pub(crate) said: Vec<crate::Meta>,
+    /// What is to be said of a value it stores where a rule the database
+    /// holds counts ([`crate::competing`]).
+    pub(crate) competing: Vec<Diagnostic>,
 }
 
 /// The claims `checked` makes, and what it says of them, that the primary of
@@ -442,13 +447,20 @@ pub(crate) struct Standing {
 ///
 /// They are asked for together, and beside them what applying the document
 /// and answering its selects read first, so that asking makes no round trip
-/// of its own (`tests/evaluation_trips.rs`). One the document also retracts is not
+/// of its own (`tests/evaluation_trips.rs`). A document that writes and claims
+/// nothing has those reads made too, whether its names were looked up or
+/// known. One that only reads has them made here where a name or a relation of
+/// it was looked up, so that the lookup is paid for, and as it is answered
+/// where it was known ([`begun`]). A claim the document also retracts is not
 /// asked for, nor is one held where the read fails: both are written.
 pub(crate) async fn standing<S: Read<E>, E: Reader>(
     checked: &Checked,
     store: &S,
     env: &E,
 ) -> Standing {
+    if only_reads(checked) && !looked_up(checked) {
+        return Standing::default();
+    }
     let retracted: BTreeSet<&Entity> = checked
         .steps()
         .iter()
@@ -465,13 +477,6 @@ pub(crate) async fn standing<S: Read<E>, E: Reader>(
             _ => None,
         })
         .collect();
-    // A document that says all it means, and claims nothing, asks nothing
-    // here. One whose names or relations were looked up asks what is read by
-    // the relations they came to, which nothing could ask before: together,
-    // so that the lookup is paid for.
-    if claims.is_empty() && checked.taken.is_empty() && !checked.looked_up {
-        return Standing::default();
-    }
     let Some(primary) = primary() else {
         return Standing::default();
     };
@@ -544,11 +549,7 @@ pub(crate) async fn standing<S: Read<E>, E: Reader>(
             _ => Vec::new(),
         })
         .collect();
-    let asked = checked.steps().iter().filter_map(|step| match step {
-        Step::Query(query) => Some(query.scans()),
-        _ => None,
-    });
-    let asked: Vec<AttributeQueryAll> = asked.flatten().take(AHEAD).collect();
+    let asked = scans(checked);
     // The rules of each relation the document claims or, where it claims
     // nothing, reads.
     let mut on: BTreeSet<Entity> = claims
@@ -562,6 +563,17 @@ pub(crate) async fn standing<S: Read<E>, E: Reader>(
             _ => None,
         }));
     }
+    // And of each it writes: the commit looks for what watches them.
+    let wrote = checked.steps().iter().filter_map(|step| match step {
+        Step::Assert(facts) | Step::Retract(facts) | Step::Issue(facts) => Some(&facts.with),
+        _ => None,
+    });
+    on.extend(
+        wrote
+            .flatten()
+            .take(AHEAD)
+            .filter_map(|fact| on_entity(&fact.the)),
+    );
     let asked = join_all(asked.into_iter().map(|query| store.begin(query, env)));
     let ahead = join(warm(on, written, store, env), asked);
     // What a commit reads first whatever it writes, asked beside the rest: a
@@ -571,24 +583,174 @@ pub(crate) async fn standing<S: Read<E>, E: Reader>(
         true => store.begin_commit(env),
         false => Box::pin(async {}),
     };
-    let answered = pin!(join3(held, said, ahead));
-    let (claims, said) = match select(answered, commit).await {
-        Either::Left(((claims, said, _), commit)) => {
+    let answered = pin!(join4(
+        held,
+        said,
+        ahead,
+        competing(checked, &retracted, store, env)
+    ));
+    let (claims, said, competing) = match select(answered, commit).await {
+        Either::Left(((claims, said, _, competing), commit)) => {
             let stands =
                 claims.iter().all(Option::is_some) && said.iter().all(Option::is_some) && !writes;
             if !stands {
                 commit.await;
             }
-            (claims, said)
+            (claims, said, competing)
         }
         Either::Right(((), answered)) => {
-            let (claims, said, _) = answered.await;
-            (claims, said)
+            let (claims, said, _, competing) = answered.await;
+            (claims, said, competing)
         }
     };
     Standing {
         claims: claims.into_iter().flatten().collect(),
         said: said.into_iter().flatten().collect(),
+        competing,
+    }
+}
+
+/// A warning on each value `checked` stores where a rule `store` holds counts
+/// and the analyzer knows of none: another session's, or a peer's. Which rules
+/// give a relation is asked for ahead whatever is said here; what is read more
+/// is their bodies, where there are any. Of a relation whose rules cannot be
+/// read, and of a body that is no rule, nothing is said.
+async fn competing<S: Read<E>, E: Reader>(
+    checked: &Checked,
+    retracted: &BTreeSet<&Entity>,
+    store: &S,
+    env: &E,
+) -> Vec<Diagnostic> {
+    let relations: BTreeSet<&str> = checked.stored.iter().map(|it| it.the.as_str()).collect();
+    let rules = join_all(relations.into_iter().take(AHEAD).map(|the| async move {
+        let on = on_entity(&the.parse().ok()?)?;
+        let derives = AttributeQueryAll::new(
+            Term::from(dialog_query::Relation::from(derives_attr())),
+            Term::var("of"),
+            Term::Constant(Value::Entity(on)),
+            Term::var("cause"),
+        );
+        let found = store.read(derives, &[], env).await.ok()?.rows;
+        let rules: BTreeSet<Entity> = found.into_iter().map(|fact| fact.of).collect();
+        let bodies = rules
+            .into_iter()
+            .filter(|rule| !retracted.contains(rule))
+            .take(AHEAD)
+            .map(|rule| async move {
+                let source = AttributeQueryAll::new(
+                    Term::from(dialog_query::Relation::from(source_attr())),
+                    Term::from(rule.clone()),
+                    Term::var("is"),
+                    Term::var("cause"),
+                );
+                let bodies = store.read(source, &[], env).await.ok()?.rows;
+                bodies.iter().find_map(|fact| match &fact.is {
+                    Value::Bytes(body) => shown(&rule, body).ok().map(tidy).map(settled),
+                    _ => None,
+                })
+            });
+        Some((the, join_all(bodies).await))
+    }));
+    let rules: BTreeMap<&str, Vec<_>> = rules
+        .await
+        .into_iter()
+        .flatten()
+        .map(|(the, rules)| (the, rules.into_iter().flatten().collect()))
+        .collect();
+    let stored = checked.stored.iter().filter_map(|stored| {
+        let mut rules = rules.get(stored.the.as_str())?.iter();
+        rules.find_map(|rule| crate::competing::beside(stored, rule, checked))
+    });
+    stored.collect()
+}
+
+/// What the selects of `checked` read of the facts stored: what each asks
+/// for itself, and then what the rules it is known to go through ask for.
+fn scans(checked: &Checked) -> Vec<AttributeQueryAll> {
+    let asked = || {
+        checked.steps().iter().filter_map(|step| match step {
+            Step::Query(query) => Some(query),
+            _ => None,
+        })
+    };
+    let own = asked().flat_map(|query| query.scans());
+    let through = asked().flat_map(|query| query.scans_through());
+    own.chain(through).take(AHEAD).collect()
+}
+
+/// Where the store holds the rules that build what the selects of `checked`
+/// read, those this program knows: the entries of the relations each
+/// concludes and reads, and its body.
+fn rules_known(checked: &Checked) -> Vec<AttributeQueryAll> {
+    let known = checked.steps().iter().filter_map(|step| match step {
+        Step::Query(query) => Some(&**query),
+        _ => None,
+    });
+    let known = known.flat_map(|query| {
+        let entries = query.looked_up().filter_map(|the| {
+            Some(AttributeQueryAll::new(
+                Term::from(dialog_query::Relation::from(derives_attr())),
+                Term::var("of"),
+                Term::Constant(Value::Entity(on_entity(&the)?)),
+                Term::var("cause"),
+            ))
+        });
+        let bodies = query.known.iter().map(|rule| {
+            AttributeQueryAll::new(
+                Term::from(dialog_query::Relation::from(source_attr())),
+                Term::from(rule.this()),
+                Term::var("is"),
+                Term::var("cause"),
+            )
+        });
+        entries.chain(bodies).collect::<Vec<_>>()
+    });
+    known.take(AHEAD).collect()
+}
+
+/// Whether a name or a relation `checked` uses was looked up.
+fn looked_up(checked: &Checked) -> bool {
+    checked.looked_up || !checked.taken.is_empty()
+}
+
+/// Whether `checked` claims nothing and writes nothing.
+fn only_reads(checked: &Checked) -> bool {
+    let asks = |step: &Step| matches!(step, Step::Query(_) | Step::Subscribed(_));
+    let claims = |declared: &Declaration| matches!(declared, Declaration::Claim(_));
+    checked.steps().iter().all(asks) && !checked.declarations().iter().any(claims)
+}
+
+/// `answers`, the answers of `checked` as they are read from `store`, and, for
+/// a document that only reads and whose names were known, beside them the facts
+/// its selects read first ([`standing`] asks for those of any other). A
+/// select reads the rules of a relation before its facts, and would wait for
+/// one after the other. It waits for nothing here: what a rule derives may
+/// have no fact stored, and is answered meanwhile.
+pub(crate) async fn begun<S: Read<E>, E: Reader, T>(
+    checked: &Checked,
+    store: &S,
+    env: &E,
+    answers: impl Future<Output = T>,
+) -> T {
+    let asked = match only_reads(checked) && !looked_up(checked) {
+        true => scans(checked),
+        false => Vec::new(),
+    };
+    // The rules a list or a record it reads is built by are looked up one
+    // after the other, each by what the last one reads.
+    let known = match asked.is_empty() {
+        true => Vec::new(),
+        false => rules_known(checked),
+    };
+    let ahead = join_all(
+        asked
+            .into_iter()
+            .chain(known)
+            .map(|query| store.begin(query, env)),
+    );
+    match select(pin!(answers), ahead).await {
+        Either::Left((answered, _)) => answered,
+        Either::Right((_, answers)) => answers.await,
     }
 }
 
@@ -722,6 +884,11 @@ fn named(trees: &[Syntax]) -> BTreeMap<String, Option<usize>> {
         }
     }
     found
+}
+
+/// The relations `form` names in the primitive form, as [`named`] says them.
+pub(crate) fn relations(form: &Syntax) -> BTreeSet<String> {
+    named(std::slice::from_ref(form)).into_keys().collect()
 }
 
 /// The relation `fact` names where it is a fact in the primitive form, and the

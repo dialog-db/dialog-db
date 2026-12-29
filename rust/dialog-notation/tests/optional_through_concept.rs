@@ -9,7 +9,7 @@
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::Result;
-use dialog_notation::{Analyzer, Step, compiler};
+use dialog_notation::{Analyzer, Error, Step, compiler};
 use dialog_query::Proposition;
 use dialog_query::error::TypeError;
 
@@ -57,15 +57,15 @@ async fn answers(concepts: &str) -> Result<Vec<Vec<String>>> {
 }
 
 /// What a concept that reads the relations themselves answers.
-const DIRECT: &str = "(rule (deduce (?t :concept.c/read {:x ?x :y ?y}))
+const DIRECT: &str = "(rule (deduce (?t :concept.c/read {:x ?x :y (option ?y)}))
     (?t :todo/title ?x) (?t :todo/flag (option ?y)))";
 
 const WITH: &str = r#"(t:1 :concept.c/read {:x "with" :y "f"})"#;
 const WITHOUT: &str = r#"(t:2 :concept.c/read {:x "without"})"#;
 
-/// Every spelling of the read answers what the direct one does: the head
-/// saying the field optional or not, the variables named otherwise, the
-/// members and the premises in another order, and through a chain.
+/// Every spelling of the read answers what the direct one does: the variables
+/// named otherwise, the members and the premises in another order, and through
+/// a chain.
 #[dialog_common::test]
 async fn it_keeps_a_row_missing_the_field_another_concept_may_miss() -> Result<()> {
     let direct = answers(DIRECT).await?;
@@ -79,13 +79,12 @@ async fn it_keeps_a_row_missing_the_field_another_concept_may_miss() -> Result<(
         ]
     );
     for through in [
-        "(rule (deduce (?t :concept.c/read {:x ?x :y ?y})) (?t :concept.c/opt {:x ?x :y (option ?y)}))",
         "(rule (deduce (?t :concept.c/read {:x ?x :y (option ?y)})) (?t :concept.c/opt {:x ?x :y (option ?y)}))",
-        "(rule (deduce (?a :concept.c/read {:y ?b :x ?z})) (?a :concept.c/opt {:y (option ?b) :x ?z}))",
-        "(rule (deduce (?t :concept.c/read {:x ?x :y ?y})) (?t :todo/title ?x) (?t :concept.c/opt {:y (option ?y)}))",
-        "(rule (deduce (?t :concept.c/read {:x ?x :y ?y})) (?t :concept.c/opt {:y (option ?y)}) (?t :todo/title ?x))",
-        "(rule (deduce (?t :concept.c/mid {:x ?x :y ?y})) (?t :concept.c/opt {:x ?x :y (option ?y)}))
-         (rule (deduce (?t :concept.c/read {:x ?x :y ?y})) (?t :concept.c/mid {:x ?x :y (option ?y)}))",
+        "(rule (deduce (?a :concept.c/read {:y (option ?b) :x ?z})) (?a :concept.c/opt {:y (option ?b) :x ?z}))",
+        "(rule (deduce (?t :concept.c/read {:x ?x :y (option ?y)})) (?t :todo/title ?x) (?t :concept.c/opt {:y (option ?y)}))",
+        "(rule (deduce (?t :concept.c/read {:x ?x :y (option ?y)})) (?t :concept.c/opt {:y (option ?y)}) (?t :todo/title ?x))",
+        "(rule (deduce (?t :concept.c/mid {:x ?x :y (option ?y)})) (?t :concept.c/opt {:x ?x :y (option ?y)}))
+         (rule (deduce (?t :concept.c/read {:x ?x :y (option ?y)})) (?t :concept.c/mid {:x ?x :y (option ?y)}))",
     ] {
         assert_eq!(answers(through).await?, direct, "{through}");
     }
@@ -225,7 +224,7 @@ async fn it_keeps_a_row_missing_a_member_of_a_nested_record() -> Result<()> {
     notebook.submit(DEFINED).await?;
     notebook.submit(TODOS).await?;
     notebook
-        .submit("(rule (deduce (?t :concept.c/nested {:in {:x ?x :y ?y}})) (?t :concept.c/opt {:x ?x :y (option ?y)}))")
+        .submit("(rule (deduce (?t :concept.c/nested {:in {:x ?x :y (option ?y)}})) (?t :concept.c/opt {:x ?x :y (option ?y)}))")
         .await?;
     let mut rows = notebook
         .submit("(select (?t :concept.c/nested ?v))")
@@ -249,8 +248,8 @@ const OPTIONAL: [&str; 5] = [
     "(?t :todo/title ?x) (?t :todo/flag (option ?y))",
     "(?t :concept.c/opt {:x ?x :y (option ?y)})",
     "(?t :todo/title ?x) (?t :todo/raw {:y (option (text ?y))})",
-    "(?t :todo/title ?x) (?t :todo/flag (option ?y)) (?r = {:x ?x :y ?y})",
-    "(?t :concept.c/opt {:x ?x :y (option ?y)}) (?r = {:x ?x :y ?y})",
+    "(?t :todo/title ?x) (?t :todo/flag (option ?y)) (?r = {:x ?x :y (option ?y)})",
+    "(?t :concept.c/opt {:x ?x :y (option ?y)}) (?r = {:x ?x :y (option ?y)})",
 ];
 
 /// Rules whose head says `?y` itself, `BODY` standing for their premises,
@@ -284,8 +283,8 @@ const CONCLUDED: &str = r#"
 
 /// A rule whose head says a variable itself concludes nothing where the
 /// variable is missing, so it is refused where only a read that may miss it
-/// binds it, and with one message, whichever read that is (#1358). Nothing
-/// is written.
+/// binds it, with one refusal, whichever read that is (#1358). Nothing is
+/// written.
 #[dialog_common::test]
 async fn it_refuses_a_head_that_says_a_field_that_may_be_missing() -> Result<()> {
     let mut notebook = Notebook::open().await?;
@@ -297,19 +296,22 @@ async fn it_refuses_a_head_that_says_a_field_that_may_be_missing() -> Result<()>
         for body in OPTIONAL {
             let rule = rule.replace("BODY", body);
             let checked = notebook.check(&rule);
-            let refusals: Vec<String> = checked
+            let refusals: Vec<_> = checked
                 .refusals()
-                .map(|refused| refused.message.clone())
+                .map(|refused| refused.refusal.clone())
                 .collect();
-            assert_eq!(refusals.len(), 1, "{rule}: {refusals:?}");
+            let said = match &refusals[..] {
+                [Some(refused @ Error::WritesUnmarked(_))] => refused.to_string(),
+                [Some(refused @ Error::Refused(_))] if rule.contains("(max ?y)") => {
+                    refused.to_string()
+                }
+                _ => anyhow::bail!("{rule}: {refusals:?}"),
+            };
             assert!(
-                refusals[0]
-                    .contains("the rule's head says ?y, which only an optional premise binds"),
-                "{rule}: {refusals:?}"
-            );
-            assert!(
-                refusals[0].contains("write `?y` in place of that `(option …)`"),
-                "{rule}: {refusals:?}"
+                said.contains("?y always had a value")
+                    || said.contains("?y may have none")
+                    || said.contains("the rule's head says ?y, which only an optional premise"),
+                "{rule}: {said}"
             );
             assert!(notebook.submit(&rule).await.is_err(), "{rule}");
         }
@@ -327,7 +329,7 @@ async fn it_picks_a_record_that_misses_a_field() -> Result<()> {
     notebook.submit(TODOS).await?;
     notebook
         .submit(
-            "(rule (deduce (?t :concept.c/read {:x (max ?x) :y ?y}))
+            "(rule (deduce (?t :concept.c/read {:x (max ?x) :y (option ?y)}))
                (?t :todo/title ?x) (?t :todo/flag (option ?y)))",
         )
         .await?;
@@ -401,7 +403,9 @@ async fn it_reads_a_stored_rule_whose_head_says_a_field_that_may_be_missing() ->
         }
         // The peer's rule is one the check takes, less the premise it takes
         // it for: what a release before this check stored.
-        let taken = rule.replace("BODY", &format!("{} (?t :todo/flag ?y)", OPTIONAL[4]));
+        let body = "(?t :concept.c/opt {:x ?x :y (option ?y)}) (?r = {:x ?x :y ?y})
+                    (?t :todo/flag ?y)";
+        let taken = rule.replace("BODY", body);
         let checked = main.check(&taken);
         let mut stored = other.branch.transaction();
         let mut stripped = 0;
@@ -451,7 +455,7 @@ async fn it_follows_the_field_as_it_goes_and_comes() -> Result<()> {
     notebook.submit(DEFINED).await?;
     notebook.submit(TODOS).await?;
     notebook
-        .submit("(rule (deduce (?t :concept.c/read {:x ?x :y ?y})) (?t :concept.c/opt {:x ?x :y (option ?y)}))")
+        .submit("(rule (deduce (?t :concept.c/read {:x ?x :y (option ?y)})) (?t :concept.c/opt {:x ?x :y (option ?y)}))")
         .await?;
     notebook
         .submit(r#"(retract (t:1 :todo/flag "f")) (assert (t:2 :todo/flag "g"))"#)
@@ -475,20 +479,15 @@ async fn it_follows_the_field_as_it_goes_and_comes() -> Result<()> {
 fn it_keeps_the_identity_of_the_rules() -> Result<()> {
     for (concept, in_memory, in_every_layer) in [
         (
-            "(rule (deduce (?t :concept.c/read {:x ?x :y ?y})) (?t :concept.c/opt {:x ?x :y (option ?y)}@))",
-            "rule:FTZBfeF1tSNPqsncbZ9LrRnvzsx5wNwWCYREwrpcphfe",
-            "rule:9UPxrrUdCo4PdgNeKFvREauFJwsr12kHo1sn81CYFeVj",
-        ),
-        (
             "(rule (deduce (?t :concept.c/read {:x ?x :y (option ?y)})) (?t :concept.c/opt {:x ?x :y (option ?y)}@))",
             "rule:GVxawXtc5gGU7keRFpBVGZoGb4UU6cfz8nTERt1Z2ZNC",
             "rule:GkPrWurFb4ZXrQ8vu82Wp5f6Cc7H5Z3ns8ADSuGveqQq",
         ),
         (
-            "(rule (deduce (?t :concept.c/read {:x ?x :y ?y}))
+            "(rule (deduce (?t :concept.c/read {:x ?x :y (option ?y)}))
                 (?t :todo/title ?x@) (?t :todo/flag (option ?y)@))",
-            "rule:EsqjkTq4uq6XicN3RiyMLBnwrNiNPwzDhLe7axcEEZCG",
-            "rule:CAdM4TJFrNz9LhqiRYaB6v7NbJrP9oB1fUSWxNRmhKYK",
+            "rule:7r7LDcbGHStK2JfSL36VbaLrBaYK97qUuMViG1HMjhM6",
+            "rule:7wdFmNfGDdogRr2PSeLLy6EW7DTWTZ7bfJwU1VsuD7Sq",
         ),
     ] {
         for (layer, recorded) in [("", in_memory), (" :in _", in_every_layer)] {
@@ -524,7 +523,7 @@ async fn it_writes_for_a_row_missing_the_field_an_effect_reads() -> Result<()> {
         (concept :todo/other :the app.todo/other :as text)
         (induce {:on :todo/title :when #{(?t :todo/title ?x) (?t :concept.c/opt {:x ?x :y (option ?y)})
                       (unless (?t :todo/seen _))}
-               :assert #{(?t :todo/seen {:x ?x :y ?y})}})"#;
+               :assert #{(?t :todo/seen {:x ?x :y (option ?y)})}})"#;
     let third = r#"(t:3 :todo/seen {:x "new"})"#;
     for (submitted, expected) in [
         (installed, &[FIRST, SECOND][..]),
@@ -549,7 +548,7 @@ async fn it_writes_only_where_the_field_is_once_the_effect_requires_it() -> Resu
         format!(
             "(induce {{:on :todo/title :when #{{(?t :todo/title ?x) (?t :concept.c/opt {{:x ?x :y {field}}})
                       (unless (?t :todo/seen _))}}
-               :assert #{{(?t :todo/seen {{:x ?x :y ?y}})}}}} @name :app/seen)"
+               :assert #{{(?t :todo/seen {{:x ?x :y {field}}})}}}} @name :app/seen)"
         )
     };
     let wakes = r#"(assert (t:3 :todo/title "new"))"#;

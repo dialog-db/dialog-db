@@ -30,7 +30,7 @@ use dialog_query::definition::{NamedError, VERSION, names_definition};
 use dialog_query::notation::{fold, is_laid_only};
 use dialog_query::rule::Write;
 use dialog_query::rule::body::{BodyError, FORMAT, Stamp, TERMS_FORMAT};
-use dialog_query::session::{Deepening, ProgramAnalysis, Quarantine, QuarantineReason};
+use dialog_query::session::{Deepening, FactDetail, ProgramAnalysis, Quarantine, QuarantineReason};
 use dialog_query::types::Type;
 use dialog_query::{ConceptDescriptor, DeductiveRule, InductiveRule, Term};
 
@@ -231,9 +231,28 @@ pub enum RuleError {
         /// they answer nothing here, by the entity each is stored under:
         /// one waiting for a relation that the refused rules derive, or
         /// one set aside for a cycle through an absence test. With these
-        /// retracted the refused rules are accepted. Empty where rules
+        /// uninstalled the refused rules are accepted. Empty where rules
         /// that answer are enough to refuse it, and of a rule set aside.
         beside: Vec<Entity>,
+    },
+    /// The rule compiles, and it or another the branch holds is on a cycle of
+    /// the rules held and asks of a relation of that cycle what the rows of a
+    /// cycle do not keep: a fact's cause, one of them picked, or whether they
+    /// were deduced. No read of what that rule concludes could answer. The last
+    /// installed of the cycle is set aside, and the others answer without it.
+    Unkept {
+        /// The concept the rule concludes.
+        concept: Entity,
+        /// The relation read.
+        relation: Entity,
+        /// What is asked of it.
+        asked: FactDetail,
+        /// The concepts of the relation's cycle, sorted.
+        cycle: Vec<Entity>,
+        /// The identities the rule that asks is held under, sorted: one, unless
+        /// rules held apart have one head. None where the rule refused or set
+        /// aside is the one that asks.
+        by: Vec<Entity>,
     },
     /// The rule is about syntax and of a version newer than this release
     /// reads: a newer release reads it.
@@ -403,6 +422,7 @@ impl RuleError {
             RuleError::ReadsItself { .. } => "reads-itself",
             RuleError::Unsettled { .. } => "unsettled",
             RuleError::TypedRecursion { .. } => "typed-recursion",
+            RuleError::Unkept { .. } => "unkept",
             RuleError::NewerDefinition { .. } => "newer",
             RuleError::Uncanonical => "uncanonical",
             RuleError::NotAboutSyntax => "not-about-syntax",
@@ -432,6 +452,7 @@ impl RuleError {
                 | RuleError::ReadsItself { .. }
                 | RuleError::Unsettled { .. }
                 | RuleError::TypedRecursion { .. }
+                | RuleError::Unkept { .. }
                 | RuleError::Needs { .. }
                 | RuleError::NeedsUnlisted { .. }
                 | RuleError::SyntaxCycle { .. }
@@ -444,6 +465,7 @@ impl RuleError {
     pub(crate) fn typed_recursion(rule: &DeductiveRule, reason: QuarantineReason) -> Self {
         let (QuarantineReason::Cycle { cycle, .. }
         | QuarantineReason::TypedRecursion { cycle, .. }
+        | QuarantineReason::Unkept { cycle, .. }
         | QuarantineReason::Unsettled { cycle }) = &reason;
         RuleError::from(&Quarantine {
             rule: rule.this(),
@@ -462,6 +484,23 @@ impl RuleError {
             concept,
             cycle,
         }
+    }
+
+    /// Why `rule`, written, is refused: over it `aside` is set aside, for
+    /// asking of a relation on a cycle what no row of it keeps.
+    pub(crate) fn unkept(rule: &DeductiveRule, aside: &Quarantine) -> Self {
+        let mut refused = RuleError::from(aside);
+        if let RuleError::Unkept {
+            concept, cycle, by, ..
+        } = &mut refused
+            && !aside.held.contains(&rule.this())
+        {
+            if by.is_empty() {
+                *by = aside.held.clone();
+            }
+            *concept = Self::concluded_on(rule, cycle);
+        }
+        refused
     }
 
     /// The relation `rule` concludes that is on `cycle`, or the least it
@@ -497,7 +536,8 @@ impl RuleError {
         // (`ProgramAnalysis::set_aside_over`).
         let cycle = match &quarantine.reason {
             QuarantineReason::Cycle { cycle, .. }
-            | QuarantineReason::TypedRecursion { cycle, .. } => cycle.clone(),
+            | QuarantineReason::TypedRecursion { cycle, .. }
+            | QuarantineReason::Unkept { cycle, .. } => cycle.clone(),
             QuarantineReason::Unsettled { .. } => Vec::new(),
         };
         RuleError::ReadsItself {
@@ -547,6 +587,7 @@ impl RuleError {
             | RuleError::ReadsItself { .. }
             | RuleError::Unsettled { .. }
             | RuleError::TypedRecursion { .. }
+            | RuleError::Unkept { .. }
             | RuleError::Needs { .. }
             | RuleError::NeedsUnlisted { .. } => None,
             own => Some(own.to_string()),
@@ -557,6 +598,18 @@ impl RuleError {
 impl From<&Quarantine> for RuleError {
     fn from(quarantine: &Quarantine) -> Self {
         match &quarantine.reason {
+            QuarantineReason::Unkept {
+                relation,
+                asked,
+                cycle,
+                by,
+            } => RuleError::Unkept {
+                concept: quarantine.concept.clone(),
+                relation: relation.clone(),
+                asked: *asked,
+                cycle: cycle.clone(),
+                by: by.clone(),
+            },
             QuarantineReason::Cycle { cycle, .. } => RuleError::Cycle {
                 concept: quarantine.concept.clone(),
                 cycle: cycle.clone(),
@@ -720,6 +773,36 @@ impl Display for RuleError {
                 }
                 f.write_str(" with an absence test, so the rule is set aside")
             }
+            RuleError::Unkept {
+                relation,
+                asked,
+                cycle,
+                by,
+                ..
+            } => {
+                let who = match by.is_empty() {
+                    true => "the rule",
+                    false => "a rule stored here",
+                };
+                write!(
+                    f,
+                    "{who} asks of {relation} {asked}, and {relation} is derived on a cycle of \
+                     rules, whose rows do not keep it, so nothing that rule concludes could \
+                     answer: read {relation} without asking, or "
+                )?;
+                if !by.is_empty() {
+                    f.write_str("uninstall the rule that asks,")?;
+                    for held in by {
+                        write!(f, " (uninstall {held})")?;
+                    }
+                    f.write_str(", or ")?;
+                }
+                f.write_str("break the cycle, which goes through")?;
+                for concept in cycle {
+                    write!(f, " {concept}")?;
+                }
+                Ok(())
+            }
             RuleError::Deepens {
                 concept,
                 relation,
@@ -790,7 +873,7 @@ impl Display for RuleError {
                     for rule in beside {
                         write!(f, " {rule}")?;
                     }
-                    f.write_str(", which answers nothing here: retract it to write this rule")?;
+                    f.write_str(", which answers nothing here: uninstall it to write this rule")?;
                 }
                 Ok(())
             }
@@ -1723,7 +1806,7 @@ mod tests {
     #[cfg(target_arch = "wasm32")]
     wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
-    use super::{Hydrated, RuleError, judge};
+    use super::{Hydrated, RuleError, Type, judge};
     use crate::RuleCache;
     use dialog_corpus::Entity;
     use dialog_query::DeductiveRule;
@@ -1844,5 +1927,28 @@ mod tests {
             ill_typed.invalid_reason().as_deref(),
             Some("undecodable: refused")
         );
+    }
+
+    /// The rules a refusal for a cycle typed twice names as in the way are
+    /// told to be uninstalled, the word a document takes a rule out by.
+    #[dialog_common::test]
+    fn it_says_to_uninstall_what_stands_in_the_way() -> anyhow::Result<()> {
+        let refused = RuleError::TypedRecursion {
+            concept: "concept:c".parse()?,
+            relation: "on:x/v".parse()?,
+            cycle: vec!["concept:c".parse()?],
+            expected: Type::SignedInt,
+            found: Type::String,
+            beside: vec!["rule:one".parse()?],
+        }
+        .to_string();
+        assert!(
+            refused.ends_with(
+                "It does so beside rule:one, which answers nothing here: uninstall it to write \
+                 this rule"
+            ),
+            "{refused}"
+        );
+        Ok(())
     }
 }
