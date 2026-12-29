@@ -775,9 +775,15 @@ pub(crate) fn one_read(reads: Vec<Syntax>) -> Result<Syntax, Error> {
 }
 
 /// What must not hold, `premise`, as the engine reads it
-/// ([`engine_absent`]).
+/// ([`engine_absent`]). A value that may be missing is refused: `(option …)`
+/// marks what a rule goes on without, and an `unless` goes on with nothing.
 fn absent_read(premise: &Premise) -> Result<Syntax, Error> {
     match premise {
+        Premise::Fact(fact) if option(&fact.is).is_some() => Err(Error::Unsupported(format!(
+            "{} stands under `unless` and may be missing: name there only what has a value, or \
+             conclude the fact by a rule of its own, and write that under `unless`",
+            fact.form()
+        ))),
         Premise::Fact(fact) => engine_absent(fact),
         other => engine_premise(other),
     }
@@ -788,7 +794,7 @@ fn absent_read(premise: &Premise) -> Result<Syntax, Error> {
 /// ([`one_read`]).
 fn absent(fact: &[Premise]) -> Result<primitive::Premise, Error> {
     match fact {
-        [Premise::Fact(one)] => Ok(primitive::Premise::Read(primitive::read(&engine_absent(
+        [one @ Premise::Fact(_)] => Ok(primitive::Premise::Read(primitive::read(&absent_read(
             one,
         )?)?)),
         [other] => premise(other),

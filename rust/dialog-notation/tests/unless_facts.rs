@@ -389,6 +389,28 @@ async fn it_refuses_what_is_no_one_fact() -> Result<()> {
     Ok(())
 }
 
+/// `(option …)` marks what a rule goes on without, and an `unless` goes on
+/// with nothing: it is refused on one relation and on one of several.
+#[dialog_common::test]
+async fn it_refuses_a_field_that_may_be_missing() -> Result<()> {
+    for unless in [
+        "(?x :m/go (option _))",
+        "(?x :m/go (option \"k\"))",
+        "(?x :m/go (option _) :m/n 3)",
+        "(?x :m/n 3 :m/go (option \"k\"))",
+        "(?x :m/go (option _) :m/n (option _))",
+    ] {
+        for (form, answer) in answered(unless).await? {
+            let error = answer.err().map(|error| error.downcast::<Error>());
+            assert!(
+                matches!(&error, Some(Ok(Error::Unsupported(_)))),
+                "{form}: {unless}: {error:?}"
+            );
+        }
+    }
+    Ok(())
+}
+
 #[dialog_common::test]
 async fn it_says_that_a_layer_goes_with_one_relation() -> Result<()> {
     for (unless, word) in [
