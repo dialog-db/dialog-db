@@ -480,6 +480,7 @@ pub(super) async fn arrivals<'a, Env: RuleEnv>(
         lagging = Some(Box::pin(going_on).await?);
     }
     let mut arrivals = Arrivals {
+        adopted: false,
         rows: entered.rows,
         beside: entered.beside,
         rules: entered.rules,
