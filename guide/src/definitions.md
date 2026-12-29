@@ -54,7 +54,7 @@ The third concept is of a **command**, which nothing in the concept shows. A com
 
 The **first rule** deduces. It reads an item's name and done flag and derives one record holding both. The fourth concept is that rule's: a concept has to say what the relation it deduces is, before the rule or after it. Without one the rule is refused, and the message gives the concept to write. So `:grocery/item` is a relation like any other. A document may assert one as well, and a read of an item then gives the newest, stored or derived. What is derived is as new as the newest fact it was derived from.
 
-The **second rule** writes, and does the work. When a toggle arrives for an item, it reads whether the item is done, and asserts the opposite.
+The **second rule** writes, and does the work. While there is a toggle for an item, it reads whether the item is done, and asserts the opposite.
 
 The **view** reads the item's record and derives a line of markup, a checkbox that invokes the toggle for its item. A view is a rule whose value is markup, and `view/html` checks that markup while it compiles. It needs no concept.
 
@@ -143,7 +143,7 @@ A rule that writes expands to an `induce`. A rule that deduces and a `view/html`
    :on     _})
 ```
 
-`:on` is what the rule waits for: of the relations the premises read, those whose facts fire the rule as they arrive. The parts of a rule stand in any order, so their order does not say which these are, and `_` leaves it to the next step.
+`:on` is a set of relations: of those the premises read, the ones whose new facts have Dialog check the premises again. The parts of a rule stand in any order, so their order does not say which these are, and `_` leaves it to the next step.
 
 The premises are the ones Bob wrote. A premise in `(unless …)`, which holds when nothing matches it, stays among them.
 
@@ -225,7 +225,7 @@ The first rule, the one that deduces, takes the same steps. It expands to a `ded
 
 The record is one value of one relation. A reader that wants only the name takes that member, `(?item :grocery/item {:name ?name})`. What a rule derives is in `:memory` unless its conclusion names [another layer](./layers.md), and the canonical form writes `_` there for `:memory`.
 
-If a head holds `(max ?x)`, the rule picks: `(rule (deduce (?shop :grocery/newest {:at (max ?at) :item ?item})) …)` gives each shop the one record with the greatest `:at`. It picks among what that rule finds. If a second rule concludes `:grocery/newest` too, each has its own pick, and a plain read shows the latest of them, as for any relation. To pick among what several rules find, let them conclude one starred relation and have one rule pick from it. `(min ?x)` picks the least, and `(count ?x)` and `(distinct ?x)` gather. What is picked by needs an order. The cases of a listed type have none, so `(max ?state)` over `[:open :done]` is refused: give each case a number, `{:rank 0 :state :open}`, and pick by that.
+If a head holds `(max ?x)`, the rule picks: `(rule (deduce (?shop :grocery/newest {:at (max ?at) :item ?item})) …)` gives each shop the one record with the greatest `:at`. It picks among what that rule finds. If a second rule concludes `:grocery/newest` too, each has its own pick, and a plain read shows the latest of them, as for any relation. To pick among what several rules find, let them conclude one starred relation and have one rule pick from it. `(min ?x)` picks the least, and `(count ?x)` and `(distinct ?x)` gather. What is picked by needs an order. The cases of a listed type have none, so `(max ?state)` over `[:open :done]` is refused: give each case a number, `{:rank 0 :state :open}`, and pick by that. A rule picks first, and its claim's type is asked of the one it picked: where the claim lists `[:open :done]` and what ranks greatest is `:gone`, the rule concludes nothing, not the best of those listed. To leave such a value out of the pick, read it by a claim of that type.
 
 The view becomes a rule first. Its markup is a value like any other: a tuple that starts with the element's name. `view/html` puts it under the key `:html`, checks the elements, their attributes and the handlers, and leaves the rest to the rule, with the concept of `:grocery/row` that a view brings with it:
 
@@ -342,7 +342,7 @@ This is the state of the branch `feat/notation-integration` at the end of Decemb
 
 <div class="aside">
 
-**What is still open.** In what order the parts of a canonical form are sorted, and how that numbers the variables ([#1614](https://github.com/dialog-db/dialog-db/issues/1614)). The numbers above only show the idea. How the canonical form writes what a rule waits for, `:on` here, and a form taken as data, as in a rule about syntax ([#1613](https://github.com/dialog-db/dialog-db/issues/1613)).
+**What is still open.** In what order the parts of a canonical form are sorted, and how that numbers the variables ([#1614](https://github.com/dialog-db/dialog-db/issues/1614)). The numbers above only show the idea. How the canonical form writes `:on`, and a form taken as data, as in a rule about syntax ([#1613](https://github.com/dialog-db/dialog-db/issues/1613)).
 
 </div>
 

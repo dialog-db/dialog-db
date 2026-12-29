@@ -315,12 +315,12 @@ async fn it_gives_an_item_the_events_and_lists_of_the_list_it_enters() -> Result
 async fn it_posts_a_value_that_may_be_missing_from_a_list_in_a_list() -> Result<()> {
     for (row, bare, noted) in [
         (
-            "[:li {:onclick (:z/tell! {:item ?q :said ?s})} \"part\"]",
+            "[:li {:onclick (:z/tell! {:item ?q :said (option ?s)})} \"part\"]",
             "<li onclick>part</li>",
             "<li onclick>part</li>",
         ),
         (
-            "[:li {:onclick (:z/tell! {:item ?q :said ?s})} \"part\" [:b ?s]]",
+            "[:li {:onclick (:z/tell! {:item ?q :said (option ?s)})} \"part\" (option [:b ?s])]",
             "<li onclick>part</li>",
             "<li onclick>part<b>late</b></li>",
         ),
