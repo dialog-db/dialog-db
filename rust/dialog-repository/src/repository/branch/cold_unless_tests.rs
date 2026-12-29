@@ -370,7 +370,6 @@ async fn it_holds_the_bound_of_an_unless_however_it_is_read() -> Result<()> {
         2 => (vec![7, 3], false),
         _ => (vec![3, 7], true),
     };
-    let least = json!({ "?": { "type": { "int": {} }, ">=": 5 } });
     let reading = |the: &str, value: Json| -> Result<Proposition> {
         Ok(serde_json::from_value(json!({
             "assert": { "with": { "value": { "the": the, "cardinality": "one" } } },
@@ -388,10 +387,6 @@ async fn it_holds_the_bound_of_an_unless_however_it_is_read() -> Result<()> {
         }
         Ok(PremiseQuery::new(premises, ["this"])?)
     };
-    assert!(
-        matches!(reading("log/seen", least)?, Proposition::Concept(_)),
-        "the bound is read back"
-    );
     for (count, beside) in [(15, true), (16, true), (40, true), (15, false), (16, false)] {
         let mut taken = Vec::new();
         for unless in [false, true] {

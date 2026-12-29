@@ -14,6 +14,66 @@ says how to cut a release.
 
 ## Unreleased
 
+### A select that names `:channel` reads the channel alone
+
+[#2350](https://github.com/dialog-db/dialog-db/pull/2350), for [#2348](https://github.com/dialog-db/dialog-db/issues/2348).
+
+`(select (?item :grocery/name ?name :in :channel))`, and the same with `!`,
+answered with the facts of every other layer. A rule with that condition was
+right.
+
+What this changes for you:
+
+- Such a select finds nothing once the turn is over, as the guide says, at first
+  and where a subscription keeps it standing.
+- `(unless (?item :grocery/name _ :in :channel))` in a select no longer drops the
+  rows of what is stored.
+
+Compatibility and migration: nothing stored changes, and no rule means anything
+else.
+
+Why: the compiler left the channel out of a read as it does for a command that is
+written, whose concept says already where it goes.
+
+### Breaking: a record says which of its members may be missing
+
+[#2324](https://github.com/dialog-db/dialog-db/pull/2324), part of
+[#2308](https://github.com/dialog-db/dialog-db/issues/2308).
+
+A variable that only `(option ?note)` reads may hold nothing. A record that holds
+it has to say so too, with the same mark:
+
+```clj
+(rule (deduce (?item :grocery/card {:name ?name :note (option ?note)}))
+  (?item :grocery/name ?name) (?item :grocery/note (option ?note)))
+```
+
+What this changes for you:
+
+- A plain `?note` there is refused at the check. This holds for a record that a
+  rule concludes, asserts, retracts or builds with `=`, and for a command it
+  sends. The error is `Error::WritesUnmarked`, code `writes-unmarked`. It says to
+  write `:note (option ?note)`, or to add the premise `(text ?note)`, which keeps
+  only the rows that have one.
+- Where the member has to be there, the error says so. Such a rule used to be
+  accepted, and no command was sent for an item without a note.
+- `(?card = {:note ?note ... _})` is refused where the concept of `?card` types
+  `:note` as `(option …)`, as it is where the record is read:
+  `Error::ReadUnmarked`.
+- A variable that another premise reads plainly is there, and stays plain.
+
+Why: the member was left out, or the row or the command was lost, and nothing
+said so. A plain and a marked spelling are stored as two rules, so this is settled
+before a release stores either.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten. A rule stored with a plain variable there, a
+  peer's too, runs and answers as before. It is refused only when its text is
+  submitted again. The marked text is another rule, so uninstall the first.
+- A stored macro whose template writes a plain variable there is refused where it
+  is used. Write the macro again with the mark.
+
 ### Breaking: a page marks what may be missing, `(option ?note)` or `(option [:b ?note])`
 
 For [#2309](https://github.com/dialog-db/dialog-db/issues/2309).
@@ -120,6 +180,26 @@ What this changes for you:
 
 Why: a rule that writes needs an `unless` for what it writes, and that can be a
 record or a list.
+
+### A whole number past 64 bits is picked by `max` and `min` as any other
+
+[#2317](https://github.com/dialog-db/dialog-db/pull/2317), for [#2246](https://github.com/dialog-db/dialog-db/issues/2246).
+
+Where several rows of a group hold values that rank alike, a fold keeps the one
+with the smaller DAG-CBOR encoding. DAG-CBOR has no integer past 64 bits, and a
+float with no fraction is held as the whole number it is. So a stored `1.0e30`
+that two rows of a group held failed the fold, and every read of the rule.
+
+What this changes for you:
+
+- `(max ?v)` and `(min ?v)`, alone and with `:by`, answer over such numbers.
+  They failed with `EvaluationError::Serialization`.
+- What a fold keeps of other values that rank alike is what it kept. Such a
+  number stands just before the decimal of it.
+- A formula whose outputs are remembered computes such an input each time, where
+  it failed. Only those that read a revision are remembered.
+
+Why: one number a peer wrote must not fail a read.
 
 ### Breaking: an effect has to end the match it acts on
 
@@ -1233,6 +1313,53 @@ What this changes for you:
 Why: the colon is how the notation writes a keyword and no part of its name, and a
 page needs one text to match.
 
+### Breaking: a bound written in a type is held
+
+[#2141](https://github.com/dialog-db/dialog-db/pull/2141), for
+[#1255](https://github.com/dialog-db/dialog-db/issues/1255).
+
+A type may state bounds, `{ "type": { "int": {} }, ">=": 5 }`, in a `type`
+premise or on a variable. They were kept for the planner alone, so a rule
+asking for an integer at least 5 concluded 0 as well as 7. Now such a rule
+concludes 7.
+
+What this changes for you:
+
+- A stored rule that states a bound answers fewer rows: those its text says. It
+  is so for a `type` premise, for a variable or a blank typed where it is read,
+  and for a value typed in the head.
+- The bound is asked of the value that is read. A cell of one value elects it
+  first, so a newest 3 is not replaced by an older 7, and the value is taken as
+  the type reads it: 5.5 read as an integer is 5, and is at least 5.
+- `unless` denies by the values within the bound alone. Under "unless its size
+  is an integer at least 5", a thing of size 3 was held back and is concluded.
+- **A bound that nothing can check is refused**, with
+  `TypeError::UncheckedBound`: on the blank of a retraction, which takes back
+  whatever a cell holds. Read the value in the body, bounded, and retract that.
+- In a head that folds, the bound is of each value folded: a count of values
+  "at least 5" counts those.
+- A query whose terms state a bound holds it too: a `ConceptQuery`, a
+  `PremiseQuery`, and an attribute query run by itself, whose interval was the
+  range it scans and let some values outside it through.
+- A read of natural and integer together takes a stored 5.5 as 5, and one with
+  `<= 5`, written in its type or as a comparison beside it, left that 5 out. It
+  is answered now.
+- A bound speaks of the values it can be ordered with. In a type of numbers and
+  texts, `>= 5` holds back no text.
+- A bound never changes which value is read. In a type of integers and texts,
+  `>= 5` over a cell whose newest value is -5 answered an older text, and
+  answers nothing now.
+- Under `unless`, a field of a concept read with a bound elects among the values
+  of its type, as the same read does with no `unless`. A value of another type
+  denies nothing.
+- What the planner works out from a comparison stays its own, and the
+  comparison is what filters.
+
+Nothing written in the notation changes: it has no bound inside a type, and
+says one with a comparison.
+
+Why: a rule means what its text says.
+
 ### Breaking: a page lists the hyphenated attributes its custom elements take
 
 [#2117](https://github.com/dialog-db/dialog-db/pull/2117), for [#2101](https://github.com/dialog-db/dialog-db/issues/2101).
@@ -1528,53 +1655,6 @@ too many to learn.
 - A stored macro whose template writes the short `deduce` is refused where it is
   used, with the message above, and nothing else is affected. Define it again to
   replace it.
-
-### Breaking: a bound written in a type is held
-
-[#2141](https://github.com/dialog-db/dialog-db/pull/2141), for
-[#1255](https://github.com/dialog-db/dialog-db/issues/1255).
-
-A type may state bounds, `{ "type": { "int": {} }, ">=": 5 }`, in a `type`
-premise or on a variable. They were kept for the planner alone, so a rule
-asking for an integer at least 5 concluded 0 as well as 7. Now such a rule
-concludes 7.
-
-What this changes for you:
-
-- A stored rule that states a bound answers fewer rows: those its text says. It
-  is so for a `type` premise, for a variable or a blank typed where it is read,
-  and for a value typed in the head.
-- The bound is asked of the value that is read. A cell of one value elects it
-  first, so a newest 3 is not replaced by an older 7, and the value is taken as
-  the type reads it: 5.5 read as an integer is 5, and is at least 5.
-- `unless` denies by the values within the bound alone. Under "unless its size
-  is an integer at least 5", a thing of size 3 was held back and is concluded.
-- **A bound that nothing can check is refused**, with
-  `TypeError::UncheckedBound`: on the blank of a retraction, which takes back
-  whatever a cell holds. Read the value in the body, bounded, and retract that.
-- In a head that folds, the bound is of each value folded: a count of values
-  "at least 5" counts those.
-- A query whose terms state a bound holds it too: a `ConceptQuery`, a
-  `PremiseQuery`, and an attribute query run by itself, whose interval was the
-  range it scans and let some values outside it through.
-- A read of natural and integer together takes a stored 5.5 as 5, and one with
-  `<= 5`, written in its type or as a comparison beside it, left that 5 out. It
-  is answered now.
-- A bound speaks of the values it can be ordered with. In a type of numbers and
-  texts, `>= 5` holds back no text.
-- A bound never changes which value is read. In a type of integers and texts,
-  `>= 5` over a cell whose newest value is -5 answered an older text, and
-  answers nothing now.
-- Under `unless`, a field of a concept read with a bound elects among the values
-  of its type, as the same read does with no `unless`. A value of another type
-  denies nothing.
-- What the planner works out from a comparison stays its own, and the
-  comparison is what filters.
-
-Nothing written in the notation changes: it has no bound inside a type, and
-says one with a comparison.
-
-Why: a rule means what its text says.
 
 ### A rule about syntax may say `:in :memory`
 
@@ -3563,6 +3643,47 @@ rest" meant whichever member the matcher tried first, and a rule about
 syntax meant every choice at once, which cost a form of forty effects two
 million tries. Parting says what each kind of member is once, costs one
 pass, and is the same on every replica.
+
+### Breaking: a rule that asks its own cycle what the rows do not keep is refused where it is saved
+
+[#1786](https://github.com/dialog-db/dialog-db/pull/1786), for
+[#1429](https://github.com/dialog-db/dialog-db/issues/1429).
+
+Where rules derive `:k/r*` round a cycle, the rows they make do not keep whether
+a fact was deduced, or what caused it, and a rule of the cycle cannot pick one of
+them by an order such as `(max ?v)`. A rule of the cycle that asked one of these
+of a relation of the cycle was saved without a word, and every read of what it
+concludes then failed.
+
+What this changes for you:
+
+- A commit is refused that writes such a rule, or that closes a cycle through a
+  stored one: `CommitError::InvalidRule` with the new `RuleError::Unkept`, and
+  nothing is written. The message names the relation, what is asked of it and the
+  cycle. Read the relation without asking, or break the cycle. Where a stored rule
+  asks, `by` lists what it is stored under: uninstall that, and the cycle is
+  accepted.
+- Where a peer sent one of them, the last written of the cycle is set aside and
+  reported in `dialog.rule/error`, as `unkept`, and reads answer without it, where
+  they failed.
+- The entries of a keyed collection count as relations here.
+- A rule outside the cycle may ask all of it, and is answered
+  ([#2043](https://github.com/dialog-db/dialog-db/pull/2043)).
+- A match over `RuleError` needs an arm for `Unkept`. So does one over
+  `QuarantineReason`, `Polarity` or `Absence` of `dialog-query`.
+- `claim/one` in a rule of a cycle never failed a read. The rule is saved and
+  set aside, as one with `unless`, `option` or a fold is
+  ([#1563](https://github.com/dialog-db/dialog-db/issues/1563)).
+
+Why: what is accepted has to run, and a rule nobody can read should be refused
+while its author can still change it.
+
+#### Compatibility and migration
+
+Nothing stored is rewritten and no rule has another identity. A replica that
+holds such a rule opens and commits as before, and its reads answer without the
+rule. An older release reads everything this one writes. There is nothing to
+run.
 
 ### Breaking: what must not hold may be an entry of a collection, at any key
 
@@ -10084,6 +10205,26 @@ kept is said by the fact, not by the kind of claim.
   gave it, so rules reading or writing it in the channel keep their
   identities. A document written with `command` no longer checks:
   rewrite each declaration as above.
+
+### A refusal of reads that disagree says the same words in every order
+
+[#1892](https://github.com/dialog-db/dialog-db/pull/1892), for [#1585](https://github.com/dialog-db/dialog-db/issues/1585).
+
+`(?p :w/n ?x) (?q :w/n ?x) (?r :w/t ?x)` is refused, since `?x` is read as a
+number and as text. Which of the two number reads the refusal named went by the
+order the premises were written in, or by what `?p` and `?q` were called. It
+goes by what the premises say now, so one body has one message.
+
+What this changes for you:
+
+- The verdicts are as before. The two reads a message names, and the order it
+  lists types and variables in, can differ from what it said until now.
+- The error's variant is one for a body too. A few bodies were `Refused` in
+  one order and `Unsupported` in another.
+- A `_` is said as you wrote it, where a select could say `?_`.
+
+Why: the order of the premises and the names of variables mean nothing, so they
+decide nothing an author reads.
 
 ### Breaking: a rule whose head says a value that may be missing is refused, whichever read it comes from
 
