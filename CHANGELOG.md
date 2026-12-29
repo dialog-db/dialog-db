@@ -3036,6 +3036,24 @@ one in its place answers from the device and never syncs with the others again.
   Such a replica is not repaired: open a moved directory with this release
   first.
 
+### An import takes the concepts of a space
+
+[#2488](https://github.com/dialog-db/dialog-db/pull/2488), for [#2487](https://github.com/dialog-db/dialog-db/issues/2487).
+
+`Branch::import` left out the fact a `concept` of the notation is stored as,
+`dialog.concept/value`. A copied space held its facts and its rules, and
+refused every question that named one of its concepts.
+
+What this changes for you:
+
+- A file that `Branch::export` wrote brings the concepts of the space with it.
+  They are no longer among `ImportedFacts::left_out`.
+- A value under that attribute that names no relation or no type is still left
+  out, and said there. One whose type this release does not read goes in, and
+  the copy sets it aside as it does a peer's (`Checked::set_aside`).
+
+Why: a copy answers what the space answered.
+
 ### Breaking: a relation of syntax is written `:syntax-form`
 
 For [#1873](https://github.com/dialog-db/dialog-db/issues/1873).

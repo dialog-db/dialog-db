@@ -1694,6 +1694,7 @@ dependencies = [
  "dialog-common",
  "dialog-corpus",
  "dialog-credentials",
+ "dialog-csv",
  "dialog-effects",
  "dialog-html",
  "dialog-notation",
