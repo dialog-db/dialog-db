@@ -53,6 +53,8 @@ use crate::{
     RepositoryExt as _, Stack, StackEnv, SyncError, TreeReference,
 };
 
+mod false_claim_tests;
+
 pub(super) fn notes() -> Entity {
     "memory:notes".parse().unwrap()
 }
