@@ -151,6 +151,22 @@ pub enum CollectedError {
         /// The part, as written.
         part: Box<str>,
     },
+    /// A part of a pattern over data names a variable its members may have no
+    /// value for: the last part of a list, or a key they may leave out.
+    #[error(
+        "`{part}` takes several members side by side, and `?{name}` stands under `(option …)` in \
+         it: a member without one gives nothing for `?{name}`, and what the others give would not \
+         line up. Read the members one at a time, `(?all collection-member {each})`, with `?all` \
+         for the whole value"
+    )]
+    MemberMissing {
+        /// The variable.
+        name: Box<str>,
+        /// The part, as written.
+        part: Box<str>,
+        /// What each member matches, as written.
+        each: Box<str>,
+    },
     /// A rule about syntax asserts, as the value of a key, a variable that
     /// holds nothing where the form leaves its own key out, and does not
     /// say so.

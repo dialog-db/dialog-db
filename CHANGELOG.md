@@ -14,6 +14,42 @@ says how to cut a release.
 
 ## Unreleased
 
+### Breaking: a list of rows inside a list stays a list
+
+For [#2420](https://github.com/dialog-db/dialog-db/issues/2420).
+
+```clj
+(rule (deduce (?shop :shop/line [?name [... (distinct ?item)]]))
+  (?shop :shop/name ?name) (?i :item/shop ?shop) (?i :item/name ?item))
+
+(select (?shop :shop/line ?line))
+```
+
+answers `["Market" ["Milk" "Rye"]]`, as it is written. It answered
+`["Market" "Milk" "Rye"]`, which is `[?name ... (distinct ?item)]`.
+
+What this changes for you:
+
+- Write `... ROW` in the list itself where the rows are to be its items. In an
+  element of a page both still give the rows as its children.
+- `[?name [... (distinct ?item)] (option ?note)]` gives `["Corner" ["Eggs"]]` for
+  a shop with no note, which had no list.
+- `... PATTERN` that marks a part `(option ?x)`, as in
+  `(?b :board/lines [... [?item (option ?note)]])`, is refused in what a select or
+  a rule reads, with `CollectedError::MemberMissing`. It lost every list with an
+  item without that part, and said nothing. The error says how to read the items
+  one at a time, `(?all collection-member [?item (option ?note)])`.
+
+Why: what a rule builds is what its author wrote, and a row is not left out
+without a word.
+
+#### Compatibility and migration
+
+- Nothing is rewritten. A rule with a list of rows inside a list is stored as
+  another rule than before. The stored one runs on and gives the flat list, so
+  uninstall it when you submit its text again. An older release reads the new one.
+- A stored rule that reads by such a `... PATTERN` runs as before.
+
 ### Breaking: a list says `(option ?x)` of a last part that may be missing, and ends before it
 
 [#2330](https://github.com/dialog-db/dialog-db/pull/2330), for [#2211](https://github.com/dialog-db/dialog-db/issues/2211) and
