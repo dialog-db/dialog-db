@@ -294,7 +294,7 @@ async fn it_writes_a_tied_value_that_is_missing_as_it_does_the_one_it_is_tied_to
     };
     let read = "(?p :a/t ?t) (?p :a/n (option ?v))";
     for (head, second) in [
-        ("{:x V}", Some("{}")),
+        ("{:x (option V)}", Some("{}")),
         ("(count V)", Some("0")),
         ("V", None),
         ("[V]", None),
