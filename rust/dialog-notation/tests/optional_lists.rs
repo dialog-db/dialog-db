@@ -358,6 +358,35 @@ const LISTS: &[Case] = &[
             ],
         ],
     },
+    // The rows of a list, each the note alone.
+    Case {
+        rule: "(rule (deduce (?l :list/all [... (distinct %note)])) ROWS)",
+        select: LIST,
+        answers: [
+            &[r#"(l:1 :list/all ["oat"])"#],
+            &[r#"(l:1 :list/all ["free range" "oat"])"#],
+            &["(l:1 :list/all [])"],
+        ],
+    },
+    Case {
+        rule: "(rule (deduce (?l :list/all {:all [... {?name %note}]})) ROWS)",
+        select: LIST,
+        answers: [
+            &[r#"(l:1 :list/all {:all ["oat"]})"#],
+            &[r#"(l:1 :list/all {:all ["free range" "oat"]})"#],
+            &["(l:1 :list/all {:all []})"],
+        ],
+    },
+    Case {
+        rule: "(rule (deduce (?l :list/all [... (distinct [?name [... (distinct %note)]])])) \
+               ROWS)",
+        select: LIST,
+        answers: [
+            &[r#"(l:1 :list/all [["Eggs" []] ["Milk" ["oat"]]])"#],
+            &[r#"(l:1 :list/all [["Eggs" ["free range"]] ["Milk" ["oat"]]])"#],
+            &[r#"(l:1 :list/all [["Eggs" []] ["Milk" []]])"#],
+        ],
+    },
 ];
 
 /// Each rule, with a variable that may be missing at `%`.
@@ -423,6 +452,14 @@ fn it_says_what_to_write() -> Result<()> {
         ),
         (LISTS[0].rule, "`[?name ?note]`|`[?name (option ?note)]`"),
         (LISTS[8].rule, "`[?note]`|`[(option ?note)]`"),
+        (
+            "(rule (deduce (?l :list/all [... (distinct %note)])) ROWS)",
+            "`... (distinct ?note)`|`... (distinct (option ?note))`",
+        ),
+        (
+            "(rule (deduce (?l :list/all [... {?name %note}])) ROWS)",
+            "`... {?name ?note}`|`... {?name (option ?note)}`",
+        ),
     ] {
         let text = filled(rule, false);
         let found = refusals(&text)?;
