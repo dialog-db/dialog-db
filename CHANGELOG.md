@@ -2637,6 +2637,8 @@ What this changes for you:
 - A page that is open (`Live::follow`) sees at its next poll that a view's rule was set
   aside, or stands again.
 - A warning names eight of the rules it is about and counts the rest.
+- Not covered: a circle that shows only once a read has gone round it. A page may draw
+  the view before that.
 
 Why: a page should show what a read answers, and no peer decides which of your views it
 can draw.
