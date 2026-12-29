@@ -405,7 +405,7 @@ async fn it_refuses_a_pick_that_says_what_it_has_to_be() -> Result<()> {
 /// A collection whose keys are declared `keyword`, and what is picked of it
 /// and of relations of one type.
 const KEYED: &str = "
-    (concept :k/entry :the fit.k :as {keyword text})
+    (concept :k/entry :the fit.e :as {keyword text})
     (concept :k/named :the fit.n :as {text text})
     (concept :k/number :the fit.k/number :as integer)
     (concept :k/word :the fit.k/word :as keyword)
@@ -551,6 +551,22 @@ async fn it_takes_a_pick_of_what_fits() -> Result<()> {
         book.submit(ENTRIES).await?;
         book.submit(rule).await?;
         assert_eq!(said(&mut book, relation).await?, concluded, "{rule}");
+    }
+    Ok(())
+}
+
+/// A collection that declares its keys `keyword` is looked up by one, though
+/// the key it answers with is a text.
+#[dialog_common::test]
+async fn it_looks_an_entry_up_by_a_keyword() -> Result<()> {
+    let mut book = Notebook::open().await?;
+    book.submit(KEYED).await?;
+    book.submit(ENTRIES).await?;
+    book.submit("(assert (t:1 :k/entry* {:q \"d\"}))").await?;
+    for premises in ["(?k = :q)", "(:q = ?k)", "(?k = ?j) (?j = :q)"] {
+        let select = format!("(select (t:1 :k/entry* {{?k ?v}}) {premises})");
+        let (rows, _) = book.submit(&select).await.context(select.clone())?;
+        assert_eq!(rows, ["(t:1 :k/entry* {\"q\" \"d\"})"], "{select}");
     }
     Ok(())
 }

@@ -5106,9 +5106,13 @@ pub(super) fn typed_reads(
                     }
                 }
             }
-            (Syntax::Map(entries), Type::Keyed { value: kind, .. }) => {
+            (Syntax::Map(entries), Type::Keyed { key, value: kind }) => {
                 if let [(at, value)] = entries.as_slice() {
-                    bind(at, &Type::key_read(), known);
+                    // A key declared `keyword` may be said by one, `(?k = :p)`,
+                    // which finds the entry its text names.
+                    if key != "keyword" {
+                        bind(at, &Type::key_read(), known);
+                    }
                     bind(value, kind, known);
                 }
             }

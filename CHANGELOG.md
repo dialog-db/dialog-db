@@ -37,8 +37,10 @@ What this changes for you:
 - Nothing stored changes. Such a rule that a space holds already, or gets from a
   peer, stays and still concludes nothing.
 - A document that holds such a rule is refused as a whole, so an app that
-  applies its file at each start has to correct the rule. It never concluded
-  anything.
+  applies its file at each start has to correct the rule. With one exception
+  it never concluded anything: where the field that doesn't fit is a member
+  that may be missing, `{:v (option ?s) :r (max ?r)}`, it did conclude for a
+  thing that has no `?s`. That one is refused too, as it was with no pick.
 
 Why: what the check takes has to work afterwards.
 
