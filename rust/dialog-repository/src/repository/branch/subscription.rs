@@ -1555,7 +1555,20 @@ where
             // decided the read, whoever moved it, this stack, another
             // stack or another handle. The layer is then read where the
             // new head points it, and the query re-evaluates.
-            if !(head_moved && self.demand.depends_on_head()) {
+            // A branch that held nothing holds only what arrived, and with no
+            // row kept there is none to maintain. So the query is asked anew,
+            // which reads what it asks for, once, where the difference is
+            // every fact there is. But only where this replica holds all of
+            // that: the walk fetches the tree in a few wide rounds, which
+            // leaves the queries polled after it nothing to wait for.
+            let arrived = head_moved && self.revision.is_none() && self.results.is_empty();
+            let anew = arrived && {
+                let reading = self
+                    .reading(env, current.as_ref(), &session, &memories)
+                    .await?;
+                self.is_held(env, &reading).await?
+            };
+            if !anew && !(head_moved && self.demand.depends_on_head()) {
                 let mut touched = Touched::Nothing;
                 let mut stand = None;
                 if head_moved {
@@ -2524,6 +2537,22 @@ where
         let mut rows = pin!(rows);
         while rows.try_next().await?.is_some() {}
         Ok(query_env.missing_rows().await)
+    }
+
+    /// Whether this replica holds every block the query reads of `reading`.
+    /// Nothing is fetched to tell.
+    fn is_held<'a, Env>(
+        &'a self,
+        env: &'a Env,
+        reading: &'a Reading<'a>,
+    ) -> EvaluationFuture<'a, bool>
+    where
+        Env: crate::OpenStackEnv,
+    {
+        Box::pin(async move {
+            let read = self.look_for_missing(env, reading, &self.query);
+            Ok(read.await.is_ok())
+        })
     }
 
     /// Keep `rows`, a recursion's answer carried over a change, and say what
@@ -6681,6 +6710,14 @@ mod tests {
         let repo = test_repo(&operator, &profile).await;
         let branch = repo.branch("main").open().perform(&operator).await?;
 
+        // A branch that held nothing is asked anew once it holds something.
+        branch
+            .transaction()
+            .assert(the!("page/title").of(Entity::new()?).is("T".to_string()))
+            .commit()
+            .publish()
+            .perform(&operator)
+            .await?;
         let mut subscription = branch.subscribe(names_query());
         subscription.poll(&operator).await?.expect("initial");
 
