@@ -131,7 +131,7 @@ use crate::{CommitError, Entry, RemoteSite, Report, Revision, Staged};
 use dormancy::Dormancy;
 use held::HeldClaims;
 use lag::{Arrivals, Install, Turn};
-pub(crate) use lag::{arrivals, awaits_migration, stored_before, unmigrated};
+pub(crate) use lag::{arrivals, awaits_migration, unmigrated};
 use std::fmt::Display;
 use std::iter::once;
 use std::mem::take;
@@ -4354,7 +4354,8 @@ async fn emit_matches<'a>(
 /// What stands in a cell it writes may be what a person wrote since, on this
 /// device or on one that migrated before it, and nothing says which came last.
 /// So it takes the place of no value and takes none back. A cell bound for a
-/// channel, which `loops` tells, holds nothing.
+/// channel, which `loops` tells, is no stored one: a command names no layer, and
+/// asked of the primary it would stand against facts of the same relation there.
 async fn undoes(
     rule: &Entity,
     view: &QueryEnv<'_>,
@@ -4375,6 +4376,7 @@ async fn undoes(
             Polarity::Retract => Instruction::Retract(fact),
         };
         let held = held_by(view, &instruction, layer.as_ref()).await?;
+        // What is there already is not written, and leaves the match whole.
         if !is_novel(&instruction, held.as_ref()) {
             continue;
         }

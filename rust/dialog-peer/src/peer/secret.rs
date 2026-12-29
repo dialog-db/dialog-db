@@ -1551,6 +1551,40 @@ mod tests {
         Ok(())
     }
 
+    /// The migration of the branch that keeps a peer's state moves the persona
+    /// with the rest, so an embedder that migrates its branches has done all:
+    /// the peer acts for the same persona after it, and as before it is told
+    /// to migrate until then.
+    #[dialog_common::test]
+    async fn it_moves_the_persona_in_the_migration_of_the_state() -> anyhow::Result<()> {
+        let peer = bare_peer().await?;
+        let custodian = test_custodian(&peer).await?;
+        let before = peer
+            .state()
+            .vault(LEGACY_PERSONA)
+            .create()
+            .perform(&peer)
+            .await?;
+        before.add(custodian.did()).perform(&peer).await?;
+        before.delegate(peer.did()).perform(&peer).await?;
+        let asked = peer.authority().await;
+        assert!(
+            matches!(asked, Err(CredentialError::NeedsMigration(_))),
+            "{asked:?}"
+        );
+
+        peer.state().migrate().perform(&peer).await?;
+        assert_eq!(peer.authority().await?, *before.did());
+        assert_eq!(
+            secrets::root(peer.state(), LEGACY_PERSONA, &peer).await?,
+            None,
+            "the earlier name is gone"
+        );
+        let again = peer.state().migrate().perform(&peer).await?;
+        assert_eq!(again.revision, None, "moved once");
+        Ok(())
+    }
+
     /// The peer is not a member of its persona: it acts for the persona
     /// through what the persona delegates to it, and opens no copy of
     /// the persona's key.

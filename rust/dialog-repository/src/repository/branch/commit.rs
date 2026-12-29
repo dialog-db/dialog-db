@@ -4,7 +4,6 @@ use super::merge::merge_with_winner;
 use super::transaction::induction_ignores;
 use crate::repository::archive::erased;
 use crate::repository::archive::persist;
-use crate::repository::branch::transaction::stored_before;
 use crate::repository::source::{Live, View};
 use crate::{
     Branch, CommitError, Index, PublishError, RemoteSite, RepositoryMemoryExt as _, Revision,
@@ -482,12 +481,6 @@ where
         };
 
         branch.save_dropped::<_, CommitError>(env).await?;
-        // This head no longer says that an earlier release wrote what it
-        // builds on, whose rules have yet to be migrated.
-        let older = built_on.as_ref().is_some_and(stored_before);
-        if older {
-            owed.await_migration(branch.induction_cell(), env).await?;
-        }
         let moved = |landed: &mut dyn FnMut()| branch.shown().moved(&revision, landed);
         if let Err(lost) = head.publish_as(revision.clone(), env, moved).await {
             return match (lost, merging) {
@@ -497,9 +490,7 @@ where
                 (lost, _) => Err(lost.into()),
             };
         }
-        if !older {
-            owed.pass(&revision);
-        }
+        owed.pass(&revision);
 
         // Seed the memos with what was just published: the next commit's
         // skip-table walk starts at this very record, and later pulls
@@ -636,9 +627,7 @@ where
     let (Some((standing, owed)), Some(built_on)) = (mark, built_on) else {
         return Ok(());
     };
-    // The rules an earlier release stored have yet to be migrated, and run
-    // over what came since this mark then.
-    if standing != built_on || stored_before(&standing) {
+    if standing != built_on {
         return Ok(());
     }
     branch
@@ -1076,6 +1065,12 @@ where
                 .map_err(DialogCorpusError::from)?,
             None => Revision::new(starting_tree, line_entity.clone(), issuer),
         };
+        if source.migrates() {
+            revision.format = revision
+                .format
+                .migrated()
+                .map_err(DialogCorpusError::from)?;
+        }
         debug_assert_eq!(revision.version(), version);
         // Sign the record before it enters the tree: the issuer's signature
         // covers everything the revision states about itself, and readers

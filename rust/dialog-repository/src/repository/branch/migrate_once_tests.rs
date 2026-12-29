@@ -32,8 +32,8 @@ use tokio::sync::mpsc::unbounded_channel;
 use crate::helpers::arrive;
 use crate::rules::source_attr;
 use crate::{
-    Branch, CommitError, Download, Entry, Migrated, Migration, PushError, ReplicateError,
-    Replicated, Repository, RepositoryExt as _, RuleError,
+    Branch, CommitError, Download, Entry, Migrated, Migration, PublishError, PushError,
+    ReplicateError, Replicated, Repository, RepositoryExt as _, RuleError,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::slice::from_ref;
@@ -43,6 +43,8 @@ use replica::{Replica, SPACE};
 
 mod chained;
 mod joined;
+mod left;
+mod passed_on;
 
 pub(super) const DEVICES: &[u8] = include_bytes!("transaction/fixtures/v0.5.0-devices.json.zst");
 const LAYERED: &[u8] = include_bytes!("transaction/fixtures/v0.5.0-layered.json.zst");
@@ -969,6 +971,18 @@ async fn replicates_once_migrated(stacked: bool) -> Result<()> {
     );
     shared.refresh(&store.session).await?;
     assert_eq!(shared.revision(), main.revision());
+
+    // What a device on 0.5.0 wrote since makes it wait again, and is told again.
+    store.pull(&main, &store.branch("late").await?).await?;
+    tick.send(())?;
+    let told = done.next().await;
+    assert!(
+        matches!(
+            told,
+            Some(Err(ReplicateError::Push(PushError::NeedsMigration { .. })))
+        ),
+        "{told:?}"
+    );
     Ok(())
 }
 

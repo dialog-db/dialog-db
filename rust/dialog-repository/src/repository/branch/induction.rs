@@ -37,11 +37,6 @@
 //! branch alone did not show it. It is written before the head too: whoever
 //! finds the head named does not run the effect again, and could not tell.
 //!
-//! A pull that brings a head an earlier release wrote brings what the rules of
-//! that release may be, inert here until they are migrated. It says so here
-//! before it moves the head, by the mark it leaves behind, and that holds until
-//! the mark moves, which only a migration does then.
-//!
 //! The cell is replica-local, beside the mark. A release that does not know
 //! it moves the mark and leaves it, so what it holds counts only for the
 //! revision it names: at any other mark nothing is owed.
@@ -77,17 +72,6 @@ use crate::{
 pub(crate) struct Owed {
     #[serde(default)]
     marks: Vec<OwedAt>,
-    /// Where the mark stood when a pull brought a head an earlier release
-    /// wrote.
-    #[serde(default)]
-    older: Option<Older>,
-}
-
-/// A pull brought a head an earlier release wrote since the mark `at`: `None`
-/// where the rules never ran.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-struct Older {
-    at: Option<Edition>,
 }
 
 #[cfg(test)]
@@ -756,9 +740,6 @@ struct Known {
     /// The tree of the last head the cell is known not to name. What names a
     /// head is written before it, so that stays so.
     unnamed: Option<TreeReference>,
-    /// Whether a pull wrote that it brought what an earlier release wrote, and
-    /// the mark is not known to have moved since.
-    older: bool,
 }
 
 impl Clear {
@@ -768,26 +749,12 @@ impl Clear {
     }
 
     fn set(&self, mark: Option<TreeReference>) {
-        let mut known = self.0.write();
-        known.older &= mark.is_none();
-        known.clear = mark;
+        self.0.write().clear = mark;
     }
 
     /// Whether the cell is known not to name the head of tree `head`.
     fn unnamed(&self, head: &TreeReference) -> bool {
         self.0.read().unnamed.as_ref() == Some(head)
-    }
-
-    /// Know only that a pull wrote the cell, so that the next commit reads it.
-    fn wait(&self) {
-        *self.0.write() = Known {
-            older: true,
-            ..Known::default()
-        };
-    }
-
-    fn waits(&self) -> bool {
-        self.0.read().older
     }
 
     fn pass(&self, head: TreeReference) {
@@ -873,7 +840,7 @@ impl OwedCell {
             return Ok(Owes::default());
         }
         let owed = self.held(mark);
-        if owed.is_empty() && !self.awaits_migration(Some(mark)) {
+        if owed.is_empty() {
             self.0.clear.set(Some(mark.tree.clone()));
         }
         Ok(owed)
@@ -911,7 +878,7 @@ impl OwedCell {
             Ok::<_, MarkError>(())
         };
         let owed = async {
-            match clear || (known.is_none() && !self.0.clear.waits()) {
+            match clear || known.is_none() {
                 true => Ok(false),
                 false => self.resolve(env).await,
             }
@@ -929,7 +896,7 @@ impl OwedCell {
             if read && let Some(owed) = self.named(head) {
                 return Ok(Some((head.clone(), owed)));
             }
-            if read && !self.awaits_migration(at.as_ref()) {
+            if read {
                 self.0.clear.pass(head.tree.clone());
             }
         }
@@ -944,7 +911,7 @@ impl OwedCell {
             return Ok(Some((at, Owes::default())));
         }
         let owed = self.held(&at);
-        if owed.is_empty() && !self.awaits_migration(Some(&at)) {
+        if owed.is_empty() {
             self.0.clear.set(Some(at.tree.clone()));
         }
         Ok(Some((at, owed)))
@@ -984,56 +951,6 @@ impl OwedCell {
             Ok(()) | Err(PublishError::VersionMismatch { .. }) => Ok(()),
             Err(error) => Err(error.into()),
         }
-    }
-
-    /// Say, before a pull or a commit that runs no rules moves the head, that
-    /// what an earlier release wrote is under it. The mark was read just before, by [`settle`].
-    ///
-    /// [`settle`]: Self::settle
-    pub(crate) async fn await_migration<Env>(
-        &self,
-        mark: &Cell<Revision>,
-        env: &Env,
-    ) -> Result<(), MarkError>
-    where
-        Env: Provider<Resolve> + Provider<Publish> + ConditionalSync,
-    {
-        let resolved = async {
-            mark.resolve().perform(env).await?;
-            Ok::<_, MarkError>(())
-        };
-        try_join(resolved, self.resolve(env)).await?;
-        loop {
-            let older = Some(Older {
-                at: mark.read(|mark| mark.edition),
-            });
-            let mut owed = self.0.cell.content().unwrap_or_default();
-            if owed.older != older {
-                owed.older = older;
-                match self.0.cell.publish(owed).perform(env).await {
-                    Ok(()) => {}
-                    Err(PublishError::VersionMismatch { .. }) => {
-                        self.resolve(env).await?;
-                        continue;
-                    }
-                    Err(error) => return Err(error.into()),
-                }
-            }
-            // The next commit reads the cell.
-            self.0.clear.wait();
-            return Ok(());
-        }
-    }
-
-    /// Whether what an earlier release wrote came since `mark`, as
-    /// [`beside`](Self::beside) last answered it.
-    pub(crate) fn awaits_migration(&self, mark: Option<&Revision>) -> bool {
-        let at = mark.map(|mark| mark.edition);
-        let older = self
-            .0
-            .cell
-            .read(|owed| owed.older.as_ref().map(|older| older.at));
-        older.flatten() == Some(at)
     }
 
     /// Note that no rules ran for the commit or pull that landed `head`, so
@@ -1112,10 +1029,6 @@ impl OwedCell {
         let readable = !unread || self.resolve(env).await?;
         let due = || self.naming(tip, |named| *named != owes).unwrap_or(name);
         while readable && due() {
-            let older = self.0.cell.read(|owed| {
-                let older = owed.older.clone();
-                older.filter(|older| older.at >= standing)
-            });
             let held = self.0.cell.read(|owed| {
                 let kept = owed.marks.iter().filter(|owed| {
                     owed.at != *tip && standing.is_none_or(|standing| owed.at.edition >= standing)
@@ -1124,7 +1037,6 @@ impl OwedCell {
             });
             let mut owed = Owed {
                 marks: held.unwrap_or_default(),
-                older: older.flatten(),
             };
             if name {
                 owed.marks.push(OwedAt {

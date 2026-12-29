@@ -284,7 +284,7 @@ impl TransactionBatch {
             .owed()
             .beside(branch.induction_cell(), Some(&tip), env);
         let mark = mark.await?.map(|(mark, _)| mark);
-        let needed = awaits_migration(branch.owed(), mark.as_ref(), &tip);
+        let needed = awaits_migration(mark.as_ref(), &tip);
         let authority = Identify.perform(env).await?;
         let (line, _) = branch.commit_identity(authority.profile(), &authority.did());
         let arrived = arrivals(&view, reads, &Changes::new(), true, env).await?;
@@ -302,7 +302,7 @@ impl TransactionBatch {
         let overlay = branch.overlay().clone();
         let root = tip.tree.clone();
         Ok(Some(TransactionBatch {
-            snapshot: Snapshot::staged(branch.subject(), tip.clone(), caches, line),
+            snapshot: Snapshot::staged(branch.subject(), tip.clone(), caches, line).migrating(),
             head: branch.revision.checkpoint_at(Some(version.clone())),
             cell: branch.revision.clone(),
             shown: branch.shown().clone(),

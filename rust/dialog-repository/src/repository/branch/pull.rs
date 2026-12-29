@@ -35,7 +35,6 @@ use super::fetch::examine_one;
 use super::migrate::aligned;
 use super::repair::repaired;
 use super::resolve::resolve;
-use super::transaction::stored_before;
 use super::twin::{self, Doubted, Doubts, Side, Twins};
 use super::upstream::{Damage, HeadSetAside, Target};
 use crate::repository::archive::persist;
@@ -2528,9 +2527,7 @@ impl PreparedPull<'_> {
                 else {
                     return Ok(None);
                 };
-                // Minted here, so its format does not say what is under it.
-                let older = branch.revision().as_ref().is_some_and(stored_before);
-                move_head(branch, head, (&revision, older), env).await?;
+                move_head(branch, head, &revision, env).await?;
                 branch.contexts().insert(revision.version(), context);
                 return Ok(Some(revision));
             }
@@ -2564,12 +2561,7 @@ impl PreparedPull<'_> {
             Box::pin(doubting).await?;
         }
         if branch.revision().as_ref() != Some(&new_revision) {
-            // A merge holds what the head here held as well, which a head
-            // adopted instead descends from.
-            let merged = new_revision != merges;
-            let older = stored_before(&merges)
-                || merged && branch.revision().as_ref().is_some_and(stored_before);
-            move_head(branch, head, (&new_revision, older), env).await?;
+            move_head(branch, head, &new_revision, env).await?;
         }
         if let Some(context) = context {
             branch.contexts().insert(new_revision.version(), context);
@@ -2630,14 +2622,11 @@ impl PreparedPull<'_> {
     }
 }
 
-/// Move `branch` from the head `head` was taken at to `revision`, noting
-/// first where what an earlier release wrote is under it (`older`). A head
-/// says which release wrote it, so a pull from this one reads and writes
-/// nothing for that.
+/// Move `branch` from the head `head` was taken at to `revision`.
 async fn move_head<Env>(
     branch: &Branch,
     head: Checkpoint<Revision>,
-    (revision, older): (&Revision, bool),
+    revision: &Revision,
     env: &Env,
 ) -> Result<(), PullError>
 where
@@ -2650,14 +2639,9 @@ where
         settled.await.map_err(PullError::from)
     })
     .await?;
-    if older {
-        owed.await_migration(branch.induction_cell(), env).await?;
-    }
     let moved = |landed: &mut dyn FnMut()| branch.shown().moved(revision, landed);
     head.publish_as(revision.clone(), env, moved).await?;
-    if !older {
-        owed.pass(revision);
-    }
+    owed.pass(revision);
     // Remembered for this writer's commits: a fast-forward adopts a head
     // another writer issued, and a merging commit through another handle must
     // still know it moved by this writer's own doing (see `Commit::merge`).

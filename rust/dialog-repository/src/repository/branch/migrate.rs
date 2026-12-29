@@ -107,7 +107,7 @@ use crate::rules::{is_rule_attribute, source_attr};
 use crate::stack::durable::{claims, facts_of, on_entity, tree_named};
 use crate::untyped::Untyped;
 use crate::{
-    Branch, CommitError, Entry, Index, RemoteSite, Report, Revision, RulesUpgraded,
+    Branch, CommitError, Entry, Index, PublishError, RemoteSite, Report, Revision, RulesUpgraded,
     TransactionBatch, TreeReference,
 };
 
@@ -363,7 +363,7 @@ impl Branch {
     {
         let mark = self.owed().beside(self.induction_cell(), Some(head), env);
         let mark = mark.await?.map(|(mark, _)| mark);
-        Ok(awaits_migration(self.owed(), mark.as_ref(), head))
+        Ok(awaits_migration(mark.as_ref(), head))
     }
 
     /// Rewrite the head's tree under `value_encoding` and publish the
@@ -388,6 +388,17 @@ impl Branch {
     /// Move what an earlier release wrote on this branch to what this release
     /// reads and writes, in one publish: a migration to which the application
     /// adds nothing. See the [module documentation](self).
+    ///
+    /// Where another process (a second tab) moves the branch meanwhile, this
+    /// goes on from the head that one left, and writes nothing if that one has
+    /// migrated it. It gives up after eight heads, with
+    /// [`PublishError::VersionMismatch`](crate::PublishError::VersionMismatch)
+    /// under [`CommitError::Publish`], having moved nothing: call it again.
+    ///
+    /// A [`migration`](Self::migration) holds commits of the application's, so
+    /// it is not run again by itself: it fails so the first time. Ask
+    /// [`needs_migration`](Self::needs_migration), and begin another if it
+    /// says so.
     pub fn migrate(&self) -> Migrate<'_> {
         Migrate { branch: self }
     }
@@ -503,6 +514,10 @@ impl RekeyStorage<'_> {
     }
 }
 
+/// How many heads [`Branch::migrate`] starts from before it gives up on a
+/// branch that others keep moving.
+const ATTEMPTS: usize = 8;
+
 /// Command created by [`Branch::migrate`].
 pub struct Migrate<'a> {
     branch: &'a Branch,
@@ -512,9 +527,21 @@ impl Migrate<'_> {
     /// Migrate the branch and publish. Writes nothing where nothing is left to
     /// migrate.
     ///
-    /// Fails with [`VersionMismatch`](dialog_effects::memory::PublishError::VersionMismatch)
-    /// where another writer moved the head meanwhile, with nothing written.
+    /// Where another writer moved the head meanwhile it goes on from that head:
+    /// see [`Branch::migrate`].
     pub async fn perform<Env: MigrateEnv>(self, env: &Env) -> Result<Migrated, CommitError> {
+        for _ in 1..ATTEMPTS {
+            match self.attempt(env).await {
+                Err(CommitError::Publish(PublishError::VersionMismatch { .. })) => {
+                    self.branch.catch_up(env).await?;
+                }
+                done => return done,
+            }
+        }
+        self.attempt(env).await
+    }
+
+    async fn attempt<Env: MigrateEnv>(&self, env: &Env) -> Result<Migrated, CommitError> {
         let begun = Box::pin(self.branch.migration().perform(env)).await?;
         let Some(Migration {
             batch,
@@ -805,7 +832,7 @@ impl EndMigration {
         let names = moved.chain(concepts.iter()).chain(said);
         let renamed: BTreeMap<Entity, Entity> = names.cloned().collect();
         let batch = Box::pin(carry_names(batch, &renamed, env)).await?;
-        let (mut batch, needed, rows) = Box::pin(arrived(batch, &rules, &renamed, env)).await?;
+        let (mut batch, needed, rows) = Box::pin(arrived(batch, &renamed, env)).await?;
         if let Some(migrating) = &mut batch.migrating {
             migrating.runs = Some(rows);
         }
@@ -959,10 +986,9 @@ impl Statement for Said {
 ///
 /// Every rule counts as one that was there at the mark, so no rule's own facts
 /// are among them. Where the replica needed no migration, a rule that arrived
-/// is new here as ever, but for those the migration converted.
+/// is new here as ever.
 async fn arrived<Env: MigrateEnv>(
     mut batch: TransactionBatch,
-    rules: &RulesUpgraded,
     renamed: &BTreeMap<Entity, Entity>,
     env: &Env,
 ) -> Result<(TransactionBatch, bool, Vec<Instruction>), CommitError> {
@@ -972,11 +998,7 @@ async fn arrived<Env: MigrateEnv>(
     let needed = migrating.needed;
     let touched = take(&mut migrating.touched);
     let mut rows = take(&mut migrating.arrived);
-    rows.retain(|row| {
-        let fact = row.fact();
-        let moved = || rules.reinstalled.iter().any(|(from, _)| *from == fact.of);
-        !is_rule_attribute(&fact.the) || !(needed || moved())
-    });
+    rows.retain(|row| !needed || !is_rule_attribute(&row.fact().the));
     // A cell the migration wrote is read again: what a person's view named
     // there has another name now, and what the application withdrew is gone.
     // What else the cell holds was there before, and fires nothing.

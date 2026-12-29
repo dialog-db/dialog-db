@@ -16,8 +16,7 @@
 //!   An even code is a hint a reader may ignore, and it is not carried
 //!   into the heads minted after it.
 //!
-//! The one field so far is the format level, code `0x01`. It is a
-//! number the reader compares: a release reads heads up to
+//! There are two fields. The format level, code `0x01`, is a number the reader compares: a release reads heads up to
 //! [`READS_UP_TO`] and refuses a higher one, whatever it knows about the
 //! field. That comparison is the point; a known field whose values are
 //! not compared is read whatever its value, as `dialog-search-tree`'s
@@ -32,6 +31,14 @@
 //! the level it mints ([`MINTS`]), adds a row here, and reads up to it.
 //! Every head it mints is at least at that level, and a merge is at the
 //! higher of its two sides.
+//!
+//! The other field, code `0x02`, is a hint: under the head is what a release
+//! at level 0 wrote, whose rules have yet to be migrated. A head at level 0
+//! says so by its level. One minted over it is at level 1 and says it with
+//! this field, as does one minted over that, until a migration mints a head
+//! without it. So whoever takes over a head knows whether it waits, whichever
+//! branch it was minted on. A branch that waits does not push, so such a head
+//! stays on the replica that minted it.
 
 use bijoux::{Decode as _, Encode as _};
 use std::fmt::{self, Formatter};
@@ -44,6 +51,9 @@ use crate::history::HistoryError;
 
 /// The code of the format level field.
 const LEVEL: u64 = 0x01;
+
+/// The code of the field that says a migration is due.
+const AWAITS_MIGRATION: u64 = 0x02;
 
 /// The highest format level this release reads. Tests (and dependents'
 /// tests, through the `test-features` feature) read one level more, so
@@ -125,19 +135,24 @@ impl Fields {
         // head allocates nothing for them.
         if level == MINTS {
             static MINTED: OnceLock<Fields> = OnceLock::new();
-            return MINTED.get_or_init(|| Fields::encode(MINTS)).clone();
+            return MINTED
+                .get_or_init(|| Fields::encode(&[(LEVEL, MINTS)]))
+                .clone();
         }
-        Fields::encode(level)
+        Fields::encode(&[(LEVEL, level)])
     }
 
-    /// The canonical fields of a head at `level`, a level other than 0.
-    fn encode(level: u64) -> Self {
-        let mut value = Vec::new();
-        level.encode(&mut value);
+    /// The canonical bytes of `fields`, each a code and its value, in order of
+    /// code and none at its default.
+    fn encode(fields: &[(u64, u64)]) -> Self {
         let mut bytes = Vec::new();
-        LEVEL.encode(&mut bytes);
-        (value.len() as u64).encode(&mut bytes);
-        bytes.extend_from_slice(&value);
+        for (code, stated) in fields {
+            let mut value = Vec::new();
+            stated.encode(&mut value);
+            code.encode(&mut bytes);
+            (value.len() as u64).encode(&mut bytes);
+            bytes.extend_from_slice(&value);
+        }
         Fields::from_bytes(bytes)
     }
 
@@ -164,9 +179,23 @@ impl Fields {
     /// must: refused when they are not canonical, or carry an odd code
     /// this release does not know. Unknown even codes are read past.
     pub fn level(&self) -> Result<u64, HistoryError> {
+        self.stated().map(|(level, _)| level)
+    }
+
+    /// Whether what a release at level 0 wrote is under the head and has yet
+    /// to be migrated: the head is one it minted, or was minted over one and
+    /// no migration ran since.
+    pub fn await_migration(&self) -> bool {
+        self.stated()
+            .is_ok_and(|(level, awaits)| awaits || level == 0)
+    }
+
+    /// The format level, and whether the head says a migration is due.
+    fn stated(&self) -> Result<(u64, bool), HistoryError> {
         let malformed =
             |what: &str| HistoryError::InvalidReference(format!("malformed head format: {what}"));
         let mut level = 0;
+        let mut awaits = false;
         let mut rest = self.as_bytes();
         let mut previous: Option<u64> = None;
         while !rest.is_empty() {
@@ -184,22 +213,25 @@ impl Fields {
                 .ok_or_else(|| malformed("a field running past the end"))?;
             rest = &rest[value.len()..];
             match code {
-                LEVEL => {
+                LEVEL | AWAITS_MIGRATION => {
                     let stated = u64::decode(value)
                         .ok()
                         .filter(|(_, read)| *read == value.len())
                         .map(|(stated, _)| stated)
-                        .ok_or_else(|| malformed("a level that is not one integer"))?;
+                        .ok_or_else(|| malformed("a value that is not one integer"))?;
                     if stated == 0 {
-                        return Err(malformed("a level written with its default"));
+                        return Err(malformed("a field written with its default"));
                     }
-                    level = stated;
+                    match code {
+                        LEVEL => level = stated,
+                        _ => awaits = true,
+                    }
                 }
                 code if code % 2 == 1 => return Err(HistoryError::UnknownField { code }),
                 _ => {}
             }
         }
-        Ok(level)
+        Ok((level, awaits))
     }
 
     /// Checks these fields as this release reads them: canonical, no
@@ -216,16 +248,27 @@ impl Fields {
     }
 
     /// The fields of a head minted on heads with `parents`' fields: the
-    /// highest of their levels and the level this release mints. A parent
+    /// highest of their levels and the level this release mints, and that a
+    /// migration is due where one of them awaits it. A parent
     /// this release does not read (not canonical, an unknown critical
     /// field, or a level past [`READS_UP_TO`]) is refused with the error
     /// reading it gives, so a head is never minted over one.
     pub fn minted<'a>(parents: impl IntoIterator<Item = &'a Fields>) -> Result<Self, HistoryError> {
         let mut level = MINTS;
+        let mut awaits = false;
         for fields in parents {
             fields.readable()?;
             level = level.max(fields.level()?);
+            awaits |= fields.await_migration();
         }
-        Ok(Fields::at_level(level))
+        Ok(match awaits {
+            true => Fields::encode(&[(LEVEL, level), (AWAITS_MIGRATION, 1)]),
+            false => Fields::at_level(level),
+        })
+    }
+
+    /// These fields on a head a migration mints: none is due under it.
+    pub fn migrated(&self) -> Result<Self, HistoryError> {
+        Ok(Fields::at_level(self.level()?))
     }
 }

@@ -1846,8 +1846,11 @@ how a claim comes to hold.
 
 - A branch 0.5.0 wrote reads as it is, and is not written to until
   `Branch::migrate` or `Branch::migration` has run on each replica that holds
-  it. Which it is, a replica reads from its own record of where its rules last
-  ran. A replica
+  it. A replica knows it by its own record of where its rules last ran, or by
+  the head: one made over a head 0.5.0 wrote says that the migration is still
+  due (a new field of the head's format), until the migration makes the next.
+  So a local branch reset to such a branch, or pulled from it, waits as well.
+  Such a head is pushed nowhere, since a push is refused until the migration. A replica
   that holds only a part of the branch fetches the rules it lacks, so it has to
   be online once before it can save. Migrating rewrites the rules in the branch
   and nothing else; 0.5.0 reads no rule this release writes. Two devices that
@@ -1857,12 +1860,16 @@ how a claim comes to hold.
   reference over an edit that came with it. Two devices that migrate apart may
   do both: a rule withdrawn on one comes back with the other, which is mended by
   withdrawing it again, and of a reference one migrated and the other edited, a
-  read may give the migrated one, which is mended by editing it again. While the
+  read may give the migrated one, which is mended by editing it again. A rule
+  that comes back so runs over what is stored, and **writes over what a person
+  changed since**: a label edited to "Edited" is "Ann" again, and only editing
+  it again mends that
+  ([#2295](https://github.com/dialog-db/dialog-db/issues/2295)). While the
   remote does not answer, wait with the migration; reads go on.
 - The rules run once in the migration, over what 0.5.0 had not run them over. A
   rule 0.5.0 stored replaces no value there and takes none back, so an edit
   stands, also one made on a device that migrated earlier. 0.5.0 itself writes
-  over such an edit, on each device. Three things follow:
+  over such an edit, on each device. Four things follow:
   - A value the rule would have brought up to date stays as it is until a fact
     the rule reads is written again. A name that changed in the last pull before
     the migration keeps the label of the old one. What a rule would have
@@ -1897,7 +1904,9 @@ how a claim comes to hold.
 - A device on 0.5.0 can go on pushing until a migrated branch has been pushed once,
   and then can neither pull nor push. A pull of what it wrote meanwhile puts the
   replica back to not migrated: run the same migration again. Stores written by builds between
-  0.5.0 and this release are not provided for.
+  0.5.0 and this release are not provided for: one may say it needs no migration
+  while a read reports its rules as `RuleError::Older`, and `Branch::migrate`
+  converts them all the same.
 - A rule whose head holds `(max ?x)` or `(min ?x)` is stored as one rule with
   a fold in its write (`"fold": {"apply": "max", "by": …}`), under another
   identity ([#1413](https://github.com/dialog-db/dialog-db/issues/1413)).
@@ -4471,6 +4480,11 @@ What this changes for you:
   rules among it. A poll after which it says something else is delivered, with
   an empty `Delta` where no row moved, so a notice can go once the rules no
   longer wait. Call `Stack::schedule_poll` after a migration.
+- Two tabs may migrate one store at once, and nothing is lost.
+  `Branch::migrate` goes on from the head the other left. A migration begun
+  with `Branch::migration` that is overtaken fails with
+  `PublishError::VersionMismatch`: ask `needs_migration` again, and begin
+  another if it says so.
 - `Branch::upgrade_rules` is gone. `Branch::migrate` does what it did, and is
   enough for a branch whose application stores no rules.
 - `Branch::migration` begins one your application adds its own commits to. All
@@ -18671,8 +18685,8 @@ apart (C5-2b), a cycle takes one.
   left say, or is not found, so another rule of its cycle may be the one
   set aside. No read or save fails for it, and replicas holding the same
   facts answer alike. Asserting the rule again counts it from then.
-- `Branch::migrate` and `Branch::migrate` run on such a replica as
-  on any other, and move every rule. Run one of them where an older
+- `Branch::migrate` runs on such a replica as
+  on any other, and moves every rule. Run it where an older
   release stored the rules under another identity, as after any such
   change: until then those rules are inert, and count toward no cycle.
   After it they are in force, and one is set aside and reported. The
@@ -19586,7 +19600,7 @@ Why: what is written differently and means one thing has one identity.
   arrives later from a peer that has not upgraded is set aside the same way
   and changes no answer. The format of a body is as it was.
   Opening a branch does not run the upgrade: an embedder calls
-  `Branch::migrate`, or `Branch::migrate`, which includes it. A replica
+  `Branch::migrate`. A replica
   that never does loses what such a rule concludes or writes until the rule is
   submitted again.
 - An effect whose identity moves does not fire until the upgrade. The upgrade
@@ -22995,7 +23009,7 @@ and names the rule.
   own format and only under the identity it gives it now,
   so every such rule is inert: it derives nothing, fires at no commit,
   and no read fails over it. Nothing is rewritten on upgrade.
-  `Branch::migrate` (or `Branch::migrate`) is what an embedder
+  `Branch::migrate` is what an embedder
   runs: it rewrites each rule whose attributes read under `last` or
   `all` (spelled, or implied by a plain attribute) into cardinality one
   or many, asserts it in format 4 under its identity now, and retracts

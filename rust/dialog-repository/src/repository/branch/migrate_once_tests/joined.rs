@@ -195,6 +195,16 @@ async fn it_migrates_nothing_where_a_block_does_not_come() -> Result<()> {
             device.branch.refresh(&env).await?;
             assert_eq!(device.branch.revision(), head, "nothing is written");
             assert!(device.branch.needs_migration(&env).await?);
+            // Said also where what a commit reads first is what is lacking.
+            let mut change = Changes::new();
+            let (the, of) = ("app.in/r1".parse()?, "id:one".parse()?);
+            change.associate(the, of, text("second"), Cardinality::One);
+            let refused = device.branch.transaction().assert(change).commit();
+            let refused = refused.publish().perform(&env).await;
+            assert!(
+                matches!(refused, Err(CommitError::NeedsMigration(_))),
+                "{fault:?}: {refused:?}"
+            );
             note(&device.branch, &env).await?;
             let refused = device.writes("plain/note", "second").await;
             assert!(

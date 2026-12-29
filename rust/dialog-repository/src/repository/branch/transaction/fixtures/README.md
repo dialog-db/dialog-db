@@ -498,8 +498,8 @@ and `float >= inf`, `float > inf`, which do not), 111 in all.
 
 # Replicas `v0.5.0` wrote
 
-`v0.5.0-devices.json.zst`, `v0.5.0-layered.json.zst` and
-`v0.5.0-counted.json.zst` are each a replica on disk: every file of its directory by its path, in hex, as JSON,
+`v0.5.0-devices.json.zst`, `v0.5.0-layered.json.zst`, `v0.5.0-counted.json.zst`
+and `v0.5.0-crossed.json.zst` are each a replica on disk: every file of its directory by its path, in hex, as JSON,
 zstd-compressed. An unmodified `v0.5.0` (`875cc7f15`) wrote them, through the
 filesystem provider: a peer kept at `Location` `peer` of the directory, its
 keys in a `CredentialStore` there, and its space `replica`. They hold what no
@@ -557,6 +557,17 @@ One branch for each device of a space. Each step is a commit or a pull.
    commit `user:ann` `amber`, all as one of many values.
 4. `apart` tags `user:bob` `gold`, and `main` pulls it. No rule of `main` ran
    over it.
+
+## `v0.5.0-crossed.json.zst`
+
+1. `main` installs `alias` and names `user:ann` `Ann`. `other` pulls it and
+   writes three notes.
+2. On `main` a person writes a view of their own, `id:view`, that names the
+   concept `alias` concludes. On `other`, which has not seen it, another writes
+   the text `mine` in the same cell, at a later edition.
+3. `main` pulls `other`. It holds both, and a read of one value gives `mine`.
+
+`../../migrate_once_tests/passed_on.rs` migrates it.
 
 ## `v0.5.0-returned.json.zst`
 

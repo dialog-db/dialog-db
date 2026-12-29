@@ -32,7 +32,7 @@ pub(in crate::repository::branch) use batch::refuse_unwritable_value;
 pub use batch::*;
 use batch::{apply_shares, mint_link, retract_from_overlay};
 use induce::Firing;
-pub(crate) use induce::{awaits_migration, stored_before};
+pub(crate) use induce::awaits_migration;
 pub use query::{TransactionQuery, TransactionSelectQuery};
 pub use retractions::{Retraction, RetractionOutcome, Retractions};
 pub(crate) use succession::ReadSettlement;

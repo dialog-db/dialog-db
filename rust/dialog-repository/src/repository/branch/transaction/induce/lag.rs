@@ -44,7 +44,7 @@ use crate::placement::{
 };
 use crate::repository::archive::erased;
 use crate::repository::branch::induction::{
-    Asleep, Behind, Debt, Lack, Lagging, Mark, Missing, Outstanding, OwedCell, Owes, Owing, Stand,
+    Asleep, Behind, Debt, Lack, Lagging, Mark, Missing, Outstanding, Owes, Owing, Stand,
 };
 use crate::repository::branch::transaction::withdraw::{unfiled_effects, withdrawn_rules};
 use crate::repository::source::{Source, View};
@@ -336,7 +336,7 @@ pub(crate) async fn arrivals<'a, Env: RuleEnv>(
     let mark = owed
         .beside(branch.induction_cell(), Some(head), env)
         .await?;
-    if !migrating && awaits_migration(owed, mark.as_ref().map(|(mark, _)| mark), head) {
+    if !migrating && awaits_migration(mark.as_ref().map(|(mark, _)| mark), head) {
         return Err(unmigrated());
     }
     let Some((watermark, owes)) = mark else {
@@ -523,15 +523,16 @@ pub(crate) fn unmigrated() -> CommitError {
 }
 
 /// Whether the rules an earlier release stored have yet to be migrated on a
-/// branch whose rules last ran at `mark`: that release ran them or wrote the
-/// `head`, or what it wrote came since, by a pull or under a commit that ran
-/// no rules.
-pub(crate) fn awaits_migration(owed: &OwedCell, mark: Option<&Revision>, head: &Revision) -> bool {
-    stored_before(head) || mark.is_some_and(stored_before) || owed.awaits_migration(mark)
+/// branch whose rules last ran at `mark`: that release ran them, or the `head`
+/// says that what it wrote is under it ([`Fields::await_migration`]).
+///
+/// [`Fields::await_migration`]: dialog_capability::identity::Fields::await_migration
+pub(crate) fn awaits_migration(mark: Option<&Revision>, head: &Revision) -> bool {
+    head.format.await_migration() || mark.is_some_and(stored_before)
 }
 
 /// Whether `at` was minted by a release before this one: at format level 0.
-pub(crate) fn stored_before(at: &Revision) -> bool {
+fn stored_before(at: &Revision) -> bool {
     matches!(at.format.level(), Ok(0))
 }
 
