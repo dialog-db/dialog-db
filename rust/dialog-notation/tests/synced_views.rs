@@ -1245,6 +1245,66 @@ async fn it_reads_the_later_rule_where_one_of_two_counts() -> Result<()> {
     Ok(())
 }
 
+/// A rule that counts, or gathers a set, is changed while the app is
+/// closed: a program opened afterwards stores the changed rule beside the
+/// old one, both conclude from the same facts, and every read answers by the
+/// changed rule, as a space that only ever held that one does (#2149).
+#[dialog_common::test]
+async fn it_reads_by_a_changed_rule_that_counts_once_opened_again() -> Result<()> {
+    const WORDS: &str = "(concept :list/totals :the app.list/totals :as any)";
+    const ASKED: &str = "(select (l:1 :list/totals ?totals))";
+    let changed = [
+        (
+            "(rule (deduce (?l :list/totals {:name ?n :many (count ?i)}))
+               (?l :list/name ?n) (?i :item/list ?l))",
+            r#"(rule (deduce (?l :list/totals {:name ?n :many (count ?t)}))
+               (?l :list/name ?n) (?i :item/list ?l) (?i :item/title ?t) (?i :item/title "Milk"))"#,
+        ),
+        (
+            "(rule (deduce (?l :list/totals {:name ?n :titles (distinct ?t)}))
+               (?l :list/name ?n) (?i :item/list ?l) (?i :item/title ?t))",
+            r#"(rule (deduce (?l :list/totals {:name ?n :titles (distinct ?t)}))
+               (?l :list/name ?n) (?i :item/list ?l) (?i :item/title ?t) (?i :item/title "Milk"))"#,
+        ),
+    ];
+    for (before, after) in changed {
+        // What a space answers that only ever held the changed rule.
+        let (env, peer) = test_session_with_peer().await;
+        let branch = test_repo(&env, &peer).await;
+        let branch = branch.branch("main").open().perform(&env).await?;
+        let mut only = Program::open(&branch, &env).await?;
+        only.write(WORDS).await?;
+        only.write(FACTS).await?;
+        only.write(after).await?;
+        let (expected, _, _) = only.ask(ASKED).await?;
+        assert_eq!(expected.len(), 1, "{expected:?}");
+
+        let (env, peer) = test_session_with_peer().await;
+        let branch = test_repo(&env, &peer).await;
+        let branch = branch.branch("main").open().perform(&env).await?;
+        let mut first = Program::open(&branch, &env).await?;
+        first.write(WORDS).await?;
+        first.write(FACTS).await?;
+        first.write(before).await?;
+        let (old, _, _) = first.ask(ASKED).await?;
+        assert_eq!(old.len(), 1, "{old:?}");
+        assert_ne!(old, expected, "the change shows in the answer");
+        drop(first);
+
+        let mut again = Program::open(&branch, &env).await?;
+        again.write(WORDS).await?;
+        again.write(after).await?;
+        let (read, _, said) = again.ask(ASKED).await?;
+        assert_eq!(read, expected, "{after}: {said:?}");
+        // And a program that defines neither rule.
+        let mut reader = Program::open(&branch, &env).await?;
+        reader.write(WORDS).await?;
+        let (read, _, said) = reader.ask(ASKED).await?;
+        assert_eq!(read, expected, "{after}: {said:?}");
+    }
+    Ok(())
+}
+
 /// Two programs' views of one item, placed by a list's: the list is drawn
 /// with the item's view stored last, and the select of the list says so.
 #[dialog_common::test]
