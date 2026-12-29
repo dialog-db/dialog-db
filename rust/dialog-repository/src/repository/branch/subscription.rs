@@ -676,9 +676,10 @@ pub struct Subscription<Q: Application> {
     /// evaluation begins a new one, so a rule left out that is gone since
     /// is no longer said.
     report: Report,
-    /// Counts the rows the evaluations read, across covers.
-    /// How many blocks the env had fetched when the last poll began.
+    /// How many blocks the env had fetched when the last poll that found
+    /// something changed began.
     began: u64,
+    /// Counts the rows the evaluations read, across covers.
     meter: Arc<Meter>,
     /// Whether the count is told ([`counting`](Self::counting)).
     counting: bool,
@@ -1451,7 +1452,6 @@ where
             + ConditionalSync
             + 'static,
     {
-        self.began = Provider::<Speculation>::execute(env, ()).await.fetched();
         // What is laid over the query is judged before anything is read,
         // at the first poll it is laid for.
         if !self.laid.is_empty() && (!self.initialized || self.relaid) {
@@ -1469,6 +1469,7 @@ where
         // meanwhile and declares nothing is the next poll's to find, and so
         // is what is written into a memory line: a poll that waited for the
         // head to rest would last as long as its writer.
+        let mut told = false;
         let (current, generation, session, memories) = loop {
             // The head and the lines as they stand together: a write into
             // the branch and a layer is in both or in neither. Taken in
@@ -1483,6 +1484,18 @@ where
                     .iter()
                     .map(|(layer, memory)| (layer.clone(), Fixed::of(memory)))
                     .collect();
+            }
+            // Asked before the first read that may fetch, and only by a poll
+            // that finds something changed: one that finds nothing asks the
+            // env for nothing.
+            let sequences = memories.iter().map(|(_, memory)| memory.sequence());
+            if !told
+                && (current != self.revision
+                    || session.sequence() != self.overlay_sequence
+                    || sequences.ne(self.memory_sequences.iter().copied()))
+            {
+                self.began = Provider::<Speculation>::execute(env, ()).await.fetched();
+                told = true;
             }
             if let Some(generation) = self.resolve(env, current.as_ref()).await? {
                 break (current, generation, session, memories);
