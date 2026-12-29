@@ -430,14 +430,15 @@ impl Read {
     /// conclusions or of the members of a set in one of them. Its name is
     /// no part of it.
     ///
-    /// A rule whose parts read alike in more ways than the engine tells
-    /// apart is refused, as the engine refuses such a rule.
+    /// A rule whose variables take more steps to tell apart than the engine
+    /// gives one is refused, as the engine refuses such a rule.
     pub(super) fn canonical(&self, kept: &Kept) -> Result<String, Error> {
         let parts = [&self.core.when, &self.core.unless, &self.core.assert]
             .map(|part| part.iter().map(|member| &member.form).collect::<Vec<_>>());
         spelling::spelled(&parts, kept)?.ok_or_else(|| {
             unsupported(format!(
-                "{}: a rule whose premises read alike in more than {} ways",
+                "{}: a rule whose variables are too symmetric: telling them apart takes more \
+                 than {} steps",
                 self.name
                     .as_deref()
                     .unwrap_or_else(|| { self.concludes.first().map_or("a rule", String::as_str) }),
