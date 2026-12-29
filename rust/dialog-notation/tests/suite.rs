@@ -561,6 +561,8 @@ mod typed_blanks;
 mod typed_constants;
 #[path = "typed_listings.rs"]
 mod typed_listings;
+#[path = "typed_numbers.rs"]
+mod typed_numbers;
 #[path = "uninstall.rs"]
 mod uninstall;
 #[path = "unless_any_key.rs"]
