@@ -680,6 +680,8 @@ where
     // The effects that are to wait where they fire again, and the ones that
     // could not wait for others.
     let mut deferred: Option<Box<Deferred>> = None;
+    // A later effect may need a layer to end an earlier one's match.
+    let mut missed_layer = false;
     'rounds: loop {
         if every.stimulus.is_empty() && behind.is_empty() {
             // The commit has settled: no match an effect acted on may still
@@ -703,6 +705,7 @@ where
             // What the effects that wait here lack, where some do.
             let awaits = match holding.is_empty() {
                 true => None,
+                false if missed_layer => Some(Vec::new()),
                 false => awaited(&postponed, &asleep, &owing),
             };
             // An effect whose body does not read any more, by what the commit
@@ -1332,13 +1335,14 @@ where
                 // Where the rule stands and what holds it, if its firing may be
                 // left for a later commit: that one has to find again all that
                 // wakes it here, and has to land what it derives.
+                let needs_stack = !reads_layers && writes_layer(&rule);
                 let postponable = || {
                     let stand = pass.stand.as_ref()?;
                     let installs =
                         installing.contains(&entity) || dispatch.held.sources.contains_key(&entity);
                     if installs
                         || transient_head
-                        || !lands(&rule, given.durables)
+                        || (!needs_stack && !lands(&rule, given.durables))
                         || passing().wakes(&rule, &expanded)
                     {
                         return None;
@@ -1395,7 +1399,7 @@ where
                 }
                 // One that writes into a layer that does not read waits for it,
                 // as the write would be refused, and the commit with it.
-                if writes_unread(&rule, given.durables)
+                if (needs_stack || writes_unread(&rule, given.durables))
                     && let Some(waits) = postponable()
                 {
                     postponed.insert(entity, waits);
@@ -1585,6 +1589,9 @@ where
                     or_later!('rounds, fired, entity, postponable);
                 }
                 let met = take(&mut emits.acted);
+                if !reads_layers && round > 1 && wakes && met.is_empty() && reads_layer(&rule) {
+                    missed_layer = true;
+                }
                 if !met.is_empty()
                     && let Some(trigger) = Trigger::of(&rule)
                 {
@@ -1867,6 +1874,47 @@ impl<'a> Passing<'a> {
                 || derived.iter().any(|reach| read.overlaps(reach))
         })
     }
+}
+
+/// A branch can leave a write to a named durable layer for the next stack.
+/// A variable destination or a session write cannot be replayed this way.
+fn writes_layer(rule: &InductiveRule) -> bool {
+    let mut other = false;
+    for (_, field) in rule.conclusion().with().iter() {
+        let descriptor = field.descriptor();
+        if descriptor.layer().is_none() {
+            continue;
+        }
+        let Some(layer) = descriptor.constant_layer() else {
+            return false;
+        };
+        if layer != memory_layer() {
+            if crate::placement::durable_name(&layer).is_err() {
+                return false;
+            }
+            other = true;
+        }
+    }
+    other
+}
+
+/// Whether a positive premise could find a row outside the primary.
+fn reads_layer(rule: &InductiveRule) -> bool {
+    let primary = Value::Entity(memory_layer());
+    rule.analysis()
+        .premises
+        .iter()
+        .any(|premise| match premise {
+            Premise::Assert(Proposition::Attribute(query)) => {
+                query.layer().as_constant() != Some(&primary)
+            }
+            Premise::Assert(Proposition::Concept(query)) => {
+                query.predicate.with().iter().any(|(_, field)| {
+                    field.descriptor().layer().and_then(Term::as_constant) != Some(&primary)
+                })
+            }
+            _ => false,
+        })
 }
 
 /// Whether all `rule` derives lands in the primary or in one of `durables`,
