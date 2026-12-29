@@ -499,6 +499,23 @@ match is a mistake that showed only as an edit that did not stay.
 - A rule stored without a trigger, as 0.5 stores every one, is not subject to
   this: it runs as before.
 
+### What narrowed a variable's type is held as the premise, not as its text
+
+[#2413](https://github.com/dialog-db/dialog-db/pull/2413), part of [#1520](https://github.com/dialog-db/dialog-db/issues/1520).
+
+`TypeEnv` records which premise gave each variable of a rule its type. Every rule that
+compiled wrote those premises out as text, and the text is read only of a rule that is
+refused.
+
+What this changes for you:
+
+- `rule::Narrowing::premise` is a `rule::Source`, a premise or a field of the head,
+  where it was a `String`. `to_string()` gives the text it had, and
+  `TypeEnv::explain()` says what it said.
+- Committing 100 rules and reading the last takes 3% fewer instructions.
+
+Why: a rule is compiled on every replica that reads it, and nothing there reads the text.
+
 ### An `unless` over many rows asks for nothing the replica holds
 
 [#2312](https://github.com/dialog-db/dialog-db/pull/2312), for [#1441](https://github.com/dialog-db/dialog-db/issues/1441).
@@ -1416,6 +1433,45 @@ peer could have written it, and the caller learns of the rest.
 - A file written by 0.5 goes in with its data. Its rules are left out, each
   with `RuleError::Older`, since their bodies are of a format this release
   does not read as it stands.
+
+### Breaking: a number a rule concludes is of its claim's type
+
+[#1937](https://github.com/dialog-db/dialog-db/pull/1937).
+
+```clj
+(concept :n/out :the demo.n/out :as integer)
+(rule (deduce (?a :n/out 1)) (?a :n/kind ?k))
+```
+
+A number in what a rule concludes was of the type it is spelled in, here a
+natural. It is now of the type the claim says, as a number an effect writes is.
+
+What this changes for you:
+
+- A rule that concludes a number, by itself or in a record, is accepted where
+  its claim's type has the number.
+- `1` and `1.0` under one claim are one rule. They were two.
+- A number the claim's type does not have is refused for that, "`1.5` is no
+  integer", and not for want of a claim of `float`.
+- A stored rule that concludes an integer is shown as `(integer 1)`. A bare `1`
+  there is a natural.
+- Under a claim of `any` a number keeps the type it is spelled in.
+- A whole number past 64 bits that the claim's type has, `1e30` under `integer`,
+  is taken in an effect, an assert and a retraction too, which refused it.
+
+Why: how an author spells a number says nothing about the relation it goes
+into, and the claim does.
+
+#### Compatibility and migration
+
+- A rule that concludes a number has another identity where the claim's type
+  is not the one its number was spelled in: `1` under `integer` or `float`,
+  `1.0` under `natural`. Submitting its text again stores a second rule beside
+  the one stored before. Both conclude the same number, so no answer read
+  through the claim changes; read through another claim of the relation, of
+  `any`, a `1.0` may read `1`. Nothing is rewritten, and the new rule is stored
+  in the form `(integer 1)` written there already was. To leave one,
+  uninstall the older by its entity, `(uninstall rule:…)`.
 
 ### A scan costs less for the rows whose value is in their entry
 
@@ -5693,8 +5749,10 @@ read 3 and its `max` read 5, also after 4 was written over it.
 ### Breaking: a live query follows the rules of every layer
 
 [#2173](https://github.com/dialog-db/dialog-db/pull/2173) with
-[#1708](https://github.com/dialog-db/dialog-db/pull/1708), for [#1636](https://github.com/dialog-db/dialog-db/issues/1636) and
-[#1739](https://github.com/dialog-db/dialog-db/issues/1739).
+[#1708](https://github.com/dialog-db/dialog-db/pull/1708) and
+[#2373](https://github.com/dialog-db/dialog-db/pull/2373), for [#1636](https://github.com/dialog-db/dialog-db/issues/1636),
+[#1739](https://github.com/dialog-db/dialog-db/issues/1739) and
+[#2326](https://github.com/dialog-db/dialog-db/issues/2326).
 
 A live query through a stack watched the layers it read facts in. A rule may
 lie in another layer: when one arrived there, the query missed the rows it
@@ -5713,7 +5771,8 @@ What this changes for you:
   after a pull of the primary alone one round trip more than the poll that missed
   the rule, and after `Stack::sync` none.
 - A note that a faulty peer wrote wrong, or that an older release did not
-  write, can hide a rule for a while.
+  write, can hide a rule for a while, and so can a layer's pointer that a peer
+  moved to another tree under the revision it named before.
   `Stack::settle` looks into it once it has delivered, without waiting for it,
   and schedules a poll where a rule was hidden. A host that settles only when
   something happens to it waits for that with the new `Stack::poll_due`, or it
