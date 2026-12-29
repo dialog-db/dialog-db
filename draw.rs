@@ -2,15 +2,29 @@
 //! Submits each line of the first file, a form a line, saying what is refused,
 //! then the lines of the second: `> doc` submits, `= select` draws its markup.
 use anyhow::Result;
-use dialog_html::StringHost;
+use dialog_html::{Html, StringHost};
+use dialog_notation::view::policy::{Policies, UI};
 #[path = "../tests/support/session.rs"]
 mod session;
 use session::Notebook;
 
+/// The policies of tonk's pages: the hyphenated attributes its own elements
+/// take, as `listed.txt` lists them, an element and its attributes a line.
+fn policies() -> Result<Policies> {
+    let mut html = Html::default();
+    for line in include_str!("listed.txt").lines() {
+        let mut words = line.split_whitespace();
+        if let Some(element) = words.next() {
+            html = html.listing(element, words)?;
+        }
+    }
+    Ok(Policies::new().with(UI, html))
+}
+
 #[tokio::main(flavor = "multi_thread")]
 async fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().collect();
-    let mut notebook = Notebook::open().await?;
+    let mut notebook = Notebook::open_with(policies()?).await?;
     let library = std::fs::read_to_string(&args[1])?;
     for (at, line) in library.lines().enumerate() {
         if let Err(error) = notebook.submit(line).await {

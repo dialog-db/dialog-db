@@ -22,12 +22,12 @@
 ; sequence, every block keyed by a fractional position, in document order.
 
 ; The notebook's title.
-(claim :notebook/title :the xyz.tonk.notebook/title :as text)
+(concept :notebook/title :the xyz.tonk.notebook/title :as text)
 
 ; The notebook's blocks, in document order: a positional relation, each
 ; block under its position, `xyz.tonk.notebook/<position>`. `pick: :all`
 ; per entry in the YAML (line 55), so the renderer iterates the entries.
-(claim :notebook/at* :the xyz.tonk.notebook :as {position entity})
+(concept :notebook/at :the xyz.tonk.notebook :as {position entity})
 
 ; Where a block sits, as the sequence and the document edge say.
 ;
@@ -52,7 +52,7 @@
 ; deduction folds by `count` alone, so the first entry is not a `min`.
 
 ; A block's position, derived or stored.
-(claim :block/at* :the xyz.tonk.notebook.block/at :as text)
+(concept :block/at :the xyz.tonk.notebook.block/at :as text)
 
 ; Where a block inserted in this commit sits: derived, never stored. Derived
 ; from the block's neighbours, which may be blocks inserted in the same
@@ -61,7 +61,7 @@
 ; in the commit, so outside one it is empty.
 
 ; The position an insert in this commit derives for its block.
-(claim :block/inserted-at* :the xyz.tonk.notebook.block/inserted-at :as text)
+(concept :block/inserted-at :the xyz.tonk.notebook.block/inserted-at :as text)
 
 ; An entry of a block that is not the block's first: some entry of the same
 ; block sorts before it. A sequence written before the placement rules can
@@ -72,7 +72,7 @@
 ; unstratified.
 
 ; A position a block holds besides its first.
-(claim :block/stray-at* :the xyz.tonk.notebook.block/stray-at :as text)
+(concept :block/stray-at :the xyz.tonk.notebook.block/stray-at :as text)
 
 ; Both entries are read through the block, never through the notebook: the
 ; second read names its notebook `?other` and the two are compared after,
@@ -91,7 +91,7 @@
 ; encoding), and neither can bind. YAML 129-132.
 
 ; A block's entry is stray when another of its entries sorts first.
-(assert (?b :block/stray-at* ?at)
+(rule (deduce (?b :block/stray-at* ?at))
   (?n :notebook/at* {?at ?b})
   (?other :notebook/at* {?first ?b})
   (?other <= ?n)
@@ -103,14 +103,14 @@
 ; placement lands still belongs somewhere.
 
 ; The notebook this block belongs to.
-(claim :block/notebook :the xyz.tonk.notebook.block/notebook :as entity)
+(concept :block/notebook :the xyz.tonk.notebook.block/notebook :as entity)
 
 ; The block's markdown source.
-(claim :block/source :the xyz.tonk.notebook.block/source :as text)
+(concept :block/source :the xyz.tonk.notebook.block/source :as text)
 
-(claim :notebook/block :the xyz.tonk.notebook/block :as {:notebook entity :source text})
+(concept :notebook/block :the xyz.tonk.notebook/block :as {:notebook entity :source text})
 ; One markdown block of a notebook, read whole.
-(assert (?b :notebook/block {:notebook ?n :source ?s})
+(rule (deduce (?b :notebook/block {:notebook ?n :source ?s}))
   (?b :block/notebook ?n :block/source ?s))
 
 ; A block and the block that follows it, or `case:none` at the document
@@ -120,7 +120,7 @@
 ; still a block.
 
 ; The following block, or `case:none` at the tail.
-(claim :block/next* :the xyz.tonk.notebook.block/next :as entity)
+(concept :block/next :the xyz.tonk.notebook.block/next :as entity)
 
 ; Not the space shell. This library once re-pointed `id:tonk/space` at a
 ; notebook model, so installing it replaced the space home. A library that
@@ -257,10 +257,10 @@
 ; view, and one page would replace the other.
 
 
-(claim :notebook/index-route :the xyz.tonk.notebook/index-route :as {:repo text :branch text})
+(concept :notebook/index-route :the xyz.tonk.notebook/index-route :as {:repo text :branch text})
 ; The notebook index (`/space/{repo}/notebook`): the space repository and
 ; branch, picked off the site entity.
-(assert (?site :notebook/index-route {:repo ?repo :branch ?branch})
+(rule (deduce (?site :notebook/index-route {:repo ?repo :branch ?branch}))
   (?site :site/repo ?repo :in :session)
   (?site :site/branch ?branch :in :session))
 
@@ -273,10 +273,10 @@
 ; One notebook, `/space/{repo}/notebook/{entity}`.
 (assert (tonk:notebook/route/notebook :route/path "/notebook/{*entity}" :route/concept :xyz.tonk.notebook/route))
 
-(claim :notebook/route :the xyz.tonk.notebook/route :as {:entity entity :repo text :branch text})
+(concept :notebook/route :the xyz.tonk.notebook/route :as {:entity entity :repo text :branch text})
 ; A single notebook page (`/space/{repo}/notebook/{entity}`): the notebook
 ; entity, the space repository and branch, picked off the site entity.
-(assert (?site :notebook/route {:entity ?entity :repo ?repo :branch ?branch})
+(rule (deduce (?site :notebook/route {:entity ?entity :repo ?repo :branch ?branch}))
   (?site :site/entity ?entity :in :session)
   (?site :site/repo ?repo :in :session)
   (?site :site/branch ?branch :in :session))
@@ -296,7 +296,7 @@
 ; follows, or `tonk:notebook/edge` at the document head. Only the chain's
 ; last block consults `prev`; the others take their bound from their
 ; successor.
-(claim :block/insert :the xyz.tonk.notebook/insert
+(concept :block/insert :the xyz.tonk.notebook/insert
   :as {:notebook entity :source text :next entity :prev entity})
 
 ; Create a notebook from the index's heading switcher: the switcher's create
@@ -314,7 +314,7 @@
 
 ; Set a notebook's title from its leading heading: the notebook entity,
 ; and the heading text, without its `#` markers.
-(claim :notebook/retitle :the xyz.tonk.notebook/retitle
+(concept :notebook/retitle :the xyz.tonk.notebook/retitle
   :as {:subject entity :title text})
 
 ; Said from the command palette on a notebook's page, "rename to Plans"
@@ -323,7 +323,7 @@
 ; fill the command.
 
 ; The notebook entity a retitle's intent renames.
-(claim :retitle/subject :the xyz.tonk.notebook.retitle/subject :as entity)
+(concept :retitle/subject :the xyz.tonk.notebook.retitle/subject :as entity)
 
 ; The notebook a page shows is the one a retitle from its palette renames.
 (assert (:xyz.tonk.notebook/retitle :action/name* "rename"))
@@ -346,7 +346,7 @@
 
 ; The notebook a followed retitle renamed, as its invocation's output, kept
 ; in `session:`.
-(claim :notebook/retitled :the xyz.tonk.invocation/output :as entity)
+(concept :notebook/retitled :the xyz.tonk.invocation/output :as entity)
 
 ; A followed retitle produces the notebook it renamed: the premise names
 ; the invocation, which core's stamp is on. YAML 870.
@@ -359,7 +359,7 @@
 ; notebook the block belongs to. The notebook is carried on every edit: a
 ; block written with only its source has no `:block/notebook`, so it
 ; renders no row. Re-asserting it on an existing block changes nothing.
-(claim :block/edit :the xyz.tonk.block/edit
+(concept :block/edit :the xyz.tonk.block/edit
   :as {:subject entity :source text :notebook entity})
 
 ; Placement is per block: put this block into its notebook's sequence under a
@@ -368,7 +368,7 @@
 
 ; Place one block in its notebook's sequence: the block entity, the
 ; notebook whose sequence the block joins, and the block's position in it.
-(claim :block/place :the xyz.tonk.block/place
+(concept :block/place :the xyz.tonk.block/place
   :as {:subject entity :notebook entity :key text})
 
 ; A move re-keys a block that already has an entry: its entries go and one
@@ -379,13 +379,13 @@
 ; Move one block to another position in its notebook's sequence: the block
 ; entity, the notebook whose sequence it moves in, the position it held
 ; and the position it moves to.
-(claim :block/move :the xyz.tonk.block/move
+(concept :block/move :the xyz.tonk.block/move
   :as {:subject entity :notebook entity :from text :key text})
 
 ; Take one block out of its notebook's sequence: the block entity, the
 ; notebook whose sequence it leaves, and the position it held. Its own
 ; relation: two commands of one shape would both decode from one event.
-(claim :block/remove :the xyz.tonk.block/remove
+(concept :block/remove :the xyz.tonk.block/remove
   :as {:subject entity :notebook entity :key text})
 
 ; An inserted block exists. Its entity is the insert's own: the premise
@@ -402,7 +402,7 @@
 ; constraint binds nothing, so the key is the position here.
 
 ; A placed block's position.
-(assert (?b :block/at* ?k)
+(rule (deduce (?b :block/at* ?k))
   (?n :notebook/at* {?k ?b})
   (unless (?b :block/stray-at* ?k)))
 
@@ -590,7 +590,7 @@ concept:
 
 ; CHANGED: each view was a query whose answer is markup, and a view
 ; placed another's markup by collecting it. A view is now a `view` of a claim of `{:html any}`, and one
-; placing another's markup reads it and repeats it, `... #{?row}`.
+; placing another's markup reads it and repeats it, `... (distinct ?row)`.
 
 ; The notebook's order: an entry for each block at a position. Its rows
 ; are the notebook's positional entries, so the page's order stands in the
@@ -599,7 +599,7 @@ concept:
 ; notebook, one for each position. A view is of one value a subject, and
 ; a block may stand at more than one position, so the entries are a
 ; repeat of the view of the notebook's order, which holds them.
-(claim :notebook/order :the xyz.tonk.notebook.view/order :as {:html any})
+(concept :notebook/order :the xyz.tonk.notebook.view/order :as {:html any})
 
 (view/html (?n :notebook/order ?order)
   (?n :notebook/title _)
@@ -610,7 +610,7 @@ concept:
 ; YAML 359-369.
 
 ; One block's row, its source on it.
-(claim :notebook/block-row :the xyz.tonk.notebook.view/block-row :as {:html any})
+(concept :notebook/block-row :the xyz.tonk.notebook.view/block-row :as {:html any})
 
 (view/html (?b :notebook/block-row ?row)
   (?b :block/notebook ?n :block/source ?s)
@@ -624,7 +624,7 @@ concept:
 
 ; One notebook: the element reads two hidden row sets, the order and the
 ; block rows. Wrapped in <notebook-save> so Cmd/Ctrl+S saves it.
-(claim :notebook/ui :the xyz.tonk.notebook.view/ui :as {:html any})
+(concept :notebook/ui :the xyz.tonk.notebook.view/ui :as {:html any})
 
 (view/html (?n :notebook/ui ?ui)
   (?n :notebook/title ?title)
@@ -638,12 +638,12 @@ concept:
                             :style "display: block;"}
              [:div {:class "notebook-data" :hidden true}
                ?order
-               [:div {:class "notebook-block-rows"} ... #{?row}]]]]))
+               [:div {:class "notebook-block-rows"} ... (distinct ?row)]]]]))
 
 ; YAML 343-356.
 
 ; One notebook's link in the index.
-(claim :notebook/index-item :the xyz.tonk.notebook.view/index-item :as {:html any})
+(concept :notebook/index-item :the xyz.tonk.notebook.view/index-item :as {:html any})
 
 (view/html (?n :notebook/index-item ?item)
   (?n :notebook/title ?title)
@@ -652,17 +652,17 @@ concept:
 
 ; Every notebook: one index, which stands empty when there is none. It is
 ; of no notebook, so its subject is the constant `tonk:notebook/directory`.
-(claim :notebook/directory :the xyz.tonk.notebook.view/directory :as {:html any})
+(concept :notebook/directory :the xyz.tonk.notebook.view/directory :as {:html any})
 
 (view/html (tonk:notebook/directory :notebook/directory ?directory)
   (?n :notebook/index-item {:html ?item})
-  (?directory = [:div {:class "notebook-index"} ... #{?item}]))
+  (?directory = [:div {:class "notebook-index"} ... (distinct ?item)]))
 
 ; GAP: read from another branch and space, `with="{branch}@{repo}"` on the
 ; nested display. A view placed reads this branch. YAML 434.
 
 ; The index route: the draft notebook and the directory.
-(claim :notebook/index-page :the xyz.tonk.notebook.view/index-page :as {:html any})
+(concept :notebook/index-page :the xyz.tonk.notebook.view/index-page :as {:html any})
 
 (view/html (?site :notebook/index-page ?page)
   (?site :site/repo ?repo :in :session)
@@ -684,7 +684,7 @@ concept:
 ; GAP: a placed view does not take what its caller's premises bind, so
 ; the page cannot give `notebook/ui` its route's branch and space: the
 ; markup is written out here, as the index page writes its own.
-(claim :notebook/page :the xyz.tonk.notebook.view/page :as {:html any})
+(concept :notebook/page :the xyz.tonk.notebook.view/page :as {:html any})
 
 (view/html (?site :notebook/page ?page)
   (?site :site/entity ?n :in :session)
@@ -703,4 +703,4 @@ concept:
                                 :style "display: block;"}
                  [:div {:class "notebook-data" :hidden true}
                    ?order
-                   [:div {:class "notebook-block-rows"} ... #{?row}]]]]]))
+                   [:div {:class "notebook-block-rows"} ... (distinct ?row)]]]]]))

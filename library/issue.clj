@@ -1,10 +1,10 @@
 ; issue: work items, from tonk's rust/tonk-core/assets/library/issue.yaml.
 
 ; Issue title
-(claim :issue/title :the io.gozala.issue/title :as text)
+(concept :issue/title :the io.gozala.issue/title :as text)
 
 ; Description of the issue
-(claim :issue/description :the io.gozala.issue/description :as text)
+(concept :issue/description :the io.gozala.issue/description :as text)
 
 ; Type of issue represented by an entity acting like a category.
 ; While it is open ended and you can have any kind of isues we recognize following ones
@@ -14,7 +14,7 @@
 ; :task    - Work item (tests, docs, refactoring)
 ; :epic    - Large feature with subtasks
 ; :chore   - Maintenance (dependencies, tooling)
-(claim :issue/type :the io.gozala.issue/type :as entity)
+(concept :issue/type :the io.gozala.issue/type :as entity)
 
 ; Priority for the issue as an entity we recognize following
 ;
@@ -23,7 +23,7 @@
 ; :medium   - Nice-to-have features, minor bugs
 ; :low      - Polish, optimization
 ; :backlog  - Future ideas
-(claim :issue/priority :the io.gozala.issue/priority :as entity)
+(concept :issue/priority :the io.gozala.issue/priority :as entity)
 
 ; Status of this issue we recognize following
 ;
@@ -31,16 +31,16 @@
 ; :fixed
 ; :progress
 ; :canceled
-(claim :issue/status :the io.gozala.issue/status :as entity)
+(concept :issue/status :the io.gozala.issue/status :as entity)
 
 ; Hard dependency. Another issue this blocks
-(claim :issue/blocks* :the io.gozala.issue/blocks :as entity)
+(concept :issue/blocks :the io.gozala.issue/blocks :as entity)
 
 ; Work items with priorities, types, labels, and dependencies
-(claim :issue/item :the io.gozala.issue/item
+(concept :issue/item :the io.gozala.issue/item
   :as {:title text :description text :type entity :priority entity :status entity})
-(assert (?issue :issue/item {:title ?title :description ?description :type ?type
-                             :priority ?priority :status ?status})
+(rule (deduce (?issue :issue/item {:title ?title :description ?description :type ?type
+                                   :priority ?priority :status ?status}))
   (?issue :issue/title ?title
           :issue/description ?description
           :issue/type ?type

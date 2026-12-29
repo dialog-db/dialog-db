@@ -19,8 +19,8 @@
 
 ; The tasks console (`/console/tasks`): the space repository and branch,
 ; picked off the site entity.
-(claim :tasks/console :the xyz.tonk.tasks/console :as {:repo text :branch text})
-(assert (?site :tasks/console {:repo ?repo :branch ?branch})
+(concept :tasks/console :the xyz.tonk.tasks/console :as {:repo text :branch text})
+(rule (deduce (?site :tasks/console {:repo ?repo :branch ?branch}))
   (?site :site/repo ?repo :in :session)
   (?site :site/branch ?branch :in :session))
 

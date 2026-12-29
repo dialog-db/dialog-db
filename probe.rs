@@ -17,6 +17,8 @@
 #![allow(deprecated, dead_code)]
 use anyhow::{Result, bail};
 use dialog_corpus::Value;
+use dialog_html::Html;
+use dialog_notation::view::policy::{Policies, UI};
 use dialog_notation::live::{Live, Standing};
 use dialog_notation::compiler::check;
 use dialog_notation::{Analyzer, Step, answer, stage};
@@ -32,6 +34,19 @@ use std::time::Instant;
 #[path = "../tests/support/spellings.rs"]
 mod spellings;
 use spellings::orders;
+
+/// The policies of tonk's pages: the hyphenated attributes its own elements
+/// take, as `listed.txt` lists them, an element and its attributes a line.
+fn policies() -> Result<Policies> {
+    let mut html = Html::default();
+    for line in include_str!("listed.txt").lines() {
+        let mut words = line.split_whitespace();
+        if let Some(element) = words.next() {
+            html = html.listing(element, words)?;
+        }
+    }
+    Ok(Policies::new().with(UI, html))
+}
 
 struct Replica {
     operator: Peer<VolatileSpace, Session>,
@@ -67,7 +82,7 @@ impl Replica {
             branch,
             other,
             stack,
-            analyzer: Analyzer::new()?,
+            analyzer: Analyzer::new()?.with_policies(policies()?),
             told: Vec::new(),
             kept: Vec::new(),
             next: 0,
@@ -198,7 +213,7 @@ impl Replica {
             .pull(Download::MinimalRanges)
             .perform(&self.operator)
             .await?;
-        let mut analyzer = Analyzer::new()?;
+        let mut analyzer = Analyzer::new()?.with_policies(policies()?);
         for text in &self.told {
             let checked = check(&analyzer, text);
             analyzer.applied(&checked);
@@ -236,7 +251,7 @@ impl Replica {
                     _ => {
                         let (define, read) = match form {
                             "deduce" => (
-                                format!("(deduce ({subject} :hh/o{at}* {value}) {body})"),
+                                format!("(rule (deduce ({subject} :hh/o{at}* {value})) {body})"),
                                 format!("(select (?s :hh/o{at}* ?vv))"),
                             ),
                             "map" => (
@@ -244,13 +259,13 @@ impl Replica {
                                 format!("(select (?s :hh/o{at}* ?vv))"),
                             ),
                             _ => (
-                                format!("(concept ({subject} :kk/c{at}* {{:v {value}}}) {body})"),
+                                format!("(concept :kk/c{at}* :the kk.k/c{at} :as {{:v {kind}}}) (rule (deduce ({subject} :kk/c{at}* {{:v {value}}})) {body})"),
                                 format!("(select (?s :kk/c{at}* {{:v ?vv}}))"),
                             ),
                         };
                         let claim = match form {
                             "concept" => String::new(),
-                            _ => format!("(claim (:hh/o{at}* {kind}) :hh.h/o{at}) "),
+                            _ => format!("(concept :hh/o{at}* :the hh.h/o{at} :as {kind}) "),
                         };
                         match self.run(&format!("{claim}{define}")).await {
                             Ok(_) => self.run(&read).await,

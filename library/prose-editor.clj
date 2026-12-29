@@ -7,17 +7,17 @@
 
 ; The document's content as the envelope: a header with the version, and the
 ; markdown under it.
-(claim :prose/content :the io.gozala.prose/content :as text)
+(concept :prose/content :the io.gozala.prose/content :as text)
 
 ; A prose document. YAML pins it to `tonk:prose`.
-(claim :tonk/prose :the xyz.tonk/prose :as {:content text})
-(assert (?this :tonk/prose {:content ?content})
+(concept :tonk/prose :the xyz.tonk/prose :as {:content text})
+(rule (deduce (?this :tonk/prose {:content ?content}))
   (?this :prose/content ?content))
 
 ; Edit a prose document.
 ;   :subject - The document being edited.
 ;   :content - The new content envelope.
-(claim :prose/edit :the xyz.tonk.prose/edit :as {:subject entity :content text})
+(concept :prose/edit :the xyz.tonk.prose/edit :as {:subject entity :content text})
 
 ; An edit is written to its document, in place of the last.
 (induce {:when   #{(_ :prose/edit! {:subject ?subject :content ?content})}
@@ -69,8 +69,8 @@
 
 ; The document as an editor. The content is the element's text, as a
 ; <textarea>'s is.
-; `auto-focus` is listed for `prose-editor` by the page (#2101).
-(claim :prose-view/ui :the xyz.tonk.prose.view/ui :as {:html any})
+; `auto-focus` is listed for `prose-editor` by the page (`listed.txt`).
+(concept :prose-view/ui :the xyz.tonk.prose.view/ui :as {:html any})
 
 (view/html (?this :prose-view/ui ?view)
   (?this :tonk/prose {:content ?content})
@@ -81,11 +81,11 @@
              ?content]))
 
 ; Every document.
-(claim :prose-view/directory :the xyz.tonk.prose.view/directory :as {:html any})
+(concept :prose-view/directory :the xyz.tonk.prose.view/directory :as {:html any})
 
 (view/html (tonk:prose :prose-view/directory ?view)
   (?document :prose-view/ui {:html ?editor})
-  (?view = [:div {:class "prose-directory"} ... #{[:div ?editor]}]))
+  (?view = [:div {:class "prose-directory"} ... (distinct [:div ?editor])]))
 
 ; One document to start with, its content bare markdown with no version.
 (assert (id:prose/doc :prose/content "# Hello

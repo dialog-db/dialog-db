@@ -6,7 +6,7 @@
 ; app puts in (compare/embed.py does so for the checks).
 
 ; What an element is found by, as core.clj has it.
-(claim :name/referent :the db.name/referent :as entity)
+(concept :name/referent :the db.name/referent :as entity)
 
 ; YAML 2329.
 (assert (id:hub-menu :name/referent tonk:element/hub-menu))

@@ -4,14 +4,14 @@
 ; `language/c`.
 
 ; The language's name, for people.
-(claim :language/name :the xyz.tonk.code-editor.language/name :as text)
+(concept :language/name :the xyz.tonk.code-editor.language/name :as text)
 
 ; A word a block names the language by, lower-cased. A language has several.
-(claim :language/word* :the xyz.tonk.code-editor.language/word :as text)
+(concept :language/word :the xyz.tonk.code-editor.language/word :as text)
 
 ; The pack, as JavaScript source: the text of `(shared) => LanguageSupport`,
 ; evaluated against the editor's own CodeMirror modules.
-(claim :language/source :the xyz.tonk.code-editor.language/source :as text)
+(concept :language/source :the xyz.tonk.code-editor.language/source :as text)
 
 (assert (tonk:code-editor/language/c :language/name "C"))
 (assert (tonk:code-editor/language/c :language/source "@include ./language/c.js"))

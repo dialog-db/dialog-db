@@ -7,14 +7,14 @@
 
 ; BEGIN GENERATED: languages
 ; The language's name, for people.
-(claim :language/name :the xyz.tonk.code-editor.language/name :as text)
+(concept :language/name :the xyz.tonk.code-editor.language/name :as text)
 
 ; A word a block names the language by, lower-cased. A language has several.
-(claim :language/word* :the xyz.tonk.code-editor.language/word :as text)
+(concept :language/word :the xyz.tonk.code-editor.language/word :as text)
 
 ; The pack, as JavaScript source: the text of `(shared) => LanguageSupport`,
 ; evaluated against the editor's own CodeMirror modules.
-(claim :language/source :the xyz.tonk.code-editor.language/source :as text)
+(concept :language/source :the xyz.tonk.code-editor.language/source :as text)
 
 (assert (tonk:code-editor/language/yaml :language/name "YAML"))
 (assert (tonk:code-editor/language/yaml :language/source "@include ./code-editor/language/yaml.js"))
@@ -170,8 +170,8 @@
 ; END GENERATED: languages
 
 ; A language <code-editor> highlights, a record for each of its words.
-(claim :code-editor/language :the xyz.tonk.code-editor/language :as {:name text :word text :source text})
-(assert (?this :code-editor/language* {:name ?name :word ?word :source ?source})
+(concept :code-editor/language :the xyz.tonk.code-editor/language :as {:name text :word text :source text})
+(rule (deduce (?this :code-editor/language* {:name ?name :word ?word :source ?source}))
   (?this :language/name ?name)
   (?this :language/word* ?word)
   (?this :language/source ?source))

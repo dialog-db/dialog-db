@@ -138,25 +138,25 @@ impl Random {
 }
 
 
-const LIBRARY: &str = "(claim :space/subject :the demo.space/subject :as entity)
-(claim :session/profile :the demo.session/profile :as entity)
-(claim :replica/subject :the demo.replica/subject :as entity)
-(claim :replica/profile :the demo.replica/profile :as entity)
-(claim :replica/status :the demo.replica/status :as entity)
-(claim :space/replicating :the demo.space/replicating :as boolean)
-(claim :space/case* :the demo.space/case :as {:rank natural :state entity})
-(claim :space/picked :the demo.space/picked :as {:rank natural :state entity})
-(claim :space/presence :the demo.space/presence :as [:seeding :replicating :replicated :remote])";
+const LIBRARY: &str = "(concept :space/subject :the demo.space/subject :as entity)
+(concept :session/profile :the demo.session/profile :as entity)
+(concept :replica/subject :the demo.replica/subject :as entity)
+(concept :replica/profile :the demo.replica/profile :as entity)
+(concept :replica/status :the demo.replica/status :as entity)
+(concept :space/replicating :the demo.space/replicating :as boolean)
+(concept :space/case :the demo.space/case :as {:rank natural :state entity})
+(concept :space/picked :the demo.space/picked :as {:rank natural :state entity})
+(concept :space/presence :the demo.space/presence :as [:seeding :replicating :replicated :remote])";
 const RULES: [&str; 6] = [
-    "(assert (?s :space/case* {:rank 0 :state :seeding}) (?s :space/subject ?u) (_ :session/profile ?p :in _)
+    "(rule (deduce (?s :space/case* {:rank 0 :state :seeding})) (?s :space/subject ?u) (_ :session/profile ?p :in _)
        (?r :replica/subject ?u) (?r :replica/profile ?p) (?r :replica/status :blank))",
-    "(assert (?s :space/case* {:rank 1 :state :replicating}) (?s :space/subject ?u) (_ :session/profile ?p :in _)
+    "(rule (deduce (?s :space/case* {:rank 1 :state :replicating})) (?s :space/subject ?u) (_ :session/profile ?p :in _)
        (?m :replica/subject ?u :in _) (?m :space/replicating true :in _))",
-    "(assert (?s :space/case* {:rank 2 :state :replicated}) (?s :space/subject ?u) (_ :session/profile ?p :in _)
+    "(rule (deduce (?s :space/case* {:rank 2 :state :replicated})) (?s :space/subject ?u) (_ :session/profile ?p :in _)
        (?r :replica/subject ?u) (?r :replica/profile ?p))",
-    "(assert (?s :space/case* {:rank 3 :state :remote}) (?s :space/subject ?u) (_ :session/profile ?p :in _))",
-    "(assert (?s :space/picked {:rank (min ?r) :state ?c}) (?s :space/case* {:rank ?r :state ?c}))",
-    "(assert (?s :space/presence ?c) (?s :space/picked {:state ([:seeding :replicating :replicated :remote] ?c)}))",
+    "(rule (deduce (?s :space/case* {:rank 3 :state :remote})) (?s :space/subject ?u) (_ :session/profile ?p :in _))",
+    "(rule (deduce (?s :space/picked {:rank (min ?r) :state ?c})) (?s :space/case* {:rank ?r :state ?c}))",
+    "(rule (deduce (?s :space/presence ?c)) (?s :space/picked {:state ([:seeding :replicating :replicated :remote] ?c)}))",
 ];
 const READ: &str = "(select (?s :space/presence ?c))";
 const CASES: [&str; 4] = ["seeding", "replicating", "replicated", "remote"];
