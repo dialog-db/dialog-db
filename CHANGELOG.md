@@ -16146,7 +16146,8 @@ Why: data must not break a working replica.
 
 ### A decimal concluded from two reads of one number is one that both give
 
-For [#2374](https://github.com/dialog-db/dialog-db/issues/2374).
+[#2440](https://github.com/dialog-db/dialog-db/pull/2440), for
+[#2374](https://github.com/dialog-db/dialog-db/issues/2374).
 
 A rule may read one variable as an `integer:8` and as any number, and conclude
 it into a `decimal:`. Where the facts hold `4.5` and `4.5`, the first read gives
