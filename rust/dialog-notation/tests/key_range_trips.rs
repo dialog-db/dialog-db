@@ -11,7 +11,8 @@ use anyhow::{Context as _, Result, ensure};
 use dialog_capability::Provider;
 use dialog_common::helpers::entropy;
 use dialog_corpus::{
-    Cardinality, Changes, Entity, FetchBudget, Speculation, Statement as _, Update as _, Value,
+    Cardinality, Changes, Entity, FetchBudget, Relation, Selector, Speculation, Statement as _,
+    Update as _, Value,
 };
 use dialog_effects::credential::prelude::*;
 use dialog_effects::storage::{Directory, Location};
@@ -19,14 +20,17 @@ use dialog_notation::syntax_rules::StoredRules;
 use dialog_notation::{Analyzer, answer, apply, check};
 use dialog_peer::helpers::{Seed, unique_name};
 use dialog_peer::{Peer, Session};
+use dialog_query::rule::statement::RuleFact;
 use dialog_remote_fs::{FsAddress, simulation};
 use dialog_repository::{
-    Download, LayerDeclaration, LayerType, Repository, RepositoryExt as _, SiteAddress, contact,
+    Branch, CommitError, Download, LayerDeclaration, LayerType, Repository, RepositoryExt as _,
+    SiteAddress, contact,
 };
 use dialog_storage::provider::FileSystem;
 use dialog_storage::provider::storage::VolatileSpace;
 use dialog_storage::resource::Resource as _;
 use dialog_varsig::{Did, Principal as _};
+use futures_util::{StreamExt as _, TryStreamExt as _};
 
 /// The entries of each log, over every layer.
 const ENTRIES: usize = 6_000;
@@ -198,6 +202,18 @@ fn crowded(name: &str) -> bool {
 /// and `pages` pages that each name a list by `:q/log`. The name of every
 /// entry and of every such page holds `content`.
 async fn site(layers: usize, pages: usize, content: &str) -> Result<Site> {
+    site_with(layers, pages, content, "", true).await
+}
+
+/// The same with the rules of `more` beside those of the windows. Where they
+/// are not `formed`, no rule says which form it came of.
+async fn site_with(
+    layers: usize,
+    pages: usize,
+    content: &str,
+    more: &str,
+    formed: bool,
+) -> Result<Site> {
     let seed = Seed::new(1_380 + layers as u64);
     let _entropy: entropy::Seeded = seed.entropy();
     let (operator, profile) = seed.session_with_peer().await;
@@ -251,9 +267,13 @@ async fn site(layers: usize, pages: usize, content: &str) -> Result<Site> {
                       :p/from \"n1003000\" :p/to \"n1003050\"))\n"
         ));
     }
+    document.push_str(more);
     let checked = check(&author, &upstream, &document, &operator).await?;
     assert_eq!(checked.refusals().next(), None);
     apply(&mut author, &upstream, &checked, &operator).await?;
+    if !formed {
+        forget_forms(&upstream, &operator).await?;
+    }
     let mut own = Changes::new();
     for at in 1..layers {
         LayerDeclaration::new(layer(at)?, LayerType::Branch).assert(&mut own);
@@ -293,6 +313,28 @@ async fn site(layers: usize, pages: usize, content: &str) -> Result<Site> {
         repository,
         operator,
     })
+}
+
+/// Take what says which form each rule of `branch` came of.
+async fn forget_forms(branch: &Branch, operator: &Operator) -> Result<()> {
+    let the: Relation = "dialog.source/form".parse()?;
+    let forms = branch.claims().select(Selector::new().the(the.clone()));
+    let forms = forms.perform(operator).await?;
+    let forms: Vec<_> = forms.map(|form| form?.to_owned()).try_collect().await?;
+    ensure!(!forms.is_empty(), "every rule of a document has one");
+    let forget = branch.transact(|transaction| {
+        let gone = forms.iter().fold(transaction, |gone, form| {
+            gone.retract(RuleFact {
+                the: the.clone(),
+                of: form.of.clone(),
+                is: form.is.clone(),
+            })
+        });
+        async move { Ok::<_, CommitError>(gone) }
+    });
+    forget.perform(operator).await?;
+    branch.refresh(operator).await?;
+    Ok(())
 }
 
 /// What a read costs: the round trips it waits for one after another, the
@@ -562,4 +604,48 @@ async fn it_waits_for_a_window_alone_of_any_content_in_one_layer() -> Result<()>
 #[tokio::test(start_paused = true)]
 async fn it_waits_for_a_window_alone_of_any_content_in_three_layers() -> Result<()> {
     reads_any_content(3).await
+}
+
+/// What a rule stores beside its body, `dialog.source/form` here, costs the
+/// reads of a replica that holds nothing no more than the entries it is.
+///
+/// An entry ends a block by what it is, so any one branch takes a trip more or
+/// less by luck where its rules hold a fact more. So the trips of twenty
+/// branches are held, each with rules of its own, beside the trips of the same
+/// twenty without the facts. Of 120 such branches 19 took other trips with the
+/// facts, 13 of them more. One trip more in each read would be about a sixth
+/// more, and the limit is a thirtieth.
+#[tokio::test(start_paused = true)]
+async fn it_waits_no_longer_for_which_form_a_rule_came_of() -> Result<()> {
+    let _counted = simulation::counting().await;
+    let mut sums = [(0, 0); 2];
+    for rules in (5..=100).step_by(5) {
+        let more: String = (0..rules)
+            .map(|at| match at % 2 {
+                0 => format!("(rule (deduce (?m :app.z/x{rules}-{at} ?v)) (?m :m/text ?v))\n"),
+                _ => format!(
+                    "(concept :z/in{rules}-{at} :the app.z/in{rules}-{at} :as text)
+                     (concept :z/x{rules}-{at} :the app.z/x{rules}-{at} :as text)
+                     (rule (?m :z/in{rules}-{at} ?v) (unless (?m :z/x{rules}-{at} ?v))
+                       (assert (?m :z/x{rules}-{at} ?v)))\n"
+                ),
+            })
+            .collect();
+        for (sum, formed) in sums.iter_mut().zip([true, false]) {
+            let site = site_with(1, ENTRIES, &format!("{rules}-"), &more, formed).await?;
+            for (at, (name, _)) in WINDOWS.iter().enumerate() {
+                let [cold, _] = cost(&site, 1, at, false, false)
+                    .await
+                    .with_context(|| format!("{name} beside {rules} rules, {formed}"))?;
+                sum.0 += cold.trips;
+                sum.1 += cold.requests;
+            }
+        }
+    }
+    let [(trips, requests), without] = sums;
+    assert!(
+        trips * 30 <= without.0 * 31 && requests * 30 <= without.1 * 31,
+        "{trips} trips and {requests} requests, and without the facts {without:?}"
+    );
+    Ok(())
 }
