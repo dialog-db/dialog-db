@@ -549,7 +549,7 @@ impl TypeEnv {
             .named_vars()
             .map(|(name, var)| (name.clone(), *var))
             .collect();
-        let mut concluded = Self::concluded_apart(premises, head, decimals);
+        let mut concluded = Self::concluded_apart(premises, head, required, decimals);
         for (field, declared) in head {
             let Some(var) = named.get(field) else {
                 continue;
@@ -1729,10 +1729,12 @@ impl TypeEnv {
     fn concluded_apart(
         premises: &[Premise],
         head: &[(String, Kind)],
+        required: &dyn Fn(&str) -> bool,
         decimals: bool,
     ) -> BTreeMap<String, Kind> {
         let mut concluded: BTreeMap<String, Kind> = BTreeMap::new();
-        let making = Self::made_for(premises, head);
+        let concludes = |name: &str| required(name) || head.iter().any(|(field, _)| field == name);
+        let making = Self::made_for(premises, &concludes);
         let mut giving = Cow::Borrowed(premises);
         if !making.is_empty() {
             let mut at = 0..;
@@ -1797,13 +1799,15 @@ impl TypeEnv {
         concluded
     }
 
-    /// The records and lists that `premises` make for `head` alone, each by its
-    /// place among them, its variable and what it is made of: an equality with a
-    /// pattern of a variable of the head that no other premise names. A number
-    /// in the pattern is concluded, not read.
+    /// The records and lists that `premises` make for the head alone, each by
+    /// its place among them, its variable and what it is made of: an equality
+    /// with a pattern of a variable that the head `concludes` and no other
+    /// premise names. A number in the pattern is concluded, not read. A write
+    /// that holds a pattern declares no type of its variable: the pattern has
+    /// them.
     fn made_for<'a>(
         premises: &'a [Premise],
-        head: &[(String, Kind)],
+        concludes: &dyn Fn(&str) -> bool,
     ) -> Vec<(usize, &'a str, &'a Pattern)> {
         let made = |at: usize| {
             let Premise::Assert(Proposition::Constraint(Constraint::Equality(tie))) = &premises[at]
@@ -1811,7 +1815,7 @@ impl TypeEnv {
                 return None;
             };
             let name = tie.this.as_term()?.name()?;
-            if !tie.is.is_composite() || !head.iter().any(|(field, _)| field == name) {
+            if !tie.is.is_composite() || !concludes(name) {
                 return None;
             }
             let mut others = (premises.iter().enumerate()).filter(|(other, _)| *other != at);
