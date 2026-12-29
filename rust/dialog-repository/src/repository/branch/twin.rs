@@ -358,12 +358,17 @@ impl Verdict {
         }
     }
 
-    /// `head` was met without a claim being compared: its signature tells how
-    /// far its own writer has written, and nothing of the others.
-    pub(super) fn met(head: &Revision) -> Self {
-        let own = head.own_watermark().map(|own| (head.origin(), own));
+    /// `theirs` was met where `ours` stood, and no claim was compared. The
+    /// signature of each tells how far its own writer has written, and nothing
+    /// of the others.
+    pub(super) fn met(theirs: &Revision, ours: Option<&Revision>) -> Self {
+        let mut written = Context::new();
+        for head in [Some(theirs), ours].into_iter().flatten() {
+            let own = head.own_watermark().map(|own| (head.origin(), own));
+            written.merge(&own.into_iter().collect());
+        }
         Self {
-            checked: own.map(|own| [own].into_iter().collect()),
+            checked: Some(written),
             ..Self::default()
         }
     }

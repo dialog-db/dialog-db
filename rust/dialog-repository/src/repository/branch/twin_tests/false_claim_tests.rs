@@ -431,3 +431,39 @@ async fn it_checks_the_claims_of_many_writers_in_the_round_trips_of_a_merge() ->
     }
     Ok(())
 }
+
+/// A pull that meets a commit of this replica's own again, after it followed a
+/// peer that built on it, knows that it was made. It reads no node, though the
+/// tree it stands at now is one it holds little of.
+#[dialog_common::test]
+async fn it_meets_its_own_commit_again_without_a_read() -> Result<()> {
+    let world = World::seeded(1890, 2).await?;
+    let ann = world.replica("ann", volatile().await?).await?;
+    let bob = world.replica("bob", volatile().await?).await?;
+    let notes: Vec<_> = (0..1_000)
+        .map(|at| note(&format!("{at}-{}", "x".repeat(150))))
+        .collect::<Result<_>>()?;
+    let commit = bob.branch.commit(stream::iter(notes));
+    commit.perform(&bob.session).await?;
+    bob.push(0).await?;
+    ann.pull(0).await?;
+    ann.write("ann").await?;
+    ann.push(0).await?;
+    bob.pull(0).await?;
+    let more: Vec<_> = (0..1_000)
+        .map(|at| note(&format!("{at}-{}", "y".repeat(150))))
+        .collect::<Result<_>>()?;
+    let commit = bob.branch.commit(stream::iter(more)).canonicalize();
+    commit.perform(&bob.session).await?;
+    bob.push(1).await?;
+    ann.pull(1).await?;
+
+    let env = Counting::new(ann.session.clone());
+    let pull = ann.branch.pull(Download::MinimalRanges);
+    let pull = pull.from(&ann.remotes[0]).perform(&env);
+    let (pulled, trips) = env.rounds(Order::Together, pull).await;
+    pulled?;
+    assert_eq!(trips.len(), 0, "the reads of each trip: {trips:?}");
+    assert_eq!(ann.branch.claims_set_aside(), vec![]);
+    Ok(())
+}
