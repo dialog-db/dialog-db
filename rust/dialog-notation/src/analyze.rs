@@ -608,8 +608,8 @@ fn writes(rule: &Syntax) -> bool {
 }
 
 /// Which form of a document last invokes a command on each entity. It is
-/// read up to a tree only as a repeat is met, so a document that repeats
-/// nothing pays nothing for it.
+/// read up to a tree only as a repeated command is met, so a document that
+/// repeats none pays nothing for it.
 #[derive(Default)]
 struct Invoked {
     /// How many trees it has read.
@@ -627,13 +627,17 @@ impl Invoked {
     /// member of a record and under a key of a collection, and a command
     /// invoked once more than it need be changes no answer.
     fn replaced(&mut self, trees: &[Syntax], first: usize) -> bool {
+        let entities = invoked_on(&trees[first]);
+        if entities.is_empty() {
+            return false;
+        }
         for (at, tree) in trees.iter().enumerate().skip(self.read) {
             for entity in invoked_on(tree) {
                 self.last.insert(entity, at);
             }
         }
         self.read = trees.len();
-        invoked_on(&trees[first]).iter().any(|entity| {
+        entities.iter().any(|entity| {
             self.last
                 .get(entity)
                 .is_some_and(|last| trees[*last] != trees[first])
