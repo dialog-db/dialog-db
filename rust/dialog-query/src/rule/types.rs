@@ -42,13 +42,16 @@ use crate::type_system::unifier::{Context, Type as Inferred, UnifyError, VarId, 
 use crate::type_system::{Among, Primitive};
 use crate::types::Any;
 use std::borrow::Cow;
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::slice::from_ref;
 use std::sync::Arc;
 
 mod read;
+mod source;
 
 use read::read_members;
+pub use source::Source;
 
 /// One narrowing step recorded during inference: `premise`
 /// constrained `variable` to `to` (from `from`, or from nothing on
@@ -59,8 +62,8 @@ use read::read_members;
 pub struct Narrowing {
     /// The variable whose kind changed.
     pub variable: String,
-    /// Display form of the premise that narrowed it.
-    pub premise: String,
+    /// The premise that narrowed it.
+    pub premise: Source,
     /// The kind before this premise; `None` on first contribution.
     pub from: Option<Kind>,
     /// The kind after this premise.
@@ -84,8 +87,8 @@ struct Ties {
 /// does ([`TypeEnv::settle_schemes`]), so what it says does not follow the
 /// order the premises are written in.
 struct Scheme {
-    /// The formula, as the narrowing it causes is explained.
-    premise: String,
+    /// The formula, which the narrowing it causes is explained by.
+    premise: Source,
     /// The types the scheme ranges over.
     bound: Primitive,
     /// The variables the formula is computed of.
@@ -319,7 +322,7 @@ impl TypeEnv {
         // The first premise to declare each variable optional (a
         // slot whose content type admits `Nothing`) — the lint's
         // evidence of *declared* optionality.
-        let mut widened: Vec<(String, String)> = Vec::new();
+        let mut widened: Vec<(String, Source)> = Vec::new();
         // The formulas over a number type of their operands' own, settled
         // once every premise has contributed (see [`Self::settle_schemes`]).
         let mut schemes: Vec<Scheme> = Vec::new();
@@ -427,7 +430,7 @@ impl TypeEnv {
                     && Self::set_equal(premise).is_none()
                     && !widened.iter().any(|(name, _)| name == var_name)
                 {
-                    widened.push((var_name.to_string(), premise.to_string()));
+                    widened.push((var_name.to_string(), Source::from(premise)));
                 }
                 let var = ctx.var_for_name(var_name);
                 if Self::reads_facts(proposition)
@@ -609,7 +612,7 @@ impl TypeEnv {
             let narrowed = Self::resolve(&ctx, *var);
             narrowings.push(Narrowing {
                 variable: field.clone(),
-                premise: format!("head field {field}"),
+                premise: Source::Head(field.clone()),
                 from: current.get(field).cloned(),
                 to: narrowed.clone(),
             });
@@ -664,10 +667,10 @@ impl TypeEnv {
             let required_by = narrowings
                 .iter()
                 .find(|step| step.variable == variable && !step.to.is_optional())
-                .map(|step| step.premise.clone());
+                .map(|step| step.premise.to_string());
             dead_optionality.push(DeadOptionality {
                 variable,
-                declared_in,
+                declared_in: declared_in.to_string(),
                 required_by,
             });
         }
@@ -1161,7 +1164,7 @@ impl TypeEnv {
             .collect();
         names.sort_by(|(a, _), (b, _)| a.cmp(b));
         loop {
-            let mut found: HashMap<VarId, (Kind, &str)> = HashMap::new();
+            let mut found: HashMap<VarId, (Kind, &Source)> = HashMap::new();
             let open: HashSet<VarId> = waiting
                 .iter()
                 .filter(|(value, read)| {
@@ -1180,7 +1183,7 @@ impl TypeEnv {
                         // Two that hold nothing in common are refused by
                         // the check of the schemes.
                         Some((met, by)) => (met.meet_values(&kind).unwrap_or(met.clone()), *by),
-                        None => (kind, scheme.premise.as_str()),
+                        None => (kind, &scheme.premise),
                     };
                     found.insert(var, met);
                 }
@@ -1211,7 +1214,7 @@ impl TypeEnv {
                 let to = Self::resolve(ctx, *var);
                 narrowings.push(Narrowing {
                     variable: name.clone(),
-                    premise: premise.to_string(),
+                    premise: premise.clone(),
                     from: current.insert(name.clone(), to.clone()),
                     to,
                 });
@@ -2325,6 +2328,7 @@ impl TypeEnv {
         current: &mut HashMap<String, Kind>,
         narrowings: &mut Vec<Narrowing>,
     ) {
+        let source = OnceCell::new();
         ctx.each_moved(|ctx, name, var_id| {
             let kind = Self::resolve(ctx, var_id);
             let previous = current.get(name);
@@ -2333,7 +2337,7 @@ impl TypeEnv {
             }
             narrowings.push(Narrowing {
                 variable: name.to_string(),
-                premise: premise.to_string(),
+                premise: source.get_or_init(|| Source::from(premise)).clone(),
                 from: previous.cloned(),
                 to: kind.clone(),
             });
@@ -2374,7 +2378,7 @@ impl TypeEnv {
             let var = param.name().map(|name| ctx.var_for_name(name));
             if let Some(label) = cell.scheme_label() {
                 let scheme = labeled.entry(label.to_string()).or_insert_with(|| Scheme {
-                    premise: premise.to_string(),
+                    premise: Source::from(premise),
                     bound: Primitive::NUMERIC,
                     operands: Vec::new(),
                     results: Vec::new(),
@@ -2732,7 +2736,7 @@ mod tests {
             "the predicate's step records the narrowed kind"
         );
         assert_eq!(
-            steps[1].premise,
+            steps[1].premise.to_string(),
             predicate.to_string(),
             "the step names the premise that narrowed"
         );
