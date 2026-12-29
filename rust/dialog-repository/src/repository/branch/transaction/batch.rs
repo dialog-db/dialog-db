@@ -2535,6 +2535,7 @@ where
         amend,
         told: asked.is_some().then_some(&mut told),
         rebuild: None,
+        keeps_level: false,
         entry: names.filter(|_| writes).map(|names| Before {
             names,
             owing: owing.clone(),

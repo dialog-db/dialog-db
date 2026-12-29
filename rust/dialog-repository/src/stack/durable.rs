@@ -2297,6 +2297,7 @@ impl DurableLayer {
             amend: None,
             told,
             rebuild: None,
+            keeps_level: false,
             entry: None,
         }
         .perform(env, |_, issuer| {

@@ -864,6 +864,43 @@ while in another, and the two kinds of rule had two words that said nothing of w
 they share. Now `assert` always stores, and what a rule concludes says which kind it
 is.
 
+### A space an earlier release uses goes on opening there once this one makes a branch in it
+
+[#2421](https://github.com/dialog-db/dialog-db/pull/2421), for
+[#2401](https://github.com/dialog-db/dialog-db/issues/2401)
+
+A space lists its branches on this device in a branch of its own, `meta`. Every
+head this release writes is marked with format level 1, which 0.5.1 does not
+read. So once this release made, deleted or switched to a branch, or set an
+upstream, 0.5.1 could not open the space at all, `main` included, though
+nothing in `main` had changed. The list now stays at level 0.
+
+What this changes for you:
+
+- You can make a branch in a space 0.5.1 uses, convert and write that branch
+  with this release, and go on using the other branches with 0.5.1.
+- A branch this release has written to is still at level 1. 0.5.1 refuses that
+  branch with `NewerFormat`, and goes on opening the others of the space.
+- That holds while this release opens a space 0.5.1 made. Making a new space,
+  saving a delegation and adding a contact write the peer's own state, which
+  still moves to level 1, and then 0.5.1 opens no space of that peer
+  ([#2445](https://github.com/dialog-db/dialog-db/issues/2445)). Use a peer of its
+  own for a trial.
+- Switching to an entity that is no branch's identity is refused, with
+  `BranchError::NotABranch`. It was recorded. `registry::switch` returns a
+  `SwitchError`.
+
+Why: the list holds names and entities, which both releases read alike. Trying
+the conversion on a new branch of a space should not take the space away from
+the release in use.
+
+#### Compatibility and migration
+
+- `meta` is written at level 0 where it is at level 0 or has no head yet. One
+  that is past it stays there: 0.5.1 cannot open a space whose list an earlier
+  build of this release wrote to.
+- Nothing stored is rewritten, and no other branch is marked differently.
+
 ### Breaking: a definition is uninstalled, and `retract` takes facts alone
 
 [#2208](https://github.com/dialog-db/dialog-db/pull/2208), for [#1774](https://github.com/dialog-db/dialog-db/issues/1774).
