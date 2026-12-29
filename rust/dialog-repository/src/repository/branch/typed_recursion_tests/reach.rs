@@ -120,7 +120,9 @@ async fn costs<S: PeerSpace>(
             0 => assert!(kept.is_none(), "a commit of facts asks about no rule"),
             1 => assert_eq!(kept, Some(1), "no rule held is read"),
             2 => assert_eq!(kept, Some(6), "the chain is read, and no other rule"),
-            _ => assert_eq!(kept, Some(2), "a read of any relation reaches no rule"),
+            // The rule of any relation is a body no rule is read from, so what
+            // the relation it is of reaches is the rule written alone.
+            _ => assert_eq!(kept, Some(1), "no rule is reached through it"),
         }
         fetched.push(Fetched::of(&env, &rounds));
         if act == 2 {

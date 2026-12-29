@@ -728,8 +728,14 @@ async fn layered_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<
                     .collect()
             };
             let rule = compile(concluding(with(written())))?;
-            let expected = over_two_layers(session, peer, rule).await?;
-            assert!(!expected.is_empty(), "{name}, {layer}");
+            let installed = over_two_layers(session, peer, rule.clone()).await?;
+            let expected = over_two_layers(session, peer, rule.laid()).await?;
+            if installed != expected {
+                failed.push(format!(
+                    "{name}, {layer}: laid {expected:?}, not {installed:?}"
+                ));
+            }
+            assert!(!installed.is_empty(), "{name}, {layer}");
             for (at, when) in orders(&with(var("r"))).into_iter().enumerate() {
                 let rows = over_two_layers(session, peer, compile(concluding(when))?).await;
                 if !matches!(&rows, Ok(rows) if *rows == expected) {
@@ -750,7 +756,7 @@ async fn layered_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<
         let mut expected = Vec::new();
         for the in ["x/n", "x/s", "x/which"] {
             let rule = compile(concluding(with(json!({ "symbol:": the }))))?;
-            expected.extend(over_two_layers(session, peer, rule).await?);
+            expected.extend(over_two_layers(session, peer, rule.laid()).await?);
         }
         expected.sort();
         for (at, when) in orders(&with(var("r"))).into_iter().enumerate() {

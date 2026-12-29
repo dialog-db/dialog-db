@@ -167,7 +167,10 @@ async fn any_relation_scenario<S: PeerSpace>(
         if name == "any-first" {
             assert_never_held(&branch, operator, &any).await?;
         }
-        assert!(cleared(&branch, operator, &[&text]).await?, "{name}");
+        let cleared = cleared(&branch, operator, &[&text]).await?;
+        // A body the branch cannot read may be of any rule, so the graph
+        // clears no commit beside one, and the program judges it.
+        assert_eq!(cleared, name == "any-last", "{name}");
         if name == "any-last" {
             assert_never_held(&branch, operator, &any).await?;
         }

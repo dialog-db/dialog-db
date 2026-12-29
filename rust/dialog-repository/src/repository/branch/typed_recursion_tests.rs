@@ -36,7 +36,7 @@ use dialog_query::{
     the,
 };
 
-use super::unsaid::{assert_never_held, compiled, folding, laying};
+use super::unsaid::{assert_never_held, compiled, folding, laying, unsaid};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::helpers::filesystem_session_with_peer;
 use crate::helpers::{arrive, test_repo};
