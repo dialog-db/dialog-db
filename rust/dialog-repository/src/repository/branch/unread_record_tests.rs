@@ -44,6 +44,8 @@ enum Trouble {
     Unsigned,
     /// Its bytes are no record's.
     Undecodable,
+    /// It has a field that only another release would write.
+    OtherRelease,
 }
 
 async fn write<S: PeerSpace>(
@@ -117,13 +119,14 @@ async fn trouble<S: PeerSpace>(
             record.signature = vec![0; record.signature.len()];
             record.entries(&manifest)?.entries
         }
-        Trouble::Undecodable => {
-            let mut entries = undecodable(
-                &record.to_fact(&version)?,
-                b"authority",
-                b"authoritx",
-                &version,
-            )?;
+        Trouble::Undecodable | Trouble::OtherRelease => {
+            // The name of a field: no text at all, or one nobody knows.
+            let name = match trouble {
+                Trouble::Undecodable => b"authorit\x80",
+                _ => b"authoritx",
+            };
+            let mut entries =
+                undecodable(&record.to_fact(&version)?, b"authority", name, &version)?;
             // A record is kept in the first two of the three orderings.
             entries.truncate(2);
             entries
@@ -164,6 +167,8 @@ where
         (Trouble::Unsigned, Download::QueriedRanges),
         (Trouble::Undecodable, Download::MinimalRanges),
         (Trouble::Undecodable, Download::QueriedRanges),
+        (Trouble::OtherRelease, Download::MinimalRanges),
+        (Trouble::OtherRelease, Download::QueriedRanges),
     ] {
         let case = format!("{kind:?} {download:?}");
         let (operator, profile) = peers().await?;
@@ -238,6 +243,10 @@ where
             }
             Trouble::Undecodable => {
                 let refused = matches!(read, Err(DialogCorpusError::InvalidValue(_)));
+                assert!(refused, "{case}: {read:?}");
+            }
+            Trouble::OtherRelease => {
+                let refused = matches!(read, Err(DialogCorpusError::OtherRelease(_)));
                 assert!(refused, "{case}: {read:?}");
             }
         }

@@ -32,11 +32,12 @@ use dialog_peer::helpers::test_session_with_peer;
 use dialog_peer::{Peer, PeerSpace, Session};
 use dialog_query::concept::query::ConceptQuery;
 use dialog_query::query::Output as _;
-use dialog_query::rule::InductiveRuleDescriptor;
+use dialog_query::rule::{InduceDescriptor, InductiveRuleDescriptor};
 use dialog_query::{
     AttributeStatement, Cardinality, DeductiveRule, InductiveRule, Parameters, Term,
 };
 use futures_util::TryStreamExt as _;
+use serde_json::{Value as Json, json};
 use std::fmt::Debug;
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -531,4 +532,88 @@ async fn it_sets_aside_what_a_peer_wrote_of_a_name_the_engine_keeps_on_a_filesys
     let root = tempfile::tempdir()?;
     let (session, peer) = filesystem_session_with_peer(root.path()).await?;
     peer_scenario(&session, &peer).await
+}
+
+/// The effect that writes the text `?v` as the entry `key` of the collection
+/// `domain`, into `layer` where one is named, of everything `doc/title` and
+/// `doc/key` say `?v` and `?k` of.
+fn entering(what: &str, domain: &str, key: &Json, layer: Option<&str>) -> Result<InductiveRule> {
+    let mut attribute = json!({
+        "the": { "domain": domain, "keyed": "dictionary" }, "as": "text:", "cardinality": "many"
+    });
+    if let Some(layer) = layer {
+        attribute["in"] = json!(layer);
+    }
+    let var = |name: &str| json!({ "?": { "name": name } });
+    let descriptor: InduceDescriptor = serde_json::from_value(json!({
+        "induce": { what: [
+            { "attribute": attribute, "of": var("this"), "is": var("v"), "key": key }
+        ] },
+        "when": [{
+            "assert": { "with": {
+                "v": { "the": "doc/title", "as": "text:" },
+                "k": { "the": "doc/key", "as": "text:" }
+            } },
+            "where": { "this": var("this"), "v": var("v"), "k": var("k") }
+        }]
+    }))?;
+    Ok(descriptor.compile()?)
+}
+
+/// A rule writing an entry of a collection under `dialog.` is refused at the
+/// commit as one writing a relation there is, whether the entry is named or
+/// bound by the body, asserted or retracted, and nothing lands. What a rule
+/// may write is taken: the entry that is a declaration, a page's parameter,
+/// a channel's dispatch, and a collection of the application's own.
+async fn entry_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
+    let repo = test_repo(session, peer).await;
+    let branch = repo.branch("main").open().perform(session).await?;
+    let (bound, named) = (json!({ "?": { "name": "k" } }), json!("y"));
+    let commit = async |rule: InductiveRule| {
+        let transaction = branch.transaction().assert(rule);
+        transaction.commit().publish().perform(session).await
+    };
+    let start = branch.revision();
+    for what in ["assert", "retract"] {
+        for (key, said) in [(&bound, "dialog.db/_"), (&named, "dialog.db/y")] {
+            for layer in [None, Some("memory:"), Some("session:"), Some("memory:b")] {
+                let refused = commit(entering(what, "dialog.db", key, layer)?).await;
+                assert!(
+                    reserved(&refused, said),
+                    "{what} {said} {layer:?}: {refused:?}"
+                );
+                assert_eq!(branch.revision(), start, "{what} {said} {layer:?}");
+            }
+        }
+    }
+    let kind = json!("type");
+    for (domain, key, layer) in [
+        ("dialog.layer", &kind, None),
+        ("dialog.site.param", &bound, None),
+        ("dialog.db", &bound, Some("channel:")),
+        ("demo.db", &bound, None),
+    ] {
+        let taken = commit(entering("assert", domain, key, layer)?).await;
+        assert!(taken.is_ok(), "{domain} {key} {layer:?}: {taken:?}");
+    }
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_refuses_an_effect_that_writes_an_entry_the_engine_keeps_on_a_volatile_branch()
+-> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    entry_scenario(&session, &peer).await
+}
+
+/// Native only: the filesystem provider is the native one. The web run of
+/// `it_refuses_an_effect_that_writes_an_entry_the_engine_keeps_on_a_volatile_branch`
+/// pins the same there.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_refuses_an_effect_that_writes_an_entry_the_engine_keeps_on_a_filesystem_branch()
+-> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+    entry_scenario(&session, &peer).await
 }

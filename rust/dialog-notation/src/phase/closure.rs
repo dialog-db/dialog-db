@@ -10,9 +10,11 @@
 //! row, not a binding of it; and a variable only an optional field binds
 //! is never tied, so an equality does not make it required.
 
+use std::cell::LazyCell;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::Error;
+use crate::phase::place::Places;
 use crate::primitive::{FOLDS, LIST, OPTIONAL, QUASIQUOTE, QUOTE};
 use crate::syntax::{Parameters, Syntax};
 use crate::view::shape::spread::{Gather, is_rows, parts};
@@ -201,9 +203,6 @@ fn closed_keeping(
     let mut order: Vec<String> = Vec::new();
     head.variables(&mut order);
     let in_head: BTreeSet<String> = order.iter().cloned().collect();
-    for premise in body {
-        premise.variables(&mut order);
-    }
     let layers: BTreeSet<String> = body
         .iter()
         .filter_map(|premise| match premise {
@@ -250,6 +249,18 @@ fn closed_keeping(
             found.into_iter().map(|(name, _)| name).collect()
         })
         .collect();
+    if classes.parent.len() > 1 {
+        // The body's own variables by where they stand in it, so that which
+        // of those tied stands for the others does not follow the order the
+        // premises are written in.
+        let mut own = Vec::new();
+        for premise in body {
+            premise.variables(&mut own);
+        }
+        let places = Places::of(body);
+        own.sort_by_cached_key(|name| places.of_variable(name));
+        order.extend(own);
+    }
     let tied = classes.members(&order);
     fits(&tied, &classes, body)?;
     // A row a head repeats is told by a variable it is of, so one whose every
@@ -547,7 +558,7 @@ fn tie(body: &[Syntax], optional: &BTreeSet<String>) -> Result<(Classes, Vec<boo
         }
         consumed[at] = true;
     }
-    classes.settle()?;
+    classes.settle(body)?;
     Ok((classes, consumed))
 }
 
@@ -608,43 +619,10 @@ fn clash(a: &Syntax, b: &Syntax) -> bool {
 }
 
 /// Whether `a` and `b`, two numbers, are one number, whichever of
-/// natural, integer or float each was written as; `None` where either
-/// is no number.
+/// natural, integer, float or decimal each was written as; `None` where
+/// either is no number.
 fn one_number(a: &dialog_corpus::Value, b: &dialog_corpus::Value) -> Option<bool> {
-    use dialog_corpus::Value;
-    /// A number as the whole number it is, below zero or not, or as a
-    /// float where it is no whole number.
-    #[derive(PartialEq)]
-    enum Number {
-        Below(i128),
-        Natural(u128),
-        Float(f64),
-    }
-    fn read(value: &Value) -> Option<Number> {
-        // 2^128 and -2^127, past which a whole float is no natural or
-        // integer.
-        const NATURALS: f64 = 340_282_366_920_938_463_463_374_607_431_768_211_456.0;
-        const BELOW: f64 = -170_141_183_460_469_231_731_687_303_715_884_105_728.0;
-        Some(match *value {
-            Value::UnsignedInt(natural) => Number::Natural(natural),
-            Value::SignedInt(integer) => match u128::try_from(integer) {
-                Ok(natural) => Number::Natural(natural),
-                Err(_) => Number::Below(integer),
-            },
-            Value::Float(float) if float.is_finite() && float.fract() == 0.0 => {
-                if (0.0..NATURALS).contains(&float) {
-                    Number::Natural(float as u128)
-                } else if (BELOW..0.0).contains(&float) {
-                    Number::Below(float as i128)
-                } else {
-                    Number::Float(float)
-                }
-            }
-            Value::Float(float) => Number::Float(float),
-            _ => return None,
-        })
-    }
-    Some(read(a)? == read(b)?)
+    (a.data_type().is_number() && b.data_type().is_number()).then(|| a.same_number(b))
 }
 
 /// Refuses a list or a record among `body`'s bindings that would hold
@@ -844,7 +822,8 @@ fn kind_of_value(constant: &Syntax) -> Option<&'static str> {
             dialog_corpus::Value::String(_) => Some("text"),
             dialog_corpus::Value::UnsignedInt(_)
             | dialog_corpus::Value::SignedInt(_)
-            | dialog_corpus::Value::Float(_) => Some("a number"),
+            | dialog_corpus::Value::Float(_)
+            | dialog_corpus::Value::Decimal(_) => Some("a number"),
             dialog_corpus::Value::Boolean(_) => Some("a boolean"),
             dialog_corpus::Value::Entity(_) => Some("an entity"),
             _ => None,
@@ -1113,14 +1092,16 @@ impl Classes {
             .push(constant.clone());
     }
 
-    /// Give each class the one constant its ties make it, every tie being
-    /// read. A class tied to constants that are no one value is refused,
+    /// Give each class the one constant its ties in `body` make it, every tie
+    /// being read. A class tied to constants that are no one value is refused,
     /// naming all its variables and all its constants, so the refusal is
     /// the same in whatever order the ties are written. Each such class is
-    /// refused, by the words of its refusal.
-    fn settle(&mut self) -> Result<(), Vec<Error>> {
+    /// refused, by the words of its refusal, which name its variables by
+    /// where they stand in `body`.
+    fn settle(&mut self, body: &[Syntax]) -> Result<(), Vec<Error>> {
+        let places = LazyCell::new(|| Places::of(body));
         let mut refused = Vec::new();
-        for (root, members) in self.members(&[]) {
+        for (root, mut members) in self.members(&[]) {
             let Some(constants) = self.constants.get(&root) else {
                 continue;
             };
@@ -1138,7 +1119,10 @@ impl Classes {
                 [one] => {
                     self.constant.insert(root, one.clone());
                 }
-                several => refused.push(apart(&members, several)),
+                several => {
+                    members.sort_by_cached_key(|name| places.of_variable(name));
+                    refused.push(apart(&members, several));
+                }
             }
         }
         in_words(refused)
@@ -1208,12 +1192,11 @@ fn one_constant(held: &Syntax, other: &Syntax) -> Option<Syntax> {
     )
 }
 
-/// Why a class of the variables `members` is refused, tied to `values`,
+/// Why a class of the variables `members`, in this order, is refused, tied to `values`,
 /// constants of which no two are one value: in words that do not follow
 /// the order its ties are written in.
 fn apart(members: &[String], values: &[Syntax]) -> String {
-    let mut named: Vec<String> = members.iter().map(|name| format!("?{name}")).collect();
-    named.sort();
+    let named: Vec<String> = members.iter().map(|name| format!("?{name}")).collect();
     let mut said: Vec<String> = values.iter().map(ToString::to_string).collect();
     said.sort();
     let said = match said.as_slice() {

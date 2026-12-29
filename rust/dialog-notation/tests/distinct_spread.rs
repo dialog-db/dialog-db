@@ -125,13 +125,131 @@ async fn it_draws_a_distinct_spread_as_a_set() -> Result<()> {
     Ok(())
 }
 
+/// Two things of one name that both lack what may be missing are one row,
+/// however the row marks that, `(option ...)`. The row says no more of one than
+/// of the other. One that has it is a row of its own, for as long as it does.
+#[dialog_common::test]
+async fn it_draws_once_two_rows_that_lack_the_same() -> Result<()> {
+    const READS: &str = "(?p :t/a _) (?i :t/a ?a) (?i :t/n (option ?n))";
+    // Each row, and what it is for "Eggs" without a number and with 7.
+    let cases = [
+        (
+            "[:li ?a (option [:b ?n])]",
+            "<li>Eggs</li>",
+            "<li>Eggs<b>7</b></li>",
+        ),
+        ("[:li ?a (option ?n)]", "<li>Eggs</li>", "<li>Eggs7</li>"),
+        (
+            "[:li ?a [:b (option ?n)]]",
+            "<li>Eggs<b></b></li>",
+            "<li>Eggs<b>7</b></li>",
+        ),
+        (
+            r#"[:li {:title (option ["n " ?n])} ?a]"#,
+            "<li>Eggs</li>",
+            r#"<li title="n 7">Eggs</li>"#,
+        ),
+    ];
+    for (row, without, with) in cases {
+        let mut notebook = Notebook::open().await?;
+        notebook.submit(CLAIMED).await?;
+        notebook
+            .submit(r#"(assert (t:1 :t/a "Eggs")) (assert (t:2 :t/a "Eggs"))"#)
+            .await?;
+        let view = format!("{READS} (?v = [:ul ... (distinct {row})])");
+        let mut page = Page::open(&notebook, &view).await?;
+        let one = format!("<ul>{without}</ul>");
+        assert_eq!(page.poll(&notebook).await?, one, "{row}");
+        assert_eq!(
+            page.after(&mut notebook, "(assert (t:2 :t/n 7))").await?,
+            format!("<ul>{without}{with}</ul>"),
+            "{row}"
+        );
+        assert_eq!(
+            page.after(&mut notebook, "(retract (t:2 :t/n 7))").await?,
+            one,
+            "{row}"
+        );
+        // The first gets one, then both have the same.
+        page.after(&mut notebook, "(assert (t:1 :t/n 7))").await?;
+        assert_eq!(
+            page.after(&mut notebook, "(assert (t:2 :t/n 7))").await?,
+            format!("<ul>{with}</ul>"),
+            "{row}"
+        );
+    }
+    Ok(())
+}
+
+/// A value that two layers hold, or that two rules conclude, stands once in a
+/// page and in a list, and for as long as one of them has it.
+#[dialog_common::test]
+async fn it_draws_once_what_two_layers_or_two_rules_say() -> Result<()> {
+    let mut notebook = notebook().await?;
+    notebook
+        .submit(
+            r#"(concept :t/said :the app.t/said :as text)
+            (concept :t/list :the app.t/list :as any)
+            (rule (deduce (?p :t/said* ?a)) (?p :t/log {_ ?m}) (?m :t/a ?a))
+            (rule (deduce (?p :t/said* ?g)) (?p :t/tag* ?g))
+            (rule (deduce (?p :t/list {:x [... (distinct ?s)]})) (?p :t/a _) (?p :t/said* ?s))
+            (view/html (?p :t/view [:ul ... (distinct [:li ?s])]) (?p :t/a _) (?p :t/said* ?s))"#,
+        )
+        .await?;
+    let mut page = notebook
+        .page("(select (t:1 :t/view {:html ?h}))", StringHost::default())
+        .await?;
+    for (write, said) in [
+        // The tag is in two layers.
+        (
+            r#"(assert (t:1 :t/tag* "fig" :in :session))"#,
+            &["apple", "fig", "pear", "three", "two"][..],
+        ),
+        // The rule over the log says "fig" too.
+        (
+            r#"(assert (t:2 :t/a "fig"))"#,
+            &["apple", "fig", "pear", "three"],
+        ),
+        (
+            r#"(retract (t:1 :t/tag* "fig" :in :session))"#,
+            &["apple", "fig", "pear", "three"],
+        ),
+        (
+            r#"(retract (t:1 :t/tag* "fig"))"#,
+            &["apple", "fig", "pear", "three"],
+        ),
+        (
+            r#"(assert (t:2 :t/a "two"))"#,
+            &["apple", "pear", "three", "two"],
+        ),
+    ] {
+        notebook.submit(write).await?;
+        notebook.frame(&mut page).await?;
+        let rows: String = said.iter().map(|said| format!("<li>{said}</li>")).collect();
+        assert_eq!(
+            page.html.host().html(),
+            format!("<ul>{rows}</ul>"),
+            "{write}"
+        );
+        let (answer, _) = notebook.submit("(select (t:1 :t/list {:x ?x}))").await?;
+        let listed: Vec<String> = said.iter().map(|said| format!("{said:?}")).collect();
+        let listed = listed.join(" ");
+        assert_eq!(
+            answer,
+            [format!("(t:1 :t/list {{:x [{listed}]}})")],
+            "{write}"
+        );
+    }
+    Ok(())
+}
+
 /// A row that has no `?n` leaves out the element that shows it, wherever the
 /// list stands: the whole of the view, inside an element, inside two, and in
 /// the row of another list. So with a list in the order of `?n`.
 #[dialog_common::test]
 async fn it_leaves_out_what_shows_a_missing_value_wherever_the_list_stands() -> Result<()> {
-    let list = "[:ul ... (distinct [:li ?s [:b ?n]])]";
-    let ordered = "[:ul ... {?n [:li ?s [:b ?n]]}]";
+    let list = "[:ul ... (distinct [:li ?s (option [:b ?n])])]";
+    let ordered = "[:ul ... {?n [:li ?s (option [:b ?n])]}]";
     for (view, before, after) in [
         (list.to_string(), "", ""),
         (format!("[:div {list}]"), "<div>", "</div>"),
@@ -156,28 +274,37 @@ async fn it_leaves_out_what_shows_a_missing_value_wherever_the_list_stands() -> 
         let body = "(?p :t/a _) (?p :t/a ?a) (?p :t/log {_ ?m}) (?m :t/a ?s) (?m :t/n (option ?n))";
         let mut page = Page::open(&notebook, &format!("{body} (?v = {view})")).await?;
         let shows = |rows: &str| format!("{before}<ul>{rows}</ul>{after}");
+        // A set stands in the order of what its rows show, a keyed list where
+        // no row has a key in the order of the things.
+        let keyed = view.contains("{?n");
         assert_eq!(
             page.poll(&notebook).await?,
-            shows("<li>two</li><li>three</li>"),
+            shows(match keyed {
+                true => "<li>two</li><li>three</li>",
+                false => "<li>three</li><li>two</li>",
+            }),
             "{view}"
         );
         for (write, rows) in [
             (
                 "(assert (t:3 :t/n 5))",
-                "<li>two</li><li>three<b>5</b></li>",
+                match keyed {
+                    true => "<li>two</li><li>three<b>5</b></li>",
+                    false => "<li>three<b>5</b></li><li>two</li>",
+                },
             ),
             (
                 "(assert (t:2 :t/n 7))",
-                match view.contains("{?n") {
+                match keyed {
                     true => "<li>three<b>5</b></li><li>two<b>7</b></li>",
-                    false => "<li>two<b>7</b></li><li>three<b>5</b></li>",
+                    false => "<li>three<b>5</b></li><li>two<b>7</b></li>",
                 },
             ),
             (
                 "(retract (t:3 :t/n 5))",
-                match view.contains("{?n") {
+                match keyed {
                     true => "<li>three</li><li>two<b>7</b></li>",
-                    false => "<li>two<b>7</b></li><li>three</li>",
+                    false => "<li>three</li><li>two<b>7</b></li>",
                 },
             ),
         ] {
@@ -191,13 +318,17 @@ async fn it_leaves_out_what_shows_a_missing_value_wherever_the_list_stands() -> 
     Ok(())
 }
 
-/// Rows that show a value the page lacks are left out, and their list stands
+/// Rows marked for a value the page lacks are left out, and their list stands
 /// empty, inside an element as where the list is the whole of the view.
 #[dialog_common::test]
 async fn it_empties_a_list_whose_rows_show_what_the_page_lacks() -> Result<()> {
     for (view, before, after) in [
-        ("[:ul ... (distinct [:li ?g ?n])]", "", ""),
-        ("[:div [:ul ... (distinct [:li ?g ?n])]]", "<div>", "</div>"),
+        ("[:ul ... (distinct (option [:li ?g ?n]))]", "", ""),
+        (
+            "[:div [:ul ... (distinct (option [:li ?g ?n]))]]",
+            "<div>",
+            "</div>",
+        ),
     ] {
         let mut notebook = notebook().await?;
         let body = "(?p :t/a _) (?p :t/tag* ?g) (?p :t/n (option ?n))";
@@ -215,13 +346,13 @@ async fn it_empties_a_list_whose_rows_show_what_the_page_lacks() -> Result<()> {
     Ok(())
 }
 
-/// A row whose own text is the value is left out with it, and the list
+/// A row that is marked is left out where its value is, and the list
 /// around it stands, wherever that is.
 #[dialog_common::test]
 async fn it_leaves_out_a_row_of_a_missing_value_and_not_its_list() -> Result<()> {
     let mut notebook = notebook().await?;
     let body = "(?p :t/a ?a) (?p :t/log {_ ?m}) (?m :t/a ?s) (?m :t/n (option ?n))";
-    let view = format!("{body} (?v = [:div [:ul ... (distinct [:li ?s ?n])]])");
+    let view = format!("{body} (?v = [:div [:ul ... (distinct (option [:li ?s ?n]))]])");
     let mut page = Page::open(&notebook, &view).await?;
     assert_eq!(page.poll(&notebook).await?, "<div><ul></ul></div>");
     assert_eq!(
@@ -324,7 +455,7 @@ async fn it_orders_rows_by_a_value_they_read() -> Result<()> {
 async fn it_puts_a_row_that_lacks_its_value_first() -> Result<()> {
     let mut notebook = notebook().await?;
     let names = "(?p :t/a _) (?p :t/log {?k ?m}) (?m :t/a (option ?a))
-        (?v = [:ul ... {?a [:li {:key ?k} [:b ?a]]}])";
+        (?v = [:ul ... {?a [:li {:key ?k} (option [:b ?a])]}])";
     let mut page = Page::open(&notebook, names).await?;
     let named = r#"<li key="b"><b>three</b></li><li key="a"><b>two</b></li>"#;
     assert_eq!(

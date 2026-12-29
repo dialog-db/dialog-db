@@ -569,6 +569,31 @@ async fn retracts_a_rule_stored_in_an_earlier_format<E: Writer>(
         stored(&mut analyzer, branch, operator, &rule).await?,
         Vec::<String>::new()
     );
+
+    // Beside the body this release writes, the earlier one goes and that one
+    // stays, which no upgrade installs.
+    branch
+        .transact(|transaction| {
+            let (compiled, earlier) = (compiled.clone(), earlier.clone());
+            async move {
+                let written = transaction.assert(compiled).assert(source(earlier));
+                Ok::<_, dialog_repository::CommitError>(written)
+            }
+        })
+        .perform(operator)
+        .await?;
+    submit(
+        &mut analyzer,
+        branch,
+        operator,
+        &format!("(uninstall {rule})"),
+    )
+    .await?;
+    let held = stored(&mut analyzer, branch, operator, &rule).await?;
+    assert!(
+        matches!(held.as_slice(), [one] if one.starts_with("source:")),
+        "{held:?}"
+    );
     let upgraded = branch.upgrade_rules().perform(operator).await?;
     assert!(
         upgraded.rewritten.is_empty() && upgraded.reinstalled.is_empty(),
@@ -628,6 +653,13 @@ async fn it_uninstalls_a_rule_of_a_newer_release_and_leaves_its_body() -> Result
     dialog_repository::helpers::arrive(&branch, &operator, changes).await?;
     branch.refresh(&operator).await?;
     submit(&mut analyzer, &branch, &operator, "(uninstall rule:newer)").await?;
+    out_of_force(&mut analyzer, &branch, &operator, "rule:newer").await?;
+    let again = submit(&mut analyzer, &branch, &operator, "(uninstall rule:newer)").await;
+    assert!(
+        matches!(&again, Err(ApplyError::Refused(found))
+            if matches!(&found.refusal, Some(Error::NotInstalled(gone)) if gone == "rule:newer")),
+        "{again:?}"
+    );
     out_of_force(&mut analyzer, &branch, &operator, "rule:newer").await
 }
 

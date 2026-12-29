@@ -21,6 +21,8 @@
 //!             |  {:domain :domain :name term}
 //!             |  {:domain :domain :name term :by :position}
 //! fold       ::= (count ?0) | (distinct ?0) | (list ?0 by ?1)
+//!             |  (max ?0 of?) | (max ?0 by ?1 of?)          and min
+//! of         ::= as shape                    of blanks and constants alone
 //! formula    ::= (shape name shape)          dialog/math-sum, dialog/coalesce, …
 //! constraint ::= (shape name shape)          dialog/=, dialog/<, dialog/<=,
 //!                                            dialog/>, dialog/>=, dialog/starts-with
@@ -123,7 +125,9 @@ use std::collections::BTreeSet;
 
 mod built;
 mod canonical;
+mod divided;
 mod error;
+mod lower;
 mod named;
 mod names;
 mod number;
@@ -140,6 +144,7 @@ mod word;
 mod write;
 
 pub use error::{BuildError, CanonicalError, Part, ReadError, Unsayable, WriteError};
+pub use lower::{LowerError, Lowered, OfSyntax, Place};
 pub use named::{NamedDefinition, NamedError, SIZE, VERSION, names_definition, version_of};
 pub use names::{Claimed, Names};
 pub use word::{NodeWord, TypeWord};
@@ -315,6 +320,10 @@ pub enum Fold {
         of: Term,
         /// What each is ranked by, where not by itself.
         by: Option<Term>,
+        /// What the one picked has to be, `as ([:low :mid] _)`, where the
+        /// relation does not hold every value: a shape that names no
+        /// variable.
+        fits: Option<Shape>,
     },
 }
 

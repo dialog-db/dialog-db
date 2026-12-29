@@ -152,6 +152,9 @@ fn keyed(view: &Syntax) -> Result<Syntax, Refusal> {
         ));
     };
     let at_value = vec![Segment::Item(0), Segment::Item(1)];
+    if let Some(refused) = crate::view::shape::outermost(value) {
+        return Err((at_value, refused.into()));
+    }
     match value {
         Syntax::Tuple(_) => {}
         Syntax::Variable(variable) => {
@@ -487,7 +490,6 @@ pub(crate) fn commands(tree: &Syntax, written: &Syntax, relations: &Relations) -
         return Vec::new();
     };
     let mut optional = BTreeSet::new();
-    optionally(tree, false, &mut optional, &mut BTreeSet::new());
     // A variable a read binds outside any `(option …)` has a value in
     // every row, whatever else reads it optional.
     let mut required = BTreeSet::new();
@@ -496,6 +498,7 @@ pub(crate) fn commands(tree: &Syntax, written: &Syntax, relations: &Relations) -
         .map(|operand| &operand.items[1..])
         .unwrap_or_default()
     {
+        optionally(premise, false, &mut optional, &mut BTreeSet::new());
         let binds = fact_parts(premise).is_some()
             || formula_parts(premise).is_some_and(|(_, name, _)| name != "=");
         if binds {
@@ -610,13 +613,15 @@ impl Bound {
                 Syntax::Constant(Value::Boolean(_)) => "boolean",
                 Syntax::Constant(Value::UnsignedInt(_)) => "natural",
                 Syntax::Constant(Value::SignedInt(_)) => "integer",
-                Syntax::Constant(Value::Float(_)) => "float",
+                Syntax::Constant(Value::Float(_) | Value::Decimal(_)) => "float",
                 Syntax::Constant(Value::Bytes(_)) => "bytes",
                 Syntax::Constant(Value::Symbol(_)) => "symbol",
                 Syntax::Constant(Value::Entity(_)) if value.as_label().is_some() => "keyword",
                 Syntax::Constant(Value::Entity(_)) => "entity",
                 Syntax::Tuple(_) => "a list",
                 Syntax::Map(_) if crate::select::is_set(value) => "a set",
+                // `(natural 1)`.
+                _ if let Some((word, _)) = super::typed_number(value) => word,
                 _ => "a record",
             }
             .into(),
@@ -867,9 +872,10 @@ fn formula_result(
         "boolean-and" | "boolean-or" | "boolean-not" => word("boolean"),
         "entity-from" | "layer-memory" => word("entity"),
         // A member of a collection is whatever the collection holds.
-        "collection-member" | "collection-concatenate" | "collection-firsts" => {
-            Some(Bound::Typed(Type::Any))
-        }
+        "collection-member"
+        | "collection-concatenate"
+        | "collection-firsts"
+        | "collection-whole" => Some(Bound::Typed(Type::Any)),
         _ => None,
     }
 }
@@ -1029,7 +1035,7 @@ fn numeric(value: &dialog_corpus::Value) -> bool {
     use dialog_corpus::Value;
     matches!(
         value,
-        Value::UnsignedInt(_) | Value::SignedInt(_) | Value::Float(_)
+        Value::UnsignedInt(_) | Value::SignedInt(_) | Value::Float(_) | Value::Decimal(_)
     )
 }
 
@@ -2536,6 +2542,15 @@ pub(crate) fn compared_nearest(
         // Of what several premises bind it to, the one type, as of a
         // variable read as it and tied to the others.
         let bound = types.get(variable)?;
+        // Arithmetic makes no number of more digits than a float holds but a
+        // whole one, so what it makes is compared with the float nearest one
+        // that is no whole number, as a float claim's value is.
+        if matches!(bound, Bound::Number | Bound::Float)
+            && matches!(constant, Syntax::Constant(dialog_corpus::Value::Decimal(_)))
+        {
+            let near = super::resolve::nearest(constant, &Type::Word("float".into()));
+            return (near != *constant).then_some(near);
+        }
         let mut kinds = match bound {
             Bound::Tied(each) => each.as_slice(),
             one => std::slice::from_ref(one),
@@ -2606,10 +2621,19 @@ pub(crate) fn bound_types(premises: &[Syntax], relations: &Relations) -> BTreeMa
 /// order, and more may come later, so no refusal rests on them. Each
 /// variable is typed by all that `=` ties it to ([`meet_ties`]).
 pub(crate) fn types_written(premises: &[Syntax], relations: &Relations) -> BTreeMap<String, Bound> {
-    let rests = super::whole::rests(premises, relations);
-    let (mut types, _) = types_taken(premises, relations, Claim::written, rests);
+    let read = read_beside(premises, relations);
+    let (mut types, _) = types_taken(premises, relations, Claim::written, read);
     meet_ties(premises, &mut types);
     types
+}
+
+/// What the check of a write learns of `premises` beside what the claims
+/// they name say: what a pattern leaves of a record, and what a premise in
+/// the primitive form reads.
+fn read_beside(premises: &[Syntax], relations: &Relations) -> Vec<(String, Type)> {
+    let mut read = super::whole::rests(premises, relations);
+    read.extend(super::resolve::primitive_reads(premises, relations));
+    read
 }
 
 /// [`types_with`], with what an equality takes out of a record too,
@@ -2685,8 +2709,8 @@ pub(crate) fn types_checked(
     relations: &Relations,
     typed_by: fn(&Claim) -> &Type,
 ) -> BTreeMap<String, Bound> {
-    let rests = super::whole::rests(premises, relations);
-    let (nearest, taken) = types_taken(premises, relations, typed_by, rests);
+    let read = read_beside(premises, relations);
+    let (nearest, taken) = types_taken(premises, relations, typed_by, read);
     let mut types = nearest.clone();
     meet_ties(premises, &mut types);
     let root = tied_classes(premises);
@@ -2700,9 +2724,13 @@ pub(crate) fn types_checked(
     let floats_taken = taken
         .into_iter()
         .filter(|(_, kind)| number(kind).is_some_and(|word| number_kind(word) == "float"));
+    let floats_written = super::resolve::primitive_reads(premises, relations)
+        .into_iter()
+        .filter(|(_, kind)| number(kind).is_some_and(|word| number_kind(word) == "float"));
     for (name, kind) in super::resolve::float_reads(premises, relations, typed_by)
         .into_iter()
         .chain(floats_taken)
+        .chain(floats_written)
     {
         read(&name, Bound::Typed(kind));
     }
@@ -3430,10 +3458,16 @@ fn posted(
                 .fields
                 .iter()
                 .filter_map(|(label, input)| match input {
-                    crate::view::Input::Variable(name) if optional.contains(name) => claim
-                        .iter()
-                        .find(|(field, kind)| field == label && !kind.optional)
-                        .map(|_| (label, name)),
+                    // One the handler, or an element around it, is left out
+                    // without is there where it is sent.
+                    crate::view::Input::Variable(name)
+                        if optional.contains(name) && !event.sure.contains(name) =>
+                    {
+                        claim
+                            .iter()
+                            .find(|(field, kind)| field == label && !kind.optional)
+                            .map(|_| (label, name))
+                    }
                     _ => None,
                 });
             for (label, name) in empty {
@@ -3614,9 +3648,9 @@ fn constant_kind(value: &Syntax) -> &'static str {
     match value {
         Syntax::Constant(Value::String(_)) => "text",
         Syntax::Constant(Value::Boolean(_)) => "a boolean",
-        Syntax::Constant(Value::UnsignedInt(_) | Value::SignedInt(_) | Value::Float(_)) => {
-            "a number"
-        }
+        Syntax::Constant(
+            Value::UnsignedInt(_) | Value::SignedInt(_) | Value::Float(_) | Value::Decimal(_),
+        ) => "a number",
         Syntax::Constant(Value::Entity(_)) => "a keyword or an entity",
         _ => "a value",
     }
@@ -3660,6 +3694,7 @@ fn read_fits(read: &str, kind: &Type) -> bool {
 /// an element's member by its place, an attribute by its entry.
 fn handlers_at(markup: &Syntax, kind: &str, command: &str, at: &[Segment], found: &mut Vec<Path>) {
     let posts = |entry: &Syntax| {
+        let entry = super::option(entry).unwrap_or(entry);
         let send = match entry {
             Syntax::Map(entries) => entries
                 .iter()
@@ -3667,7 +3702,7 @@ fn handlers_at(markup: &Syntax, kind: &str, command: &str, at: &[Segment], found
                 .map(|(_, send)| send),
             other => Some(other),
         };
-        send.and_then(|send| match send {
+        send.and_then(|send| match super::option(send).unwrap_or(send) {
             Syntax::Application(relation, _) => match &**relation {
                 Syntax::Reference(name) => Some(name.as_str()),
                 other => other.as_label(),
@@ -3694,7 +3729,7 @@ fn handlers_at(markup: &Syntax, kind: &str, command: &str, at: &[Segment], found
                 }
             }
         }
-        Syntax::Application(operator, operand) if matches!(&**operator, Syntax::Reference(word) if word == crate::pattern::REST) => {
+        Syntax::Application(operator, operand) if matches!(&**operator, Syntax::Reference(word) if word == crate::pattern::REST || word == "option") => {
             for (index, item) in operand.items.iter().enumerate() {
                 handlers_at(item, kind, command, &inside(Segment::Item(index)), found);
             }
@@ -3723,6 +3758,9 @@ pub(crate) const EVENT_READS: &str = "`.target.value`, `.currentTarget.value`, \
 /// through.
 fn events(markup: &Syntax) -> Result<Syntax, Error> {
     match markup {
+        _ if let Some(held) = super::option(markup) => {
+            Ok(super::apply("option", vec![events(held)?]))
+        }
         Syntax::Application(operator, operand) if crate::view::shape::spread::is_rows(markup) => {
             Ok(Syntax::Application(
                 operator.clone(),
@@ -3779,6 +3817,10 @@ fn kind(name: &str) -> Result<&str, Error> {
 
 /// The event a handler under `:{name}` is, as a template writes it.
 fn handler(name: &str, value: &Syntax) -> Result<Syntax, Error> {
+    // One left out where a value it sends is missing.
+    if let Some(held) = super::option(value) {
+        return Ok(super::apply("option", vec![handler(name, held)?]));
+    }
     let refused = || {
         Error::Refused(format!(
             ":{name} {value}: a handler is a send, `:{name} (:todo/rename! {{:item ?todo :title \
@@ -3842,6 +3884,8 @@ fn handler(name: &str, value: &Syntax) -> Result<Syntax, Error> {
     for (label, term) in &operand.terms {
         match term {
             Syntax::Variable(_) | Syntax::Constant(_) => {}
+            // `:note (option ?note)`: sent where it has a value.
+            _ if matches!(super::option(term), Some(Syntax::Variable(_))) => {}
             Syntax::Reference(path) if path.starts_with('.') => {
                 let steps: Vec<String> = path[1..].split('.').map(str::to_string).collect();
                 let instead = match steps.iter().any(String::is_empty) && path != "." {

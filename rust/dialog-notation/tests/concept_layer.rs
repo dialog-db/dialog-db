@@ -164,7 +164,7 @@ async fn it_reads_an_optional_member_in_the_primary() -> Result<()> {
                         &mut flagged().await?,
                         &format!(
                             "(concept :todo/maybe :the app.todo/maybe :as {{:flag (option text) :title text}})
-                             (rule (deduce (?t :todo/maybe* {{:title ?x :flag ?f}})) {body})
+                             (rule (deduce (?t :todo/maybe* {{:title ?x :flag (option ?f)}})) {body})
                              (select ({entity} :todo/maybe* {{:title ?x :flag (option ?f)}}{read}))"
                         )
                     )
@@ -264,7 +264,7 @@ async fn it_tests_and_joins_a_member_written_in_every_layer_across_them() -> Res
     let optional = |flag: &str| {
         format!(
             "(concept :todo/shown :the app.todo/shown :as {{:flag (option text) :title text}})
-             (rule (deduce (?t :todo/shown* {{:title ?x :flag ?f}})) (?t :todo/title ?x) (?t :todo/flag (option ?f) {flag}))
+             (rule (deduce (?t :todo/shown* {{:title ?x :flag (option ?f)}})) (?t :todo/title ?x) (?t :todo/flag (option ?f) {flag}))
              (select (?t :todo/shown* {{:title ?x :flag (option ?f)}} :in :memory))"
         )
     };

@@ -435,6 +435,12 @@ pub enum Did {
     /// "`this()` and `encode()` are total". The `Option` stays so a match
     /// on it does not change.
     Installed(Installation, Option<Entity>),
+    /// What the branch stores already as the form writes it, and the entity
+    /// it is stored under: nothing of it was written. Whether it is in force
+    /// was not looked at: a rule can be stored and set aside, and a view
+    /// stored under a newer one. [`not_in_force`] says so, and whoever shows
+    /// an author what a document did asks it.
+    Stored(Installation, Entity),
     /// A write's premises read. Each match follows as the
     /// [`Asserted`](Did::Asserted), [`Retracted`](Did::Retracted),
     /// [`NotStored`](Did::NotStored) or [`NotLast`](Did::NotLast) it made, so nothing follows when nothing matched.
@@ -467,6 +473,37 @@ pub enum Installation {
     Syntax,
     /// A concept marked as a command's: its facts hold for one round.
     Transient,
+}
+
+/// A commit refused for `effect`, which acted on the facts `held` and did not
+/// end that, as a refusal of the form of `checked` it was written in.
+fn unending(
+    analyzer: &Analyzer,
+    checked: &Checked,
+    effect: Entity,
+    held: Vec<dialog_corpus::Fact>,
+) -> ApplyError {
+    let mut steps = checked.steps.iter().zip(&checked.step_forms);
+    let form = steps.find_map(|(step, form)| match step {
+        Step::Induce(rule) if rule.this() == effect => Some(*form),
+        _ => None,
+    });
+    let Some(form) = form else {
+        return ApplyError::Commit(CommitError::EffectHolds { effect, held });
+    };
+    let facts = held.iter().map(|fact| {
+        let the = fact.the.to_string();
+        let claims = analyzer.relations().kept_under(&the);
+        let names = claims.iter().map(|claim| claim.name.trim_end_matches('*'));
+        let name = names.min().unwrap_or(&the);
+        let is = crate::compile::written(&fact.is);
+        format!("`({} :{name} {is})`", fact.of)
+    });
+    let facts = facts.collect::<Vec<_>>().join(" and ");
+    let path = vec![crate::Segment::Item(form)];
+    let mut refused = Diagnostic::refused(None, path, Error::Unending(facts));
+    refused.span = refused.place(&checked.written);
+    ApplyError::Refused(Box::new(refused))
 }
 
 /// Stage `checked`, what [`check`](crate::check) or
@@ -573,7 +610,15 @@ async fn staged<T: Stage + Read<E>, E: Reader>(
         }
         transaction
     };
-    let mut left: Vec<Diagnostic> = Vec::new();
+    let mut left: Vec<Diagnostic> = standing.competing;
+    // One the branch stores is not written again: a text that is applied at
+    // each start says nothing new, and a write would stand after an
+    // uninstall this replica has not heard of.
+    let stored_already = |of: &Entity| standing.definitions.contains(of);
+    let made = |kind: Installation, of: Entity| match stored_already(&of) {
+        true => Did::Stored(kind, of),
+        false => Did::Installed(kind, Some(of)),
+    };
     for (step, at) in checked.steps.iter().zip(&checked.step_forms) {
         transaction = claim(transaction, *at, &mut forms);
         let mut did = Vec::new();
@@ -630,24 +675,33 @@ async fn staged<T: Stage + Read<E>, E: Reader>(
             }
             // A rule is kept on the branch, one that holds a struct too.
             Step::Deduce(rule) => {
-                did.push(Did::Installed(Installation::Deduction, Some(rule.this())));
-                transaction.assert((**rule).clone())
+                did.push(made(Installation::Deduction, rule.this()));
+                match stored_already(&rule.this()) {
+                    true => transaction,
+                    false => transaction.assert((**rule).clone()),
+                }
             }
             Step::Induce(rule) => {
-                did.push(Did::Installed(Installation::Induction, Some(rule.this())));
-                transaction.assert((**rule).clone())
+                did.push(made(Installation::Induction, rule.this()));
+                match stored_already(&rule.this()) {
+                    true => transaction,
+                    false => transaction.assert((**rule).clone()),
+                }
             }
             Step::Syntax(rule) => {
                 let entity = rule.entity().clone();
-                did.push(Did::Installed(Installation::Syntax, Some(entity)));
-                transaction.assert((**rule).clone())
+                did.push(made(Installation::Syntax, entity));
+                match stored_already(rule.entity()) {
+                    true => transaction,
+                    false => transaction.assert((**rule).clone()),
+                }
             }
             Step::Transient(concept) => {
-                did.push(Did::Installed(
-                    Installation::Transient,
-                    Some(concept.clone()),
-                ));
-                transaction.assert(Transient(concept.clone()))
+                did.push(made(Installation::Transient, concept.clone()));
+                match stored_already(concept) {
+                    true => transaction,
+                    false => transaction.assert(Transient(concept.clone())),
+                }
             }
             Step::Query(_) | Step::Subscribed(_) => {
                 did.push(Did::Asked);
@@ -669,10 +723,14 @@ async fn staged<T: Stage + Read<E>, E: Reader>(
                     did.push(Did::Uninstalled(rule));
                 }
                 for rule in &shaped.stored {
-                    did.push(Did::Installed(Installation::Deduction, Some(rule.this())));
-                    transaction = transaction.assert(rule.clone());
+                    did.push(made(Installation::Deduction, rule.this()));
+                    if !stored_already(&rule.this()) {
+                        transaction = transaction.assert(rule.clone());
+                    }
                 }
-                if let (Some(rule), Some(source)) = (shaped.rule(), &shaped.source) {
+                if let (Some(rule), Some(source)) = (shaped.rule(), &shaped.source)
+                    && !stored_already(&rule.this())
+                {
                     transaction = transaction.assert(crate::view::synced::beside(rule, source));
                 }
                 transaction
@@ -728,17 +786,30 @@ async fn staged<T: Stage + Read<E>, E: Reader>(
                 if !bodied && !found.iter().any(|claim| finding.contains(claim.the())) {
                     found.clear();
                 }
-                // A body that is no rule of the entity, a peer's, is found by
-                // nothing and reported. It goes whole.
-                if bodied && found.is_empty() && !facts.iter().any(|claim| is_rule(rule, claim)) {
+                // A body that is no rule of the entity, a peer's, is reported
+                // whatever is stored beside it, so it goes with the index. Where
+                // the entity holds no other, all a rule is stored as goes, and
+                // what was said of the entity stays: it may be more than a rule.
+                // One of a newer release is a definition this one cannot read,
+                // out of force already.
+                let known =
+                    |claim: &dialog_query::Claim| is_rule(rule, claim) || is_newer(rule, claim);
+                let (own, none): (Vec<_>, Vec<_>) = facts
+                    .iter()
+                    .filter(|claim| *claim.the() == body)
+                    .partition(|claim| known(claim));
+                if own.is_empty() && !none.is_empty() {
                     let stored = |claim: &&dialog_query::Claim| {
                         claim.the().to_string().starts_with(RULE_FACTS)
                     };
-                    found.extend(facts.iter().filter(stored));
+                    found = facts.iter().filter(stored).collect();
+                } else {
+                    found.extend(none);
                 }
                 // A view the document writes anew took its place, and what it
                 // was stored as went with it.
                 if found.is_empty() && replaced.contains(rule) {
+                    did.push(Did::Uninstalled(rule.clone()));
                     break 'step transaction;
                 }
                 if found.is_empty() {
@@ -824,6 +895,20 @@ const RULE_FACTS: &str = "dialog.rule/";
 fn goes_with_rule(the: &str) -> bool {
     (the.starts_with(RULE_FACTS) && dialog_corpus::tree::is_engine_written(the))
         || the.starts_with(dialog_corpus::tree::META)
+}
+
+/// Whether `claim` is a body a newer release writes under `entity`: of a later
+/// format, or a definition of a later version.
+fn is_newer(entity: &Entity, claim: &dialog_query::Claim) -> bool {
+    use dialog_query::definition::{NamedDefinition, NamedError};
+    use dialog_query::rule::body::{FORMAT, format_of};
+    match &claim.is {
+        Value::Bytes(body) => format_of(body).is_some_and(|of| of > FORMAT),
+        body => matches!(
+            NamedDefinition::read(entity, body),
+            Err(NamedError::Newer { .. })
+        ),
+    }
 }
 
 /// Whether `claim` is the body of the rule `entity`.
@@ -1072,7 +1157,8 @@ where
             .enumerate()
             .filter(|(_, step)| matches!(step, Step::Query(_) | Step::Subscribed(_)))
     };
-    let mut read = ask_together(store, &live, asks(), env).await;
+    let asked = ask_together(store, &live, asks(), env);
+    let mut read = crate::names::begun(checked, store, env, asked).await;
     // Steps read together share the request for a block, and so its failure.
     // Those it failed are read once more, together, so that one request
     // dropped fails none of them. Once: a link that is down stays down.
@@ -1144,14 +1230,11 @@ async fn rows<S: Read<E>, E: Reader>(
     env: &E,
 ) -> Result<Rows<Syntax>, LiveError> {
     if let Some(asked) = &query.asked {
+        crate::supplied::supply_stored(env);
         let found: Rows<dialog_query::query::PremiseRow> =
             store.read(asked.query.clone(), &[], env).await?;
         return Ok(Rows {
-            rows: found
-                .rows
-                .iter()
-                .map(|row| query.asked_row(row))
-                .collect::<Result<_, Error>>()?,
+            rows: query.asked_rows(&found.rows)?,
             left_out: found.left_out,
         });
     }
@@ -1239,6 +1322,9 @@ pub async fn apply<E: Writer>(
             report.saved.clear();
             Err(error)
         }
+        Err(ApplyError::Commit(CommitError::EffectHolds { effect, held })) => {
+            return Err(unending(analyzer, checked, effect, held));
+        }
         Err(error) => return Err(error),
     };
     // The document is on the branch from here on: an error now is not of
@@ -1282,6 +1368,47 @@ pub async fn apply<E: Writer>(
         refreshed,
         saved,
     })
+}
+
+/// Why the definitions `report` says were stored already ([`Did::Stored`]) are
+/// not in force in `store`, a warning each, with the form to write to change it
+/// where there is one: a rule that was set aside, and a view that is stored
+/// under a newer one. `report` is what [`apply`] or [`stage`] said of `checked`.
+///
+/// Nothing is said of a macro stored under a newer one of the same pattern: a
+/// form comes to what the newer one says, though this one is not in force.
+///
+/// Ask it wherever an author is shown what a document did. Applying a document
+/// does not wait for it, as an app that applies its text at each start has
+/// nobody to tell. For each definition it reads the rules that a read of what
+/// the definition concludes reaches, and none other of the space.
+pub async fn not_in_force<S, E>(
+    store: &S,
+    checked: &Checked,
+    report: &DocumentReport,
+    env: &E,
+) -> Result<Vec<Diagnostic>, EvaluationError>
+where
+    S: Read<E>,
+    E: Reader,
+{
+    let stored: Vec<(usize, &Entity)> = (report.forms.iter())
+        .flat_map(|form| form.did.iter().map(move |did| (form.form, did)))
+        .filter_map(|(at, did)| match did {
+            Did::Stored(_, of) => Some((at, of)),
+            _ => None,
+        })
+        .collect();
+    let definitions = stored.iter().map(|(_, of)| (*of).clone()).collect();
+    let views = crate::names::views(checked);
+    let why = crate::names::not_in_force(&definitions, &views, store, env).await?;
+    let said = stored.into_iter().filter_map(|(at, of)| {
+        let why = why.get(of)?;
+        let message = format!("this is stored already, {why}");
+        let at = vec![Segment::Item(at)];
+        Some(Diagnostic::warned(None, at, message))
+    });
+    Ok(said.collect())
 }
 
 /// Whether no rule `branch` holds reads `attribute`: the warning a check

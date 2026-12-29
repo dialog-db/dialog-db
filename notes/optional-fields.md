@@ -417,8 +417,8 @@ contract is now structural rather than kind-driven. The deltas:
   negative polarity alike. `Coalesce` is the explicit opt-in for a
   default, and it now orders strictly after the premise resolving its
   source.
-- **Polarity discipline.** Negated premises neither contribute to
-  inference nor receive the positive narrowing
+- **Polarity discipline.** Negated premises do not contribute to
+  inference, and are read as of the types the positive ones give
   (`notes/polarity-and-negation.md`); `unless` over a `maybe` premise
   is rejected at analysis (`NegatedOptional`).
 - **Checked, not advisory.** Inference runs once per rule (analysis;

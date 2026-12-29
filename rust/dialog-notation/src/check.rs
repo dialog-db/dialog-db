@@ -20,7 +20,7 @@ use crate::primitive::QUOTE;
 use crate::syntax::WHILE;
 #[cfg(feature = "repository")]
 use crate::syntax_rules::{Origin, Origins};
-use crate::written::{Segment, Written};
+use crate::written::{Path, Segment, Written};
 use dialog_corpus::{Entity, Value};
 
 /// What the three phases made of a text.
@@ -62,12 +62,23 @@ pub struct Checked {
     /// The claims the document took from a database, by the name it uses
     /// each by.
     pub(crate) taken: Vec<crate::claimed::Taken>,
+    /// Whether a relation it names in the primitive form was looked up.
+    pub(crate) looked_up: bool,
+    /// What it stores that no rule the analyzer knows counts into
+    /// ([`crate::competing`]).
+    #[cfg(feature = "repository")]
+    pub(crate) stored: Vec<crate::competing::Stored>,
     /// What a database held under a name the document uses, set aside.
     pub(crate) set_aside: Vec<crate::claimed::SetAside>,
     /// The forms rules about syntax made of the document's, each name its
     /// rule's author claims marked with what it means there.
     #[cfg(feature = "repository")]
     pub(crate) made: Vec<Syntax>,
+    /// The views its selects are drawn by, and those they read: the rule
+    /// each is of, `None` for a relation that is looked for as one and that
+    /// no view is drawn of.
+    #[cfg(feature = "repository")]
+    pub(crate) views: BTreeMap<String, Option<dialog_corpus::Entity>>,
     /// Everything there is to say about the document, each with where
     /// in the text it is.
     pub(crate) diagnostics: Vec<Diagnostic>,
@@ -265,9 +276,14 @@ impl Checked {
                 declaration_forms: Vec::new(),
                 written: parsed.written,
                 taken: Vec::new(),
+                looked_up: false,
+                #[cfg(feature = "repository")]
+                stored: Vec::new(),
                 set_aside: Vec::new(),
                 #[cfg(feature = "repository")]
                 made: Vec::new(),
+                #[cfg(feature = "repository")]
+                views: BTreeMap::new(),
                 diagnostics: parsed.diagnostics,
                 #[cfg(feature = "repository")]
                 origin: Origins::default(),
@@ -291,6 +307,8 @@ impl Checked {
         for (declaration, at) in self.declarations.iter().zip(&self.declaration_forms) {
             let entities = defined.entry(*at).or_default();
             match declaration {
+                // What is said of a view is said of its rule alone.
+                Declaration::Claim(claim) if claim.claim.concept => {}
                 Declaration::Claim(claim) => {
                     entities.insert(claim.stored.this.clone());
                 }
@@ -330,7 +348,10 @@ impl Checked {
     ) -> BTreeSet<usize> {
         let mut declared: Vec<(usize, Declaration)> = Vec::new();
         let mut failed = BTreeSet::new();
-        for (at, claim) in analyzer.document_claims() {
+        // A view of a name no claim declares brings the claim along, so that
+        // whoever holds the view can ask for it by that name.
+        let brought = analyzer.relations().brought();
+        for (at, claim) in analyzer.document_claims().iter().chain(&brought) {
             if refused.contains(at) {
                 continue;
             }
@@ -749,7 +770,6 @@ fn checked_without(
         trial.settle_derived();
         unread(&mut checked, &trees, &trial, &BTreeSet::new());
         unlike(&mut checked, &trees, &trial);
-        momentary(&mut checked, &trees);
         silenced(&mut checked, &trees, &trial);
         checked.analyzed = analyzed;
         said(&mut steps, &forms, &trees);
@@ -757,9 +777,10 @@ fn checked_without(
         checked.step_forms = forms;
         checked.analyzed_forms = analysis.origin.clone();
         refiring(&mut checked, &trees, &trial);
+        crate::competing::warn(&mut checked, &trees, &trial);
         checked.repeats = analysis.repeats.clone();
         let before = before.as_ref().unwrap_or(analyzer);
-        checked.landing = trial.landing(before, &BTreeSet::new());
+        checked.landing = trial.landing(before, trees.len(), &BTreeSet::new());
     }
     checked
 }
@@ -922,47 +943,15 @@ fn unlike(checked: &mut Checked, trees: &[Syntax], analyzer: &Analyzer) {
     }
 }
 
-/// A warning on each rule that needs a command, `(rule (deduce (?item
-/// :grocery/done true)) (_ :grocery/buy! {:item ?item}))`. A command is gone
-/// after its turn, and what the rule concludes with it, so one who means to
-/// store what follows from a command wants an effect.
-///
-/// A command under `unless` is not one the rule needs.
-fn momentary(checked: &mut Checked, trees: &[Syntax]) {
-    for (at, tree) in trees.iter().enumerate() {
-        let Some([head, premises @ ..]) = tree
-            .operand()
-            .filter(|_| tree.applies() == Some(WHILE))
-            .map(|operand| operand.items.as_slice())
-        else {
-            continue;
-        };
-        let Some(command) = premises.iter().find(|premise| receives(premise)) else {
-            continue;
-        };
-        let others = if premises.len() > 1 {
-            " premise…"
-        } else {
-            ""
-        };
-        let message = format!(
-            "{head} holds only while the command {command} is there, which is for one turn, and \
-             nothing is stored. To store it when the command comes, write an effect: `(rule \
-             {command}{others} (assert {head}))`"
-        );
-        let mut diagnostic =
-            Diagnostic::warned(Some(tree.clone()), vec![Segment::Item(at)], message);
-        diagnostic.span = diagnostic.place(&checked.written);
-        checked.diagnostics.push(diagnostic);
-    }
-}
-
 /// A warning on each effect that reads no command and asserts what fires it,
 /// `(rule (?item :grocery/done ?done) (?done boolean-not ?flipped) (assert
-/// (?item :grocery/done ?flipped)))`: its own write fires it again. One that
+/// (?item :grocery/done ?flipped)))`: its own write meets its conditions again. One that
 /// comes to rest works, so it is not refused; one that does not fails the
 /// commit that installs it over facts, and is set aside where they arrive
 /// later. Two effects that fire each other are not told of.
+///
+/// One that adds to a number it reads is told that each device adds for itself
+/// ([`crate::adding`]), whatever has it run.
 ///
 /// What it reads through a rule counts too. A retraction of what it reads
 /// takes away what it fired on, and is not told of.
@@ -985,10 +974,12 @@ fn refiring(checked: &mut Checked, trees: &[Syntax], analyzer: &Analyzer) {
         if tree.applies() != Some("induce") {
             continue;
         }
-        let Some(asserted) = Definition::read(tree)
-            .ok()
-            .and_then(|definition| Some(definition.refires(rests_on)?.to_string()))
-        else {
+        let Ok(definition) = Definition::read(tree) else {
+            continue;
+        };
+        let adds = crate::adding::adds(&definition);
+        let refires = definition.refires(rests_on);
+        let Some(asserted) = adds.as_ref().map(|adds| adds.the).or(refires) else {
             continue;
         };
         let written = trees.get(*at).and_then(|form| {
@@ -1009,12 +1000,39 @@ fn refiring(checked: &mut Checked, trees: &[Syntax], analyzer: &Analyzer) {
             Some(form) => form.to_string(),
             None => format!("a write of `:{asserted}`"),
         };
-        let message = format!(
-            "this effect reads no command, and {written} is what it reads: {REFIRES}. Unless it \
-             comes to rest by itself it does not run: where there are facts for it as it is \
-             defined the commit fails, and where they come later the effect is left out and \
-             writes nothing. To write once, read a command, `(_ :todo/toggle! {{:todo ?todo}})`"
-        );
+        let rest = "Unless it comes to rest by itself it does not run: where there are facts for \
+                    it as it is defined the commit fails, and where they come later the rule is \
+                    set aside for them and writes nothing.";
+        let message = match adds {
+            Some(adds) => {
+                let name = adds.name(analyzer.relations());
+                let instead = trees.get(*at).and_then(|form| adds.instead(form));
+                let instead = match instead {
+                    Some(rule) => format!(
+                        "A rule that deduces the count stores nothing, and is right on every \
+                         device: `{rule}`."
+                    ),
+                    None => "A total worked out from the facts themselves is right on every \
+                             device: count them in a rule that deduces, `(count ?x)`, or store \
+                             what is added as facts of their own."
+                        .to_string(),
+                };
+                let refires = refires
+                    .map(|_| format!(" Beside that, {REFIRES}. {rest}"))
+                    .unwrap_or_default();
+                format!(
+                    "this rule reads no command, and {written} adds to the `:{name}` it reads. \
+                     Each device the facts reach does so for itself: one fact may be added on \
+                     several, and of two devices that add at once a read finds the total of one. \
+                     {instead}{refires}"
+                )
+            }
+            None => format!(
+                "this rule reads no command, and {written} is what it reads: {REFIRES}. {rest} To \
+                 have its conditions met for one turn alone, put a command among them, \
+                 `(_ :todo/toggle! {{:todo ?todo}})`"
+            ),
+        };
         found.push(Diagnostic::warned(
             trees.get(*at).cloned(),
             vec![Segment::Item(*at)],
@@ -1027,23 +1045,6 @@ fn refiring(checked: &mut Checked, trees: &[Syntax], analyzer: &Analyzer) {
             checked.diagnostics.push(diagnostic);
         }
     }
-}
-
-/// Whether `premise` is a fact read from the channel, or a named one: its
-/// relation is written with a `!`, or its layer is one.
-fn receives(premise: &Syntax) -> bool {
-    let Syntax::Application(operator, operand) = premise else {
-        return false;
-    };
-    let command = |part: &Syntax| {
-        part.as_label()
-            .is_some_and(|name| name.trim_end_matches('*').ends_with('!'))
-    };
-    command(operator)
-        || operand.items.first().is_some_and(command)
-        || operand.items.windows(2).any(|pair| {
-            pair[0].as_label() == Some("in") && crate::phase::resolve::is_channel(&pair[1])
-        })
 }
 
 /// The first part of `tree` that `held` says, itself among them. What is
@@ -1328,8 +1329,8 @@ struct Foreseen {
     compiled: Vec<Result<Vec<Step>, Error>>,
 }
 
-/// The steps `tree` compiles to under `analyzer`. A select of a shaped
-/// rule's value is its subscription, and any other read of one reads what
+/// The steps `tree` compiles to under `analyzer`. A select of a view is its
+/// subscription, and any other read of a shaped rule's value reads what
 /// it is stored as, as it would any relation; a write of one is refused,
 /// since the rule is what it holds. A shaped rule is kept by `analyzer`,
 /// for the selects after it.
@@ -1357,6 +1358,10 @@ fn compiled_under(
         )));
     }
     for step in &mut steps {
+        #[cfg(feature = "repository")]
+        if let Step::Query(query) = step {
+            query.know(analyzer.shapes());
+        }
         let Step::Shaped(shaped) = step else {
             continue;
         };
@@ -1364,8 +1369,11 @@ fn compiled_under(
         // A rule of a relation an earlier document keeps as a shape
         // supersedes it, as a document defined again does, and says so;
         // two in one document are refused where they clash. The same
-        // rule again is the one kept.
-        if let Some(kept) = prior.get(&shaped.name)
+        // rule again is the one kept. A document already on the branch
+        // supersedes nothing more: which of the rules stand is what the
+        // branch holds.
+        if !analyzer.reads_landed()
+            && let Some(kept) = prior.get(&shaped.name)
             && !kept.same_rule(shaped)
         {
             shaped.warnings.push(format!(
@@ -1399,13 +1407,12 @@ fn compile_refusals(
     relations: &crate::phase::Relations,
 ) -> Vec<Diagnostic> {
     let written = trees.get(origin).cloned();
+    let placed = |(at, premise, error): (Path, Syntax, Error)| {
+        let at = std::iter::once(Segment::Item(origin)).chain(at).collect();
+        Diagnostic::refused(Some(premise), at, error)
+    };
     let blank = written.iter().flat_map(crate::phase::blank::premises);
-    let mut said: Vec<Diagnostic> = blank
-        .map(|(at, premise, error)| {
-            let at = std::iter::once(Segment::Item(origin)).chain(at).collect();
-            Diagnostic::refused(Some(premise), at, error)
-        })
-        .collect();
+    let mut said: Vec<Diagnostic> = blank.map(placed).collect();
     if said.is_empty() {
         let made = crate::phase::blank::premises(tree).into_iter();
         let mut made: Vec<Error> = made.map(|(_, _, error)| error).collect();
@@ -1416,6 +1423,10 @@ fn compile_refusals(
                 Diagnostic::refused(written.clone(), vec![Segment::Item(origin)], error)
             }),
         );
+    }
+    if said.is_empty() && matches!(error, Error::NegatedPattern(..)) {
+        let negated = written.iter().flat_map(crate::phase::negated::premises);
+        said.extend(negated.map(placed));
     }
     if !said.is_empty() {
         return said;
@@ -1532,6 +1543,24 @@ fn check_forms_taken(
     checked
 }
 
+/// [`check_forms`], of a document already on the branch, by an analyzer
+/// that reads it so ([`Analyzer::landed`]). Every form of it is read, one
+/// that a later form retracts too: the branch says which rules stand.
+#[cfg(feature = "repository")]
+pub(crate) fn check_landed(reading: &Analyzer, parsed: &crate::parse::Parsed) -> Checked {
+    let mut checked = check_forms_without(reading, parsed, BTreeSet::new());
+    let shapes = checked
+        .steps
+        .iter()
+        .filter_map(|step| match step {
+            Step::Shaped(shaped) => Some((**shaped).clone()),
+            _ => None,
+        })
+        .collect();
+    checked.landing = std::mem::take(&mut checked.landing).shaping(shapes);
+    checked
+}
+
 /// [`check_forms`], of a document read as if its forms `passed` were not
 /// written.
 ///
@@ -1547,6 +1576,8 @@ fn check_forms_without(
     loop {
         match read_forms(analyzer, parsed, &passed) {
             Ok(mut checked) => {
+                let refused = late.iter().flatten().map(|(at, _)| *at);
+                checked.landing.uncompiled = refused.collect();
                 for (at, mut diagnostic) in late.into_iter().rev().flatten() {
                     diagnostic.span = diagnostic.place(&checked.written);
                     checked.say(diagnostic, at);
@@ -1571,7 +1602,9 @@ fn read_forms(
     let mut trial = before.clone();
     let analyzer = &mut trial;
     let (mut checked, trees, mut relations) = Checked::of(before, parsed.clone());
-    relations.retain(|at, _| !passed.contains(at));
+    // What is said of a form of a document on the branch is on it already.
+    let landed = before.reads_landed();
+    relations.retain(|at, _| !landed && !passed.contains(at));
     checked.whole = false;
     analyzer.retract_first(&trees, passed);
     let retracted = analyzer.retracts().then(|| analyzer.clone());
@@ -1737,7 +1770,6 @@ fn read_forms(
     analyzer.undefine_refused(&refused);
     analyzer.settle_derived();
     unlike(&mut checked, &trees, analyzer);
-    momentary(&mut checked, &trees);
     silenced(&mut checked, &trees, analyzer);
     for (origin, _, steps) in &compiled {
         if !refused.contains(origin) {
@@ -1803,11 +1835,12 @@ fn read_forms(
     }
     unread(&mut checked, &trees, analyzer, &refused);
     refiring(&mut checked, &trees, analyzer);
+    crate::competing::warn(&mut checked, &trees, analyzer);
     let before = retracted.as_ref().unwrap_or(before);
     // A form passed over defines nothing either: one refused for what is
     // said of it is among them.
     refused.extend(passed);
-    checked.landing = trial.landing(before, &refused);
+    checked.landing = trial.landing(before, trees.len(), &refused);
     Ok(checked)
 }
 
@@ -2193,13 +2226,16 @@ mod tests {
             Error::MisplacedSaid(_) => "misplaced-said",
             Error::NameWithin(_) => "name-within",
             Error::Unknown(_) => "unknown",
+            Error::Unshown(..) => "unshown",
             Error::Lacking(..) => "lacking",
             Error::Undeclared(_) => "undeclared",
             Error::Unclaimed(_) => "unclaimed",
             Error::ReadUnmarked(_) => "read-unmarked",
+            Error::WritesUnmarked(_) => "writes-unmarked",
             Error::OnlyOptional(..) => "only-optional",
             Error::SharedOptional(..) => "shared-optional",
             Error::WritesOptional(..) => "writes-optional",
+            Error::PartMissing(..) => "part-missing",
             Error::Unfitting(..) => "unfitting",
             Error::Forged(_) => "forged",
             Error::Concluded(_) => "concluded",
@@ -2227,6 +2263,8 @@ mod tests {
             Error::Unchecked(_) => "unchecked",
             Error::Cycle(..) => "cycle",
             Error::Endless(..) => "endless",
+            Error::Unheld(..) => "unheld",
+            Error::Unfounded(..) => "unfounded",
             Error::Mistyped(..) => "mistyped",
             Error::EventType(..) => "event-type",
             Error::Starred(_) => "starred",
@@ -2273,15 +2311,17 @@ mod tests {
             Error::Unmarked(..) => "unmarked",
             Error::Circular(..) => "circular",
             Error::BlankInput(..) => "blank-input",
+            Error::NegatedPattern(..) => "negated-pattern",
             Error::Untriggered(_) => "untriggered",
             Error::EntryTrigger(_) => "entry-trigger",
+            Error::Unending(_) => "unending",
             Error::Unread(_) => "unread",
             Error::Unnamed(..) => "unnamed",
             Error::Untriggerable(_) => "untriggerable",
             Error::Ambiguous(..) => "ambiguous",
             Error::TwoMeanings(..) => "two-meanings",
             Error::PremisedWrite(_) => "premised-write",
-            Error::Bare(_) => "bare",
+            Error::Bare(..) => "bare",
             Error::Retired(..) => "retired",
         }
     }

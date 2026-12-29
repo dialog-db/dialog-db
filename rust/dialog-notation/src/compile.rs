@@ -35,7 +35,7 @@ use dialog_query::formula::name::{engine, respelled};
 use dialog_query::query::PremiseQuery;
 #[cfg(feature = "repository")]
 use dialog_query::query::PremiseRow;
-use dialog_query::supplied::{SyntaxExpandQuery, SyntaxReadQuery};
+use dialog_query::supplied::{SyntaxExpandQuery, SyntaxReadQuery, SyntaxStoredQuery};
 use dialog_query::type_system::{Primitive, Type as ValueKind};
 use dialog_query::types::Type as CorpusType;
 use dialog_query::{
@@ -97,9 +97,9 @@ pub enum Step {
     /// (`design/views/differential-subscriptions.md`). Nothing of it is
     /// written to a branch.
     Shaped(Box<crate::view::shape::Shaped>),
-    /// A select of a shaped rule's value: answered by folding the first
-    /// frame of its subscription, and kept by the same levels. Nothing of
-    /// it is written.
+    /// A select of a view: answered by folding the first frame of its
+    /// subscription, and kept by the same levels. Nothing of it is written. A
+    /// select of a list or a record a rule builds is a [`Step::Query`].
     Subscribed(Box<crate::view::shape::Subscription>),
     /// A stored definition to uninstall, by its entity: the facts it is
     /// found by go, and its body stays to be read; a claim goes whole. They
@@ -588,6 +588,11 @@ pub struct Query {
     /// back, `(todo:9 :todo/text "x")`. Empty for a select that reports
     /// no fact.
     pub(crate) said: Vec<(String, Syntax)>,
+    /// The rules that build what it reads, where this program defined them.
+    /// What it answers comes of the rules the store holds: these only tell
+    /// what those will read, so it is asked for beside them and not after.
+    #[cfg_attr(not(feature = "repository"), allow(dead_code))]
+    pub(crate) known: Vec<DeductiveRule>,
 }
 
 /// What `Query::premised` gives: the premises a query's rows come from,
@@ -705,37 +710,137 @@ impl Query {
     /// gives where it gives one.
     #[cfg(feature = "repository")]
     pub(crate) fn scans(&self) -> impl Iterator<Item = AttributeQueryAll> + '_ {
-        let read = self.premises.iter().filter_map(|premise| match premise {
-            DialogPremise::Assert(Proposition::Concept(read)) => Some(read),
-            _ => None,
+        self.premises.iter().flat_map(|premise| match premise {
+            DialogPremise::Assert(read @ Proposition::Concept(_)) => facts_of(read, None),
+            _ => Vec::new(),
+        })
+    }
+
+    /// The facts the rules it [knows](Self::known) ask the store for, of the
+    /// entity asked about where it is given.
+    #[cfg(feature = "repository")]
+    pub(crate) fn scans_through(&self) -> impl Iterator<Item = AttributeQueryAll> + '_ {
+        let subject = match self.known.is_empty() {
+            true => None,
+            false => self.scans().find_map(|read| match read.of() {
+                dialog_query::Term::Constant(Value::Entity(of)) => Some(of.clone()),
+                _ => None,
+            }),
+        };
+        self.known.iter().flat_map(move |rule| {
+            let when = rule.descriptor().when;
+            let read = when
+                .iter()
+                .flat_map(|read| facts_of(read, subject.as_ref()));
+            read.collect::<Vec<_>>()
+        })
+    }
+
+    /// The relations the rules it [knows](Self::known) conclude and read: the
+    /// store is asked for the rules of each.
+    #[cfg(feature = "repository")]
+    pub(crate) fn looked_up(&self) -> impl Iterator<Item = Relation> + '_ {
+        let relations = self.known.iter().flat_map(|rule| {
+            let heads = rule.concluded().into_iter();
+            let heads = heads.filter_map(|field| field.the().to_string().parse().ok());
+            let when = rule.descriptor().when;
+            let read = when.iter().flat_map(|read| facts_of(read, None));
+            let read = read.filter_map(|fact| match fact.the() {
+                dialog_query::Term::Constant(Value::Symbol(the)) => Some(the.clone()),
+                _ => None,
+            });
+            heads.chain(read).collect::<Vec<Relation>>()
         });
-        read.flat_map(|read| {
+        relations.collect::<BTreeSet<_>>().into_iter()
+    }
+}
+
+/// The facts `read` asks the store for, `subject` in the place of the
+/// variable a rule's own entity is, where it is known.
+#[cfg(feature = "repository")]
+fn facts_of(read: &Proposition, subject: Option<&Entity>) -> Vec<AttributeQueryAll> {
+    let of = |term: Option<&dialog_query::Term<Entity>>, name: Option<&str>| match (term, subject) {
+        (Some(term @ dialog_query::Term::Constant(_)), _) => term.clone(),
+        (_, Some(subject)) if name == Some("this") => dialog_query::Term::from(subject.clone()),
+        _ => dialog_query::Term::var("of"),
+    };
+    let fact = |the, of, is| AttributeQueryAll::new(the, of, is, dialog_query::Term::var("cause"));
+    match read {
+        Proposition::Attribute(read) => {
+            let named = matches!(read.the(), dialog_query::Term::Constant(_));
+            let is = match read.is() {
+                is @ dialog_query::Term::Constant(_) => is.clone(),
+                _ => dialog_query::Term::var("is"),
+            };
+            let of = of(Some(read.of()), read.of().name());
+            named
+                .then(|| fact(read.the().clone(), of, is))
+                .into_iter()
+                .collect()
+        }
+        Proposition::Concept(read) => {
             let given = |name: &str| match read.terms.get(name) {
                 Some(dialog_query::Term::Constant(value)) => Some(value.clone()),
                 _ => None,
             };
-            let of = match given("this") {
-                Some(Value::Entity(of)) => dialog_query::Term::from(of),
-                _ => dialog_query::Term::var("of"),
+            let constant = match given("this") {
+                Some(Value::Entity(of)) => Some(dialog_query::Term::from(of)),
+                _ => None,
             };
-            read.predicate
-                .with()
-                .iter()
-                .filter_map(move |(name, field)| {
+            let this = read.terms.get("this").and_then(|term| term.name());
+            let of = of(constant.as_ref(), this);
+            let fields = read.predicate.with().iter();
+            fields
+                .filter_map(|(name, field)| {
                     let is = given(name).map(dialog_query::Term::Constant);
                     let the = field.the().to_string().parse::<dialog_query::Relation>();
-                    Some(AttributeQueryAll::new(
+                    Some(fact(
                         dialog_query::Term::from(the.ok()?),
                         of.clone(),
                         is.unwrap_or_else(|| dialog_query::Term::var("is")),
-                        dialog_query::Term::var("cause"),
                     ))
                 })
-        })
+                .collect()
+        }
+        _ => Vec::new(),
     }
 }
 
 impl Query {
+    /// Keep the rules of `shapes` that build what it reads, and what those
+    /// read: [`known`](Self::known).
+    #[cfg(feature = "repository")]
+    pub(crate) fn know(&mut self, shapes: &BTreeMap<String, crate::view::shape::Shaped>) {
+        fn read(premise: &Proposition) -> Vec<String> {
+            let facts = facts_of(premise, None).into_iter();
+            let read = facts.filter_map(|fact| match fact.the() {
+                dialog_query::Term::Constant(Value::Symbol(the)) => Some(the.to_string()),
+                _ => None,
+            });
+            read.collect()
+        }
+        if shapes.is_empty() {
+            return;
+        }
+        let asserted = self.premises.iter().filter_map(|premise| match premise {
+            DialogPremise::Assert(premise) => Some(premise),
+            _ => None,
+        });
+        let mut open: Vec<String> = asserted.flat_map(read).collect();
+        let mut seen = BTreeSet::new();
+        while let Some(relation) = open.pop() {
+            let Some(shaped) = shapes.get(&relation) else {
+                continue;
+            };
+            if seen.insert(relation) {
+                for rule in &shaped.stored {
+                    open.extend(rule.descriptor().when.iter().flat_map(read));
+                    self.known.push(rule.clone());
+                }
+            }
+        }
+    }
+
     /// Answer a report of a fold's relation as the relation folded, by
     /// `folded` ([`crate::phase::Relations::folded`]): `(app.board {:of
     /// b:1 :score 2})`, not the name the notation keeps the fold under.
@@ -1069,6 +1174,25 @@ impl Query {
         })
     }
 
+    /// The rows of [`asked`](Self::asked), each once as it is reported
+    /// ([`asked_row`](Self::asked_row)), as a read reports a fact once
+    /// however many ways its premises hold.
+    #[cfg(feature = "repository")]
+    pub(crate) fn asked_rows<'r>(
+        &self,
+        rows: impl IntoIterator<Item = &'r PremiseRow>,
+    ) -> Result<Vec<Syntax>, Error> {
+        let mut seen = BTreeSet::new();
+        let mut reported = Vec::new();
+        for row in rows {
+            let row = self.asked_row(row)?;
+            if seen.insert(row.to_string()) {
+                reported.push(row);
+            }
+        }
+        Ok(reported)
+    }
+
     /// The variable the select binds a field to, by the field's name,
     /// where the field is what a variable was bound to.
     pub fn bound(&self, label: &str) -> Option<&str> {
@@ -1311,7 +1435,7 @@ pub(crate) fn label(key: &str) -> bool {
 
 /// The quoted form that says `value`, `'(app/greet ?who)`: `None` where no
 /// text reads back as the value.
-fn quoted(value: &Value) -> Option<Syntax> {
+pub(crate) fn quoted(value: &Value) -> Option<Syntax> {
     let form = Syntax::try_from(value).ok()?;
     let read = crate::read(&form.to_string()).ok()?;
     let [read] = read.as_slice() else {
@@ -2070,8 +2194,14 @@ pub(crate) fn rule_of(
                 other => scope.term(other, field.kind.as_deref())?,
             };
             let mut write = json!({ "attribute": attribute, "of": of.clone(), "is": is });
-            if let Term::Fold { apply, by, .. } = &field.term {
+            if let Term::Fold {
+                apply, by, fits, ..
+            } = &field.term
+            {
                 let mut fold = json!({ "apply": apply });
+                if let Some(fits) = fits {
+                    fold["fits"] = spelled(&fitting(fits)?)?;
+                }
                 if let Some(by) = by {
                     fold["by"] = scope.term(by, None)?;
                 }
@@ -2202,6 +2332,9 @@ fn refused(what: &str, error: impl std::fmt::Display) -> Error {
 /// number with `1` and `0` ([`crate::phase::claim::as_number`]), so
 /// `(?n = -0.0)` of a natural `?n` asks for the stored `0` as the
 /// pattern `(:a/n -0.0)` does.
+///
+/// A whole number past 64 bits is given by its digits ([`decimal`]), and the
+/// field says the type.
 fn number(text: &str, kind: Option<&str>) -> Result<Json, Error> {
     let not = |kind: &str| Error::Refused(format!("{text} is not {kind}"));
     // The number written out as a value of the whole-number type `word`,
@@ -2214,42 +2347,55 @@ fn number(text: &str, kind: Option<&str>) -> Result<Json, Error> {
     // A sized number is parsed as its type, and the engine fits it to
     // the size, or refuses it.
     match kind.map(|kind| (kind, sized(kind).0)) {
-        Some((word, "natural")) => text
-            .parse::<u64>()
-            .ok()
-            .or_else(|| match whole(word)? {
-                Value::UnsignedInt(natural) => u64::try_from(natural).ok(),
-                _ => None,
-            })
-            .map(Json::from)
-            .ok_or_else(|| not("natural")),
-        Some((word, "integer")) => text
-            .parse::<i64>()
-            .ok()
-            .or_else(|| match whole(word)? {
-                Value::SignedInt(integer) => i64::try_from(integer).ok(),
-                _ => None,
-            })
-            .map(|number| json!({ "integer:": number }))
-            .ok_or_else(|| not("integer")),
+        Some((word, "natural")) => match whole(word) {
+            Some(Value::UnsignedInt(natural)) => match u64::try_from(natural) {
+                Ok(natural) => Ok(Json::from(natural)),
+                Err(_) => Ok(decimal(natural)),
+            },
+            _ => Err(not("natural")),
+        },
+        Some((word, "integer")) => match whole(word) {
+            Some(Value::SignedInt(integer)) => match i64::try_from(integer) {
+                Ok(integer) => Ok(json!({ "integer:": integer })),
+                Err(_) => Ok(decimal(integer)),
+            },
+            _ => Err(not("integer")),
+        },
         Some((_, "float")) => text
             .parse::<f64>()
             .map(Json::from)
             .map_err(|_| not("float")),
         Some((other, _)) => Err(not(other)),
-        None if text.contains(['.', 'e', 'E']) => text
-            .parse::<f64>()
-            .map(Json::from)
-            .map_err(|_| not("a number")),
-        None if text.starts_with('-') => text
-            .parse::<i64>()
-            .map(Json::from)
-            .map_err(|_| not("a number")),
-        None => text
-            .parse::<u64>()
-            .map(Json::from)
-            .map_err(|_| not("a number")),
+        None => Ok(match syntax::number(text)? {
+            Value::UnsignedInt(natural) => match u64::try_from(natural) {
+                Ok(natural) => Json::from(natural),
+                Err(_) => decimal(natural),
+            },
+            Value::SignedInt(integer) => match i64::try_from(integer) {
+                Ok(integer) => Json::from(integer),
+                Err(_) => decimal(integer),
+            },
+            Value::Float(float) => Json::from(float),
+            written => match syntax::digits(&written) {
+                Some(digits) => decimal(digits),
+                None => return Err(not("a number")),
+            },
+        }),
     }
+}
+
+/// A number no JSON number is, a whole one past 64 bits or one of more digits
+/// than a float holds, by its digits: `{"decimal:": "18446744073709551616"}`.
+/// A stored rule holds a number so too, and it is one number with the same
+/// one of another type.
+fn decimal(digits: impl std::fmt::Display) -> Json {
+    json!({ "decimal:": digits.to_string() })
+}
+
+/// Whether `written`, a term as Dialog-DB reads it, is a number written by its
+/// digits ([`decimal`]).
+fn is_decimal(written: &Json) -> bool {
+    written.get("decimal:").is_some()
 }
 
 /// The pattern a struct or a tuple, written `[a b]`, is, and a
@@ -2284,6 +2430,23 @@ fn concluded(
     name: &mut dyn FnMut(Option<&str>) -> Variable<Any>,
 ) -> Result<Pattern, Error> {
     shape_as(form, Meant::Built, name)
+}
+
+/// What the value a pick chooses has to be, `fits` as the analyzer says it
+/// from a claim: a pattern of blanks, each of the type its place takes.
+fn fitting(fits: &Syntax) -> Result<Pattern, Error> {
+    let mut count = 0;
+    let pattern = shape(fits, false, &mut |_| {
+        // A member that may be missing is read by a variable, so each place
+        // has one here, and none is kept.
+        count += 1;
+        Variable::var(format!("place{count}"))
+    })?;
+    Ok(pattern.map_terms(&|term| match (term.name(), term.kind()) {
+        (Some(_), Some(kind)) => Variable::<Any>::blank().with_kind(kind),
+        (Some(_), None) => Variable::blank(),
+        (None, _) => term.clone(),
+    }))
 }
 
 /// Whether a part of `node`, a form after a backtick, stands for a value
@@ -2862,7 +3025,7 @@ const ARITHMETIC: [&str; 7] = [
 /// Dialog-DB's formulas a rule may name, each with its inputs: the
 /// cells it reads, its value being `is`. A formula of one input takes it
 /// as the part before the fields.
-pub(crate) const ENGINE_FORMULAS: [(&str, &[&str]); 23] = [
+pub(crate) const ENGINE_FORMULAS: [(&str, &[&str]); 24] = [
     ("math-sum", &["of", "with"]),
     ("math-difference", &["of", "subtract"]),
     ("math-product", &["of", "times"]),
@@ -2886,6 +3049,7 @@ pub(crate) const ENGINE_FORMULAS: [(&str, &[&str]); 23] = [
     ("collection-member", &["of"]),
     ("collection-concatenate", &["first", "second"]),
     ("collection-firsts", &["of"]),
+    ("collection-whole", &["of", "with"]),
 ];
 
 /// The engine's partition of a list or a set by a pattern, as a rule
@@ -3087,10 +3251,11 @@ fn attribute(field: &Field, role: Role) -> Result<Json, Error> {
     if let (Role::Field, Some(pick)) = (role, pick) {
         attribute.insert("pick".into(), json!(pick));
     }
-    // A command's claims are the channel's by the concept they
-    // are of, which is transient, not by `in:`.
+    // A command that is written is the channel's by the concept it is of,
+    // which is transient, not by `in:`. A read of the channel says so:
+    // one that names no layer reads them all.
     match &field.layer {
-        Some(_) if field.on_channel() => {}
+        Some(_) if role == Role::Attribute && field.on_channel() => {}
         Some(Term::Entity(layer)) => {
             attribute.insert("in".into(), json!(layer));
         }
@@ -3276,9 +3441,34 @@ fn variable(name: &str) -> Json {
     json!({ "?": { "name": name } })
 }
 
-/// The engine's spelling of a pattern, which a rule's cell holds.
+/// The engine's spelling of a pattern, which a rule's cell holds. A whole
+/// number past 64 bits in it is held by its digits, as one that is a cell of
+/// its own is ([`decimal`]).
 fn spelled(pattern: &Pattern) -> Result<Json, Error> {
-    serde_json::to_value(pattern).map_err(|error| refused("the pattern", error))
+    let pattern = pattern.map_terms(&|term| match term {
+        dialog_query::Term::Constant(value) => match past_64_bits(value) {
+            Some(number) => dialog_query::Term::Constant(number),
+            None => term.clone(),
+        },
+        _ => term.clone(),
+    });
+    serde_json::to_value(&pattern).map_err(|error| refused("the pattern", error))
+}
+
+/// `value` by its digits, where it is a whole number past 64 bits, which no
+/// JSON number is.
+fn past_64_bits(value: &Value) -> Option<Value> {
+    let held = match value {
+        Value::UnsignedInt(natural) => u64::try_from(*natural).is_ok(),
+        Value::SignedInt(integer) => {
+            i64::try_from(*integer).is_ok() || u64::try_from(*integer).is_ok()
+        }
+        _ => true,
+    };
+    match held {
+        true => None,
+        false => Value::decimal(value.number()?).ok(),
+    }
 }
 
 /// One Dialog-DB rule being put together: the names its variables go
@@ -3465,8 +3655,10 @@ impl Scope {
             };
             let divisor = written(by_term)?;
             let result = written(is_term)?;
-            let finite = matches!(result, Some(Value::UnsignedInt(_) | Value::SignedInt(_)))
-                || matches!(result, Some(Value::Float(float)) if float.is_finite());
+            let finite = matches!(
+                result,
+                Some(Value::UnsignedInt(_) | Value::SignedInt(_) | Value::Decimal(_))
+            ) || matches!(result, Some(Value::Float(float)) if float.is_finite());
             if divisor.is_none() && !finite {
                 return Err(Error::Unsupported(unaskable_quotient(by_term, is_term)));
             }
@@ -3483,27 +3675,49 @@ impl Scope {
         self.arithmetic(QUOTIENT, vec![("of".into(), of), ("by".into(), by)], is)
     }
 
-    /// The number `is`, written `text`, at what a formula making `kind`
-    /// makes. One the type holds and the descriptor has no whole number for,
-    /// `1.0e30`, is tied to a variable there, as `(?k = 1.0e30)` ties it: the
+    /// The number `is`, written `text`, where a formula takes a number or
+    /// makes a `kind`. Arithmetic computes with a whole number past 64 bits,
+    /// which a rule holds by its digits ([`decimal`]), as it does with a
+    /// smaller one. A formula that makes the one type `kind` holds no number
+    /// so: there it is tied to a variable, as `(?k = 1.0e30)` ties it, and the
     /// tie stands among what must hold, where the formula is under `unless`
-    /// too, since it is of a constant.
+    /// too, since it is of a constant. A fraction of more digits than a float
+    /// holds flows into arithmetic as it does into any float, as the float
+    /// nearest it.
     fn number_given(&mut self, is: &Term, text: &str, kind: Option<&str>) -> Result<Json, Error> {
-        let written = self.term(is, kind);
-        let held = |kind| {
-            let number = syntax::number(text).ok()?;
-            crate::phase::claim::as_number(kind, &number)
-        };
-        if written.is_ok() || kind.and_then(held).is_none() {
-            return written;
+        let written = self.term(is, kind)?;
+        if !is_decimal(&written) {
+            return Ok(written);
+        }
+        if let Value::Decimal(number) = syntax::number(text)? {
+            let float = number.to_f64();
+            return match float.is_finite() {
+                true => Ok(Json::from(float)),
+                false => Err(Error::Refused(format!(
+                    "{text} is past every number a formula computes with"
+                ))),
+            };
+        }
+        if kind.is_none() {
+            return Ok(written);
         }
         let place = self.fresh();
-        let number = self.term(is, None)?;
         self.when.push(json!({
             "assert": "==",
-            "where": { "this": variable(&place), "is": number }
+            "where": { "this": variable(&place), "is": written }
         }));
         Ok(variable(&place))
+    }
+
+    /// `term`, an operand of the formula `engine`: what arithmetic computes
+    /// with is a number as [`Self::number_given`] gives it.
+    fn operand_given(&mut self, engine: &str, term: &Term) -> Result<Json, Error> {
+        match term {
+            Term::Number(text) if engine == QUOTIENT || ARITHMETIC.contains(&engine) => {
+                self.number_given(term, text, None)
+            }
+            _ => self.term(term, None),
+        }
     }
 
     fn body(&mut self, rule: &Rule) -> Result<(), Error> {
@@ -3579,27 +3793,8 @@ impl Scope {
                 spelled(&pattern)
             }
             // What must not hold is one proposition, whose record is the
-            // pattern in its cell: a blank in it anything, and each of its
-            // variables one the premises that must hold bind.
-            Term::Struct(form) if self.negated => {
-                let bound = self.bound.clone();
-                let mut unbound = Vec::new();
-                let pattern = shape(form, true, &mut |name| match name {
-                    Some(name) if bound.contains(name) => Variable::var(self.name(name)),
-                    Some(name) => {
-                        unbound.push(name.to_string());
-                        Variable::blank()
-                    }
-                    None => Variable::blank(),
-                })?;
-                if let Some(name) = unbound.first() {
-                    return Err(Error::Refused(format!(
-                        "?{name} is in `unless` and no premise binds it: write `_` for \
-                         anything at all"
-                    )));
-                }
-                spelled(&pattern)
-            }
+            // pattern in its cell.
+            Term::Struct(form) if self.negated => self.unmatched(form, true),
             Term::Struct(form) => {
                 // A blank is a variable of its own here, which binds
                 // what stood there and joins nothing, so that a row can
@@ -3890,6 +4085,48 @@ impl Scope {
         Ok(json!({ "assert": head, "where": terms }))
     }
 
+    /// A side of an equality. A record there is the record it says and no
+    /// more, as in a rule of the primitive forms, so that the equality can
+    /// build it: `(?h = {:a 1})` binds `?h`. Under `unless` it is that record
+    /// too: what is not equal to it is what `=` does not hold of.
+    fn side(&mut self, term: &Term) -> Result<Json, Error> {
+        match term {
+            Term::Struct(form) if !self.facts && !self.negated => {
+                let pattern = shape(form, false, &mut |name| match name {
+                    Some(name) => Variable::var(self.name(name)),
+                    None => Variable::var(self.fresh()),
+                })?;
+                let place = self.fresh();
+                self.shapes.push((place.clone(), form.clone(), pattern));
+                Ok(variable(&place))
+            }
+            Term::Struct(form) if self.negated => self.unmatched(form, false),
+            other => self.term(other, None),
+        }
+    }
+
+    /// `form` as the pattern of what must not hold, `open` as [`shape`] has
+    /// it: a blank in it anything, and each of its variables one the premises
+    /// that must hold bind.
+    fn unmatched(&mut self, form: &Syntax, open: bool) -> Result<Json, Error> {
+        let bound = self.bound.clone();
+        let mut unbound = Vec::new();
+        let pattern = shape(form, open, &mut |name| match name {
+            Some(name) if bound.contains(name) => Variable::var(self.name(name)),
+            Some(name) => {
+                unbound.push(name.to_string());
+                Variable::blank()
+            }
+            None => Variable::blank(),
+        })?;
+        if let Some(name) = unbound.first() {
+            return Err(Error::Refused(format!(
+                "?{name} is in `unless` and no premise binds it: write `_` for anything at all"
+            )));
+        }
+        spelled(&pattern)
+    }
+
     /// A formula as a premise. `result` is the variable its value goes
     /// to when it stands where a term does; otherwise its `:is` field
     /// says.
@@ -4029,8 +4266,8 @@ impl Scope {
                 // the other a value.
                 let facts = self.facts;
                 self.facts |= *this == Term::Blank || *is == Term::Blank;
-                let this = self.term(this, None);
-                let is = self.term(is, None);
+                let this = self.side(this);
+                let is = self.side(is);
                 self.facts = facts;
                 Ok(json!({ "assert": "==", "where": { "this": this?, "is": is? } }))
             }
@@ -4092,7 +4329,8 @@ impl Scope {
                                 .join(" ")
                         )));
                     };
-                    cells.insert(input.to_string(), self.term(subject, None)?);
+                    let term = self.operand_given(engine, subject)?;
+                    cells.insert(input.to_string(), term);
                 }
                 for (label, term) in &formula.labelled {
                     if label == "is" {
@@ -4104,7 +4342,8 @@ impl Scope {
                             inputs.join(", ")
                         )));
                     }
-                    cells.insert(label.clone(), self.term(term, None)?);
+                    let term = self.operand_given(engine, term)?;
+                    cells.insert(label.clone(), term);
                 }
                 if let Some(missing) = inputs.iter().find(|input| !cells.contains_key(**input)) {
                     return Err(Error::Refused(format!(
@@ -4202,13 +4441,18 @@ impl Scope {
         }
         let failed = |error| Error::Refused(format!("({name} …): {error}"));
         let asked = match name {
-            crate::supplied::EXPAND => {
-                FormulaQuery::SyntaxExpand(SyntaxExpandQuery::new(cells).map_err(failed)?)
+            crate::supplied::STORED => {
+                let stored = SyntaxStoredQuery::new(cells).map_err(failed)?;
+                Proposition::Resolver(Box::new(ResolverQuery::SyntaxStored(stored)))
             }
-            _ => FormulaQuery::SyntaxRead(SyntaxReadQuery::new(cells).map_err(failed)?),
+            crate::supplied::EXPAND => Proposition::Formula(FormulaQuery::SyntaxExpand(
+                SyntaxExpandQuery::new(cells).map_err(failed)?,
+            )),
+            _ => Proposition::Formula(FormulaQuery::SyntaxRead(
+                SyntaxReadQuery::new(cells).map_err(failed)?,
+            )),
         };
-        self.asked
-            .push((name, DialogPremise::Assert(Proposition::Formula(asked))));
+        self.asked.push((name, DialogPremise::Assert(asked)));
         Ok(Json::Null)
     }
 
@@ -4672,6 +4916,10 @@ fn rule_refused(error: TypeError, read: &Read) -> Error {
             let name = name.map_or("_", |name| name.trim_start_matches('?'));
             Error::SharedOptional(format!(":in ?{name}"), shared.first, shared.second)
         }
+        // Which premise it is as written, [`crate::check`] finds.
+        TypeError::NegatedPattern { premise } => {
+            Error::NegatedPattern(premise, crate::phase::negated::IN_TWO.into())
+        }
         error => refused("the rule", error),
     }
 }
@@ -4879,6 +5127,7 @@ fn report(rule: &Rule, read: &Read, site: &str) -> Result<Step, Error> {
                     premises,
                     variables: scope.names,
                     said: Vec::new(),
+                    known: Vec::new(),
                 })));
             }
         }
@@ -5097,6 +5346,7 @@ fn report(rule: &Rule, read: &Read, site: &str) -> Result<Step, Error> {
             names: BTreeMap::new(),
             variables,
             said: Vec::new(),
+            known: Vec::new(),
         })));
     }
     let written = scope.rule("deduce", concept, None);
@@ -5117,6 +5367,7 @@ fn report(rule: &Rule, read: &Read, site: &str) -> Result<Step, Error> {
         premises,
         variables,
         said: Vec::new(),
+        known: Vec::new(),
     })))
 }
 

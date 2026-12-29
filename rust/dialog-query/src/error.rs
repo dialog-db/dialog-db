@@ -19,6 +19,7 @@ use crate::selective::Selective;
 use crate::term::Term;
 use crate::type_system::Type as Kind;
 use crate::types::Any;
+use crate::unmade::ValueLimit;
 pub use thiserror::Error;
 
 /// Errors that occur before query execution: during rule compilation, schema
@@ -376,6 +377,18 @@ pub enum TypeError {
         concept: String,
     },
 
+    /// A premise under `unless` that is more than one: a read or a formula
+    /// that holds a pattern, or a read by a key it binds, runs as a read and
+    /// what takes its value apart, and a negation is of one premise.
+    #[error(
+        "{premise} is negated: a read or a formula holding a pattern, or a read by a key it \
+         binds, is more than one premise, and a negation is of one"
+    )]
+    NegatedPattern {
+        /// The premise, as the engine writes one.
+        premise: String,
+    },
+
     /// Type inference over a rule's premises produced a
     /// contradiction (a variable appears in slots with conflicting
     /// kinds). The planner cannot proceed because the rule has no
@@ -427,6 +440,17 @@ pub enum TypeError {
     UnnamedRelation {
         /// The premise, as it is displayed.
         premise: String,
+    },
+
+    /// A premise writes a map, a list or a set that is no value whatever its
+    /// variables are bound to: it is past a limit one value is held to.
+    #[error(
+        "A premise writes a value {limit}, which no value may be: whatever its variables are \
+         bound to, nothing would match it"
+    )]
+    Outgrown {
+        /// The limit.
+        limit: ValueLimit,
     },
 
     /// A premise query selects a variable none of its premises binds.

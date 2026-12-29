@@ -144,7 +144,8 @@ fn label_rule(at: usize) -> Result<DeductiveRule> {
 }
 
 /// The effect `at`: on `trigger`, read in the layer `head` or in any, and on
-/// `doc/kind` as well where `each`, it copies the document's kind.
+/// `doc/kind` as well where `each`, it copies the document's kind where the
+/// copy differs.
 fn effect(at: usize, trigger: &str, each: bool, head: Option<&str>) -> Result<InductiveRule> {
     let on = match head {
         Some(layer) => json!({ "the": trigger, "as": "text:", "in": layer }),
@@ -163,7 +164,11 @@ fn effect(at: usize, trigger: &str, each: bool, head: Option<&str>) -> Result<In
                 "assert": { "with": { "kind": { "the": "doc/kind", "as": "text:" } } },
                 "where": { "this": { "?": { "name": "this" } }, "kind": { "?": { "name": "seen" } } }
             }
-        ]
+        ],
+        "unless": [{
+            "assert": { "with": { "seen": { "the": format!("log/seen-{at}"), "as": "text:" } } },
+            "where": { "this": { "?": { "name": "this" } }, "seen": { "?": { "name": "seen" } } }
+        }]
     }))?;
     let fires = [Some(trigger), each.then_some("doc/kind")];
     Ok(rule.labeled(Label {
@@ -469,6 +474,7 @@ async fn cost(at: usize, stored: Stored, commit: Commit, ahead: bool) -> Result<
 /// ten rules behind the trigger.
 #[tokio::test(start_paused = true)]
 async fn it_takes_no_round_trip_more_where_effects_are_stored() -> Result<()> {
+    let _alone = crate::ALONE.lock().await;
     let on = |effects, trigger, layers, titled| Stored {
         effects,
         trigger,

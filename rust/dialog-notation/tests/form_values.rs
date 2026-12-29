@@ -217,7 +217,7 @@ async fn it_fills_in_the_variables_of_a_form() -> Result<()> {
     for document in [
         format!("(rule (deduce (?p :t/form {form})) (?p :t/name ?name))"),
         format!("(deduce {{:when #{{(?p :t/name ?name)}} :assert #{{(?p :t/form {form})}}}})"),
-        format!("(rule (?p :t/name ?name) (assert (?p :t/form {form})))"),
+        format!("(rule (?p :t/name ?name) (unless (?p :t/form _)) (assert (?p :t/form {form})))"),
         format!("(induce {{:when #{{(?p :t/name ?name)}} :assert #{{(?p :t/form {form})}}}})"),
         format!("(rule (deduce (?p :t/form ?form)) (?p :t/name ?name) (?form = {form}))"),
         format!("(rule (deduce (?p :t/form ?form)) (?p :t/name ?name) ({form} = ?form))"),
@@ -462,7 +462,7 @@ async fn it_keeps_a_quote_beside_a_fold_and_in_what_a_macro_makes() -> Result<()
     let rows = answers(&mut notebook, "(select (?x :t/form _))").await?;
     assert_eq!(rows, ["(note:1 :t/form '(todo 3))"]);
     let rows = answers(&mut notebook, "(select (?x :t/rest _))").await?;
-    assert_eq!(rows, ["(x:1 :t/rest {:n 2 :as '(f ?tag)})"]);
+    assert_eq!(rows, ["(x:1 :t/rest {:as '(f ?tag) :n 2})"]);
     Ok(())
 }
 

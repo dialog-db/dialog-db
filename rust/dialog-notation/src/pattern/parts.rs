@@ -24,7 +24,7 @@ use dialog_query::{
 use std::cell::RefCell;
 use std::collections::HashMap;
 
-use super::{dots, rank, rest_of};
+use super::{as_written, dots, rank, rest_of};
 use crate::syntax::Syntax;
 use dialog_corpus::Value;
 
@@ -209,6 +209,9 @@ fn ordered(wanted: &[&Syntax]) -> Result<Vec<usize>, SetPatternError> {
 
 /// Whether `pattern` holds a variable or a blank, at any depth.
 fn holds_variable(pattern: &Syntax) -> bool {
+    if as_written(pattern).is_some() {
+        return false;
+    }
     match pattern {
         Syntax::Variable(_) | Syntax::Blank => true,
         Syntax::Constant(_) | Syntax::Reference(_) => false,
@@ -323,6 +326,9 @@ impl Shape {
     }
 
     fn of(&mut self, pattern: &Syntax) -> Pattern {
+        if let Some(Ok(value)) = as_written(pattern).map(Syntax::value) {
+            return Pattern::Term(Term::Constant(value));
+        }
         match pattern {
             Syntax::Variable(name) => Pattern::Term(Term::var(name.as_str())),
             Syntax::Blank => Pattern::Term(Term::blank()),
