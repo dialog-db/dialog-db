@@ -4123,9 +4123,9 @@ What this changes for you:
   ([#2043](https://github.com/dialog-db/dialog-db/pull/2043)).
 - A match over `RuleError` needs an arm for `Unkept`. So does one over
   `QuarantineReason`, `Polarity` or `Absence` of `dialog-query`.
-- `claim/one` in a rule of a cycle never failed a read. The rule is saved and
-  set aside, as one with `unless`, `option` or a fold is
-  ([#1563](https://github.com/dialog-db/dialog-db/issues/1563)).
+- `claim/one` in a rule of a cycle never failed a read. The rule is refused as
+  one with `unless`, `option` or a fold is
+  ([#1961](https://github.com/dialog-db/dialog-db/pull/1961)).
 
 Why: what is accepted has to run, and a rule nobody can read should be refused
 while its author can still change it.
@@ -6663,7 +6663,13 @@ What this changes for you:
   `unless` is written: where `:t/done` holds one value,
   `(deduce (?t :t/over* true) (?t :t/done true))` and
   `(deduce (?t :t/done true) (?t :t/over* true))` are such a loop. With
-  `:t/done*` they are not, and are saved.
+  `:t/done*` they are not, and are saved. A rule that decides on the value of
+  the very cell it concludes rewrites it and is saved, as
+  [#2121](https://github.com/dialog-db/dialog-db/pull/2121) has it.
+- A loop that also puts a value deeper each time round is refused as that, and
+  one a rule asks what its rows do not keep as `RuleError::Unkept`
+  ([#1786](https://github.com/dialog-db/dialog-db/pull/1786)). `Closes` is told
+  where neither holds.
 - What was saved and left out before is refused, also where the loop would
   have an answer that the analysis does not see: a rule that wraps the one
   value of a relation beside one that takes it out again, or rules of one
