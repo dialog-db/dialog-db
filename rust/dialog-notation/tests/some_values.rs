@@ -471,13 +471,19 @@ async fn it_shows_the_mark_and_takes_what_it_shows() -> Result<()> {
             continue;
         }
         // `(option [:b ?note])` leaves the element out by a plain variable too,
-        // and is shown so.
-        let marked = rule.contains("(some ") && !rule.contains("(option [:b (some ");
+        // and is shown so. What equals a constant is read as that constant.
+        let marked = rule.contains("(some ")
+            && !rule.contains("(option [:b (some ")
+            && !rule.contains(r#"?note)) ((some ?note) = "oat")"#);
         if marked && !stored.iter().any(|row| row.contains("(some ")) {
             wrong.push(format!("{rule} is shown as {stored:?}"));
         }
         let notebook = Notebook::open().await?;
         let mut second = Program::open(&notebook.branch, &notebook.operator).await?;
+        // A concept the case declares for itself comes first.
+        if let Some((concept, _)) = rule.split_once("entity)) ") {
+            second.write(&format!("{concept}entity))")).await?;
+        }
         let forms: Vec<_> = stored.iter().map(|row| form(row)).collect();
         match second.write(&forms.join("\n")).await {
             Ok(()) => {

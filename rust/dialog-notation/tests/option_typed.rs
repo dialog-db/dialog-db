@@ -256,7 +256,8 @@ fn compiled(text: &str) -> Result<dialog_query::DeductiveRule> {
 async fn it_keeps_a_stored_rules_answers_and_gives_a_recompiled_one_a_new_identity() -> Result<()> {
     let text =
         "(rule (deduce (?p :dst/any ?t)) (?p :a/t ?t) (?p :a/n (option ?n)) (?q :b/n (some ?n)))";
-    let now = compiled(text)?;
+    // It is stored without the mark.
+    let now = compiled(&text.replace("(some ?n)", "?n"))?;
     let json = serde_json::to_string(&now)?;
     let typed = r#"{"?":{"name":"?n","type":{"type":{"uint":{}}}}}"#;
     anyhow::ensure!(json.contains(typed), "{json}");

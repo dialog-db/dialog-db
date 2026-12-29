@@ -669,13 +669,16 @@ async fn it_refuses_a_part_of_every_item_that_may_be_missing() -> Result<()> {
         [r#"(l:3 :list/all [{:n "Eggs"} {:n "Milk" :o "oat"}])"#]
     );
     // An item is always there, so the mark on it changes nothing.
-    for (marked, plain) in [
-        ("[... (option ?x)]", "[... ?x]"),
-        ("[?first ... (option ?x)]", "[?first ... ?x]"),
+    // `(some ?x)` skips a list with an item that has no such part, as `?x` does.
+    for (marked, plain, found) in [
+        ("[... (option ?x)]", "[... ?x]", 3),
+        ("[?first ... (option ?x)]", "[?first ... ?x]", 3),
+        ("[... (some ?x)]", "[... ?x]", 3),
+        ("[... [?item (some ?note)]]", "[... [?item ?note]]", 1),
     ] {
         let read = |list: &str| format!("(select (?l :list/all {list}))");
         let rows = program.rows(&read(marked)).await?;
-        assert_eq!(rows.len(), 3, "{marked}: {rows:?}");
+        assert_eq!(rows.len(), found, "{marked}: {rows:?}");
         assert_eq!(rows, program.rows(&read(plain)).await?, "{marked}");
     }
     Ok(())
