@@ -1,0 +1,166 @@
+diff --git a/rust/dialog-repository/src/repository/branch/made_again_tests.rs b/rust/dialog-repository/src/repository/branch/made_again_tests.rs
+index 2353855dd..3de11bc3b 100644
+--- a/rust/dialog-repository/src/repository/branch/made_again_tests.rs
++++ b/rust/dialog-repository/src/repository/branch/made_again_tests.rs
+@@ -21,6 +21,8 @@ use dialog_query::the;
+ use futures_util::TryStreamExt as _;
+ 
+ use super::upstream::Bases;
++#[cfg(not(target_arch = "wasm32"))]
++use crate::helpers::filesystem_session_with_peer;
+ use crate::helpers::{durable_session_with_peer, test_repo};
+ use crate::registry::forget;
+ use crate::{
+@@ -456,3 +458,152 @@ async fn it_gives_the_layers_of_a_branch_made_again_versions_of_their_own() -> R
+     }
+     Ok(())
+ }
++
++/// Review of #2433. A handle that holds the very head the next branch of the
++/// name begins at, from before the delete.
++async fn review_sleeper<S: PeerSpace>(on: Opened<S>, way: &str) -> Result<()> {
++    let space = Space::new(on).await?;
++    let start = space.main.revision();
++    let first = space.make("side", start.clone()).await?;
++    let sleeper = space.open("side").await?;
++    let used = space.write(&first, "doc:a").await?;
++    let pull = space.main.pull(Download::MinimalRanges).from(&first);
++    pull.perform(&space.env).await?;
++    space.delete("side").await?;
++    let made = space.make("side", start).await?;
++    let wrote = match way {
++        "transaction" => space.write(&sleeper, "doc:z").await,
++        _ => {
++            let doc: Entity = "doc:z".parse()?;
++            let note = the!("doc/note").of(doc).is("doc:z".to_string());
++            let mut changes = dialog_corpus::Changes::new();
++            note.assert(&mut changes);
++            sleeper.commit(changes.into_stream()).perform(&space.env).await
++        }
++    };
++    println!("{way}: the first branch wrote {:?}", used.version());
++    match &wrote {
++        Ok(head) => println!("{way}: the sleeping handle wrote {:?}; the same version: {}", head.version(), head.version() == used.version()),
++        Err(error) => println!("{way}: the sleeping handle is refused: {error}"),
++    }
++    if wrote.is_ok() {
++        made.refresh(&space.env).await?;
++        println!("{way}: side reads {:?}", space.read(&made).await?);
++        let pull = space.main.pull(Download::MinimalRanges).from(&made);
++        println!("{way}: the pull: {:?}", pull.perform(&space.env).await.map(|_| ()).map_err(|error| error.to_string()));
++        println!("{way}: main reads {:?}", space.read(&space.main).await?);
++    }
++    Ok(())
++}
++
++#[dialog_common::test]
++async fn review_sleeper_volatile() -> Result<()> {
++    for way in ["transaction", "commit"] {
++        review_sleeper(test_session_with_peer().await, way).await?;
++    }
++    Ok(())
++}
++
++#[cfg(not(target_arch = "wasm32"))]
++#[dialog_common::test]
++async fn review_sleeper_filesystem() -> Result<()> {
++    for way in ["transaction", "commit"] {
++        let root = tempfile::tempdir()?;
++        review_sleeper(filesystem_session_with_peer(root.path()).await?, way).await?;
++    }
++    Ok(())
++}
++
++/// Review of #2433: random steps of several handles of one name. No version is
++/// given out twice, and what landed and was pulled is on `main`. `AWAKE=1`
++/// refreshes a handle before it writes or pulls.
++#[cfg(not(target_arch = "wasm32"))]
++#[dialog_common::test]
++async fn review_random() -> Result<()> {
++    let env = |name: &str, or: u64| std::env::var(name).ok().and_then(|it| it.parse().ok()).unwrap_or(or);
++    let mut table = std::collections::BTreeMap::<String, u64>::new();
++    let mut shortest: Option<Vec<String>> = None;
++    for seed in env("SEED", 1)..env("SEED", 1) + env("RUNS", 200) {
++        let mut state = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1;
++        let mut below = |bound: u64| { state ^= state << 13; state ^= state >> 7; state ^= state << 17; state % bound };
++        let space = Space::new(test_session_with_peer().await).await?;
++        let start = space.main.revision();
++        let mut used = std::collections::BTreeMap::<String, String>::new();
++        let mut handles: Vec<Branch> = vec![space.open("side").await?];
++        let mut said: Vec<String> = Vec::new();
++        let mut alive = false;
++        for step in 0..env("STEPS", 16) {
++            let at = below(handles.len() as u64) as usize;
++            let doc = format!("doc:{seed}/{step}");
++            let what = match below(10) {
++                0 | 1 => { handles.push(space.open("side").await?); format!("open h{}", handles.len() - 1) }
++                2 | 3 if alive => { alive = false; format!("delete {}", space.delete("side").await.is_ok()) }
++                2..=4 if !alive => {
++                    let (name, from) = match below(3) { 0 => ("start", start.clone()), 1 => ("main", space.main.revision()), _ => ("nothing", None) };
++                    match space.make("side", from).await { Ok(made) => { handles.push(made); alive = true; format!("make at {name}, h{}", handles.len() - 1) }, Err(error) => format!("make at {name}: {error}") }
++                }
++                5 => {
++                    let branch = &handles[at];
++                    if env("AWAKE", 0) == 1 { branch.refresh(&space.env).await?; }
++                    let done = branch.pull(Download::MinimalRanges).from(&space.main).perform(&space.env).await;
++                    if let (Ok(_), Some(head)) = (&done, branch.revision()) {
++                        let version = format!("{:?}", head.version());
++                        let tree = format!("{:?}", head.tree);
++                        if let Some(before) = used.insert(version, tree.clone()) && before != tree { *table.entry("pull reuses".into()).or_default() += 1; said.push(format!("h{at} pulls main: REUSED")); if shortest.as_ref().is_none_or(|it| said.len() < it.len()) { shortest = Some(said.clone()); } break; }
++                    }
++                    format!("h{at} pulls main {}", done.is_ok())
++                }
++                6 => { let done = space.main.pull(Download::MinimalRanges).from(&handles[at]).perform(&space.env).await; format!("main pulls h{at} {}", done.is_ok()) }
++                _ => {
++                    let branch = &handles[at];
++                    if env("AWAKE", 0) == 1 { branch.refresh(&space.env).await?; }
++                    match space.write(branch, &doc).await {
++                        Ok(head) => {
++                            alive = true;
++                            let version = format!("{:?}", head.version());
++                            let tree = format!("{:?}", head.tree);
++                            if let Some(before) = used.insert(version, tree.clone()) && before != tree { *table.entry("write reuses".into()).or_default() += 1; said.push(format!("h{at} writes: REUSED")); if shortest.as_ref().is_none_or(|it| said.len() < it.len()) { shortest = Some(said.clone()); } break; }
++                            format!("h{at} writes")
++                        }
++                        Err(_) => { *table.entry("writes refused".into()).or_default() += 1; format!("h{at} is refused") }
++                    }
++                }
++            };
++            *table.entry(what.split(|c: char| c.is_ascii_digit()).next().unwrap_or("").to_string()).or_default() += 1;
++            said.push(what);
++        }
++        *table.entry("runs".into()).or_default() += 1;
++    }
++    println!("{table:?}");
++    if let Some(said) = shortest { println!("shortest: {said:#?}"); }
++    Ok(())
++}
++
++/// Review: what making a branch without a head costs as the registry's
++/// history grows. `MADE` branches are made and deleted before.
++#[cfg(not(target_arch = "wasm32"))]
++#[dialog_common::test]
++async fn review_make_cost() -> Result<()> {
++    let most: usize = std::env::var("MADE").ok().and_then(|it| it.parse().ok()).unwrap_or(400);
++    for durable in [false, true] {
++        let root = tempfile::tempdir()?;
++        let (env, peer) = if durable { filesystem_session_with_peer(root.path()).await? } else { println!("COST volatile skipped"); continue };
++        let space = Space::new((env, peer)).await?;
++        for at in 0..=most {
++            let name = format!("b{at}");
++            let start = std::time::Instant::now();
++            space.make(&name, None).await?;
++            let bare = start.elapsed();
++            let start = std::time::Instant::now();
++            space.make(&format!("h{at}"), space.main.revision()).await?;
++            let headed = start.elapsed();
++            let start = std::time::Instant::now();
++            space.write(&space.main, &format!("doc:{at}")).await?;
++            let write = start.elapsed();
++            if at % (most / 8).max(1) < 3 {
++                println!("COST after {:>5} branches: made without a head {bare:?}, at a head {headed:?}, one commit {write:?}", 2 * at);
++            }
++        }
++    }
++    Ok(())
++}

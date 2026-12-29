@@ -136,3 +136,8 @@ At 7e7eaf6aa4da51faec3d0851fe5a6318946e7676, against integration at 373981f0d.
 - `results/2465-moved.hex`: the bodies whose plan changed, one of each shape. `trips.py PR BASE` compares two outputs; ours are `results/2465-trips*.txt` and `results/2465-ren-*.txt`.
 - `zz_wide.rs`: how long concepts of many fields take to compile and plan.
 - `2465-both-orders.patch`: makes the repository test of two crossing cycles print what both orders give, with `BOTH=1`.
+
+### For the second look at #2433
+
+- `2433-second-review.patch`, on 354246f36: `2433-review.patch` again, and `review_make_cost` (`MADE=240`): what making a branch costs as the registry's history grows.
+- `results/2433-second-random.txt`: 3,000 random runs.
