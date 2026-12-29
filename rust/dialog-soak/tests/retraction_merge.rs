@@ -257,6 +257,7 @@ async fn cost(
 /// what the retractions cover, where both are many.
 #[tokio::test(start_paused = true)]
 async fn it_settles_many_retractions_in_the_trips_of_one() -> Result<()> {
+    let _alone = crate::ALONE.lock().await;
     for (retracts, ahead) in [
         (Retracts::Ours, (14, 14)),
         (Retracts::Theirs, (14, 14)),
