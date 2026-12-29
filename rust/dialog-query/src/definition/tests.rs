@@ -1129,9 +1129,9 @@ fn it_says_the_type_a_fact_gives_once() {
 }
 
 /// The values a `distinct` gathers stand beside each other whichever way the
-/// write says to pick, so it is one definition.
+/// write says to pick, so it is one definition. So is a pick by the value itself.
 #[dialog_common::test]
-fn it_says_how_a_distinct_is_picked_in_one_way() {
+fn it_says_a_fold_in_one_way() {
     let canonical = |pick: &str, fold: &str| {
         let rule = value(&format!(
             "(deduce {{:when #{{(memory: dialog/claim-many {{:the :a/b :of ?0 :is ?1}})}} \
@@ -1145,6 +1145,10 @@ fn it_says_how_a_distinct_is_picked_in_one_way() {
     assert_eq!(one, many);
     let (one, many) = both("count");
     assert_ne!(one, many);
+    for pick in ["max", "min"] {
+        let itself = canonical("claim-one", &format!("{pick} ?1 by"));
+        assert_eq!(itself, canonical("claim-one", pick));
+    }
 }
 
 /// A cell of the tree's own nodes that is asked for and named nowhere else says
@@ -1163,6 +1167,14 @@ fn it_says_a_cell_that_is_not_read_as_one_not_asked_for() {
         "({0} dialog/tree-value {:bytes {2}}) ({0} dialog/tree-value {:bytes {3}})",
     ] {
         assert_eq!(asked(same), one, "{same}");
+    }
+    // One that parts a key is a formula to the engine, and says no more either.
+    let parted = asked("({0} dialog/key-part {:text {1}})");
+    for same in [
+        "({0} dialog/key-part {:text {1} :at _})",
+        "({0} dialog/key-part {:kind {2} :text {1} :at {3}})",
+    ] {
+        assert_eq!(asked(same), parted, "{same}");
     }
     let kinds = "({0} dialog/tree-node {:kind {1}})";
     assert_eq!(

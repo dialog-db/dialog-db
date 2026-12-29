@@ -8,6 +8,8 @@
 //!
 //! [`engine_premise`]: super::compile::engine_premise
 
+use dialog_corpus::Value;
+
 use crate::Error;
 use crate::compile::{PARTITION, cells};
 use crate::primitive::{CHANNEL, DEDUCED, IN, Keyed, ONLY, OPTIONAL};
@@ -55,7 +57,10 @@ fn applied(
     let record = |names: &mut dyn Iterator<Item = &String>| {
         Syntax::Map(
             names
-                .filter_map(|name| Some((Syntax::Reference(name.clone()), cell(name)?)))
+                .filter_map(|name| {
+                    let key = Syntax::Constant(Value::String(name.clone()));
+                    Some((key, cell(name)?))
+                })
                 .collect(),
         )
     };

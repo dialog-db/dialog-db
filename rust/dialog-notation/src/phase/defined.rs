@@ -28,11 +28,11 @@ use crate::compile::says_more;
 use crate::data;
 use crate::pattern::{REST, rest_of};
 use crate::primitive::{Keyed, LIST, QUASIQUOTE, QUOTE, TYPED};
-use crate::syntax::Syntax;
+use crate::syntax::{Parameters, Syntax};
 
 use super::core::Kind;
+use super::keyword;
 use super::primitive::{self, Fact, Premise, The};
-use super::{keyword, member};
 
 /// The definition `rule` is.
 pub fn defined(rule: &primitive::Definition) -> Result<Definition, Error> {
@@ -47,8 +47,15 @@ pub fn defined(rule: &primitive::Definition) -> Result<Definition, Error> {
     for premise in &rule.when {
         when.extend(made.premise(premise)?);
     }
-    for premise in &rule.unless {
-        if let Some(premise) = made.premise(premise)? {
+    for absent in &rule.unless {
+        let beside = made.beside.len();
+        let premise = made.premise(absent)?;
+        // One `unless` is one premise, and what is said beside it would have to
+        // hold.
+        if made.beside.len() > beside {
+            return Err(unsaid(&absent.form()));
+        }
+        if let Some(premise) = premise {
             when.push(list([word("unless")?, premise])?);
         }
     }
@@ -91,8 +98,9 @@ fn trigger(on: &Syntax) -> Result<Value, Error> {
 
 /// What is found of a rule while its parts are read.
 struct Making {
-    /// The premises that say what the place of a variable has no room for: its
-    /// type where it stands in a list, and the record a fold picks one of.
+    /// The premises that say what a place has no room for: the type of a
+    /// variable in a list, the record a fold picks one of, and a part of a list
+    /// that a definition says no other way ([`Making::data`]).
     beside: Vec<Value>,
     /// Every variable the rule names, and each made for it here.
     taken: BTreeSet<String>,
@@ -128,14 +136,6 @@ impl Making {
                 name,
                 output,
             } => {
-                // One input stands bare, whichever way it was written.
-                let input = match input {
-                    Syntax::Map(entries) => match entries.as_slice() {
-                        [(key, of)] if member(key) == Some("of") && name != "entity-from" => of,
-                        _ => input,
-                    },
-                    _ => input,
-                };
                 // An entity is derived of a record, which is one value where
                 // nothing is filled in, and any other formula has its cells
                 // there.
@@ -143,7 +143,7 @@ impl Making {
                     Syntax::Map(_) if name == "entity-from" && !says_more(input) => {
                         quote(input.value()?)?
                     }
-                    _ => self.shape(input)?,
+                    input => self.shape(input)?,
                 };
                 let sides = [input, self.shape(output)?];
                 self.between(sides, name).map(Some)
@@ -204,26 +204,33 @@ impl Making {
         };
         let mut parts = vec![word(fold)?];
         let ranked = matches!(fold, "max" | "min" | LIST);
+        let mut fits = false;
         for (at, part) in operand.items.iter().enumerate() {
             parts.push(match part.as_label() {
                 // `:by` and `:as` are words of the fold.
-                Some(opens @ ("by" | crate::primitive::FITS)) if ranked && at > 0 => word(opens)?,
-                _ if at == 0 && !matches!(part, Syntax::Variable(_)) => self.named(part)?,
+                Some(opens @ ("by" | crate::primitive::FITS)) if ranked && at > 0 => {
+                    fits = opens == crate::primitive::FITS;
+                    word(opens)?
+                }
+                _ if fits => self.shape(&places(part))?,
+                _ if at == 0 && !matches!(part, Syntax::Variable(_)) => {
+                    let picked = self.shape(part)?;
+                    self.beside(picked)?
+                }
                 _ => self.shape(part)?,
             });
         }
         list(parts)
     }
 
-    /// A variable that is `picked`, a record a fold picks one of: a fold is of a
-    /// variable, and the record is said beside it.
-    fn named(&mut self, picked: &Syntax) -> Result<Value, Error> {
+    /// A variable that is `held`, which its own place has no room for: it is
+    /// said beside it.
+    fn beside(&mut self, held: Value) -> Result<Value, Error> {
         let name = (0..)
-            .map(|at| format!("picked{at}"))
+            .map(|at| format!("beside{at}"))
             .find(|name| self.taken.insert(name.clone()))
             .unwrap_or_default();
-        let sides = [variable(&name)?, self.shape(picked)?];
-        let beside = self.between(sides, "=")?;
+        let beside = self.between([variable(&name)?, held], "=")?;
         self.beside.push(beside);
         variable(&name)
     }
@@ -265,14 +272,7 @@ impl Making {
             }
             Syntax::Application(_, operand) if node.applies() == Some(QUASIQUOTE) => {
                 match operand.items.as_slice() {
-                    [form] if !says_more(form) => quote(form.value()?),
-                    // Of what is data, a list and a set alone stand under a
-                    // quasiquote.
-                    [form @ (Syntax::Tuple(_) | Syntax::Variable(_) | Syntax::Blank)] => {
-                        self.shape(form)
-                    }
-                    [form @ Syntax::Map(_)] if !crate::select::is_set(form) => self.shape(form),
-                    [form] => list([word(QUASIQUOTE)?, self.data(form)?]),
+                    [form] => self.quoted(form),
                     _ => Err(unsaid(node)),
                 }
             }
@@ -295,6 +295,35 @@ impl Making {
                 quote(set(held.collect::<Result<Vec<_>, _>>()?)?)
             }
             Syntax::Map(entries) => self.entries(entries, Self::shape),
+        }
+    }
+
+    /// A form after a backtick, where a shape stands. Of what is data a list and
+    /// a set alone stand under a quasiquote, and a record and a tuple are the
+    /// shapes they are, each part of them after the backtick still.
+    fn quoted(&mut self, form: &Syntax) -> Result<Value, Error> {
+        if !says_more(form) {
+            return quote(form.value()?);
+        }
+        match form {
+            Syntax::Variable(_) | Syntax::Blank => self.shape(form),
+            Syntax::Tuple(items) => {
+                let parts: Vec<&Syntax> = items.iter().collect();
+                data::tuple(self.run(&parts, Self::quoted)?)
+            }
+            Syntax::Map(entries) if !crate::select::is_set(form) => {
+                self.entries(entries, |made, held| match super::option(held) {
+                    Some(_) if says_more(held) => made.shape(held),
+                    _ => made.quoted(held),
+                })
+            }
+            Syntax::Application(_, operand) if form.applies() == Some(TYPED) => {
+                match operand.items.as_slice() {
+                    [typed] => self.shape(typed),
+                    _ => Err(unsaid(form)),
+                }
+            }
+            _ => list([word(QUASIQUOTE)?, self.data(form)?]),
         }
     }
 
@@ -332,11 +361,17 @@ impl Making {
             .map_err(|error| Error::Refused(error.to_string()))
     }
 
-    /// A part of a form after a backtick: what it is as data, a variable of it
-    /// bare and its type beside.
+    /// A part of a list or a set after a backtick: what it is as data, a variable
+    /// of it bare and its type beside. Beside it stand as well what is data and
+    /// would be read as a variable there, the `?t` of `'(app/do ?t)`, and a
+    /// record with an entry that may be missing.
     fn data(&mut self, node: &Syntax) -> Result<Value, Error> {
         if !says_more(node) {
-            return node.value();
+            let value = node.value()?;
+            return match marks(&value) {
+                true => self.beside(quote(value)?),
+                false => Ok(value),
+            };
         }
         match node {
             Syntax::Variable(name) => variable(name),
@@ -354,6 +389,14 @@ impl Making {
                     });
                 }
                 set(held)
+            }
+            Syntax::Map(entries)
+                if entries
+                    .iter()
+                    .any(|(_, held)| super::option(held).is_some() && says_more(held)) =>
+            {
+                let record = self.quoted(node)?;
+                self.beside(record)
             }
             Syntax::Map(entries) => self.entries(entries, Self::data),
             Syntax::Application(_, operand) if node.applies() == Some(TYPED) => {
@@ -409,13 +452,54 @@ fn open(is: &Syntax) -> Syntax {
         Syntax::Tuple(items) => Syntax::Tuple(items.iter().map(open).collect()),
         Syntax::Application(operator, operand) if rest_of(is).is_some() => Syntax::Application(
             operator.clone(),
-            crate::syntax::Parameters {
+            Parameters {
                 items: operand.items.iter().map(open).collect(),
                 terms: operand.terms.clone(),
             },
         ),
         other => other.clone(),
     }
+}
+
+/// What the value picked has to be, with no name in it: each variable is the
+/// blank it stands for.
+fn places(fits: &Syntax) -> Syntax {
+    match fits {
+        Syntax::Variable(_) => Syntax::Blank,
+        Syntax::Tuple(items) => Syntax::Tuple(items.iter().map(places).collect()),
+        Syntax::Map(entries) => Syntax::Map(
+            entries
+                .iter()
+                .map(|(key, held)| (key.clone(), places(held)))
+                .collect(),
+        ),
+        Syntax::Application(operator, operand) => Syntax::Application(
+            operator.clone(),
+            Parameters {
+                items: operand.items.iter().map(places).collect(),
+                terms: operand.terms.clone(),
+            },
+        ),
+        other => other.clone(),
+    }
+}
+
+/// Whether `value` holds a symbol that is read as a variable, a blank or a
+/// `...` after a backtick.
+fn marks(value: &Value) -> bool {
+    match value {
+        Value::Composite(held) => {
+            held.items().any(|item| marks(&item))
+                || held
+                    .entries()
+                    .any(|(key, item)| marks(&key) || marks(&item))
+        }
+        value => is_mark(value),
+    }
+}
+
+fn is_mark(value: &Value) -> bool {
+    data::spelled(value).is_some_and(|name| name.starts_with('?') || name == "_" || name == REST)
 }
 
 fn unsaid(node: &Syntax) -> Error {
@@ -441,11 +525,9 @@ fn constant(node: &Syntax) -> Result<Value, Error> {
 /// `value` where a term stands: under a quote where it would say something
 /// else without.
 fn quote(value: Value) -> Result<Value, Error> {
-    let marks = data::spelled(&value)
-        .is_some_and(|name| name.starts_with('?') || name == "_" || name == REST);
     match value {
         Value::Composite(_) => list([word(QUOTE)?, value]),
-        _ if marks => list([word(QUOTE)?, value]),
+        _ if is_mark(&value) => list([word(QUOTE)?, value]),
         _ => Ok(value),
     }
 }

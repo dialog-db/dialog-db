@@ -1553,11 +1553,11 @@ fn kind_of(said: &Said) -> Result<Kind, LowerError> {
 }
 
 /// The cells `formula` gives, where it gives several by name: those of the
-/// tree's own nodes do. None of what answers with one value, nor of a name the
-/// engine has no formula for.
+/// tree's own nodes and those that part a key do. None of what answers with one
+/// value, nor of a name the engine has no formula for.
 pub(super) fn given_by_name(formula: &Formula) -> Option<Vec<String>> {
-    let resolver = engine_name(formula).and_then(resolver)?;
-    let schema = resolver.schema();
+    let name = engine_name(formula).filter(|name| *name != COALESCE)?;
+    let schema = schema_of(name).filter(|schema| !schema.contains(OUTPUT))?;
     let given = schema
         .iter()
         .filter(|(_, field)| !field.requirement().is_required());

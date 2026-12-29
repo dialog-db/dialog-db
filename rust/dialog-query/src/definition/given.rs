@@ -1,6 +1,7 @@
 //! What a part of a rule says that the rule says without it: the type a write
 //! has for a variable that a fact gives already, the name of the one cell a
-//! formula takes, and how the write of a `distinct` is picked.
+//! formula takes, how the write of a `distinct` is picked, and that a value is
+//! ranked by itself.
 
 use super::lower::one_taken;
 use super::settle::{premise_of, terms, terms_of};
@@ -74,6 +75,17 @@ fn untyped(when: &mut [Member], writes: &mut [&mut Vec<Write>]) {
             // said.
             Written::Fold(Fold::Distinct(_)) => {
                 write.pick = Pick::Many;
+                continue;
+            }
+            // `(max ?0 by ?0)` ranks each by itself, as `(max ?0)` does.
+            Written::Fold(Fold::Pick { of, by, .. }) => {
+                let itself = |by: &Term| {
+                    matches!((of, by), (Term::Variable { name, .. }, Term::Variable { name: by, .. })
+                        if name == by)
+                };
+                if by.as_ref().is_some_and(itself) {
+                    *by = None;
+                }
                 continue;
             }
             Written::Fold(_) => continue,
