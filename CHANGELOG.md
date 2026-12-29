@@ -6062,6 +6062,53 @@ holds it.
 
 - Nothing stored is rewritten: `landed` reads the branch and writes nothing.
 
+### Breaking: the claim a rule writes into does not decide which numbers meet
+
+[#1944](https://github.com/dialog-db/dialog-db/pull/1944), for [#1807](https://github.com/dialog-db/dialog-db/issues/1807).
+
+`:b/any` is claimed `any` and holds `3.5`, and `:b/two` holds `3`. The premises
+`(?b :b/any ?n) (?b :b/two ?n)` answer nothing in a select, since `3.5` is not
+`3`. In a rule written into an `integer` claim they answered `3`: the claim's
+type was put on the read, which then saw `3.5` as `3` before the two were
+compared. A length of 3 beside a stored `3.5` met it in a select too. Now the
+premises are compared first, by the exact numbers, and the claim then sees the
+number they met in through its type.
+
+What this changes for you:
+
+- **Results differ**: a rule that reads one number twice, or beside a length, a
+  count or another number a premise makes, answers the rows its premises answer
+  in a select. `3.5` beside `3` is no row, whatever claim it is written into.
+- `3.5` read twice and written into an `integer` or a `natural` claim is `3`, as
+  before. Into `any` or `float` it is `3.5`.
+- The same holds under `unless`: `(unless (?b :b/two ?n))` with `3` there does
+  not leave out a `3.5`.
+- An effect does the same, whichever commit each number came in: `7.5` and
+  `7.25` in two fields of no type set off no rule that reads both as one, also
+  where it writes an `integer:`, which reads each as `7`.
+- What a formula makes is compared so too, also under `unless`: `2` less `1` is
+  `1`, so it does not leave out a stored `1.5`, and a `natural` claim then holds
+  `1`. Nothing was written there.
+- It holds for what a rule writes as a member of a record, for an effect, for
+  variables tied by `=`, and for every number type, sized ones among them.
+- What is no number is still not written into a claim of one.
+- A rule that reads its number once, with none of it under `unless`, is as it
+  was, and so is its identity.
+
+Why: which rows a rule has is decided by its premises. A type says how a
+reader sees a number, and the reader here is the claim.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten, and what an older release stored is read as it
+  was. A rule stored before concludes as listed above from the upgrade on.
+- A rule written in the notation that reads a number claimed `any` beside
+  another read of it, a number a premise makes, or an `unless`, is stored under
+  another identity than before. The one an earlier build of the notation stored
+  stays in force beside it: retract it. No release has stored such a rule.
+- An older release that syncs such a rule runs it, and concludes what it did
+  before: it sees the number through the claim first.
+
 ### A number looked up by its value answers in the layer that holds it
 
 [#1815](https://github.com/dialog-db/dialog-db/pull/1815), for [#1806](https://github.com/dialog-db/dialog-db/issues/1806).
@@ -6347,8 +6394,9 @@ What this changes for you:
   formula among them or without. A difference of `0.5` that another premise
   reads as `0.5` too is concluded into an `integer:8` as `0`, where the row was
   lost. `200` read as a `natural:8` is not concluded into an `integer:8`, where
-  it was. An effect writes what a rule concludes. Fields of `natural:`,
-  `integer:` and `float:` are as before.
+  it was. An effect writes what a rule concludes. The type of a field of no
+  size, `integer:` say, takes no part either as of
+  [#1944](https://github.com/dialog-db/dialog-db/pull/1944).
 - A number a formula makes before its reader is known finds a stored `0.5`
   that a `natural:8` reads as `0`.
 - A rule that reads a `float:` field of a concept into a `natural:8` field
@@ -7016,9 +7064,9 @@ What this changes for you:
 - Such a rule writes the number whichever commit its rows came in: `7` for
   `7.5` into an `integer:`, and `-8` for `-7.5`, since an integer reads a
   number with a fraction as its floor. Nothing is written twice.
-- Two fields of no type that meet in such a number do so whichever commit each
-  came in: `7.5` and `7.25` are both the `7` of the `integer:` they are written
-  into.
+- Two fields of no type meet where they hold one number, whichever commit each
+  came in: `7.5` and `7.5` write one `7` into an `integer:`. `7.5` and `7.25` do
+  not meet, though each is written as `7`.
 - `-0.0` and `0.0` written into a `float:` are sent as one command, holding
   `0.0`. Where both came in the commit that set the rule off they were two.
 - Nothing stored changes. What an older release did not write stays unwritten
@@ -8835,11 +8883,8 @@ What this changes for you:
   a claim of `natural`, `integer` or `any`; a length by itself, and a count,
   were refused there before. Convert it, or claim the relation so. Such a rule
   that is stored already goes on answering.
-- As before, a length beside a read of `any` reads the stored number as a
-  natural: a stored `3.5` meets a length of 3 there. So
-  does a count beside `any` in a rule written into an `integer` or a `natural`
-  claim. Into an `any` claim, and in a select, a count meets it by its exact
-  value (#1807).
+- A length or a count beside a read of `any` meets the stored number by its
+  exact value, whatever claim the rule writes into (#1807).
 
 Why: whether two numbers are one was decided by how each was written, and the
 reason given for the refusal was not true.
@@ -22947,6 +22992,15 @@ and names the rule.
   changes its identity. A rule tying a count or a length to a number of another
   type, written by this release, is set aside and reported by an older one that
   cannot type it.
+- **Numbers that premises meet in** (#1944): nothing stored is rewritten. A rule
+  or an effect of the notation that reads a number of `any` beside another read
+  of it, or beside a number a premise makes, and writes it into a claim of a
+  number now says the type on what it writes and not on what it reads. Submitted
+  again it is another rule than the one stored before. An effect submitted again
+  under its name replaces the earlier one. A rule with no name stands beside it,
+  and the earlier one goes on answering `3` for `3.5` beside `3` until it is
+  retracted. A rule built in Rust or from JSON, whose reads say `any`, keeps its
+  identity, and answers as this release says from the upgrade on.
 - A stored rule that divides, one stored by 0.5.0 included, keeps its identity,
   and nothing is rewritten or has to be run. It answers by the rules of this release: `1.5` for a
   `natural8` 3 by 2, where it answered `1.0`, and nothing for a division by
