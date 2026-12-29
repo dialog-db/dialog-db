@@ -122,7 +122,7 @@ Bob wants a new item to have a shelf from the start:
   (assert (?item :grocery/shelf "unsorted")))
 ```
 
-This rule has no command among its conditions. It reads a stored fact, and a stored fact syncs, so its conditions are met on every device the name reaches. Alice adds butter. Her laptop files it under "unsorted", and she moves it to "dairy". Then Bob syncs. The butter's name arrives on his phone, its conditions are looked at there too, and the butter is still under "dairy", on both devices.
+This rule has no command among its conditions. It reads a stored fact, and a stored fact syncs, so the rule reads it on every device the name reaches. Alice adds butter. Her laptop files it under "unsorted", and she moves it to "dairy". Then Bob syncs. The butter's name arrives on his phone, the rule reads it there too, and the butter is still under "dairy", on both devices.
 
 It stays because of the `unless`. The butter's shelf arrives with its name, so on Bob's phone the butter has a shelf already and there is nothing to do. A new name later leaves it there too. If Alice takes the shelf away, the butter has none, and the rule files it under "unsorted" again.
 

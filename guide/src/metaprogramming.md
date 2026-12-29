@@ -286,9 +286,9 @@ Here one rule is meant to replace the other. A rule is uninstalled by its name, 
 
 She applies the two lines again. They expand by her rule alone, and the warning is gone. A tap on the eggs marks them weekly. Bob pulls, and his phone holds her rule in place of his.
 
-One thing is left over. A rule about syntax says what a form means at the moment it is compiled. The rule that Bob's rule about syntax made of the weekly line was compiled and stored then, and it is a definition in its own right. Uninstalling the rule about syntax does not uninstall the rule it made. So the store now holds two rules for `:grocery/toggle-weekly!`, the old and the mended, and a tap runs both.
+One thing is left over. A rule about syntax says what a form means at the moment it is compiled. The rule that Bob's rule about syntax made of the weekly line was compiled and stored then, and it is a definition in its own right. Uninstalling the rule about syntax does not uninstall the rule it made. So the store now holds two rules for `:grocery/toggle-weekly!`, the old and the mended, and a tap meets the conditions of both.
 
-That does no harm here. Both read the flag as it stood when the command arrived, so where there is a flag both write the same value, and where there is none only the mended one writes. It would do harm if the two disagreed. The old one is uninstalled like the rule about syntax, by its name:
+That does no harm here. Both read the flag as it stood in the turn of the command, so where there is a flag both write the same value, and where there is none only the mended one writes. It would do harm if the two disagreed. The old one is uninstalled like the rule about syntax, by its name:
 
 ```clj
 (uninstall rule:2pgJRF4UEjoQyecCMj1EJqYSVn85G2SSZskRRPmSr742)

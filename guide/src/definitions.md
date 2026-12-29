@@ -143,7 +143,7 @@ A rule that writes expands to an `induce`. A rule that deduces and a `view/html`
    :on     _})
 ```
 
-`:on` says which relations Dialog watches for this rule: of those the premises read, the ones where a new fact has it look whether the premises are met. The parts of a rule stand in any order, so their order does not say which these are, and `_` leaves it to the next step.
+`:on` is a set of relations: of those the premises read, the ones whose new facts have Dialog check the premises again. The parts of a rule stand in any order, so their order does not say which these are, and `_` leaves it to the next step.
 
 The premises are the ones Bob wrote. A premise in `(unless …)`, which holds when nothing matches it, stays among them.
 

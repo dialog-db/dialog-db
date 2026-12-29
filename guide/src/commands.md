@@ -40,7 +40,7 @@ The bread is as it was. A command changes nothing. It is a request, and so far n
 
 ## A rule that writes
 
-A rule has the command among its conditions. The rules of the data model deduce a fact. This one asserts one:
+This rule has the toggle among its conditions. The rules of the data model deduce a fact. This one asserts one:
 
 ```clj
 ; Toggling an item flips whether it is done.
@@ -50,7 +50,7 @@ A rule has the command among its conditions. The rules of the data model deduce 
   (assert (?item :grocery/done ?flipped)))
 ```
 
-The command is a condition like the two after it. It is met while the command is there, which is one turn. `(assert …)` says what to write, and it writes as it does on a line of its own: the fact is stored. Read it as: *while there is a toggle for an item, and its line says `done` is so, the opposite is asserted*.
+The command is a condition like the two after it. It is met while the command is there, which is one turn. `(assert …)` says what to write, and it writes as it does on a line of its own: the fact is stored. Read it as: *while there is a toggle for an item, the opposite of what its line says for `done` is asserted*.
 
 The parts may stand in any order. This is the same rule, and Dialog stores the two as one:
 
@@ -77,7 +77,7 @@ Bob taps again:
 (item:3 :grocery/item {:done true :name "Bread" :shop "Bakery"})
 ```
 
-Follow what happened. The command arrived, and the rule read it, with `?item` as `item:3`. The next condition read the bread's line, which a rule of the [data model](./model.md#a-rule) deduces, and found `false` there, since nobody had said anything about the bread being done. The formula turned it into `true`. The rule wrote one fact, `(item:3 :grocery/done true)`, and the command was gone.
+Follow what happened. The command was there for a turn, and the rule read it, with `?item` as `item:3`. The next condition read the bread's line, which a rule of the [data model](./model.md#a-rule) deduces, and found `false` there, since nobody had said anything about the bread being done. The formula turned it into `true`. The rule wrote one fact, `(item:3 :grocery/done true)`, and the command was gone.
 
 The write is an ordinary stored fact, so everything derived from it follows. The line says `:done true`, the bread is no longer left, and the bakery's count went from two to one.
 
@@ -96,7 +96,7 @@ A tap on an item that is not on the list, `(:grocery/toggle! {:item item:99})`, 
 
 ## Now, and next
 
-Every rule is read the same way: what it says holds while its conditions are met. A command is a condition that is met for one turn, so a rule with a command among its conditions holds for that turn, whichever verb it has. What differs is what the rule says.
+Every rule is read the same way: what it says holds while its conditions are met. A command is a condition that is met for one turn, so the conditions of a rule that reads one are met for that turn, whichever verb it has. What differs is what the rule says.
 
 `deduce` says what is so now. Its fact is part of what a select reads for as long as the conditions are met. Nothing is stored, so when a condition goes, the fact goes with it.
 
@@ -135,8 +135,10 @@ Dialog warns of it, since a fact about a command is more often meant to be kept:
 ```
 (?item :grocery/tapped true) holds only while the command
 (_ :grocery/toggle! {:item ?item}) is there, which is for one turn, and
-nothing is stored.
+nothing is stored. …
 ```
+
+The message goes on to give the rule to write where the fact should be stored.
 
 That is what Bob means. During the turn of a tap on the bread, `(item:3 :grocery/tapped true)` holds, and another rule can have it as a condition and write. After the turn a select for it finds nothing, and what that other rule wrote is still there.
 
@@ -144,7 +146,7 @@ No rule is a procedure that some code has to call. Every rule is stored in the r
 
 A rule may read two commands. Its conditions are met in a turn that holds both. A command is gone after its turn, so with one tap now and the other a moment later they are never met.
 
-A rule that writes may also read stored relations and no command. It writes while all its conditions are met, whichever fact came last and whoever wrote it. That suits what should be noted down about what is stored. Bob wants to keep where he last bought a thing, once it is in the basket and has a shop:
+A rule that writes may also read stored relations and no command. It writes while all its conditions are met, whichever fact came last and whoever wrote it. That suits a note to keep about what is stored. Bob wants to keep where he last bought a thing, once it is in the basket and has a shop:
 
 ```clj
 (concept :grocery/last-shop :the demo.grocery/last-shop :as entity)

@@ -11,7 +11,7 @@ The `!` is a short way to name a layer. These two lines write the same fact:
 (assert (:grocery/toggle {:item item:3} :in :channel))
 ```
 
-A command is a fact in `:channel`, and there is nothing more to it. Its relation has a concept like any other, under its plain name. A rule receives either spelling, and a turn that holds both holds one fact.
+A command is a fact in `:channel`, and there is nothing more to it. Its relation has a concept like any other, under its plain name. A rule reads either spelling, and a turn that holds both holds one fact.
 
 That gives the full table of what a fact means when it does not spell its layer out, the same for reading and for writing:
 
