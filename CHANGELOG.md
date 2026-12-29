@@ -16,7 +16,8 @@ says how to cut a release.
 
 ### Branches of two storage formats read together answer the newest claim
 
-For [#1282](https://github.com/dialog-db/dialog-db/issues/1282).
+[#2436](https://github.com/dialog-db/dialog-db/pull/2436), for
+[#1282](https://github.com/dialog-db/dialog-db/issues/1282).
 
 A read over a branch v0.2.0 or an earlier release wrote, not yet migrated,
 and one in the format every release since v0.3.0 writes could keep an
