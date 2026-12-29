@@ -404,6 +404,7 @@ fn word(error: &Error) -> &str {
         Error::OnlyOptional(..) => "only-optional",
         Error::SharedOptional(..) => "shared-optional",
         Error::WritesOptional(..) => "writes-optional",
+        Error::PartMissing(..) => "part-missing",
         Error::Unfitting(..) => "unfitting",
         Error::Forged(_) => "forged",
         Error::Concluded(_) => "concluded",
@@ -488,7 +489,7 @@ fn word(error: &Error) -> &str {
         Error::Ambiguous(..) => "ambiguous",
         Error::TwoMeanings(..) => "two-meanings",
         Error::PremisedWrite(_) => "premised-write",
-        Error::Bare(_) => "bare",
+        Error::Bare(..) => "bare",
         Error::Retired(..) => "retired",
     }
 }
