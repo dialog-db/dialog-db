@@ -90,15 +90,11 @@ pub trait CorpusWriter: Sized {
             + Provider<nodes::Preload<CorpusNode>>
             + ConditionalSync;
 
-    /// Insert (or overwrite) a batch of entries, one write at a time.
+    /// Insert (or overwrite) a batch of entries, in the order given.
     ///
-    /// A convenience over [`write`](Self::write) for the commit path's key
-    /// fan-out (three index orderings per instruction, the folded history
-    /// entries, the revision-record pair). Deliberately NOT specialized to a
-    /// one-pass batched enqueue on the buffered tree: batching moves where
-    /// the overflow cascade fires, and the resulting (still valid, still
-    /// non-canonical) buffer shapes measured consistently slower on the
-    /// commit-heavy workloads than the shapes sequential writes produce.
+    /// Leaves the target as one [`write`](Self::write) of each would, for the
+    /// commit path's key fan-out (three index orderings per instruction, the
+    /// folded history entries, the revision-record pair).
     async fn write_all<S>(
         mut self,
         entries: Vec<(Key, State<Datum>)>,
@@ -246,6 +242,20 @@ impl CorpusWriter for BufferedCorpus {
             + ConditionalSync,
     {
         self.insert_deferred(key, value, storage).await
+    }
+
+    async fn write_all<S>(
+        self,
+        entries: Vec<(Key, State<Datum>)>,
+        storage: &S,
+    ) -> Result<Self, DialogSearchTreeError>
+    where
+        S: Provider<nodes::Read<CorpusNode>>
+            + Provider<nodes::Preload<CorpusNode>>
+            + ConditionalSync,
+        Self: ConditionalSend,
+    {
+        self.insert_all_deferred(entries, storage).await
     }
 
     async fn open_ahead<S>(&self, ranges: &[(Key, Key)], storage: &S)

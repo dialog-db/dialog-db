@@ -429,15 +429,80 @@ where
             + Provider<Preload<PersistentNode<Key, Value>>>
             + ConditionalSync,
     {
-        self.write_with(
-            vec![NoveltyEntry {
+        self.defer(
+            NoveltyEntry {
                 key: key.as_ref().to_vec(),
                 op: NoveltyOp::Assert(value),
-            }],
+            },
             storage,
-            false,
         )
         .await
+    }
+
+    /// Buffers `entries` in the order given, as
+    /// [`insert_deferred`](Self::insert_deferred) of each does.
+    pub async fn insert_all_deferred<Env>(
+        mut self,
+        entries: Vec<(Key, Value)>,
+        storage: &Env,
+    ) -> Result<Self, DialogSearchTreeError>
+    where
+        Env: Provider<Read<PersistentNode<Key, Value>>>
+            + Provider<Preload<PersistentNode<Key, Value>>>
+            + ConditionalSync,
+    {
+        let mut entries = entries.into_iter().map(|(key, value)| NoveltyEntry {
+            key: key.as_ref().to_vec(),
+            op: NoveltyOp::Assert(value),
+        });
+        // Until the root is one that buffers, a write may change what it is,
+        // so each is made by itself. From there no write does, and those left
+        // are routed together.
+        while self.buffering().is_none() {
+            let Some(entry) = entries.next() else {
+                return Ok(self);
+            };
+            self = self.defer(entry, storage).await?;
+        }
+        if let Some(index) = self.buffering() {
+            let bounds = link_bounds(&index.children)?;
+            index.novelty.route::<Key>(&bounds, entries.collect())?;
+        }
+        Ok(self)
+    }
+
+    /// The root, where it is a live index and the policy buffers: a deferred
+    /// write only goes into its buffers, and reads nothing.
+    fn buffering(&mut self) -> Option<&mut TransientIndex<Key, Value>> {
+        match &mut self.root {
+            HitchhikerRoot::Loaded(TransientNode::Index(index))
+                if self.policy != FlushPolicy::Immediate =>
+            {
+                Some(index)
+            }
+            _ => None,
+        }
+    }
+
+    /// Buffers one write without evaluating the flush policy. A root that
+    /// buffers takes it here; for any other, the whole path of a write is
+    /// boxed, so that a write that needs none of it does not carry its state.
+    async fn defer<Env>(
+        mut self,
+        entry: NoveltyEntry<Value>,
+        storage: &Env,
+    ) -> Result<Self, DialogSearchTreeError>
+    where
+        Env: Provider<Read<PersistentNode<Key, Value>>>
+            + Provider<Preload<PersistentNode<Key, Value>>>
+            + ConditionalSync,
+    {
+        if let Some(index) = self.buffering() {
+            let bounds = link_bounds(&index.children)?;
+            index.novelty.route::<Key>(&bounds, vec![entry])?;
+            return Ok(self);
+        }
+        Box::pin(self.write_with(vec![entry], storage, false)).await
     }
 
     /// Buffers a delete WITHOUT evaluating the flush policy; see
@@ -452,13 +517,12 @@ where
             + Provider<Preload<PersistentNode<Key, Value>>>
             + ConditionalSync,
     {
-        self.write_with(
-            vec![NoveltyEntry {
+        self.defer(
+            NoveltyEntry {
                 key: key.as_ref().to_vec(),
                 op: NoveltyOp::Retract,
-            }],
+            },
             storage,
-            false,
         )
         .await
     }
@@ -1970,6 +2034,86 @@ mod tests {
             for key in &writes {
                 let found = live.get(&key.to_be_bytes(), &storage).await?;
                 assert_eq!(found, Some(vec![2; 4]));
+            }
+        }
+        Ok(())
+    }
+
+    /// A batch buffered together, and deferred writes made one by one, leave
+    /// the tree that the whole path of a write leaves, block for block, and
+    /// read what it reads: from an empty tree through one of a single leaf to
+    /// an index, opened again with the buffers of the batch before.
+    #[dialog_common::test]
+    async fn it_buffers_a_batch_as_its_writes_one_by_one() -> Result<()> {
+        type Tree = HitchhikerTree<[u8; 4], Vec<u8>>;
+
+        let manifest = Manifest {
+            max_segment: 2_000,
+            frame_ceiling_factor: 0,
+            ..Manifest::default()
+        };
+        for seed in 0..12u64 {
+            let mut rng = Rng::new(seed);
+            let blocks = ObservingBlocks::new();
+            let mut base = PersistentTree::empty_with_manifest(
+                crate::helpers::test_subject(),
+                manifest.clone(),
+            );
+            for (step, many) in [3, 40, 400, 25, 1, 90, 300, 8].into_iter().enumerate() {
+                let batch: Vec<([u8; 4], Vec<u8>)> = (0..many)
+                    .map(|at| {
+                        let key = (rng.next_u32() % 900).to_be_bytes();
+                        (key, format!("{step}-{at}").into_bytes())
+                    })
+                    .collect();
+                let gone = (rng.next_u32() % 900).to_be_bytes();
+                let mut left = Vec::new();
+                for way in ["whole path", "one by one", "together"] {
+                    blocks.reset();
+                    let mut tree = Tree::open(&base).with_op_buf_size(60);
+                    match way {
+                        "together" => {
+                            tree = tree.insert_all_deferred(batch.clone(), &blocks).await?;
+                        }
+                        _ => {
+                            for (key, value) in batch.clone() {
+                                tree = match way {
+                                    "one by one" => {
+                                        tree.insert_deferred(key, value, &blocks).await?
+                                    }
+                                    _ => {
+                                        let op = NoveltyOp::Assert(value);
+                                        let key = key.to_vec();
+                                        let entry = vec![NoveltyEntry { key, op }];
+                                        tree.write_with(entry, &blocks, false).await?
+                                    }
+                                };
+                            }
+                        }
+                    }
+                    tree = match way {
+                        "whole path" => {
+                            let (key, op) = (gone.to_vec(), NoveltyOp::Retract);
+                            let entry = vec![NoveltyEntry { key, op }];
+                            tree.write_with(entry, &blocks, false).await?
+                        }
+                        _ => tree.delete_deferred(gone, &blocks).await?,
+                    };
+                    let mut deferred = Delta::zero();
+                    let before = tree.persist_mut(&mut deferred)?;
+                    let mut settled = Delta::zero();
+                    let after = tree.settle(&blocks).await?.persist(&mut settled)?;
+                    left.push((before, after.clone(), blocks.read_log()));
+                    blocks.flush(&mut deferred);
+                    blocks.flush(&mut settled);
+                    // The next batch is written over what this one deferred.
+                    if way == "together" {
+                        let next = if step % 2 == 0 { &left[0].0 } else { &after };
+                        base = PersistentTree::at(crate::helpers::test_subject(), next.clone());
+                    }
+                }
+                assert_eq!(left[1], left[0], "seed {seed}, step {step}: one by one");
+                assert_eq!(left[2], left[0], "seed {seed}, step {step}: together");
             }
         }
         Ok(())
