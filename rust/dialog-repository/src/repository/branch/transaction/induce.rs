@@ -516,6 +516,7 @@ where
         mut owing,
         dated,
         stand,
+        adopted,
     } = {
         let mut arrivals = arrivals(view, reads, changes, env).await?;
         upgraded(view, reads, changes, &mut arrivals, env).await?;
@@ -1389,9 +1390,13 @@ where
             let mut stood = None;
             // That state with what a pull brought, or a rule wrote for it.
             let mut with_pulled = None;
+            // The first commit of a replica that pulled finds facts that no
+            // device may have run the rules over: they are read whole then, as
+            // what the pull brought.
+            let adopts = adopted && previous.is_none();
             let pulled = match &previous {
                 Some(_) => !refilled.is_empty(),
-                None => stimulus.placed(arrived).next().is_some(),
+                None => adopts || stimulus.placed(arrived).next().is_some(),
             };
             for ((entity, named, rule, trigger, (wakes, lifted)), transient_head) in
                 woken.into_iter().zip(transient_heads)
@@ -1561,8 +1566,10 @@ where
                 // then, and what was written since stands.
                 // What it reads of the records every commit writes, such as the
                 // revision a branch stands at, moves with no round to run it.
-                let comes_to_hold =
-                    trigger.is_none() && !installed.contains(&entity) && !reads_records(&rule);
+                let comes_to_hold = trigger.is_none()
+                    && !adopts
+                    && !installed.contains(&entity)
+                    && !reads_records(&rule);
                 if comes_to_hold && stood.is_none() {
                     // Boxed, so a commit with no such rule does not carry it.
                     stood = Some(Box::new(match &previous {

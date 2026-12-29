@@ -81,6 +81,9 @@ pub(super) struct Arrivals<'a> {
     pub(super) settled: BTreeSet<Entity>,
     /// What the rules do not run over in this commit.
     pub(super) owing: Outstanding,
+    /// Whether the replica never ran its rules, so that what it holds is
+    /// adopted as it is.
+    pub(super) adopted: bool,
     /// Where the rules stand that run with the others, before this commit:
     /// `None` where nothing keeps it.
     pub(super) stand: Option<Stand>,
@@ -346,7 +349,10 @@ pub(super) async fn arrivals<'a, Env: RuleEnv>(
             at: head.clone(),
             owed: Vec::new(),
         };
-        let mut arrivals = Arrivals::default();
+        let mut arrivals = Arrivals {
+            adopted: true,
+            ..Arrivals::default()
+        };
         let left = reads.durables.iter().filter(|durable| in_part(durable));
         for durable in left {
             let archive = ArchiveScope::new(branch.subject());

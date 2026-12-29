@@ -428,6 +428,42 @@ where
     Ok(())
 }
 
+/// The first commit of a device that has made none labels what no other device
+/// ran the rule over: the rule came from one, and the item from another. The
+/// edit that came with them stands.
+async fn fills_at_the_first_commit<S: PeerSpace + 'static>(
+    operator: Peer<S, Session>,
+    repository: Repository,
+) -> Result<()>
+where
+    Peer<S, Session>: Writer,
+{
+    for (reads, body) in RULES {
+        let mut ruled = notebook(&operator, &repository).await?;
+        ruled.submit(&labels(body)).await?;
+        ruled.submit(&item("i:oats", "Oats")).await?;
+        let edit = r#"(assert (i:oats :g/label "Rolled oats"))"#;
+        ruled.submit(edit).await?;
+        let mut plain = notebook(&operator, &repository).await?;
+        plain.submit(&item("i:milk", "Milk")).await?;
+
+        let name = dialog_peer::helpers::unique_name("branch");
+        let branch = repository.branch(name).open().perform(&operator).await?;
+        let mut new = Notebook::on(operator.clone(), branch)?;
+        bring(&mut new, &ruled).await?;
+        bring(&mut new, &plain).await?;
+        assert!(label(&mut new, "i:milk").await?.is_empty(), "{reads}");
+        new.submit(&item("i:eggs", "Eggs")).await?;
+        let milk = label(&mut new, "i:milk").await?;
+        assert_eq!(milk, [r#"(i:milk :g/label* "Milk")"#], "{reads}");
+        let eggs = label(&mut new, "i:eggs").await?;
+        assert_eq!(eggs, [r#"(i:eggs :g/label* "Eggs")"#], "{reads}");
+        let oats = label(&mut new, "i:oats").await?;
+        assert_eq!(oats, [r#"(i:oats :g/label* "Rolled oats")"#], "{reads}");
+    }
+    Ok(())
+}
+
 /// A rule that reads what another one filled for a pull fills too: the shelf
 /// that came with the title stands, though nothing had labelled it. One that
 /// follows a commit made here replaces.
@@ -551,6 +587,9 @@ on_both_providers! {
     fills_what_a_pull_left_empty:
         it_fills_what_a_pull_left_empty_on_a_volatile_branch,
         it_fills_what_a_pull_left_empty_on_a_filesystem_branch;
+    fills_at_the_first_commit:
+        it_fills_at_the_first_commit_on_a_volatile_branch,
+        it_fills_at_the_first_commit_on_a_filesystem_branch;
     fills_after_another_rule:
         it_fills_after_another_rule_on_a_volatile_branch,
         it_fills_after_another_rule_on_a_filesystem_branch;
