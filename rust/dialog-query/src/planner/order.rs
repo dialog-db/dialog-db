@@ -209,8 +209,9 @@ pub(super) struct Order<'a> {
     /// What is bound before the first of them.
     scope: &'a Environment,
     needs: Vec<Needs>,
-    /// The premises that hold each variable, in the order they are listed.
-    holders: HashMap<String, Vec<usize>>,
+    /// The premises that hold each variable, in the order they are listed,
+    /// of a body longer than [`SHORT`]. A shorter one is looked through.
+    holders: Option<HashMap<String, Vec<usize>>>,
     /// The reads a range moves ([`Costs::ranges`]). Where there is one, what
     /// is bound may move the cost of any premise, one that holds nothing of
     /// it too.
@@ -235,19 +236,7 @@ impl<'a> Order<'a> {
     /// The ordering of `costs`' premises where `scope` is bound.
     pub fn new(costs: Costs<'a>, scope: &'a Environment) -> Self {
         let needs: Vec<Needs> = costs.premises.iter().map(Needs::of).collect();
-        let mut holders: HashMap<String, Vec<usize>> = HashMap::new();
-        for (at, needs) in needs.iter().enumerate() {
-            needs.any(|name| {
-                match holders.get_mut(name) {
-                    Some(held) if held.last() == Some(&at) => {}
-                    Some(held) => held.push(at),
-                    None => {
-                        holders.insert(name.to_string(), vec![at]);
-                    }
-                }
-                false
-            });
-        }
+        let holders = (needs.len() > short()).then(|| holders(&needs));
         Order {
             needs,
             holders,
@@ -357,29 +346,27 @@ impl<'a> Order<'a> {
 
     /// How many comparisons, other than the premise at `index`, cannot run
     /// where `way` has come to and can once that premise is taken. Each holds
-    /// a variable the premise binds, so only the holders of those are looked
-    /// at, and not the whole body for each premise tied at each step.
+    /// a variable the premise binds, so of a long body only the holders of
+    /// those are looked at, and not the whole for each premise tied at each
+    /// step.
     fn enabled(&self, way: &Way, index: usize) -> usize {
         let Offer::Costs(_, binds) = &way.offers[index].offer else {
             return 0;
         };
-        let held = binds.iter().filter_map(|name| self.holders.get(name));
-        let enabled: HashSet<usize> = held
-            .flatten()
-            .copied()
-            .filter(|at| *at != index)
-            .filter(|at| {
-                // A comparison runs once both its sides are bound.
-                let sides = compared(&self.costs.premises[*at]);
-                sides.is_some_and(|sides| {
-                    let mut names = sides.iter().flatten();
-                    let mut open = names.clone().filter(|name| !way.bound.contains(name));
-                    open.next().is_some()
-                        && names.all(|name| way.bound.contains(name) || binds.contains(name))
-                })
+        let enabled = |at: &usize| {
+            // A comparison runs once both its sides are bound.
+            let sides = compared(&self.costs.premises[*at]).filter(|_| *at != index);
+            sides.is_some_and(|sides| {
+                let mut names = sides.iter().flatten();
+                let mut open = names.clone().filter(|name| !way.bound.contains(name));
+                open.next().is_some()
+                    && names.all(|name| way.bound.contains(name) || binds.contains(name))
             })
-            .collect();
-        enabled.len()
+        };
+        match self.holding(binds) {
+            Some(held) => held.into_iter().filter(enabled).count(),
+            None => (0..self.needs.len()).filter(enabled).count(),
+        }
     }
 
     /// The first of `tied` ([`compare`](Self::compare)). A body of a thousand
@@ -479,7 +466,24 @@ impl<'a> Order<'a> {
 
     /// Whether more than one premise holds the variable `name`.
     fn is_shared(&self, name: &str) -> bool {
-        self.holders.get(name).is_some_and(|held| held.len() > 1)
+        match &self.holders {
+            Some(holders) => holders.get(name).is_some_and(|held| held.len() > 1),
+            None => {
+                let mut held = self.needs.iter().filter(|it| it.any(|held| held == name));
+                held.nth(1).is_some()
+            }
+        }
+    }
+
+    /// The premises that hold a variable of `binds`, each once and as they are
+    /// listed, where the body is long enough to [know](Self::holders).
+    fn holding(&self, binds: &Environment) -> Option<Vec<usize>> {
+        let holders = self.holders.as_ref()?;
+        let held = binds.iter().filter_map(|name| holders.get(name));
+        let mut held: Vec<usize> = held.flatten().copied().collect();
+        held.sort_unstable();
+        held.dedup();
+        Some(held)
     }
 
     fn exhaustive(&self) -> bool {
@@ -691,26 +695,32 @@ impl<'a> Order<'a> {
             return binds;
         }
         way.bound.absorb(&binds);
-        let held = binds.iter().filter_map(|name| self.holders.get(name));
-        let mut held: Vec<usize> = held.flatten().copied().collect();
-        held.sort_unstable();
-        held.dedup();
-        for at in &held {
-            way.offers[*at].since = way.turn;
+        let held = self.holding(&binds);
+        match &held {
+            Some(held) => held.iter().for_each(|at| way.offers[*at].since = way.turn),
+            None => {
+                for (needs, offered) in self.needs.iter().zip(&mut way.offers) {
+                    if needs.any(|name| binds.contains(name)) {
+                        offered.since = way.turn;
+                    }
+                }
+            }
         }
-        match self.ranging() {
-            true => self.ask(way, 0..self.needs.len()),
-            false => self.ask(way, held.into_iter()),
+        match held {
+            Some(held) if !self.ranging() => self.ask(way, held.into_iter()),
+            _ => self.ask(way, 0..self.needs.len()),
         }
         binds
     }
 
-    /// Ask again what each of `moved` still to plan costs where `way` has
-    /// come to.
-    fn ask(&self, way: &mut Way, moved: impl Iterator<Item = usize>) {
-        let open: Vec<usize> = moved
-            .filter(|at| !matches!(way.offers[*at].offer, Offer::Taken))
-            .collect();
+    /// Ask again what each of `among` still to plan costs where `way` has
+    /// come to: of those that hold a variable its last turn bound, or of all
+    /// where the body has a range.
+    fn ask(&self, way: &mut Way, among: impl Iterator<Item = usize>) {
+        let open = |way: &Way, at: usize| {
+            let Offered { offer, since } = &way.offers[at];
+            !matches!(offer, Offer::Taken) && (self.ranging() || *since == way.turn)
+        };
         let Costs {
             premises,
             proved,
@@ -720,9 +730,15 @@ impl<'a> Order<'a> {
         // Where a range is, every premise still to plan is asked.
         let waits = self
             .ranging()
-            .then(|| Waits::of(premises, &self.needs, &open, &way.bound, proved, relative))
+            .then(|| {
+                let open: Vec<usize> = (0..premises.len()).filter(|at| open(way, *at)).collect();
+                Waits::of(premises, &self.needs, &open, &way.bound, proved, relative)
+            })
             .flatten();
-        for at in open {
+        for at in among {
+            if !open(way, at) {
+                continue;
+            }
             #[cfg(test)]
             asked::note();
             way.offers[at].offer = self
@@ -730,6 +746,36 @@ impl<'a> Order<'a> {
                 .of(at, &self.needs[at], &way.bound, waits.as_ref());
         }
     }
+}
+
+/// How many premises a body is looked through for the holders of a variable:
+/// more than all but few rules have. A longer one keeps them.
+const SHORT: usize = 32;
+
+fn short() -> usize {
+    #[cfg(test)]
+    if indexed::on() {
+        return 0;
+    }
+    SHORT
+}
+
+/// The premises that hold each variable, in the order they are listed.
+fn holders(needs: &[Needs]) -> HashMap<String, Vec<usize>> {
+    let mut holders: HashMap<String, Vec<usize>> = HashMap::new();
+    for (at, needs) in needs.iter().enumerate() {
+        needs.any(|name| {
+            match holders.get_mut(name) {
+                Some(held) if held.last() == Some(&at) => {}
+                Some(held) => held.push(at),
+                None => {
+                    holders.insert(name.to_string(), vec![at]);
+                }
+            }
+            false
+        });
+    }
+    holders
 }
 
 /// Keep of `tied` those `cost` gives the least.
@@ -762,6 +808,29 @@ pub(super) mod exhaustive {
     }
 }
 
+/// Planning with the holders of each variable kept, however short the body, in
+/// this thread.
+#[cfg(test)]
+pub(super) mod indexed {
+    use std::cell::Cell;
+
+    thread_local! {
+        static ON: Cell<bool> = const { Cell::new(false) };
+    }
+
+    pub(super) fn on() -> bool {
+        ON.with(Cell::get)
+    }
+
+    /// What `work` gives with them kept.
+    pub fn planning<Done>(work: impl FnOnce() -> Done) -> Done {
+        ON.with(|on| on.set(true));
+        let done = work();
+        ON.with(|on| on.set(false));
+        done
+    }
+}
+
 /// How many times planning asked a premise what it costs, in this thread.
 #[cfg(test)]
 pub(super) mod asked {
@@ -790,8 +859,9 @@ mod tests {
 
     use super::super::Conjunction;
     use super::super::Planner;
-    use super::{asked, exhaustive};
+    use super::{asked, exhaustive, indexed};
     use crate::rule::DeduceDescriptor;
+    use crate::type_system::unifier::noting;
     use crate::{DeductiveRule, Environment, Premise, Proposition, Value};
     use anyhow::Result;
     use serde_json::{Value as Json, json};
@@ -1234,6 +1304,72 @@ mod tests {
             }
         }
         assert!(compared > 500, "{compared} compared");
+        Ok(())
+    }
+
+    /// A short body, which is looked through, is typed and planned as it is
+    /// where the holders of each variable and what moved are kept, as for a
+    /// long one: with comparisons, a sum, what must not hold, and ranges.
+    #[dialog_common::test]
+    fn it_types_and_plans_a_short_body_as_a_long_one() -> Result<()> {
+        let mut draw = Draw(5);
+        let names = ["this", "out", "a", "b", "c", "d"];
+        let (mut compared, mut filtered) = (0, 0);
+        for _ in 0..1500 {
+            let mut when = field(draw.below(2), 0, "this", "out");
+            let mut filters = 0;
+            for at in 1..2 + draw.below(8) {
+                let of = names[draw.below(names.len())];
+                let is = names[draw.below(names.len())];
+                match draw.below(6) {
+                    0 => {
+                        let compare = ["<", "<=", ">", ">="][draw.below(4)];
+                        let with = match draw.below(2) {
+                            0 => json!(draw.below(9)),
+                            _ => var(is),
+                        };
+                        let sides = json!({ "of": var(of), "with": with });
+                        when.push(json!({ "assert": compare, "where": sides }));
+                        filters += 1;
+                    }
+                    1 => {
+                        let cells = json!({ "of": var(of), "with": 1, "is": var(is) });
+                        when.push(json!({ "assert": "math/sum", "where": cells }));
+                    }
+                    _ => when.extend(field(draw.below(4), at, of, is)),
+                }
+            }
+            let mut unless = Vec::new();
+            if draw.below(4) == 0 {
+                let of = names[draw.below(names.len())];
+                unless = field(0, 20, of, names[draw.below(names.len())]);
+            }
+            let rule = compiled(&when, &unless);
+            let kept = indexed::planning(|| noting::throughout(|| compiled(&when, &unless)));
+            assert_eq!(rule.is_some(), kept.is_some(), "{when:?} unless {unless:?}");
+            let (Some(rule), Some(kept)) = (rule, kept) else {
+                continue;
+            };
+            let analysis = rule.analysis();
+            assert_eq!(analysis.types, kept.analysis().types, "{when:?}");
+            for bound in ["other", "this", "a"] {
+                let mut scope = Environment::new();
+                scope.add(bound);
+                let plan = || {
+                    let (premises, types) = (analysis.premises.clone(), analysis.types.clone());
+                    Planner::with_types(premises, types).plan(&scope)
+                };
+                assert_eq!(
+                    plan()?,
+                    indexed::planning(plan)?,
+                    "{when:?} unless {unless:?}"
+                );
+            }
+            compared += 1;
+            filtered += usize::from(filters > 0);
+        }
+        assert!(compared > 300, "{compared} compared");
+        assert!(filtered > 50, "{filtered} with a comparison");
         Ok(())
     }
 

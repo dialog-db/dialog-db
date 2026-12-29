@@ -44,7 +44,7 @@
 use std::borrow::Cow;
 use std::cell::OnceCell;
 use std::cmp::Ordering;
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::convert::Infallible;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::iter;
@@ -1314,11 +1314,11 @@ fn dedup_in_step<T>(keys: &mut Vec<Vec<u8>>, items: &mut Vec<T>) {
 }
 
 /// How many places of `premises` hold each of `named`, in its order.
-fn uses(premises: &[Premise], named: &BTreeSet<String>) -> Vec<usize> {
-    let mut uses: HashMap<&str, usize> = named.iter().map(|name| (name.as_str(), 0)).collect();
+fn uses<'a>(premises: &[Premise], named: &'a BTreeSet<String>) -> Vec<(&'a String, usize)> {
+    let mut uses: Vec<(&String, usize)> = named.iter().map(|name| (name, 0)).collect();
     let mut count = |name: &str| {
-        if let Some(uses) = uses.get_mut(name) {
-            *uses += 1;
+        if let Ok(at) = uses.binary_search_by_key(&name, |(name, _)| name.as_str()) {
+            uses[at].1 += 1;
         }
     };
     for premise in premises {
@@ -1335,16 +1335,14 @@ fn uses(premises: &[Premise], named: &BTreeSet<String>) -> Vec<usize> {
                 .for_each(&mut count);
         }
     }
-    named.iter().map(|name| uses[name.as_str()]).collect()
+    uses
 }
 
 /// The variables `premises` use exactly once: in one place of one
 /// premise. `named` is every variable the premises name.
 fn once_used_by(premises: &[Premise], named: &BTreeSet<String>) -> BTreeSet<String> {
-    let uses = uses(premises, named);
-    named
-        .iter()
-        .zip(uses)
+    uses(premises, named)
+        .into_iter()
         .filter(|(_, uses)| *uses == 1)
         .map(|(name, _)| name.clone())
         .collect()
@@ -1391,9 +1389,7 @@ pub(crate) fn once_used(
             read.any(|term| term.name() == Some(name))
         })
     };
-    named
-        .iter()
-        .zip(uses)
+    uses.into_iter()
         .filter(|(name, uses)| {
             *uses == 1 && name.as_str() != "this" && !in_head(name) && !in_reduce(name)
         })

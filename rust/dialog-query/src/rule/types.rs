@@ -2198,20 +2198,20 @@ impl TypeEnv {
         current: &mut HashMap<String, Kind>,
         narrowings: &mut Vec<Narrowing>,
     ) {
-        for (name, var_id) in ctx.moved() {
+        ctx.each_moved(|ctx, name, var_id| {
             let kind = Self::resolve(ctx, var_id);
-            let previous = current.get(&name);
+            let previous = current.get(name);
             if previous == Some(&kind) {
-                continue;
+                return;
             }
             narrowings.push(Narrowing {
-                variable: name.clone(),
+                variable: name.to_string(),
                 premise: premise.to_string(),
                 from: previous.cloned(),
                 to: kind.clone(),
             });
-            current.insert(name, kind);
-        }
+            current.insert(name.to_string(), kind);
+        });
     }
 
     /// Contribute one formula premise to the unification context.

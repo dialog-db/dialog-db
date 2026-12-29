@@ -174,16 +174,22 @@ impl DependencyGraph {
 
         // For each premise i, find every other premise j (j != i)
         // that binds something i needs.
-        let needed: BTreeSet<&String> = usage.iter().flat_map(|vars| &vars.needs).collect();
-        let mut binding: BTreeMap<&String, Vec<usize>> = BTreeMap::new();
-        for (j, vars) in usage.iter().enumerate() {
-            for bind in vars.binds.iter().filter(|bind| needed.contains(bind)) {
-                binding.entry(bind).or_default().push(j);
+        let mut binding: Vec<(&str, usize)> = Vec::new();
+        if usage.iter().any(|vars| !vars.needs.is_empty()) {
+            binding.reserve_exact(usage.iter().map(|vars| vars.binds.len()).sum());
+            for (j, vars) in usage.iter().enumerate() {
+                binding.extend(vars.binds.iter().map(|bind| (bind.as_str(), j)));
             }
+            binding.sort_unstable();
         }
         let requires = usage.iter().enumerate().map(|(i, vars)| {
-            let binding = vars.needs.iter().filter_map(|need| binding.get(need));
-            binding.flatten().copied().filter(|j| *j != i).collect()
+            let binding = vars.needs.iter().flat_map(|need| {
+                let from = binding.partition_point(|(bind, _)| *bind < need.as_str());
+                binding[from..]
+                    .iter()
+                    .take_while(move |(bind, _)| bind == need)
+            });
+            binding.map(|(_, j)| *j).filter(|j| *j != i).collect()
         });
         let requires = requires.collect();
 
