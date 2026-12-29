@@ -1,8 +1,8 @@
 use crate::nodes::{Preload, Read};
 use dialog_capability::Provider;
 use std::{
-    collections::{HashMap, HashSet},
-    future::Future,
+    collections::{HashMap, HashSet, VecDeque},
+    future::{Future, poll_fn},
     marker::PhantomData,
     ops::{Bound, RangeBounds},
     pin::Pin,
@@ -15,6 +15,7 @@ use dialog_common::{Blake3Hash, ConditionalSend, ConditionalSync};
 use futures_core::Stream;
 use futures_util::{StreamExt as _, stream::FuturesUnordered};
 use nonempty::NonEmpty;
+use parking_lot::Mutex;
 use rkyv::{
     Deserialize,
     bytecheck::CheckBytes,
@@ -705,7 +706,7 @@ where
                 Bound::Excluded(bound) => Bound::Excluded(bound.as_ref()),
                 Bound::Unbounded => Bound::Unbounded,
             };
-            let Some((mut search_path, mut beside)) = self
+            let Some((mut search_path, mut beside, mut whole)) = self
                 .enter(&start_key, end_bytes, env, &reading, passing.as_deref_mut())
                 .await?
             else {
@@ -781,7 +782,13 @@ where
                         // land is the environment's business: one that
                         // keeps nothing does nothing with a preload, and
                         // the walk reads each sibling as it reaches it.
-                        for sibling in (child_index + 1)..visitable {
+                        //
+                        // What is under way as a whole asks for these already.
+                        let after = match whole {
+                            Some(_) => visitable,
+                            None => child_index + 1,
+                        };
+                        for sibling in after..visitable {
                             let hash = index.hash_at(sibling)?.clone();
                             if passing.as_ref().is_some_and(|it| it.passes(&hash)) {
                                 continue;
@@ -801,6 +808,8 @@ where
                         if queued.contains(hash) {
                             until_warmed(hash, &mut warming, &mut queued).await;
                         }
+                        // So is one that the read of the whole range asked for.
+                        until_come(hash, &mut whole).await;
                         // The way to this child may have been read, or be on its
                         // way, since the scan began.
                         if beside.as_ref().is_some_and(|it| it.name == *hash)
@@ -998,6 +1007,9 @@ where
             // them here would discard paid-for bytes before they reach
             // the cache and force the next scan of the range to fetch
             // them again.
+            if let Some(whole) = whole {
+                whole.read.await;
+            }
             while warming.next().await.is_some() {}
         }
     }
@@ -1017,9 +1029,16 @@ where
     /// one that does may have asked for index nodes further on in it. The
     /// rest of it is left to the read-ahead of the walk, which starts when its
     /// reader wants more than the first leaf.
+    ///
+    /// Where the reader takes the range [whole](Reading::whole), all of it is
+    /// asked for from the first node on that has two children in it
+    /// ([`read_whole`]), and is the third thing returned while some of it is
+    /// out. The way down does not wait for it: a first leaf that is at hand
+    /// gives its rows at once, and what a reader looks up for them goes out
+    /// beside the rest of the range.
     async fn enter<'a, Env, Sought>(
         &self,
-        start: &Key,
+        start: &'a Key,
         end: Bound<&'a [u8]>,
         env: &'a Env,
         reading: &'a Reading,
@@ -1030,6 +1049,7 @@ where
             Option<
                 Box<Beside<impl Future<Output = NamedNodes<Key, Value>> + ConditionalSend + 'a>>,
             >,
+            Option<Whole<impl Future<Output = ()> + ConditionalSend + 'a>>,
         )>,
         DialogSearchTreeError,
     >
@@ -1050,6 +1070,10 @@ where
         let mut beside: Option<Box<Beside<_>>> = None;
         // Whether an ancestor's children told already how far the range goes.
         let mut parted = false;
+        // Whether all of the range is still to be asked for at once, and what
+        // does so.
+        let mut to_ask = reading.whole;
+        let mut whole = None;
 
         loop {
             if path.len() > MAXIMUM_TREE_DEPTH {
@@ -1071,13 +1095,26 @@ where
                         .await;
                     }
                     path.push((node, None));
-                    return Ok(Some((path, beside)));
+                    return Ok(Some((path, beside, whole)));
                 }
                 NodeBody::Index(index) if index.is_empty() => return Ok(None),
                 NodeBody::Index(index) => index,
             };
             let child = index.route(start.as_ref())?;
             let hash = index.hash_at(child)?.clone();
+
+            if to_ask && index.children_within(end)? > child + 1 {
+                // Boxed, as most scans never come here.
+                let sought = passing.as_deref().map(|it| it.sought.clone());
+                let below = (node.clone(), path.clone());
+                let out = Arc::<Mutex<HashSet<_>>>::default();
+                whole = Some(Whole {
+                    out: out.clone(),
+                    read: Box::pin(read_whole(below, start, end, env, reading, sought, out)),
+                });
+                to_ask = false;
+                parted = true;
+            }
 
             if parted {
                 // Children after the one taken are in the range as well, so
@@ -1120,6 +1157,7 @@ where
                 }
             }
 
+            until_come(&hash, &mut whole).await;
             // Pinned here and not moved into what awaits it, which would keep
             // room for it twice in every scan.
             let mut read = std::pin::pin!(reading.node(env, &hash));
@@ -1630,6 +1668,141 @@ where
         name = first.clone();
         if sought.is_some() {
             above.push((node, Some(0)));
+        }
+    }
+}
+
+/// The read of a whole range, under way beside the walk ([`read_whole`]).
+struct Whole<Read> {
+    /// The nodes asked for and not come yet.
+    out: Arc<Mutex<HashSet<Blake3Hash>>>,
+    read: Pin<Box<Read>>,
+}
+
+/// Goes on with `whole`, and waits while the node `hash` is on its way there,
+/// so that it is not read twice. Lets `whole` go once it is at its end.
+async fn until_come<Read>(hash: &Blake3Hash, whole: &mut Option<Whole<Read>>)
+where
+    Read: Future<Output = ()>,
+{
+    poll_fn(|context| {
+        let Some(under_way) = whole else {
+            return Poll::Ready(());
+        };
+        if under_way.read.as_mut().poll(context).is_ready() {
+            *whole = None;
+            return Poll::Ready(());
+        }
+        match under_way.out.lock().contains(hash) {
+            true => Poll::Pending,
+            false => Poll::Ready(()),
+        }
+    })
+    .await
+}
+
+/// How many nodes [`read_whole`] reads. The walk that follows finds them in a
+/// cache bounded by bytes ([`NODE_CACHE_BUDGET`](crate::NODE_CACHE_BUDGET)),
+/// and one put out before the walk comes to it is read twice.
+const READ_WHOLE: usize = 1024;
+
+/// Reads every node below the first of `below` of the range from `start` to
+/// `end`. The second is the path to it, and the range begins below it. Each
+/// node is asked for as soon as the one that names it is there, so it takes a
+/// round trip for each level, and none is kept here: the walk reads them where
+/// the environment keeps them. Children that hold nothing `sought` are not read.
+/// Past [`READ_WHOLE`] nodes the range is left to the read-ahead of the walk.
+///
+/// All of it is asked for as `reading` ranks it, as the read-ahead of the walk
+/// is. Asked for behind that, it would let a reader that begins meanwhile go
+/// first, and this one would wait longer than for the walk alone.
+///
+/// `names` holds those asked for and not come yet, for the walk to wait for.
+///
+/// What fails is left out: the walk reads that node again when it comes to it,
+/// and fails there.
+async fn read_whole<Key, Value, Env, Sought>(
+    below: (PersistentNode<Key, Value>, IndexedPath<Key, Value>),
+    start: &Key,
+    end: Bound<&[u8]>,
+    env: &Env,
+    reading: &Reading,
+    sought: Option<Arc<Sought>>,
+    names: Arc<Mutex<HashSet<Blake3Hash>>>,
+) where
+    Key: self::Key + ConditionalSync + 'static,
+    Value: self::Value + ConditionalSync + 'static,
+    Value::Archived: for<'b> CheckBytes<
+            Strategy<Validator<ArchiveValidator<'b>, SharedValidator>, rkyv::rancor::Error>,
+        > + Deserialize<Value, Strategy<Pool, rkyv::rancor::Error>>
+        + ConditionalSync,
+    Env: Provider<Read<PersistentNode<Key, Value>>>
+        + Provider<Preload<PersistentNode<Key, Value>>>
+        + ConditionalSync,
+    Sought: Relevance,
+{
+    let ask = async |name: Blake3Hash, first: bool, above: IndexedPath<Key, Value>| {
+        let node = reading.read(&name).perform(env).await;
+        (name, node, first, above)
+    };
+    // The nodes asked for and not come yet, each with whether the range begins
+    // below it, and the path to it, which only what is sought asks for. Each is
+    // polled once as it is asked for: `FuturesUnordered` gives up its turn
+    // before it has polled all, and a reader that begins meanwhile would ask
+    // for its nodes between these.
+    let mut out = FuturesUnordered::new();
+    let mut there = VecDeque::new();
+    let mut left = READ_WHOLE;
+    let mut next = Some((below.0, true, below.1));
+    loop {
+        if let Some((node, first, above)) = next.take()
+            && let NodeBody::Index(index) = node.body()
+            && let Ok(within) = index.children_within(end)
+            && let Ok(from) = match first && !index.is_empty() {
+                true => index.route(start.as_ref()),
+                false => Ok(0),
+            }
+        {
+            for at in from..within {
+                if let Some(sought) = &sought
+                    && matches!(may_hold(&**sought, &above, index, at), Ok(false))
+                {
+                    continue;
+                }
+                if left == 0 {
+                    break;
+                }
+                left -= 1;
+                let mut way = Vec::new();
+                if sought.is_some() {
+                    way.extend(above.iter().cloned());
+                    way.push((node.clone(), Some(at)));
+                }
+                let Ok(name) = index.hash_at(at) else {
+                    break;
+                };
+                let mut read = Box::pin(ask(name.clone(), first && at == from, way));
+                match poll_fn(|context| Poll::Ready(read.as_mut().poll(context))).await {
+                    Poll::Ready(come) => there.push_back(come),
+                    Poll::Pending => {
+                        names.lock().insert(name.clone());
+                        out.push(read);
+                    }
+                }
+            }
+        }
+        let come = match there.pop_front() {
+            Some(come) => Some(come),
+            None => out.next().await,
+        };
+        match come {
+            Some((name, node, first, above)) => {
+                names.lock().remove(&name);
+                if let Ok(Some(node)) = node {
+                    next = Some((node, first, above));
+                }
+            }
+            None => return,
         }
     }
 }

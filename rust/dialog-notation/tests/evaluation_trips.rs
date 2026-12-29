@@ -656,13 +656,15 @@ async fn it_waits_at_most_once_more_for_the_names_of_a_document() -> Result<()> 
 /// waits for nothing that was asked for ahead of its answer where it is told
 /// its names: with fetching ahead on, the answer sends for the blocks it comes
 /// to need meanwhile, so it waits as long as it did while nothing was asked for
-/// ahead (commit `43860db2a`). With its names looked up it waits as it did.
+/// ahead (commit `43860db2a`), and a trip less where a recursion now asks for
+/// what it starts from together. With its names looked up it waits as it did,
+/// but for that trip.
 #[tokio::test(start_paused = true)]
 async fn it_waits_for_nothing_asked_ahead_of_what_a_rule_concludes() -> Result<()> {
     let _alone = simulation::counting().await;
     let mut wrong = Vec::new();
     for (text, waits) in [
-        ("(select (g:17 :g/anc* ?a))", [[68, 69], [67, 69]]),
+        ("(select (g:17 :g/anc* ?a))", [[67, 68], [66, 68]]),
         ("(select (?t :g/size ?a))", [[5, 6], [4, 6]]),
     ] {
         for ahead in [false, true] {

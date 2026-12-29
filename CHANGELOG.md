@@ -14,6 +14,38 @@ says how to cut a release.
 
 ## Unreleased
 
+### A recursion asks for all the blocks it starts from together
+
+[#2242](https://github.com/dialog-db/dialog-db/pull/2242), for [#1818](https://github.com/dialog-db/dialog-db/issues/1818).
+
+A scan waits for its first leaf alone and then asks for the others, so that a
+reader who stops early fetches little. A recursion takes every row before it
+answers, and now says so.
+
+What this changes for you:
+
+- A read of what a rule that leads back to its own relation derives answers a
+  round trip or two sooner on a replica that does not hold the relation's
+  blocks. It asks for the same blocks. A read of a whole relation that one such
+  rule reads alone takes as long as before: its own scan already brings them.
+  Where another query, a commit, a pull or a push of the session is
+  under way it reads as before, so that none of them waits longer for it.
+- `Selector::taken_whole` says that a reader takes every row, and
+  `PersistentTree::whole` and `Reading::whole` say so of a tree and a read. Two
+  selectors that differ in it alone are equal, and select the same facts. A
+  reader that says so and stops early gets the same rows, and has fetched more.
+  `Selector::taken_in_part` takes it back.
+- `PreloadQueue::evaluate` counts an evaluation under way in an environment for
+  an `Asker`, and `Evaluating::is_alone` says whether nothing is under way for
+  anybody else. `SelectQuery::asked_by` names the asker of a query, for a caller
+  who begins one query so that another finds its blocks at hand; the notation's
+  `Read` has `read_for` and `begin_for` for it, which by default are `read` and
+  `begin`.
+- `Reading` has a new public field, `whole`.
+
+Why: no scan was told how much its reader wants, so each one was read as if its
+reader might stop.
+
 ### In a loop of rules, a head that names a type concludes that type alone
 
 [#2427](https://github.com/dialog-db/dialog-db/pull/2427), for [#2334](https://github.com/dialog-db/dialog-db/issues/2334).

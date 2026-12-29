@@ -40,6 +40,7 @@ use super::upstream::{Damage, HeadSetAside, Target};
 use crate::repository::archive::persist;
 use crate::repository::archive::routes;
 use crate::repository::archive::{TreeEnv, erased};
+use crate::repository::branch::session::under_way;
 use crate::repository::remote::Examined;
 use crate::{
     Branch, Checkpoint, Download, DownloadBranch, Index, PublishError, PullError, Revision,
@@ -247,6 +248,7 @@ impl<'a> Pull<'a> {
     where
         Env: PullEnv,
     {
+        let _under_way = under_way(env).await;
         let mut retries = self.retry;
         loop {
             match Box::pin(self.attempt(env)).await {
@@ -351,6 +353,7 @@ impl<'a> Pull<'a> {
     where
         Env: PullEnv,
     {
+        let _under_way = under_way(env).await;
         let branch = self.branch;
         let upstream = self.upstream(env).await?;
         Box::pin(prepare_downloaded(

@@ -29,7 +29,7 @@ use dialog_varsig::Principal as _;
 const HELD: usize = 1000;
 
 const CLAIMS: &str = "(concept :n/e :the app.n/e :as text) (concept :n/i :the app.n/e :as integer)
-     (concept :n/any :the app.n/e :as any)";
+     (concept :n/any :the app.n/e :as any) (concept :a/e :the app.a/e :as text)";
 
 /// What the entity at `at` holds: a text, an integer, or both.
 fn held(at: usize) -> Vec<Value> {
@@ -52,10 +52,40 @@ struct Cost {
     answers: Vec<Vec<String>>,
 }
 
-/// What answering each of `texts` costs a replica of its own, which pulled
-/// the head and holds no block of the tree, over a stack of `layers`
-/// layers that hold `rules`, fetching ahead of what it reads or not.
+/// What several documents asked at once cost, and the answers of them all.
+struct Together {
+    /// The trips each document waited for.
+    trips: Vec<u128>,
+    requests: u64,
+    answers: Vec<Vec<String>>,
+}
+
+/// What answering each of `texts` costs a replica of its own, as
+/// [`costs_together`] counts it.
 async fn costs(rules: &str, texts: &[&str], layers: usize, ahead: bool) -> Result<Vec<Cost>> {
+    let alone: Vec<&[&str]> = texts.iter().map(std::slice::from_ref).collect();
+    let told = costs_together(HELD, rules, &alone, layers, ahead).await?;
+    Ok(told
+        .into_iter()
+        .map(|cost| Cost {
+            trips: cost.trips[0],
+            requests: cost.requests,
+            answers: cost.answers,
+        })
+        .collect())
+}
+
+/// What answering the documents of each of `runs` at once costs a replica of
+/// its own, which pulled the head and holds no block of the tree, over a stack
+/// of `layers` layers that hold `rules` and values of `held_by` entities,
+/// fetching ahead of what it reads or not.
+async fn costs_together(
+    held_by: usize,
+    rules: &str,
+    runs: &[&[&str]],
+    layers: usize,
+    ahead: bool,
+) -> Result<Vec<Together>> {
     simulation::configure(None);
     let seed = Seed::new(2098);
     let _entropy: entropy::Seeded = seed.entropy();
@@ -99,7 +129,7 @@ async fn costs(rules: &str, texts: &[&str], layers: usize, ahead: bool) -> Resul
     let checked = check_on(&author, &upstream, &(CLAIMS.to_string() + rules), &operator).await?;
     apply(&mut author, &upstream, &checked, &operator).await?;
     let mut facts = Changes::new();
-    for at in 0..HELD {
+    for at in 0..held_by {
         // Beside the relation read, others, so that it is a part of the tree.
         for relation in ["app.a/e", "app.n/e", "app.z/e"] {
             for value in held(at) {
@@ -132,7 +162,7 @@ async fn costs(rules: &str, texts: &[&str], layers: usize, ahead: bool) -> Resul
         upstream.refresh(&operator).await?;
         let stack = upstream.stack().perform(&operator).await?;
         let mut transaction = stack.transaction();
-        for at in 0..HELD {
+        for at in 0..held_by {
             let the: dialog_query::Relation = "app.n/e".parse()?;
             transaction = transaction.assert(
                 the.of(format!("own:{at:0>4}").parse::<dialog_corpus::Entity>()?)
@@ -145,8 +175,8 @@ async fn costs(rules: &str, texts: &[&str], layers: usize, ahead: bool) -> Resul
     }
     upstream.push().perform(&operator).await?.context("push")?;
 
-    let mut costs = Vec::with_capacity(texts.len());
-    for text in texts {
+    let mut costs = Vec::with_capacity(runs.len());
+    for texts in runs {
         let (session, peer) = Seed::new(2099).session_with_peer().await;
         peer.access()
             .save(
@@ -189,32 +219,51 @@ async fn costs(rules: &str, texts: &[&str], layers: usize, ahead: bool) -> Resul
         let mut analyzer = Analyzer::new()?;
         let told = check(&analyzer, CLAIMS);
         analyzer.applied(&told);
-        let checked = check(&analyzer, text);
-        assert_eq!(checked.refusals().next(), None);
+        let documents: Vec<_> = texts.iter().map(|text| check(&analyzer, text)).collect();
+        for document in &documents {
+            assert_eq!(document.refusals().next(), None);
+        }
         simulation::lockstep(true);
         simulation::reset_tally();
         let started = tokio::time::Instant::now();
         let tally = simulation::tally();
-        let answers = match layers {
-            1 => answer(&branch, &checked, &session).await,
-            _ => {
-                let stack = branch.stack().perform(&session).await?;
-                answer(&stack, &checked, &session).await
+        let told = futures_util::future::join_all(documents.iter().map(|document| {
+            let (branch, session) = (&branch, &session);
+            async move {
+                let answers = match layers {
+                    1 => Box::pin(answer(branch, document, session)).await,
+                    _ => {
+                        let stack = branch.stack().perform(session).await?;
+                        Box::pin(answer(&stack, document, session)).await
+                    }
+                };
+                // In lockstep a round of requests is one millisecond.
+                Ok::<_, anyhow::Error>((started.elapsed().as_millis(), answers))
             }
-        };
-        let trips = started.elapsed().as_millis();
+        }))
+        .await
+        .into_iter()
+        .collect::<Result<Vec<_>>>()?;
         let requests = simulation::tally().since(&tally).total().0;
         simulation::lockstep(false);
-        let failed = answers.forms.iter().filter(|form| form.answered.is_err());
-        assert_eq!(failed.count(), 0, "{rules} {text}");
-        let answers = answers
-            .forms
-            .into_iter()
-            .map(|form| form.answered.unwrap_or_default())
-            .map(|rows| rows.iter().map(ToString::to_string).collect())
+        // A query that has ended is counted no more, or the next recursion of
+        // the session would read as if it were beside one.
+        let queue = Provider::<dialog_corpus::Speculation>::execute(&session, ()).await;
+        assert!(
+            queue
+                .evaluate(&dialog_repository::Asker::default())
+                .is_alone(),
+            "{texts:?} is still under way"
+        );
+        let trips = told.iter().map(|(trips, _)| *trips).collect();
+        let forms = || told.iter().flat_map(|(_, answers)| &answers.forms);
+        let failed = forms().filter(|form| form.answered.is_err());
+        assert_eq!(failed.count(), 0, "{rules} {texts:?}");
+        let answers = forms()
+            .map(|form| form.answered.iter().flatten())
+            .map(|rows| rows.map(ToString::to_string).collect())
             .collect();
-        costs.push(Cost {
-            // In lockstep a round of requests is one millisecond.
+        costs.push(Together {
             trips,
             requests,
             answers,
@@ -276,5 +325,58 @@ async fn it_reads_a_relation_in_several_ways_in_the_trips_of_one() -> Result<()>
         }
     }
     assert_eq!(dearer, []);
+    Ok(())
+}
+
+/// A recursion takes every row of the relation it starts from, so it asks for
+/// all its leaves together: a select of one entity, or of one value, of what
+/// it derives answers in no more trips than one of the whole relation. That
+/// one's own scan is begun beside it, and brings the leaves it starts from.
+/// Read as any other scan is, first one leaf and then the others, the two
+/// waited for a trip more.
+#[tokio::test(start_paused = true)]
+async fn it_waits_no_longer_for_one_entity_of_a_recursion_than_for_all() -> Result<()> {
+    let _alone = simulation::counting().await;
+    let texts = [
+        "(select (?p :n/e ?v))",
+        "(select (id:0001 :n/e ?v))",
+        r#"(select (?p :n/e "b"))"#,
+    ];
+    let rule = r#"(rule (deduce (?p :n/e "b")) (?p :n/e "a"))"#;
+    for (layers, ahead) in [(1, false), (1, true), (3, false), (3, true)] {
+        let costs = costs(rule, &texts, layers, ahead).await?;
+        let trips: Vec<u128> = costs.iter().map(|cost| cost.trips).collect();
+        // Seen with `--nocapture`.
+        println!("{layers} layers, ahead {ahead}: {trips:?} trips");
+        assert!(costs[0].answers.concat().len() > 600);
+        assert!(!costs[2].answers.concat().is_empty(), "the rule answers");
+        assert!(
+            trips.iter().all(|one| *one <= trips[0]),
+            "{layers} layers, ahead {ahead}: {trips:?} trips"
+        );
+    }
+    Ok(())
+}
+
+/// Beside another query a recursion reads as any scan does, so nobody waits
+/// longer for it: of two at once, each takes the trips it took before a
+/// recursion asked for its range at once. The numbers are those trips.
+#[tokio::test(start_paused = true)]
+async fn it_takes_no_place_from_a_query_under_way() -> Result<()> {
+    let _alone = simulation::counting().await;
+    let rules = r#"(rule (deduce (?p :n/e "b")) (?p :n/e "a")) (rule (deduce (?p :a/e "b")) (?p :a/e "a"))"#;
+    let (one, other) = ("(select (?p :n/e ?v))", "(select (?p :a/e ?v))");
+    let runs: [&[&str]; 2] = [&[one, other], &[other, one]];
+    for (ahead, before) in [(false, [[4, 5], [4, 5]]), (true, [[4, 5], [4, 5]])] {
+        // So many that the two want more blocks at once than the site carries.
+        let costs = costs_together(8000, rules, &runs, 1, ahead).await?;
+        let trips: Vec<_> = costs.iter().map(|cost| cost.trips.clone()).collect();
+        // Seen with `--nocapture`.
+        println!("ahead {ahead}: {trips:?}");
+        for (trips, before) in trips.iter().zip(&before) {
+            let later = trips.iter().zip(before).any(|(now, before)| now > before);
+            assert!(!later, "ahead {ahead}: {trips:?}, {before:?} before");
+        }
+    }
     Ok(())
 }

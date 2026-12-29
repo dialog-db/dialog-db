@@ -8,7 +8,7 @@ use dialog_query::DeductiveRule;
 use dialog_query::attribute::query::all::AttributeQueryAll;
 use dialog_query::error::EvaluationError;
 use dialog_query::query::Application;
-use dialog_repository::{Branch, Entry, Report, Stack, StackTransaction, Transaction};
+use dialog_repository::{Asker, Branch, Entry, Report, Stack, StackTransaction, Transaction};
 use futures_util::StreamExt;
 
 use super::{LeftOut, Read, Rows};
@@ -27,18 +27,54 @@ impl<E: Reader> Read<E> for Branch {
         Q::Conclusion: ConditionalSend,
     {
         Box::pin(async move {
+            let asker = Asker::default();
+            self.read_for(&asker, query, rules, env).await
+        })
+    }
+
+    fn read_for<'a, Q>(
+        &'a self,
+        asker: &'a Asker,
+        query: Q,
+        rules: &'a [DeductiveRule],
+        env: &'a E,
+    ) -> Pending<'a, Result<Rows<Q::Conclusion>, EvaluationError>>
+    where
+        Q: Application + ConditionalSend + 'a,
+        Q::Conclusion: ConditionalSend,
+    {
+        Box::pin(async move {
             let mut layer = self.query();
             for rule in rules {
                 layer = layer.with(rule.clone());
             }
-            let (rows, report) = layer.select(query).perform(env).try_report().await?;
+            let (rows, report) = layer
+                .select(query)
+                .asked_by(asker)
+                .perform(env)
+                .try_report()
+                .await?;
             Ok(rows_of(rows, &report))
         })
     }
 
     fn begin<'a>(&'a self, query: AttributeQueryAll, env: &'a E) -> Pending<'a, ()> {
         Box::pin(async move {
-            let _ = pin!(self.query().select(query).perform(env)).next().await;
+            let asker = Asker::default();
+            self.begin_for(&asker, query, env).await
+        })
+    }
+
+    fn begin_for<'a>(
+        &'a self,
+        asker: &'a Asker,
+        query: AttributeQueryAll,
+        env: &'a E,
+    ) -> Pending<'a, ()> {
+        Box::pin(async move {
+            let layer = self.query();
+            let rows = layer.select(query).asked_by(asker).perform(env);
+            let _ = pin!(rows).next().await;
         })
     }
 }
@@ -56,18 +92,54 @@ impl<E: Reader> Read<E> for Stack {
         Q::Conclusion: ConditionalSend,
     {
         Box::pin(async move {
+            let asker = Asker::default();
+            self.read_for(&asker, query, rules, env).await
+        })
+    }
+
+    fn read_for<'a, Q>(
+        &'a self,
+        asker: &'a Asker,
+        query: Q,
+        rules: &'a [DeductiveRule],
+        env: &'a E,
+    ) -> Pending<'a, Result<Rows<Q::Conclusion>, EvaluationError>>
+    where
+        Q: Application + ConditionalSend + 'a,
+        Q::Conclusion: ConditionalSend,
+    {
+        Box::pin(async move {
             let mut layer = self.query();
             for rule in rules {
                 layer = layer.with(rule.clone());
             }
-            let (rows, report) = layer.select(query).perform(env).try_report().await?;
+            let (rows, report) = layer
+                .select(query)
+                .asked_by(asker)
+                .perform(env)
+                .try_report()
+                .await?;
             Ok(rows_of(rows, &report))
         })
     }
 
     fn begin<'a>(&'a self, query: AttributeQueryAll, env: &'a E) -> Pending<'a, ()> {
         Box::pin(async move {
-            let _ = pin!(self.query().select(query).perform(env)).next().await;
+            let asker = Asker::default();
+            self.begin_for(&asker, query, env).await
+        })
+    }
+
+    fn begin_for<'a>(
+        &'a self,
+        asker: &'a Asker,
+        query: AttributeQueryAll,
+        env: &'a E,
+    ) -> Pending<'a, ()> {
+        Box::pin(async move {
+            let layer = self.query();
+            let rows = layer.select(query).asked_by(asker).perform(env);
+            let _ = pin!(rows).next().await;
         })
     }
 }

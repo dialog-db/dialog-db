@@ -184,6 +184,14 @@ impl DynamicAttributeQuery {
         }
     }
 
+    /// See [`AttributeQueryAll::taken_whole`].
+    pub(crate) fn taken_whole(self) -> Self {
+        match self {
+            DynamicAttributeQuery::All(q) => DynamicAttributeQuery::All(q.taken_whole()),
+            DynamicAttributeQuery::Only(q) => DynamicAttributeQuery::Only(q.taken_whole()),
+        }
+    }
+
     /// See [`AttributeQueryAll::is_ranged`].
     pub(crate) fn is_ranged(&self) -> bool {
         match self {

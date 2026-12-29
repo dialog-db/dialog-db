@@ -264,6 +264,13 @@ where
         self
     }
 
+    /// This tree, scanned by a reader that takes every entry of a range
+    /// ([`Reading::whole`]).
+    pub fn whole(mut self) -> Self {
+        self.reading = self.reading.whole();
+        self
+    }
+
     /// This tree, its reads seeing only what the local archive holds: every
     /// read it performs is [local](Read::locally), so a node the replica
     /// lacks reads as absent wherever else the subject's blocks live. For a

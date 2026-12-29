@@ -33,6 +33,7 @@ use super::upstream::{Damage, Target};
 use crate::RemoteFallback;
 use crate::ResolveEnv;
 use crate::repository::archive::{Served, erased, fill_import};
+use crate::repository::branch::session::under_way;
 use crate::repository::remote::{Examined, Step};
 use crate::stack::durable::{pointer_claim, pointer_claims, unreadable_content};
 use crate::{
@@ -194,6 +195,7 @@ impl Push<'_> {
             + Provider<Fork<RemoteSite, BlobImport>>
             + Provider<Fork<RemoteSite, BlobRead>>,
     {
+        let _under_way = under_way(env).await;
         let branch = self.branch;
         let confirm = self.confirm_upstream;
         let carrying = self.carrying;

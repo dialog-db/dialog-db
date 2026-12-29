@@ -28,6 +28,7 @@ use futures_util::StreamExt as _;
 use serde::{Deserialize, Serialize};
 use std::fmt::Display;
 use std::fmt::{Formatter, Result as FmtResult};
+use std::hash::{Hash, Hasher};
 use std::pin::Pin;
 
 /// A scan's binding policy ([`AttributeQueryAll::placement`]).
@@ -112,6 +113,27 @@ pub struct AttributeQueryAll {
     /// decides which rows are read, and which one an election picks, either
     /// way.
     stored: bool,
+    /// Whether the reader takes every row, set with
+    /// [`taken_whole`](Self::taken_whole).
+    whole: Whole,
+}
+
+/// Whether a scan's reader takes every row. It decides how blocks are asked
+/// for and nothing else, so scans that differ in it alone are equal: any two
+/// of these are.
+#[derive(Debug, Clone, Copy, Default)]
+struct Whole(bool);
+
+impl PartialEq for Whole {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for Whole {}
+
+impl Hash for Whole {
+    fn hash<H: Hasher>(&self, _: &mut H) {}
 }
 
 /// A scan as it is read and written: its terms, `in` always, `deduced`
@@ -173,6 +195,7 @@ impl<'de> Deserialize<'de> for AttributeQueryAll {
             source: read.source,
             ranged: false,
             stored: false,
+            whole: Whole::default(),
         })
     }
 }
@@ -239,6 +262,7 @@ impl AttributeQueryAll {
             source,
             ranged: false,
             stored: false,
+            whole: Whole::default(),
         }
     }
 
@@ -396,6 +420,17 @@ impl AttributeQueryAll {
     pub(crate) fn holding_stored(self) -> Self {
         Self {
             stored: true,
+            ..self
+        }
+    }
+
+    /// Return a copy for a reader that takes every row. A scan of a relation
+    /// then asks for all its blocks together ([`Selector::taken_whole`]). One
+    /// entity's facts are read as before, since an election among them may
+    /// stop early.
+    pub(crate) fn taken_whole(self) -> Self {
+        Self {
+            whole: Whole(true),
             ..self
         }
     }
@@ -576,6 +611,7 @@ impl AttributeQueryAll {
             source: _,
             ranged: _,
             stored: _,
+            whole: _,
         } = self;
         visit(Slot::new("the", ValueDataType::Symbol, the));
         visit(Slot::new("of", ValueDataType::Entity, of));
@@ -819,6 +855,7 @@ impl AttributeQueryAll {
             source: self.source.clone(),
             ranged: self.ranged,
             stored: self.stored,
+            whole: self.whole,
         }
     }
 
@@ -1253,11 +1290,21 @@ impl AttributeQueryAll {
         resolved: &Self,
         source: &Match,
     ) -> Result<Selector<Constrained>, EvaluationError> {
-        match self.is.name() {
+        let selector = match self.is.name() {
             Some(name) if resolved.is.is_constant() && !source.written(name) => {
                 resolved.selector(self.is.kind().as_ref())
             }
             _ => resolved.selector(None),
+        }?;
+        Ok(self.taking(selector))
+    }
+
+    /// `selector`, which reads for this scan, told whether its rows are all
+    /// taken ([`taken_whole`](Self::taken_whole)).
+    pub(crate) fn taking(&self, selector: Selector<Constrained>) -> Selector<Constrained> {
+        match self.whole.0 && selector.entity().is_none() {
+            true => selector.taken_whole(),
+            false => selector,
         }
     }
 
@@ -1771,7 +1818,34 @@ mod tests {
     use crate::type_system::{Conformance, Interval, IntervalBound, NameShape, Refinement, Views};
     use crate::types::Typed;
     use dialog_peer::helpers::{test_repo, test_session_with_peer};
+    use std::collections::HashSet;
     use std::slice::from_ref;
+
+    /// A scan whose reader takes every row is the same scan, and says so in
+    /// the selector it reads by: unless it reads one entity, whose election
+    /// may stop early.
+    #[dialog_common::test]
+    fn it_is_the_same_scan_taken_whole() -> anyhow::Result<()> {
+        let one: Entity = "id:one".parse()?;
+        for (of, told) in [(Term::var("of"), true), (Term::from(one), false)] {
+            let scan = AttributeQueryAll::new(
+                Term::from(the!("person/name")),
+                of,
+                Term::var("is"),
+                Term::blank(),
+            );
+            let whole = scan.clone().taken_whole();
+            assert_eq!(scan, whole);
+            assert_eq!(HashSet::from([scan.clone(), whole.clone()]).len(), 1);
+            let row = Match::new();
+            let plain = scan.selecting(&scan.resolve(&row), &row)?;
+            let taken = whole.selecting(&whole.resolve(&row), &row)?;
+            assert_eq!(plain, taken);
+            assert!(!plain.is_taken_whole());
+            assert_eq!(taken.is_taken_whole(), told);
+        }
+        Ok(())
+    }
 
     /// Reading a number as stored changes how `is` is bound and no slot: a
     /// constant that names nothing is found in each slot either way, alone

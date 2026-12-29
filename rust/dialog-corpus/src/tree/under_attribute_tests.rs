@@ -8,7 +8,7 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use std::cmp::Ordering::{self, Equal, Greater, Less};
 
-use dialog_search_tree::helpers::test_subject;
+use dialog_search_tree::helpers::{Holding, test_subject};
 use dialog_search_tree::{Manifest, PersistentTree, Relevance as _};
 use futures_util::{TryStreamExt as _, stream};
 
@@ -74,6 +74,24 @@ async fn scanned(
         .try_collect()
         .await?;
     let reads = store.reads();
+
+    // The same whether or not the reader says that it takes every row, where
+    // what is read is kept.
+    let mut kept = Vec::new();
+    for selector in [selector.clone(), selector.clone().taken_whole()] {
+        store.reset();
+        let cold = Corpus::at(test_subject(), tree.root().clone());
+        let found: Vec<Fact> = cold
+            .scan_owned(Holding::new(store), spill_cache(), selector)
+            .try_collect()
+            .await?;
+        assert_eq!(found, rows);
+        kept.push(store.reads());
+    }
+    assert_eq!(
+        kept[1], kept[0],
+        "taken whole, a scan reads the same blocks"
+    );
 
     let cold = Corpus::at(test_subject(), tree.root().clone());
     let reverse: Vec<_> = cold

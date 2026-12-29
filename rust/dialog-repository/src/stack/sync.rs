@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 
 use dialog_capability::{Fork, Provider};
-use dialog_corpus::{Changes, Entity};
+use dialog_corpus::{Changes, Entity, Evaluating};
 use dialog_effects::archive::{Get, Put};
 use dialog_effects::blob::{Import as BlobImport, Read as BlobRead};
 use dialog_effects::memory::Publish;
@@ -16,6 +16,7 @@ use thiserror::Error;
 
 use crate::hydrate::fetch_from;
 use crate::repository::branch::resolve::resolve;
+use crate::repository::branch::session::under_way;
 use crate::repository::branch::transaction::probe_lines;
 use crate::routes::route_of;
 use crate::stack::durable::{Durables, Pinned, merge};
@@ -226,6 +227,8 @@ pub(crate) struct Pass<'a> {
     before: Pinned,
     /// What each remote served since the pull began.
     served: Option<Served>,
+    /// The pass, counted among what is under way in the environment.
+    _under_way: Evaluating,
 }
 
 impl<'a> Pass<'a> {
@@ -234,6 +237,7 @@ impl<'a> Pass<'a> {
         stack: &'a Stack,
         env: &Env,
     ) -> Result<Self, SyncError> {
+        let under_way = under_way(env).await;
         let primary = stack.primary();
         let durables = stack.durables();
         let layers = durables.layers().to_vec();
@@ -251,6 +255,7 @@ impl<'a> Pass<'a> {
             head,
             before,
             served: None,
+            _under_way: under_way,
         })
     }
 
