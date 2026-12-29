@@ -226,7 +226,7 @@ fn rule(text: &str) -> Result<String> {
 /// Rules of the forms that a rule about layers, a named rule and a partial
 /// record take, each a list of spellings of one rule, a whole form with its
 /// premises at `%`. The row and the map of a rule are among them, and so are
-/// a `concept` and an `effect` with the primitive form each stands for.
+/// a `concept` and a `rule` with the primitive form each stands for.
 const WHOLE: &[Case] = &[
     (
         "a record picked by a field",

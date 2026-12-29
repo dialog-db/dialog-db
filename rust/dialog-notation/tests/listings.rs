@@ -110,7 +110,7 @@ fn it_takes_a_listing_within_the_claims_in_any_order() -> Result<()> {
     Ok(())
 }
 
-/// A listing with a case the claim does not list is refused in every
+/// A listing with a case the concept does not list is refused in every
 /// order of both: `Error::Unlisted`
 /// where a definition asserts it, and `Error::Mistyped` where a page sends
 /// it or an effect retracts it.
@@ -646,7 +646,7 @@ fn it_reads_a_member_read_as_several_records_alike_in_any_order() -> Result<()> 
     Ok(())
 }
 
-/// A write refused for a case the claim does not list names what the value
+/// A write refused for a case the concept does not list names what the value
 /// is read as in the same words in every order of the premises, whether
 /// the reads have a case in common or not.
 #[dialog_common::test]
@@ -742,19 +742,19 @@ fn it_says_why_a_retraction_is_refused() -> Result<()> {
         (
             "[:done :todo]",
             "[:done]",
-            "the claim does not list `:todo`",
+            "the concept does not list `:todo`",
         ),
         (
             "[:todo :done :huge]",
             "[:done]",
-            "the claim does not list `:todo`, `:huge`",
+            "the concept does not list `:todo`, `:huge`",
         ),
         (
             "[:todo :todo :done]",
             "[:done]",
-            "the claim does not list `:todo`, which",
+            "the concept does not list `:todo`, which",
         ),
-        ("keyword", "[:done]", "need not be a case the claim lists"),
+        ("keyword", "[:done]", "need not be a case the concept lists"),
         ("entity", "keyword", "need not be a keyword"),
         ("[:huge]", "[:done]", nothing),
         ("[:done]", "text", nothing),
@@ -772,7 +772,7 @@ fn it_says_why_a_retraction_is_refused() -> Result<()> {
         assert_eq!(
             message.contains(&match into.starts_with('[') {
                 true => format!("read ?v as the cases where it is read, `({into} ?v)`"),
-                false => format!("read ?v through a claim of `{into}` over"),
+                false => format!("read ?v through a concept of `{into}` over"),
             }),
             said != nothing,
             "{message}"
