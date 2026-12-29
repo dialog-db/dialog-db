@@ -717,6 +717,15 @@ fn it_concludes_a_number_as_spelled_under_any() -> Result<()> {
 /// another type.
 #[dialog_common::test]
 fn it_refuses_a_conclusion_its_claim_does_not_have() -> Result<()> {
+    // A rule given as a map says a number past 64 bits by its digits.
+    let digits = |words: &str| {
+        words
+            .replace(
+                "1.7014118346046924e38",
+                &format!("17014118346046924{}", "0".repeat(22)),
+            )
+            .replace("1e30", &format!("1{}", "0".repeat(30)))
+    };
     for (kind, is, why) in [
         ("natural", "1.5", "`1.5` is no natural"),
         ("natural", "-1", "`-1` is no natural"),
@@ -740,14 +749,14 @@ fn it_refuses_a_conclusion_its_claim_does_not_have() -> Result<()> {
         ("natural64", "1e30", "`1e30` is no natural64"),
     ] {
         let claims = claimed(kind);
-        let said = format!("(?p :o/is {is}) {why}");
+        let said = digits(&format!("(?p :o/is {is}) {why}"));
         // The last ties the number to a variable, which a record or a list
         // of a head is not closed to.
         let ways = conclusions(":o/is", is);
         for (way, form) in &ways[..3] {
             let refused = rule(&claims, form)?.err();
             assert!(
-                matches!(refused.as_deref(), Some([Error::Refused(words)]) if *words == said),
+                matches!(refused.as_deref(), Some([Error::Refused(words)]) if digits(words) == said),
                 "{way}: {form} under {kind}: {refused:?}"
             );
         }
@@ -759,7 +768,7 @@ fn it_refuses_a_conclusion_its_claim_does_not_have() -> Result<()> {
         );
         let refused = rule(&claims, &effect)?.err();
         assert!(
-            matches!(refused.as_deref(), Some([Error::Refused(words)]) if *words == said),
+            matches!(refused.as_deref(), Some([Error::Refused(words)]) if digits(words) == said),
             "by an effect: {is} under {kind}: {refused:?}"
         );
     }
