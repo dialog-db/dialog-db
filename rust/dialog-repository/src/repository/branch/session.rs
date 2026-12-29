@@ -62,8 +62,8 @@ use tokio::sync::OnceCell;
 use crate::CommitError;
 use crate::REGISTRY;
 use crate::layer::{
-    Hidden, MergeKeys, Order, filter_hidden, merge_grouped, merge_grouped_in, order_alike,
-    runs_in_order,
+    Hidden, MergeKeys, Order, filter_hidden, merge_grouped, merge_grouped_in, newest_format,
+    order_alike, runs_in_order,
 };
 use crate::placement::{is_channel, is_session, memory_layer, session_layer};
 use crate::report::{Alike, Answered, Entry, Report};
@@ -1981,15 +1981,7 @@ impl QueryEnv<'_> {
                 // With no line there is no tree, and the overlay is read
                 // as a new tree would order it.
                 let manifest = lines.first().cloned().unwrap_or_default();
-                // Lines that key values otherwise merge under the newest
-                // encoding, whichever comes first: what a read answers, and
-                // which line is put in order, is not the join's order.
-                let encoding = lines.iter().map(|line| line.value_encoding).max();
-                let merged = lines
-                    .iter()
-                    .find(|line| Some(line.value_encoding) == encoding)
-                    .unwrap_or(&manifest)
-                    .clone();
+                let merged = newest_format(&lines).cloned().unwrap_or_default();
                 let keys = if lines.iter().all(|line| *line == manifest) {
                     MergeKeys::Stored
                 } else {

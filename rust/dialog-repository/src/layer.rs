@@ -545,6 +545,14 @@ async fn first_heads(
     }
 }
 
+/// The manifest that trees written under `lines` merge under: of those in the
+/// newest value encoding, the first. So which numbers are one claim, and
+/// which trees are put in order, is not up to which tree comes first.
+pub(crate) fn newest_format(lines: &[Manifest]) -> Option<&Manifest> {
+    let encoding = lines.iter().map(|line| line.value_encoding).max()?;
+    lines.iter().find(|line| line.value_encoding == encoding)
+}
+
 /// Whether trees written under `one` and `other` order the values of a
 /// `(the, of)` run alike: whether they key a value in the same bytes. The
 /// other fields of a manifest shape the tree and not its keys.
@@ -1221,6 +1229,8 @@ mod tests {
             expected.sort_by(|(one, _), (other, _)| one.cmp(other));
             for first in 0..inputs.len() {
                 inputs.rotate_left(first);
+                let lines: Vec<Manifest> = inputs.iter().map(|(from, _)| (*from).clone()).collect();
+                assert_eq!(newest_format(&lines), Some(&newest));
                 let streams = inputs.iter().map(|(from, rows)| {
                     let rows: FactStream<'static> =
                         Box::pin(stream::iter(rows.clone().into_iter().map(Ok)));

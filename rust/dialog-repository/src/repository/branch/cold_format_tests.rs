@@ -56,8 +56,8 @@ type Read = (usize, usize, usize);
 /// from the start beside a branch in the newer one holds them until it has
 /// them all, to compare the copies of a claim (#1282). A read of one value
 /// has them all in any case. A first page of a list has not, where the list
-/// is longer than a leaf: it waits once more, whatever the list's length,
-/// as the leaves are asked for together. Links and text keep their order,
+/// is longer than a leaf: it asks once more, for every leaf of the list
+/// together, which the scheduler sends some at a time. Links and text keep their order,
 /// and the greatest keys of a collection are read with nothing held: held, a
 /// list under one key would take a trip for each of its leaves.
 #[dialog_common::test]

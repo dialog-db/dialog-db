@@ -32,13 +32,17 @@ What this changes for you:
   same whichever of them is migrated and in whichever order they are
   joined. `5` and `5.0`, two claims of the older format, are one in such a
   read, as they are once the branch is migrated. Before, that depended on
-  which branch came first.
+  which branch came first. One case still differs until then: a retraction
+  laid over the read and not committed hides a claim of a branch in the
+  older format only by the number type it is stored in, so one of `5.0`
+  leaves a stored `5`.
 - The numbers, symbols and records of one cell of a branch in the older
   format are held in memory while they are put in order, so a read that
-  stops within them has read all of them. The first page of a list of about
-  a thousand numbers or more on such a branch waits for the network once
-  more, whatever the list's length, and fetches the whole list.
-  `Branch::migrate_storage` ends both. Text and entities, reads of a
+  stops within them has read all of them. Where nothing of it is held, the
+  first page of a list on such a branch that is longer than a leaf, some
+  500 to 700 small numbers, takes one round trip more, and that one
+  fetches the whole list, 64 blocks at a time. `Branch::migrate_storage`
+  ends both. Text and entities, reads of a
   collection's greatest keys, and branches of one format are as before.
 
 Why: branches are migrated one at a time, so a space from v0.2.0 or before
