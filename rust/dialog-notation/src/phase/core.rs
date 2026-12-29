@@ -247,7 +247,7 @@ impl Core {
             core.assert.push(Member::at(tree.clone(), Path::new()));
             return Ok(Some(core));
         }
-        match tree.word().and_then(Kind::of) {
+        match tree.applies().and_then(Kind::of) {
             Some(kind) if kind.once() => Core::write(kind, tree),
             Some(kind) => Core::rule(kind, tree),
             None => Ok(None),
@@ -505,10 +505,11 @@ fn is_command(tree: &Syntax) -> bool {
 /// level or as what a rule about syntax gives, and is not written so:
 ///
 /// - `(assert* […])` and `(retract* […])`, [`Error::Retired`];
+/// - an `assert` with premises, [`Error::Retired`]: it stores its fact, and
+///   what concludes one while they hold is a `(rule (deduce HEAD) premise…)`;
 /// - a `retract` with premises, [`Error::PremisedWrite`]: a rule takes
 ///   back nothing, and what retracts when a fact comes to hold is an
-///   effect. An `assert` with premises is a rule, which concludes its head
-///   while they hold ([`WHILE`](crate::syntax::WHILE));
+///   effect;
 /// - a `deduce` with its head first, and a `deduce*`, [`Error::Retired`];
 /// - a fact on its own that is no command, [`Error::Bare`].
 ///
@@ -520,7 +521,7 @@ pub(crate) fn unwritten(form: &Syntax) -> Option<Error> {
     if bare {
         return (!is_command(form)).then(|| Error::Bare(form.to_string()));
     }
-    let word = form.word()?;
+    let word = form.applies()?;
     match word {
         "assert" | "retract" | "assert*" | "retract*" => {
             let operand = form.operand()?;
@@ -529,6 +530,9 @@ pub(crate) fn unwritten(form: &Syntax) -> Option<Error> {
             if word.starts_with("retract") && (operand.premised() || operand.items.iter().any(when))
             {
                 return Some(Error::PremisedWrite(format!("({word} {head} …)")));
+            }
+            if word == "assert" && operand.premised() {
+                return Some(crate::rule::premised(operand));
             }
             let one = word.strip_suffix('*')?;
             Some(Error::Retired(

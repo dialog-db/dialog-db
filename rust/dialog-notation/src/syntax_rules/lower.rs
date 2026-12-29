@@ -148,7 +148,7 @@ pub(super) fn owned(tree: &Syntax) -> Option<String> {
         OWNED.iter().any(|namespace| name.starts_with(namespace))
     };
     // Each part, with whether a text there names a relation.
-    let claim = tree.bare().applies() == Some("claim");
+    let claim = tree.bare().applies() == Some("concept");
     let mut open = vec![(tree, claim)];
     while let Some((node, names)) = open.pop() {
         match node {
@@ -536,7 +536,7 @@ impl Conclusion {
     pub fn kind(self) -> &'static str {
         match self {
             Conclusion::Expansion => "expansion",
-            Conclusion::Claim => "claim",
+            Conclusion::Claim => "concept",
             Conclusion::Induction => "induction",
             Conclusion::Deduction => "deduction",
             Conclusion::Error => "error",
@@ -1115,7 +1115,7 @@ pub(super) fn mentions(form: &Syntax, relation: &str) -> bool {
 /// Whether `form` is written as a rule about syntax may be: as a
 /// `deduce`, or as the `concept` that is one.
 pub(super) fn written_as_rule(form: &Syntax) -> bool {
-    matches!(form.bare().word(), Some(word) if word == Kind::Deduce.word() || word == WHILE)
+    matches!(form.bare().applies(), Some(word) if word == Kind::Deduce.word() || word == WHILE)
 }
 
 /// The name a rule that `form`, a rule about syntax, writes for the form it
@@ -1177,6 +1177,7 @@ fn name_said(form: &Syntax) -> Option<String> {
 /// The rule about syntax `form` is, read. What is said of it is no part of
 /// it, and its `@name` is what it is called.
 pub(super) fn read(form: &Syntax, prelude: &phase::Words) -> Result<Read, Error> {
+    let form = &*crate::rule::lenient(form);
     let name = name_said(form);
     let form = form.bare();
     let written = form;
@@ -1193,7 +1194,7 @@ pub(super) fn read(form: &Syntax, prelude: &phase::Words) -> Result<Read, Error>
     if claims || mentions(written, APPROVED) || mentions(written, APPROVED_WITH) {
         return Err(Error::Approves);
     }
-    if written.word() == Some(WHILE)
+    if written.applies() == Some(WHILE)
         && let Some(operand) = written.operand()
         && operand
             .items
@@ -1201,7 +1202,7 @@ pub(super) fn read(form: &Syntax, prelude: &phase::Words) -> Result<Read, Error>
             .any(|item| item.as_label() == Some("name"))
     {
         return Err(Error::Refused(format!(
-            "{written} gives a rule written with `assert` a name: it is called by the relation it defines, and a \
+            "{written} gives a `rule` a name: it is called by the relation it defines, and a \
              rule with a name of its own is written `deduce`"
         )));
     }
@@ -1362,7 +1363,7 @@ pub(super) fn said(form: &Syntax, prelude: &phase::Words) -> Said {
         Err(_) => None,
     };
     let Some(core) = core else {
-        said.syntax = form.word() != Some(WHILE) && quoted(form);
+        said.syntax = form.applies() != Some(WHILE) && quoted(form);
         return said;
     };
     let relation = |member: &phase::Member| {
@@ -3049,7 +3050,7 @@ mod tests {
         "(rule (deduce (?f :syntax-expansion* `(?t :todo/overdue true)))
            (?f :syntax-form `(app/overdue ?t))
            (unless (?f :syntax-form `(app/overdue :never))))",
-        "(rule (deduce (?f :syntax-concept* `(claim (?name text) ?the)))
+        "(rule (deduce (?f :syntax-concept* `(concept ?name :the ?the :as text)))
            (?f :syntax-form `(app/text ?name ?the)))",
         "(deduce {:when #{(?f :syntax-form `(app/when ?when ?then))}
                   :assert #{(?f :syntax-induction* `(induce {:when #{?when} :assert #{?then}}))
@@ -3132,23 +3133,19 @@ mod tests {
                 Some("syntax.rule/origin"),
             ),
             (
-                "(concept :a/b :the syntax.rule/origin :as any)",
+                "(concept :a/b :the :syntax.rule/origin :as any)",
                 Some(":syntax.rule/origin"),
             ),
             (
-                "(concept :a/b :the syntax.rule/origin :as any)",
-                Some("syntax.rule/origin"),
-            ),
-            (
-                "(claim (:a/b any) {:the :syntax.form/value :cardinality :many})",
-                Some(":syntax.form/value"),
+                "(concept :a/b :as any :the syntax.form/value)",
+                Some("syntax.form/value"),
             ),
             (
                 "(rule (deduce (?f :a/b `(app/x :syntax-form/value))) (?f :a/c ?x))",
                 Some(":syntax-form/value"),
             ),
             (
-                r#"(claim (:a/b any) "syntax.rule/origin")"#,
+                r#"(concept :a/b :the "syntax.rule/origin" :as any)"#,
                 Some("syntax.rule/origin"),
             ),
             (

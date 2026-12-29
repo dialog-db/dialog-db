@@ -146,8 +146,8 @@ async fn it_refuses_at_check_or_runs_whatever_failed_after_it() -> Result<()> {
         (
             "a claim that says how many values its relation has: each use says so, so \
              the check refuses it",
-            r#"(claim (:app/note {:text text}) {:the :demo.app/note :cardinality :many})"#,
-            Then::Refused(|error| matches!(error, Error::Cardinality(..))),
+            r#"(concept :app/note :the demo.app/note :as {:text text} :cardinality :many)"#,
+            Then::Refused(|error| matches!(error, Error::Refused(_))),
         ),
         (
             "a positional relation used without a star: a position holds every member \

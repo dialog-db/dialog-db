@@ -690,7 +690,7 @@ fn it_shows_each_fixtures_claims_back_as_they_were_written() -> Result<()> {
         let mut shown = 0;
         for tree in phase::read(text)?
             .iter()
-            .filter(|tree| tree.applies() == Some("claim"))
+            .filter(|tree| tree.applies() == Some("concept"))
         {
             let claim =
                 phase::Claim::read(tree).map_err(|(_, error)| anyhow!("{name}: {error}"))?;
@@ -708,7 +708,7 @@ fn it_shows_each_fixtures_claims_back_as_they_were_written() -> Result<()> {
                 !same(&written, &reparsed(&claim.spelled())?, Renaming::default()).is_empty(),
                 "{name}: the claim is not shown as written:\n    written {written}\n    shown   {back}"
             );
-            let again = phase::Claim::read(&reparsed(&claim.form)?)
+            let again = phase::Claim::read(&reparsed(&claim.spelled())?)
                 .map_err(|(_, error)| anyhow!("{name}: {error}"))?;
             assert_eq!(again, claim, "{name}");
             shown += 1;
