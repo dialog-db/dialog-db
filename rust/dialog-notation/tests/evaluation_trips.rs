@@ -752,6 +752,60 @@ const RELATION_WAITS: [(&str, RelationWaits); 8] = [
     ),
 ];
 
+/// The first write to a relation a rule reads, on a replica that holds nothing
+/// of it, waits for no more round trips where the rule says no `:on` than where
+/// it says one: it runs for what the write changed, and does not look up what
+/// it wrote for the thousands of facts beside it (#2128), which took a round
+/// trip for each block of them.
+#[tokio::test(start_paused = true)]
+async fn it_waits_no_longer_for_a_rule_with_no_trigger() -> Result<()> {
+    let _alone = simulation::counting().await;
+    let mut costs = Vec::new();
+    for (on, unless) in [
+        (":on :g/parent ", "(unless (?t :g/up _))"),
+        ("", "(unless (?t :g/up _))"),
+        ("", ""),
+    ] {
+        let rule = format!(
+            "(concept :g/up :the app.g/up :as entity)
+             (induce {{{on}:when #{{(?t :g/parent ?x) {unless}}} :assert #{{(?t :g/up ?x)}}}})"
+        );
+        let device = device_of(Claims::AndTree, Before::Evaluated, &rule, 1, false).await?;
+        let Device {
+            session, branch, ..
+        } = &device;
+        let mut analyzer = Analyzer::new()?;
+        let write = "(assert (new:7 :g/parent g:3))";
+        simulation::lockstep(true);
+        let tally = simulation::tally();
+        let started = tokio::time::Instant::now();
+        let checked = check_on(&analyzer, branch, write, session).await?;
+        let applied = apply(&mut analyzer, branch, &checked, session).await?;
+        costs.push(Cost {
+            trips: started.elapsed().as_millis(),
+            requests: simulation::tally().since(&tally).total().0,
+        });
+        simulation::lockstep(false);
+        assert!(applied.saved.is_ok(), "{:?}", applied.saved);
+        branch.refresh(session).await?;
+        // The rule ran, here and where the facts were written.
+        for written in ["new:7", "g:7"] {
+            let read = format!("(select ({written} :g/up ?x))");
+            assert_eq!(answered_anew(&device, &read).await?, 1, "{written}: {rule}");
+        }
+    }
+    let [with, rest @ ..] = &costs[..] else {
+        unreachable!("three rules were run")
+    };
+    for without in rest {
+        assert!(
+            without.trips <= with.trips && without.requests <= with.requests,
+            "{costs:?}"
+        );
+    }
+    Ok(())
+}
+
 /// The claims of a relation a document names in the primitive form are
 /// looked up beside what its evaluation reads first, so it waits no longer
 /// than it did when nothing was looked up for it (#1296), and one round trip
