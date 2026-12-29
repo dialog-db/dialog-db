@@ -14,6 +14,33 @@ says how to cut a release.
 
 ## Unreleased
 
+### A command that a rule cannot answer is refused whole
+
+[#PRNUM](https://github.com/dialog-db/dialog-db/pull/PRNUM), for [#2507](https://github.com/dialog-db/dialog-db/issues/2507).
+
+A command can be answered by two rules, one that takes a value out and one that
+puts it elsewhere. Where the second could not write, only the removal landed,
+and the commit reported success.
+
+What this changes for you:
+
+- A command is refused with `CommitError::CommandUnanswered`, and nothing is
+  written, where a rule that reads it writes under a key its collection cannot
+  hold or into a layer there is none of. The error names the rule, and its
+  `reason` is the error for the key or the layer.
+- The same holds for a command that a rule makes of yours, and for a rule that
+  reads what a deduction concludes of either.
+- A plain save lands as before, with what a rule could not write set aside and
+  reported under `dialog.rule/set-aside`. So does a fact a peer brought, and a
+  rule over facts that a command stored.
+- A rule that can never write, a peer's as well, refuses every use of the
+  command it reads. Retract the rule, or declare the layer it names.
+
+Why: whoever sends a command asks for all of it and is there to be told. 0.5.0
+refused it too. A save must not depend on what a peer's rule makes of it.
+
+Compatibility and migration: nothing stored or synced changes.
+
 ### In a loop of rules, a head that names a type concludes that type alone
 
 [#2427](https://github.com/dialog-db/dialog-db/pull/2427), for [#2334](https://github.com/dialog-db/dialog-db/issues/2334).

@@ -120,7 +120,7 @@ use crate::repository::branch::attributes::Declarations;
 use crate::repository::branch::induction::{Asleep, Lack, Missing, Outstanding, Stand};
 use crate::repository::branch::session::{Composite, QueryEnv, shared_metadata};
 use crate::repository::source::View;
-use crate::rules::error::{Derived, Held, set_aside_cell};
+use crate::rules::error::{Derived, Held, refused_cell, set_aside_cell};
 use crate::rules::error::{Hydrated, judge as judge_body};
 use crate::rules::{
     TriggerFootprint, derives_attr, on_attr, reads_attr, source_attr, source_bodies, sources_of,
@@ -129,6 +129,7 @@ use crate::rules::{
 use crate::stack::durable::{Durables, Local, Unread, claims, corrupt, judge, read_failure};
 use crate::stack::effect::invoked;
 use crate::{CommitError, Entry, RemoteSite, Report, Revision, Staged};
+use commanded::Commanded;
 use dormancy::Dormancy;
 use held::HeldClaims;
 use lag::{Arrivals, Install, Turn, arrivals, upgraded};
@@ -196,6 +197,9 @@ pub(crate) struct Reads<'a> {
     pub(crate) asleep: &'a [Asleep],
     /// What the commit declares, withdraws and revokes.
     pub(crate) declarations: &'a Declarations,
+    /// The commands the commit's author sends, and what they write into other
+    /// channels: not what those channels brought, nor the stack's own rows.
+    pub(crate) sent: &'a Changes,
     /// Whether the commit writes rules the line holds in another form
     /// ([`Staged::restates`]).
     pub(crate) restates: bool,
@@ -711,6 +715,10 @@ where
     // The effects that are to wait where they fire again, and the ones that
     // could not wait for others.
     let mut deferred: Option<Box<Deferred>> = None;
+    // The author's commands the round before handed on, and why the first
+    // match that answers one cannot be written.
+    let mut handed = Commanded::default();
+    let mut unanswered: Option<CommitError> = None;
     'rounds: loop {
         if every.stimulus.is_empty() && behind.is_empty() {
             // The commit has settled: no match an effect acted on may still
@@ -840,6 +848,7 @@ where
             induced = Changes::new();
             ticks = Vec::new();
             aside = Vec::new();
+            unanswered = None;
             outgrown = Vec::new();
             asserted = Vec::new();
             round = 0;
@@ -906,6 +915,7 @@ where
             induced = Changes::new();
             ticks = Vec::new();
             aside = Vec::new();
+            unanswered = None;
             outgrown = Vec::new();
             asserted = Vec::new();
             acted = BTreeMap::new();
@@ -961,6 +971,12 @@ where
         // an assertion under one succeeds (see `note_held_claim`).
         let mut held_claims = HeldClaims::default();
         let mut emitted_transients = Changes::new();
+        // What the round reads of the author's commands, and hands on of them.
+        let mut commanded = match round {
+            1 => Commanded::of(given.sent),
+            _ => take(&mut handed),
+        };
+        let mut handing = Changes::new();
         // One pass runs the rules over what the round reacts to. In the
         // first, each layer that was behind the others then runs its own
         // over what came since it last did.
@@ -1205,6 +1221,16 @@ where
             dispatch
                 .expand_through_deduction(&mut touched, &mut derived, &overlay, env)
                 .await?;
+            // What rules conclude of a command is of it as well: few rounds
+            // hold both, and what is asked here was just found.
+            if !commanded.is_empty() && !derived.is_empty() {
+                let mut concluded = BTreeSet::new();
+                let mut wrote = commanded.relations();
+                let closed =
+                    dispatch.expand_through_deduction(&mut wrote, &mut concluded, &overlay, env);
+                Box::pin(closed).await?;
+                commanded.deriving(concluded);
+            }
 
             // Trigger-indexed discovery: footprint gate, then one
             // `dialog.rule/on` lookup (head-cached) per surviving attribute.
@@ -1538,6 +1564,8 @@ where
                 let mut derived = Changes::new();
                 let mut held = HeldClaims::default();
                 let mut emitted = Changes::new();
+                let mut refused = None;
+                let mut handing_on = Changes::new();
                 let mut emits = Emits {
                     rule: &entity,
                     novelty: &mut derived,
@@ -1548,6 +1576,9 @@ where
                     aside: &mut reasons,
                     leaves: left.get(&entity).map(|(_, leaves)| leaves),
                     acted: Vec::new(),
+                    commanded: Some(&commanded).filter(|commanded| !commanded.is_empty()),
+                    unanswered: &mut refused,
+                    handing: &mut handing_on,
                 };
                 let fired = match (full, &trigger) {
                     (true, None) if round == 1 && apart.contains(&entity) => {
@@ -1646,6 +1677,8 @@ where
                     acted.matches.extend(met);
                 }
                 aside.extend(reasons.into_iter().map(|reason| (entity.clone(), reason)));
+                unanswered = unanswered.or(refused);
+                absorb(&mut handing, handing_on);
                 if !derived.is_empty() || !emitted.is_empty() {
                     contributed.insert(entity.clone());
                 }
@@ -1763,10 +1796,18 @@ where
             every.stimulus.dispatch(&marked);
             emitted_transients.merge(marked);
         }
+        if !handing.is_empty() {
+            handed = Commanded::of(&handing);
+        }
         transient_overlay = emitted_transients;
         previous = Some((Box::new(view), landing));
     }
 
+    // Said once the rounds have settled: a match that a rule set aside for not
+    // settling led to is none of the commit's.
+    if let Some(unanswered) = unanswered {
+        return Err(unanswered);
+    }
     if let Some(report) = reads.report {
         for rule in unsettled {
             report.record(Entry::Unsettled { rule });
@@ -3314,16 +3355,24 @@ struct Emits<'e> {
     /// The matches an effect's heads were written for, whether or not they
     /// changed anything.
     acted: Vec<Match>,
+    /// The author's commands the round reads, where it reads any.
+    commanded: Option<&'e Commanded>,
+    /// Why a match that answers one of them cannot be written: the first.
+    unanswered: &'e mut Option<CommitError>,
+    /// The heads in a channel of the matches that answer one.
+    handing: &'e mut Changes,
 }
 
 /// How a firing's matches are judged: against the layers the commit
 /// holds, `held`, and with the line's rule cache, `cache`, which judges a
 /// rule body a match derives ([`set_aside_cell`]).
 ///
-/// What a rule derives never fails the commit that fires it: the rule
-/// may be one a peer wrote, and data this replica did not write never
-/// makes its commits fail (`.claude/rules/design-principles.md`). What a
-/// firing meets is therefore one of two things. What the rule or the data
+/// A match that answers a command the commit's author sent and cannot be
+/// written refuses the commit ([`commanded`]). Nothing else a rule derives
+/// fails the commit that fires it: the rule may be one a peer wrote, and data
+/// this replica did not write never makes its commits fail
+/// (`.claude/rules/design-principles.md`). What such a firing meets is
+/// therefore one of two things. What the rule or the data
 /// it reads raises sets aside what it stopped, and is reported: a match
 /// deriving a cell a commit would refuse, or whose head the data binds to
 /// no layer, no text key or a key its collection cannot hold; a seed whose
@@ -3405,6 +3454,8 @@ struct Scratch {
     transients: Changes,
     derives: Derives,
     aside: Vec<String>,
+    unanswered: Option<CommitError>,
+    handing: Changes,
 }
 
 impl Scratch {
@@ -3419,6 +3470,9 @@ impl Scratch {
             aside: &mut self.aside,
             leaves: None,
             acted: Vec::new(),
+            commanded: None,
+            unanswered: &mut self.unanswered,
+            handing: &mut self.handing,
         }
     }
 }
@@ -4168,8 +4222,28 @@ async fn emit_matches<'a>(
         }
     }
 
+    // Which matches answer a command. One head found by two is written once,
+    // and is the command's where either is.
+    let mut answers = vec![false; heads.len()];
+    if let Some(commanded) = emits.commanded {
+        let mut found: hashbrown::HashMap<&WrittenHead, usize> = hashbrown::HashMap::new();
+        for (at, head) in heads.iter().enumerate() {
+            let first = match head {
+                Ok(head) => *found.entry(head).or_insert(at),
+                Err(_) => at,
+            };
+            answers[first] = answers[first] || commanded.answered_by(rule, &matches[at]);
+            if answers[at]
+                && let Some(reason) = unplaced(rule, &matches[at])
+            {
+                unanswered(emits, reason);
+            }
+        }
+    }
+
     let heads: Vec<_> = heads
         .into_iter()
+        .zip(answers)
         .zip(first)
         .filter_map(|(head, first)| first.then_some(head))
         .collect();
@@ -4180,7 +4254,7 @@ async fn emit_matches<'a>(
     // for a block, the cells they all write in the primary are read beside it.
     let cells = heads
         .iter()
-        .flatten()
+        .flat_map(|(head, _)| head)
         .flatten()
         .filter(|(.., layer)| layer.is_none())
         .map(|(_, of, the, ..)| (the.clone(), of.clone()))
@@ -4193,22 +4267,38 @@ async fn emit_matches<'a>(
     .await
 }
 
-/// Emit the writes of `heads`, one match each, in order (see
-/// [`emit_matches`]).
+/// Refuse the commit for `reason`, why the rule cannot answer a command, unless
+/// another match has it refused.
+fn unanswered(emits: &mut Emits<'_>, reason: CommitError) {
+    let rule = emits.rule;
+    emits
+        .unanswered
+        .get_or_insert_with(|| CommitError::CommandUnanswered {
+            rule: rule.clone(),
+            reason: Box::new(reason),
+        });
+}
+
+/// Emit the writes of `heads`, one match each with whether it answers a
+/// command, in order (see [`emit_matches`]).
 async fn emit_heads(
     rule: &InductiveRule,
     transient_head: bool,
-    heads: Vec<Result<WrittenHead, CommitError>>,
+    heads: Vec<(Result<WrittenHead, CommitError>, bool)>,
     view: &QueryEnv<'_>,
     emits: &mut Emits<'_>,
 ) -> Result<(), CommitError> {
     let control = channel_layer();
     let this = emits.rule;
-    for cells in heads {
+    for (cells, answers) in heads {
         // A head the data binds to no layer, or to a key that names no
         // attribute, is the data's: the match is set aside.
         let cells = match cells {
             Ok(cells) => cells,
+            Err(error) if answers => {
+                unanswered(emits, error);
+                continue;
+            }
             Err(error) => {
                 note(
                     emits.aside,
@@ -4258,7 +4348,12 @@ async fn emit_heads(
                 };
                 let held = held_by(view, &instruction, layer).await?;
                 if is_novel(&instruction, held.as_ref()) {
-                    note(emits.aside, reason);
+                    let retracts = *polarity == Polarity::Retract;
+                    let held = emits.judge.held;
+                    match refused_cell(retracts, of, attribute, value, layer, held) {
+                        Some(error) if answers => unanswered(emits, error),
+                        _ => note(emits.aside, reason),
+                    }
                     refused = true;
                 }
             }
@@ -4387,6 +4482,9 @@ async fn emit_heads(
             Err(error) => return Err(error),
         };
         emits.held_claims.absorb(kept);
+        if answers && !dispatched.is_empty() {
+            dispatched.clone().assert(emits.handing);
+        }
         dispatched.assert(emits.transients);
         if shared.is_empty() && retracted.is_empty() && asserted.is_empty() {
             continue;
@@ -4695,6 +4793,28 @@ fn written_head(rule: &InductiveRule, matched: &Match) -> Result<WrittenHead, Co
     Ok(cells)
 }
 
+/// The layer `matched` binds for a write of `rule` that is no layer by its
+/// name, as [`written_head`] leaves that cell out.
+fn unplaced(rule: &InductiveRule, matched: &Match) -> Option<CommitError> {
+    rule.writes().iter().find_map(|(_, write)| {
+        let Some(Term::Variable {
+            name: Some(name), ..
+        }) = write.layer()
+        else {
+            return None;
+        };
+        match matched.lookup(&Term::<Any>::var(name.as_ref())) {
+            Ok(Binding::Present(Value::Entity(layer))) if !is_layer(&layer) => {
+                Some(CommitError::UnboundLayer {
+                    attribute: write.the().to_string(),
+                    layer: layer.to_string(),
+                })
+            }
+            _ => None,
+        }
+    })
+}
+
 /// `value` as a write of the type `kind` holds it: a number in the type, or
 /// in the narrowest that holds it where `kind` does not (`300` into
 /// `natural:8`), is no one type of number or nothing says one, and any other
@@ -4887,6 +5007,9 @@ mod oracle {
                 aside: &mut aside,
                 leaves: emits.leaves,
                 acted: Vec::new(),
+                commanded: emits.commanded,
+                unanswered: &mut None,
+                handing: &mut Changes::new(),
             };
             emit_matches(rule, transient_head, per_row, view, &mut expected).await?;
         }
@@ -4912,10 +5035,14 @@ mod oracle {
     }
 }
 
+mod commanded;
 mod dormancy;
 pub(crate) mod held;
 mod lag;
 mod trigger;
+
+#[cfg(test)]
+mod commanded_tests;
 
 #[cfg(test)]
 mod seeded_number_tests;
@@ -7398,6 +7525,7 @@ mod tests {
                 stacked: false,
                 state: None,
                 asleep: &[],
+                sent: &Changes::new(),
                 restates: false,
                 report: None,
                 declarations: &super::Declarations::none(),

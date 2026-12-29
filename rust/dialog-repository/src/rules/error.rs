@@ -1517,14 +1517,8 @@ pub(crate) fn set_aside_cell(
     layer: Option<&Entity>,
     held: Option<Held<'_>>,
 ) -> Option<String> {
-    let into = || match layer {
-        Some(layer) => layer.to_string(),
-        None => crate::MEMORY.to_string(),
-    };
-    if let (Some(layer), Some(held)) = (layer, held)
-        && !held.layers.contains(layer)
-        && !(held.creates && (is_session(layer) || is_channel(layer)))
-    {
+    let error = refused_cell(retract, of, the, is, layer, held)?;
+    if let (Some(layer), Some(held), CommitError::UnboundLayer { .. }) = (layer, held, &error) {
         let holder = if held.creates {
             "this stack"
         } else {
@@ -1535,7 +1529,38 @@ pub(crate) fn set_aside_cell(
              that match was set aside"
         ));
     }
-    let refused = if *the == crate::layer_type_attr() {
+    let into = match layer {
+        Some(layer) => layer.to_string(),
+        None => crate::MEMORY.to_string(),
+    };
+    let what = match *the == crate::layer_type_attr() {
+        true => format!("a declaration of {of}"),
+        false => format!("{the} of {of}"),
+    };
+    Some(format!(
+        "rule {rule} derived {what} into {into}, and that match was set aside: {error}"
+    ))
+}
+
+/// What a commit would refuse the cell with, as [`set_aside_cell`] lists.
+pub(crate) fn refused_cell(
+    retract: bool,
+    of: &Entity,
+    the: &Relation,
+    is: &Value,
+    layer: Option<&Entity>,
+    held: Option<Held<'_>>,
+) -> Option<CommitError> {
+    if let (Some(layer), Some(held)) = (layer, held)
+        && !held.layers.contains(layer)
+        && !(held.creates && (is_session(layer) || is_channel(layer)))
+    {
+        return Some(CommitError::UnboundLayer {
+            attribute: the.to_string(),
+            layer: layer.to_string(),
+        });
+    }
+    if *the == crate::layer_type_attr() {
         match layer {
             None if !retract => declaration(of, is).err(),
             None => None,
@@ -1560,17 +1585,7 @@ pub(crate) fn set_aside_cell(
         )))
     } else {
         None
-    };
-    refused.map(|error| {
-        let what = match *the == crate::layer_type_attr() {
-            true => format!("a declaration of {of}"),
-            false => format!("{the} of {of}"),
-        };
-        format!(
-            "rule {rule} derived {what} into {}, and that match was set aside: {error}",
-            into()
-        )
-    })
+    }
 }
 
 /// The layers a commit's own writes land in, which what its rules derive
