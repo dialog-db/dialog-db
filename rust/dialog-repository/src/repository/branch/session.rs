@@ -5357,7 +5357,7 @@ impl<'a> QueryEnv<'a> {
             .await
             .map_err(|error| DialogCorpusError::Storage(format!("rule errors: {error}")))?;
         #[cfg(test)]
-        if let Some(of) = input.entity() {
+        if let Some(of) = input.entity().filter(|_| self.compares()) {
             let judged = judged::take();
             let every = Box::pin(self.isolated().rule_errors(None)).await;
             judged::set(judged);
@@ -7531,9 +7531,10 @@ impl<'a> QueryEnv<'a> {
         cache.is_some_and(|cache| cache.untyped.load(AtomicOrdering::Relaxed))
     }
 
-    /// Whether this crate's tests compare what a commit was judged by with
-    /// what every rule held says, which reads them all: a test counting
-    /// what a commit reads turns it off.
+    /// Whether this crate's tests compare what a commit was judged by, and
+    /// what is said of one rule, with what every rule held says, which reads
+    /// them all and remembers it: a test counting what a commit or a read
+    /// does turns it off.
     #[cfg(test)]
     fn compares(&self) -> bool {
         let cache = self.sources.first().map(|s| s.as_view().rule_cache());

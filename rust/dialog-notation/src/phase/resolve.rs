@@ -1067,12 +1067,11 @@ fn unclaimed_write(
     let form = &member.form;
     let mut refused = Vec::new();
     for (claim, value) in &claims {
-        let given = without_numbers(value);
         let misfit = claim
             .value
-            .misfit(&given)
+            .misfit(value)
             .map(|why| Error::Refused(format!("{form} {why}")))
-            .or_else(|| written(form, &claim.name, &given, claim).err())
+            .or_else(|| written(form, &claim.name, value, claim).err())
             .map(|error| (member.written(&[]), error));
         let misfit = misfit.or_else(|| {
             let write = [ClaimedWrite {
@@ -1169,31 +1168,6 @@ fn read_untyped(write: &ClaimedWrite, premises: &[Syntax], relations: &Relations
             }),
         })))
     })
-}
-
-/// `value` with each number written with its type, `(natural 7)`, as a hole
-/// of that type, `(natural _)`: what a claim is asked whether it takes.
-fn without_numbers(value: &Syntax) -> Syntax {
-    match value {
-        Syntax::Map(entries) => Syntax::Map(
-            entries
-                .iter()
-                .map(|(key, value)| (key.clone(), without_numbers(value)))
-                .collect(),
-        ),
-        Syntax::Application(operator, operand)
-            if operand.terms.is_empty()
-                && matches!(operand.items.as_slice(), [Syntax::Constant(_)]) =>
-        {
-            match &**operator {
-                Syntax::Reference(word) if crate::primitive::TYPES.contains(&word.as_str()) => {
-                    super::apply(word, vec![Syntax::Blank])
-                }
-                _ => value.clone(),
-            }
-        }
-        value => value.clone(),
-    }
 }
 
 /// What each premise written as a primitive fact reads each variable as:
@@ -4324,24 +4298,12 @@ fn unelected(member: &Member) -> Option<Member> {
 /// says of a variable was found when its document was read, so it is not
 /// asked: a definition after it may have changed it.
 pub(crate) fn defined_type(definition: &super::claim::Defined, relations: &Relations) -> Type {
-    defined_as(
-        definition,
-        &super::view::types_read(&definition.when, relations),
-    )
-}
-
-/// [`defined_type`] of `definition`, whose premises bind `types`.
-pub(crate) fn defined_as(
-    definition: &super::claim::Defined,
-    types: &std::collections::BTreeMap<String, super::view::Bound>,
-) -> Type {
-    let super::claim::Defined {
-        head, when, value, ..
-    } = definition;
+    let super::claim::Defined { head, when, value } = definition;
     let Some((_, _, concluded)) = fact_parts(head) else {
         return value.clone();
     };
-    concluded_type(&concluded, value, &|name| bound_to(name, when, types))
+    let types = super::view::types_read(when, relations);
+    concluded_type(&concluded, value, &|name| bound_to(name, when, &types))
 }
 
 /// The type of `concluded`, a head's value or a member of it, where the
