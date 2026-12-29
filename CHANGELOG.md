@@ -1629,7 +1629,7 @@ other rule.
 
 ### Breaking: a fallback that is its own source is refused, and one that is a list, a map or a set is built
 
-[#2220](https://github.com/dialog-db/dialog-db/pull/2220), for [#2002](https://github.com/dialog-db/dialog-db/issues/2002), [#2003](https://github.com/dialog-db/dialog-db/issues/2003), [#2046](https://github.com/dialog-db/dialog-db/issues/2046) and [#2047](https://github.com/dialog-db/dialog-db/issues/2047).
+[#2220](https://github.com/dialog-db/dialog-db/pull/2220), for [#2046](https://github.com/dialog-db/dialog-db/issues/2046) and [#2047](https://github.com/dialog-db/dialog-db/issues/2047).
 
 `({:source ?a :fallback ?a} coalesce ?b)` was accepted and dropped each row
 whose `?a` has no value, which is what a fallback is there to prevent. The check
@@ -1638,7 +1638,7 @@ refuses it, and a source or a fallback built of what may have no value,
 
 What this changes for you:
 
-- `Error::OwnFallback` is new, in a select, a rule, an `induce` and an effect.
+- `Error::OwnFallback` is new, in a select and in every form of a rule.
   A fallback that an `=` makes equal to the source, `(?f = ?a)`, is refused too:
   both are read by one name. Write a value as the `:fallback`, or a variable that
   another premise binds.
@@ -1648,8 +1648,6 @@ What this changes for you:
   is read by `(option ?a)` and that no other premise keeps the rows of. Give the
   variable a value first, `({:source ?a :fallback 0} coalesce ?n)`, and write
   `[?n 1]`.
-- `(select … ({:k 3} = {:k ?a}))` is answered, as the same premises in a rule
-  are. It was refused with "its premises do not bind what its head concludes".
 - The source and the fallback of a `coalesce` may each be a list, a map or a set
   with variables in it: `({:source ?m :fallback [?a 1]} coalesce ?b)`. A rule was
   refused for it, and a select for a map. One that holds a `_` has no value and
@@ -1659,9 +1657,8 @@ What this changes for you:
 Nothing stored is rewritten. A stored rule that holds such a fallback, from a
 peer or an older release, answers as before.
 
-Why: the first lost rows with nothing said, the others told the author of a
-problem the text did not have, and a select has to answer as the same premises in
-a rule do.
+Why: the first lost rows with nothing said, and a select has to answer as the
+same premises in a rule do.
 
 ### A rule is written `(assert HEAD premise…)`
 

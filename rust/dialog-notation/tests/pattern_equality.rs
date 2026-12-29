@@ -20,7 +20,7 @@ const SETUP: &str = "(concept :c/v :the xyz.c/v :as natural) (concept :o/r :the 
     (assert (c:2 :c/v 4)) (assert (c:2 :c/m {:k 4 :j 1})) (assert (c:2 :c/l [4 1]))";
 
 /// Premises beside `(?e :c/v ?a)`, and the entities they hold of.
-const PREMISES: [(&str, &[&str]); 25] = [
+const PREMISES: [(&str, &[&str]); 27] = [
     ("({:k 3} = {:k ?a})", &["c:1"]),
     ("({:k ?a} = {:k 3})", &["c:1"]),
     ("({:k ?a} = {:k _})", &["c:1", "c:2"]),
@@ -44,7 +44,9 @@ const PREMISES: [(&str, &[&str]); 25] = [
     ("(?w = {:k 3}) (unless (?w = {:k ?a}))", &["c:2"]),
     ("(?w = [?a]) (unless (?w = [3]))", &["c:2"]),
     ("(?e :c/m ?w) (unless (?w = {:k 3}))", &["c:2"]),
-    ("(?e :c/m ?w) (unless (?w = {:k _}))", &[]),
+    ("(?e :c/m ?w) (unless (?w = {:k _}))", &["c:2"]),
+    ("(?e :c/m ?w) (unless (?w = {:k _ ... _}))", &[]),
+    ("(unless ({:k 3} = {:k ?a}))", &["c:2"]),
     ("(?e :c/m {:k ?a})", &["c:1", "c:2"]),
 ];
 
