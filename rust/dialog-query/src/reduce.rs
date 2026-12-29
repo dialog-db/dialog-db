@@ -55,8 +55,9 @@
 //!   pair inside a group (mixed variants, NaN) is an error; A2 makes
 //!   that unconstructable statically, this is the runtime backstop.
 //!   Compare-equal but distinct representations (`-0.0` vs `0.0`)
-//!   resolve to the representation with the smaller dag-cbor bytes,
-//!   keeping the output independent of row order.
+//!   resolve to the representation with the smaller dag-cbor bytes, a
+//!   whole number past 64 bits, which has none, standing just before the
+//!   decimal of it, keeping the output independent of row order.
 //! - **`avg`** is the `f64` mean of the present numeric values and
 //!   always returns [`Value::Float`]; because every input converts
 //!   to `f64` anyway, mixed numeric variants are permitted here.
@@ -1017,12 +1018,42 @@ impl Reduce {
     }
 }
 
-/// Canonical dag-cbor bytes of a value or key tuple: the identity
-/// used for group keys, count-distinct, and equal-tie resolution.
-fn encode<T: serde::Serialize>(value: &T) -> Result<Vec<u8>, EvaluationError> {
-    serde_ipld_dagcbor::to_vec(value).map_err(|error| EvaluationError::Serialization {
-        message: error.to_string(),
-    })
+/// Where a value stands among those a fold prefers alike, the first of which
+/// it keeps: by its DAG-CBOR bytes, where it has them.
+///
+/// DAG-CBOR has no integer past 64 bits, and a fact may hold one, `1.0e30`.
+/// Such a number stands where the decimal of it does, which is encoded as
+/// text, and just before that decimal, so nothing that has bytes moves. Two
+/// values that differ have two places.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Tied {
+    /// The DAG-CBOR bytes of a value, or of the decimal it stands before, and
+    /// which it is: a natural, an integer, or the value the bytes are of.
+    Encoded(Vec<u8>, u8),
+    /// The identity ([`Value::identity_key`]) and the bytes of any other value
+    /// that has no encoding.
+    Held(Vec<u8>, Vec<u8>),
+}
+
+impl Tied {
+    fn of(value: &Value) -> Self {
+        if let Ok(bytes) = serde_ipld_dagcbor::to_vec(value) {
+            return Tied::Encoded(bytes, 2);
+        }
+        let whole = match value {
+            Value::UnsignedInt(_) => Some(0),
+            Value::SignedInt(_) => Some(1),
+            _ => None,
+        };
+        let decimal = value.number().and_then(|it| Value::decimal(it).ok());
+        if let Some(whole) = whole
+            && let Some(decimal) = decimal
+            && let Ok(bytes) = serde_ipld_dagcbor::to_vec(&decimal)
+        {
+            return Tied::Encoded(bytes, whole);
+        }
+        Tied::Held(value.identity_key(), value.to_bytes())
+    }
 }
 
 /// The bytes a group is keyed by: each component's identity
@@ -1106,14 +1137,14 @@ fn choose(
                 let ahead = prefers(entry, read, ours, theirs);
                 let behind = prefers(entry, read, theirs, ours);
                 // Neither is preferred: values that compare equal and
-                // stand equal (`-0.0` and `0.0`). The smaller encoding
-                // is kept, and of one fact in two rows the newer row, so
+                // stand equal (`-0.0` and `0.0`). The smaller one by
+                // `Tied` is kept, and of one fact in two rows the newer row, so
                 // the choice is independent of row order.
                 let tied = !ahead && !behind;
                 if ahead
                     || (tied
-                        && encode(&incumbent.value)?
-                            .cmp(&encode(&candidate.value)?)
+                        && Tied::of(&incumbent.value)
+                            .cmp(&Tied::of(&candidate.value))
                             .then_with(|| candidate.newer.cmp(&incumbent.newer))
                             .is_gt())
                 {
@@ -1501,6 +1532,121 @@ mod tests {
             Some(decimal("0.15"))
         );
         assert_eq!(fold_values(&entry(avg), vec![past]).unwrap(), None);
+    }
+
+    /// A number past 64 bits, which DAG-CBOR has no integer for, is picked as
+    /// any other is, by `max` and by `min`, whichever row comes first and
+    /// however many hold it. No two of them tie where they are not one value.
+    #[dialog_common::test]
+    fn it_picks_a_number_past_64_bits() -> Result<(), EvaluationError> {
+        let natural = Value::UnsignedInt(10u128.pow(30));
+        let next = Value::UnsignedInt(u128::from(u64::MAX) + 1);
+        let below = Value::SignedInt(-i128::from(u64::MAX) - 2);
+        let float = Value::Float(1e30);
+        let small = Value::UnsignedInt(7);
+        let pick = |aggregator, values: &[&Value]| -> Result<Value, EvaluationError> {
+            let rows: Vec<Match> = values
+                .iter()
+                .map(|value| row(&[("x", Some((*value).clone()))]))
+                .collect();
+            let entry = ReduceEntry::new("answer", aggregator, Term::var("x"));
+            let folded = Reduce::new(Vec::new(), vec![entry]).fold_rows(&rows)?;
+            Ok(present(&folded[0], "answer"))
+        };
+        let half = Value::Float(0.5);
+        for (large, small) in [(&natural, &small), (&next, &small), (&float, &half)] {
+            for group in [
+                vec![large, large],
+                vec![large, large, small],
+                vec![small, large, large],
+            ] {
+                for turned in 0..group.len() {
+                    let mut group = group.clone();
+                    group.rotate_left(turned);
+                    let most = pick(Aggregator::Max, &group)?;
+                    assert_eq!(most, *large, "{group:?}");
+                }
+            }
+        }
+        let negative = Value::SignedInt(-7);
+        for group in [[&below, &below, &negative], [&negative, &below, &below]] {
+            assert_eq!(pick(Aggregator::Min, &group)?, below);
+        }
+        // Past 64 bits a number held as two types is the narrower, whichever
+        // comes first.
+        for (number, text) in [
+            (&next, "18446744073709551616"),
+            (&natural, "1000000000000000000000000000000"),
+            (&below, "-18446744073709551617"),
+        ] {
+            let decimal = Value::Decimal(text.parse().expect("a decimal"));
+            for group in [[number, &decimal], [&decimal, number]] {
+                for aggregator in [Aggregator::Max, Aggregator::Min] {
+                    assert_eq!(&pick(aggregator, &group)?, number, "{group:?}");
+                }
+            }
+        }
+        let signed = Value::SignedInt(i128::from(u64::MAX) + 1);
+        let decimal = Value::Decimal("18446744073709551616".parse().expect("a decimal"));
+        let nan = Value::Float(f64::NAN);
+        let held = Composite::tuple([natural.clone()]).expect("a tuple");
+        let held = Value::Composite(held);
+        let places = [
+            &natural, &next, &signed, &decimal, &below, &float, &small, &nan, &held,
+        ];
+        assert!(Tied::of(&next) < Tied::of(&signed));
+        assert!(Tied::of(&signed) < Tied::of(&decimal));
+        assert!(matches!(Tied::of(&held), Tied::Encoded(_, 2)));
+        for (at, a) in places.iter().enumerate() {
+            for (other, b) in places.iter().enumerate() {
+                let same = Tied::of(a).cmp(&Tied::of(b)).is_eq();
+                assert_eq!(same, at == other, "{a:?} {b:?}");
+            }
+        }
+        Ok(())
+    }
+
+    /// What a fold keeps of values that rank alike is what it kept before a
+    /// number past 64 bits had a place: the one with the smaller DAG-CBOR
+    /// bytes, whatever types the group holds, whichever row comes first.
+    #[dialog_common::test]
+    fn it_keeps_the_smaller_encoding_of_values_that_rank_alike() -> Result<(), EvaluationError> {
+        let decimal = |text: &str| Value::Decimal(text.parse().expect("a decimal"));
+        let values = [
+            Value::UnsignedInt(2),
+            Value::UnsignedInt(3),
+            Value::SignedInt(3),
+            Value::SignedInt(-3),
+            Value::Float(3.0),
+            Value::Float(2.5),
+            Value::Float(-2.5),
+            Value::Float(1e30),
+            decimal("3"),
+            decimal("2.5"),
+            decimal("18446744073709551616"),
+            Value::String("3".into()),
+            Value::Bytes(vec![3]),
+            Value::Boolean(true),
+        ];
+        let encode = |value: &Value| serde_ipld_dagcbor::to_vec(value).expect("it encodes");
+        for a in &values {
+            for b in &values {
+                let kept = if encode(a) <= encode(b) { a } else { b };
+                for aggregator in [Aggregator::Max, Aggregator::Min] {
+                    let mut entry = ReduceEntry::new("answer", aggregator, Term::var("x"));
+                    entry.by = Some(Term::var("by"));
+                    let rows = [a, b].map(|value| {
+                        row(&[
+                            ("x", Some(value.clone())),
+                            ("by", Some(Value::UnsignedInt(1))),
+                        ])
+                    });
+                    let folded = Reduce::new(Vec::new(), vec![entry]).fold_rows(&rows)?;
+                    assert_eq!(present(&folded[0], "answer"), *kept, "{a:?} {b:?}");
+                }
+            }
+        }
+        Ok(())
     }
 
     /// A selection over owned rows, in the given order.
