@@ -19,7 +19,7 @@ use serde_json::{Value as Json, json};
 use super::bare;
 use crate::Syntax;
 use crate::compile::sized_number;
-use crate::phase::claim::{Claim, Type, as_number};
+use crate::phase::claim::{Claim, Type, as_number, number};
 use crate::phase::{fact_parts, member, option, typed, written_type};
 use crate::primitive::type_uri;
 
@@ -28,6 +28,8 @@ struct Slot {
     the: String,
     /// Whether every value is read or written there, and not the last.
     many: bool,
+    /// Whether it is read, and not written.
+    read: bool,
     holds: Holds,
 }
 
@@ -57,29 +59,36 @@ impl Slots {
             serde_json::to_value(&induces).ok()
         })?;
         let mut slots = Vec::new();
-        Self::read(&body, &mut slots);
+        Self::read(&body, false, &mut slots);
         Some(Slots(slots))
     }
 
-    fn read(body: &Json, slots: &mut Vec<Slot>) {
+    /// Those of `body`, where a premise stands if `premise`.
+    fn read(body: &Json, premise: bool, slots: &mut Vec<Slot>) {
         let many = |of: &Json| of["cardinality"].as_str() == Some("many");
         match body {
-            Json::Array(items) => items.iter().for_each(|item| Self::read(item, slots)),
+            Json::Array(items) => items
+                .iter()
+                .for_each(|item| Self::read(item, premise, slots)),
             Json::Object(entries) => {
                 if let Some(the) = body["assert"]["the"]["symbol:"].as_str() {
                     slots.push(Slot {
                         the: the.to_string(),
                         many: many(&body["assert"]),
+                        read: premise,
                         holds: Holds::Term(body["where"]["is"].clone()),
                     });
                 } else if let Some(the) = body["the"].as_str() {
                     slots.push(Slot {
                         the: the.to_string(),
                         many: many(body),
+                        read: premise,
                         holds: Holds::Field(body["as"].as_str().map(str::to_string)),
                     });
                 }
-                entries.values().for_each(|entry| Self::read(entry, slots));
+                for (key, entry) in entries {
+                    Self::read(entry, premise || key == "when", slots);
+                }
             }
             _ => {}
         }
@@ -101,7 +110,7 @@ impl Slots {
                 let value = used.map(|used| &used.value);
                 let held = match &slot.holds {
                     Holds::Field(of) => far_field(kind, of.as_deref()),
-                    Holds::Term(term) => far_term(kind, value, term),
+                    Holds::Term(term) => far_term(kind, value, term, slot.read),
                 };
                 held + if many { OTHER } else { SAME }
             });
@@ -197,31 +206,48 @@ fn far_field(kind: &Type, of: Option<&str>) -> u32 {
 }
 
 /// How far `term`, of a stored rule, is from what a claim of `kind` gives
-/// where a form writes `value`, where that is known.
-fn far_term(kind: &Type, value: Option<&Syntax>, term: &Json) -> u32 {
+/// where a form writes `value`, where that is known, and `read` says whether
+/// the term is of a read.
+fn far_term(kind: &Type, value: Option<&Syntax>, term: &Json, read: bool) -> u32 {
     if let Some(value) = value {
         if let Some(inner) = option(value) {
-            return far_term(kind, Some(inner), term);
+            return far_term(kind, Some(inner), term, read);
         }
         // The form says the type itself.
         if let Some((word, inner)) = typed(value) {
             return far_variable(word_as(word), Some(inner), term);
         }
         if let Some((_, inner)) = written_type(value) {
-            return far_term(kind, Some(inner), term);
+            return far_term(kind, Some(inner), term, read);
         }
         // A form that writes what the type does not take is refused.
         if kind.misfit(value).is_some() {
             return OTHER * 2;
         }
         match (value, kind) {
+            // A number read under a claim of a number type is a variable of
+            // that type, which an `=` ties to the number, and one read under
+            // any other claim is the number (#1592). A release before that
+            // wrote the number under either.
+            (Syntax::Constant(written), kind)
+                if read && written.data_type().is_number() && !term["?"].is_null() =>
+            {
+                return match kind {
+                    Type::Word(word) if number(word) => far_variable(read_as(kind), None, term),
+                    _ => OTHER,
+                };
+            }
             (Syntax::Constant(written), kind) => {
-                let read = match kind {
+                let near = match kind {
                     Type::Word(word) => as_number(word, written),
                     _ => None,
                 };
-                let float = matches!(read.as_ref().unwrap_or(written), Value::Float(_));
-                return if float == term.is_f64() { SAME } else { OTHER };
+                let float = matches!(near.as_ref().unwrap_or(written), Value::Float(_));
+                let far = if float == term.is_f64() { SAME } else { OTHER };
+                let narrowed = matches!(kind, Type::Word(word) if number(word))
+                    && read
+                    && written.data_type().is_number();
+                return if narrowed { far.max(NARROWED) } else { far };
             }
             (Syntax::Map(entries), Type::Record(fields)) => {
                 let held = term["match"]["map"].as_array();
@@ -230,7 +256,9 @@ fn far_term(kind: &Type, value: Option<&Syntax>, term: &Json) -> u32 {
                     let (_, field) = fields.iter().find(|(field, _)| field == name)?;
                     let mut held = held?.iter();
                     let held = held.find(|entry| entry[0]["text:"].as_str() == Some(name));
-                    Some(held.map_or(OTHER, |held| far_term(&field.kind, Some(value), &held[1])))
+                    Some(held.map_or(OTHER, |held| {
+                        far_term(&field.kind, Some(value), &held[1], read)
+                    }))
                 });
                 return far.max().unwrap_or(SAME);
             }

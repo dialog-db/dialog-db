@@ -40,6 +40,8 @@ mod asked_of_a_cycle;
 mod assert_rule;
 #[path = "attribute_named_of.rs"]
 mod attribute_named_of;
+#[path = "begun_with_the_rarer.rs"]
+mod begun_with_the_rarer;
 #[path = "blank_inputs.rs"]
 mod blank_inputs;
 #[path = "bound_field.rs"]
@@ -348,6 +350,7 @@ mod number_bounds;
 mod number_grid;
 #[path = "number_meet.rs"]
 mod number_meet;
+mod number_reads;
 #[path = "number_verdicts.rs"]
 mod number_verdicts;
 #[path = "numbers.rs"]
@@ -593,6 +596,8 @@ mod writes;
 mod written_constants;
 #[path = "written_number_heads.rs"]
 mod written_number_heads;
+#[path = "written_number_trips.rs"]
+mod written_number_trips;
 #[path = "written_through.rs"]
 mod written_through;
 #[path = "written_types.rs"]

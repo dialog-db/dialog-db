@@ -726,7 +726,7 @@ pub(super) fn control(fact: &Fact) -> bool {
 /// (`design/relations/haiku/guide.md`, "assert"): an optional write,
 /// made only where the body binds its value, beside the rule's others.
 fn head(fact: &Fact) -> Result<primitive::Read, Error> {
-    primitive::read(&engine_read(fact)?)
+    primitive::read(&engine_write(fact)?)
 }
 
 /// A premise as the engine reads it: a fact one attribute premise,
@@ -848,23 +848,33 @@ pub(crate) fn position(key: &Syntax) -> Option<String> {
     }
 }
 
-/// The fact `fact`, a read or a write, as the engine
-/// reads one: `(demo.grocery {:of ?item :done (:one (:boolean ?done))})`. An
+/// The fact `fact`, read, as the engine reads one:
+/// `(demo.grocery {:of ?item :done (:one (:boolean ?done))})`. An
 /// entry at any key, `{_ ?x}`, is read at a variable named for its domain,
 /// so that a row can say which.
 pub(crate) fn engine_read(fact: &Fact) -> Result<Syntax, Error> {
-    read_at(fact, |domain| Syntax::Variable(format!("{domain}-key")))
+    engine_fact(fact, any_key, false)
+}
+
+/// [`engine_read`] of a fact written: concluded or stored.
+fn engine_write(fact: &Fact) -> Result<Syntax, Error> {
+    engine_fact(fact, any_key, true)
 }
 
 /// `fact` under `unless`, as the engine reads one ([`engine_read`]). What
 /// must not hold binds nothing, so any key, `_`, stays blank.
 pub(crate) fn engine_absent(fact: &Fact) -> Result<Syntax, Error> {
-    read_at(fact, |_| Syntax::Blank)
+    engine_fact(fact, |_| Syntax::Blank, false)
+}
+
+/// The variable a key left blank is read at, in the collection of `domain`.
+fn any_key(domain: &str) -> Syntax {
+    Syntax::Variable(format!("{domain}-key"))
 }
 
 /// `fact` as the engine reads one, a key left blank as `any` says it of the
-/// collection's domain.
-fn read_at(fact: &Fact, any: impl Fn(&str) -> Syntax) -> Result<Syntax, Error> {
+/// collection's domain; `written` where it is concluded or stored.
+fn engine_fact(fact: &Fact, any: impl Fn(&str) -> Syntax, written: bool) -> Result<Syntax, Error> {
     let (operator, label, key) = match &fact.the {
         The::Attribute(attribute) => {
             let (domain, name) = attribute.split_once('/').ok_or_else(|| {
@@ -905,6 +915,15 @@ fn read_at(fact: &Fact, any: impl Fn(&str) -> Syntax) -> Result<Syntax, Error> {
         }
     };
     let (term, kind, optional) = value(&fact.is);
+    // How a number is spelled types no read: one under a claim of a number
+    // type stands typed by it ([`super::typed_number`]), and any other is
+    // read as it is stored (#1145).
+    let bare =
+        |is: &Syntax| matches!(is, Syntax::Constant(number) if number.data_type().is_number());
+    let kind = match bare(option(&fact.is).unwrap_or(&fact.is)) && !written {
+        true => Some(primitive::NUMBER.to_string()),
+        false => kind,
+    };
     // What a query gathers, `(distinct ?tags)`, is the field's whole
     // value, as the query machinery reads it: every claim of it, so no
     // cardinality, and of whatever type the claims are.
