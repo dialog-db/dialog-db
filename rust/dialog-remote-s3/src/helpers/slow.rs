@@ -4,10 +4,13 @@
 //! Hand-rolled over a [`TcpListener`]: a test counts what reached the server
 //! and which answers were cut off, which a server framework keeps to itself.
 
+use std::io::Write as _;
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use dialog_common::helpers::{Provider, Service};
+use flate2::Compression;
+use flate2::write::GzEncoder;
 use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader};
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::net::{TcpListener, TcpStream};
@@ -72,7 +75,10 @@ async fn serve(stream: TcpStream, seen: Arc<Mutex<Seen>>) -> anyhow::Result<()> 
             return Ok(());
         }
         let mut header = String::new();
+        let mut unpacks = false;
         while reader.read_line(&mut header).await? > 2 {
+            header.make_ascii_lowercase();
+            unpacks |= header.starts_with("accept-encoding:") && header.contains("gzip");
             header.clear();
         }
         let mut words = request.split_whitespace();
@@ -112,6 +118,18 @@ async fn serve(stream: TcpStream, seen: Arc<Mutex<Seen>>) -> anyhow::Result<()> 
             writer.write_all(head(size).as_bytes()).await?;
             writer.write_all(&vec![b'x'; size / 2]).await?;
             return Ok(());
+        }
+        // Packed for a client that says it unpacks, as a store may do.
+        if name.starts_with("packed") && unpacks {
+            let mut packer = GzEncoder::new(Vec::new(), Compression::fast());
+            packer.write_all(&vec![b'x'; size])?;
+            let body = packer.finish()?;
+            let encoded = "Content-Encoding: gzip\r\nCache-Control";
+            let head = head(body.len()).replacen("Cache-Control", encoded, 1);
+            writer.write_all(head.as_bytes()).await?;
+            writer.write_all(&body).await?;
+            note(|seen| seen.packed += 1);
+            continue;
         }
         let sent = send(&mut reader, &mut writer, size).await;
         note(match sent {

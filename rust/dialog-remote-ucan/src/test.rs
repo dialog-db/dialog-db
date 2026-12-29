@@ -1479,6 +1479,73 @@ async fn it_answers_a_resolve_lost_on_the_socket_as_unavailable() -> anyhow::Res
     Ok(())
 }
 
+/// A service may pack a block for a client that asks for that, as the read of
+/// a block does. The read of a blob does not: its bytes are handed on as they
+/// arrive, and nothing would unpack them. Native only: a browser asks, and
+/// unpacks, by itself, which `it_reads_a_block_sent_packed` of
+/// `dialog-remote-s3` pins there.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_asks_for_a_block_packed_and_a_blob_plain() -> anyhow::Result<()> {
+    use std::io::Write as _;
+    use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
+
+    let content = b"a block of a tree".repeat(100);
+    let mut packer = flate2::write::GzEncoder::new(Vec::new(), Default::default());
+    packer.write_all(&content)?;
+    let (plain, packed) = (content.clone(), packer.finish()?);
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let endpoint = format!("http://{}", listener.local_addr()?);
+    // What each request in turn was answered with: whether it was packed.
+    let (answered, mut packs) = tokio::sync::mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            let mut stream = BufReader::new(stream);
+            let (mut line, mut asked) = (String::new(), false);
+            while stream.read_line(&mut line).await.unwrap_or(0) > 2 {
+                asked |= line
+                    .to_ascii_lowercase()
+                    .starts_with("accept-encoding: gzip");
+                line.clear();
+            }
+            let (encoding, body) = match asked {
+                true => ("Content-Encoding: gzip\r\n", &packed),
+                false => ("", &plain),
+            };
+            let head = format!(
+                "HTTP/1.1 200 OK\r\n{encoding}Content-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = answered.send(asked);
+            let _ = stream.write_all(head.as_bytes()).await;
+            let _ = stream.write_all(body).await;
+        }
+    });
+
+    let service = UcanServiceAddress {
+        endpoint,
+        socket: String::new(),
+    };
+    let (signer, subject) = owner().await;
+    let digest = Blake3Hash::hash(&content);
+    let archive = subject.reader().archive();
+
+    let block = archive.clone().catalog("index").get(digest.clone());
+    let block = perform(&service, &signer, block).await?;
+    assert_eq!(block.as_deref(), Some(&content[..]));
+    assert_eq!(packs.recv().await, Some(true), "a block may come packed");
+
+    let mut blob = perform(&service, &signer, archive.blob().read(digest)).await?;
+    let mut read = Vec::new();
+    while let Some(chunk) = blob.next().await? {
+        read.extend(chunk);
+    }
+    assert_eq!(read, content);
+    assert_eq!(packs.recv().await, Some(false), "a blob is asked for plain");
+    Ok(())
+}
+
 /// The layer itself, driven directly: what it does with a request that
 /// carries no invocation, a credential it cannot read, an operation it
 /// does not perform, and a body that is not what the invocation bound.

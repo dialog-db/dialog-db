@@ -46,6 +46,7 @@
 mod client;
 mod error;
 mod fetch;
+mod packed;
 pub mod request;
 pub mod s3;
 
@@ -58,6 +59,7 @@ pub use client::http_client;
 pub use error::{AuthorizationFormatError, PermitRejection, S3Error};
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 pub use fetch::{Opened, open};
+pub use packed::{BLOCK_ENCODING, UNPACKED_LIMIT, whole};
 pub use request::{IntoRequest, Precondition, RequestMethod, S3Request};
 pub use request::{archive, memory};
 pub use s3::*;

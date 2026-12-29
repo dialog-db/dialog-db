@@ -43,11 +43,15 @@ use reqwest::StatusCode;
 use crate::S3Error;
 use crate::s3::Permit;
 
-/// The status and the whole body `permit` answers with.
+/// The status and the whole body `permit` answers with, which the store may
+/// send packed (see [`crate::packed`]).
 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 pub(crate) async fn fetch(permit: Permit) -> Result<(StatusCode, Bytes), S3Error> {
-    let response = permit.send().await?;
-    Ok((response.status(), response.bytes().await?))
+    let response = reqwest::RequestBuilder::from(permit)
+        .header(reqwest::header::ACCEPT_ENCODING, crate::BLOCK_ENCODING)
+        .send()
+        .await?;
+    Ok((response.status(), crate::whole(response).await?))
 }
 
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]

@@ -14,6 +14,32 @@ says how to cut a release.
 
 ## Unreleased
 
+### A block may arrive gzipped
+
+PRLINK, for [#2396](https://github.com/dialog-db/dialog-db/issues/2396).
+
+A native client can now read a block that a remote sends with
+`Content-Encoding: gzip`, as browsers already do by themselves. It says so
+when it asks for one, over S3 and over the access service. No remote packs
+blocks yet: this is so that one may later, without shutting out replicas of
+this release. A block's name stays the hash of its own bytes.
+
+What this changes for you:
+
+- A native read of a block sends `Accept-Encoding: gzip`. Reads of blobs,
+  byte ranges and cells, and all writes, are sent as before.
+- An answer that unpacks to more than `dialog_remote_s3::UNPACKED_LIMIT`,
+  16 MiB, is refused, natively, with `ArchiveError::Storage`. A block sent
+  plain has no such limit, so whoever packs sends a larger one plain. In a
+  browser the browser unpacks, and this crate has no say in how much.
+- `dialog_remote_s3::whole` reads a response's body and unpacks it. It is
+  what to use in place of `reqwest`'s `Response::bytes` for a block.
+
+Why: blocks compress well, and a client that can't read a packed one would
+get bytes that don't match the block's name. `reqwest`'s own `gzip` feature
+was not used: it unpacks every answer, without a limit, and turns on for
+every `reqwest` client in the program that embeds dialog.
+
 ### A command invoked again after another one is the one that holds
 
 [#2382](https://github.com/dialog-db/dialog-db/pull/2382), for [#1278](https://github.com/dialog-db/dialog-db/issues/1278).
@@ -22981,6 +23007,10 @@ and names the rule.
 
 ### Compatibility and migration
 
+- **A gzipped block** (#2396). Nothing stored or sent changes: no release packs
+  a block. A native replica of 0.5 can't read one, so a remote may send one only
+  to a client that asks for it with `Accept-Encoding: gzip`, and a block stored
+  packed in a bucket would shut those replicas out.
 - **A list or a view with `... (distinct ROW)` whose row does not show its item**
   (#2306) is stored as other rules than before. A list that an unreleased build
   stored goes on answering as it did, and such a view is not drawn: apply its text
