@@ -2966,7 +2966,7 @@ a space, which is when the replica holds the least.
 A concept may say that its value is a record, `:as {:rank natural :state [:a :b]}`,
 or one of some cases, `:as [:a :b]`. Read whole, `(?s :s/pick ?v)`, it answered
 anything stored there: a record of other types, or a value that is no record.
-Now it answers what is of the type its concept says, as a read by the members does.
+Now it answers what is of the type its concept says.
 
 ```clj
 (concept :s/pick :the x.s/pick :as {:rank natural})
@@ -2988,7 +2988,11 @@ What this changes for you:
   reaches a reader of the concept.
 - A listed member read by its name, `{:state ?c}`, answers the listed cases alone,
   as a member of any other type does. Only the members a pattern names are held to
-  their types: `{:rank ?r}` still answers a record whose `:state` is not listed.
+  their types: `{:rank ?r}` still answers a record whose `:state` is not listed, and
+  a pattern with `:size (option ?n)` one whose `:size` is 2.5 where the concept says
+  `(option natural)`. Read whole, neither is a match.
+- A rule that reads one variable through two concepts whose listings share no case is
+  refused, as one that reads it as a text and as a natural is.
 - You can write the type of a record on what reads it, `(?s :s/any ({:rank natural} ?v))`,
   as you can a word or a listing. In a head or a write it types nothing, and is
   refused, `Error::TypesNoRead`. The message of that error now begins "says what a value
@@ -22834,7 +22838,8 @@ and names the rule.
 - **A record or a listing read whole** (#2386). A rule that reads one whole through a
   concept is stored with the type the concept says, so written again it is another
   rule. One stored before keeps its identity and goes on reading any value: retract it
-  and apply its document again. 0.5.0 reads no rule stored so. It sets it aside, and
+  and apply its document again. Applied again without that, the new rule stands beside
+  the old one, and what they answer together does not change. 0.5.0 reads no rule stored so. It sets it aside, and
   the rest goes on working. A value stored of another type stays stored, and a
   rule takes it back by reading it through a concept of `any`. Nothing is rewritten.
 - **The renamed words** (#2130, #2247). A fact, a rule and an effect that an unreleased build
