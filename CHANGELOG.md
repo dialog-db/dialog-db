@@ -284,6 +284,31 @@ for no round trip more.
 Why: a typed total can be right, so it is not refused. But the author has to be
 told that the count is hidden.
 
+### A write that is given up does not take back one that succeeded
+
+[#2403](https://github.com/dialog-db/dialog-db/pull/2403), for [#2390](https://github.com/dialog-db/dialog-db/issues/2390).
+
+An app may give up a write while it runs, by a timeout for one. In the file store
+the write's last step could still land later, over a commit that was answered with
+success in the meantime, and that commit was gone. A write now either has not
+begun when it is given up, and writes nothing, or it lands before the next write
+reads.
+
+What this changes for you:
+
+- Nothing to change. A write that follows one given up may be refused with a
+  `VersionMismatch`, as before, where the first one landed after all.
+- It takes a slow disk to meet: with each third rename slowed by 1 ms, a probe lost
+  about 2 of 100 such commits, and none with the disk as it was. 0.5.0 loses them
+  too.
+- This is the store of files, on a computer and in the browser's private file
+  system. The browser's database was not affected.
+
+Compatibility and migration: nothing stored changes.
+
+Why: the lock belonged to the future that an app may drop, and the rename to a
+thread that nothing stops. Both now belong to the thread.
+
 ### A deduction may read a command, and no message calls it a mistake
 
 [#2352](https://github.com/dialog-db/dialog-db/pull/2352)
@@ -1068,6 +1093,30 @@ What this changes for you:
 
 Why: a view is a rule, and a query follows the rules that answer it as they
 sync. The page read its view once, when it was opened.
+
+### A page's first sync is walked once, not once for each live query
+
+[#2323](https://github.com/dialog-db/dialog-db/pull/2323), for [#2203](https://github.com/dialog-db/dialog-db/issues/2203).
+
+A live query of a branch that held nothing took the first sync as a change to
+maintain. It read every fact the sync brought, left out what it had not asked
+for, and then read each thing that was left once more. With ten queries open,
+all of it was read ten times. Now the first query polled reads it, which also
+brings the tree to the replica, and each one polled after it is asked anew.
+
+What this changes for you:
+
+- The first polls after a pull into an empty branch take 34 ms together
+  where they took 330, with 20,000 facts that none of ten open queries reads.
+- They take the round trips they took, and a save made offline after them is
+  accepted where it was.
+- Queries polled at the same moment each read it all, as before.
+  `Stack::settle` polls one after another.
+- `Subscription::recomputes` counts such a poll and `Subscription::maintenances`
+  does not. A poll that finds no row gives an empty change where it gave `None`.
+  A query that holds rows of the session is maintained as before.
+
+Why: a page opens its queries before its data has arrived.
 
 ### A rule that rewrites the value it reads is kept
 

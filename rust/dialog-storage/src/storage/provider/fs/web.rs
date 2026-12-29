@@ -16,7 +16,7 @@
 //!
 //! [fsapi]: https://developer.mozilla.org/en-US/docs/Web/API/File_System_API
 
-use super::{FileReader, FileSystem, FileSystemError, FileSystemHandle};
+use super::{FileReader, FileSystem, FileSystemError, FileSystemHandle, Swap};
 use js_sys::Uint8Array;
 use std::rc::Rc;
 use url::Url;
@@ -654,15 +654,46 @@ pub(super) async fn create_atomic(
     handle: &FileSystemHandle,
     contents: &[u8],
 ) -> Result<bool, FileSystemError> {
-    let _guard = lock(handle).await?;
-    if read_optional(handle)
-        .await?
-        .is_some_and(|held| !held.is_empty())
-    {
-        return Ok(false);
-    }
-    write(handle, contents).await?;
-    Ok(true)
+    let contents = contents.to_vec();
+    swap(handle, move |held| {
+        if held.is_some_and(|held| !held.is_empty()) {
+            return Ok((Swap::Keep, false));
+        }
+        Ok((Swap::Put(contents), true))
+    })
+    .await
+}
+
+/// [`FileSystemHandle::swap`]: once the handle's Web Lock is held, a task of
+/// its own reads and writes the file and gives the lock up. The browser
+/// finishes a write it was asked for whether or not anyone waits for it, so
+/// the lock is not left to a future that may be dropped before that.
+pub(super) async fn swap<T, E, F>(handle: &FileSystemHandle, decide: F) -> Result<T, E>
+where
+    T: 'static,
+    E: From<FileSystemError> + 'static,
+    F: FnOnce(Option<Vec<u8>>) -> Result<(Swap, T), E> + 'static,
+{
+    let guard = lock(handle).await?;
+    let handle = handle.clone();
+    let (answer, answered) = tokio::sync::oneshot::channel();
+    wasm_bindgen_futures::spawn_local(async move {
+        let swapped = async {
+            let (swap, answer) = decide(read_optional(&handle).await?)?;
+            match swap {
+                Swap::Keep => {}
+                Swap::Put(contents) => write_atomic(&handle, &contents).await?,
+                Swap::Remove => remove(&handle).await?,
+            }
+            Ok(answer)
+        }
+        .await;
+        drop(guard);
+        let _ = answer.send(swapped);
+    });
+    answered
+        .await
+        .map_err(|_| FileSystemError::Io("the write of a file did not finish".into()))?
 }
 
 /// Streaming reader. Slices to the requested range (a `Blob.slice`), then
@@ -1103,7 +1134,7 @@ pub(super) async fn exists(handle: &FileSystemHandle) -> bool {
 /// contend. The returned guard releases the lock when dropped.
 ///
 /// [weblocks]: https://developer.mozilla.org/en-US/docs/Web/API/Web_Locks_API
-pub(crate) async fn lock(handle: &FileSystemHandle) -> Result<LockGuard, FileSystemError> {
+async fn lock(handle: &FileSystemHandle) -> Result<LockGuard, FileSystemError> {
     let name = format!("dialog-storage:fs:{}", handle.url().path());
     LockGuard::acquire(&name).await
 }
@@ -1111,7 +1142,7 @@ pub(crate) async fn lock(handle: &FileSystemHandle) -> Result<LockGuard, FileSys
 /// RAII guard holding a Web Locks API lock for the duration of a CAS critical
 /// section. Dropping it resolves the lock callback's promise, releasing the
 /// lock.
-pub(crate) struct LockGuard {
+struct LockGuard {
     release: Option<tokio::sync::oneshot::Sender<()>>,
     outer: Option<js_sys::Promise>,
 }
@@ -1182,11 +1213,17 @@ fn lock_manager() -> Result<web_sys::LockManager, FileSystemError> {
 mod tests {
     use super::MountedDirectory;
     use crate::helpers::{test_credential, unique_did, unique_name};
+    use dialog_common::time::sleep;
     use dialog_effects::MethodExt as _;
     use dialog_effects::archive::prelude::*;
     use dialog_effects::credential::CredentialError;
     use dialog_effects::credential::prelude::*;
+    use dialog_effects::memory::MemoryError;
     use dialog_effects::memory::prelude::*;
+    use std::future::poll_fn;
+    use std::pin::pin;
+    use std::task::Poll;
+    use std::time::Duration;
 
     use dialog_varsig::Principal as _;
 
@@ -1332,6 +1369,58 @@ mod tests {
             .perform(&provider)
             .await;
         assert!(matches!(result, Err(MemoryError::VersionMismatch { .. })));
+        Ok(())
+    }
+
+    /// A publish is given up at each of its steps and another follows. What
+    /// the second was told it wrote is what the cell holds, then and later.
+    ///
+    /// The browser has not been seen to finish the two out of order, also where
+    /// the lock was given up with the future, so this holds the outcome and does
+    /// not show the need of it. `it_keeps_a_publish_that_follows_one_given_up`
+    /// of the native cells does, over a file system slowed for it.
+    #[dialog_common::test]
+    async fn it_keeps_a_publish_that_follows_one_given_up() -> anyhow::Result<()> {
+        let provider = opfs_provider("web-given-up").await;
+        let did = unique_did().await;
+        let cell = || did.clone().writer().memory().space("local").cell("head");
+        let read = || did.clone().reader().memory().space("local").cell("head");
+        let mut stopped = 0;
+        for polls in 1..=24 {
+            let held = read().resolve().perform(&provider).await?;
+            let at = held.map(|edition| edition.version);
+            let first = cell().publish(format!("given up {polls}").into_bytes(), at);
+            // Dropped at the end of the block, before the next write.
+            {
+                let mut polled = 0;
+                let mut first = pin!(first.perform(&provider));
+                let ended = poll_fn(|cx| {
+                    polled += 1;
+                    match first.as_mut().poll(cx) {
+                        Poll::Ready(_) => Poll::Ready(true),
+                        Poll::Pending if polled == polls => Poll::Ready(false),
+                        Poll::Pending => Poll::Pending,
+                    }
+                });
+                stopped += usize::from(!ended.await);
+            }
+
+            let kept = format!("kept {polls}").into_bytes();
+            loop {
+                let held = read().resolve().perform(&provider).await?;
+                let at = held.map(|edition| edition.version);
+                match cell().publish(kept.clone(), at).perform(&provider).await {
+                    Ok(_) => break,
+                    Err(MemoryError::VersionMismatch { .. }) => {}
+                    Err(error) => return Err(error.into()),
+                }
+            }
+            sleep(Duration::from_millis(20)).await;
+            let held = read().resolve().perform(&provider).await?;
+            let held = held.map(|edition| edition.content);
+            assert_eq!(held, Some(kept), "given up after {polls} polls");
+        }
+        assert!(stopped > 0, "some publish was given up before its end");
         Ok(())
     }
 
