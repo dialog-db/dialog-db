@@ -338,6 +338,16 @@ async fn rows(replica: &Replica, asked: &str) -> Result<(Vec<String>, Cost)> {
     Ok((rows, cost))
 }
 
+fn rules(checked: &dialog_notation::Checked) -> Vec<dialog_query::DeductiveRule> {
+    checked
+        .steps()
+        .iter()
+        .flat_map(|step| match step {
+            Step::Query(q) => q.rules().iter().cloned().collect::<Vec<_>>(),
+            _ => Vec::new(),
+        })
+        .collect()
+}
 fn select(replica_checked: &dialog_notation::Checked) -> Option<dialog_query::ConceptQuery> {
     replica_checked.steps().iter().find_map(|step| match step {
         Step::Query(q) => Some(q.select.clone()),
@@ -356,6 +366,7 @@ fn last(row: &str) -> String {
 
 #[tokio::test(start_paused = true)]
 async fn random_stores() -> Result<()> {
+    let (mut stores, mut said) = (0, 0);
     let _alone = simulation::counting().await;
     let env = |name: &str, or: u64| {
         std::env::var(name)
@@ -571,6 +582,8 @@ async fn random_stores() -> Result<()> {
                 }
             }
         }
+        let mut live_rows = 0;
+        let (mut polls, mut full) = (0, 0);
         // A live query beside writes in the range, beside it and from a peer.
         for ahead in [false, true] {
             let replica = Replica::of(&site, ahead).await?;
@@ -582,6 +595,9 @@ async fn random_stores() -> Result<()> {
                     let one = format!("(select (?p :v/n ?v) ({low} <= ?v) (?v < {high}) {more})");
                     let checked =
                         check(&replica.analyzer, StoredRules::None, &one, &replica.session).await?;
+                    for rule in rules(&checked) {
+                        replica.branch.overlay().assert(&rule)?;
+                    }
                     let query = select(&checked).with_context(|| one.clone())?;
                     live.push((one, query.clone(), stack.subscription(query), Vec::new()));
                 }
@@ -589,6 +605,9 @@ async fn random_stores() -> Result<()> {
             let one = "(select (?p :v/t \"open\"))".to_string();
             let checked =
                 check(&replica.analyzer, StoredRules::None, &one, &replica.session).await?;
+            for rule in rules(&checked) {
+                replica.branch.overlay().assert(&rule)?;
+            }
             let query = select(&checked).context("a query")?;
             live.push((one, query.clone(), stack.subscription(query), Vec::new()));
             for step in 0..14 {
@@ -621,6 +640,9 @@ async fn random_stores() -> Result<()> {
                         layer.select(query.clone()).perform(&replica.session),
                     )
                     .await?;
+                    live_rows += fresh.len();
+                    polls += 1;
+                    full += usize::from(!fresh.is_empty());
                     if fresh.len() != kept.len() || fresh.iter().any(|row| !kept.contains(row)) {
                         wrong += 1;
                         println!(
@@ -674,8 +696,15 @@ async fn random_stores() -> Result<()> {
                 }
             }
         }
+        stores += 1;
+        said += usize::from(full * 4 > polls);
+        println!("LIVE {seed} rows={live_rows} polls={polls} with rows={full}");
         println!("DONE {seed} layers={layers} size={size} wrong={wrong}");
     }
+    assert!(
+        said * 2 > stores,
+        "live queries had rows in {said} of {stores} stores"
+    );
     assert_eq!(wrong, 0);
     Ok(())
 }
