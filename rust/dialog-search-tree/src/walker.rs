@@ -714,7 +714,8 @@ where
                 let Some(root) = &self.root else {
                     return;
                 };
-                (vec![(reading.node(env, root).await?, None)], None)
+                let root = reading.node(env, root).await?;
+                (vec![(root, None)], None)
             } else {
                 let Some(entered) = self
                     .enter(&start_key, end_bytes, env, &reading, passing.as_deref_mut())
