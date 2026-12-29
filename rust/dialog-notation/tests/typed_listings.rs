@@ -924,10 +924,11 @@ async fn it_refuses_an_unless_that_reads_another_type_than_the_constant() -> Res
 
 /// Where a listing reaches and where it does not. On a member of a record
 /// it is asked before the record is elected, as a member's type is (#1753);
-/// a listing outside `unless` types nothing within it, nor one within it
-/// anything outside. A rule and a select agree on each.
+/// one outside `unless` is asked within it too, so the read there fails
+/// where it would hold outside (#1851), and one within it types nothing
+/// outside. A rule and a select agree on each.
 #[dialog_common::test]
-async fn it_elects_a_record_by_its_member_and_leaves_the_other_side_of_unless() -> Result<()> {
+async fn it_elects_a_record_by_its_member_and_within_unless_by_the_listing_outside() -> Result<()> {
     let claims = "(concept :c/n :the xyz.c/n :as any) (concept :c/one :the xyz.c/one :as any)
         (concept :c/r :the xyz.c/r :as {:m any}) (concept :out/v :the xyz.out/v :as any)";
     let (mut main, mut other) = Notebook::open_two().await?;
@@ -960,9 +961,10 @@ async fn it_elects_a_record_by_its_member_and_leaves_the_other_side_of_unless() 
         let elected = one[0].contains(&format!(":{case})"));
         for (body, holds) in [
             (format!("(?t :c/r {{:m ([:{case}] ?v)}})"), true),
+            (format!("(?t :c/n* ([:{case}] ?v)) (?t :c/one ?v)"), true),
             (
                 format!("(?t :c/n* ([:{case}] ?v)) (unless (?t :c/one ?v))"),
-                !elected,
+                false,
             ),
             (
                 format!("(?t :c/one ?v) (unless (?t :c/n* ([:{case}] ?v)))"),

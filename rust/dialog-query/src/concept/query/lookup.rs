@@ -11,6 +11,7 @@
 
 use super::fixpoint::Answer;
 use crate::matching::as_read;
+use crate::type_system::Type;
 use crate::types::Any;
 use crate::{Match, Term, Value};
 use std::collections::HashMap;
@@ -42,12 +43,22 @@ type Places = HashMap<Vec<u8>, Vec<usize>>;
 
 /// Where among a list of rows those of each value are. An operand is sorted
 /// the first time a caller binds it, so rows no caller looks up cost nothing.
-/// One lookup serves one list and one set of terms.
-#[derive(Default)]
+/// One lookup serves one list, for callers of any terms: what a row is found
+/// by is what the type of the caller's term reads, so each type an operand is
+/// asked as is sorted for itself.
+#[derive(Debug, Default)]
 pub(super) struct Lookup {
-    /// The places by each operand a caller bound, and `None` for one that
-    /// some row holds no value for, which tells no rows apart.
-    operands: Vec<(String, Option<Places>)>,
+    /// The places by each operand a caller bound.
+    operands: Vec<Sorted>,
+}
+
+/// The places of rows by what they hold for one operand, as one type reads it.
+#[derive(Debug)]
+struct Sorted {
+    operand: String,
+    kind: Option<Type>,
+    /// `None` where some row holds no value, which tells no rows apart.
+    places: Option<Places>,
 }
 
 impl Lookup {
@@ -59,7 +70,7 @@ impl Lookup {
         rows: &'r [T],
         operands: impl Iterator<Item = (&'t str, &'t Term<Any>)>,
         input: &Match,
-    ) -> impl Iterator<Item = &'r T> {
+    ) -> At<'r, T> {
         let mut fewest: Option<Vec<usize>> = None;
         for (operand, term) in operands {
             let Some(found) = self.places_met(rows, operand, term, input) else {
@@ -75,7 +86,8 @@ impl Lookup {
     /// The places of those of `rows` that `input` can meet by what it binds
     /// to `operand`, `None` where that tells no rows apart. A number written
     /// out is met by what a row was read from and not by what it holds, so no
-    /// row is found by one.
+    /// row is found by one. Of what a caller writes out, only the entity it
+    /// asks about finds rows.
     fn places_met<T: Holds>(
         &mut self,
         rows: &[T],
@@ -83,8 +95,11 @@ impl Lookup {
         term: &Term<Any>,
         input: &Match,
     ) -> Option<&[usize]> {
-        let name = term.name().filter(|name| !input.written(name))?;
-        let bound = input.value_of(name)?.identity_key();
+        let bound = match term {
+            Term::Constant(value @ Value::Entity(_)) if operand == "this" => value,
+            _ => input.value_of(term.name().filter(|name| !input.written(name))?)?,
+        };
+        let bound = bound.identity_key();
         let found = self.places(rows, operand, term)?.get(&bound);
         Some(found.map_or(&[], Vec::as_slice))
     }
@@ -93,15 +108,20 @@ impl Lookup {
     /// it: a variable is bound to what its type reads a value as, and is met
     /// by that.
     fn places<T: Holds>(&mut self, rows: &[T], operand: &str, term: &Term<Any>) -> Option<&Places> {
-        let at = match self.operands.iter().position(|(known, _)| known == operand) {
+        let kind = term.kind();
+        let same = |known: &Sorted| known.operand == operand && known.kind == kind;
+        let at = match self.operands.iter().position(same) {
             Some(at) => at,
             None => {
-                self.operands
-                    .push((operand.to_string(), sorted(rows, operand, term)));
+                self.operands.push(Sorted {
+                    operand: operand.to_string(),
+                    places: sorted(rows, operand, kind.as_ref()),
+                    kind,
+                });
                 self.operands.len() - 1
             }
         };
-        self.operands[at].1.as_ref()
+        self.operands[at].places.as_ref()
     }
 }
 
@@ -115,7 +135,7 @@ fn at<T>(rows: &[T], places: Option<Vec<usize>>) -> At<'_, T> {
 
 /// See [`at`]. A read holds one while it answers, however few rows it reads,
 /// so it is written out to be small.
-enum At<'r, T> {
+pub(super) enum At<'r, T> {
     Every(slice::Iter<'r, T>),
     These(&'r [T], vec::IntoIter<usize>),
 }
@@ -135,11 +155,12 @@ impl<'r, T> Iterator for At<'r, T> {
 }
 
 /// See [`Lookup::places`].
-fn sorted<T: Holds>(rows: &[T], operand: &str, term: &Term<Any>) -> Option<Places> {
-    let kind = term.kind();
+fn sorted<T: Holds>(rows: &[T], operand: &str, kind: Option<&Type>) -> Option<Places> {
+    #[cfg(test)]
+    tally::sorted();
     let mut places = Places::new();
     for (place, row) in rows.iter().enumerate() {
-        let read = as_read(kind.as_ref(), row.held(operand)?);
+        let read = as_read(kind, row.held(operand)?);
         places.entry(read.identity_key()).or_default().push(place);
     }
     Some(places)
@@ -188,6 +209,17 @@ pub(crate) mod tally {
 
     thread_local! {
         static MET: Cell<usize> = const { Cell::new(0) };
+        static SORTED: Cell<usize> = const { Cell::new(0) };
+    }
+
+    /// Note that rows were sorted by an operand.
+    pub(crate) fn sorted() {
+        SORTED.with(|sorted| sorted.set(sorted.get() + 1));
+    }
+
+    /// How many times rows were sorted since this was last taken.
+    pub(crate) fn take_sorted() -> usize {
+        SORTED.with(Cell::take)
     }
 
     /// Note one row handed to a join.
