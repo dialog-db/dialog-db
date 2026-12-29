@@ -14,9 +14,12 @@
 //! scope, beside the delegation records that already use it.
 
 use dialog_capability::{Capability, Fork, Provider, Subject};
-use dialog_common::{ConditionalSync, Holds};
+use dialog_common::{Blake3Hash as NodeHash, ConditionalSync, Holds};
 use dialog_corpus::tree::CorpusNode;
-use dialog_corpus::{Changes, DialogCorpusError, Entity, Statement};
+use dialog_corpus::{
+    Changes, DialogCorpusError, Entity, Index, Statement, history_claim_range, history_key_version,
+    history_region_range,
+};
 use dialog_effects::archive::Load as ArchiveLoad;
 use dialog_effects::archive::{Get, Import, Put};
 use dialog_effects::authority::{Attest, Identify, Operator, OperatorExt as _};
@@ -25,7 +28,7 @@ use dialog_effects::blob::{Import as BlobImport, Read as BlobRead};
 use dialog_effects::memory::{Publish, Resolve};
 use dialog_query::{Output as _, Query, Term};
 use dialog_search_tree::nodes;
-use futures_util::stream;
+use futures_util::{TryStreamExt as _, stream};
 use std::sync::Arc;
 
 use crate::schema::{ActiveBranch, Branch as BranchConcept, BranchPull, BranchPush, Replica};
@@ -186,6 +189,43 @@ pub async fn forget<Env: RegistryEnv>(
     env: &Env,
 ) -> Result<(), CommitError> {
     write(registry, operator, name, env, Written::Retracted).await
+}
+
+/// Whether an earlier branch of this `name`, which is without a head now, may
+/// have been deleted: the history of the registry holds more records of its
+/// name than the one that lists it.
+///
+/// A release before 0.6 deletes a branch and leaves nothing else that says so.
+/// Every key of the registry's history is looked at, and no value. The registry
+/// is kept on this device alone, so nothing is fetched.
+pub async fn once_deleted<Env: RegistryEnv>(
+    registry: &Branch,
+    operator: &Capability<Operator>,
+    name: &str,
+    env: &Env,
+) -> Result<bool, dialog_query::EvaluationError> {
+    let replica = Replica::new(operator.profile().clone(), registry.of().clone());
+    let this = BranchConcept::new(&replica, name).this;
+    let the = "dialog.branch/name".parse()?;
+    let Some(head) = registry.revision() else {
+        return Ok(false);
+    };
+    let tree = Index::at(
+        registry.subject().clone(),
+        NodeHash::from(*head.tree.hash()),
+    );
+    let (first, last) = history_region_range();
+    let entries = tree.stream_range(first..=last, &env);
+    futures_util::pin_mut!(entries);
+    let mut records = 0;
+    while let Some(entry) = entries.try_next().await.map_err(DialogCorpusError::from)? {
+        let version = history_key_version(&entry.key)?;
+        let (first, last) = history_claim_range(&version, &this, &the);
+        records += usize::from((first..=last).contains(&entry.key));
+    }
+    let listed = list(registry, operator, env).await?;
+    let listed = listed.iter().any(|branch| branch.this == this);
+    Ok(records > usize::from(listed))
 }
 
 /// Which way the record goes.

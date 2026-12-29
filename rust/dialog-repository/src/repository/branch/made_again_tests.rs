@@ -278,6 +278,62 @@ async fn cleared_scenario<S: PeerSpace>(on: Opened<S>) -> Result<()> {
     Ok(())
 }
 
+/// Delete `name` as 0.5.1 does: its head, what it tracked and its watermark
+/// go, and the registry forgets it. No line is left for the next one.
+async fn delete_as_0_5<S: PeerSpace>(space: &Space<S>, name: &str) -> Result<()> {
+    let branch = space.named(name);
+    for cell in ["revision", "tracking", "induction"] {
+        let cell = branch.cell::<u64>(cell);
+        let held = cell.resolve().effect.perform(&space.env).await?;
+        if let Some(held) = held {
+            cell.retract().expecting(held.version, &space.env).await?;
+        }
+    }
+    let registry = space.subject.registry().open().perform(&space.env).await?;
+    let operator = Identify.perform(&space.env).await?;
+    crate::registry::forget(&registry, &operator, name, &space.env).await?;
+    Ok(())
+}
+
+/// A branch that 0.5.1 deleted left no line, and the registry still tells
+/// that it was there: the next one of its name mints on a line of its own.
+/// One that was made and never deleted keeps its name's.
+async fn deleted_before_scenario<S: PeerSpace>(on: Opened<S>) -> Result<()> {
+    let space = Space::new(on).await?;
+    let start = space.main.revision();
+    for (name, empty) in [("side", false), ("bare", true)] {
+        let at = || start.clone().filter(|_| !empty);
+        space.make(name, at()).await?;
+        let first = space.make(name, at()).await?;
+        assert_eq!(first.own_line().entity(), None, "{name}: it is the first");
+        let named = space.write(&first, "doc:a").await?;
+        delete_as_0_5(&space, name).await?;
+
+        let made = space.make(name, at()).await?;
+        let head = space.write(&made, "doc:b").await?;
+        assert_ne!(head.branch, named.branch, "{name}");
+        // And the line it minted on is used up as well.
+        delete_as_0_5(&space, name).await?;
+        let again = space.make(name, at()).await?;
+        let last = space.write(&again, "doc:c").await?;
+        assert_ne!(last.branch, head.branch, "{name}");
+        assert_ne!(last.branch, named.branch, "{name}");
+    }
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_gives_a_line_to_a_branch_an_earlier_release_deleted() -> Result<()> {
+    deleted_before_scenario(test_session_with_peer().await).await
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_gives_a_line_to_a_branch_an_earlier_release_deleted_on_the_filesystem() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    deleted_before_scenario(filesystem_session_with_peer(root.path()).await?).await
+}
+
 /// Something in the cell `name` that this release does not read.
 async fn fill<Env>(branch: BranchReference, name: &str, env: &Env) -> Result<()>
 where
