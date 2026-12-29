@@ -11734,6 +11734,10 @@ manifest showed with `value_encoding`.
   and wrote, the branch has to be migrated again. That converts the rules 0.5.0
   added and leaves the rest, and no rule fires for what 0.5.0 wrote but those it
   could read.
+  If 0.5.0 pushes such a replica before it writes to it, it leaves out the
+  head's `format`, and the head at the remote no longer verifies. A device new
+  to the space then finds nothing there, and what it pushes takes the head's
+  place, until a device that holds the rest syncs again.
 - Trees are laid out as before: a revision record encodes and is
   signed as an older release's, whatever the head's level, so an older
   release verifies it, and a commit writes the blocks it wrote before.

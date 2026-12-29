@@ -13,8 +13,9 @@
 //!   encoding.
 //! - An odd code is critical: it changes what a reader must understand,
 //!   and a reader refuses a head carrying an odd code it does not know.
-//!   An even code is a hint a reader may ignore, and it is not carried
-//!   into the heads minted after it.
+//!   An even code is a hint a reader may ignore. One it does not know is
+//!   not carried into the heads it mints; what becomes of one it knows is
+//!   for that field to say.
 //!
 //! There are two fields. The format level, code `0x01`, is a number the reader compares: a release reads heads up to
 //! [`READS_UP_TO`] and refuses a higher one, whatever it knows about the

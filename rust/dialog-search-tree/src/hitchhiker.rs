@@ -2527,6 +2527,82 @@ mod tests {
         }
     }
 
+    /// How often a read began with none under way.
+    fn waited(blocks: &ObservingBlocks) -> usize {
+        let (mut under_way, mut waited) = (0, 0);
+        for (_, event) in blocks.events() {
+            if event == ReadEvent::Requested {
+                waited += usize::from(under_way == 0);
+                under_way += 1;
+            } else {
+                under_way -= 1;
+            }
+        }
+        waited
+    }
+
+    /// Writes of keys that a stored node on the way holds an earlier write of
+    /// go on to their leaves, and wait for those together all the same.
+    #[dialog_common::test]
+    async fn it_reads_the_leaves_past_what_is_buffered_on_the_way() -> Result<()> {
+        let blocks = ObservingBlocks::new();
+        let mut edit = TransientTree::<[u8; 4], Vec<u8>>::empty_with_manifest(
+            crate::helpers::test_subject(),
+            Manifest {
+                max_segment: 200,
+                frame_ceiling_factor: 0,
+                ..Manifest::default()
+            },
+        );
+        for key in 0..8000u32 {
+            edit = edit.insert(key.to_be_bytes(), vec![1; 4], &blocks).await?;
+        }
+        let mut delta = Delta::zero();
+        let tree = edit.persist(&mut delta)?;
+        blocks.flush(&mut delta);
+        let key = |at: u32| (at * 200 + 7).to_be_bytes();
+        let lookup = async |live: &HitchhikerTree<[u8; 4], Vec<u8>>, at: u32| {
+            blocks.reset();
+            live.get(&key(at), &blocks).await?;
+            Ok::<_, DialogSearchTreeError>(blocks.read_log().len())
+        };
+        let levels = lookup(&HitchhikerTree::open(&tree), 0).await?;
+
+        let mut held = HitchhikerTree::open(&tree).with_op_buf_size(8);
+        for at in 0..40 {
+            held = held.insert_deferred(key(at), vec![2; 4], &blocks).await?;
+        }
+        let held = held.settle(&blocks).await?;
+        let root = held.persist(&mut delta)?;
+        blocks.flush(&mut delta);
+        let written = PersistentTree::seal(tree.reading().clone(), root);
+        let mut below = 0;
+        for at in 0..40 {
+            let read = lookup(&HitchhikerTree::open(&written), at).await?;
+            below += usize::from(read > 1 && read < levels);
+        }
+        assert!(below > 3, "{below} are held in a node below the root");
+
+        let remote = Remote {
+            nodes: Holding::new(&blocks),
+            held: Mutex::default(),
+        };
+        let writes = (0..40).map(|at| NoveltyEntry {
+            key: key(at).to_vec(),
+            op: NoveltyOp::Assert(vec![3; 4]),
+        });
+        blocks.reset();
+        let live = HitchhikerTree::open(&written).with_flush_policy(FlushPolicy::Immediate);
+        let live = live.write_with(writes.collect(), &remote, true).await?;
+        let waited = waited(&blocks);
+        assert!(waited <= levels, "{waited} for {levels} levels");
+        for at in 0..40 {
+            let found = live.get(&key(at), &blocks).await?;
+            assert_eq!(found, Some(vec![3; 4]));
+        }
+        Ok(())
+    }
+
     /// Writes that go to leaves a replica does not hold wait for them once:
     /// they are read together, and no other is.
     #[dialog_common::test]
@@ -2593,17 +2669,8 @@ mod tests {
                 blocks.reset();
                 if together {
                     live = live.write_with(writes, &remote, true).await?;
-                    // How often a read began with none under way: at most
-                    // once a level, and once more for what lies beside.
-                    let (mut under_way, mut waited) = (0, 0);
-                    for (_, event) in blocks.events() {
-                        if event == ReadEvent::Requested {
-                            waited += usize::from(under_way == 0);
-                            under_way += 1;
-                        } else {
-                            under_way -= 1;
-                        }
-                    }
+                    // At most once a level, and once more for what lies beside.
+                    let waited = waited(&blocks);
                     assert!(waited <= most, "{waited}");
                 } else {
                     for write in writes {
