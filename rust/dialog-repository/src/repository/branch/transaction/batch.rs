@@ -1934,6 +1934,23 @@ async fn refuse_missed(
     Ok(())
 }
 
+/// `error`, of a read that a write into one of `lines` made for itself, as the
+/// refusal of the write.
+fn as_write(error: CommitError, lines: &[DurableLayer]) -> CommitError {
+    let CommitError::Fact(DialogCorpusError::UnreadLayer { layer, reason, .. }) = &error else {
+        return error;
+    };
+    let line = lines.iter().find(|line| line.layer == *layer);
+    match line.and_then(|line| line.blocked.as_ref()) {
+        Some((claim, _)) => CommitError::LayerUnread {
+            layer: layer.clone(),
+            tree: claim.tree.clone(),
+            reason: reason.clone(),
+        },
+        None => error,
+    }
+}
+
 /// The refusal of those of `shares`, the writes named for each layer, that
 /// hold a change `refused` picks, or an asset:
 /// [`CommitError::UnboundLayer`], naming the least such layer and the least
@@ -2192,7 +2209,7 @@ where
         }
     }
     // What the link's own writes read of a layer an effect waits for.
-    let mut reads = None;
+    let (mut reads, mut past) = (None, Vec::new());
     if let Some(stack) = stack
         && !shares.is_empty()
         && let Some(lines) = beside_missed(stack, &staged)
@@ -2200,8 +2217,9 @@ where
         Box::pin(refuse_missed(&stack.state, &lines, &shares, erased(env))).await?;
         let mut over = composite.clone();
         over.read_missed(&lines);
-        reads = Some(over);
+        (reads, past) = (Some(over), lines);
     }
+    let refused = |error| as_write(error, &past);
     let reads = reads.as_ref().unwrap_or(&composite);
     // A retraction is, from here on, of the facts it takes.
     let through = Box::pin(succession::name_retracted(
@@ -2211,7 +2229,8 @@ where
         &mut shares,
         env,
     ))
-    .await?;
+    .await
+    .map_err(refused)?;
     // The publish takes these out of the overlay.
     let withdrawn = overlay_retractions(&written, view.overlay());
     if let Some(asked) = &mut asked {
@@ -2274,7 +2293,8 @@ where
             asked.as_mut().map(|asked| (asked, durable.as_slice())),
             env,
         ))
-        .await?
+        .await
+        .map_err(refused)?
     } else {
         shares
     };
