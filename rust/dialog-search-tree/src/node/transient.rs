@@ -194,6 +194,11 @@ impl Shed {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    static MERGE_MOVES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Stably merges two sorted runs into one flat sorted list holding ONE op
 /// per key, the newest. `run` entries sort before `tail` entries for equal
 /// keys (`tail` ops are newer), so within a key's span the newest op is
@@ -223,6 +228,8 @@ where
     if tail.is_empty() {
         return run;
     }
+    #[cfg(test)]
+    MERGE_MOVES.with(|moves| moves.set(moves.get() + run.len() + tail.len()));
     let mut merged: Vec<NoveltyEntry<Value>> = Vec::with_capacity(run.len() + tail.len());
     let mut left = run.into_iter().peekable();
     let mut right = tail.into_iter().peekable();
@@ -302,6 +309,11 @@ fn flatten<Value>(
 ) where
     Value: self::Value,
 {
+    if recent.runs.is_empty() && tail.is_empty() {
+        debug_assert_eq!(recent.hidden.ops, 0);
+        debug_assert_eq!(recent.hidden.weight, 0);
+        return;
+    }
     let Recent { runs, hidden } = std::mem::take(recent);
     let mut dropped = Shed::default();
     let mut newer = std::mem::take(tail);
@@ -2862,7 +2874,7 @@ mod novelty_model_tests {
     use std::collections::BTreeMap;
 
     use super::{
-        LinkNovelty, NOVELTY_RUN_RATIO, NOVELTY_TAIL_LIMIT, Novelty, Shed, merge_runs,
+        LinkNovelty, MERGE_MOVES, NOVELTY_RUN_RATIO, NOVELTY_TAIL_LIMIT, Novelty, Shed, merge_runs,
         novelty_entry_weight,
     };
     use crate::{Manifest, NoveltyBuffer, NoveltyEntry, NoveltyOp};
@@ -3495,6 +3507,154 @@ mod novelty_model_tests {
         assert!(
             drained.windows(2).all(|pair| pair[0].key <= pair[1].key),
             "consolidation must leave sorted order"
+        );
+    }
+
+    /// Routing 4x as many distinct keys into one link must scale close to
+    /// linearly in `merge_runs` entry moves, not with the square of the
+    /// keys (which would be ~16x).
+    #[dialog_common::test]
+    async fn it_scales_subquadratically_on_large_single_link_batches() {
+        let count_moves = |n: u32| -> usize {
+            MERGE_MOVES.with(|moves| moves.set(0));
+            let mut novelty: Novelty<Val> = Novelty::new();
+            for at in 0..n {
+                novelty
+                    .route::<[u8; 4]>(
+                        &[],
+                        vec![entry(&at.to_be_bytes(), NoveltyOp::Assert(vec![at as u8]))],
+                    )
+                    .expect("route");
+            }
+            let drained = novelty.take_all::<[u8; 4]>().expect("take_all");
+            assert_eq!(drained.len(), n as usize);
+            MERGE_MOVES.with(|moves| moves.get())
+        };
+
+        let small = count_moves(10_000);
+        let large = count_moves(40_000);
+        assert!(
+            large < small * 6,
+            "4x ops moved {large} entries vs {small} ({:.2}x); expected sub-quadratic (< 6x)",
+            large as f64 / small as f64,
+        );
+    }
+
+    /// Multi-run `Recent` links handle hot-key overwrites (where a full tail
+    /// collapses to a 1-entry run), `remove_key` on hidden/live keys,
+    /// `take_below`, and `reroute_boundary` with exact accounting.
+    #[dialog_common::test]
+    async fn it_handles_multi_run_mutations_and_hot_key_overwrites() {
+        let manifest = Manifest::default();
+        let mut novelty: Novelty<Val> = Novelty::new();
+        let mut model = Model::default();
+
+        // Populate enough keys to create a settled run in `recent` (17 tails
+        // fill `run` to 2176, and the 18th settles into `recent`).
+        let base_count = (NOVELTY_TAIL_LIMIT * (NOVELTY_RUN_RATIO + 2) + 1) as u32;
+        for at in 0..base_count {
+            let key = (at + 10).to_be_bytes().to_vec();
+            let op = NoveltyOp::Assert(vec![at as u8, (at >> 8) as u8]);
+            model.push(key.clone(), op.clone());
+            novelty
+                .route::<[u8; 4]>(&[], vec![NoveltyEntry { key, op }])
+                .expect("route");
+        }
+        let LinkNovelty::Open { recent, .. } = &novelty.links[0] else {
+            panic!("expected open link");
+        };
+        assert!(!recent.runs.is_empty(), "expected multi-run state");
+
+        // Overwrite a key already in `run` NOVELTY_TAIL_LIMIT + 5 times so a
+        // full tail collapses to a single-key run in `recent` and hides the
+        // older op in `run`.
+        let hot = 15u32.to_be_bytes().to_vec();
+        for step in 0..(NOVELTY_TAIL_LIMIT + 5) {
+            let op = if step.is_multiple_of(3) {
+                NoveltyOp::Retract
+            } else {
+                NoveltyOp::Assert(vec![step as u8; (step % 5) + 1])
+            };
+            model.push(hot.clone(), op.clone());
+            novelty
+                .route::<[u8; 4]>(
+                    &[],
+                    vec![NoveltyEntry {
+                        key: hot.clone(),
+                        op,
+                    }],
+                )
+                .expect("route");
+        }
+        assert_eq!(
+            novelty.resolve::<[u8; 4]>(0, &hot).expect("resolve"),
+            model.newest(&hot).cloned(),
+        );
+
+        // Remove the overwritten key (present in both `run` and `recent`),
+        // a key only in `run`, and a key in `recent`.
+        let in_run = 20u32.to_be_bytes().to_vec();
+        let in_recent = (base_count + 5).to_be_bytes().to_vec();
+        for victim in [hot, in_run, in_recent] {
+            novelty
+                .remove_key::<[u8; 4]>(0, &victim)
+                .expect("remove_key");
+            model.by_key.remove(&victim);
+            assert_eq!(novelty.len(), model.total(), "len after remove_key");
+            assert_eq!(
+                novelty.weight::<[u8; 4]>(&manifest).expect("weight"),
+                model.weight(&manifest),
+                "weight after remove_key",
+            );
+            assert_eq!(
+                novelty.resolve::<[u8; 4]>(0, &victim).expect("resolve"),
+                None,
+            );
+        }
+
+        // Rebuild multi-run state across two links and test `take_below` and
+        // `reroute_boundary`.
+        let split_key = (base_count + 10).to_be_bytes();
+        let mut two_link: Novelty<Val> = Novelty::new();
+        let mut two_model = Model::default();
+        for at in 0..(base_count * 2) {
+            let key = (at + 10).to_be_bytes().to_vec();
+            let op = NoveltyOp::Assert(vec![at as u8]);
+            two_model.push(key.clone(), op.clone());
+            two_link
+                .route::<[u8; 4]>(&[split_key.as_slice()], vec![NoveltyEntry { key, op }])
+                .expect("route");
+        }
+        for (idx, link) in two_link.links.iter().enumerate() {
+            let LinkNovelty::Open { recent, .. } = link else {
+                panic!("link {idx}: expected open");
+            };
+            assert!(!recent.runs.is_empty(), "link {idx}: expected multi-run");
+        }
+        let edge = 50u32.to_be_bytes();
+        let dropped = two_link.take_below::<[u8; 4]>(&edge).expect("take_below");
+        let expected_dropped: Vec<_> = two_model
+            .flat()
+            .into_iter()
+            .filter(|e| e.key.as_slice() < edge.as_slice())
+            .collect();
+        assert_eq!(dropped, expected_dropped);
+        for e in &expected_dropped {
+            two_model.by_key.remove(&e.key);
+        }
+
+        let moved_bound = (base_count + 100).to_be_bytes();
+        two_link
+            .reroute_boundary::<[u8; 4]>(1, &moved_bound)
+            .expect("reroute_boundary rise");
+        assert_eq!(two_link.len(), two_model.total());
+        assert_eq!(
+            two_link.weight::<[u8; 4]>(&manifest).expect("weight"),
+            two_model.weight(&manifest),
+        );
+        assert_eq!(
+            two_link.take_all::<[u8; 4]>().expect("take_all"),
+            two_model.flat(),
         );
     }
 }
