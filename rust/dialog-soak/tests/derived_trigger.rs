@@ -352,6 +352,7 @@ async fn bounded(sizes: &[usize], shapes: &[Shape]) -> Result<()> {
 
 #[tokio::test(start_paused = true)]
 async fn it_costs_an_effect_the_same_whatever_the_relation_holds() -> Result<()> {
+    let _alone = crate::ALONE.lock().await;
     let shapes = [Shape::Own, Shape::Linked, Shape::Counted];
     bounded(&[20, 1_500, 6_000], &shapes).await?;
 
