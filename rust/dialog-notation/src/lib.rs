@@ -217,6 +217,7 @@ pub mod apply;
 #[cfg_attr(not(feature = "repository"), allow(dead_code))]
 mod check;
 mod claimed;
+mod competing;
 mod compile;
 mod data;
 mod declare;

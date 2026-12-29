@@ -12,15 +12,17 @@
 use std::fmt;
 
 use crate::corpus::Type as ValueType;
-use crate::pattern::Pattern;
+use crate::pattern::{Made, Pattern};
 use crate::rule::types::TypeEnv;
 use crate::selection::Match;
 use crate::type_system::{Primitive, Type as Kind};
 use crate::types::Any;
+use crate::unmade::ValueLimit;
 pub use crate::{
     Binding, Cardinality, Environment, EvaluationError, Field, Parameters, Requirement, Schema,
     Selection, Term, Value, try_stream,
 };
+use dialog_common::ConditionalSend;
 use std::fmt::Display;
 
 /// Cost for evaluating an equality constraint (simple comparison operation)
@@ -305,6 +307,16 @@ impl Equality {
     /// A stream of matches that satisfy the constraint, with any necessary
     /// variable bindings added through inference.
     pub fn evaluate<M: Selection>(self, selection: M) -> impl Selection {
+        self.evaluate_telling(selection, |_, _| {})
+    }
+
+    /// [`evaluate`](Self::evaluate), telling `outgrown` of each row left
+    /// out because a side is no value for the limit it would be past.
+    pub(crate) fn evaluate_telling<M: Selection>(
+        self,
+        selection: M,
+        outgrown: impl Fn(ValueLimit, &Match) + ConditionalSend,
+    ) -> impl Selection {
         try_stream! {
             for await candidate in selection {
                 let base = candidate?;
@@ -378,7 +390,7 @@ impl Equality {
                         }
                     }
                     (this, is) => {
-                        if let Some(extension) = Self::unify(base, this, is)? {
+                        if let Some(extension) = Self::unify(base, this, is, &outgrown)? {
                             yield extension;
                         }
                     }
@@ -394,7 +406,16 @@ impl Equality {
     /// and a value it does not match filters the row. A side that is
     /// bound to nothing has no value of any shape, so the row is
     /// filtered, also where the other side holds a blank and is no value. With neither, the equality has nothing to work with.
-    fn unify(base: Match, this: &Pattern, is: &Pattern) -> Result<Option<Match>, EvaluationError> {
+    ///
+    /// A side past a limit is no value either. Where the other side is one,
+    /// the two are not equal, and nothing is left out. Where neither is,
+    /// the row would have held the value: `outgrown` is told.
+    fn unify(
+        base: Match,
+        this: &Pattern,
+        is: &Pattern,
+        outgrown: impl Fn(ValueLimit, &Match),
+    ) -> Result<Option<Match>, EvaluationError> {
         // A term absent in the row filters it, unless the term is of a
         // kind that may be absent: as a member of a map, the record is
         // built without it (see [`Pattern::build`]).
@@ -410,12 +431,16 @@ impl Equality {
             // Two numbers of one value are equal whatever types they
             // were read as (see [`Value::same_number`]); a pair of one
             // type compares as it did.
-            (Some(this_val), Some(is_val)) => {
+            (Made::Value(this_val), Made::Value(is_val)) => {
                 return Ok(Self::holds(&this_val, &is_val).then_some(base));
             }
-            (Some(value), None) => (value, is),
-            (None, Some(value)) => (value, this),
-            (None, None) => {
+            (Made::Value(value), _) => (value, is),
+            (_, Made::Value(value)) => (value, this),
+            (Made::Outgrown(limit), _) | (_, Made::Outgrown(limit)) => {
+                outgrown(limit, &base);
+                return Ok(None);
+            }
+            (Made::Nothing, Made::Nothing) => {
                 // A side whose variables are all decided, each a value or
                 // missing, and which still is no value (a rest that is not
                 // a map, a missing value and no member of a map) equals
