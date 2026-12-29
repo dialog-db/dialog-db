@@ -398,6 +398,25 @@ impl Type {
                 )),
             };
         }
+        // One written with its type, `(natural 1)`, is held as the bare number
+        // is, whatever type wrote it. A read by a type of whole numbers would
+        // answer `(float 1.5)` with 1, so none takes it.
+        if let Some((_, number)) = typed_number(value) {
+            return self.misfit(number).map(|_| {
+                let instead = match (self, number) {
+                    (Type::Word(word), _) if word == "text" => {
+                        format!(": as text it is `\"{number}\"`")
+                    }
+                    (Type::Word(word), Syntax::Constant(Value::Float(float)))
+                        if self::number(word) && float.fract() != 0.0 =>
+                    {
+                        ": write the whole number meant".to_string()
+                    }
+                    _ => String::new(),
+                };
+                format!("`{value}` is no {}{instead}", self.form())
+            });
+        }
         match (self, value) {
             (_, Syntax::Variable(_) | Syntax::Blank) | (Type::Any, _) => None,
             (Type::Record(members), Syntax::Map(entries)) => {
