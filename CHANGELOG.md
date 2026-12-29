@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### Commits published together move a channel as they do published apart
 
-For [#1263](https://github.com/dialog-db/dialog-db/issues/1263).
+[#2411](https://github.com/dialog-db/dialog-db/pull/2411), for [#1263](https://github.com/dialog-db/dialog-db/issues/1263).
 
 A rule can read where a channel stands, `dialog.layer/revision` of
 `channel:mail`, and store it. In several commits staged one on another and
