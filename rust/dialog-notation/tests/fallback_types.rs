@@ -228,7 +228,7 @@ fn it_refuses_what_a_formula_makes_of_a_marked_value() -> Result<()> {
                 (concept :c/size :the xyz.c/size :as (option natural))
                 (concept :c/page :the xyz.c/page :as {:html any})
                 (view/html (?t :c/page [:button {:onclick (:c/say! {:to ?v})} \"say\"])
-                  (?t :c/size (option ?n)) (((some ?n) 1) math/sum ?v))";
+                  (?t :c/size (option ?n)) ({:of (some ?n) :with 1} math-sum ?v))";
     let error = refused(text)?;
     assert!(
         matches!(&error, Some(Error::Mistyped(misfit)) if misfit.bound != "any"),
