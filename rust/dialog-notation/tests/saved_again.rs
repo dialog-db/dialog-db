@@ -23,7 +23,7 @@ const CLAIMS: &str = "(concept :g/low :the app.g/low :as text)
     (concept :g/seen :the app.g/seen :as text)
     (concept :g/look :the app.g/look :as {:at entity})";
 
-/// The macro, a rule and an effect, each with what is written once it is stored
+/// The macro, a rule that derives and a rule that writes, each with what is written once it is stored
 /// and what a select then answers.
 const DEFINITIONS: [(&str, &str, &str); 3] = [
     (

@@ -996,7 +996,8 @@ Why: a fold that nothing works out was shown as its own text.
 
 ### One rule text is one stored rule, whatever the program knows
 
-For [#2415](https://github.com/dialog-db/dialog-db/issues/2415).
+[#2406](https://github.com/dialog-db/dialog-db/pull/2406), for
+[#2415](https://github.com/dialog-db/dialog-db/issues/2415).
 
 A rule that places what another rule builds, `{:got ?v}` of a `?v` that is a
 list, was stored in one form by a program that knew the other rule and in another
