@@ -23,7 +23,7 @@ concept!: &person
     age: { description: Their age, the: xyz.tonk.person/age, as: natural }
 ```
 
-```clj
+```clojure
 ; Their name
 (concept :person/name :the xyz.tonk.person/name :as text)
 ; Their age
@@ -63,7 +63,7 @@ person!:
   name: "Zoe"
 ```
 
-```clj
+```clojure
 (assert (p:1 :person/name "Ann" :person/age 41))
 (assert (p:2 :person/name "Zoe"))
 ```
@@ -112,7 +112,7 @@ widget!:
   part: { head: "round", tail: "long" }
 ```
 
-```clj
+```clojure
 (concept :note/tag :the xyz.tonk.note/tag :as text)
 (concept :widget/part :the xyz.tonk.widget.part :as {text text})
 
@@ -162,7 +162,7 @@ rule!:
       where: { of: ?old, with: 1, is: ?count }
 ```
 
-```clj
+```clojure
 ; The counter's current value
 (concept :counter/count :the xyz.tonk.counter/count :as natural)
 
@@ -241,7 +241,7 @@ view!:
       <section><h2>Tasks</h2><tonk-display model=todo view=ui></tonk-display></section>
 ```
 
-```clj
+```clojure
 ; What to do
 (concept :todo/title :the xyz.tonk.todo/title :as text)
 ; Whether it is

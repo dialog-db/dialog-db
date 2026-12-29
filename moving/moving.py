@@ -1,5 +1,5 @@
 """Writes the examples of MOVING.md for both sides: moving.py OUT_DIR
-A pair is a ```yaml block and the ```clj block after it. OUT_DIR gets old-N.yaml,
+A pair is a ```yaml block and the ```clojure block after it. OUT_DIR gets old-N.yaml,
 one for each, and new.txt, a script of the checker (a branch for each pair)."""
 import os,re,sys
 sys.path.insert(0,os.path.join(os.path.dirname(os.path.abspath(__file__)),'..'))
@@ -20,7 +20,7 @@ def forms(t):
             if d==0 and cur.strip(): out.append(' '.join(cur.split())); cur=''
         i+=1
     return out
-pairs=re.findall(r'\n## ([^\n]*)\n(?:(?!\n## ).)*?```yaml\n(.*?)```(?:(?!```).)*```clj\n(.*?)```',t,re.S)
+pairs=re.findall(r'\n## ([^\n]*)\n(?:(?!\n## ).)*?```yaml\n(.*?)```(?:(?!```).)*```clojure\n(.*?)```',t,re.S)
 os.makedirs(sys.argv[1],exist_ok=True); new=[]
 for n,(title,old,clj) in enumerate(pairs):
     open(f'{sys.argv[1]}/old-{n}.yaml','w').write(old); new.append([title,forms(clj)])
