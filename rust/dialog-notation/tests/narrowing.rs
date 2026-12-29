@@ -822,10 +822,13 @@ fn it_holds_what_an_equality_takes_out_of_a_typed_record_to_its_claim() -> Resul
         }
     }
     // An integer is no natural, and one a natural read gives too is one.
-    let number = "(?x :ty/t* ?w) (?w = {:a _ :n ?a})";
-    for rule in written(":out/n*", number) {
+    let number = "(?x :ty/t* ?w) (?w = {:a _ :n (option ?a)})";
+    for rule in written(":out/n*", &format!("{number} (integer ?a)")) {
         let refused = refusal(&rule)?;
-        assert!(matches!(&refused, Some(Error::Mistyped(misfit)) if misfit.bound == "integer"));
+        assert!(
+            matches!(&refused, Some(Error::Mistyped(misfit)) if misfit.bound == "integer"),
+            "{rule}: {refused:?}"
+        );
     }
     for rule in written(":out/n*", &format!("{number} (?x :c/n* ?a)")) {
         assert_eq!(refusal(&rule)?, None, "{rule}");

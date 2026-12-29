@@ -220,6 +220,8 @@ mod declare;
 mod diagnostic;
 mod form;
 #[cfg(feature = "repository")]
+mod landed;
+#[cfg(feature = "repository")]
 pub mod live;
 #[cfg(feature = "repository")]
 mod names;
@@ -255,6 +257,10 @@ pub use compile::{Premised, Query, Step, Write, compile};
 pub use declare::{Concept, Declaration, DeclarationSource, DeclaredClaim, Key, Line};
 pub use diagnostic::{Diagnostic, LeftOut, REFIRES, Severity, UNORDERED};
 pub use form::{Form, Part, read};
+#[cfg(feature = "repository")]
+pub use landed::landed;
+#[cfg(all(feature = "inspect", feature = "repository"))]
+pub use landed::{Told, told_by, try_apart};
 #[cfg(feature = "repository")]
 pub use names::{check_forms_on, check_on};
 pub use parse::{Parsed, parse, parse_document, parse_written};
@@ -373,12 +379,14 @@ impl Error {
             Error::MisplacedSaid(key) => Error::MisplacedSaid(key),
             Error::NameWithin(name) => Error::NameWithin(name),
             Error::Unknown(a) => Error::Unknown(say(&a)),
+            Error::Unshown(a, fact) => Error::Unshown(say(&a), fact.map(|fact| say(&fact))),
             Error::Lacking(a, keys) => Error::Lacking(say(&a), keys),
             // A relation is shown as it was written.
             Error::Undeclared(a) => Error::Undeclared(a),
             Error::Unclaimed(a) => Error::Unclaimed(a),
             // The premise is shown as written.
             Error::ReadUnmarked(why) => Error::ReadUnmarked(why),
+            Error::WritesUnmarked(why) => Error::WritesUnmarked(why),
             Error::OnlyOptional(a, b) => Error::OnlyOptional(a, b),
             Error::SharedOptional(a, b, c) => Error::SharedOptional(a, b, c),
             Error::WritesOptional(a, b, c) => Error::WritesOptional(a, b, c),
@@ -473,6 +481,8 @@ impl Error {
             })),
             Error::EventType(a, b, c) => Error::EventType(a, b, c),
             // A claim and the names a document wrote are shown as written.
+            Error::Unheld(a, rules) => Error::Unheld(a, rules),
+            Error::Unfounded(a, form, why) => Error::Unfounded(a, form, why),
             Error::Starred(a) => Error::Starred(a),
             Error::CollectionAttribute(a, b, c) => Error::CollectionAttribute(a, b, c),
             Error::AttributeDomain(a, b) => Error::AttributeDomain(a, b),
@@ -782,6 +792,18 @@ fn supplants(claim: &str, earlier: &str, concept: bool) -> String {
     }
 }
 
+/// What [`Error::Unheld`] says: the branch holds none of `rules`, which
+/// `form` comes to.
+fn unheld(form: &str, rules: &[String]) -> String {
+    format!(
+        "the branch holds no rule of {form}, which would be {}, so it defines nothing: it was \
+         retracted, or a name in it is read here by another definition than its author knew; \
+         stored by an earlier release, it is found once the branch's rules are upgraded \
+         (`Branch::upgrade_rules`)",
+        rules.join(", ")
+    )
+}
+
 /// A write of a relation a view derives, or a concept no claim is declared
 /// for ([`Error::Derived`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1034,6 +1056,18 @@ pub enum Error {
     /// No rule says what a form is.
     #[error("nothing says what {0} is")]
     Unknown(String),
+    /// A `select` that begins with a premise that is no fact, given as
+    /// written, `(?v = ?w)` or `(unless (?p :a/n _))`, with the first fact
+    /// among its premises, where one is: a select shows the fact it begins
+    /// with, so this one says nothing to show.
+    #[error(
+        "a select shows the fact it begins with, and `{0}` is no fact: {first}",
+        first = match .1 {
+            Some(fact) => format!("write the fact to show first, as `{fact}`"),
+            None => "begin it with the fact to show, `(?t :rel ?v)`".to_string(),
+        }
+    )]
+    Unshown(String, Option<String>),
     /// A form, the one given, leaves out what every rule that would take it
     /// needs: the keys, as written, `:note`.
     #[error("nothing says what {0} is without {1}: a rule of its word would take it with that")]
@@ -1060,6 +1094,11 @@ pub enum Error {
     /// ([`phase::optional`]).
     #[error("{0}")]
     ReadUnmarked(Box<phase::optional::Unmarked>),
+    /// A record that a rule writes, sends or builds holds in a plain
+    /// variable what only `(option …)` reads, so it may be missing
+    /// ([`phase::optional`]).
+    #[error("{0}")]
+    WritesUnmarked(Box<phase::optional::Omitted>),
     /// A premise, the first, reads what may be missing of a variable, the
     /// second, that no other premise says anything of: it would hold of
     /// every subject there is.
@@ -1478,6 +1517,27 @@ pub enum Error {
          channel by its `!` name, `({1} …)`"
     )]
     BangClaim(String, String, String),
+    /// A form of a document a host said is on its branch
+    /// ([`landed()`]), of which the branch holds no rule: the form, and the
+    /// rules it comes to. It defines nothing. The rules were retracted, a name
+    /// in the form is read by another definition than its author knew, or the
+    /// branch holds them in the format, and so under the identity, of an
+    /// earlier release: `Branch::upgrade_rules` first, and then
+    /// [`landed()`] again.
+    #[error("{}", unheld(.0, .1))]
+    Unheld(String, Vec<String>),
+    /// A form of a document on a branch ([`landed()`]) reads a relation, the
+    /// one given as written, that a document of the branch defines in a form
+    /// set aside. The second is the form it began with, which the relation is
+    /// defined through, itself or by way of others, and the third what was
+    /// said of that one. To declare the relation anew, as
+    /// [`Undeclared`](Error::Undeclared) advises, would be a second claim of
+    /// its name.
+    #[error(
+        "{0} is defined through {1}, which is set aside, so nothing defines it for documents to \
+         come: {2}"
+    )]
+    Unfounded(String, String, String),
     /// A name a claim declares, its relation's or a member's of its record,
     /// `:t/Todo` or `:tags*`, that is not spelled as a declared name is
     /// ([`unspelled`](crate::syntax::unspelled)). The name, and why.
@@ -1566,8 +1626,8 @@ pub enum Error {
     /// variable.
     #[error(
         ":on{0} sends :{1} with :{2} ?{3}, and ?{3} is read optional, so a row may hold no value \
-         of it, where the command declares :{2} required: declare it `(option …)` to send the \
-         command without it, or read ?{3} where every row has one"
+         of it, where the command declares :{2} required: write the handler as `(option (:{1} …))`, \
+         bound only where ?{3} has a value, or declare :{2} `(option …)` and send `(option ?{3})`"
     )]
     Unfilled(String, String, String, String),
     /// An event's handler that posts nothing and says nothing the page

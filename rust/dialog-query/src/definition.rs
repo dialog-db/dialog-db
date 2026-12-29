@@ -21,6 +21,8 @@
 //!             |  {:domain :domain :name term}
 //!             |  {:domain :domain :name term :by :position}
 //! fold       ::= (count ?0) | (distinct ?0) | (list ?0 by ?1)
+//!             |  (max ?0 of?) | (max ?0 by ?1 of?)          and min
+//! of         ::= as shape                    of blanks and constants alone
 //! formula    ::= (shape name shape)          dialog/math-sum, dialog/coalesce, …
 //! constraint ::= (shape name shape)          dialog/=, dialog/<, dialog/<=,
 //!                                            dialog/>, dialog/>=, dialog/starts-with
@@ -315,6 +317,10 @@ pub enum Fold {
         of: Term,
         /// What each is ranked by, where not by itself.
         by: Option<Term>,
+        /// What the one picked has to be, `as ([:low :mid] _)`, where the
+        /// relation does not hold every value: a shape that names no
+        /// variable.
+        fits: Option<Shape>,
     },
 }
 
