@@ -10,7 +10,10 @@
 //! device: nothing here asks for the time, a random number or the order the
 //! facts came in.
 
-use std::collections::BTreeMap;
+mod concept;
+mod names;
+
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -20,6 +23,14 @@ use serde_json::Value;
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Space {
+    /// The addresses of the concepts, commands, rules, views and cells that
+    /// tonk's own library wrote and nobody changed. They are read, since a
+    /// person's own may name them, and have no outcome: the new library
+    /// takes their place.
+    pub library: BTreeSet<String>,
+    /// What is stored and does not decode: the address of its entity, and
+    /// what is wrong with it.
+    pub unreadable: BTreeMap<String, String>,
     /// `db.name/referent`: a name without its `id:`, and the entity it
     /// points to.
     pub names: BTreeMap<String, String>,
@@ -64,6 +75,9 @@ pub struct Attribute {
     pub pick: String,
     /// `db.meta/description`.
     pub description: Option<String>,
+    /// `db.attribute/among` of a `top:`: the values in the order of their
+    /// rank, the first that is there being the one read.
+    pub among: Vec<String>,
 }
 
 /// How an event of the page fills a command.
@@ -189,4 +203,19 @@ pub enum Kept {
         /// What was kept.
         origin: Origin,
     },
+}
+
+/// Every concept, every command with the rules that read it, every view and
+/// every cell of `space` in 0.6's notation, in an order in which each text
+/// finds what it names.
+///
+/// A rule that reads two commands stands with the one that comes last. One
+/// that has no counterpart is kept by itself: its command and the command's
+/// other rules are converted.
+///
+/// A rule that reads no command is not here: Dialog's own migration moves
+/// it as it is stored.
+pub fn convert(space: &Space) -> Vec<Outcome> {
+    let names = names::Names::of(space);
+    concept::outcomes(space, &names)
 }

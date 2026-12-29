@@ -1,0 +1,747 @@
+//! A concept, a command and the rules that read a command.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use serde_json::{Map, Value};
+
+use crate::names::{Claim, Names, Record, body, many, stored};
+use crate::{Converted, Kept, Origin, Outcome, Rule, Space};
+
+/// A rule by its address, and what became of it.
+type Form<'a> = (&'a String, Result<String, Kept>);
+
+/// The concepts, then the commands with their rules, each by its address.
+pub(crate) fn outcomes(space: &Space, names: &Names) -> Vec<Outcome> {
+    let mut out = Vec::new();
+    let mut declared = BTreeSet::new();
+    for (address, record) in &names.concepts {
+        if space.library.contains(address) {
+            continue;
+        }
+        let result = record
+            .as_ref()
+            .map_err(Clone::clone)
+            .map(|record| Converted {
+                text: concept(space, names, address, record, &mut declared),
+                ..Converted::default()
+            });
+        out.push(Outcome {
+            of: Origin::Concept(address.clone()),
+            result,
+        });
+    }
+    let mut rules: BTreeMap<String, Vec<Form>> = BTreeMap::new();
+    for (address, rule) in &space.rules {
+        if space.library.contains(address) {
+            continue;
+        }
+        let reads = commands(rule, names);
+        // Text of the last of its commands, so that each is declared by then.
+        if let Some(last) = reads.last() {
+            rules
+                .entry(last.clone())
+                .or_default()
+                .push((address, converted(address, rule, names)));
+        }
+    }
+    for (address, record) in &names.commands {
+        let of = Origin::Command(address.clone());
+        let record = match record {
+            Ok(record) => record,
+            Err(kept) => {
+                out.push(Outcome {
+                    of,
+                    result: Err(kept.clone()),
+                });
+                continue;
+            }
+        };
+        let own = !space.library.contains(address);
+        let mut text = String::new();
+        if own {
+            text += &described(space.concepts[address].description.as_deref());
+            text += &declaration(record);
+        }
+        let mut replaces = Vec::new();
+        let mut kept = Vec::new();
+        for (rule, form) in rules.remove(address).unwrap_or_default() {
+            match form {
+                Ok(form) => {
+                    for attribute in stored(&body(&space.rules[rule].source)) {
+                        if let Ok(relation) = relation(attribute) {
+                            text += &declare(names, relation, &mut declared);
+                        }
+                    }
+                    text += &form;
+                    replaces.push(rule.clone());
+                }
+                Err(reason) => kept.push(Outcome {
+                    of: Origin::Rule(rule.clone()),
+                    result: Err(reason),
+                }),
+            }
+        }
+        if !own && replaces.is_empty() {
+            out.extend(kept);
+            continue;
+        }
+        out.push(Outcome {
+            of,
+            result: Ok(Converted {
+                text,
+                replaces,
+                notes: Vec::new(),
+            }),
+        });
+        out.extend(kept);
+    }
+    out
+}
+
+fn described(description: Option<&str>) -> String {
+    description
+        .unwrap_or_default()
+        .trim()
+        .lines()
+        .map(|line| format!("; {line}\n"))
+        .collect()
+}
+
+/// `(concept :short :the full :as {…})` of a record.
+fn declaration(record: &Record) -> String {
+    let fields: Vec<String> = record
+        .fields
+        .iter()
+        .map(|(label, field)| match field.optional {
+            true => format!(":{label} (option {})", field.kind),
+            false => format!(":{label} {}", field.kind),
+        })
+        .collect();
+    format!(
+        "(concept :{} :the {} :as {{{}}})\n",
+        record.short,
+        record.full,
+        fields.join(" ")
+    )
+}
+
+/// The claim of `relation` where nothing has declared it yet. One with
+/// ranked values has another beside it, which holds the first of them.
+fn declare(names: &Names, relation: &str, declared: &mut BTreeSet<String>) -> String {
+    let Some(claim) = names.claims.get(relation) else {
+        return String::new();
+    };
+    if !declared.insert(relation.to_string()) {
+        return String::new();
+    }
+    let Claim { short, kind, .. } = claim;
+    let mut text = described(claim.description.as_deref());
+    text += &format!("(concept :{short} :the {relation} :as {kind})\n");
+    if claim.among.is_empty() {
+        return text;
+    }
+    text += &format!(
+        "(concept :{short}-ranked :the {relation}-ranked :as {{:rank natural :value {kind}}})\n\
+         (concept :{short}-first :the {relation}-first :as {{:rank natural :value {kind}}})\n"
+    );
+    for (rank, value) in claim.among.iter().enumerate() {
+        let value = match kind.as_str() {
+            "entity" => value.clone(),
+            _ => quoted(value),
+        };
+        text += &format!(
+            "(rule (deduce (?this :{short}-ranked* {{:rank {rank} :value {value}}}))\n  \
+             (?this :{short}* {value} :in _))\n"
+        );
+    }
+    text + &format!(
+        "(rule (deduce (?this :{short}-first {{:rank (min ?rank) :value ?value}}))\n  \
+         (?this :{short}-ranked* {{:rank ?rank :value ?value}}))\n"
+    )
+}
+
+/// A claim for each field that has none yet, the record, and the rule that
+/// concludes it.
+///
+/// A field that holds many values, or a collection, is no field of the
+/// record: it is read by its own claim, a value at a time. An entity with
+/// none is still not one of the concept.
+fn concept(
+    space: &Space,
+    names: &Names,
+    address: &str,
+    record: &Record,
+    declared: &mut BTreeSet<String>,
+) -> String {
+    let mut text = String::new();
+    let mut plain = record.clone();
+    let mut there = Vec::new();
+    for (label, field) in &record.fields {
+        text += &declare(names, &field.relation, declared);
+        let Some(claim) = names.claims.get(&field.relation) else {
+            continue;
+        };
+        if claim.keyed || field.many {
+            plain.fields.remove(label);
+            if !field.optional {
+                there.push(match claim.keyed {
+                    true => format!("\n  (?this :{}* {{_ _}} :in _)", claim.short),
+                    false => format!("\n  (?this :{} _ :in _)", claim.short),
+                });
+            }
+        }
+    }
+    if !plain.fields.values().any(|field| !field.optional) {
+        return text;
+    }
+    text += &described(space.concepts[address].description.as_deref());
+    text += &declaration(&plain);
+    let head: Vec<String> = plain
+        .fields
+        .iter()
+        .map(|(label, field)| format!(":{label} {}", variable(label, field.optional)))
+        .collect();
+    text += &format!(
+        "(rule (deduce (?this :{} {{{}}}))",
+        plain.short,
+        head.join(" ")
+    );
+    for (label, field) in &plain.fields {
+        let claim = &names.claims[&field.relation];
+        let value = variable(label, field.optional);
+        text += &match claim.among.is_empty() {
+            true => format!("\n  (?this :{} {value} :in _)", claim.short),
+            false => format!("\n  (?this :{}-first {{:value {value}}})", claim.short),
+        };
+    }
+    text + &there.concat() + ")\n"
+}
+
+/// The variable of a field.
+fn variable(label: &str, optional: bool) -> String {
+    let label = own(label);
+    match optional {
+        true => format!("(option ?{label})"),
+        false => format!("?{label}"),
+    }
+}
+
+/// A field called `this` beside the subject.
+fn own(label: &str) -> String {
+    match label {
+        "this" => "this-value".into(),
+        label => label.into(),
+    }
+}
+
+fn star(many: bool) -> &'static str {
+    match many {
+        true => "*",
+        false => "",
+    }
+}
+
+fn premises<'a>(rule: &'a Value, under: &str) -> impl Iterator<Item = &'a Value> {
+    rule[under].as_array().into_iter().flatten()
+}
+
+/// The attributes a premise or a head names, with the key of each.
+fn attributes(concept: &Value) -> impl Iterator<Item = (&String, &Value)> {
+    ["with", "maybe"]
+        .into_iter()
+        .filter_map(|under| concept[under].as_object())
+        .flatten()
+}
+
+/// The relation of a stored attribute, a collection by its domain.
+fn relation(attribute: &Value) -> Result<&str, Kept> {
+    attribute["the"]
+        .as_str()
+        .or_else(|| attribute["the"]["domain"].as_str())
+        .ok_or_else(|| Kept::Unreadable {
+            found: attribute.to_string(),
+        })
+}
+
+/// The commands `rule` reads, by their address.
+fn commands(rule: &Rule, names: &Names) -> BTreeSet<String> {
+    let body = body(&rule.source);
+    premises(&body, "when")
+        .chain(premises(&body, "unless"))
+        .filter_map(|premise| {
+            let read: Vec<&str> = attributes(&premise["assert"])
+                .filter_map(|(_, attribute)| relation(attribute).ok())
+                .collect();
+            let sent = read.iter().any(|relation| names.sent(relation));
+            names.command(&read).filter(|_| sent)
+        })
+        .map(|(address, _)| address.clone())
+        .collect()
+}
+
+/// The words a rule's variables go by: a stored one says `~0`.
+#[derive(Default)]
+struct Variables {
+    held: BTreeMap<String, String>,
+    taken: BTreeSet<String>,
+}
+
+impl Variables {
+    fn name(&mut self, stored: &str, wanted: &str) -> String {
+        if stored == "this" {
+            return "?this".into();
+        }
+        if let Some(name) = self.held.get(stored) {
+            return format!("?{name}");
+        }
+        let wanted: String = match wanted {
+            "this" => "value".into(),
+            wanted => wanted.into(),
+        };
+        let mut name = wanted.clone();
+        let mut at = 2;
+        while !self.taken.insert(name.clone()) {
+            name = format!("{wanted}-{at}");
+            at += 1;
+        }
+        self.held.insert(stored.into(), name.clone());
+        format!("?{name}")
+    }
+
+    /// A variable that nothing else is.
+    fn fresh(&mut self, wanted: &str) -> String {
+        let at = self.held.len();
+        self.name(&format!("{wanted}/fresh-{at}"), wanted)
+    }
+
+    /// A stored term as text: a variable, `_`, or a constant.
+    fn term(&mut self, term: &Value, wanted: &str) -> Result<String, Kept> {
+        if let Some(variable) = term.get("?") {
+            return Ok(match variable["name"].as_str() {
+                Some(name) => self.name(name, wanted),
+                None => "_".into(),
+            });
+        }
+        constant(term)
+    }
+}
+
+/// `{"text:": "ready"}`, or the value by itself.
+fn constant(term: &Value) -> Result<String, Kept> {
+    let unreadable = || Kept::Unreadable {
+        found: term.to_string(),
+    };
+    let (kind, value) = match term.as_object() {
+        Some(typed) if typed.len() == 1 => typed
+            .iter()
+            .next()
+            .map(|(kind, value)| (kind.as_str(), value))
+            .ok_or_else(unreadable)?,
+        Some(_) => return Err(unreadable()),
+        None => ("", term),
+    };
+    match (kind.split(':').next().unwrap_or_default(), value) {
+        ("entity", Value::String(address)) => Ok(address.clone()),
+        ("text" | "", Value::String(text)) => Ok(quoted(text)),
+        ("boolean" | "", Value::Bool(value)) => Ok(value.to_string()),
+        ("natural" | "integer" | "", Value::Number(number)) => Ok(number.to_string()),
+        ("float", Value::Number(number)) => match number.is_f64() {
+            true => Ok(number.to_string()),
+            false => Ok(format!("{number}.0")),
+        },
+        _ => Err(unreadable()),
+    }
+}
+
+/// `text` between quotes, as the notation reads it back.
+fn quoted(text: &str) -> String {
+    format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""))
+}
+
+/// The last word of a relation, for a variable that holds its value.
+fn word(relation: &str) -> &str {
+    relation.rsplit(['/', '.']).next().unwrap_or(relation)
+}
+
+/// Where a stored attribute is read or written, ` :in :session`, or `none`
+/// where it does not say.
+fn layer(attribute: &Value, none: &str) -> Result<String, Kept> {
+    let layer = match &attribute["in"] {
+        Value::Null => return Ok(none.into()),
+        Value::String(name) => name.as_str(),
+        typed => typed["entity:"].as_str().ok_or_else(|| Kept::Unreadable {
+            found: typed.to_string(),
+        })?,
+    };
+    match layer {
+        "session:" => Ok(" :in :session".into()),
+        "control:" => Ok(" :in :channel".into()),
+        "memory:" => Ok(String::new()),
+        other => Err(Kept::NoCounterpart {
+            said: format!("the layer {other}"),
+        }),
+    }
+}
+
+fn claimed<'a>(names: &'a Names, relation: &str) -> Result<&'a Claim, Kept> {
+    names.claims.get(relation).ok_or_else(|| Kept::Missing {
+        name: relation.to_string(),
+    })
+}
+
+/// `rule`, which reads a command, as forms of 0.6.
+fn converted(address: &str, rule: &Rule, names: &Names) -> Result<String, Kept> {
+    let body = body(&rule.source);
+    let known = [
+        "when",
+        "unless",
+        "deduce",
+        "assert!",
+        "retract!",
+        "description",
+    ];
+    let unknown = match &body {
+        Value::Object(body) => body.keys().find(|key| !known.contains(&key.as_str())),
+        _ => {
+            return Err(Kept::Unreadable {
+                found: "a rule with no body".into(),
+            });
+        }
+    };
+    if let Some(unknown) = unknown {
+        return Err(Kept::Unreadable {
+            found: format!("a rule with {unknown}"),
+        });
+    }
+    let mut variables = Variables::default();
+    // What the rule writes gives the variables their names, then what it
+    // reads. A field that is written and never read is one that need not be
+    // given, and is not.
+    let mut bound = BTreeSet::new();
+    names_in(&body["when"], &mut bound);
+    for head in ["deduce", "assert!", "retract!"] {
+        for (name, attribute) in attributes(&body[head]) {
+            if bound.contains(name) {
+                variables.name(name, word(relation(attribute)?));
+            }
+        }
+    }
+    let mut when = Vec::new();
+    for premise in premises(&body, "when") {
+        when.extend(read(premise, names, &mut variables)?);
+    }
+    let mut text = String::new();
+    for (at, premise) in premises(&body, "unless").enumerate() {
+        when.push(match read(premise, names, &mut variables)?.as_slice() {
+            [form] => format!("(unless {form})"),
+            _ => {
+                let hash = address.rsplit(':').next().unwrap_or(address);
+                let hash: String = hash.to_lowercase().chars().take(8).collect();
+                let name = format!("rule-{hash}/met-{}", at + 1);
+                let (met, form) = together(&name, premise, names, &mut variables)?;
+                text += &met;
+                form
+            }
+        });
+    }
+    text += &described(rule.description.as_deref());
+    if let Some(head) = body.get("deduce") {
+        let mut forms = String::new();
+        for fact in facts(head, names, &mut variables)? {
+            forms += &format!("(rule (deduce {fact})\n  {})\n", when.join("\n  "));
+        }
+        return Ok(text + &forms);
+    }
+    let mut effects = String::new();
+    for (stored, word) in [("assert!", ":assert"), ("retract!", ":retract")] {
+        if let Some(head) = body.get(stored) {
+            let facts = facts(head, names, &mut variables)?;
+            // What a premise reads and the head only repeats is not written.
+            let changed: Vec<String> = facts
+                .iter()
+                .filter(|fact| {
+                    stored == "retract!" || !when.contains(&fact.replace(")", " :in _)"))
+                })
+                .cloned()
+                .collect();
+            let facts = match changed.is_empty() {
+                true => facts,
+                false => changed,
+            };
+            effects += &format!("\n  {word} #{{{}}}", facts.join("\n    "));
+        }
+    }
+    Ok(format!(
+        "{text}(induce {{:when #{{{}}}{effects}}})\n",
+        when.join("\n    ")
+    ))
+}
+
+/// The facts a head says, one for each of its attributes. A stored head
+/// names its variables as its fields.
+fn facts(head: &Value, names: &Names, variables: &mut Variables) -> Result<Vec<String>, Kept> {
+    let mut facts = Vec::new();
+    for (name, attribute) in attributes(head) {
+        if attribute["optional"] == true && !variables.held.contains_key(name) {
+            continue;
+        }
+        let relation = relation(attribute)?;
+        let claim = claimed(names, relation)?;
+        let mut value = variables.name(name, word(relation));
+        if claim.keyed {
+            let key = variables.name(&format!("{name}/key"), "key");
+            value = format!("{{{key} {value}}}");
+        }
+        facts.push(format!(
+            "(?this :{}{} {value}{})",
+            claim.short,
+            star(claim.keyed || many(attribute)),
+            layer(attribute, "")?
+        ));
+    }
+    Ok(facts)
+}
+
+/// A premise as forms: a command as one, a concept as one for each of its
+/// attributes, a formula as one.
+fn read(premise: &Value, names: &Names, variables: &mut Variables) -> Result<Vec<String>, Kept> {
+    let unreadable = || Kept::Unreadable {
+        found: premise.to_string(),
+    };
+    let none = Map::new();
+    let terms = premise["where"].as_object().unwrap_or(&none);
+    if let Some(formula) = premise["assert"].as_str() {
+        return Ok(vec![applied(formula, terms, variables)?]);
+    }
+    let concept = &premise["assert"];
+    let read: Vec<&str> = attributes(concept)
+        .map(|(_, attribute)| relation(attribute))
+        .collect::<Result<_, _>>()?;
+    if read.is_empty() {
+        return Err(unreadable());
+    }
+    let this = match terms.get("this") {
+        Some(term) => variables.term(term, "subject")?,
+        None => "_".into(),
+    };
+    // Several forms are of one subject only where it has a name.
+    let this = match this.as_str() {
+        "_" if read.len() > 1 && !read.iter().any(|relation| names.sent(relation)) => {
+            variables.fresh("subject")
+        }
+        _ => this,
+    };
+    if read.iter().any(|relation| names.sent(relation)) {
+        let (_, command) = names.command(&read).ok_or_else(unreadable)?;
+        let mut fields = Vec::new();
+        let mut there = Vec::new();
+        for (key, attribute) in attributes(concept) {
+            let label = command.label(relation(attribute)?).ok_or_else(unreadable)?;
+            let Some(term) = terms.get(key) else { continue };
+            let field = &command.fields[label];
+            let value = variables.term(term, label)?;
+            if value == "_" && !field.optional {
+                continue;
+            }
+            if !field.optional || !value.starts_with(['?', '_']) {
+                fields.push(format!(":{label} {value}"));
+                continue;
+            }
+            let optional = attribute["optional"] == true;
+            let value = match value.as_str() {
+                "_" if optional => continue,
+                "_" => variables.fresh(label),
+                _ => value,
+            };
+            fields.push(format!(":{label} (option {value})"));
+            // The rule asks that it be there.
+            if !optional {
+                there.push(format!("({} {value})", field.kind));
+            }
+        }
+        let record = match fields.is_empty() {
+            true => "_".into(),
+            false => format!("{{{}}}", fields.join(" ")),
+        };
+        let mut forms = vec![format!("({this} :{}! {record})", command.short)];
+        forms.extend(there);
+        return Ok(forms);
+    }
+    let mut forms = Vec::new();
+    for (key, attribute) in attributes(concept) {
+        let relation = relation(attribute)?;
+        let claim = claimed(names, relation)?;
+        let blank = Value::from(Map::from_iter([("?".to_string(), Value::from(Map::new()))]));
+        let term = terms.get(key).unwrap_or(&blank);
+        let optional = attribute["optional"] == true || concept["maybe"].get(key).is_some();
+        let value = match claim.keyed {
+            true => format!(
+                "{{{} {}}}",
+                variables.term(term.get("the").unwrap_or(&blank), "key")?,
+                variables.term(term.get("is").unwrap_or(&blank), word(relation))?
+            ),
+            false => variables.term(term, word(relation))?,
+        };
+        let value = match optional {
+            true if value == "_" => continue,
+            true => format!("(option {value})"),
+            false => value,
+        };
+        forms.push(format!(
+            "({this} :{}{} {value}{})",
+            claim.short,
+            star(claim.keyed || many(attribute)),
+            layer(attribute, " :in _")?
+        ));
+    }
+    Ok(forms)
+}
+
+/// An `unless` of several attributes of one subject: a record that holds
+/// where all of them do, and the form that says it does not. Written as a
+/// form for each, one of them would do.
+fn together(
+    name: &str,
+    premise: &Value,
+    names: &Names,
+    variables: &mut Variables,
+) -> Result<(String, String), Kept> {
+    let mut premise = premise.clone();
+    let this = match premise["where"].get("this") {
+        Some(term) => variables.term(term, "subject")?,
+        None => "_".into(),
+    };
+    let subject = variables.name(&format!("{name}/subject"), "held");
+    premise["where"]["this"] = serde_json::json!({"?": {"name": format!("{name}/subject")}});
+    let mut fields = BTreeMap::new();
+    for (key, attribute) in attributes(&premise["assert"]) {
+        let term = &premise["where"][key];
+        let claim = claimed(names, relation(attribute)?)?;
+        let value = match claim.keyed {
+            true => &term["is"],
+            false => term,
+        };
+        if value["?"]["name"].is_string() {
+            let variable = variables.term(value, word(relation(attribute)?))?;
+            let kind = match claim.keyed {
+                true => "any".into(),
+                false => claim.kind.clone(),
+            };
+            fields.insert(variable, kind);
+        }
+        if term["the"]["?"]["name"].is_string() {
+            fields.insert(variables.term(&term["the"], "key")?, "text".into());
+        }
+    }
+    let forms = read(&premise, names, variables)?;
+    let (kinds, held) = match fields.is_empty() {
+        true => (":met boolean".into(), ":met true".into()),
+        false => {
+            let kinds: Vec<String> = fields
+                .iter()
+                .map(|(name, kind)| format!(":{} {kind}", &name[1..]))
+                .collect();
+            let held: Vec<String> = fields
+                .keys()
+                .map(|name| format!(":{} {name}", &name[1..]))
+                .collect();
+            (kinds.join(" "), held.join(" "))
+        }
+    };
+    let met = format!(
+        "(concept :{name} :the xyz.tonk.{name} :as {{{kinds}}})\n\
+         (rule (deduce ({subject} :{name} {{{held}}}))\n  {})\n",
+        forms.join("\n  ")
+    );
+    // A rule can't take a record apart under `unless`: it is named first.
+    let record = variables.fresh("met");
+    Ok((
+        met,
+        format!("({record} = {{{held}}})\n    (unless ({this} :{name} {record}))"),
+    ))
+}
+
+/// The names of the variables in `term`.
+fn names_in(term: &Value, names: &mut BTreeSet<String>) {
+    match term {
+        Value::Object(fields) => {
+            if let Some(name) = fields.get("?").and_then(|held| held["name"].as_str()) {
+                names.insert(name.into());
+            }
+            fields.values().for_each(|field| names_in(field, names));
+        }
+        Value::Array(terms) => terms.iter().for_each(|term| names_in(term, names)),
+        _ => {}
+    }
+}
+
+/// The formulas of 0.5 whose answer is `is`. `math/sum` is `math-sum` now,
+/// and takes the same.
+const FORMULAS: [&str; 19] = [
+    "math/sum",
+    "math/difference",
+    "math/product",
+    "math/quotient",
+    "math/modulo",
+    "math/floor",
+    "math/round",
+    "math/truncate",
+    "text/concatenate",
+    "text/length",
+    "text/upper-case",
+    "text/lower-case",
+    "text/like",
+    "text/from",
+    "boolean/and",
+    "boolean/or",
+    "boolean/not",
+    "dialog/position",
+    "coalesce",
+];
+
+/// A formula or a comparison.
+fn applied(
+    formula: &str,
+    terms: &Map<String, Value>,
+    variables: &mut Variables,
+) -> Result<String, Kept> {
+    let term = |name: &str, variables: &mut Variables| match terms.get(name) {
+        Some(term) => variables.term(term, name),
+        None => Ok("_".into()),
+    };
+    match formula {
+        "==" => {
+            let this = term("this", variables)?;
+            return Ok(format!("({this} = {})", term("is", variables)?));
+        }
+        "<" | "<=" | ">" | ">=" => {
+            let of = term("of", variables)?;
+            return Ok(format!("({of} {formula} {})", term("with", variables)?));
+        }
+        _ => {}
+    }
+    if !FORMULAS.contains(&formula) {
+        return Err(Kept::NoCounterpart {
+            said: format!("the formula {formula}"),
+        });
+    }
+    let name = match formula {
+        "dialog/position" => "position".into(),
+        formula => formula.replace('/', "-"),
+    };
+    let mut given = Vec::new();
+    for key in terms.keys().filter(|key| *key != "is") {
+        given.push((key, term(key, variables)?));
+    }
+    let given = match given.as_slice() {
+        [(_, value)] => value.clone(),
+        many => {
+            let fields: Vec<String> = many
+                .iter()
+                .map(|(key, value)| format!(":{key} {value}"))
+                .collect();
+            format!("{{{}}}", fields.join(" "))
+        }
+    };
+    Ok(format!("({given} {name} {})", term("is", variables)?))
+}

@@ -1,0 +1,518 @@
+{
+ "attributes": {
+  "the:3C2cZU3JcbSwT5VyEDgoQHJaeEU3pmxscQw7qix3kxbA": {
+   "description": "D",
+   "id": "xyz.pets.bowl/owner",
+   "kind": "entity:",
+   "pick": "last:"
+  },
+  "the:3FuE6un5GQusyTRHXowSHFDxkMCaH6P9QdqzRwaX7XfY": {
+   "description": "D",
+   "id": "xyz.pets.bowl/meals",
+   "kind": "natural:",
+   "pick": "last:"
+  },
+  "the:4VjTmYWtR7dw42jizS5W66E4ZVKfp5jVmd3ZskCvqvv6": {
+   "description": "D",
+   "id": "xyz.pets.ban/who",
+   "kind": "entity:",
+   "pick": "last:"
+  },
+  "the:4YodBBJBzgJWVSGeAYmuns1ENuodTV5mZdaT8ky64zEC": {
+   "description": "D",
+   "id": "xyz.pets.ban/food",
+   "kind": "text:",
+   "pick": "last:"
+  },
+  "the:4cDyGwuGPzcDFD95QRqA9KBbh5KV6SEWpwSjRJRvyfNf": {
+   "description": "D",
+   "id": "xyz.pets.label/pet",
+   "kind": "entity:",
+   "pick": "last:"
+  },
+  "the:7MZN5NDmPruyKuDyyLHVNaM3DBTYrZq2vF9CcTk5wVFw": {
+   "description": "D",
+   "id": "xyz.pets.feed/bowl",
+   "kind": "entity:",
+   "pick": "last:"
+  },
+  "the:BPT8CTj3LCr9gSqx3mDZy2fCjBzAVUmYR6usHkohfukj": {
+   "description": "Its age",
+   "id": "xyz.pets.pet/age",
+   "kind": "natural:",
+   "pick": "last:"
+  },
+  "the:FaasdcZwk4rC1vhmLhLPM3aRmNoaBNVzZwcPCLYGfR8z": {
+   "description": "D",
+   "id": "xyz.pets.feed/food",
+   "kind": "text:",
+   "pick": "last:"
+  },
+  "the:GGS7hcp3AaVXAUKMUwAnwbmY75pLv7S1S9CEnNgqRuiy": {
+   "description": "Its name",
+   "id": "xyz.pets.pet/name",
+   "kind": "text:",
+   "pick": "last:"
+  },
+  "the:GTyakQbAyhwvh9sn1Y1svpSToYXCXqDf5Hu1wKNEpZBL": {
+   "description": "D",
+   "id": "xyz.pets.bowl/food",
+   "kind": "text:",
+   "pick": "last:"
+  },
+  "the:H6KK5eEaYWVPQuYppcRLkpHybpoCc2sgosDVMbWxCgdY": {
+   "description": "Its tags",
+   "id": "xyz.pets.pet/tag",
+   "kind": "text:",
+   "pick": "all:"
+  },
+  "the:RXR2DFSGHG8a4Z6LFtSUUoW2MkfRy42yM1Ac7FAQGin": {
+   "description": "D",
+   "id": "xyz.pets.label/tag",
+   "kind": "text:",
+   "pick": "last:"
+  },
+  "the:TtvWMWUBUf35XH14c5tNyJx2tZkxk2cyeHc8LhyRYoA": {
+   "description": "D",
+   "id": "xyz.pets.feed/note",
+   "kind": "text:",
+   "pick": "last:"
+  },
+  "the:oNBqFx32spvHswgaCiZu8Dgr82tnQaQmTq3Tve6aV44": {
+   "description": "D",
+   "id": "xyz.pets.bowl/note",
+   "kind": "text:",
+   "pick": "last:"
+  }
+ },
+ "cells": {},
+ "concepts": {
+  "concept:56exMkgxALYgLiVeWGawPUqR8ZfHoM629pKFBRt2s5fx": {
+   "command": false,
+   "description": "A pet",
+   "fields": {
+    "age": "the:BPT8CTj3LCr9gSqx3mDZy2fCjBzAVUmYR6usHkohfukj",
+    "name": "the:GGS7hcp3AaVXAUKMUwAnwbmY75pLv7S1S9CEnNgqRuiy"
+   },
+   "optional": [
+    "age"
+   ]
+  },
+  "concept:9KknmiLZ3KKatURn5eFUPSW6eor7qSThtg9zPZo4hELK": {
+   "command": false,
+   "description": null,
+   "fields": {
+    "tag": "the:H6KK5eEaYWVPQuYppcRLkpHybpoCc2sgosDVMbWxCgdY"
+   },
+   "optional": []
+  },
+  "concept:BuS37gLCDEiZagtegoHKAa19xBLPjfNuTe2iHEyLDZU1": {
+   "command": true,
+   "description": "Fill a bowl",
+   "fields": {
+    "bowl": "the:7MZN5NDmPruyKuDyyLHVNaM3DBTYrZq2vF9CcTk5wVFw",
+    "food": "the:FaasdcZwk4rC1vhmLhLPM3aRmNoaBNVzZwcPCLYGfR8z",
+    "note": "the:TtvWMWUBUf35XH14c5tNyJx2tZkxk2cyeHc8LhyRYoA"
+   },
+   "optional": [
+    "note"
+   ]
+  },
+  "concept:CSF7t35uLaQCQ9zBq3M1mUsesdghxKPZywxEdjPJsFCH": {
+   "command": false,
+   "description": null,
+   "fields": {
+    "food": "the:GTyakQbAyhwvh9sn1Y1svpSToYXCXqDf5Hu1wKNEpZBL",
+    "meals": "the:3FuE6un5GQusyTRHXowSHFDxkMCaH6P9QdqzRwaX7XfY",
+    "owner": "the:3C2cZU3JcbSwT5VyEDgoQHJaeEU3pmxscQw7qix3kxbA"
+   },
+   "optional": []
+  },
+  "concept:CnyEA6iADXKfFxsLHL4QBX1JwcBs8JYJMAFTyvgd5QqY": {
+   "command": true,
+   "description": null,
+   "fields": {
+    "pet": "the:4cDyGwuGPzcDFD95QRqA9KBbh5KV6SEWpwSjRJRvyfNf",
+    "tag": "the:RXR2DFSGHG8a4Z6LFtSUUoW2MkfRy42yM1Ac7FAQGin"
+   },
+   "optional": []
+  },
+  "concept:DnxUkYps9So6wnauLbMpq9ZXPryuzchzRymiHhBnvDCu": {
+   "command": false,
+   "description": null,
+   "fields": {
+    "text": "the:oNBqFx32spvHswgaCiZu8Dgr82tnQaQmTq3Tve6aV44"
+   },
+   "optional": []
+  },
+  "concept:FojPjXuj8ATxjrTLfabSKNg6YPcFjeLR7Ub3hgcXCg7g": {
+   "command": false,
+   "description": null,
+   "fields": {
+    "food": "the:4YodBBJBzgJWVSGeAYmuns1ENuodTV5mZdaT8ky64zEC",
+    "who": "the:4VjTmYWtR7dw42jizS5W66E4ZVKfp5jVmd3ZskCvqvv6"
+   },
+   "optional": []
+  }
+ },
+ "events": {},
+ "library": [],
+ "names": {
+  "ban": "concept:FojPjXuj8ATxjrTLfabSKNg6YPcFjeLR7Ub3hgcXCg7g",
+  "bowl": "concept:CSF7t35uLaQCQ9zBq3M1mUsesdghxKPZywxEdjPJsFCH",
+  "feed": "concept:BuS37gLCDEiZagtegoHKAa19xBLPjfNuTe2iHEyLDZU1",
+  "label": "concept:CnyEA6iADXKfFxsLHL4QBX1JwcBs8JYJMAFTyvgd5QqY",
+  "note": "concept:DnxUkYps9So6wnauLbMpq9ZXPryuzchzRymiHhBnvDCu",
+  "pet": "concept:56exMkgxALYgLiVeWGawPUqR8ZfHoM629pKFBRt2s5fx",
+  "tagged": "concept:9KknmiLZ3KKatURn5eFUPSW6eor7qSThtg9zPZo4hELK"
+ },
+ "rules": {
+  "rule:4RCnmF826SMFzSFZAiv4nEqFVFXL4eLYhuBXCWTBT8xA": {
+   "description": null,
+   "source": {
+    "format": 6,
+    "rule": {
+     "induce": {
+      "assert": {
+       "~1": {
+        "as": "text:",
+        "the": "xyz.pets.bowl/note"
+       }
+      }
+     },
+     "when": [
+      {
+       "assert": "coalesce",
+       "where": {
+        "fallback": {
+         "text:": "nothing said"
+        },
+        "is": {
+         "?": {
+          "name": "~1"
+         }
+        },
+        "source": {
+         "?": {
+          "name": "~0"
+         }
+        }
+       }
+      },
+      {
+       "assert": {
+        "with": {
+         "#0": {
+          "as": "text:",
+          "the": "xyz.pets.feed/food"
+         },
+         "#1": {
+          "as": "entity:",
+          "the": "xyz.pets.feed/bowl"
+         },
+         "#2": {
+          "as": "text:",
+          "optional": true,
+          "the": "xyz.pets.feed/note"
+         }
+        }
+       },
+       "where": {
+        "#0": {
+         "?": {}
+        },
+        "#1": {
+         "?": {
+          "name": "this"
+         }
+        },
+        "#2": {
+         "?": {
+          "name": "~0"
+         }
+        },
+        "this": {
+         "?": {}
+        }
+       }
+      }
+     ]
+    }
+   }
+  },
+  "rule:6iepKpn94FkvsusMrWyP6AADYTwNtxCfeio7Zx5eHqjg": {
+   "description": null,
+   "source": {
+    "format": 6,
+    "rule": {
+     "induce": {
+      "assert": {
+       "~0": {
+        "as": "text:",
+        "the": "xyz.pets.bowl/food"
+       },
+       "~2": {
+        "as": "natural:",
+        "the": "xyz.pets.bowl/meals"
+       },
+       "~3": {
+        "as": "entity:",
+        "the": "xyz.pets.bowl/owner"
+       }
+      }
+     },
+     "unless": [
+      {
+       "assert": {
+        "with": {
+         "#0": {
+          "as": "text:",
+          "the": "xyz.pets.ban/food"
+         },
+         "#1": {
+          "as": "entity:",
+          "the": "xyz.pets.ban/who"
+         }
+        }
+       },
+       "where": {
+        "#0": {
+         "?": {
+          "name": "~0"
+         }
+        },
+        "#1": {
+         "?": {
+          "name": "~3"
+         }
+        },
+        "this": {
+         "?": {}
+        }
+       }
+      }
+     ],
+     "when": [
+      {
+       "assert": {
+        "with": {
+         "#0": {
+          "as": "text:",
+          "the": "xyz.pets.feed/food"
+         },
+         "#1": {
+          "as": "entity:",
+          "the": "xyz.pets.feed/bowl"
+         }
+        }
+       },
+       "where": {
+        "#0": {
+         "?": {
+          "name": "~0"
+         }
+        },
+        "#1": {
+         "?": {
+          "name": "this"
+         }
+        },
+        "this": {
+         "?": {}
+        }
+       }
+      },
+      {
+       "assert": {
+        "with": {
+         "#0": {
+          "as": "text:",
+          "the": "xyz.pets.bowl/food"
+         },
+         "#1": {
+          "as": "entity:",
+          "the": "xyz.pets.bowl/owner"
+         },
+         "#2": {
+          "as": "natural:",
+          "the": "xyz.pets.bowl/meals"
+         }
+        }
+       },
+       "where": {
+        "#0": {
+         "?": {}
+        },
+        "#1": {
+         "?": {
+          "name": "~3"
+         }
+        },
+        "#2": {
+         "?": {
+          "name": "~1"
+         }
+        },
+        "this": {
+         "?": {
+          "name": "this"
+         }
+        }
+       }
+      },
+      {
+       "assert": "math/sum",
+       "where": {
+        "is": {
+         "?": {
+          "name": "~2",
+          "type": {
+           "type": {
+            "float": {},
+            "int": {},
+            "uint": {}
+           }
+          }
+         }
+        },
+        "of": {
+         "?": {
+          "name": "~1",
+          "type": {
+           "type": {
+            "float": {},
+            "int": {},
+            "uint": {}
+           }
+          }
+         }
+        },
+        "with": {
+         "natural:": 1
+        }
+       }
+      }
+     ]
+    }
+   }
+  },
+  "rule:AvxCaSmTQjb812n8cFsQwHujaxkFqkW8YNWWztKV3buq": {
+   "description": null,
+   "source": {
+    "format": 6,
+    "rule": {
+     "induce": {
+      "assert": {
+       "~0": {
+        "as": "text:",
+        "cardinality": "many",
+        "the": "xyz.pets.pet/tag"
+       }
+      }
+     },
+     "when": [
+      {
+       "assert": {
+        "with": {
+         "#0": {
+          "as": "text:",
+          "the": "xyz.pets.label/tag"
+         },
+         "#1": {
+          "as": "entity:",
+          "the": "xyz.pets.label/pet"
+         }
+        }
+       },
+       "where": {
+        "#0": {
+         "?": {
+          "name": "~0"
+         }
+        },
+        "#1": {
+         "?": {
+          "name": "this"
+         }
+        },
+        "this": {
+         "?": {}
+        }
+       }
+      }
+     ]
+    }
+   }
+  },
+  "rule:Fzip1YdMt8L4byv8ubw7BxWxg1t6JPBF35aWyBAF5NMb": {
+   "description": null,
+   "source": {
+    "format": 6,
+    "rule": {
+     "induce": {
+      "retract": {
+       "~0": {
+        "as": "text:",
+        "cardinality": "many",
+        "the": "xyz.pets.pet/tag"
+       }
+      }
+     },
+     "when": [
+      {
+       "assert": {
+        "with": {
+         "#0": {
+          "as": "text:",
+          "cardinality": "many",
+          "the": "xyz.pets.pet/tag"
+         }
+        }
+       },
+       "where": {
+        "#0": {
+         "?": {
+          "name": "~0"
+         }
+        },
+        "this": {
+         "?": {
+          "name": "this"
+         }
+        }
+       }
+      },
+      {
+       "assert": {
+        "with": {
+         "#0": {
+          "as": "text:",
+          "the": "xyz.pets.label/tag"
+         },
+         "#1": {
+          "as": "entity:",
+          "the": "xyz.pets.label/pet"
+         }
+        }
+       },
+       "where": {
+        "#0": {
+         "text:": "none"
+        },
+        "#1": {
+         "?": {
+          "name": "this"
+         }
+        },
+        "this": {
+         "?": {}
+        }
+       }
+      }
+     ]
+    }
+   }
+  }
+ },
+ "views": {}
+}
