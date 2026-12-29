@@ -1,12 +1,33 @@
 # From the YAML notation to Dialog 0.6's
 
-What each thing the old notation says becomes. Every pair of examples is run,
-the old one by tonk's command line tool (with `facts.yaml`) and the new one by dialog
-(`new.txt`). `moving.py` takes them out of this page. Both answer the same.
+What each thing the old notation says becomes. Every pair of examples is run by a
+test, and both answer the same.
 
-The new text is a list of forms, `(what …)`, each checked by itself. `;` starts
-a comment. A name starts with `:`, a variable with `?`, an entity is written as
-its address, `c:1`.
+## Before the first example
+
+**A text is a list of forms**, `(what …)`. `;` starts a comment. A variable starts with
+`?`, and `_` stands for one nobody needs. An entity is written as its address,
+`c:1`.
+
+**Names.** A concept has two, `(concept :person/name :the xyz.tonk.person/name …)`.
+The short one, `:person/name`, is what you write everywhere else. The one after
+`:the` is what its facts are stored under: keep the one your data has. Write
+the long one only where a concept is itself a value, as in a route:
+`:route/concept :xyz.tonk.tasks/console`.
+
+**Three words make rules.**
+
+| Word | For what | When it holds |
+|---|---|---|
+| `(rule (deduce …) …)` | a fact that follows from others. The old `rule!:` with `assert:` | as long as its premises do. Nothing is stored |
+| `(induce {:when … :assert …})` | a change. The old `rule!:` with `assert!:` or `retract!:` | once for each time its premises come to hold. It is stored |
+| `(view/html …)` | what to draw. The old `view!:` | as `deduce` |
+
+**Where a fact is.** Nothing written means the memory: stored, and synced to
+others. `:in :session` is this device until the page is closed: the site's path,
+what is open. `:in :channel` is one moment: a command, and its answer. `:in _`
+reads all of them. A fact read in another place than it was written is not found,
+and nothing says so.
 
 ## A concept
 
@@ -48,7 +69,7 @@ concept!: &person
 | `as: {[position]: entity}`, a list | `:as {position entity}` |
 | `pick: :all`, many values | nothing where it is declared. A star where it is used, `:person/tag*` |
 | `in: "session:"`, `in: "control:"` | nothing where it is declared. `:in :session`, `:in :channel` where it is used |
-| `this: tonk:person`, a concept with an address of its own | none: a concept is found by its full name, `:xyz.tonk/person` |
+| `this: tonk:person`, a concept with an address of its own | none: where a concept is a value, it is the name after `:the`, `:xyz.tonk/person` |
 
 ## Writing and removing facts
 
@@ -80,8 +101,8 @@ An entity without `this:` got an address from its content. Write the address.
 | `person: { this: p:1 }` | `(select (p:1 :tonk/person ?person))` |
 | `person: { name: "Ann" }` | `(select (?p :person/name "Ann"))` |
 
-A field read in the memory alone is what `(?p :person/name ?name)` says. The old
-one, with no `in:`, read every layer: that is `:in _`.
+The old concept with no `in:` read everywhere. `(?p :person/name ?name)` reads the
+memory alone.
 
 ## Many values, and a field that is a collection
 
@@ -122,12 +143,18 @@ widget!:
 (assert (w:1 :widget/part {"tail" "long"}))
 ```
 
-A collection is read a key at a time, `(?w :widget/part {?key ?value})`, where the
-old concept answered with one row for all of it.
+To read them:
 
-Without the star a second value replaces the first, for the reader and the writer
-both. **This is the easiest thing to lose in a move:** a rule that wrote `tag`
-under a concept with `pick: :all` needs the star too.
+```clojure
+(select (?n :note/tag* ?tag))
+(select (?w :widget/part {?key ?value}))
+```
+
+The first gives a row for each tag. Without the star, `(?n :note/tag ?tag)`, it gives
+one row, with one of them, and a write without it replaces them. **This is the
+easiest thing to lose in a move:** a rule that wrote `tag` under a concept with
+`pick: :all` needs the star too. The second gives a row for each key, where the
+old concept gave one for the whole collection.
 
 ## A command and the rule that answers it
 
@@ -265,6 +292,9 @@ view!:
   (?site :site/repo _ :in :session)
   (?todo :todo/ui {:html ?row}))
 ```
+
+Most handlers are shorter: `:onclick (:todo/complete! {:todo ?this})`, the command
+alone. The long form above is for one that also stops what the page would do.
 
 | Old | New |
 |---|---|

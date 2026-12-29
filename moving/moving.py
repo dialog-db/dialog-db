@@ -1,4 +1,5 @@
-"""Writes the examples of MOVING.md for both sides: moving.py OUT_DIR
+"""Writes the examples of MOVING.md for both sides: moving.py OUT_DIR. new.txt has
+them with facts and reads; facts.yaml has the facts of the old side.
 A pair is a ```yaml block and the ```clojure block after it. OUT_DIR gets old-N.yaml,
 one for each, and new.txt, a script of the checker (a branch for each pair)."""
 import os,re,sys
