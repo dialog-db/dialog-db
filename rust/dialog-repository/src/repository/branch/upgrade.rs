@@ -254,9 +254,10 @@ pub struct RulesUpgraded {
     pub undecodable: Vec<Entity>,
     /// Rule entities an earlier release stored whose body reads some
     /// attribute in a way no field does now: over a chain of relations, or
-    /// a keyed collection under `max`, `min` or `top`. Each is left as it
-    /// is, inert, with what keeps it from being rewritten, for the author
-    /// to write again.
+    /// a keyed collection under `max`, `min` or `top`. So is one whose head
+    /// names its layer by a variable, which 0.5.0 did not store whole. Each is
+    /// left as it is, inert, with what keeps it from being rewritten and what
+    /// to write in its place.
     pub unmapped: Vec<(Entity, Vec<Unmapped>)>,
     /// Rule entities whose body named an earlier release's loopback,
     /// `control:`, or a `control:<name>`, as a layer, in a head or a

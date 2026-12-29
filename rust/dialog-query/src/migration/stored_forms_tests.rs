@@ -110,8 +110,8 @@ enum Left {
     /// its own documentation says one for each key. A head that picks is
     /// carried without the pick, since it concluded every value.
     Pick(&'static str),
-    /// 0.5.0 wrote the variable a head names its layer by under a name the
-    /// body does not bind, and concluded without the layer.
+    /// 0.5.0 wrote the variable a head names its layer by under a name no
+    /// premise binds, and concluded without the layer.
     HeadLayer,
     /// A variable a field binds that is said to be missing at times, which a
     /// head that needs a value is refused for.
@@ -163,8 +163,10 @@ fn it_reads_every_form_0_5_stores_as_the_rule_written_today() -> Result<()> {
                 ensure!(picked, "{form}: {why:?}");
                 kept += 1;
             }
-            (Read::Undecodable(why), Some(Left::HeadLayer)) => {
-                ensure!(why.contains("bindings l are not bound"), "{form}: {why}");
+            (Read::Unmapped(why), Some(Left::HeadLayer)) => {
+                let lost =
+                    matches!(why.as_slice(), [Unmapped::Layer { variable }] if variable == "l");
+                ensure!(lost, "{form}: {why:?}");
                 kept += 1;
             }
             (Read::Undecodable(why), Some(Left::Maybe)) => {

@@ -236,6 +236,36 @@ async fn carried<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Re
     Ok(())
 }
 
+/// A carried rule goes on reading every layer, as 0.5.0 read it, with nothing
+/// for its author to do: what is only in the session, a relation's value or an
+/// entry, is found as what is stored is. The notation's own reads of
+/// `:memory` alone do not change that.
+async fn every_layer<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
+    let repo = test_repo(session, peer).await;
+    let branch = repo.branch("main").open().perform(session).await?;
+    commit(&branch, session, &[("x/v", "id:alice", "one")]).await?;
+    arrive(&branch, session, stored(&[CONCLUDES, READS])?).await?;
+    let upgraded = upgrade(&branch, session).await?;
+    assert_eq!(upgraded.reinstalled.len(), 2, "{upgraded:?}");
+    let none: [Vec<String>; 2] = Default::default();
+    assert_eq!(answers(&branch, session).await?, none);
+
+    // The key of alice's entry, and an entry of bob's, in the session alone.
+    let mut held = Changes::new();
+    for (the, of, is) in [("x/k", "id:alice", "c"), ("k.d/own", "id:bob", "held")] {
+        let is = Value::String(is.into());
+        held.associate(the.parse()?, of.parse()?, is, Cardinality::Many);
+    }
+    branch.overlay().apply(held)?;
+    let [entries, values] = answers(&branch, session).await?;
+    assert_eq!(
+        (entries.len(), values.len()),
+        (2, 2),
+        "{entries:?} {values:?}"
+    );
+    Ok(())
+}
+
 /// What `dialog.rule/error` says of the rule stored first.
 async fn said<S: PeerSpace>(branch: &Branch, session: &Peer<S, Session>) -> Result<Vec<String>> {
     let read = json!({
@@ -266,10 +296,25 @@ async fn left<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Resul
     let chain = Unmapped::Chain {
         relations: vec!["x/a".into(), "x/b".into()],
     };
+    let layer = Unmapped::Layer {
+        variable: "l".into(),
+    };
     for (body, unmapped, why) in [
-        (READS_MAX, Some(pick), "k.d/[symbol] is read under `max`"),
-        (READS_CHAIN, Some(chain), "a chain of relations: x/a, x/b"),
-        (CONCLUDES_IN, None, "Required bindings l are not bound"),
+        (
+            READS_MAX,
+            Some(pick),
+            "`k.d/[symbol]` is read under `max`, and a collection has no pick: read every entry, and write `(max ?v)` in the head",
+        ),
+        (
+            READS_CHAIN,
+            Some(chain),
+            "`x/a`, `x/b` are read as one, the first that has a value: write a rule for each",
+        ),
+        (
+            CONCLUDES_IN,
+            Some(layer),
+            "the head names its layer by `?l`, and which premise binds that was not stored: write the rule again as it was",
+        ),
         (
             MAYBE,
             None,
@@ -318,6 +363,7 @@ async fn left<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Resul
 async fn it_carries_the_rules_of_a_keyed_collection_on_a_volatile_branch() -> Result<()> {
     let (session, peer) = test_session_with_peer().await;
     carried(&session, &peer).await?;
+    every_layer(&session, &peer).await?;
     left(&session, &peer).await
 }
 
@@ -330,5 +376,6 @@ async fn it_carries_the_rules_of_a_keyed_collection_on_a_filesystem_branch() -> 
     let root = tempfile::tempdir()?;
     let (session, peer) = filesystem_session_with_peer(root.path()).await?;
     carried(&session, &peer).await?;
+    every_layer(&session, &peer).await?;
     left(&session, &peer).await
 }

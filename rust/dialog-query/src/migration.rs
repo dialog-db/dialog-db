@@ -606,15 +606,40 @@ pub enum Unmapped {
         /// named as in [`Pick`](Self::Pick).
         relations: Vec<String>,
     },
+    /// The head names its layer by a variable no premise binds: 0.3.0 to
+    /// 0.5.0 stored the premises with their variables renamed and the layer's
+    /// not, so which of them it was is lost.
+    Layer {
+        /// The variable, as its author wrote it.
+        variable: String,
+    },
 }
 
+/// What was read, or lost, and what to write in its place.
 impl Display for Unmapped {
     fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult {
         match self {
-            Unmapped::Pick { the, pick } => write!(f, "{the} is read under `{pick}`"),
-            Unmapped::Chain { relations } => {
-                write!(f, "a chain of relations: {}", relations.join(", "))
-            }
+            Unmapped::Pick { the, pick } if pick == "max" || pick == "min" => write!(
+                f,
+                "`{the}` is read under `{pick}`, and a collection has no pick: read every entry, \
+                 and write `({pick} ?v)` in the head for one of them all"
+            ),
+            Unmapped::Pick { the, pick } => write!(
+                f,
+                "`{the}` is read under `{pick}`, which nothing is now: read every value, give \
+                 each a rank, and write `(max ?rank)` in the head"
+            ),
+            Unmapped::Chain { relations } => write!(
+                f,
+                "`{}` are read as one, the first that has a value: write a rule for each, a \
+                 later one `unless` an earlier has a value",
+                relations.join("`, `")
+            ),
+            Unmapped::Layer { variable } => write!(
+                f,
+                "the head names its layer by `?{variable}`, and which premise binds that was \
+                 not stored: write the rule again as it was, where a premise binds it"
+            ),
         }
     }
 }
@@ -628,7 +653,8 @@ pub enum Rewritten {
     /// stood for, `last` by one and `all` by many, and a ranked pick by
     /// cardinality many and the aggregate of its name.
     Rewritten(Vec<u8>),
-    /// The body reads some attribute in a way no cardinality reproduces.
+    /// The body reads some attribute in a way no field does, or its head
+    /// names a layer whose variable was not stored whole.
     /// It is left as it is, and stays inert.
     Unmapped(Vec<Unmapped>),
 }
@@ -655,6 +681,9 @@ pub fn rewrite_body(bytes: &[u8]) -> Result<Rewritten, String> {
             changed |= rewrite(part, is_head(key), &mut unmapped);
         }
     }
+    if let Ipld::Map(body) = &mut body {
+        unmapped.extend(unbound_layers(rule_of(body)));
+    }
     if !unmapped.is_empty() {
         return Ok(Rewritten::Unmapped(unmapped));
     }
@@ -676,6 +705,56 @@ fn rule_of(body: &mut BTreeMap<String, Ipld>) -> &mut BTreeMap<String, Ipld> {
         Some(Ipld::Map(rule)) => rule,
         _ => unreachable!("matched above"),
     }
+}
+
+/// The variables the head of `rule` names a layer by that no premise names.
+fn unbound_layers(rule: &BTreeMap<String, Ipld>) -> Vec<Unmapped> {
+    fn variable(term: &Ipld) -> Option<&String> {
+        let Ipld::Map(term) = term else { return None };
+        match term.get("?") {
+            Some(Ipld::Map(variable)) => match variable.get("name") {
+                Some(Ipld::String(name)) => Some(name),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+    fn named<'a>(node: &'a Ipld, names: &mut Vec<&'a String>) {
+        names.extend(variable(node));
+        match node {
+            // A field of the concept a premise reads: the variable it names
+            // its layer by is the concept's own, bound under `where`.
+            Ipld::Map(map) if is_attribute(map) && !map.contains_key("of") => {}
+            Ipld::Map(map) => map.values().for_each(|part| named(part, names)),
+            Ipld::List(parts) => parts.iter().for_each(|part| named(part, names)),
+            _ => {}
+        }
+    }
+    fn layers<'a>(node: &'a Ipld, names: &mut Vec<&'a String>) {
+        match node {
+            Ipld::Map(map) if is_attribute(map) => {
+                names.extend(map.get("in").and_then(variable));
+            }
+            Ipld::Map(map) => map.values().for_each(|part| layers(part, names)),
+            Ipld::List(parts) => parts.iter().for_each(|part| layers(part, names)),
+            _ => {}
+        }
+    }
+    let (mut bound, mut asked) = (Vec::new(), Vec::new());
+    for (key, part) in rule {
+        if is_head(key) {
+            layers(part, &mut asked);
+        } else {
+            named(part, &mut bound);
+        }
+    }
+    asked.sort();
+    asked.dedup();
+    let lost = asked.into_iter().filter(|name| !bound.contains(name));
+    lost.map(|variable| Unmapped::Layer {
+        variable: variable.clone(),
+    })
+    .collect()
 }
 
 /// Whether what a rule holds under `key` is its head, and no premise.
