@@ -29,7 +29,8 @@ What this changes for you:
   of its box, take `rule.rule`. `Shaped::stored` holds the same.
 - A definition says a type once. A write of a variable that a fact of the rule
   gives its type does not say the type again, so the two spellings are one
-  definition. A `distinct` in a write is always picked by `claim-one`.
+  definition. An effect's write still says a type of numbers, since it finds what
+  is stored by it. A `distinct` in a write is always picked by `claim-one`.
 
 Compatibility and migration: nothing stored changes, since no rule is named by its
 definition yet.

@@ -1119,6 +1119,27 @@ fn it_says_the_type_a_fact_gives_once() {
     );
 }
 
+/// An effect's write says its type of numbers though a fact gives it, since that
+/// is what the write reads its relation through: a retraction of an `integer`
+/// finds a stored `4.3`. Any other type it says once.
+#[dialog_common::test]
+fn it_says_the_number_type_of_an_effect_s_write() {
+    let canonical = |kind: &str, writes: &str, written: &str| {
+        let rule = value(&format!(
+            "(induce {{:when #{{(memory: dialog/claim-one {{:the :a/b :of ?0 :is ({kind} ?1)}})}} \
+             :{writes} #{{(memory: dialog/claim-one {{:the :c/d :of ?0 :is {written}}})}}}})"
+        ));
+        let definition = Definition::read(&rule).expect("a definition");
+        definition.canonical().expect("a canonical value")
+    };
+    for writes in ["assert", "retract"] {
+        let said = |kind: &str| canonical(kind, writes, &format!("({kind} ?1)"));
+        assert_ne!(said("integer"), canonical("integer", writes, "?1"));
+        assert_ne!(said("float"), canonical("float", writes, "?1"));
+        assert_eq!(said("text"), canonical("text", writes, "?1"));
+    }
+}
+
 /// A `distinct` writes one set whichever way the write says to pick, so it is one
 /// definition, and says `claim-one`, as a relation with no star does. A value
 /// picked by itself is one definition too.
@@ -2118,7 +2139,7 @@ fn it_gives_random_rules_the_names_it_gave() {
         [
             (
                 1_666,
-                "52266d4afcfa623803dc21e07e946cc045d6cd7b417c95228119dd4a4eec10a9".into()
+                "5673d56d4e6a95fb11266515b8fd8ba90e65cfe1f54eaac6c0df2bcf63e70792".into()
             ),
             (
                 872,
@@ -2139,7 +2160,7 @@ fn it_gives_random_rules_the_names_it_gave() {
         [
             (
                 2_070,
-                "5a2d9ad3e65044af09fcc9dd582c5f8e252766d903b8e70d6ea9a4b218e31765".into()
+                "dc4dae54863f86559ed3ba1a96ffa85d5fcfc173ab23f1bb22846b77ed084956".into()
             ),
             (
                 1_077,

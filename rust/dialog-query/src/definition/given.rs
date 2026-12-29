@@ -9,14 +9,15 @@ use super::{Fold, Formula, Kind, Member, Pick, Premise, Shape, Term, Write, Writ
 use crate::corpus::Value;
 use std::collections::BTreeMap;
 
-/// Takes each out of a rule of `when` and `writes`.
-pub(super) fn once_said(when: &mut [Member], writes: &mut [&mut Vec<Write>]) {
+/// Takes each out of a rule of `when` and `writes`, which is an `effect` or a
+/// deduction.
+pub(super) fn once_said(when: &mut [Member], writes: &mut [&mut Vec<Write>], effect: bool) {
     for member in when.iter_mut() {
         if let Premise::Formula(formula) = premise_of(member) {
             bare(formula);
         }
     }
-    untyped(when, writes);
+    untyped(when, writes, effect);
 }
 
 /// Takes the one input of `formula` out of the record that names its cell:
@@ -49,7 +50,11 @@ fn bare(formula: &mut Formula) {
 /// facts which must hold give the same type. It says no more there:
 /// `(natural ?0)` written of a `?0` that is read as a `natural` is `?0`. A
 /// variable that two facts give two types keeps the one its write says.
-fn untyped(when: &mut [Member], writes: &mut [&mut Vec<Write>]) {
+///
+/// An effect's write keeps a type of numbers, given or not. It is what the
+/// write reads its relation through: a retraction of `(integer 4)` finds a
+/// stored `4.3`, and one of `4` does not.
+fn untyped(when: &mut [Member], writes: &mut [&mut Vec<Write>], effect: bool) {
     let mut given: BTreeMap<String, Option<Kind>> = BTreeMap::new();
     for member in when {
         let Member::Holds(premise @ Premise::Fact(_)) = member else {
@@ -93,7 +98,8 @@ fn untyped(when: &mut [Member], writes: &mut [&mut Vec<Write>]) {
         };
         terms_of(is, false, &mut |term, _| {
             if let Term::Variable { name, kind } = term
-                && kind.is_some()
+                && let Some(said) = kind
+                && !(effect && matches!(said, Kind::Type(said) if said.is_number()))
                 && given.get(name.as_str()) == Some(&*kind)
             {
                 *kind = None;
