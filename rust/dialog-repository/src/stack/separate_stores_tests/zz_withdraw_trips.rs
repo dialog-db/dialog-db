@@ -32,12 +32,13 @@ async fn trips(facts: usize, rules: usize, off: bool, early: bool, at: u64) -> R
     for at in 0..rules {
         rule(at)?.assert(&mut changes);
     }
-    LayerDeclaration::new(notes(), LayerType::Branch).assert(&mut changes);
     a.commit(changes).await?;
+    let (in_layer, written) = many("a");
+    a.commit(in_layer).await?;
+    let mut effect = Changes::new();
+    seen_note()?.assert(&mut effect);
+    arrive(a.stack.primary(), &a.operator, effect).await?;
     a.stack.repoint(&a.operator).await?;
-    let mut noted_in_layer = Changes::new();
-    seen_note()?.assert(&mut noted_in_layer);
-    a.commit(noted_in_layer.into_layer(notes())).await?;
     a.sync(Download::MinimalRanges).await?;
     b.pull().await?;
     // The mark is set where every layer reads, and what comes after it waits.
@@ -47,7 +48,12 @@ async fn trips(facts: usize, rules: usize, off: bool, early: bool, at: u64) -> R
     a.sync(Download::MinimalRanges).await?;
     b.pull().await?;
 
-    let failing = Failing::new(b.operator.clone());
+    // The counting answers a node read by itself, so what is away stands around it.
+    let counting = Counting::new(b.operator.clone());
+    let env = Failing::new(counting.clone());
+    let failing = env.clone();
+    let own = b.stack.pointed(&notes()).expect("the layer of b");
+    failing.fault(Blake3Hash::from(*own.tree.hash()), Fault::Away);
     let at = a.stack.pointed(&notes()).expect("the layer");
     let blocks = reachable_blocks(&a.operator, a.stack.primary().of(), [Blake3Hash::from(*at.tree.hash())]).await?;
     for block in blocks {
@@ -55,20 +61,22 @@ async fn trips(facts: usize, rules: usize, off: bool, early: bool, at: u64) -> R
     }
     // What is held in memory would answer for a layer that is away.
     crate::HeldCaches::of(&b.operator).clear();
-    let env = Counting::new(failing.clone());
     let branch = b.repository.branch("main").open().perform(&env).await?;
     let stack = branch.stack().perform(&env).await?;
+    // The effect is asked for while its layer is away, so it waits.
+    stack.transaction().assert(ping(&written[1])).commit().publish().perform(&env).await?;
+    assert!(failing.failed() > 0, "the layer was tried");
+    crate::HeldCaches::of(&b.operator).clear();
     let mut changes = Changes::new();
     rule(rules / 2)?.retract(&mut changes);
     WITHDREW_OFF.store(off, Ordering::SeqCst);
     WITHDREW_EARLY.store(early, Ordering::SeqCst);
     let ran = WITHDREW_RAN.load(Ordering::SeqCst);
     let work = stack.transaction().assert(changes).commit().publish().perform(&env);
-    let (done, rounds) = env.rounds(Order::Together, work).await;
+    let (done, rounds) = counting.rounds(Order::Together, work).await;
     WITHDREW_OFF.store(false, Ordering::SeqCst);
     WITHDREW_EARLY.store(false, Ordering::SeqCst);
     done?;
-    assert!(failing.failed() > 0, "the layer was tried");
     assert!(WITHDREW_RAN.load(Ordering::SeqCst) > ran, "a rule waits as this one is taken back");
     Ok((rounds, failing.failed()))
 }
