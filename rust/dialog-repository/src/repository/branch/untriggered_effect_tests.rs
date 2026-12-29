@@ -269,3 +269,155 @@ async fn it_saves_an_effect_in_no_more_round_trips_than_a_fact() -> Result<()> {
     }
     Ok(())
 }
+
+fn copy_layer(at: usize, on: &str) -> Result<InductiveRule> {
+    let var = |name: &str| json!({ "?": { "name": name } });
+    let seen = json!({ "with": { "seen": { "the": format!("log.effect/n{at}"), "as": "text:", "in":"memory:log0" } } });
+    let rule: InductiveRule = serde_json::from_value(json!({
+        "assert!": &seen,
+        "when": [{
+            "assert": { "with": { "done": { "the": on, "as": "text:" } } },
+            "where": { "this": var("this"), "done": var("seen") }
+        }],
+        "unless": [{
+            "assert": seen,
+            "where": { "this": var("this"), "seen": var("seen") }
+        }]
+    }))?;
+    Ok(rule.labeled(Label {
+        trigger: Some(on.into()),
+    })?)
+}
+
+/// A branch of `holds` on a replica that held none of its tree when it
+/// pulled it, and the env the pull was counted in.
+async fn cold_layer<S: PeerSpace>(
+    holds: Holds,
+    layers: usize,
+    (session, peer): (Peer<S, Session>, Peer<S>),
+) -> Result<(Branch, Counting<Peer<S, Session>>)> {
+    let seed = Seed::new(1313);
+    let _entropy: entropy::Seeded = seed.entropy();
+    let (operator, profile) = seed.session_with_peer().await;
+    let repository = profile
+        .space(seed.name("untriggered"))
+        .create()
+        .with_credential(seed.signer("space").await?)
+        .perform(&operator)
+        .await?;
+    let location = Location::new(Directory::Temp, unique_name("untriggered"));
+    let site = FileSystem::open(&location).await?;
+    repository
+        .did()
+        .credential()
+        .key("self")
+        .save(dialog_credentials::Credential::Signer(
+            repository.credential().clone(),
+        ))
+        .perform(&site)
+        .await?;
+    let address = SiteAddress::Fs(FsAddress::new(location));
+    let remote = connect("origin", address.clone(), repository.did(), &operator).await?;
+    let upstream = repository.branch("main").open().perform(&operator).await?;
+    let served = remote.branch("main").open().perform(&operator).await?;
+    upstream.set_upstream(served).perform(&operator).await?;
+    let facts = (0..500)
+        .map(|at| text("plain/name", &format!("id:{at}"), &format!("{at:0>400}")))
+        .collect::<Result<Changes>>()?;
+    let mut held = upstream.transaction().integrate(facts);
+    for at in 0..layers {
+        held = held.assert(crate::LayerDeclaration::new(
+            format!("memory:log{at}").parse()?,
+            crate::LayerType::Branch,
+        ));
+    }
+    let (count, trigger): (usize, fn(usize) -> String) = match holds {
+        Holds::OneTrigger(count) => (count, |_| "cmd.effect/n0".into()),
+        Holds::OwnTriggers(count) => (count, |at| format!("cmd.effect/n{at}")),
+    };
+
+    held.commit().publish().perform(&operator).await?;
+    upstream.refresh(&operator).await?;
+    for at in 0..count {
+        upstream
+            .stack()
+            .perform(&operator)
+            .await?
+            .assert(copy_layer(at, &trigger(at))?)
+            .perform(&operator)
+            .await?;
+        upstream.refresh(&operator).await?;
+    }
+    upstream.push().perform(&operator).await?.context("push")?;
+
+    peer.access()
+        .save(
+            repository
+                .access()
+                .claim(&repository)
+                .delegate(peer.did())
+                .perform(&operator)
+                .await?,
+        )
+        .perform(&session)
+        .await?;
+    let replica = peer
+        .space(unique_name("replica"))
+        .open()
+        .perform(&session)
+        .await?;
+    let origin = connect("origin", address, repository.did(), &session).await?;
+    let branch = replica.branch("main").open().perform(&session).await?;
+    let tracked = origin.branch("main").open().perform(&session).await?;
+    branch.set_upstream(tracked).perform(&session).await?;
+    let env = Counting::new(session);
+    branch
+        .pull(Download::MinimalRanges)
+        .perform(&env)
+        .await?
+        .context("the replica adopts the head")?;
+    Ok((branch, env))
+}
+#[dialog_common::test]
+async fn zz_cold_branch() -> Result<()> {
+    for n in [1, 3] {
+        for count in [0, 1, 3] {
+            for order in Order::ALL {
+                let (branch, env) =
+                    cold_layer(Holds::OneTrigger(count), n, test_session_with_peer().await).await?;
+                let save = branch
+                    .transaction()
+                    .integrate(
+                        [text("cmd.effect/n0", "id:first", "ours")?]
+                            .into_iter()
+                            .collect::<Changes>(),
+                    )
+                    .commit()
+                    .publish();
+                let (result, a) = env.rounds(order, save.perform(&env)).await;
+                result?;
+                branch.refresh(&env).await?;
+                let next = async {
+                    let stack = branch.stack().perform(&env).await?;
+                    stack
+                        .assert(
+                            [text("plain/name", "id:next", "later")?]
+                                .into_iter()
+                                .collect::<Changes>(),
+                        )
+                        .perform(&env)
+                        .await?;
+                    Ok::<_, anyhow::Error>(())
+                };
+                let (result, b) = env.rounds(order, next).await;
+                result?;
+                println!(
+                    "COLD layers {n} effects {count} {order:?} branch {} stack {}",
+                    a.len(),
+                    b.len()
+                );
+            }
+        }
+    }
+    Ok(())
+}
