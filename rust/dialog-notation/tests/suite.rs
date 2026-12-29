@@ -350,6 +350,8 @@ mod number_meet;
 mod number_verdicts;
 #[path = "numbers.rs"]
 mod numbers;
+#[path = "numbers_as_written.rs"]
+mod numbers_as_written;
 #[path = "older_reports.rs"]
 mod older_reports;
 #[path = "one_answer.rs"]
@@ -370,10 +372,14 @@ mod optional_claim;
 mod optional_layer;
 #[path = "optional_layer_live.rs"]
 mod optional_layer_live;
+#[path = "optional_lists.rs"]
+mod optional_lists;
 #[path = "optional_reads.rs"]
 mod optional_reads;
 #[path = "optional_through_concept.rs"]
 mod optional_through_concept;
+#[path = "optional_two_types.rs"]
+mod optional_two_types;
 #[path = "optional_written.rs"]
 mod optional_written;
 #[path = "own_name.rs"]
@@ -551,6 +557,8 @@ mod typed_blanks;
 mod typed_constants;
 #[path = "typed_listings.rs"]
 mod typed_listings;
+#[path = "typed_numbers.rs"]
+mod typed_numbers;
 #[path = "uninstall.rs"]
 mod uninstall;
 #[path = "unless_any_key.rs"]

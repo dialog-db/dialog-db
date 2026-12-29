@@ -652,6 +652,7 @@ async fn it_costs_nothing_beside_an_effect_that_waits() -> Result<()> {
 
 #[tokio::test(start_paused = true)]
 async fn it_fires_an_effect_that_waited_beside_the_commits_own_reads() -> Result<()> {
+    let _alone = crate::ALONE.lock().await;
     for ahead in [true, false] {
         // Opening the layer takes two, and the write one. The firing reads
         // the rules and then its rows, and the write is read beside them: one

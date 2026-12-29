@@ -299,3 +299,139 @@ async fn it_leaves_the_relation_where_few_rows_came_with_its_index() -> anyhow::
     }
     Ok(())
 }
+
+/// The name numbered `at`. Some are too long for an index to hold whole, and
+/// alike as far as it holds them.
+fn named(at: u64) -> String {
+    match at % 50 {
+        7 | 8 => format!("{}{at}", "long ".repeat(1_000)),
+        _ => format!("name {at}"),
+    }
+}
+
+/// A recursion looks up the value of each row it derives in a read of its own.
+/// The relation is held and the leaves of the values are not, and as the query
+/// waits for nothing, what is asked for ahead never comes. The relation is read
+/// whole a few times then, and not for each row: twice the rows are not four
+/// times the facts. The rows are those of a replica that holds everything,
+/// where some cells hold two claims of which one wins.
+#[dialog_common::test]
+async fn it_reads_a_held_relation_whole_a_few_times_for_any_number_of_rows() -> anyhow::Result<()> {
+    let (operator, profile) = test_session_with_peer().await;
+    for rows in [750, 1_500u64] {
+        let repo = test_repo(&operator, &profile).await;
+        let branch = repo.branch("main").open().perform(&operator).await?;
+        let (size, name) = (the!("item/size"), the!("item/name"));
+        let mut claims = branch.transaction();
+        for at in 0..rows {
+            let entity: Entity = format!("item:{}", at * 7_919 % rows).parse()?;
+            for at in [at, at + 1]
+                .into_iter()
+                .take(if at % 10 == 0 { 2 } else { 1 })
+            {
+                claims = claims.assert(size.clone().of(entity.clone()).is(at));
+                claims = claims.assert(name.clone().of(entity.clone()).is(named(at)));
+            }
+        }
+        claims.commit().publish().perform(&operator).await?;
+
+        for (the, numbers) in [(size, true), (name, false)] {
+            let whole = Selector::new().the(the.clone().into());
+            let held = TestEnv::new(&branch, &operator, RuleRegistry::new());
+            let env =
+                TestEnv::new(&branch, &operator, RuleRegistry::new()).holding_only(vec![whole]);
+            let premise = AttributeQuery::new(
+                Term::from(the.clone()),
+                Term::<Entity>::var("item"),
+                Term::<Any>::var("is"),
+                Term::blank(),
+                Some(Cardinality::One),
+            );
+            let mut scope = Environment::new();
+            scope.add("is");
+            let premises = vec![Premise::Assert(Proposition::Attribute(Box::new(premise)))];
+            let plan = Planner::from(premises).plan(&scope)?;
+            let read = async |env: &TestEnv<'_>, at: u64| {
+                let is = match numbers {
+                    true => number(at),
+                    false => Value::String(named(at)),
+                };
+                let mut given = Match::new();
+                given.bind(&Term::<Any>::var("is"), is)?;
+                let found = Selection::try_vec(plan.clone().evaluate(given.seed(), env)).await?;
+                let mut items = Vec::new();
+                for row in &found {
+                    let item = row.lookup(&Term::<Any>::var("item"))?.content()?;
+                    items.push(Entity::try_from(item)?);
+                }
+                Ok::<_, anyhow::Error>(items)
+            };
+            let mut answers = 0;
+            for at in 0..rows {
+                let found = read(&env, at).await?;
+                assert_eq!(found, read(&held, at).await?, "{the} {at} of {rows}");
+                answers += found.len() as u64;
+            }
+            assert!(answers > rows * 9 / 10, "{the}: {answers} of {rows}");
+            // The few whole reads, and for each row the claims of its value
+            // and those of their cells.
+            let streamed = env.streamed() as u64;
+            assert!(
+                streamed <= 10 * rows,
+                "{the}, {rows} rows: {streamed} facts"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Many rows that each look a value up in a relation that is held have its facts
+/// put in order for them where their values are not, and not where they are:
+/// two rows do not read thousands of facts then.
+#[dialog_common::test]
+async fn it_puts_a_held_relation_in_order_only_where_that_spares_a_wait() -> anyhow::Result<()> {
+    let (operator, profile) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &profile).await;
+    let branch = repo.branch("main").open().perform(&operator).await?;
+    let name = the!("item/name");
+    let mut claims = branch.transaction();
+    for at in 0..SIZE {
+        let entity: Entity = format!("item:{at}").parse()?;
+        claims = claims.assert(name.clone().of(entity).is(format!("name {at}")));
+    }
+    claims.commit().publish().perform(&operator).await?;
+    let whole = Selector::new().the(name.clone().into());
+    let values = ["name 7", "name 4000"].map(|value| Value::String(value.into()));
+    let looked_up = values.clone().map(|value| whole.clone().is(value));
+    let [first, second] = looked_up;
+    for (held, ordered) in [
+        (vec![whole.clone()], true),
+        (vec![whole.clone(), first.clone()], true),
+        (vec![whole, first, second], false),
+    ] {
+        let env = TestEnv::new(&branch, &operator, RuleRegistry::new()).holding_only(held);
+        let premise = AttributeQuery::new(
+            Term::from(name.clone()),
+            Term::<Entity>::var("item"),
+            Term::<Any>::var("is"),
+            Term::blank(),
+            Some(Cardinality::One),
+        );
+        let mut scope = Environment::new();
+        scope.add("is");
+        let premises = vec![Premise::Assert(Proposition::Attribute(Box::new(premise)))];
+        let plan = Planner::from(premises).plan(&scope)?;
+        let mut given = Vec::new();
+        for value in &values {
+            let mut row = Match::new();
+            row.bind(&Term::<Any>::var("is"), value.clone())?;
+            given.push(Ok(row));
+        }
+        let found = Selection::try_vec(plan.evaluate(stream::iter(given), &env)).await?;
+        assert_eq!(found.len(), 2);
+        let streamed = env.streamed() as u64;
+        assert_eq!(streamed >= SIZE, ordered, "{streamed} facts");
+        assert!(ordered || streamed <= 10, "{streamed} facts");
+    }
+    Ok(())
+}

@@ -120,6 +120,7 @@ use shown::Shown;
 
 pub(crate) mod transaction;
 
+pub(crate) mod repair;
 mod twin;
 pub use transaction::*;
 
@@ -175,6 +176,8 @@ mod cycle_pick_tests;
 mod cycle_type_tests;
 #[cfg(test)]
 mod cycle_way_tests;
+#[cfg(test)]
+mod damaged_tests;
 #[cfg(test)]
 mod derived_optional_tests;
 #[cfg(test)]
@@ -237,6 +240,8 @@ mod long_recursion_tests;
 mod long_rule_tests;
 #[cfg(test)]
 mod lookup_by_value_tests;
+#[cfg(test)]
+mod malformed_tests;
 #[cfg(test)]
 mod many_negated_tests;
 #[cfg(test)]

@@ -125,15 +125,21 @@ impl Replica {
         Ok((rows, warned.map(|warning| warning.message).collect()))
     }
 
+    /// `select`, kept current.
+    fn standing(&self, select: &str) -> Result<dialog_notation::live::Standing> {
+        let checked = check(&self.analyzer, select);
+        let [Step::Query(query)] = checked.steps() else {
+            bail!("{select}: a query");
+        };
+        Ok(Live::over(self.stack.clone()).standing(&**query)?)
+    }
+
     /// `select`, a select of a shaped rule's value, subscribed.
     fn watch(&self, select: &str) -> Result<Watched> {
-        let subscription = check(&self.analyzer, select)
-            .steps()
-            .iter()
-            .find_map(|step| match step {
-                Step::Subscribed(subscription) => Some((**subscription).clone()),
-                _ => None,
-            })
+        let checked = check(&self.analyzer, select);
+        let subscription = Subscription::edits(&self.analyzer, &checked)?
+            .into_iter()
+            .next()
             .with_context(|| format!("{select} is subscribed"))?;
         let leveled = Live::over(self.stack.clone()).watch(&subscription)?;
         let mount = Mount::new(leveled.chains().to_vec())?;
@@ -233,7 +239,7 @@ const STATUS: &str = r#"
 async fn an_unstarred_claim_read_bare_elects_one_value_across_layers() -> Result<()> {
     let mut replica = Replica::open(&format!(
         "{STATUS}
-(rule (deduce (?b :board/view {{:name ?n :todos [... (distinct {{:status ?s}})]}}))
+(rule (deduce (?b :board/view {{:name ?n :todos [... (distinct {{:id ?t :status ?s}})]}}))
   (?b :board/name ?n)
   (?b :board/todo* ?t)
   (?t :todo/status ?s :in _))"
@@ -259,7 +265,7 @@ async fn an_unstarred_claim_read_bare_elects_one_value_across_layers() -> Result
     watched.poll(&replica).await?;
     assert_eq!(
         watched.value(),
-        format!(r#"{{:name "Home" :todos [{{:status "{won}"}}]}}"#)
+        format!(r#"{{:name "Home" :todos [{{:id t:1 :status "{won}"}}]}}"#)
     );
     replica
         .write(&format!(
@@ -274,7 +280,7 @@ async fn an_unstarred_claim_read_bare_elects_one_value_across_layers() -> Result
     assert!(set_in_place(&edits), "{edits:?}");
     assert_eq!(
         watched.value(),
-        r#"{:name "Home" :todos [{:status "later"}]}"#
+        r#"{:name "Home" :todos [{:id t:1 :status "later"}]}"#
     );
     Ok(())
 }
@@ -294,7 +300,7 @@ fn an_unstarred_claim_read_in_a_free_layer_reads_every_layers_value() -> Result<
         "(?t :todo/status ?s :in ?layer) (?b :board/todo* ?t)",
     ] {
         let refused = refusal(&format!(
-            "{STATUS}\n(rule (deduce (?b :board/view {{:name ?n :todos [... (distinct {{:status ?s}})]}})) (?b :board/name ?n) {body})"
+            "{STATUS}\n(rule (deduce (?b :board/view {{:name ?n :todos [... (distinct {{:id ?t :status ?s}})]}})) (?b :board/name ?n) {body})"
         ))?;
         assert!(refused.is_none(), "{body}: {refused:?}");
     }
@@ -303,7 +309,7 @@ fn an_unstarred_claim_read_in_a_free_layer_reads_every_layers_value() -> Result<
         "(?t :todo/status ?s :in ?layer) (?t :todo/route ?layer)",
     ] {
         let refused = refusal(&format!(
-            "{STATUS}\n(rule (deduce (?b :board/view {{:name ?n :todos [... (distinct {{:status ?s}})]}})) (?b :board/name ?n) (?b :board/todo* ?t) {body})"
+            "{STATUS}\n(rule (deduce (?b :board/view {{:name ?n :todos [... (distinct {{:id ?t :status ?s}})]}})) (?b :board/name ?n) (?b :board/todo* ?t) {body})"
         ))?;
         assert!(refused.is_none(), "{body}: {refused:?}");
     }
@@ -321,7 +327,7 @@ fn an_unstarred_claim_read_in_a_free_layer_reads_every_layers_value() -> Result<
         assert!(refused.is_none(), "{text}: {refused:?}");
     }
     let starred = refusal(&format!(
-        "{STATUS}\n(rule (deduce (?b :board/view {{:name ?n :todos [... (distinct {{:status ?s}})]}})) (?b :board/name ?n) (?b :board/todo* ?t) (?t :todo/status* ?s :in ?layer))"
+        "{STATUS}\n(rule (deduce (?b :board/view {{:name ?n :todos [... (distinct {{:id ?t :status ?s}})]}})) (?b :board/name ?n) (?b :board/todo* ?t) (?t :todo/status* ?s :in ?layer))"
     ))?;
     assert!(starred.is_none(), "{starred:?}");
     Ok(())
@@ -441,7 +447,7 @@ fn a_read_does_not_bind_its_own_layer() -> Result<()> {
 async fn an_unstarred_claim_read_in_a_bound_layer_elects_that_layers_value() -> Result<()> {
     let mut replica = Replica::open(&format!(
         "{STATUS}
-(rule (deduce (?b :board/view {{:name ?n :todos [... (distinct {{:status ?s}})]}}))
+(rule (deduce (?b :board/view {{:name ?n :todos [... (distinct {{:id ?t :status ?s}})]}}))
   (?b :board/name ?n)
   (?b :board/todo* ?t)
   (?t :todo/route ?layer)
@@ -468,14 +474,14 @@ async fn an_unstarred_claim_read_in_a_bound_layer_elects_that_layers_value() -> 
     watched.poll(&replica).await?;
     assert_eq!(
         watched.value(),
-        r#"{:name "Home" :todos [{:status "todo"}]}"#
+        r#"{:name "Home" :todos [{:id t:1 :status "todo"}]}"#
     );
     replica.write("(assert (t:1 :todo/route memory:b))").await?;
     let edits = watched.poll(&replica).await?;
     assert!(set_in_place(&edits), "{edits:?}");
     assert_eq!(
         watched.value(),
-        r#"{:name "Home" :todos [{:status "done"}]}"#
+        r#"{:name "Home" :todos [{:id t:1 :status "done"}]}"#
     );
     Ok(())
 }
@@ -488,7 +494,7 @@ async fn an_unstarred_claim_read_in_a_bound_layer_elects_that_layers_value() -> 
 async fn an_unstarred_claim_written_by_two_replicas_elects_one_value_on_both() -> Result<()> {
     let view = format!(
         "{STATUS}
-(rule (deduce (?b :board/view {{:name ?n :todos [... (distinct {{:status ?s}})]}}))
+(rule (deduce (?b :board/view {{:name ?n :todos [... (distinct {{:id ?t :status ?s}})]}}))
   (?b :board/name ?n)
   (?b :board/todo* ?t)
   (?t :todo/status ?s))"
@@ -1009,7 +1015,7 @@ async fn an_unstarred_concept_of_one_definition_is_one_record_a_subject() -> Res
 (concept :todo/card :the app.todo/card :as {:done boolean :title text})
 (rule (deduce (?t :todo/card {:title ?title :done ?done}))
   (?t :todo/title ?title :todo/done ?done))
-(rule (deduce (?b :board/view {:name ?n :todos [... (distinct {:title ?title :done ?done})]}))
+(rule (deduce (?b :board/view {:name ?n :todos [... (distinct {:id ?t :title ?title :done ?done})]}))
   (?b :board/name ?n)
   (?b :board/todo* ?t)
   (?t :todo/card {:title ?title :done ?done}))
@@ -1056,7 +1062,7 @@ async fn an_unstarred_concept_of_two_definitions_elects_one_whole_record() -> Re
 (concept :doc/card :the app.doc/card :as {:title text})
 (rule (deduce (?d :doc/card {:title ?t})) (?d :doc/imported-title ?t))
 (rule (deduce (?d :doc/card {:title ?t})) (?d :doc/edited-title ?t))
-(rule (deduce (?b :board/view {:name ?n :docs [... (distinct {:title ?t})]}))
+(rule (deduce (?b :board/view {:name ?n :docs [... (distinct {:id ?d :title ?t})]}))
   (?b :board/name ?n)
   (?b :board/doc* ?d)
   (?d :doc/card {:title ?t}))
@@ -1075,7 +1081,10 @@ async fn an_unstarred_concept_of_two_definitions_elects_one_whole_record() -> Re
         .await?;
     let edits = watched.poll(&replica).await?;
     assert!(set_in_place(&edits), "{edits:?}");
-    assert_eq!(watched.value(), r#"{:name "Home" :docs [{:title "B"}]}"#);
+    assert_eq!(
+        watched.value(),
+        r#"{:name "Home" :docs [{:id doc:1 :title "B"}]}"#
+    );
     let rows = replica
         .rows("(select (doc:1 :doc/card {:title ?t}))")
         .await?;
@@ -1134,7 +1143,7 @@ async fn an_optional_read_of_one_value_a_subject_is_determined() -> Result<()> {
 (concept :todo/title :the app.todo/title :as text)
 (concept :todo/note :the app.todo/note :as text)
 (concept :board/view :the app.board/view :as any)
-(rule (deduce (?b :board/view {:name ?n :todos [... (distinct {:title ?title :note ?note})]}))
+(rule (deduce (?b :board/view {:name ?n :todos [... (distinct {:id ?t :title ?title :note (option ?note)})]}))
   (?b :board/name ?n)
   (?b :board/todo* ?t)
   (?t :todo/title ?title :todo/note (option ?note)))
@@ -1871,15 +1880,15 @@ async fn a_heads_fold_of_members_of_every_layer_folds_across_them() -> Result<()
         ))
         .await?;
         let row = |concept: &str, of: &str, name: &str, folded: &str| {
-            format!(r#"({of} :h/{concept} {{:x "{name}" :n {folded}}})"#)
+            format!(r#"({of} :h/{concept} {{:n {folded} :x "{name}"}})"#)
         };
         let mut watched = Vec::new();
         for read in ["", ":in :memory", ":in _"] {
             let select = format!("(select (t:2 :h/twice {{:x ?x :n ?n}} {read}))");
-            watched.push((read, replica.watch(&select)?));
+            watched.push((read, replica.standing(&select)?));
         }
         for (_, watched) in &mut watched {
-            watched.poll(&replica).await?;
+            watched.poll(&replica.operator).await?;
         }
         replica
             .write(
@@ -1899,10 +1908,11 @@ async fn a_heads_fold_of_members_of_every_layer_folds_across_them() -> Result<()
                     "{fold}: {select}"
                 );
             }
-            watched.poll(&replica).await?;
+            let rows = watched.poll(&replica.operator).await?;
+            let rows: Vec<String> = rows.iter().flatten().map(ToString::to_string).collect();
             assert_eq!(
-                watched.value(),
-                format!(r#"{{:x "m" :n {}}}"#, across[1]),
+                rows,
+                [row("twice", "t:2", "m", across[1])],
                 "{fold}: kept, read {read}"
             );
         }
@@ -2741,8 +2751,8 @@ async fn a_premise_reads_a_field_a_concept_gathers_in_its_head() -> Result<()> {
 /// the board has one and left out where it has none, never answered as
 /// `(option …)`; and a read naming fewer fields than the record holds,
 /// `{:all ?a}`, or the boards with a motto, `{:motto _}`, answers each board
-/// with what it names, as a read of a concept with no gathered field
-/// does.
+/// it matches with its whole record, as a read of a concept with no gathered
+/// field does, and as this one is read on every other device.
 #[dialog_common::test]
 async fn it_reads_a_gathering_concept_by_fewer_fields_and_an_absent_member() -> Result<()> {
     let replica = Replica::open(&format!(
@@ -2758,22 +2768,22 @@ async fn it_reads_a_gathering_concept_by_fewer_fields_and_an_absent_member() -> 
     assert_eq!(
         replica.rows("(select (?b :board/card ?v))").await?,
         [
-            "(b:1 :board/card {:name \"Home\" :motto \"go\" :all #{1 3}})",
-            "(b:2 :board/card {:name \"Away\" :all #{}})"
+            "(b:1 :board/card {:all #{1 3} :motto \"go\" :name \"Home\"})",
+            "(b:2 :board/card {:all #{} :name \"Away\"})"
         ]
     );
     assert_eq!(
         replica.rows("(select (?b :board/card {:all ?a}))").await?,
         [
-            "(b:1 :board/card {:all #{1 3}})",
-            "(b:2 :board/card {:all #{}})"
+            "(b:1 :board/card {:all #{1 3} :motto \"go\" :name \"Home\"})",
+            "(b:2 :board/card {:all #{} :name \"Away\"})"
         ]
     );
     assert_eq!(
         replica
             .rows("(select (?b :board/card {:name ?n :motto _}))")
             .await?,
-        ["(b:1 :board/card {:name \"Home\" :motto \"go\"})"]
+        ["(b:1 :board/card {:all #{1 3} :motto \"go\" :name \"Home\"})"]
     );
     Ok(())
 }

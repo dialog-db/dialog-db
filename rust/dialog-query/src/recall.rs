@@ -21,12 +21,13 @@ use futures_util::TryStreamExt;
 use crate::Binding;
 use crate::Entity;
 use crate::attribute::The;
+use crate::attribute::query::only::held::ByValue;
 use crate::concept::descriptor::ConceptDescriptor;
 use crate::concept::query::ConceptQuery;
 use crate::concept::query::exit::{Exit, Exiting};
 use crate::concept::query::fixpoint::Folded;
 use crate::concept::query::nesting::Descent;
-use crate::corpus::Value;
+use crate::corpus::{Constrained, Selector, Value};
 use crate::error::EvaluationError;
 use crate::parameters::Parameters;
 use crate::planner::Conjunction;
@@ -58,6 +59,17 @@ pub struct Memo {
     /// What this query read out of each cycle of rules, once for each way it
     /// was read.
     cycles: Mutex<Vec<Arc<Exit>>>,
+    /// The relations this query read whole for a few of their rows.
+    relations: Mutex<HashMap<Selector<Constrained>, Relation>>,
+}
+
+/// A relation that a query read whole for a few of its rows.
+#[derive(Debug, Default)]
+struct Relation {
+    /// How many times it did.
+    reads: usize,
+    /// Its facts by their value, once a read after the first looked for one.
+    by_value: Option<Arc<ByValue>>,
 }
 
 /// What one rule's body yielded so far in this query.
@@ -230,6 +242,38 @@ impl Memo {
     pub(crate) fn exits(&self) -> Vec<usize> {
         let cycles = self.cycles.lock().expect("memo lock");
         cycles.iter().map(|exit| exit.len()).collect()
+    }
+
+    /// How many times this query read `relation` whole for a few of its rows.
+    pub(crate) fn reads(&self, relation: &Selector<Constrained>) -> usize {
+        let relations = self.relations.lock().expect("memo lock");
+        relations.get(relation).map_or(0, |of| of.reads)
+    }
+
+    /// Remember that `relation` is read whole once more.
+    pub(crate) fn read(&self, relation: Selector<Constrained>) {
+        let mut relations = self.relations.lock().expect("memo lock");
+        relations.entry(relation).or_default().reads += 1;
+    }
+
+    /// The facts of `relation` by their value, if they were kept.
+    pub(crate) fn by_value(&self, relation: &Selector<Constrained>) -> Option<Arc<ByValue>> {
+        let relations = self.relations.lock().expect("memo lock");
+        relations.get(relation)?.by_value.clone()
+    }
+
+    /// Keep the facts of `relation` by their value.
+    pub(crate) fn keep_by_value(
+        &self,
+        relation: &Selector<Constrained>,
+        facts: ByValue,
+    ) -> Arc<ByValue> {
+        let facts = Arc::new(facts);
+        let mut relations = self.relations.lock().expect("memo lock");
+        let of = relations.entry(relation.clone()).or_default();
+        of.reads += 1;
+        of.by_value = Some(facts.clone());
+        facts
     }
 
     /// Whether `attribute` was found to have nothing stored under it

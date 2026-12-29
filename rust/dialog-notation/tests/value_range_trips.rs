@@ -678,16 +678,95 @@ async fn a_read_of_one_layer_asks_little_of_the_others() -> Result<()> {
 }
 
 /// A value that nothing holds is known to be missing once the leaf it would
-/// be in is read, however the relation would be read for one that is there.
+/// be in is read. The relation is not asked for beside it, though it has few
+/// enough leaves to be read whole for a value that is there.
 #[tokio::test(start_paused = true)]
-async fn a_value_nothing_holds_waits_for_its_leaf_alone() -> Result<()> {
+async fn a_value_nothing_holds_does_not_fetch_a_small_relation() -> Result<()> {
+    const FACTS: usize = 1_500;
     let _alone = simulation::counting().await;
-    for layers in [1, 3] {
-        let site = site(layers).await?;
+    let site = site_of(Seed::new(1_699), CLAIMS, 1, |own, at| {
+        for number in at..FACTS {
+            let is = Value::UnsignedInt(number as u128);
+            let (layer, the) = (layer(at)?, "eg.v/far".parse()?);
+            own.associate_in(layer, the, entity(number)?, is, Cardinality::One);
+        }
+        Ok(())
+    })
+    .await?;
+    for ahead in [false, true] {
+        let asked = format!("(select (?p :v/far {} :in _))", FACTS * 2);
+        let cost = cold(&site, ahead, &asked, 0).await?;
+        assert!(cost.trips <= 1, "{ahead} {cost:?}");
+    }
+    Ok(())
+}
+
+/// The relations of [`a_wide_range_is_joined_many_rows_at_once`].
+const JOINED: &str = "
+(concept :v/near :the eg.v/near :as natural)
+(concept :v/to :the eg.v/to :as entity)
+(concept :v/said :the eg.v/said :as text)
+";
+
+/// A range of thousands of rows holds a thousand of them while their cells are
+/// looked up. The premises after it look ahead all the same: joined through
+/// another entity, or by value to the relation the range is of, it waits for
+/// far fewer round trips than for one for every sixteen rows, or one for every
+/// few lookups lost.
+#[tokio::test(start_paused = true)]
+async fn a_wide_range_is_joined_many_rows_at_once() -> Result<()> {
+    const FACTS: usize = 20_000;
+    let _alone = simulation::counting().await;
+    let site = site_of(Seed::new(1_700), JOINED, 1, |own, at| {
+        for number in at..FACTS {
+            let to = Value::Entity(entity((number * 13) % FACTS)?);
+            let said = Value::String(format!("{number:0>60}"));
+            let near = Value::UnsignedInt(number as u128);
+            for (the, is) in [("eg.v/near", near), ("eg.v/to", to), ("eg.v/said", said)] {
+                let (layer, of) = (layer(at)?, entity(number)?);
+                own.associate_in(layer, the.parse()?, of, is, Cardinality::One);
+            }
+        }
+        Ok(())
+    })
+    .await?;
+    let range = "(?p :v/near ?n) (10000 <= ?n) (?n < 12500)";
+    for (more, trips) in [
+        ("(?p :v/to ?q) (?q :v/said ?s)", 22),
+        ("(?q :v/near ?n)", 9),
+    ] {
+        let cost = cold(&site, false, &format!("(select {range} {more})"), 2_500).await?;
+        assert!(cost.trips <= trips, "{more} {cost:?}");
+    }
+    Ok(())
+}
+
+/// A relation of a few blocks that many rows look entities up in, each its own,
+/// is fetched whole beside the range they come of. Were each looked up by its
+/// value, its cell would be a round trip after that, which a read of so little
+/// did not always wait for while it fetched everything of an entity at once.
+#[tokio::test(start_paused = true)]
+async fn a_small_relation_joined_by_value_waits_for_no_cell() -> Result<()> {
+    const FACTS: usize = 300;
+    let _alone = simulation::counting().await;
+    for seed in 0..6 {
+        let site = site_of(Seed::new(2_429 + seed), JOINED, 1, |own, at| {
+            for number in at..FACTS {
+                let near = Value::UnsignedInt(((number * 7_979) % FACTS) as u128);
+                let to = Value::Entity(entity((number * 13) % FACTS)?);
+                let said = Value::String(format!("{number:0>60}"));
+                for (the, is) in [("eg.v/near", near), ("eg.v/to", to), ("eg.v/said", said)] {
+                    let (layer, of) = (layer(at)?, entity(number)?);
+                    own.associate_in(layer, the.parse()?, of, is, Cardinality::One);
+                }
+            }
+            Ok(())
+        })
+        .await?;
         for ahead in [false, true] {
-            let asked = format!("(select (?p :v/far {} :in _))", SIZE * 2);
-            let cost = cold(&site, ahead, &asked, 0).await?;
-            assert!(cost.trips <= 1, "{layers} {ahead} {cost:?}");
+            let asked = "(select (?p :v/near ?n) (150 <= ?n) (?q :v/to ?p))";
+            let cost = cold(&site, ahead, asked, FACTS / 2).await?;
+            assert!(cost.trips <= 1, "{seed} {ahead} {cost:?}");
         }
     }
     Ok(())

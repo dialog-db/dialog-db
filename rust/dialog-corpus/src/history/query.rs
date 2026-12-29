@@ -355,17 +355,17 @@ where
         // plant a second, garbage-signed record at a genuine slot (same
         // lineage/issuer/parents derive the same version), and one bad
         // candidate must not veto the good one. Only when no candidate
-        // verifies does the first failure surface.
+        // verifies does a failure surface: that one is another release's,
+        // where one is, and the first otherwise.
         let mut failure = None;
         for fact in candidates {
             if let Value::Record(bytes) = &fact.is {
-                let verified = RevisionRecord::try_from_bytes(bytes)
-                    .and_then(|record| record.verify(version).map(|()| record));
-                match verified {
+                match RevisionRecord::read(bytes, version) {
                     Ok(record) => {
                         self.records.insert(*version, record.clone());
                         return Ok(Some(record));
                     }
+                    Err(error @ DialogCorpusError::OtherRelease(_)) => failure = Some(error),
                     Err(error) => failure = failure.or(Some(error)),
                 }
             }

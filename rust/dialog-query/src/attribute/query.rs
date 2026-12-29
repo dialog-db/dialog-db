@@ -42,6 +42,10 @@ const FIRST: usize = 16;
 /// next one by itself.
 const FIRST_COUNTED: usize = 32;
 
+/// All of them are held from the first on where there are no more than this:
+/// the last few would else be a round trip of their own.
+const ALL_COUNTED: usize = 64;
+
 /// How many rows a premise holds ahead of the one being probed where nothing
 /// is fetched on a guess, once its reader has taken `taken` before it and the
 /// evaluation's other premises hold `others`, which they may have taken from
@@ -51,7 +55,11 @@ const FIRST_COUNTED: usize = 32;
 /// longer read a round trip, and `far` of them once it took a row that no other
 /// premise holds. Where the rows were `counted`, `far` is all of them.
 fn held_ahead(taken: usize, others: usize, counted: Option<usize>) -> usize {
-    let first = counted.map_or(FIRST, |_| FIRST_COUNTED);
+    let first = match counted {
+        Some(rows) if rows <= ALL_COUNTED => rows.max(FIRST_COUNTED),
+        Some(_) => FIRST_COUNTED,
+        None => FIRST,
+    };
     match taken <= others {
         true => first,
         false => counted.unwrap_or(PROBE_LOOKAHEAD).max(first),
@@ -303,9 +311,12 @@ where
         })
     }
 
-    /// Say that `rows` are held, where those of this premise count.
+    /// Say that `rows` are held, where those of this premise count. Counted
+    /// ones ([`over`](Self::over)) do not: they come from the premise's own
+    /// scan, so none was taken from a premise before it, and a thousand of them
+    /// would keep the premises after it from looking ahead for as many rows.
     async fn says(&mut self, rows: usize) {
-        if self.counted {
+        if self.counted && self.rows.is_none() {
             self.held.hold(rows).await;
         }
     }
@@ -554,6 +565,8 @@ mod tests {
     async fn it_holds_a_screen_of_counted_rows_from_the_first() -> anyhow::Result<()> {
         for (counted, first, then) in [
             (None, FIRST, PROBE_LOOKAHEAD),
+            (Some(20), FIRST_COUNTED, FIRST_COUNTED),
+            (Some(40), 40, 40),
             (Some(1000), FIRST_COUNTED, 1000),
         ] {
             let env = Listening::to(Some(Likelihood::Needed));

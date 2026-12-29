@@ -1140,7 +1140,7 @@ impl AttributeQueryAll {
     /// written once for both kinds of row: called per row, with the row
     /// moved in.
     #[inline(always)]
-    fn extend(
+    pub(super) fn extend(
         &self,
         placement: &mut Option<Placement>,
         base: &Match,
