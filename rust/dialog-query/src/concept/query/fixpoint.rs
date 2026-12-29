@@ -88,6 +88,7 @@ use crate::{Entity, Environment, Value};
 use core::fmt;
 use core::{iter, mem};
 use dialog_capability::Provider;
+use dialog_common::ConditionalSend;
 use dialog_corpus::LayerId;
 use futures_util::TryStreamExt;
 use std::borrow::Cow;
@@ -2128,7 +2129,7 @@ fn holding_stored(premise: &Premise) -> Premise {
 ///
 /// That premise is joined first, so all it binds tells the rows of `table`
 /// apart, then the rows that share a variable with what is bound, then the
-/// rest of the body ([`join_rest`]). The premise is evaluated, and not taken
+/// rest of the body ([`Start::Fact`]). The premise is evaluated, and not taken
 /// as said: of a single-valued attribute it reads the one value that stands,
 /// and of derived rows it binds what the change does not name.
 #[allow(clippy::too_many_arguments)]
@@ -2136,53 +2137,33 @@ async fn fire_source<'a, Env>(
     member: &Member,
     split: &SplitRule,
     source: usize,
-    (seed, mut scope): (Match, Environment),
+    (seed, scope): (Match, Environment),
     table: &InMemoryAnswerTable,
     settled: &mut Sourced,
+    turn: &mut Turn,
     env: &'a Env,
     descent: &Descent<'a>,
 ) -> Result<Vec<Answer>, EvaluationError>
 where
     Env: crate::Scope<'a>,
 {
-    let mut base = split.base.clone();
-    let mut partials = vec![seed];
     let totals = Total::each(split, table);
-    let mut held = Siblings::new(&totals);
-    let mut siblings: Vec<usize> = (0..split.occurrences.len()).collect();
-    let settled = settled.from(source, &scope);
-    if !siblings.is_empty() && base[source].feasible(&scope).is_ok() {
-        let premise = base.remove(source);
-        let plan = match &settled.plan {
-            Some(plan) => plan,
-            None => settled
-                .plan
-                .insert(plan_stage(split, vec![premise], &scope)?),
-        };
-        partials = evaluate_stage(plan, partials, env, descent).await?;
-        scope.absorb(&plan.binds);
-        partials = held.join_connected(partials, split, &mut siblings, &mut scope)?;
-    }
-    if partials.is_empty() {
-        return Ok(Vec::new());
-    }
-    let complete = join_rest(
+    let mut derived = Derived::default();
+    join_rest(
         member,
         split,
-        base,
-        siblings,
-        &mut held,
-        partials,
-        scope,
-        &mut settled.stages,
+        Start::Fact(source),
+        seed,
+        || scope.clone(),
+        &mut Siblings::new(&totals),
+        settled.from(source, &scope),
+        turn,
         env,
         descent,
+        |complete| derived.extend(answer_complete(member, split, &complete)),
     )
     .await?;
-    Ok(complete
-        .iter()
-        .filter_map(|complete| answer_complete(member, split, complete))
-        .collect())
+    Ok(derived.rows)
 }
 
 /// The plan of `premises` of the body of `split`, once what `scope` names is
@@ -2206,100 +2187,251 @@ fn plan_stage(
     Ok(split.reading(plan))
 }
 
-/// Join `partials`, bound as `scope` says, through the rest of a
-/// rule's body, in the order the bindings allow: a base premise as
-/// soon as its inputs are bound, and a positive occurrence (an index
-/// into the split's, read from `totals`) once nothing else can run,
-/// preferring one that
-/// shares a variable with what is bound. So a rule with several
-/// occurrences joins them through the premises that connect them,
-/// rather than pairing every row of one table with every row of
-/// another and planning the body per pair. `stages` is the order the
-/// first call from a scope settled, with each stage's plan: the order
-/// is the same for every row that starts from that scope, so a later
-/// call replays it without touching the premises.
+/// Where the join of a rule's body starts: what its first row is bound by.
+#[derive(Clone, Copy)]
+enum Start {
+    /// A row of the occurrence at this index, which is joined with that.
+    Row(usize),
+    /// A changed fact, bound in the base premise at this position. That is
+    /// joined first, then the occurrences that share a variable with it.
+    Fact(usize),
+    /// A row of the head, and the occurrence to join before any base premise.
+    Head(Option<usize>),
+}
+
+/// How many rows a stage of a rule's body yields before they go on through the
+/// stages after it, and how many a rule derives before those alike are made
+/// one. The crate's own tests go on with a few, so that all of them do.
+const TOGETHER: usize = match cfg!(test) {
+    true => 4,
+    false => 4096,
+};
+
+/// How many rows the evaluations of a test held at once.
+#[cfg(test)]
+mod held_rows {
+    use std::cell::Cell;
+
+    thread_local! {
+        static MOST: Cell<usize> = const { Cell::new(0) };
+    }
+
+    /// Note that a stage, or what a rule derives, holds `rows` rows.
+    pub(super) fn note(rows: usize) {
+        MOST.with(|most| most.set(most.get().max(rows)));
+    }
+
+    /// The most held since the last take.
+    pub(super) fn take_most() -> usize {
+        MOST.with(|most| most.replace(0))
+    }
+}
+
+/// Join `seed`, bound as `scope` says, through a rule's body from `start`, in
+/// the order the bindings allow ([`settle_stages`]), and hand each complete
+/// row to `take`. `stages` is the order the first call from a scope settled,
+/// with each stage's plan: the order is the same for every row that starts
+/// from that scope, so a later call replays it without touching the premises.
 ///
 /// A lookup that is kept joins one premise at a time and holds every row of
 /// that step, those included that a plan of the premises together never holds.
 /// Which premises make a step is chosen here, and not by who wrote the rule. So
 /// where a rule goes over a limit with lookups kept, it keeps none from there
-/// on, and is refused only where its plans go over one too.
+/// on, and is refused only where its plans go over one too. A row may be handed
+/// to `take` twice then.
 #[allow(clippy::too_many_arguments)]
-async fn join_rest<'a, Env>(
+async fn join_rest<'a, Env, Take>(
     member: &Member,
     split: &SplitRule,
-    base: Vec<Premise>,
-    siblings: Vec<usize>,
+    start: Start,
+    seed: Match,
+    scope: impl Fn() -> Environment + ConditionalSend,
     held: &mut Siblings<'_, '_>,
-    partials: Vec<Match>,
-    scope: Environment,
     stages: &mut Stages,
+    turn: &mut Turn,
     env: &'a Env,
     descent: &Descent<'a>,
-) -> Result<Vec<Match>, EvaluationError>
+    mut take: Take,
+) -> Result<(), EvaluationError>
 where
     Env: crate::Scope<'a>,
+    Take: FnMut(Match) + ConditionalSend,
 {
-    let base = match stages.keeping {
-        false => base,
-        true => {
-            let (siblings, partials, scope) = (siblings.clone(), partials.clone(), scope.clone());
-            let joined = join_stages(
-                member, split, base, siblings, held, partials, scope, stages, env, descent,
-            );
-            match joined.await {
-                Err(error) if is_outgrown(&error) => {
-                    stages.keeping = false;
-                    stages.settled.clear();
-                    split.base.clone()
-                }
-                joined => return joined,
-            }
-        }
+    let again = stages.keeping.then(|| seed.clone());
+    // What a rule that makes values joins is limited, each stage by itself, so
+    // such a stage is worked out whole ([`Joined`]).
+    let together = match stages.makes || seed.is_bounded() {
+        true => usize::MAX,
+        false => TOGETHER,
     };
-    join_stages(
-        member, split, base, siblings, held, partials, scope, stages, env, descent,
-    )
-    .await
+    if stages.settled.is_empty() {
+        settle_stages(member, split, start, scope(), stages)?;
+    }
+    let settled = &mut stages.settled[..];
+    let joined = go_through(
+        settled,
+        vec![seed],
+        split,
+        held,
+        together,
+        turn,
+        env,
+        descent,
+        &mut take,
+    );
+    match (joined.await, again) {
+        (Err(error), Some(seed)) if is_outgrown(&error) => {
+            stages.keeping = false;
+            stages.settled.clear();
+            settle_stages(member, split, start, scope(), stages)?;
+            let settled = &mut stages.settled[..];
+            go_through(
+                settled,
+                vec![seed],
+                split,
+                held,
+                together,
+                turn,
+                env,
+                descent,
+                &mut take,
+            )
+            .await
+        }
+        (joined, _) => joined,
+    }
 }
 
-/// [`join_rest`], with lookups kept or not as `stages` says.
+/// Take `partials` through `stages`, and hand what comes out of the last to
+/// `take`.
+///
+/// Each stage is worked out whole before the next, unless it yields as many
+/// rows as go `together`: those go through the rest at once, and are let go
+/// before it yields more. A peer writes the rule and the facts, and premises
+/// that share no variable multiply: of 300 facts about one thing, three such
+/// premises make a million rows, all to derive one.
 #[allow(clippy::too_many_arguments)]
-async fn join_stages<'a, Env>(
-    member: &Member,
-    split: &SplitRule,
-    mut base: Vec<Premise>,
-    mut siblings: Vec<usize>,
-    held: &mut Siblings<'_, '_>,
+async fn go_through<'a, Env, Take>(
+    stages: &mut [Stage],
     mut partials: Vec<Match>,
-    mut scope: Environment,
-    stages: &mut Stages,
+    split: &SplitRule,
+    held: &mut Siblings<'_, '_>,
+    together: usize,
+    turn: &mut Turn,
     env: &'a Env,
     descent: &Descent<'a>,
-) -> Result<Vec<Match>, EvaluationError>
+    take: &mut Take,
+) -> Result<(), EvaluationError>
 where
     Env: crate::Scope<'a>,
+    Take: FnMut(Match) + ConditionalSend,
 {
-    // Settled by an earlier row: replay. Every stage was settled then,
-    // whatever that row derived, so nothing is left to decide here.
-    if !stages.settled.is_empty() {
-        for stage in &mut stages.settled {
-            partials = match stage {
-                Stage::Plan(plan) => evaluate_stage(plan, partials, env, descent).await?,
-                Stage::Lookup(plan, of, rows) => {
-                    look_up(plan, of, rows, partials, env, descent).await?
+    let mut stages = stages;
+    while let Some((stage, rest)) = stages.split_first_mut() {
+        let mut next = Vec::new();
+        // Those that came so far, through the rest of the stages.
+        macro_rules! hand_on {
+            () => {
+                #[cfg(test)]
+                held_rows::note(next.len());
+                if next.len() >= together {
+                    turn.took(next.len()).await;
+                    let some = mem::take(&mut next);
+                    Box::pin(go_through(
+                        rest, some, split, held, together, turn, env, descent, take,
+                    ))
+                    .await?;
                 }
-                Stage::Sibling(index) => light(held.join(partials, split, *index))?,
             };
-            if partials.is_empty() {
-                break;
+        }
+        match stage {
+            Stage::Plan(plan) => {
+                let mut joined = Joined::of(Limit::large());
+                for partial in partials {
+                    let weight = partial.is_bounded().then(|| partial.weight());
+                    let rows = plan
+                        .clone()
+                        .evaluate_within(partial.seed(), env, descent.clone());
+                    let mut rows = pin!(rows);
+                    while let Some(row) = rows.try_next().await? {
+                        if let Some(weight) = weight {
+                            joined.take(&row, weight)?;
+                        }
+                        next.push(row);
+                        hand_on!();
+                    }
+                }
+            }
+            Stage::Lookup(plan, of, kept) => {
+                let mut joined = Joined::of(Limit::kept());
+                for partial in partials {
+                    look_up(
+                        plan,
+                        of,
+                        kept,
+                        partial,
+                        &mut joined,
+                        &mut next,
+                        env,
+                        descent,
+                    )
+                    .await?;
+                    hand_on!();
+                }
+            }
+            Stage::Sibling(index) => {
+                for partial in &partials {
+                    held.join(partial, split, *index, &mut next);
+                    hand_on!();
+                }
+                next = light(next)?;
             }
         }
-        return Ok(partials);
+        partials = next;
+        if partials.is_empty() {
+            return Ok(());
+        }
+        stages = rest;
     }
-    // The first row from this scope settles every stage, even once it
-    // has nothing left to join (a stage over no rows costs its plan and
-    // nothing else), so the rows after it only replay.
+    partials.into_iter().for_each(take);
+    Ok(())
+}
+
+/// Settle the order a rule's body is joined in from `start`, where `scope` is
+/// bound: a base premise as soon as its inputs are bound, and a positive
+/// occurrence (an index into the split's) once nothing else can run,
+/// preferring one that shares a variable with what is bound. So a rule with
+/// several occurrences joins them through the premises that connect them,
+/// rather than pairing every row of one table with every row of another and
+/// planning the body per pair.
+fn settle_stages(
+    member: &Member,
+    split: &SplitRule,
+    start: Start,
+    mut scope: Environment,
+    stages: &mut Stages,
+) -> Result<(), EvaluationError> {
+    let mut base = split.base.clone();
+    let mut siblings: Vec<usize> = (0..split.occurrences.len()).collect();
+    match start {
+        Start::Row(index) => siblings.retain(|sibling| *sibling != index),
+        Start::Fact(source) => {
+            if !siblings.is_empty() && base[source].feasible(&scope).is_ok() {
+                let plan = plan_stage(split, vec![base.remove(source)], &scope)?;
+                scope.absorb(&plan.binds);
+                stages.settled.push(Stage::Plan(plan));
+                let connected = connected(split, &mut siblings, &mut scope);
+                stages.settled.extend(connected.map(Stage::Sibling));
+            }
+        }
+        Start::Head(first) => {
+            if let Some(index) = first {
+                siblings.retain(|sibling| *sibling != index);
+                add_terms(&mut scope, &split.occurrences[index]);
+                stages.settled.push(Stage::Sibling(index));
+            }
+        }
+    }
     // The concept's own rule reads each value as it is stored.
     let untyped = Arc::new(TypeEnv::default());
     let types = match split.stored {
@@ -2351,13 +2483,10 @@ where
                     message: error.to_string(),
                 })?;
             let plan = split.reading(plan);
-            let mut rows = HashMap::new();
-            partials = look_up(&plan, &of, &mut rows, partials, env, descent).await?;
             scope.absorb(&plan.binds);
-            stages.settled.push(Stage::Lookup(plan, of, rows));
+            stages.settled.push(Stage::Lookup(plan, of, HashMap::new()));
         } else if !ready.is_empty() {
             let plan = plan_stage(split, ready, &scope)?;
-            partials = evaluate_stage(&plan, partials, env, descent).await?;
             scope.absorb(&plan.binds);
             stages.settled.push(Stage::Plan(plan));
         } else if !siblings.is_empty() {
@@ -2365,9 +2494,7 @@ where
                 .iter()
                 .position(|index| shares(&split.occurrences[*index], &scope));
             let index = siblings.remove(connected.unwrap_or(0));
-            let occurrence = &split.occurrences[index];
-            partials = light(held.join(partials, split, index))?;
-            add_terms(&mut scope, occurrence);
+            add_terms(&mut scope, &split.occurrences[index]);
             stages.settled.push(Stage::Sibling(index));
         } else {
             return Err(EvaluationError::Planning {
@@ -2378,7 +2505,71 @@ where
             });
         }
     }
-    Ok(partials)
+    Ok(())
+}
+
+/// Those of `siblings` that share a variable with what is bound, which grows
+/// `scope`, in the order they are joined in. Those that share none are left.
+fn connected<'s>(
+    split: &'s SplitRule,
+    siblings: &'s mut Vec<usize>,
+    scope: &'s mut Environment,
+) -> impl Iterator<Item = usize> + 's {
+    iter::from_fn(move || {
+        let mut left = siblings.iter();
+        let at = left.position(|index| shares(&split.occurrences[*index], scope))?;
+        let index = siblings.remove(at);
+        add_terms(scope, &split.occurrences[index]);
+        Some(index)
+    })
+}
+
+/// What a rule derives, each row once or a few times: once there are many,
+/// those alike are made one, so it holds little more than what is told apart.
+struct Derived {
+    rows: Vec<Answer>,
+    /// How many rows there may be before those alike are made one.
+    most: usize,
+}
+
+impl Default for Derived {
+    fn default() -> Self {
+        Derived {
+            rows: Vec::new(),
+            most: TOGETHER,
+        }
+    }
+}
+
+impl Derived {
+    fn extend(&mut self, derived: impl IntoIterator<Item = Answer>) {
+        for answer in derived {
+            if self.rows.len() >= self.most {
+                self.merge();
+                self.most = TOGETHER.max(self.rows.len() * 2);
+            }
+            self.rows.push(answer);
+            #[cfg(test)]
+            held_rows::note(self.rows.len());
+        }
+    }
+
+    /// Makes one of the derivations of each row that the same reads find.
+    fn merge(&mut self) {
+        let mut seen: HashMap<Vec<u8>, Vec<usize>> = HashMap::new();
+        let mut kept: Vec<Answer> = Vec::new();
+        for answer in mem::take(&mut self.rows) {
+            let alike = seen.entry(row_key(&answer.row)).or_default();
+            match alike.iter().find(|at| kept[**at].found == answer.found) {
+                Some(at) => kept[*at].take(answer),
+                None => {
+                    alike.push(kept.len());
+                    kept.push(answer);
+                }
+            }
+        }
+        self.rows = kept;
+    }
 }
 
 /// One stage of a rule body after its leading rows are bound: a plan
@@ -2392,39 +2583,21 @@ enum Stage {
     Sibling(usize),
 }
 
-/// The premises of `split` left to order once `stages` are settled: none,
-/// or each of them where no row has settled any.
-fn unsettled(split: &SplitRule, stages: &Stages) -> Vec<Premise> {
-    match stages.settled.is_empty() {
-        true => split.base.clone(),
-        false => Vec::new(),
-    }
-}
-
 /// How one rule's body is joined from what changed, by the premise that reads
 /// the change and what the change binds: the same for every changed fact that
 /// binds the same names there, so the first of them settles it and the others
 /// replay it.
 #[derive(Default)]
-struct Sourced(Vec<((usize, Environment), FromSource)>);
-
-/// The plan of the premise that reads the change, where it is joined first, and
-/// the stages of what is joined after it.
-#[derive(Default)]
-struct FromSource {
-    plan: Option<Conjunction>,
-    stages: Stages,
-}
+struct Sourced(Vec<((usize, Environment), Stages)>);
 
 impl Sourced {
     /// How the body is joined from the premise at `source` where `scope` is
     /// bound, empty until a change settles it.
-    fn from(&mut self, source: usize, scope: &Environment) -> &mut FromSource {
+    fn from(&mut self, source: usize, scope: &Environment) -> &mut Stages {
         let mut known = self.0.iter();
         let known = known.position(|((at, bound), _)| *at == source && bound == scope);
         let at = known.unwrap_or_else(|| {
-            self.0
-                .push(((source, scope.clone()), FromSource::default()));
+            self.0.push(((source, scope.clone()), Stages::default()));
             self.0.len() - 1
         });
         &mut self.0[at].1
@@ -2462,49 +2635,58 @@ fn looks_up(premise: &Premise, scope: &Environment) -> Option<Term<Any>> {
     (named && !cited && !layered).then_some(by)
 }
 
-/// Each of `partials` with every row `plan` yields for the entity it holds
-/// for `of`, those of one asked before out of `held`. The facts are the same
-/// for as long as a recursion is evaluated.
+/// Adds to `next` `partial` with every row `plan` yields for the entity it
+/// holds for `of`, those of one asked before out of `held`. The facts are the
+/// same for as long as a recursion is evaluated.
+#[allow(clippy::too_many_arguments)]
 async fn look_up<'a, Env>(
     plan: &Conjunction,
     of: &Term<Any>,
     held: &mut HashMap<Entity, Vec<Match>>,
-    partials: Vec<Match>,
+    partial: Match,
+    joined: &mut Joined,
+    next: &mut Vec<Match>,
     env: &'a Env,
     descent: &Descent<'a>,
-) -> Result<Vec<Match>, EvaluationError>
+) -> Result<(), EvaluationError>
 where
     Env: crate::Scope<'a>,
 {
-    let mut next = Vec::new();
-    let mut joined = Joined::of(Limit::kept());
-    for partial in partials {
-        let weight = partial.is_bounded().then(|| partial.weight());
-        let Ok(Binding::Present(Value::Entity(entity))) = partial.lookup(of) else {
-            next.extend(evaluate_counted(plan, vec![partial], &mut joined, env, descent).await?);
-            continue;
-        };
-        if !held.contains_key(&entity) {
-            let mut about = Match::eager();
-            // Where the premise reads values of another type, no fact it reads
-            // names an entity.
-            let rows = match about.bind(of, Value::Entity(entity.clone())) {
-                Ok(()) => evaluate_stage(plan, vec![about], env, descent).await?,
-                Err(_) => Vec::new(),
-            };
-            held.insert(entity.clone(), rows);
-        }
-        for row in &held[&entity] {
-            let Some(row) = partial.clone().combine(row) else {
-                continue;
-            };
+    let weight = partial.is_bounded().then(|| partial.weight());
+    let rows_of = |seed: Match| {
+        plan.clone()
+            .evaluate_within(seed.seed(), env, descent.clone())
+    };
+    let Ok(Binding::Present(Value::Entity(entity))) = partial.lookup(of) else {
+        let mut rows = pin!(rows_of(partial));
+        while let Some(row) = rows.try_next().await? {
             if let Some(weight) = weight {
                 joined.take(&row, weight)?;
             }
             next.push(row);
         }
+        return Ok(());
+    };
+    if !held.contains_key(&entity) {
+        let mut about = Match::eager();
+        // Where the premise reads values of another type, no fact it reads
+        // names an entity.
+        let rows = match about.bind(of, Value::Entity(entity.clone())) {
+            Ok(()) => rows_of(about).try_collect().await?,
+            Err(_) => Vec::new(),
+        };
+        held.insert(entity.clone(), rows);
     }
-    Ok(next)
+    for row in &held[&entity] {
+        let Some(row) = partial.clone().combine(row) else {
+            continue;
+        };
+        if let Some(weight) = weight {
+            joined.take(&row, weight)?;
+        }
+        next.push(row);
+    }
+    Ok(())
 }
 
 /// What one stage joined the rows of a rule that makes values with: all of it
@@ -2533,51 +2715,6 @@ impl Joined {
             false => Ok(()),
         }
     }
-}
-
-/// Every row `plan` yields from each of `partials`.
-async fn evaluate_stage<'a, Env>(
-    plan: &Conjunction,
-    partials: Vec<Match>,
-    env: &'a Env,
-    descent: &Descent<'a>,
-) -> Result<Vec<Match>, EvaluationError>
-where
-    Env: crate::Scope<'a>,
-{
-    let mut joined = Joined::of(Limit::large());
-    evaluate_counted(plan, partials, &mut joined, env, descent).await
-}
-
-/// [`evaluate_stage`], counting what it joins in `joined`.
-async fn evaluate_counted<'a, Env>(
-    plan: &Conjunction,
-    partials: Vec<Match>,
-    joined: &mut Joined,
-    env: &'a Env,
-    descent: &Descent<'a>,
-) -> Result<Vec<Match>, EvaluationError>
-where
-    Env: crate::Scope<'a>,
-{
-    let mut next = Vec::new();
-    for partial in partials {
-        let held = partial.is_bounded().then(|| partial.weight());
-        let rows = plan
-            .clone()
-            .evaluate_within(partial.seed(), env, descent.clone());
-        let Some(held) = held else {
-            let rows: Vec<Match> = rows.try_collect().await?;
-            next.extend(rows);
-            continue;
-        };
-        let mut rows = pin!(rows);
-        while let Some(row) = rows.try_next().await? {
-            joined.take(&row, held)?;
-            next.push(row);
-        }
-    }
-    Ok(next)
 }
 
 /// `rows`, those of one row joined with a table, unless they are of a rule
@@ -2706,77 +2843,50 @@ impl<'s, 't> Siblings<'s, 't> {
         }
     }
 
-    /// Each of `partials` joined with the rows of each of `siblings` that
-    /// shares a variable with what is bound, which grows `scope`. Those that
-    /// share none are left in `siblings`.
-    fn join_connected(
-        &mut self,
-        mut partials: Vec<Match>,
-        split: &SplitRule,
-        siblings: &mut Vec<usize>,
-        scope: &mut Environment,
-    ) -> Result<Vec<Match>, EvaluationError> {
-        while !partials.is_empty()
-            && let Some(at) = siblings
-                .iter()
-                .position(|index| shares(&split.occurrences[*index], scope))
-        {
-            let index = siblings.remove(at);
-            partials = light(self.join(partials, split, index))?;
-            add_terms(scope, &split.occurrences[index]);
-        }
-        Ok(partials)
-    }
-
-    /// Each of `partials` joined with each row that binds against it as the
-    /// occurrence of `split` at `index` reads them.
-    fn join(&mut self, partials: Vec<Match>, split: &SplitRule, index: usize) -> Vec<Match> {
+    /// Adds to `next` `partial` joined with each row that binds against it as
+    /// the occurrence of `split` at `index` reads them.
+    fn join(&mut self, partial: &Match, split: &SplitRule, index: usize, next: &mut Vec<Match>) {
         let totals = self.totals;
-        let mut next = Vec::new();
-        for partial in &partials {
-            // Most rows are about another thing than the one bound, told by
-            // its name before anything is copied.
-            let about = entities_bound(partial, &split.occurrences[index].terms);
-            let elsewhere = |row: &Answer| {
-                about.iter().any(|(operand, entity)| {
-                    matches!(row.row.get(operand), Some(Value::Entity(held)) if held != entity)
-                })
-            };
-            let mut add = |row: &Answer| {
-                if elsewhere(row) {
-                    return;
-                }
-                let mut joined = partial.clone();
-                if split.bind(&mut joined, index, row) {
-                    next.push(joined);
-                }
-            };
-            if let Some(rows) = totals[index].meeting(&about) {
-                rows.into_iter().for_each(&mut add);
-                continue;
+        // Most rows are about another thing than the one bound, told by its
+        // name before anything is copied.
+        let about = entities_bound(partial, &split.occurrences[index].terms);
+        let elsewhere = |row: &Answer| {
+            about.iter().any(|(operand, entity)| {
+                matches!(row.row.get(operand), Some(Value::Entity(held)) if held != entity)
+            })
+        };
+        let mut add = |row: &Answer| {
+            if elsewhere(row) {
+                return;
             }
-            // Grouping the rows costs one walk over them, as joining once
-            // does.
-            if let Some((operand, _)) = about.first()
-                && !self.joined.insert(index)
-            {
-                self.by_entity
-                    .entry(index)
-                    .or_insert_with(|| ByEntity::of(operand, totals[index].rows()));
+            let mut joined = partial.clone();
+            if split.bind(&mut joined, index, row) {
+                next.push(joined);
             }
-            let grouped = self.by_entity.get(&index).and_then(|by| {
-                let (_, entity) = about.iter().find(|(operand, _)| *operand == by.operand)?;
-                Some((by.rows.get(entity), &by.others))
-            });
-            match grouped {
-                Some((rows, others)) => {
-                    rows.into_iter().flatten().for_each(|row| add(row));
-                    others.iter().for_each(|row| add(row));
-                }
-                None => totals[index].rows().iter().for_each(|row| add(row)),
-            }
+        };
+        if let Some(rows) = totals[index].meeting(&about) {
+            rows.into_iter().for_each(&mut add);
+            return;
         }
-        next
+        // Grouping the rows costs one walk over them, as joining once does.
+        if let Some((operand, _)) = about.first()
+            && !self.joined.insert(index)
+        {
+            self.by_entity
+                .entry(index)
+                .or_insert_with(|| ByEntity::of(operand, totals[index].rows()));
+        }
+        let grouped = self.by_entity.get(&index).and_then(|by| {
+            let (_, entity) = about.iter().find(|(operand, _)| *operand == by.operand)?;
+            Some((by.rows.get(entity), &by.others))
+        });
+        match grouped {
+            Some((rows, others)) => {
+                rows.into_iter().flatten().for_each(|row| add(row));
+                others.iter().for_each(|row| add(row));
+            }
+            None => totals[index].rows().iter().for_each(|row| add(row)),
+        }
     }
 }
 
@@ -3196,7 +3306,10 @@ where
     let leading = &split.occurrences[delta_index];
     // A row of the delta mostly derives one: room for that, so that the
     // answers are not moved each time the list doubles.
-    let mut derived = Vec::with_capacity(delta.len());
+    let mut derived = Derived {
+        rows: Vec::with_capacity(delta.len()),
+        ..Derived::default()
+    };
     // The order of stages is the same for every delta row, so the first
     // row settles them and the rest replay; only it reads the premises.
     let mut held = Siblings::new(totals);
@@ -3212,49 +3325,52 @@ where
         if !split.bind(&mut matched, delta_index, row) {
             continue;
         }
-        let mut scope = Environment::new();
-        add_terms(&mut scope, leading);
-        let siblings: Vec<usize> = (0..split.occurrences.len())
-            .filter(|index| *index != delta_index)
-            .collect();
-        let complete = join_rest(
-            member,
-            split,
-            unsettled(split, stages),
-            siblings,
-            &mut held,
-            vec![matched],
-            scope,
-            stages,
-            env,
-            descent,
-        )
-        .await?;
-        turn.took(complete.len() + 1).await;
-        for complete in &complete {
-            let Some(answer) = answer_complete(member, split, complete) else {
-                continue;
+        let scope = || {
+            let mut scope = Environment::new();
+            add_terms(&mut scope, leading);
+            scope
+        };
+        let mut taken = 1;
+        let take = |complete: Match| {
+            taken += 1;
+            let Some(answer) = answer_complete(member, split, &complete) else {
+                return;
             };
             if let Some(weight) = &table.weight {
                 weighs += weight.of(&node, &answer.row);
             }
             if let Some((made, makes)) = linked {
                 let reads = split.occurrences.iter();
-                let reads = reads.map(|read| read_at(read, complete, made)).collect();
+                let reads = reads.map(|read| read_at(read, &complete, made)).collect();
                 let place = made.place(&node, &answer.row);
                 steps.insert((reads, (node.clone(), place), makes));
             }
-            derived.push(answer);
-        }
+            derived.extend([answer]);
+        };
+        join_rest(
+            member,
+            split,
+            Start::Row(delta_index),
+            matched,
+            scope,
+            &mut held,
+            stages,
+            turn,
+            env,
+            descent,
+            take,
+        )
+        .await?;
+        turn.took(taken).await;
         if weighs > limit.weight {
             let held = table.weight.as_ref().map_or(0, |weight| weight.bytes);
-            weighs = table.thin(&node, &mut derived);
+            weighs = table.thin(&node, &mut derived.rows);
             if held + weighs > limit.weight {
                 return Err(outgrown());
             }
         }
     }
-    Ok(derived)
+    Ok(derived.rows)
 }
 
 /// Compute the full fixpoint of the queried concept's strongly
@@ -3305,27 +3421,37 @@ where
             let plan = split.reading(split.rule.plan(&Environment::new()));
             let body = plan.evaluate_within(Match::eager().seed(), env, descent.clone());
             let mut met = LimitsMet::new();
-            let results: Vec<Match> = match split.rule.reducer() {
-                Some(reducer) if split.stored => {
-                    reducer
-                        .fold_held(body, declared(&member.descriptor), &mut met)
-                        .await?
-                }
-                Some(reducer) => reducer.fold(body, &mut met).await?,
-                None => body.try_collect().await?,
-            };
-            for limit in met {
-                env.leave_out_of(&split.maker(), limit);
-            }
-            for matched in results {
+            let node = ProgramAnalysis::node(&member.descriptor);
+            let mut give = |matched: Match| {
                 let Some(found) = split.found(&matched) else {
-                    continue;
+                    return;
                 };
                 let answer = seed_answer(&member.descriptor, &member.operands, &matched);
                 if let Some(mut answer) = answer {
                     answer.found = found;
-                    table.give(&ProgramAnalysis::node(&member.descriptor), answer);
+                    table.give(&node, answer);
                 }
+            };
+            match split.rule.reducer() {
+                Some(reducer) if split.stored => {
+                    let held = reducer.fold_held(body, declared(&member.descriptor), &mut met);
+                    held.await?.into_iter().for_each(give);
+                }
+                Some(reducer) => reducer
+                    .fold(body, &mut met)
+                    .await?
+                    .into_iter()
+                    .for_each(give),
+                // Each row as it comes: a body may yield one very often.
+                None => {
+                    let mut body = pin!(body);
+                    while let Some(matched) = body.try_next().await? {
+                        give(matched);
+                    }
+                }
+            }
+            for limit in met {
+                env.leave_out_of(&split.maker(), limit);
             }
         }
     }
@@ -4052,8 +4178,15 @@ fn led_to(
     let (matched, mut scope) = seed;
     let mut siblings: Vec<usize> = (0..split.occurrences.len()).collect();
     let totals = Total::each(split, table);
-    let partials =
-        Siblings::new(&totals).join_connected(vec![matched], split, &mut siblings, &mut scope)?;
+    let mut held = Siblings::new(&totals);
+    let mut partials = vec![matched];
+    for index in connected(split, &mut siblings, &mut scope) {
+        let mut next = Vec::new();
+        for partial in &partials {
+            held.join(partial, split, index, &mut next);
+        }
+        partials = light(next)?;
+    }
     let mut seen = BTreeSet::new();
     let mut led = Vec::new();
     for partial in partials {
@@ -4210,6 +4343,7 @@ where
                 }
             }
             let mut settled = Sourced::default();
+            let mut turn = Turn::default();
             for (source, seed) in seeds {
                 if !split.takes(&seed.0) {
                     continue;
@@ -4221,6 +4355,7 @@ where
                     seed,
                     table,
                     &mut settled,
+                    &mut turn,
                     env,
                     descent,
                 )
@@ -4492,7 +4627,8 @@ where
         };
         let mut asked = HashMap::new();
         for row in rows.values() {
-            let derived = derivable(member, row, table, &mut asked, env, descent).await?;
+            let derived =
+                derivable(member, row, table, &mut asked, &mut turn, env, descent).await?;
             turn.took(1).await;
             for (answer, given) in derived {
                 table.stage(entity, answer, given);
@@ -4561,6 +4697,7 @@ async fn derivable<'a, Env>(
     row: &Row,
     table: &InMemoryAnswerTable,
     asked: &mut HashMap<Asking, Stages>,
+    turn: &mut Turn,
     env: &'a Env,
     descent: &Descent<'a>,
 ) -> Result<Vec<(Answer, bool)>, EvaluationError>
@@ -4604,39 +4741,27 @@ where
         // is read where the premises before it lead to it, or first, where
         // the head tells few of them.
         let totals = Total::each(split, table);
-        let mut held = Siblings::new(&totals);
-        let mut siblings: Vec<usize> = (0..split.occurrences.len()).collect();
-        let mut partials = vec![seed];
-        let first = leads(split, &partials[0], &seed_scope, table);
-        if let Some(index) = first {
-            siblings.retain(|sibling| *sibling != index);
-            partials = held.join(partials, split, index);
-            add_terms(&mut seed_scope, &split.occurrences[index]);
-        }
-        if partials.is_empty() {
-            continue;
-        }
-        let stages = asked.entry((at, bound, first)).or_default();
-        let complete = join_rest(
+        let first = leads(split, &seed, &seed_scope, table);
+        let mut found = Derived::default();
+        join_rest(
             member,
             split,
-            unsettled(split, stages),
-            siblings,
-            &mut held,
-            partials,
-            seed_scope,
-            stages,
+            Start::Head(first),
+            seed,
+            || seed_scope.clone(),
+            &mut Siblings::new(&totals),
+            asked.entry((at, bound, first)).or_default(),
+            turn,
             env,
             descent,
+            |complete| {
+                let answer = answer_complete(member, split, &complete);
+                found.extend(answer.filter(|candidate| row_key(&candidate.row) == key));
+            },
         )
         .await?;
-        derived.extend(
-            complete
-                .iter()
-                .filter_map(|complete| answer_complete(member, split, complete))
-                .filter(|candidate| row_key(&candidate.row) == key)
-                .map(|answer| (answer, split.occurrences.is_empty())),
-        );
+        let given = split.occurrences.is_empty();
+        derived.extend(found.rows.into_iter().map(|answer| (answer, given)));
     }
     Ok(derived)
 }
@@ -5332,6 +5457,63 @@ mod tests {
             pairs, expected,
             "one row per distinct pair; the diamond's two paths to (d, a) collapse"
         );
+        Ok(())
+    }
+
+    /// A rule of a cycle that makes no value is not limited, and its premises
+    /// may multiply: here each row it reads leads to a thousand and more, all to
+    /// derive the same ten. They go through a few at a time, and those alike
+    /// are made one, so what is held is told by what is derived.
+    ///
+    /// ```text
+    /// ancestor(this, a) :- parent(this, a).
+    /// ancestor(this, a) :- ancestor(this, _), mark(this, _), tag(this, q), tag(a, q).
+    /// ```
+    #[dialog_common::test]
+    async fn it_holds_what_a_cycle_derives_and_not_each_way_to_it() -> anyhow::Result<()> {
+        const MANY: usize = 10;
+        let (operator, profile) = test_session_with_peer().await;
+        let repo = test_repo(&operator, &profile).await;
+        let branch = repo.branch("main").open().perform(&operator).await?;
+        let one: Entity = "id:one".parse()?;
+        let others = (0..MANY).map(|at| format!("id:{at}").parse::<Entity>());
+        let others: Vec<Entity> = others.collect::<Result<_, _>>()?;
+        let mut seed = branch.transaction();
+        seed = seed.assert(the!("family/parent").of(one.clone()).is(others[0].clone()));
+        for at in 0..MANY {
+            let named = format!("{at}");
+            seed = seed.assert(the!("family/mark").of(one.clone()).is(named.clone()));
+            for tagged in others.iter().chain([&one]) {
+                seed = seed.assert(the!("family/tag").of(tagged.clone()).is(named.clone()));
+            }
+        }
+        seed.commit().publish().perform(&operator).await?;
+
+        let concept = ancestor_concept();
+        let mut terms = Parameters::new();
+        terms.insert("this".to_string(), Term::<Any>::var("this"));
+        terms.insert("ancestor".to_string(), Term::<Any>::blank());
+        let of = |the, of: &str, is: Term<Any>| {
+            reading(the, Term::<Entity>::var(of), is, Some(Cardinality::Many))
+        };
+        let premises = vec![
+            Premise::Assert(Proposition::Concept(ConceptQuery {
+                terms,
+                predicate: concept.clone(),
+            })),
+            of(the!("family/mark"), "this", Term::blank()),
+            of(the!("family/tag"), "this", Term::var("q")),
+            of(the!("family/tag"), "ancestor", Term::var("q")),
+        ];
+        let mut registry = RuleRegistry::new();
+        registry.register(ancestor_rules(&concept).remove(0))?;
+        registry.register(DeductiveRule::new(concept.clone(), premises)?)?;
+        let source = TestEnv::new(&branch, &operator, registry);
+        held_rows::take_most();
+        let pairs = ancestor_pairs(&source, query_terms()).await?;
+        assert_eq!(pairs.len(), MANY + 1, "each that shares a tag, itself too");
+        let most = held_rows::take_most();
+        assert!(most <= 3 * MANY, "{most} rows held at once");
         Ok(())
     }
 
