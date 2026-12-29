@@ -7553,7 +7553,10 @@ newer one, could be dropped without an error in three cases:
 
 What this changes for you:
 
-- The value written is what a read answers next, staged and landed.
+- The value written is what a read answers next, staged and landed. Not yet
+  where the write is into another layer than the primary, repeats the value
+  that layer stores last, and a rule concludes a newer one there: it still
+  changes nothing, as before (#1382).
 - A rule deriving what is written stops no write. Rules are asked only where
   the value written is the newest its layer stores already, since a rule may
   conclude a newer one over it. A rule that never settles is left out of that
