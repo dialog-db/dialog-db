@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### A page that says which elements are its own takes other people's attributes
 
-PRLINK, for [#2389](https://github.com/dialog-db/dialog-db/issues/2389).
+[#2516](https://github.com/dialog-db/dialog-db/pull/2516), for [#2389](https://github.com/dialog-db/dialog-db/issues/2389).
 
 A view was refused a hyphenated attribute of a custom element unless the page
 listed it. A page that shows elements other people define, `<my-card start-at>`,
