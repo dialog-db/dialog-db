@@ -14,6 +14,27 @@ says how to cut a release.
 
 ## Unreleased
 
+### A select that names `:channel` reads the channel alone
+
+[#2350](https://github.com/dialog-db/dialog-db/pull/2350), for [#2348](https://github.com/dialog-db/dialog-db/issues/2348).
+
+`(select (?item :grocery/name ?name :in :channel))`, and the same with `!`,
+answered with the facts of every other layer. A rule with that condition was
+right.
+
+What this changes for you:
+
+- Such a select finds nothing once the turn is over, as the guide says, at first
+  and where a subscription keeps it standing.
+- `(unless (?item :grocery/name _ :in :channel))` in a select no longer drops the
+  rows of what is stored.
+
+Compatibility and migration: nothing stored changes, and no rule means anything
+else.
+
+Why: the compiler left the channel out of a read as it does for a command that is
+written, whose concept says already where it goes.
+
 ### Breaking: a record says which of its members may be missing
 
 [#2324](https://github.com/dialog-db/dialog-db/pull/2324), part of
