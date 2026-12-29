@@ -5,6 +5,7 @@
 
 use anyhow::{Context as _, Result, bail};
 use dialog_corpus::{Changes, Statement as _};
+use dialog_notation::view::shape::ShapeError;
 use dialog_notation::{Analyzer, CollectedError, Error, Step, check};
 use dialog_repository::helpers::arrive;
 
@@ -533,8 +534,8 @@ async fn it_refuses_a_list_with_another_part_that_may_be_missing() -> Result<()>
 }
 
 /// Lists of rows inside a list stay lists of their own, wherever they stand.
-/// `... ROW` in the list itself is more of its items, and so is a list of rows
-/// in an element of a page.
+/// `... ROW` in the list itself is more of its items. In a page a list of rows
+/// is no element, and is refused.
 #[dialog_common::test]
 async fn it_keeps_a_list_of_rows_inside_a_list() -> Result<()> {
     for (value, expected) in [
@@ -563,8 +564,12 @@ async fn it_keeps_a_list_of_rows_inside_a_list() -> Result<()> {
             r#"{:in ["Groceries" ["Milk" "Eggs"]]}"#,
         ),
         (
-            "{:html [:ul [:p ?t] [... (distinct [:li ?name])]]}",
+            "{:html [:ul [:p ?t] ... (distinct [:li ?name])]}",
             r#"{:html [:ul [:p "Groceries"] [:li "Milk"] [:li "Eggs"]]}"#,
+        ),
+        (
+            "{:as [:ul [... (distinct [:li ?name])]]}",
+            r#"{:as [:ul [[:li "Milk"] [:li "Eggs"]]]}"#,
         ),
     ] {
         let notebook = Notebook::open().await?;
@@ -586,6 +591,13 @@ async fn it_keeps_a_list_of_rows_inside_a_list() -> Result<()> {
             );
         }
     }
+    let page = refusals(&format!(
+        "(rule (deduce (?l :list/all {{:html [:ul [... (distinct [:li ?name])]]}})) {ROWS})"
+    ))?;
+    assert!(
+        matches!(&page[..], [Error::Shape(ShapeError::Unplaced { .. })]),
+        "{page:?}"
+    );
     Ok(())
 }
 
