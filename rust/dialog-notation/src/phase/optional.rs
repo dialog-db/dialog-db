@@ -147,7 +147,7 @@ pub(super) fn may_miss(premises: &[Syntax]) -> BTreeSet<String> {
 /// Whether `premise` is one a read that folds, `(?s :item/size* (count ?n))`,
 /// was made into. What it gives a value to is always there.
 fn folded(premise: &Syntax) -> bool {
-    let read = fact_parts(premise).and_then(|(_, relation, _)| member(&relation).map(is_folded));
+    let read = fact_parts(premise).and_then(|(_, relation, _)| member(relation).map(is_folded));
     let made =
         |source: &Syntax| matches!(source, Syntax::Variable(name) if name.ends_with("fold]"));
     read.unwrap_or(false) || coalesced(premise).is_some_and(made)

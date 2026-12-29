@@ -158,8 +158,8 @@ fn it_takes_a_plain_variable_that_is_there() -> Result<()> {
     })
     .collect();
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
-    // A `coalesce` leaves its source as it is, and one that is only equal to
-    // what may be missing may be missing too.
+    // A `coalesce` leaves its source as it is, and an equality says of what may
+    // be missing that it is there.
     for read in [
         "(?i :item/note (option ?note)) ({:source (option ?note) :fallback \"none\"} coalesce ?shown) \
          (?i :item/label ?shown)",
@@ -175,11 +175,13 @@ fn it_takes_a_plain_variable_that_is_there() -> Result<()> {
             matches!(&found[..], [(Error::WritesUnmarked(_), _)]),
             "{text}: {found:?}"
         );
-        assert_eq!(
-            refusals(&text.replace(":note ?note}", ":note (option ?note)}"))?,
-            vec![],
-            "{text}"
-        );
+        let marked = match read.contains("(?n = ") || read.contains(" = ?n)") {
+            true => text
+                .replace("(?n = ", "((some ?n) = ")
+                .replace(" = ?n)", " = (some ?n))"),
+            false => text.replace(":note ?note}", ":note (option ?note)}"),
+        };
+        assert_eq!(refusals(&marked)?, vec![], "{marked}");
     }
     Ok(())
 }

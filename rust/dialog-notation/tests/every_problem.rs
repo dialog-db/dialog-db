@@ -470,7 +470,10 @@ fn it_says_a_circle_of_optional_reads_beside_another_read() -> Result<()> {
         "(select (?c :c/n ?n) %)",
         "(rule (deduce (?c :out/n ?n)) (?c :c/n ?n) %)",
     ] {
-        for other in ["(?d :c/alias (option ?l))", "(?d :c/pal (option ?d))"] {
+        for other in [
+            "(?d :c/alias (option ?l))",
+            "((some ?d) :c/pal (option ?d))",
+        ] {
             let each = [&circle[..], &[other]].concat();
             assert_refused(form, &each, &each)?;
         }

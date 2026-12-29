@@ -162,7 +162,7 @@ const CONDITIONS: &[Case] = &[
     // Another condition, which reads it as its value or its subject.
     Case {
         rule: "(rule (deduce (?i :item/tag \"oat\")) (?i :item/name \"Eggs\")) \
-               (rule (deduce (?i :item/any ?other)) ITEM (?j :item/tag %note) (?j :item/name ?other))",
+               (rule (deduce (?i :item/any (max ?other))) ITEM (?j :item/tag %note) (?j :item/name ?other))",
         select: ANY,
         answers: [
             &[r#"(i:1 :item/any "Eggs")"#],
@@ -527,8 +527,12 @@ async fn it_stores_what_a_plain_variable_was_stored_as() -> Result<()> {
         }
         arrive(branch, env, changes).await?;
         let arrived = shown(&reader).await?;
+        // A list of a set is made by two rules, and is shown as a refusal.
+        let set = rule.contains("[... (distinct ");
         assert!(
-            arrived.iter().any(|row| row.contains("(some ")),
+            arrived
+                .iter()
+                .any(|row| row.contains(if set { "(refusal " } else { "(some " })),
             "{rule}: {arrived:?}"
         );
         assert_eq!(reader.rows(select).await?, [expected], "{rule}");
@@ -546,16 +550,18 @@ async fn it_stores_what_a_plain_variable_was_stored_as() -> Result<()> {
 async fn it_marks_a_macros_forms_and_not_its_pattern() -> Result<()> {
     const PATTERN: &str = "(rule (deduce (?f :syntax-expansion* `(assert (?i :item/tag ?tag)))) \
                            (?f :syntax-form `(app/tag ?i {:tag TAG})))";
-    let found = refusals(&PATTERN.replace("TAG", "(some ?tag)"))?;
-    assert!(
-        matches!(&found[..], [Error::Refused(said)]
-            if said.contains("`:tag ?tag`") && said.contains("`:tag (option ?tag)`")),
-        "{found:?}"
-    );
-
     let mut notebook = Notebook::open().await?;
     notebook.submit(CONCEPTS).await?;
     notebook.submit(FACTS).await?;
+    let marked = PATTERN.replace("TAG", "(some ?tag)");
+    let said = match notebook.submit(&marked).await {
+        Ok(_) => anyhow::bail!("{marked} is taken"),
+        Err(error) => format!("{error:#}"),
+    };
+    assert!(
+        said.contains("`:tag ?tag`") && said.contains("`:tag (option ?tag)`"),
+        "{said}"
+    );
     notebook.submit(&PATTERN.replace("TAG", "?tag")).await?;
     notebook
         .submit(

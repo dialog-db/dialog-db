@@ -144,7 +144,7 @@ pub(crate) fn taken(core: &Core) -> Core {
             // A command is its record alone.
             Syntax::Application(subject, operand) => {
                 needed(subject, &mut left.there);
-                *subject = Box::new(bare(subject));
+                **subject = bare(subject);
                 operand
                     .items
                     .iter_mut()

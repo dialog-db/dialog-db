@@ -169,7 +169,9 @@ pub async fn answers<E: Writer>(branch: &Branch, env: &E, case: &Case, word: &st
             kept.push((standing, Vec::new()));
         }
     }
-    assert!(!kept.is_empty(), "{rule} is kept by none");
+    // The rows of a page are kept by the page that draws them.
+    let page = rule.starts_with("(view/html");
+    assert!(page || !kept.is_empty(), "{rule} is kept by none");
     let writes = [
         "",
         r#"(assert (i:2 :item/note "free range" :item/size 12))"#,

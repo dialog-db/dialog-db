@@ -192,7 +192,7 @@ async fn it_uses_what_may_be_missing_as_the_section_says() -> Result<()> {
         (
             "(rule (deduce (?item :grocery/halves ?m))
   (?item :grocery/name _ :grocery/quantity (option ?n))
-  ({:of (some ?n) :by 2} math-product ?m))",
+  ({:of (some ?n) :times 2} math-product ?m))",
             "(select (?item :grocery/halves ?m))",
             vec!["(item:1 :grocery/halves 4)"],
         ),
