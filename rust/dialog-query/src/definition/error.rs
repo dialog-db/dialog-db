@@ -396,7 +396,7 @@ pub enum CanonicalError {
     Alike,
     /// It is larger than a definition is stored.
     #[error(
-        "it is {size} bytes, and a definition is at most {}",
+        "it is {size} bytes, and a rule about syntax is at most {}",
         super::named::SIZE
     )]
     Large {
