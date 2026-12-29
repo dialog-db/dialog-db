@@ -1227,6 +1227,134 @@ fn required(term: &Syntax) -> Option<Syntax> {
     }
 }
 
+/// What a value that a row is skipped without is named with
+/// ([`crate::phase::some`]): `x[there]`, which a premise says is `x`, or is the
+/// pattern the row is.
+pub(crate) const THERE: &str = "there";
+
+/// Whether `name` is one of a value that a row is skipped without.
+fn is_there(name: &str) -> bool {
+    name.strip_suffix(']')
+        .and_then(|name| name.strip_suffix(THERE))
+        .is_some_and(|name| name.ends_with('['))
+}
+
+/// What the premises made for `(some ?x)` say of the variables they are of,
+/// each of which what shows it is skipped without.
+#[derive(Default)]
+struct There {
+    /// The premises that say each is there, with the variables they read.
+    made: BTreeMap<String, Vec<Syntax>>,
+}
+
+impl There {
+    /// Those of `premises`, and the others.
+    fn apart(premises: &[Syntax]) -> (Self, Vec<Syntax>) {
+        let mut there = Self::default();
+        let mut others = Vec::new();
+        for premise in premises {
+            // The first a premise names is the one it is of: a pattern names
+            // those it is made of after that.
+            let mut of = names(premise).into_iter().filter(|name| is_there(name));
+            let of = match equated(premise) {
+                Some(is) => Some(is).filter(|is| is_there(is)),
+                None => of.next(),
+            };
+            match of {
+                Some(of) => there.made.entry(of).or_default().push(premise.clone()),
+                None => others.push(premise.clone()),
+            }
+        }
+        (there, others)
+    }
+
+    /// The premises `name` is there by, and those of what they read.
+    fn premises(&self, name: &str) -> Vec<Syntax> {
+        let made = self.made.get(name).into_iter().flatten();
+        let mut premises = Vec::new();
+        for premise in made {
+            let others = names(premise).into_iter().filter(|other| other != name);
+            for further in others.flat_map(|other| self.premises(&other)) {
+                if !premises.contains(&further) {
+                    premises.push(further);
+                }
+            }
+            premises.push(premise.clone());
+        }
+        premises
+    }
+
+    /// The variables of the rule that `name` stands for: `x` for `x[there]`,
+    /// those of a pattern for one that is a pattern, and otherwise itself.
+    fn first(&self, name: &str) -> Vec<String> {
+        let Some(made) = self.made.get(name) else {
+            return vec![name.to_string()];
+        };
+        let first = crate::syntax::tagged("", THERE);
+        let first = name.strip_suffix(first.as_str()).unwrap_or(name);
+        let pattern = made.iter().find(|premise| {
+            equated(premise).as_deref() == Some(name)
+                && !names(premise).iter().any(|name| name == first)
+        });
+        match pattern {
+            Some(pattern) => {
+                let of = names(pattern).into_iter().filter(|other| other != name);
+                let mut seen = Vec::new();
+                for first in of.flat_map(|other| self.first(&other)) {
+                    if !seen.contains(&first) {
+                        seen.push(first);
+                    }
+                }
+                seen
+            }
+            None => vec![first.to_string()],
+        }
+    }
+}
+
+/// The variable `premise` says is what its other side is.
+fn equated(premise: &Syntax) -> Option<String> {
+    let Syntax::Application(operator, operand) = premise else {
+        return None;
+    };
+    if !matches!(&**operator, Syntax::Reference(word) if word == "==") {
+        return None;
+    }
+    let is = operand.items.first().or(operand.terms.get("this"))?;
+    match is {
+        Syntax::Variable(name) => Some(name.clone()),
+        _ => None,
+    }
+}
+
+/// `premises` with each that says `x[there]` is `x` in the place of the read
+/// of `x` that may find nothing: read again, required, which no row without a
+/// value has.
+pub(crate) fn there(premises: &[Syntax]) -> Vec<Syntax> {
+    let mut read = Vec::new();
+    for premise in premises {
+        let of = equated(premise).filter(|name| is_there(name));
+        let of = of.and_then(|there| {
+            let first = there.strip_suffix(crate::syntax::tagged("", THERE).as_str())?;
+            let first = first.to_string();
+            names(premise).contains(&first).then_some((first, there))
+        });
+        let again = of.and_then(|(first, there)| {
+            let renamed = BTreeMap::from([(first.clone(), Syntax::Variable(there))]);
+            premises.iter().find_map(|premise| {
+                let reads = Optional::of(premise);
+                let read = reads.iter().find(|read| read.variable == first)?;
+                Some(read.again(premise, &renamed))
+            })
+        });
+        match again {
+            Some(again) => read.extend(again),
+            None => read.push(premise.clone()),
+        }
+    }
+    read
+}
+
 /// What a value read again is named with ([`elided`]): `x[shown]`.
 const SHOWN: &str = "shown";
 
@@ -2095,7 +2223,46 @@ impl Shaped {
         for part in &mut parts {
             shown(&part.row, &|_| None, &mut part.holes);
         }
-        assign(&mut parts, &reading.written, subject, &premises, needed)?;
+        // What a row is skipped without is of that row alone: the rows are told
+        // apart by what it is of, and the row is given what says it is there.
+        let (there, others) = There::apart(&premises);
+        let shows: Vec<Vec<String>> = parts.iter().map(|part| part.holes.clone()).collect();
+        let mut written = reading.written;
+        let keys: Vec<Option<String>> = written
+            .iter()
+            .map(|row| spread::parts(row).and_then(|(_, key)| key.map(str::to_string)))
+            .collect();
+        if !there.made.is_empty() {
+            let first: BTreeMap<String, Syntax> = there
+                .made
+                .keys()
+                .map(|name| {
+                    let mut first = there.first(name).into_iter().map(Syntax::Variable);
+                    let first = match first.len() {
+                        1 => first.next().unwrap_or(Syntax::Blank),
+                        _ => Syntax::Tuple(first.collect()),
+                    };
+                    (name.clone(), first)
+                })
+                .collect();
+            for (part, written) in parts.iter_mut().zip(&mut written) {
+                let holes = part.holes.iter().flat_map(|name| there.first(name));
+                let mut seen = BTreeSet::new();
+                part.holes = holes.filter(|name| seen.insert(name.clone())).collect();
+                *written = filled(written, &first);
+            }
+        }
+        assign(&mut parts, &written, subject, &others, needed)?;
+        for (at, shows) in shows.into_iter().enumerate() {
+            for name in shows.iter().chain(&keys[at]) {
+                for premise in there.premises(name) {
+                    if !parts[at].premises.contains(&premise) {
+                        parts[at].premises.push(premise);
+                    }
+                }
+            }
+            parts[at].holes = shows;
+        }
         parts.iter_mut().skip(1).for_each(Part::present);
         let mut layers = Vec::new();
         for index in 0..parts.len() {

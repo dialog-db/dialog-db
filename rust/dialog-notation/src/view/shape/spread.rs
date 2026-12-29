@@ -136,7 +136,7 @@ impl Gather {
         let [of] = operand.items.as_slice() else {
             return None;
         };
-        let of = crate::phase::option(of).unwrap_or(of);
+        let of = crate::phase::unmarked(of);
         match (of, operand.terms.is_empty()) {
             (Syntax::Variable(_), true) => Some(Syntax::Application(
                 Box::new(Syntax::Reference(gather.operator().into())),
@@ -168,6 +168,15 @@ pub(crate) fn is_rows(tree: &Syntax) -> bool {
     matches!(tree, Syntax::Application(operator, _) if rows(operator))
 }
 
+/// The node of `value`, a whole value that gathers rows of which some are
+/// skipped ([`crate::phase::some`]): as in a field, a subject with no row left
+/// has one of none.
+pub(crate) fn skipping(value: &Syntax) -> Option<Syntax> {
+    let node = Gather::written(value)?;
+    let (of, _) = parts(&node)?;
+    matches!(of, Syntax::Variable(name) if super::is_there(name)).then_some(node)
+}
+
 /// The row a repeat node holds, and the key it is ordered by where it
 /// is keyed.
 pub(crate) fn parts(tree: &Syntax) -> Option<(&Syntax, Option<&str>)> {
@@ -179,7 +188,10 @@ pub(crate) fn parts(tree: &Syntax) -> Option<(&Syntax, Option<&str>)> {
     }
     match operand.items.as_slice() {
         [row] => Some((row, None)),
-        [row, Syntax::Variable(key)] => Some((row, Some(key.as_str()))),
+        [row, key] => match crate::phase::some(key).unwrap_or(key) {
+            Syntax::Variable(key) => Some((row, Some(key.as_str()))),
+            _ => None,
+        },
         _ => None,
     }
 }
@@ -205,7 +217,10 @@ fn node(next: &Syntax) -> Option<Syntax> {
             }
         }
         Syntax::Map(entries) => match entries.as_slice() {
-            [(key @ Syntax::Variable(_), row)] if crate::pattern::rest_of(row).is_none() => {
+            [(key, row)]
+                if matches!(crate::phase::some(key).unwrap_or(key), Syntax::Variable(_))
+                    && crate::pattern::rest_of(row).is_none() =>
+            {
                 vec![row.clone(), key.clone()]
             }
             _ => return None,

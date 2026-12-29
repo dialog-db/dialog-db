@@ -15,7 +15,7 @@ use crate::phase::claim::attribute_shape;
 use crate::syntax::{Parameters, Syntax, WHILE};
 
 use super::super::super::{
-    apply, apply_parts, fact_parts, formula_parts, keyword, member, option, wrapped,
+    apply, apply_parts, fact_parts, formula_parts, keyword, member, unmarked, wrapped,
 };
 use super::{Made, Parts, Refused, core, is_fact, parts, refused, set, unnamed, written, wrong};
 
@@ -431,8 +431,7 @@ impl Election {
             // One that may be missing keeps its mark: a record without it is
             // no candidate ([`crate::phase::optional`]).
             let ranked = wrapped(value, by.word());
-            let Some(variable) =
-                ranked.filter(|it| matches!(option(it).unwrap_or(it), Syntax::Variable(_)))
+            let Some(variable) = ranked.filter(|it| matches!(unmarked(it), Syntax::Variable(_)))
             else {
                 return Err(Error::Refused(format!(
                     ":{name} {value} elects by something other than one variable: a field elects \

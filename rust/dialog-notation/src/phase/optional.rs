@@ -44,7 +44,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::claim::{Claim, Field, Relations, Type};
 use super::core::{Core, Kind};
 use super::view::Bound;
-use super::{fact_parts, formula_parts, is_data, listing, member, option, wrapped, written_type};
+use super::{
+    fact_parts, formula_parts, is_data, listing, member, option, some, wrapped, written_type,
+};
 use crate::Error;
 use crate::pattern::rest_of;
 use crate::primitive::{LIST, listed};
@@ -62,11 +64,137 @@ pub(crate) fn unsaid(premises: &[&Syntax], relations: &Relations) -> Vec<(usize,
         })
         .collect();
     unsaid.extend(unmarked_equal(premises, relations));
+    unsaid.extend(used(premises, premises, relations));
     for (at, premise) in premises.iter().enumerate() {
         let inside = misplaced(premise).into_iter();
         unsaid.extend(inside.map(|error| (at, error)));
     }
     unsaid
+}
+
+/// The refusal of each of `asked` that asks for the value of a variable that
+/// may have none where `premises` hold, with its place: a formula, a
+/// comparison or another condition says by `(some ?x)` that it has no row
+/// without one. A test of its type, `(text ?x)`, says so by itself.
+pub(crate) fn used(
+    asked: &[&Syntax],
+    premises: &[&Syntax],
+    relations: &Relations,
+) -> Vec<(usize, Error)> {
+    let mut may = Vec::new();
+    let mut there = Vec::new();
+    for premise in premises {
+        marks(premise, &mut |mark, name| match mark {
+            Mark::Option => may.push(name.to_string()),
+            Mark::Some => there.push(name.to_string()),
+        });
+        if let Some((_, Syntax::Variable(name))) = written_type(premise) {
+            there.push(name.clone());
+        }
+    }
+    let names: BTreeSet<String> = may
+        .into_iter()
+        .filter(|name| !there.contains(name))
+        .collect();
+    if names.is_empty() {
+        return Vec::new();
+    }
+    let written: Vec<Syntax> = premises.iter().map(|premise| (*premise).clone()).collect();
+    let types = super::view::types_written(&written, relations);
+    let missing = Missing { names, types };
+    let mut refused = Vec::new();
+    for (at, premise) in asked.iter().enumerate() {
+        if written_type(premise).is_some() || (record_equal(premise).is_some() && builds(asked, at))
+        {
+            continue;
+        }
+        let source = coalesced(premise);
+        let mut plainly = Vec::new();
+        plain_in(premise, &mut plainly);
+        plainly.sort();
+        plainly.dedup();
+        for name in plainly.iter().filter(|name| missing.has(name)) {
+            let variable = Syntax::Variable(name.clone());
+            let way = match source.is_some_and(|source| *source == variable) {
+                true => Way::Source,
+                false => Way::Used,
+            };
+            let error = missing.refused(premise, &variable, name, None, |_| (name.clone(), way));
+            refused.push((at, error));
+        }
+    }
+    refused
+}
+
+/// The source of `premise`, a `coalesce`.
+fn coalesced(premise: &Syntax) -> Option<&Syntax> {
+    let (Syntax::Map(entries), "coalesce", _) = formula_parts(premise)? else {
+        return None;
+    };
+    let source = entries
+        .iter()
+        .find(|(key, _)| member(key) == Some("source"));
+    source.map(|(_, value)| value)
+}
+
+/// How a condition says of a variable that it may be missing.
+enum Mark {
+    /// `(option ?x)`.
+    Option,
+    /// `(some ?x)`.
+    Some,
+}
+
+/// Each variable that `premise` marks, but a member of a record it builds and
+/// the source of a `coalesce`, which read nothing.
+fn marks(premise: &Syntax, found: &mut dyn FnMut(Mark, &str)) {
+    fn walk(node: &Syntax, reads: bool, found: &mut dyn FnMut(Mark, &str)) {
+        match node {
+            _ if is_data(node) => {}
+            _ if let Some(held) = option(node) => {
+                if let (true, Some(name)) = (reads, plain(held)) {
+                    found(Mark::Option, name);
+                }
+            }
+            _ if let Some(held) = some(node) => {
+                if let Some(name) = plain(held) {
+                    found(Mark::Some, name);
+                }
+            }
+            Syntax::Map(entries) => entries
+                .iter()
+                .for_each(|(_, value)| walk(value, reads, found)),
+            Syntax::Tuple(items) => items.iter().for_each(|item| walk(item, reads, found)),
+            Syntax::Application(operator, operand) => {
+                walk(operator, reads, found);
+                let parts = operand.items.iter().chain(operand.terms.values());
+                parts.for_each(|part| walk(part, reads, found));
+            }
+            _ => {}
+        }
+    }
+    if premise.applies() != Some("unless") {
+        walk(premise, formula_parts(premise).is_none(), found);
+    }
+}
+
+/// The variables that stand in `node` without a mark.
+fn plain_in(node: &Syntax, into: &mut Vec<String>) {
+    match node {
+        _ if is_data(node) || option(node).is_some() || some(node).is_some() => {}
+        _ if let Some(name) = plain(node) => into.push(name.to_string()),
+        Syntax::Map(entries) => entries.iter().for_each(|(key, value)| {
+            plain_in(key, into);
+            plain_in(value, into);
+        }),
+        Syntax::Tuple(items) => items.iter().for_each(|item| plain_in(item, into)),
+        Syntax::Application(operator, operand) => {
+            plain_in(operator, into);
+            let parts = operand.items.iter().chain(operand.terms.values());
+            parts.for_each(|part| plain_in(part, into));
+        }
+        _ => {}
+    }
 }
 
 /// The refusal of each equality of `premises` between a variable and a
@@ -221,12 +349,16 @@ pub(crate) fn unmarked_written(core: &Core, relations: &Relations) -> Vec<(bool,
                 errors.push(missing.refused(&fact.form, &value, name, None, |_| {
                     let deduces = core.kind == Kind::Deduce;
                     let takes = !asserts || claim.is_none_or(|claim| takes_none(claim, deduces));
-                    let way = match (takes, deduces, asserts) {
-                        (false, ..) => Way::Kept,
-                        (true, true, _) => Way::Whole("concluded", marked(&value)),
-                        (true, false, true) => Way::Whole("written", marked(&value)),
-                        (true, false, false) => Way::Whole("retracted", marked(&value)),
+                    let marked = match takes {
+                        true => marked("option", &value),
+                        false => marked(super::SOME, &value),
                     };
+                    let done = match (deduces, asserts) {
+                        (true, _) => "concluded",
+                        (false, true) => "written",
+                        (false, false) => "retracted",
+                    };
+                    let way = Way::Whole(done, marked);
                     (value.to_string(), way)
                 }));
             }
@@ -244,9 +376,9 @@ fn takes_none(claim: &Claim, deduces: bool) -> bool {
     claim.optional() || claim.starred() || (deduces && claim.concept)
 }
 
-/// `value` with the mark on it, `(option VALUE)`, as it is written.
-fn marked(value: &Syntax) -> String {
-    super::apply("option", vec![value.clone()]).to_string()
+/// `value` with the mark `word` on it, `(option VALUE)`, as it is written.
+fn marked(word: &str, value: &Syntax) -> String {
+    super::apply(word, vec![value.clone()]).to_string()
 }
 
 /// The refusal of `form` for each place in `written`, the value it holds, that
@@ -257,19 +389,19 @@ fn omitted(form: &Syntax, written: &Syntax, kind: Option<&Type>, missing: &Missi
     let mut refused = Vec::new();
     match (Folded::of(written), written) {
         (Some(folded), _) => {
-            let marked = folded.marked(&|name| missing.has(name));
-            let written = folded.said(folded.tree);
+            let marked = |word| folded.said(&folded.marked(word, &|name| missing.has(name)));
             for (of, place) in [(Some(folded.of), Place::Of), (folded.by, Place::By)] {
                 let Some(of) = of else { continue };
                 match missing.held(of) {
                     Some(name) => refused.push(missing.refused(form, of, name, None, |_| {
-                        match (place, folded.how) {
-                            (Place::By, How::Row) => (written.clone(), Way::Key),
-                            _ => (written.clone(), Way::Passed(folded.said(&marked))),
-                        }
+                        let way = match folded.counts() {
+                            true => Way::Counted(marked("option"), marked(super::SOME)),
+                            false => Way::Passed(marked(super::SOME)),
+                        };
+                        (folded.said(folded.tree), way)
                     })),
                     None if place == Place::Of => {
-                        let ranked = folded.by.and_then(|by| plain(option(by).unwrap_or(by)));
+                        let ranked = folded.by.and_then(|by| plain(super::unmarked(by)));
                         // The member a record is picked by is asked as what
                         // it is picked by.
                         let rest = missing.without(ranked.filter(|_| folded.how == How::Pick));
@@ -320,7 +452,7 @@ fn omitted(form: &Syntax, written: &Syntax, kind: Option<&Type>, missing: &Missi
 }
 
 /// The member of a record that holds a page.
-const PAGE: &str = "html";
+pub(super) const PAGE: &str = "html";
 
 /// The refusal of the list `written` of `items`, for its first part that is a
 /// plain variable that may be missing.
@@ -332,9 +464,12 @@ fn parted(form: &Syntax, written: &Syntax, items: &[Syntax], missing: &Missing) 
     }
     let name = missing.held(part)?;
     Some(missing.refused(form, part, name, None, |_| {
-        let ends = [&items[..at], &[super::apply("option", vec![part.clone()])]].concat();
-        let ends = Syntax::Tuple(ends).to_string();
-        (written.to_string(), Way::Last(ends))
+        let ends = |word| {
+            let last = super::apply(word, vec![part.clone()]);
+            Syntax::Tuple([&items[..at], &[last]].concat()).to_string()
+        };
+        let way = Way::Last(ends("option"), ends(super::SOME));
+        (written.to_string(), way)
     }))
 }
 
@@ -359,10 +494,31 @@ fn misplaced(written: &Syntax) -> Vec<Error> {
             .collect(),
         Syntax::Application(_, operand) => {
             let parts = operand.items.iter().chain(operand.terms.values());
-            parts.flat_map(misplaced).collect()
+            unranked(written)
+                .into_iter()
+                .chain(parts.flat_map(misplaced))
+                .collect()
         }
         _ => Vec::new(),
     }
+}
+
+/// The refusal of `written`, a pick, that goes by what may be missing: of
+/// those with none, none is the greatest.
+fn unranked(written: &Syntax) -> Option<Error> {
+    let folded = Folded::of(written).filter(|folded| folded.how == How::Pick)?;
+    let by = folded.by.unwrap_or(folded.of);
+    option(by)?;
+    let some = folded.with(&|part| match part == by {
+        true => super::apply(super::SOME, vec![super::unmarked(part).clone()]),
+        false => part.clone(),
+    });
+    Some(Error::Refused(format!(
+        "`{}` picks by what may be missing, and none is the greatest or the least of those with \
+         none: write `{}`, which picks among those with one",
+        folded.said(written),
+        folded.said(&some)
+    )))
 }
 
 /// Whether the part at `at` is the last of the list of `items`, with no run of
@@ -450,18 +606,12 @@ impl Missing {
         let needed = field
             .filter(|field| !field.optional)
             .map(|field| super::apply("option", vec![field.kind.form()]).to_string());
-        let kind = match (field, self.types.get(name)) {
-            (Some(field), _) => field.kind.word(),
-            (None, Some(Bound::Typed(kind))) => kind.word(),
-            _ => None,
-        };
         let (written, way) = at(needed);
         Error::WritesUnmarked(Box::new(Omitted {
             form: form.to_string(),
             written,
             value: value.to_string(),
             variable: format!("?{name}"),
-            kind: kind.map(str::to_string),
             way,
         }))
     }
@@ -478,7 +628,7 @@ enum Place {
 
 /// What a fold does with the rows it is over.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum How {
+pub(super) enum How {
     /// `(count ?x)` or `(distinct ?x)`.
     Gather,
     /// `(max ?x)`, `(max ?t :by ?x)` or a `min` of either.
@@ -488,15 +638,15 @@ enum How {
 }
 
 /// A value made of many rows, taken apart.
-struct Folded<'a> {
-    tree: &'a Syntax,
-    how: How,
-    of: &'a Syntax,
-    by: Option<&'a Syntax>,
+pub(super) struct Folded<'a> {
+    pub(super) tree: &'a Syntax,
+    pub(super) how: How,
+    pub(super) of: &'a Syntax,
+    pub(super) by: Option<&'a Syntax>,
 }
 
 impl<'a> Folded<'a> {
-    fn of(tree: &'a Syntax) -> Option<Self> {
+    pub(super) fn of(tree: &'a Syntax) -> Option<Self> {
         let made = |how, of, by| Some(Folded { tree, how, of, by });
         if is_rows(tree) {
             let how = Gather::of(tree).map_or(How::Row, |_| How::Gather);
@@ -517,9 +667,9 @@ impl<'a> Folded<'a> {
 
     /// The fold with the mark on each part of it that is a variable `may`
     /// says of.
-    fn marked(&self, may: &dyn Fn(&str) -> bool) -> Syntax {
+    fn marked(&self, word: &str, may: &dyn Fn(&str) -> bool) -> Syntax {
         self.with(&|part| match plain(part) {
-            Some(name) if may(name) => super::apply("option", vec![part.clone()]),
+            Some(name) if may(name) => super::apply(word, vec![part.clone()]),
             _ => part.clone(),
         })
     }
@@ -540,70 +690,33 @@ impl<'a> Folded<'a> {
             .unwrap_or_else(|| said(tree))
     }
 
+    /// Whether it is how many there are.
+    pub(super) fn counts(&self) -> bool {
+        Gather::of(self.tree) == Some(Gather::Count) || self.tree.applies() == Some("count")
+    }
+
     /// The fold with what it is of and what it goes by each as `part` gives it.
-    fn with(&self, part: &dyn Fn(&Syntax) -> Syntax) -> Syntax {
+    pub(super) fn with(&self, part: &dyn Fn(&Syntax) -> Syntax) -> Syntax {
+        self.with_each(part(self.of), self.by.map(part))
+    }
+
+    /// The fold of `of`, by `by`.
+    pub(super) fn with_each(&self, of: Syntax, by: Option<Syntax>) -> Syntax {
         let mut tree = self.tree.clone();
         if let Syntax::Application(_, operand) = &mut tree {
-            let by = operand.items.len() - 1;
-            operand.items[0] = part(&operand.items[0]);
-            if self.by.is_some() {
-                operand.items[by] = part(&operand.items[by]);
+            let last = operand.items.len() - 1;
+            operand.items[0] = of;
+            if let Some(by) = by {
+                operand.items[last] = by;
             }
         }
         tree
     }
 }
 
-/// `written`, what a rule concludes, with each mark on what a fold is of taken
-/// away: a fold is over the values there are, and passes over a row with none.
-/// A pick is of the rows that have what it goes by, so `there` is given each
-/// variable that has to have a value.
-fn passed(written: &Syntax, there: &mut BTreeSet<String>) -> Syntax {
-    if is_data(written) {
-        return written.clone();
-    }
-    if let Some(folded) = Folded::of(written) {
-        if folded.how == How::Pick {
-            let parts = [Some(folded.of), folded.by].into_iter().flatten();
-            let marked = parts.filter_map(option).filter_map(plain);
-            there.extend(marked.map(str::to_string));
-        }
-        let ranked = folded.by.and_then(option).and_then(plain);
-        let ranked = ranked.filter(|_| folded.how == How::Pick);
-        let inner = std::cell::RefCell::new(there);
-        return folded.with(&|part| match (option(part), part) {
-            (Some(held), _) if plain(held).is_some() => held.clone(),
-            // The member that a record is picked by is there as well.
-            (_, Syntax::Map(entries)) => {
-                let entries = entries.iter().map(|(key, value)| {
-                    let value = match option(value) {
-                        Some(held) if ranked.is_some() && plain(held) == ranked => held.clone(),
-                        _ => passed(value, &mut inner.borrow_mut()),
-                    };
-                    (key.clone(), value)
-                });
-                Syntax::Map(entries.collect())
-            }
-            _ => passed(part, &mut inner.borrow_mut()),
-        });
-    }
-    match written {
-        Syntax::Map(entries) => Syntax::Map(
-            entries
-                .iter()
-                .map(|(key, value)| (key.clone(), passed(value, there)))
-                .collect(),
-        ),
-        Syntax::Tuple(items) => {
-            Syntax::Tuple(items.iter().map(|item| passed(item, there)).collect())
-        }
-        _ => written.clone(),
-    }
-}
-
 /// `premise` reading each of `there` as a value that is there, so that it holds
 /// of no row without one.
-fn present_in(premise: &Syntax, there: &BTreeSet<String>) -> Syntax {
+pub(super) fn present_in(premise: &Syntax, there: &BTreeSet<String>) -> Syntax {
     if let Some(held) = option(premise)
         && plain(held).is_some_and(|name| there.contains(name))
     {
@@ -749,7 +862,7 @@ fn unmarked_members(premise: &Syntax, written: &Syntax, kind: &Type) -> Vec<Erro
 
 /// The name of the variable that `value` is, typed or not. One the notation
 /// made is no word of the author's.
-fn plain(value: &Syntax) -> Option<&str> {
+pub(super) fn plain(value: &Syntax) -> Option<&str> {
     let term = match (listing(value), written_type(value)) {
         (Some((_, term)), _) | (None, Some((_, term))) => term,
         (None, None) => value,
@@ -763,13 +876,12 @@ fn plain(value: &Syntax) -> Option<&str> {
 /// The refusal of `premise`, which reads `value` under `key` as if it were
 /// always there, where its claim types it `(option KIND)`.
 fn refused(premise: &Syntax, key: &str, value: &Syntax, kind: &Type) -> Option<Error> {
+    plain(value)?;
     Some(Error::ReadUnmarked(Box::new(Unmarked {
         premise: premise.to_string(),
         relation: format!(":{key}"),
         value: value.to_string(),
-        variable: format!("?{}", plain(value)?),
         claim: super::apply("option", vec![kind.form()]).to_string(),
-        kind: kind.word().map(str::to_string),
     })))
 }
 
@@ -879,11 +991,11 @@ pub(crate) fn present(core: &Core) -> Core {
             _ => value.clone(),
         }
     }
-    let mut core = core.clone();
+    let mut core = super::some::taken(core);
     // Where every fact a rule concludes, writes or retracts is of one variable
     // that may be missing, there is nothing to do without it: it is read as
     // one that is there.
-    let mut there = sole(&core);
+    let there = sole(&core);
     if !there.is_empty() {
         for fact in core.assert.iter_mut().chain(&mut core.retract) {
             if let Syntax::Application(_, operand) = &mut fact.form {
@@ -902,15 +1014,6 @@ pub(crate) fn present(core: &Core) -> Core {
                     .items
                     .iter_mut()
                     .for_each(|item| *item = plain(item));
-            }
-        }
-    } else {
-        // Each fold is over what there is.
-        for written in &mut core.assert {
-            if let Syntax::Application(_, operand) = &mut written.form {
-                for item in &mut operand.items {
-                    *item = passed(item, &mut there);
-                }
             }
         }
     }
@@ -932,12 +1035,8 @@ pub struct Unmarked {
     pub relation: String,
     /// The value, as written.
     pub value: String,
-    /// The variable it binds, `?nick`.
-    pub variable: String,
     /// The type its claim gives it, `(option text)`.
     pub claim: String,
-    /// The word of the claim's type, where it is one a premise tests.
-    pub kind: Option<String>,
 }
 
 impl std::fmt::Display for Unmarked {
@@ -946,22 +1045,14 @@ impl std::fmt::Display for Unmarked {
             premise,
             relation,
             value,
-            variable,
             claim,
-            kind,
         } = self;
         write!(
             f,
             "{premise} reads {relation} as if it always had a value, and its concept types it \
-             `{claim}`: write `(option {value})`, which gives a row with the value or with none"
-        )?;
-        match kind {
-            Some(kind) => write!(
-                f,
-                ", and add the premise `({kind} {variable})` to keep only the rows with one"
-            ),
-            None => Ok(()),
-        }
+             `{claim}`: write `(option {value})`, which gives a row with the value or with none, \
+             or `(some {value})`, which gives only the rows with one"
+        )
     }
 }
 
@@ -977,8 +1068,6 @@ pub struct Omitted {
     pub value: String,
     /// The variable it holds, `?nick`.
     pub variable: String,
-    /// The word of the value's type, where it is one a premise tests.
-    pub kind: Option<String>,
     /// What to write in its place.
     pub way: Way,
 }
@@ -990,17 +1079,21 @@ pub enum Way {
     /// The member of a record, with what would type it otherwise, `(option
     /// text)`, where it has to be there.
     Member(Option<String>),
-    /// The fold with its mark, `(count (option ?nick))`.
+    /// The count with either mark, `(count (option ?nick))` and `(count (some
+    /// ?nick))`.
+    Counted(String, String),
+    /// What else is made of many rows with its mark, `(max (some ?age))`.
     Passed(String),
     /// The whole of what a rule concludes, writes or retracts, by that word,
     /// with its mark.
     Whole(&'static str, String),
-    /// The list with the mark on its last part, `[?name (option ?nick)]`.
-    Last(String),
-    /// The key of a row, which has no mark.
-    Key,
-    /// No way but to keep the rows that have it: the concept needs it.
-    Kept,
+    /// The list with either mark on its last part, `[?name (option ?nick)]`
+    /// and `[?name (some ?nick)]`.
+    Last(String, String),
+    /// A condition that asks for the value.
+    Used,
+    /// The source of a `coalesce`, which is for a value that is missing.
+    Source,
 }
 
 impl std::fmt::Display for Omitted {
@@ -1010,62 +1103,51 @@ impl std::fmt::Display for Omitted {
             written,
             value,
             variable,
-            kind,
             way,
         } = self;
-        let keep = kind.as_ref().map(|kind| {
-            format!("add the premise `({kind} {variable})` to keep only the rows with one")
-        });
-        let or = keep
-            .as_ref()
-            .map_or(String::new(), |keep| format!(", or {keep}"));
+        let only = format!(
+            "as if {variable} always had a value, and only an `(option …)` reads it: write"
+        );
         match way {
             Way::Member(None) => write!(
                 f,
-                "{form} gives {written} as if {variable} always had a value, and only an \
-                 `(option …)` reads it: write `{written} (option {value})`, which leaves \
-                 {written} out where there is none{or}"
+                "{form} gives {written} {only} `{written} (option {value})`, which leaves \
+                 {written} out where there is none, or `{written} (some {value})`, which skips \
+                 the whole there"
             ),
-            Way::Member(Some(optional)) => {
-                write!(
-                    f,
-                    "{form} needs {written}, and {variable} may have no value, since only an \
-                     `(option …)` reads it: "
-                )?;
-                if let Some(keep) = keep {
-                    write!(f, "{keep}, or ")?;
-                }
-                write!(
-                    f,
-                    "declare {written} as `{optional}` and write `{written} (option {value})`"
-                )
-            }
+            Way::Member(Some(optional)) => write!(
+                f,
+                "{form} needs {written}, and {variable} may have no value, since only an \
+                 `(option …)` reads it: write `{written} (some {value})`, which skips the whole \
+                 where there is none, or declare {written} as `{optional}` and write `{written} \
+                 (option {value})`"
+            ),
+            Way::Counted(option, some) => write!(
+                f,
+                "`{written}` counts {only} `{option}`, which counts a missing value as one, or \
+                 `{some}`, which counts the values there are"
+            ),
             Way::Passed(marked) => write!(
                 f,
-                "`{written}` takes {variable} as if it always had a value, and only an \
-                 `(option …)` reads it: write `{marked}`, which passes over what has none{or}"
+                "`{written}` takes each {only} `{marked}`, which passes over what has none"
             ),
             Way::Whole(done, marked) => write!(
                 f,
-                "{form} is {done} as if {variable} always had a value, and only an `(option …)` \
-                 reads it: write `{marked}`, by which it is not {done} where there is none{or}"
+                "{form} is {done} {only} `{marked}`, by which it is not {done} where there is none"
             ),
-            Way::Last(marked) => write!(
+            Way::Last(option, some) => write!(
                 f,
-                "`{written}` holds {variable} as if it always had a value, and only an `(option \
-                 …)` reads it: write `{marked}`, which ends before it where there is none{or}"
+                "`{written}` holds each part {only} `{option}`, which ends before it where there \
+                 is none, or `{some}`, which skips the whole there"
             ),
-            Way::Key => write!(
+            Way::Used => write!(
                 f,
-                "`{written}` orders its rows by {variable}, which may have no value, since only \
-                 an `(option …)` reads it: give each row a key by `({{:source {variable} \
-                 :fallback …}} coalesce ?key)`{or}"
+                "{form} takes {variable} {only} `(some {value})`, which holds only where there is \
+                 one"
             ),
-            Way::Kept => write!(
+            Way::Source => write!(
                 f,
-                "{form} needs a value, and {variable} may have none, since only an `(option …)` \
-                 reads it: {}",
-                keep.unwrap_or_else(|| "read it without `option`".to_string())
+                "{form} takes {variable} {only} `:source (option {value})`"
             ),
         }
     }

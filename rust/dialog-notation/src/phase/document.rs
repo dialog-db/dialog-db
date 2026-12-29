@@ -116,6 +116,7 @@ fn resolved(
     resolve: impl Fn(&Core) -> Result<resolve::Resolved, Refusals>,
 ) -> Result<(Vec<resolve::Resolved>, Vec<Core>), Refusals> {
     let cores = words.expand_all(form)?;
+    let cores: Vec<Core> = cores.into_iter().flat_map(super::some::apart).collect();
     let mut resolved = Vec::new();
     let mut refused = Vec::new();
     for core in &cores {

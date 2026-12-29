@@ -311,6 +311,7 @@ fn shaped(
     // repeat inside it, its value is the record each match derives, read
     // as any starred concept's is, and no shape is kept for it.
     let value = crate::view::shape::spread::collapsed(&fact.is)?;
+    let value = crate::view::shape::spread::skipping(&value).unwrap_or(value);
     if fact.selector != Selector::One && repeated(&value).is_none() {
         return Ok(None);
     }
@@ -356,6 +357,7 @@ fn shaped(
             },
         ));
     }
+    let premises = crate::view::shape::there(&premises);
     // Each premise as written, a read of another shape a read: what the
     // rule is stored as reads that relation as any rule does.
     let (whole, reads) = (value, premises.clone());

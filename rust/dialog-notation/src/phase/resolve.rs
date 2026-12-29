@@ -241,6 +241,12 @@ pub(crate) fn resolve_written_whole(
     let unsaid = super::optional::unsaid(&premises, relations);
     let unfit = super::optional::unfit(core, relations);
     let mut said: Vec<Refusal> = unsaid.into_iter().map(premise).collect();
+    let denied: Vec<&Syntax> = core.unless.iter().map(|member| &member.form).collect();
+    let used = super::optional::used(&denied, &premises, relations);
+    said.extend(
+        used.into_iter()
+            .map(|(at, error)| (core.unless[at].written(&[]), error)),
+    );
     said.extend(unfit.into_iter().map(written));
     let unmarked = super::optional::unmarked_written(core, relations);
     said.extend(unmarked.into_iter().map(|(asserts, at, error)| {
