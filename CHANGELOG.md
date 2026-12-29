@@ -6391,6 +6391,9 @@ What this changes for you:
 - It holds for what a rule writes as a member of a record, for an effect, for
   variables tied by `=`, and for every number type, sized ones among them.
 - What is no number is still not written into a claim of one.
+- A rule into an `integer` that reads a number of `natural` as `(option ?n)`
+  beside a read of `any` is accepted. It was refused with "conflicting kinds
+  across premises".
 - A rule that reads its number once, with none of it under `unless`, is as it
   was, and so is its identity.
 
