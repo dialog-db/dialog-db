@@ -334,11 +334,26 @@ pub(super) async fn write(
 /// then `fs::rename` it into place (one atomic syscall on the same filesystem),
 /// so a concurrent reader never sees a partial write. A plain `fs::write` is
 /// not atomic, which is why the temp+rename is kept on native.
+///
+/// Two of one path are not ordered, and one that is given up may land after
+/// the next. That is for a file whose name says what it holds and that is
+/// never removed. Any other is written by [`FileSystemHandle::replace`],
+/// [`FileSystemHandle::keep`] or [`FileSystemHandle::swap`].
 pub(super) async fn write_atomic(
     handle: &FileSystemHandle,
     contents: &[u8],
 ) -> Result<(), FileSystemError> {
-    write_kept(handle, contents, Kept::Plain).await
+    let path: PathBuf = handle.try_into()?;
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)
+            .await
+            .map_err(|e| FileSystemError::Io(e.to_string()))?;
+    }
+
+    // A sibling so the rename stays on the same filesystem (atomic).
+    let io = |e: io::Error| FileSystemError::Io(e.to_string());
+    let tmp = stage(&path, contents, Kept::Plain).await.map_err(io)?;
+    place(&tmp, &path).await.map_err(io)
 }
 
 /// Who a file is written for.
@@ -354,10 +369,32 @@ enum Kept {
 }
 
 impl FileSystemHandle {
-    /// [`write_atomic`](Self::write_atomic) of a secret: a signing key or a
-    /// site's credentials, in a file that is never readable by everyone.
+    /// [`write_atomic`](Self::write_atomic) in this process's turn at the
+    /// file: one that is given up does not land over a later change of it that
+    /// succeeded.
+    pub(super) async fn replace(&self, contents: &[u8]) -> Result<(), FileSystemError> {
+        let contents = contents.to_vec();
+        in_turn(self, move |path| put_now(path, &contents, Kept::Plain)).await
+    }
+
+    /// [`replace`](Self::replace) by a secret: a signing key or a site's
+    /// credentials, in a file that is never readable by everyone.
     pub(super) async fn write_secret(&self, contents: &[u8]) -> Result<(), FileSystemError> {
-        write_kept(self, contents, Kept::Secret).await
+        let contents = contents.to_vec();
+        in_turn(self, move |path| put_now(path, &contents, Kept::Secret)).await
+    }
+
+    /// [`replace`](Self::replace), which leaves a file that holds `contents`
+    /// already as it is.
+    pub(super) async fn keep(&self, contents: &[u8]) -> Result<(), FileSystemError> {
+        let contents = contents.to_vec();
+        in_turn(self, move |path| {
+            if std::fs::read(path).is_ok_and(|held| held == contents) {
+                return Ok(());
+            }
+            put_now(path, &contents, Kept::Plain)
+        })
+        .await
     }
 
     /// [`create_atomic`](Self::create_atomic) of a secret, as
@@ -527,22 +564,48 @@ fn share_secret(file: &std::fs::File, path: &Path) -> io::Result<()> {
     file.set_permissions(std::fs::Permissions::from_mode(kept))
 }
 
-async fn write_kept(
-    handle: &FileSystemHandle,
-    contents: &[u8],
-    kept: Kept,
-) -> Result<(), FileSystemError> {
+/// Do `change` to the file at `handle` on one blocking thread, which owns this
+/// process's turn at the path until it is done and which nothing stops. A
+/// change whose future is dropped either has not begun and never does, or is
+/// done before the next one here begins: it cannot take back one that was
+/// answered with success since.
+///
+/// The order is among the tasks of this process alone. Between two processes
+/// the change that lands last stands, as for two made at once.
+async fn in_turn<T, F>(handle: &FileSystemHandle, change: F) -> Result<T, FileSystemError>
+where
+    T: Send + 'static,
+    F: FnOnce(&Path) -> io::Result<T> + Send + 'static,
+{
     let path: PathBuf = handle.try_into()?;
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)
-            .await
-            .map_err(|e| FileSystemError::Io(e.to_string()))?;
-    }
+    let turn = turn(&path).lock_owned().await;
+    spawn_blocking(move || {
+        let _turn = turn;
+        change(&path)
+    })
+    .await
+    .map_err(io::Error::other)
+    .flatten()
+    .map_err(|e| FileSystemError::Io(e.to_string()))
+}
 
-    // A sibling so the rename stays on the same filesystem (atomic).
-    let io = |e: io::Error| FileSystemError::Io(e.to_string());
-    let tmp = stage(&path, contents, kept).await.map_err(io)?;
-    place(&tmp, &path).await.map_err(io)
+/// Write `contents` to `path`, whatever is there, on the thread that calls it.
+fn put_now(path: &Path, contents: &[u8], kept: Kept) -> io::Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let tmp = stage_now(path, contents, kept)?;
+    place_now(&tmp, path)
+}
+
+/// Remove the file at `path`, if one is there, on the thread that calls it.
+fn remove_now(path: &Path) -> io::Result<()> {
+    #[cfg(test)]
+    slow::reached(path);
+    match std::fs::remove_file(path) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
 }
 
 /// Rename the staged file at `tmp` to `path`, or remove it.
@@ -591,14 +654,7 @@ where
                 let tmp = stage_now(&path, &contents, Kept::Plain).map_err(io)?;
                 place_now(&tmp, &path).map_err(io)?;
             }
-            Swap::Remove => {
-                #[cfg(test)]
-                slow::reached(&path);
-                match std::fs::remove_file(&path) {
-                    Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(io(e).into()),
-                    _ => {}
-                }
-            }
+            Swap::Remove => remove_now(&path).map_err(io)?,
         }
         Ok(answer)
     });
@@ -625,26 +681,33 @@ async fn create_kept(
     contents: &[u8],
     kept: Kept,
 ) -> Result<bool, FileSystemError> {
-    let io = |e: io::Error| FileSystemError::Io(e.to_string());
-    let path: PathBuf = handle.try_into()?;
-    // Nothing is staged where a file is there already: the contents may be
-    // a signing key.
-    if fs::try_exists(&path).await.map_err(io)? {
-        return Ok(false);
-    }
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).await.map_err(io)?;
-    }
-    let tmp = stage(&path, contents, kept).await.map_err(io)?;
-    reached(Step::Staged);
-    let linked = fs::hard_link(&tmp, &path).await;
-    reached(Step::Placed);
-    let _ = fs::remove_file(&tmp).await;
-    match linked {
-        Ok(()) => Ok(true),
-        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(false),
-        // No hard links here.
-        Err(_) => create_locked(handle, contents, kept).await,
+    let staged = contents.to_vec();
+    let linked = in_turn(handle, move |path| {
+        // Nothing is staged where a file is there already: the contents may
+        // be a signing key.
+        if std::fs::exists(path)? {
+            return Ok(Some(false));
+        }
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let tmp = stage_now(path, &staged, kept)?;
+        reached(Step::Staged);
+        #[cfg(test)]
+        slow::reached(path);
+        let linked = std::fs::hard_link(&tmp, path);
+        reached(Step::Placed);
+        let _ = std::fs::remove_file(&tmp);
+        Ok(match linked {
+            Ok(()) => Some(true),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Some(false),
+            // No hard links here.
+            Err(_) => None,
+        })
+    });
+    match linked.await? {
+        Some(created) => Ok(created),
+        None => create_locked(handle, contents, kept).await,
     }
 }
 
@@ -660,11 +723,15 @@ async fn create_locked(
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).await.map_err(io)?;
     }
+    // The directory's first: whoever holds that alone waits for a file's turn
+    // here, and whoever holds a file's waits for nothing.
     let creating = creating(handle, &path).await?;
+    let turn = turn(&path).lock_owned().await;
     let contents = contents.to_vec();
     // On one thread that owns the right to create, as in [`swap`]: a create
     // that is given up does not place its file over one made since.
     spawn_blocking(move || {
+        let _turn = turn;
         let _creating = creating;
         reached(Step::Locked);
         if std::fs::exists(&path)? {
@@ -808,18 +875,41 @@ fn reached(step: Step) {
 #[cfg(test)]
 pub(super) mod slow {
     use parking_lot::Mutex;
+    use std::future::poll_fn;
     use std::path::{Path, PathBuf};
+    use std::pin::pin;
+    use std::task::Poll;
     use std::thread::sleep;
     use std::time::Duration;
 
     static NEXT: Mutex<Vec<(PathBuf, Duration)>> = Mutex::new(Vec::new());
 
-    /// Have the next rename onto `path`, or removal of it, take `time`.
+    /// Have the next rename or link onto `path`, or removal of it, take `time`.
     pub(in super::super) fn next(path: &Path, time: Duration) {
         NEXT.lock().push((path.to_path_buf(), time));
     }
 
-    /// A rename onto `path`, or its removal, is about to run.
+    /// Poll `future` up to `polls` times, then drop it where it stands.
+    pub(in super::super) async fn give_up<T>(
+        future: impl Future<Output = T>,
+        polls: usize,
+    ) -> Option<T> {
+        let mut future = pin!(future);
+        let mut polled = 0;
+        poll_fn(|cx| match future.as_mut().poll(cx) {
+            Poll::Ready(answer) => Poll::Ready(Some(answer)),
+            Poll::Pending => {
+                polled += 1;
+                match polled < polls {
+                    true => Poll::Pending,
+                    false => Poll::Ready(None),
+                }
+            }
+        })
+        .await
+    }
+
+    /// A rename or a link onto `path`, or its removal, is about to run.
     pub(super) fn reached(path: &Path) {
         let time = {
             let mut next = NEXT.lock();
@@ -909,13 +999,9 @@ pub(super) async fn rename(
         .map_err(|e| FileSystemError::Io(e.to_string()))
 }
 
+/// In this process's turn at the file, as [`FileSystemHandle::replace`] is.
 pub(super) async fn remove(handle: &FileSystemHandle) -> Result<(), FileSystemError> {
-    let path: PathBuf = handle.try_into()?;
-    match fs::remove_file(&path).await {
-        Ok(()) => Ok(()),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(FileSystemError::Io(e.to_string())),
-    }
+    in_turn(handle, remove_now).await
 }
 
 pub(super) async fn list(handle: &FileSystemHandle) -> Result<Vec<String>, FileSystemError> {
@@ -1099,7 +1185,8 @@ async fn lock(handle: &FileSystemHandle) -> Result<LockGuard, FileSystemError> {
     LockGuard::beside(&path, turn)
 }
 
-/// The turns of this process's writers, by lock file: an entry lives while
+/// The turns of this process's writers, by lock file, or by the file itself
+/// where they take turns and no lock file ([`in_turn`]): an entry lives while
 /// some task holds or waits for its turn, since each holds the turn's
 /// `Arc`. A lock file nobody holds or waits for keeps no entry beyond the
 /// next miss, which drops every entry no task holds, so the map holds at
@@ -1107,7 +1194,7 @@ async fn lock(handle: &FileSystemHandle) -> Result<LockGuard, FileSystemError> {
 static TURNS: LazyLock<Mutex<HashMap<PathBuf, Weak<AsyncMutex<()>>>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
-/// The turn the writers of the lock file at `path` take in this process.
+/// The turn the writers of the file at `path` take in this process.
 fn turn(path: &Path) -> Arc<AsyncMutex<()>> {
     let mut turns = TURNS.lock();
     if let Some(turn) = turns.get(path).and_then(Weak::upgrade) {
