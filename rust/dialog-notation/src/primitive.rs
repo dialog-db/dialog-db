@@ -361,6 +361,11 @@ pub(crate) fn term(node: &Syntax) -> Result<Term, Error> {
         Syntax::Constant(Value::UnsignedInt(natural)) => Term::Number(natural.to_string()),
         Syntax::Constant(Value::SignedInt(integer)) => Term::Number(integer.to_string()),
         Syntax::Constant(Value::Float(float)) => Term::Number(format!("{float:?}")),
+        // A decimal with no digits to write is one the reader makes none of.
+        Syntax::Constant(value @ Value::Decimal(_)) => Term::Number(
+            crate::syntax::digits(value)
+                .ok_or_else(|| Error::Unsupported(format!("{node}: a number with no digits")))?,
+        ),
         Syntax::Constant(Value::Boolean(truth)) => Term::Symbol(truth.to_string()),
         Syntax::Constant(Value::Entity(entity)) => Term::Entity(entity.as_str().to_string()),
         Syntax::Constant(Value::Symbol(_)) => Term::Symbol(node.to_string()),

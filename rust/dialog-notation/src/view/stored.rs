@@ -802,10 +802,20 @@ pub(crate) fn fits(shaped: &Shaped, said: &Syntax) -> bool {
     })
 }
 
-/// Whether a read among `premises` may find nothing for `name`.
+/// Whether a read among `premises` may find nothing for `name`, or a record
+/// one takes apart may hold nothing for it.
 fn optional(premises: &[Syntax], name: &str) -> bool {
-    premises
-        .iter()
-        .filter_map(shape::read_parts)
-        .any(|(_, _, term)| shape::may_miss(term, name))
+    let apart = |premise: &Syntax| match premise {
+        Syntax::Application(_, operand) if premise.applies() == Some("==") => operand
+            .items
+            .iter()
+            .chain(operand.terms.values())
+            .any(|term| shape::may_miss(term, name)),
+        _ => false,
+    };
+    premises.iter().any(apart)
+        || premises
+            .iter()
+            .filter_map(shape::read_parts)
+            .any(|(_, _, term)| shape::may_miss(term, name))
 }

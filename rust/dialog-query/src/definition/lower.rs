@@ -1313,7 +1313,19 @@ impl Body {
         };
         let source = given("source", source)?;
         let fallback = given("fallback", fallback)?;
-        let is = self.operand(&formula.output, Place::Coalesced)?;
+        // The engine reads what it gives through the type said there and drops
+        // a row whose value is of another. A premise of the type beside it
+        // would hold the source and the fallback to it as well.
+        let is = match &formula.output {
+            Shape::Term(Term::Variable {
+                name,
+                kind: Some(kind),
+            }) => EngineTerm::<Any>::typed_var(named(name), kind_of(kind)?),
+            Shape::Term(Term::Blank { kind: Some(kind) }) => {
+                EngineTerm::<Any>::blank().with_kind(kind_of(kind)?)
+            }
+            output => self.operand(output, Place::Coalesced)?,
+        };
         Ok(constraint::Constraint::Coalesce(Coalesce::new(source, fallback, is)).into())
     }
 
