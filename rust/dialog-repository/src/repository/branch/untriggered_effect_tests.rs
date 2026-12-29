@@ -15,8 +15,8 @@ use dialog_effects::credential::prelude::*;
 use dialog_effects::storage::{Directory, Location};
 use dialog_peer::helpers::{Seed, test_session_with_peer, unique_name};
 use dialog_peer::{Peer, PeerSpace, Session};
-use dialog_query::InductiveRule;
 use dialog_query::rule::canonical::Label;
+use dialog_query::{DeductiveRule, InductiveRule};
 use dialog_remote_fs::FsAddress;
 use dialog_storage::provider::FileSystem;
 use dialog_storage::resource::Resource as _;
@@ -40,7 +40,29 @@ enum Holds {
     OwnTriggers(usize),
     /// One that reads `plain/name` and is written with no trigger, or with
     /// that one.
-    Reads(Option<&'static str>),
+    Reads(Option<&'static str>, Copied),
+}
+
+/// What the rule of [`Holds::Reads`] copies.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Copied {
+    /// The facts of `plain/name`.
+    Stored,
+    /// Those of an entity `plain/gone` says nothing of.
+    Unhidden,
+    /// `plain/alias`, which a deductive rule concludes from `plain/name`.
+    Deduced,
+}
+
+impl Copied {
+    const ALL: [Self; 3] = [Self::Stored, Self::Unhidden, Self::Deduced];
+
+    fn relation(self) -> &'static str {
+        match self {
+            Self::Stored | Self::Unhidden => "plain/name",
+            Self::Deduced => "plain/alias",
+        }
+    }
 }
 
 fn text(the: &str, of: &str, is: &str) -> Result<Instruction> {
@@ -75,24 +97,44 @@ fn effect(at: usize, on: &str) -> Result<InductiveRule> {
     })?)
 }
 
-/// The rule that copies `plain/name` into `log.effect/name` where that says
+/// The rule that copies what `copied` says into `log.effect/name` where that says
 /// nothing.
-fn copies(trigger: Option<&str>) -> Result<InductiveRule> {
+fn copies(trigger: Option<&str>, copied: Copied) -> Result<InductiveRule> {
     let var = |name: &str| json!({ "?": { "name": name } });
+    let absent = |the: &str, any: &str| {
+        json!({
+            "assert": { "the": the },
+            "where": { "of": var("this"), "is": var(any), "in": "memory:" }
+        })
+    };
+    let mut unless = vec![absent("log.effect/name", "any")];
+    if copied == Copied::Unhidden {
+        unless.push(absent("plain/gone", "gone"));
+    }
     let rule: InductiveRule = serde_json::from_value(json!({
         "assert!": { "with": { "name": { "the": "log.effect/name", "as": "text:" } } },
         "when": [{
-            "assert": { "the": "plain/name" },
+            "assert": { "the": copied.relation() },
             "where": { "of": var("this"), "is": var("name"), "in": "memory:" }
         }],
-        "unless": [{
-            "assert": { "the": "log.effect/name" },
-            "where": { "of": var("this"), "is": var("any"), "in": "memory:" }
-        }]
+        "unless": unless
     }))?;
     Ok(rule.labeled(Label {
         trigger: trigger.map(Into::into),
     })?)
+}
+
+/// The deductive rule that concludes `plain/alias` from `plain/name`.
+fn alias() -> Result<DeductiveRule> {
+    let var = |name: &str| json!({ "?": { "name": name } });
+    let named = |the: &str| json!({ "with": { "name": { "the": the, "as": "text:" } } });
+    Ok(serde_json::from_value(json!({
+        "deduce": named("plain/alias"),
+        "when": [{
+            "assert": named("plain/name"),
+            "where": { "this": var("this"), "name": var("name") }
+        }]
+    }))?)
 }
 
 /// A branch of `holds` on a replica that held none of its tree when it
@@ -133,13 +175,16 @@ async fn cold<S: PeerSpace>(
     let (count, trigger): (usize, fn(usize) -> String) = match holds {
         Holds::OneTrigger(count) => (count, |_| "cmd.effect/n0".into()),
         Holds::OwnTriggers(count) => (count, |at| format!("cmd.effect/n{at}")),
-        Holds::Reads(_) => (0, |_| String::new()),
+        Holds::Reads(..) => (0, |_| String::new()),
     };
     for at in 0..count {
         held = held.assert(effect(at, &trigger(at))?);
     }
-    if let Holds::Reads(trigger) = holds {
-        held = held.assert(copies(trigger)?);
+    if let Holds::Reads(trigger, copied) = holds {
+        held = held.assert(copies(trigger, copied)?);
+        if copied == Copied::Deduced {
+            held = held.assert(alias()?);
+        }
     }
     held.commit().publish().perform(&operator).await?;
     upstream.push().perform(&operator).await?.context("push")?;
@@ -186,7 +231,7 @@ async fn reads_of_commits<S: PeerSpace>(
     let (branch, env) = cold(holds, peers).await?;
     let count = match holds {
         Holds::OneTrigger(count) | Holds::OwnTriggers(count) => count,
-        Holds::Reads(_) => 0,
+        Holds::Reads(..) => 0,
     };
     let commit = async |the: &str, of: &str| -> Result<(u64, u64)> {
         env.reset();
@@ -305,15 +350,27 @@ async fn it_saves_an_effect_in_no_more_round_trips_than_a_fact() -> Result<()> {
 /// than one written with that relation for its trigger, which asks nothing.
 #[dialog_common::test]
 async fn it_asks_what_held_before_in_no_more_round_trips() -> Result<()> {
-    for order in Order::ALL {
+    for (order, copied) in Order::ALL
+        .into_iter()
+        .flat_map(|order| Copied::ALL.map(|copied| (order, copied)))
+    {
         let trips = async |trigger| -> Result<Vec<(usize, usize)>> {
-            let (branch, env) = cold(Holds::Reads(trigger), test_session_with_peer().await).await?;
+            let holds = Holds::Reads(trigger, copied);
+            let (branch, env) = cold(holds, test_session_with_peer().await).await?;
+            let hidden = text("plain/gone", "id:9", "yes")?;
+            let Instruction::Assert(fact, _) = hidden.clone() else {
+                unreachable!("it is asserted")
+            };
             let mut trips = Vec::new();
-            for of in ["id:first", "id:7", "id:7"] {
-                let fact = [text("plain/name", of, of)?];
+            for written in [
+                text("plain/name", "id:first", "one")?,
+                text("plain/name", "id:7", "two")?,
+                hidden,
+                Instruction::Retract(fact),
+            ] {
                 let commit = branch
                     .transaction()
-                    .integrate(fact.into_iter().collect::<Changes>())
+                    .integrate([written].into_iter().collect::<Changes>())
                     .commit()
                     .publish();
                 env.reset();
@@ -323,11 +380,12 @@ async fn it_asks_what_held_before_in_no_more_round_trips() -> Result<()> {
             }
             Ok(trips)
         };
-        let (with, without) = (trips(Some("plain/name")).await?, trips(None).await?);
-        println!("TRIPS {order:?} {with:?} {without:?}");
+        let with = trips(Some(copied.relation())).await?;
+        let without = trips(None).await?;
+        eprintln!("TRIPS {order:?} {copied:?} {with:?} {without:?}");
         assert_eq!(
             without, with,
-            "{order:?}: round trips and blocks of each commit"
+            "{order:?}, {copied:?}: round trips and blocks of each commit"
         );
     }
     Ok(())

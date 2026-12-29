@@ -64,6 +64,15 @@
 //! ([`trigger`]). An effect the round itself installs fires on what
 //! already holds, as any rule does.
 //!
+//! A rule with no trigger writes only for the matches that come to hold in
+//! the round ([`fire_new`], [`Emits::stood`]): what it wrote for a match that
+//! goes on holding stands as a writer has since left it, edited or taken
+//! back. One that a commit installs over facts writes for what holds already,
+//! and is refused where a match goes on holding as it ends, as an effect is.
+//! A state before that does not read sets the firing aside, as for an effect
+//! on a derived relation: what it would have written cannot be told from what
+//! it wrote before.
+//!
 //! A narrower test, firing in full only when a rule can derive for an
 //! entity other than the one its touched premises read, is not sound:
 //! the second and third cases above derive at the entity read and are
@@ -3561,7 +3570,7 @@ async fn fire_new<'a>(
 }
 
 /// As [`fire`], for every binding but those `met` holds too, a state the rule
-/// ran over. The two are read together.
+/// ran over: a rule that a durable layer runs apart from its stack. The two are read together.
 async fn fire_unmet<'a>(
     rule: &InductiveRule,
     transient_head: bool,
@@ -6568,7 +6577,9 @@ mod tests {
         first.commit().publish().perform(&operator).await?;
         branch.refresh(&operator).await?;
         let edited = dialog_query::the!("derived/tag").of("doc:1".parse::<Entity>()?);
-        let edit = branch.transaction().assert(edited.is("edited".to_string()));
+        let edited = edited.is("edited".to_string());
+        let edited = edited.cardinality(dialog_query::Cardinality::One);
+        let edit = branch.transaction().assert(edited);
         edit.commit().publish().perform(&operator).await?;
         branch.refresh(&operator).await?;
 

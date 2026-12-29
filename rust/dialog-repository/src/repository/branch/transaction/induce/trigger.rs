@@ -46,6 +46,11 @@
 //! trigger is derived, where a row comes to hold for it: of a fact a rule
 //! reads under `unless`, of the largest value under `max`, or of a rule.
 //!
+//! A rule with no trigger has none of this to choose by: whatever it reads
+//! wakes it. It writes for a match that came to hold in the round
+//! ([`come_to_hold`]), and its body is read where the round moved a fact it
+//! reads ([`moved_matches`]).
+//!
 //! A trigger is kept as a relation and not as a premise, so an effect
 //! reading one relation twice fires on either.
 

@@ -312,19 +312,13 @@ async fn deductive_reader_fires_on_the_retraction_waited_for<S: PeerSpace>(
     Ok(())
 }
 
-/// A rule an earlier release installed has no trigger entry for the
-/// relation it reads directly: its entries are written as it is
-/// installed, and nothing writes them again. It does not wake on that
-/// relation until it is asserted again, which writes the entry and
-/// evaluates it in full; from then on it wakes on it.
-#[dialog_common::test]
-async fn it_files_a_rule_stored_without_its_entry_when_asserted_again() -> Result<()> {
-    let (session, peer) = test_session_with_peer().await;
-    let branch = open(&session, &peer).await?;
-    let written = read(Term::from(the!("probe/out")), Term::var("out"));
-    let unwritten = Premise::Unless(Negation(Proposition::Attribute(Box::new(written))));
-    let rule = InductiveRule::new(concept("probe/out"), vec![marker(), color(), unwritten])?;
-    // As that release's engine wrote it (R39).
+/// Stores `rule`, which reads `watch/marker` and `thing/color`, as the
+/// earlier release's engine wrote it (R39): with no entry for the second.
+async fn store_without_its_entry<S: PeerSpace>(
+    branch: &Branch,
+    session: &Peer<S, Session>,
+    rule: &InductiveRule,
+) -> Result<()> {
     let mut earlier = Changes::new();
     earlier.record(
         "dialog.rule/source".parse()?,
@@ -344,7 +338,58 @@ async fn it_files_a_rule_stored_without_its_entry_when_asserted_again() -> Resul
         Value::Entity("on:watch/marker".parse()?),
         Cardinality::Many,
     );
-    commit(&branch, &session, earlier).await?;
+    commit(branch, session, earlier).await
+}
+
+/// Asserted again over facts it goes on matching, a rule stored without an
+/// entry is refused as a new one is, and nothing of it is written.
+#[dialog_common::test]
+async fn it_refuses_a_rule_stored_without_its_entry_that_has_no_end() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    let branch = open(&session, &peer).await?;
+    let rule = InductiveRule::new(concept("probe/out"), vec![marker(), color()])?;
+    store_without_its_entry(&branch, &session, &rule).await?;
+    let marked = the!("watch/marker").of(thing()).is("x".to_string());
+    commit(&branch, &session, marked).await?;
+    let red = the!("thing/color").of(thing()).is("red".to_string());
+    commit(&branch, &session, red).await?;
+
+    let again = branch.transaction().assert(rule.clone());
+    let refused = again.commit().publish().perform(&session).await;
+    assert!(
+        matches!(refused, Err(CommitError::EffectHolds { .. })),
+        "{refused:?}"
+    );
+    branch.refresh(&session).await?;
+    assert_eq!(out(&branch, &session).await?, vec![]);
+    let entries: Vec<_> = branch
+        .claims()
+        .select(
+            Selector::new()
+                .the("dialog.rule/on".parse()?)
+                .of(rule.this()),
+        )
+        .perform(&session)
+        .await?
+        .collect()
+        .await;
+    assert_eq!(entries.len(), 1, "it is filed as it was");
+    Ok(())
+}
+
+/// A rule an earlier release installed has no trigger entry for the
+/// relation it reads directly: its entries are written as it is
+/// installed, and nothing writes them again. It does not wake on that
+/// relation until it is asserted again, which writes the entry and
+/// evaluates it in full; from then on it wakes on it.
+#[dialog_common::test]
+async fn it_files_a_rule_stored_without_its_entry_when_asserted_again() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    let branch = open(&session, &peer).await?;
+    let written = read(Term::from(the!("probe/out")), Term::var("out"));
+    let unwritten = Premise::Unless(Negation(Proposition::Attribute(Box::new(written))));
+    let rule = InductiveRule::new(concept("probe/out"), vec![marker(), color(), unwritten])?;
+    store_without_its_entry(&branch, &session, &rule).await?;
     commit(
         &branch,
         &session,
