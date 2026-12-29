@@ -278,7 +278,7 @@ mod tests {
             parents: vec![parent],
             skips: Vec::new(),
             signature: Vec::new(),
-            rest: BTreeMap::new(),
+            rest: Default::default(),
         })
     }
 

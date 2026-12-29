@@ -84,7 +84,7 @@ async fn merged<Env: TreeEnv>(
         ),
         ours.context.clone(),
         false,
-        None,
+        Default::default(),
         archive,
         store,
     )

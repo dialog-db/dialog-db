@@ -390,7 +390,7 @@ async fn holds<Env: ResolveEnv>(
             let known = full_context(head, &branch.contexts(), &subject, &store, &history).await?;
             Ok::<_, DialogCorpusError>(known.context.observes(version))
         };
-        answer.await.map_err(&unconfirmed)
+        answer.await.map_err(unconfirmed)
     };
     if observes(&theirs.version()).await? {
         // That is our head's word, and it can have taken the claim over from a
