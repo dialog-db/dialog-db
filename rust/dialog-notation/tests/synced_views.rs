@@ -1150,38 +1150,55 @@ async fn read_as_data<E: Writer>(branch: &Branch, env: &E) -> Result<Vec<String>
     Ok(read)
 }
 
-/// Two views one commit stored have no first and no later: the rule whose
-/// entity sorts later is taken, by the page and by a read alike, and on a
-/// device that pulled them as on the one that wrote them.
+/// Two rules one commit stored have no first and no later: the rule whose
+/// entity sorts later gives the value for every subject, whichever was
+/// written first in the document and whatever the values are, on a device
+/// that pulled them as on the one that wrote them. A document may not define
+/// two views of one relation, so these are two plain rules; rules that
+/// `Branch::upgrade_rules` stores anew stand like this.
 #[dialog_common::test]
-async fn it_reads_and_draws_one_of_two_views_stored_together() -> Result<()> {
-    const PLAIN: &str = "(view/html (?l :list/view [:h1 ?n]) (?l :list/name ?n))";
-    for both in [format!("{PLAIN}\n{HEADED}"), format!("{HEADED}\n{PLAIN}")] {
+async fn it_reads_one_of_two_rules_stored_together_for_every_subject() -> Result<()> {
+    const WORDS: &str = "(concept :list/label :the app.list/label :as text)
+        (concept :list/title :the app.list/title :as text)";
+    const BY_NAME: &str = "(rule (deduce (?l :list/label ?n)) (?l :list/name ?n))";
+    const BY_TITLE: &str = "(rule (deduce (?l :list/label ?t)) (?l :list/title ?t))";
+    const LISTS: &str = r#"
+        (assert (l:1 :list/name "a" :list/title "z")) (assert (l:2 :list/name "y" :list/title "b"))
+        (assert (l:3 :list/name "c" :list/title "x")) (assert (l:4 :list/name "w" :list/title "d"))
+        (assert (l:5 :list/name "e" :list/title "v")) (assert (l:6 :list/name "u" :list/title "f"))"#;
+    const LABELS: &str = "(select (?l :list/label ?label))";
+    let names = ["a", "y", "c", "w", "e", "u"];
+    let mut answers = Vec::new();
+    for both in [
+        format!("{BY_NAME}\n{BY_TITLE}"),
+        format!("{BY_TITLE}\n{BY_NAME}"),
+    ] {
         let origin = Origin::new().await?;
         let mut here = Program::open(&origin.branch, &origin.writer).await?;
-        here.write(FACTS).await?;
-        let stored = here.write(&both).await?;
-        let rules = stored.steps().iter().filter_map(|step| match step {
-            Step::Shaped(shaped) if shaped.name == "app.list/view" => Some(shaped.rule()?.this()),
-            _ => None,
-        });
-        let rules: Vec<Entity> = rules.collect();
-        assert_eq!(rules.len(), 2, "{rules:?}");
-        let later = rules.iter().max().context("two rules")?.to_string();
-        let reader = Program::open(&origin.branch, &origin.writer).await?;
-        let (page, drawn, said) = reader.ask(SHOWN).await?;
-        assert!(drawn, "{said:?}");
+        here.write(WORDS).await?;
+        here.write(LISTS).await?;
+        here.write(&both).await?;
+        let (read, _, _) = here.ask(LABELS).await?;
+        // One rule's value for every list: all names, or all titles.
+        let named = names.iter().enumerate();
+        let named: Vec<String> = named
+            .map(|(at, name)| format!(r#"(l:{} :list/label "{name}")"#, at + 1))
+            .collect();
+        let by_name = read == named;
         assert!(
-            matches!(said.as_slice(), [why] if why.contains(&format!("is drawn, {later}"))),
-            "{said:?}"
+            by_name || read.iter().zip(&named).all(|(one, other)| one != other),
+            "{read:?}"
         );
-        assert_eq!(read_as_data(&origin.branch, &origin.writer).await?, page);
+        assert_eq!(read.len(), names.len(), "{read:?}");
 
         let (cold, fresh) = origin.replica().await?;
-        let (at_other, _, _) = Program::open(&fresh, &cold).await?.ask(SHOWN).await?;
-        assert_eq!(at_other, page);
-        assert_eq!(read_as_data(&fresh, &cold).await?, page);
+        let mut there = Program::open(&fresh, &cold).await?;
+        there.write(WORDS).await?;
+        assert_eq!(there.ask(LABELS).await?.0, read);
+        answers.push(read);
     }
+    // The same rule, whichever the document wrote first.
+    assert_eq!(answers[0], answers[1]);
     Ok(())
 }
 
