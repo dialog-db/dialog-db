@@ -547,7 +547,23 @@ async fn write_kept(
 
 /// Rename the staged file at `tmp` to `path`, or remove it.
 async fn place(tmp: &Path, path: &Path) -> io::Result<()> {
-    let renamed = fs::rename(tmp, path).await;
+    // Throwaway: a rename the system takes a while over, one in `ZR` of them.
+    let (from, to) = (tmp.to_path_buf(), path.to_path_buf());
+    let renamed = spawn_blocking(move || {
+        static AT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let var = |name: &str| {
+            std::env::var(name)
+                .ok()
+                .and_then(|it| it.parse::<u64>().ok())
+                .unwrap_or(0)
+        };
+        if var("ZR") > 0 && AT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % var("ZR") == 0 {
+            std::thread::sleep(std::time::Duration::from_micros(var("ZD")));
+        }
+        std::fs::rename(from, to)
+    })
+    .await
+    .map_err(io::Error::other)?;
     if renamed.is_err() {
         let _ = fs::remove_file(tmp).await;
     }

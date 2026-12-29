@@ -422,6 +422,10 @@ impl<'a> Pass<'a> {
                     pointed: false,
                 });
             }
+            if crate::stack::durable::zz("cas") {
+                stack.refresh(env).await?;
+                at = primary.revision();
+            }
             match Box::pin(stack.pointing(merged, at).perform(env)).await {
                 Ok(report) => {
                     return Ok(LayersMerged {

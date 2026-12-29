@@ -962,6 +962,11 @@ where
                                 .into_iter()
                                 .map(|(key, op)| NoveltyEntry { key, op })
                                 .collect();
+                        let ops = if std::env::var("ZZM").is_ok_and(|it| it == "tree") {
+                            pending_ops(&self.nodes[offset]).to_vec()
+                        } else {
+                            ops
+                        };
                         self.unresolved.push(link.clone());
                         self.nodes[offset] = SparseTreeNode::Settled { lower_bound, ops };
                         return Ok(false);

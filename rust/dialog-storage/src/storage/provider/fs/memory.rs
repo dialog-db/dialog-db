@@ -238,6 +238,103 @@ mod tests {
     use dialog_effects::prelude::*;
     use dialog_effects::storage::{Directory, Location as StorageLocation};
 
+    /// A publish dropped while it runs (a timeout, a closed screen), then another that is answered with success:
+    /// how often does the cell not hold what the second wrote?
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn zz_dropped_publish() -> anyhow::Result<()> {
+        let provider = FileSystem::open(&StorageLocation::new(
+            Directory::Temp,
+            unique_name("zz-dropped"),
+        ))
+        .await?;
+        let did = unique_did().await;
+        let var = |name: &str, or: usize| {
+            std::env::var(name)
+                .ok()
+                .and_then(|it| it.parse().ok())
+                .unwrap_or(or)
+        };
+        let (runs, busy) = (var("ZN", 20_000), var("ZB", 0));
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        for _ in 0..busy {
+            let stop = stop.clone();
+            std::thread::spawn(move || {
+                while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                    std::hint::spin_loop()
+                }
+            });
+        }
+        let cell = || did.clone().writer().memory().space("local").cell("head");
+        let held = || {
+            did.clone()
+                .reader()
+                .memory()
+                .space("local")
+                .cell("head")
+                .resolve()
+        };
+        cell()
+            .publish(b"start".to_vec(), None)
+            .perform(&provider)
+            .await?;
+        let (mut lost, mut landed, mut refused, mut whole) = (0, 0, 0, 0);
+        for run in 0..runs {
+            let at = held().perform(&provider).await?.expect("held");
+            let polls = 1 + run % 14;
+            {
+                let mut first = std::pin::pin!(
+                    cell()
+                        .publish(
+                            format!("dropped {run}").into_bytes(),
+                            Some(at.version.clone())
+                        )
+                        .perform(&provider)
+                );
+                let mut count = 0;
+                let ended = std::future::poll_fn(|cx| {
+                    count += 1;
+                    if first.as_mut().poll(cx).is_ready() {
+                        return std::task::Poll::Ready(true);
+                    }
+                    if count == polls {
+                        return std::task::Poll::Ready(false);
+                    }
+                    std::task::Poll::Pending
+                })
+                .await;
+                whole += usize::from(ended);
+            }
+            let at = held().perform(&provider).await?.expect("held");
+            let next = format!("kept {run}").into_bytes();
+            match cell()
+                .publish(next.clone(), Some(at.version))
+                .perform(&provider)
+                .await
+            {
+                Err(_) => refused += 1,
+                Ok(_) => {
+                    landed += 1;
+                    tokio::time::sleep(std::time::Duration::from_millis(var("ZW", 1) as u64)).await;
+                    let now = held().perform(&provider).await?.expect("held").content;
+                    if now != next {
+                        lost += 1;
+                        if lost <= 3 {
+                            println!(
+                                "ZD run {run} dropped at poll {polls}: answered with success, the cell holds {:?}",
+                                String::from_utf8_lossy(&now)
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        println!(
+            "ZSUM dropped publish, {busy} busy threads: {runs} runs, the first ended {whole}, the second landed {landed}, refused {refused}, LOST {lost}"
+        );
+        Ok(())
+    }
+
     #[dialog_common::test]
     async fn it_resolves_non_existent_cell() -> anyhow::Result<()> {
         let location = StorageLocation::new(

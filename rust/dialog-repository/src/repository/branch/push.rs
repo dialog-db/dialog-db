@@ -605,6 +605,9 @@ where
                     // points a durable layer at, before the head: the
                     // head names them, so a replica that pulls it finds
                     // each upstream.
+                    if crate::stack::durable::zz("order") {
+                        upstream.publish(revision.clone()).perform(env).await?;
+                    }
                     Box::pin(upload_tree(
                         branch,
                         remote,
@@ -616,78 +619,85 @@ where
                     ))
                     .await?;
 
-                    match upstream.publish(revision.clone()).perform(env).await {
-                        Ok(_) => {}
-                        // The remote refused the condition without saying
-                        // what it holds: S3 answers a failed conditional
-                        // write with 412 and nothing else, so a remote
-                        // reached directly on S3 refuses this way, and so
-                        // does an access service of a release that answers
-                        // a conflict with no body. A current access
-                        // service, and the volatile, filesystem and
-                        // IndexedDB stores, say what they hold, and take
-                        // the arm below. The head is read once. If it is exactly
-                        // the revision this push published, signature and
-                        // all, the push landed: another publish of this
-                        // replica's own head (a second sync racing this
-                        // one) won the condition with the same head.
-                        // Anything else is a head that moved, as below.
-                        //
-                        // Taking an exact match as landed hides no lost
-                        // write. Every publish is conditioned on the head
-                        // it read, and is made only of a head that builds
-                        // on it, so the remote reached this head through
-                        // heads it builds on: whatever stood between this
-                        // push's base and the head is in the head. Two
-                        // cases fall outside that, and neither is hidden
-                        // by this: a writer that resets the remote without
-                        // a fast-forward (whatever it overwrote was lost
-                        // to it, and this push failing would not bring it
-                        // back), and a forged head (only the revision this
-                        // push signed is equal to it).
-                        Err(PublishRemoteBranchError::Publish(PublishError::VersionMismatch {
-                            current: Current::Unknown,
-                            ..
-                        })) => {
-                            let held = upstream.fetch().perform(env).await?;
-                            if held.as_ref() != Some(&revision) {
+                    if !crate::stack::durable::zz("order") {
+                        match upstream.publish(revision.clone()).perform(env).await {
+                            Ok(_) => {}
+                            // The remote refused the condition without saying
+                            // what it holds: S3 answers a failed conditional
+                            // write with 412 and nothing else, so a remote
+                            // reached directly on S3 refuses this way, and so
+                            // does an access service of a release that answers
+                            // a conflict with no body. A current access
+                            // service, and the volatile, filesystem and
+                            // IndexedDB stores, say what they hold, and take
+                            // the arm below. The head is read once. If it is exactly
+                            // the revision this push published, signature and
+                            // all, the push landed: another publish of this
+                            // replica's own head (a second sync racing this
+                            // one) won the condition with the same head.
+                            // Anything else is a head that moved, as below.
+                            //
+                            // Taking an exact match as landed hides no lost
+                            // write. Every publish is conditioned on the head
+                            // it read, and is made only of a head that builds
+                            // on it, so the remote reached this head through
+                            // heads it builds on: whatever stood between this
+                            // push's base and the head is in the head. Two
+                            // cases fall outside that, and neither is hidden
+                            // by this: a writer that resets the remote without
+                            // a fast-forward (whatever it overwrote was lost
+                            // to it, and this push failing would not bring it
+                            // back), and a forged head (only the revision this
+                            // push signed is equal to it).
+                            Err(PublishRemoteBranchError::Publish(
+                                PublishError::VersionMismatch {
+                                    current: Current::Unknown,
+                                    ..
+                                },
+                            )) => {
+                                let held = upstream.fetch().perform(env).await?;
+                                if held.as_ref() != Some(&revision) {
+                                    return Err(PushError::NonFastForward {
+                                        branch: branch.name().to_string(),
+                                        expected: base,
+                                        actual: held.map(|head| head.tree),
+                                    });
+                                }
+                            }
+                            // The remote moved since it was read, and said
+                            // where it is: that head is recorded, verified as
+                            // a fetched one is, so the pull that rebases onto
+                            // it asks the remote for nothing more.
+                            Err(PublishRemoteBranchError::Publish(
+                                PublishError::VersionMismatch {
+                                    current: current @ (Current::Holds(_) | Current::Empty),
+                                    ..
+                                },
+                            )) => {
+                                let actual = match current {
+                                    Current::Holds(edition) => {
+                                        let head =
+                                            upstream.upstream().decode(&edition.content).await?;
+                                        let tree = head.tree.clone();
+                                        upstream
+                                            .observe(RemoteEdition {
+                                                content: head,
+                                                version: edition.version,
+                                            })
+                                            .perform(env)
+                                            .await?;
+                                        Some(tree)
+                                    }
+                                    Current::Empty | Current::Unknown => None,
+                                };
                                 return Err(PushError::NonFastForward {
                                     branch: branch.name().to_string(),
                                     expected: base,
-                                    actual: held.map(|head| head.tree),
+                                    actual,
                                 });
                             }
+                            Err(error) => return Err(error.into()),
                         }
-                        // The remote moved since it was read, and said
-                        // where it is: that head is recorded, verified as
-                        // a fetched one is, so the pull that rebases onto
-                        // it asks the remote for nothing more.
-                        Err(PublishRemoteBranchError::Publish(PublishError::VersionMismatch {
-                            current: current @ (Current::Holds(_) | Current::Empty),
-                            ..
-                        })) => {
-                            let actual = match current {
-                                Current::Holds(edition) => {
-                                    let head = upstream.upstream().decode(&edition.content).await?;
-                                    let tree = head.tree.clone();
-                                    upstream
-                                        .observe(RemoteEdition {
-                                            content: head,
-                                            version: edition.version,
-                                        })
-                                        .perform(env)
-                                        .await?;
-                                    Some(tree)
-                                }
-                                Current::Empty | Current::Unknown => None,
-                            };
-                            return Err(PushError::NonFastForward {
-                                branch: branch.name().to_string(),
-                                expected: base,
-                                actual,
-                            });
-                        }
-                        Err(error) => return Err(error.into()),
                     }
                 }
             }

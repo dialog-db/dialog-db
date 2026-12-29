@@ -1746,6 +1746,9 @@ impl Durables {
     /// pointer brought (this release refuses writing one into a layer),
     /// read by nothing and reported.
     pub(crate) fn set_aside(&self) -> Vec<SetAsideLayer> {
+        if zz("aside") {
+            return Vec::new();
+        }
         let held = self.held.read();
         let unreadable = {
             let pinned = self.pinned.read();
@@ -2352,6 +2355,10 @@ async fn rivals(
     Ok(Some(merges))
 }
 
+pub(crate) fn zz(name: &str) -> bool {
+    std::env::var("ZZM").is_ok_and(|it| it == name)
+}
+
 /// Whether `context` has seen every revision `other` has.
 fn covers(context: &Context, other: &Context) -> bool {
     other.iter().all(|(origin, watermark)| {
@@ -2856,6 +2863,7 @@ async fn merge_sides<Env: MintEnv + TreeEnv>(
     // as a side of its own when no claim holds it any more: what it holds
     // is merged rather than dropped.
     if let Some(ours) = ours
+        && !zz("ours")
         && !kept
             .iter()
             .any(|(_, (_, context))| context.observes(&ours.version()))
@@ -2888,6 +2896,11 @@ async fn merge_sides<Env: MintEnv + TreeEnv>(
         .filter_map(|(at, (_, (_, context)))| context.get(&own).map(|mark| (mark.edition, at)))
         .max_by_key(|(edition, at)| (*edition, Reverse(*at)))
         .map_or(0, |(_, at)| at);
+    let first = if zz("first") {
+        usize::from(first == 0 && kept.len() > 1)
+    } else {
+        first
+    };
     if kept.len() > 1 {
         let plain: Vec<Side> = kept.iter().map(|(_, side)| side.clone()).collect();
         let rival = match rivals(&plain, &subject, store).await {

@@ -3198,7 +3198,8 @@ where
         None if (!durable.contested.is_empty()
             || !durable.unread.is_empty()
             || standing.is_some())
-            && !pointed =>
+            && !pointed
+            && !crate::stack::durable::zz("write") =>
         {
             let claims: Vec<Pointed> = durable
                 .contested
