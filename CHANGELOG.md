@@ -14,6 +14,30 @@ says how to cut a release.
 
 ## Unreleased
 
+### A page that draws one of two views says that a read may answer the other
+
+[#2376](https://github.com/dialog-db/dialog-db/pull/2376), part of
+[#2149](https://github.com/dialog-db/dialog-db/issues/2149)
+
+Where two rules conclude one view's relation, a page draws the view stored
+last for every subject. A read of the relation as data elects a rule for
+each subject: the one whose facts were written last, and where none were, one
+chosen by a hash of the value. The two can differ, also where both views read
+the same facts. The warning
+the page already got named the rules and which is drawn. It now also says
+that a read may answer another of them for some subjects, or a subject the
+drawn view leaves out.
+
+What this changes for you:
+
+- The warning's text is longer. It still names the rule that is drawn and
+  the `(uninstall rule:…)` that leaves one view.
+- Nothing is drawn or answered differently.
+
+Why: the difference was known and nothing told a page that draws a view it
+did not define. With one view the page and a read agree, and the warning says
+how to get there. A program that defines one of the views is still told
+nothing, and the difference itself is not cured (#2149).
 ### Breaking: a list or a record a rule builds reads alike on every device
 
 For [#2314](https://github.com/dialog-db/dialog-db/issues/2314),
