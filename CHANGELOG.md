@@ -14,42 +14,31 @@ says how to cut a release.
 
 ## Unreleased
 
-### A macro saved again stands whole beside a retraction it did not see
+### In a loop of rules, a head that names a type concludes that type alone
 
-[#2406](https://github.com/dialog-db/dialog-db/pull/2406), for
-[#2165](https://github.com/dialog-db/dialog-db/issues/2165).
+[#2427](https://github.com/dialog-db/dialog-db/pull/2427), for [#2334](https://github.com/dialog-db/dialog-db/issues/2334).
 
-A program that saves a rule about syntax through the Rust API writes it each
-time, and now writes it whole, as it writes every other rule. It used to leave
-out the body when it held the rule already, so where another device had retracted
-all of the rule meanwhile, as older releases do, the two came together as a rule
-with no body, which answers nothing.
+A rule that writes `p/a` as an `integer:` from a read of `p/c` that names no
+type hands on the integers of `p/c`. Where `p/c` is in turn made of `p/a`, it
+handed on the texts as well.
 
 What this changes for you:
 
-- A macro saved again from Rust on one device while another uninstalls it, or
-  retracts all of its facts, stands on both after they sync, and expands. A text
-  applied again unchanged saves nothing
-  ([#2368](https://github.com/dialog-db/dialog-db/pull/2368)), so there the
-  retraction holds.
-- A macro counts from the first write of its body that still stands, so saving
-  it again makes it no newer than it was. Uninstalling a macro keeps its body,
-  so one installed again after that counts from before it was uninstalled.
-- Saving a stored macro again from Rust writes one more fact than it did.
+- A read of such a relation no longer answers values that the rule's head
+  cannot conclude. A live query does not either.
+- Of a relation of one value the answer was another value: `3`, the newest of
+  `p/c`, where the head takes texts. Now it is the newest text, as it is outside
+  a loop.
+- It takes rules that lead back to themselves, a head that names a type, and a
+  read of the loop that names none. A rule in the notation names the type at the
+  read, and answers as before.
 
-Why: a retraction takes out only what it saw. What the save adds has to be
-enough for the rule to stand on.
+Why: a premise is read as the type that the whole rule gives its variable, and
+one that reads the loop itself was read as it was written.
 
-#### Compatibility and migration
-
-- Nothing is rewritten, and an older build of 0.6 reads the macros this one
-  saves. It counts the age of a macro from its last save, and this one from the
-  first. So of two macros that cannot stand together, one of them saved more than
-  once, the two builds may set aside different ones until both are upgraded.
-- An older build that saves a macro again still leaves out its body, so what it
-  saves can still lose it to a retraction elsewhere until it is upgraded.
-- A macro that already lost its body gives nothing until a program that has it
-  saves it again.
+Compatibility and migration: nothing stored changes. A stored rule of this kind,
+your own or a peer's, answers right from the upgrade on, without being written
+again. 0.5.0 answers it with the values too many.
 
 ### A command invoked again after another one is the one that holds
 
@@ -877,6 +866,43 @@ variable is no part of it.
 - A rule of these two kinds is stored as other rules than before. No release has
   stored one. What an unreleased build of 0.6 stored answers as it did until its
   text is applied again.
+
+### A macro saved again stands whole beside a retraction it did not see
+
+[#2406](https://github.com/dialog-db/dialog-db/pull/2406), for
+[#2165](https://github.com/dialog-db/dialog-db/issues/2165).
+
+A program that saves a rule about syntax through the Rust API writes it each
+time, and now writes it whole, as it writes every other rule. It used to leave
+out the body when it held the rule already, so where another device had retracted
+all of the rule meanwhile, as older releases do, the two came together as a rule
+with no body, which answers nothing.
+
+What this changes for you:
+
+- A macro saved again from Rust on one device while another uninstalls it, or
+  retracts all of its facts, stands on both after they sync, and expands. A text
+  applied again unchanged saves nothing
+  ([#2368](https://github.com/dialog-db/dialog-db/pull/2368)), so there the
+  retraction holds.
+- A macro counts from the first write of its body that still stands, so saving
+  it again makes it no newer than it was. Uninstalling a macro keeps its body,
+  so one installed again after that counts from before it was uninstalled.
+- Saving a stored macro again from Rust writes one more fact than it did.
+
+Why: a retraction takes out only what it saw. What the save adds has to be
+enough for the rule to stand on.
+
+#### Compatibility and migration
+
+- Nothing is rewritten, and an older build of 0.6 reads the macros this one
+  saves. It counts the age of a macro from its last save, and this one from the
+  first. So of two macros that cannot stand together, one of them saved more than
+  once, the two builds may set aside different ones until both are upgraded.
+- An older build that saves a macro again still leaves out its body, so what it
+  saves can still lose it to a retraction elsewhere until it is upgraded.
+- A macro that already lost its body gives nothing until a program that has it
+  saves it again.
 
 ### A row that is a quoted form is answered alike by every program
 
@@ -2667,6 +2693,39 @@ Why: no rule a peer can write may stop a replica from working.
 #### Compatibility and migration
 
 - Nothing stored is rewritten, and no rule changes its identity.
+
+### Breaking: a number written with its type is held to the claim, as the bare number is
+
+[#2357](https://github.com/dialog-db/dialog-db/pull/2357), for [#2204](https://github.com/dialog-db/dialog-db/issues/2204).
+
+`(natural 1)`, a number written with its type, is taken into a claim where the
+bare `1` is, and refused where that is refused. It was taken into a claim of
+any type when written by the relation's own name. In the primitive form it was
+refused wherever its type was not the claim's.
+
+What this changes for you:
+
+- `(assert (c:1 :c/v (natural 1)))` into a `text`, a `boolean`, an `entity`, a
+  `keyword` or a listing is refused, and so are `(integer -1)` into a `natural`,
+  `(natural 300)` into a `natural8` and `(float 1.5)` into a `natural`. Each was
+  stored. A read by the claim found nothing, or gave `1` for the `1.5`.
+- A read is held to the claim too: `(select (?e :c/v (float 1.5)))` of a
+  `natural` is refused as the bare `1.5` is, in a rule and under `unless` as
+  well. It was accepted. To find what was stored wrongly, claim the relation by
+  another name `:as any` and read it by that.
+- In the primitive form `(natural 1)` into a `float` or a `natural8`, and
+  `(integer 1)` into a `natural`, are taken. So a rule that is taken is taken in
+  the form it is stored in.
+- Of a name claimed for several types, the claim that takes the number is the
+  one that is written, as for the bare number.
+
+Why: what a check accepts has to be found afterwards, and to be the value that
+was written.
+
+#### Compatibility and migration
+
+- Nothing is rewritten. A fact written so before stays as it is stored: a
+  number in a claim of text is still found by no read of that claim.
 
 ### Breaking: what is said of a use of a macro is stored
 
