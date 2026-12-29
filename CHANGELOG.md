@@ -2556,6 +2556,34 @@ that along.
   beside the rule it already gave.
 - An older release reads the new facts as it reads those of any other definition.
 
+### What a stored body is judged is remembered for every rule
+
+[#2359](https://github.com/dialog-db/dialog-db/pull/2359), for [#1566](https://github.com/dialog-db/dialog-db/issues/1566).
+
+Why a stored body is no rule was remembered for 64 bodies. A branch with more of
+them judged each again on every read of a relation they conclude: one that an
+earlier release wrote and that is not upgraded yet, with more than 64 rules, or
+one where a peer stored many bodies beside a rule's own.
+
+What this changes for you:
+
+- As many are remembered as rules are (`CacheBudget::rules`, 2,048 where nothing
+  is set).
+- Of many bodies under one rule's entity, which one is the rule's own is
+  remembered for as long as they stay the same, however many there are.
+- A repeated read of `dialog.rule/error` or `dialog.rule/invalid` does not work
+  out again what the upgrade does with a body.
+- With more refused bodies than are remembered, a read of `dialog.rule/error`
+  still judges each again.
+- The answers are the same.
+
+Why: reading a space before its upgrade was slow for having more than 64 rules,
+and a peer could slow the reads of a rule for good by writing beside it.
+
+#### Compatibility and migration
+
+- Nothing stored changes.
+
 ### Breaking: a rule is named with `@name`, and `:name` in one is refused
 
 [#1993](https://github.com/dialog-db/dialog-db/pull/1993), for [#1481](https://github.com/dialog-db/dialog-db/issues/1481) and the first part of [#1977](https://github.com/dialog-db/dialog-db/issues/1977).
