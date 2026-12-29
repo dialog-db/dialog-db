@@ -334,6 +334,7 @@ Many values made into one are where the marks differ most:
 (rule (deduce (?shop :shop/counts {:quantities (count (option ?n))
                                    :known (count (some ?n))
                                    :pairs (count [?item (some ?n)])}))
+  (?shop :shop/name _)
   (?item :grocery/shop ?shop :grocery/name _)
   (?item :grocery/quantity (option ?n)))
 ```

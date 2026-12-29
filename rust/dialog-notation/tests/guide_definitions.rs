@@ -182,6 +182,8 @@ async fn it_uses_what_may_be_missing_as_the_section_says() -> Result<()> {
 (concept :grocery/halves :the demo.grocery/halves :as natural)
 (concept :grocery/some :the demo.grocery/some :as natural)
 (concept :grocery/other :the demo.grocery/other :as text)
+(concept :shop/name :the demo.shop/name :as text)
+(assert (shop:market :shop/name "Market")) (assert (shop:bakery :shop/name "Bakery"))
 (concept :shop/counts :the demo.shop/counts :as {:quantities natural :known natural :pairs natural})
 (assert (item:3 :grocery/name "Bread"))
 (assert (item:1 :grocery/shop shop:market)) (assert (item:2 :grocery/shop shop:market))
@@ -221,6 +223,7 @@ async fn it_uses_what_may_be_missing_as_the_section_says() -> Result<()> {
             "(rule (deduce (?shop :shop/counts {:quantities (count (option ?n))
                                    :known (count (some ?n))
                                    :pairs (count [?item (some ?n)])}))
+  (?shop :shop/name _)
   (?item :grocery/shop ?shop :grocery/name _)
   (?item :grocery/quantity (option ?n)))",
             "(select (?shop :shop/counts ?counts))",

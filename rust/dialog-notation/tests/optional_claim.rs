@@ -198,7 +198,8 @@ async fn it_refuses_an_entity_only_optional_premises_name() -> Result<()> {
     for text in [
         "(select (?p :app/name _) (?p :app/pal (option ?q)) ((some ?q) :app/pal (option ?r)))",
         "(select (?p :app/name _) ((some ?q) :app/pal (option ?r)) (?p :app/pal (option ?q)))",
-        "(select (?p :app/name _) (?p :app/pal (option ?q)) ((some ?q) :app/pal (option ?p)))",
+        "(select ((some ?p) :app/name _) ((some ?p) :app/pal (option ?q)) \
+         ((some ?q) :app/pal (option ?p)))",
     ] {
         notebook.submit(text).await.context(text)?;
     }

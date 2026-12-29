@@ -813,23 +813,33 @@ impl<'a> Folded<'a> {
 /// `premise` reading each of `there` as a value that is there, so that it holds
 /// of no row without one.
 pub(super) fn present_in(premise: &Syntax, there: &BTreeSet<String>) -> Syntax {
+    read_as(premise, there, &Syntax::clone)
+}
+
+/// `premise` with what `said` gives in the place of the mark on each of `there`
+/// that it reads `(option ?x)`.
+pub(super) fn read_as(
+    premise: &Syntax,
+    there: &BTreeSet<String>,
+    said: &dyn Fn(&Syntax) -> Syntax,
+) -> Syntax {
     if let Some(held) = option(premise)
         && plain(held).is_some_and(|name| there.contains(name))
     {
-        return held.clone();
+        return said(held);
     }
     match premise {
         _ if is_data(premise) => premise.clone(),
         Syntax::Map(entries) => Syntax::Map(
             entries
                 .iter()
-                .map(|(key, value)| (key.clone(), present_in(value, there)))
+                .map(|(key, value)| (key.clone(), read_as(value, there, said)))
                 .collect(),
         ),
         Syntax::Application(operator, operand) => {
             let mut operand = operand.clone();
             let parts = operand.items.iter_mut().chain(operand.terms.values_mut());
-            parts.for_each(|part| *part = present_in(part, there));
+            parts.for_each(|part| *part = read_as(part, there, said));
             Syntax::Application(operator.clone(), operand)
         }
         _ => premise.clone(),
@@ -936,6 +946,32 @@ fn unmarked(premise: &Syntax, relations: &Relations) -> Vec<Error> {
         return Vec::new();
     }
     unmarked_members(premise, &value, claim.value())
+}
+
+/// `value`, what a rule that is stored reads of a relation `claim` types, with
+/// `(some ?x)` on each plain variable in it that may be missing by `claim`:
+/// where a premise that reads it so is refused ([`unmarked`]), what it is
+/// written as. `None` where there is none.
+pub(crate) fn there(value: &Syntax, claim: &Claim) -> Option<Syntax> {
+    let some = |value: &Syntax| super::apply(super::SOME, vec![value.clone()]);
+    if claim.optional() && !claim.in_channel() && plain(value).is_some() {
+        return Some(some(value));
+    }
+    let (Syntax::Map(entries), Type::Record(members)) = (value, claim.value()) else {
+        return None;
+    };
+    let missing = |key: &Syntax, value: &Syntax| {
+        let field = member(key).and_then(|key| members.iter().find(|(name, _)| name == key));
+        field.is_some_and(|(_, field)| field.optional) && plain(value).is_some()
+    };
+    let any = entries.iter().any(|(key, value)| missing(key, value));
+    let marked = entries
+        .iter()
+        .map(|(key, value)| match missing(key, value) {
+            true => (key.clone(), some(value)),
+            false => (key.clone(), value.clone()),
+        });
+    (any && !claim.concept).then(|| Syntax::Map(marked.collect()))
 }
 
 /// The refusal of `premise` for each member of the record `written` that it

@@ -26,6 +26,7 @@ now says what happens then: `(option ?x)` goes on without the value, and
 ```clj
 (rule (deduce (?shop :shop/counts {:quantities (count (option ?n))
                                    :known (count (some ?n))}))
+  (?shop :shop/name _)
   (?item :grocery/shop ?shop :grocery/name _)
   (?item :grocery/quantity (option ?n)))
 ```

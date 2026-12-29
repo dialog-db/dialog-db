@@ -507,8 +507,8 @@ fn untied(body: &[Syntax]) -> BTreeSet<String> {
 }
 
 /// `body` where each equality of its own that says `(some ?x)` is the plain
-/// one, with what it says so of read as a value that is there: it holds of no
-/// row without one, so `?x` is tied as any variable is.
+/// one, and what it says so of is read `(some ?x)`: it holds of no row without
+/// one, so `?x` is tied as any variable is.
 fn asked_there(body: &[Syntax]) -> Vec<Syntax> {
     let mut there = BTreeSet::new();
     let mut body: Vec<Syntax> = body
@@ -525,7 +525,8 @@ fn asked_there(body: &[Syntax]) -> Vec<Syntax> {
         .collect();
     if !there.is_empty() {
         for premise in body.iter_mut().filter(|premise| must_hold(premise)) {
-            *premise = crate::phase::optional::present_in(premise, &there);
+            let some = |held: &Syntax| crate::phase::apply("some", vec![held.clone()]);
+            *premise = crate::phase::optional::read_as(premise, &there, &some);
         }
     }
     body

@@ -65,7 +65,8 @@ use crate::written::{Path, Segment};
 use super::resolve::{self, Fit};
 use super::view::Bound;
 use super::{
-    Refusal, apply, is_type_word, listing, member, option, typed, typed_number, written_type,
+    Refusal, SOME, apply, is_type_word, listing, member, option, some, typed, typed_number,
+    written_type,
 };
 
 /// The type of a relation's value.
@@ -3640,6 +3641,9 @@ pub(crate) fn says(kind: &Type, word: &str) -> bool {
 pub(crate) fn untyped(is: &Syntax, kind: &Type) -> Syntax {
     if let Some(inner) = option(is) {
         return apply("option", vec![untyped(inner, kind)]);
+    }
+    if let Some(inner) = some(is) {
+        return apply(SOME, vec![untyped(inner, kind)]);
     }
     if let Some((cases, inner)) = listing(is) {
         let claimed = |case: &&str| matches!(kind, Type::Enum(known) if known.iter().any(|known| known == case));

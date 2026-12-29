@@ -436,9 +436,9 @@ impl Claims {
                     let view = self.views.get(of).cloned();
                     let mut spelled: Vec<Definition> = view
                         .into_iter()
-                        .flat_map(|view| spellings(tidy(view)))
+                        .flat_map(|view| self.spellings(tidy(view)))
                         .collect();
-                    spelled.extend(spellings(tidy(shown)));
+                    spelled.extend(self.spellings(tidy(shown)));
                     let mut rules: Vec<Rule> = (spelled.iter())
                         .map(|shown| self.rule(shown, Types::Claimed))
                         .collect();
@@ -465,6 +465,43 @@ impl Claims {
         };
         let found = Wanted::found(wanted, &form, &rules, self)?;
         Ok(given(of, &form, found))
+    }
+
+    /// The spellings of `shown`, which may each be saved as the same: the one
+    /// nearest to what an author writes first, and the one stored last.
+    fn spellings(&self, shown: Definition) -> Vec<Definition> {
+        let mut all = vec![shown];
+        for change in [unguarded, elected] {
+            all.extend(change(&all[all.len() - 1]));
+        }
+        all.reverse();
+        (all.into_iter().flat_map(untagged))
+            .flat_map(|shown| [self.read_there(&shown), Some(shown)])
+            .flatten()
+            .flat_map(|shown| [phase::some::marked(&shown), Some(shown)])
+            .flatten()
+            .collect()
+    }
+
+    /// `shown` with `(some ?x)` on each value it reads plainly that a claim says
+    /// may be missing. `None` where it reads none so.
+    fn read_there(&self, shown: &Definition) -> Option<Definition> {
+        let mut read = shown.clone();
+        let mut any = false;
+        for premise in &mut read.when {
+            let Premise::Fact(fact) = premise else {
+                continue;
+            };
+            let The::Attribute(the) = &fact.the else {
+                continue;
+            };
+            let there = (self.stored.iter())
+                .filter(|(_, claim)| claim.the == *the)
+                .find_map(|(_, claim)| phase::optional::there(&fact.is, claim));
+            any |= there.is_some();
+            fact.is = there.unwrap_or(fact.is.clone());
+        }
+        any.then_some(read)
     }
 
     /// The form of the rule or the effect `of`, of which each of `spelled` is a
@@ -889,20 +926,6 @@ fn spelled_out(term: &Syntax) -> Syntax {
         Syntax::Tuple(items) => Syntax::Tuple(items.iter().map(each).collect()),
         other => other.clone(),
     }
-}
-
-/// The spellings of `shown`, which may each be saved as the same: the one
-/// nearest to what an author writes first, and the one stored last.
-fn spellings(shown: Definition) -> Vec<Definition> {
-    let mut all = vec![shown];
-    for change in [unguarded, elected] {
-        all.extend(change(&all[all.len() - 1]));
-    }
-    all.reverse();
-    (all.into_iter().flat_map(untagged))
-        .flat_map(|shown| [phase::some::marked(&shown), Some(shown)])
-        .flatten()
-        .collect()
 }
 
 /// `shown` with each variable of a type in a form after a backtick written
