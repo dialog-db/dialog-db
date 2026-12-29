@@ -15,10 +15,13 @@ use std::iter;
 
 use super::rename::{Rename, fresh_name, rename_premises, rename_term, variables};
 use crate::Value;
-use crate::attribute::The;
+use crate::attribute::{Cardinality, The};
 use crate::concept::descriptor::{ConceptDescriptor, ConceptFieldDescriptor};
+use crate::concept::query::ConceptQuery;
 use crate::constraint::{Constraint, Equality, TypeOf};
 use crate::error::TypeError;
+use crate::negation::Negation;
+use crate::parameters::Parameters;
 use crate::premise::Premise;
 use crate::proposition::Proposition;
 use crate::reduce::{ReduceEntry, ReduceSpec};
@@ -103,7 +106,13 @@ impl DeductiveRule {
     /// turned head shares its source's body as the head it was turned from
     /// does ([`Origin`]). It is made for a read and stored nowhere.
     ///
-    /// The head as it is where it concludes `the` already. `None` where
+    /// Where the body reads the one value of the cell the head writes, it
+    /// reads it as `the` too, by whichever name it was written: such a rule
+    /// may rewrite the value it reads, and the value read and the one it
+    /// makes are ranked together only where both are of one name.
+    ///
+    /// The head as it is where it concludes `the` already and reads nothing
+    /// of it by the other name. `None` where
     /// nothing it derives is of `the`: another relation, another key, a key
     /// of the other shape, or a rule that is no head of one attribute.
     pub fn facing(&self, the: &The) -> Result<Option<Self>, TypeError> {
@@ -111,7 +120,7 @@ impl DeductiveRule {
             return Ok(None);
         };
         if field.the() == the {
-            return Ok(Some(self.clone()));
+            return self.reading_itself(the).map(Some);
         }
         let collection = match (field.the(), the) {
             (collection @ The::Collection { .. }, The::Relation(_))
@@ -136,10 +145,11 @@ impl DeductiveRule {
         {
             return Ok(None);
         }
+        let turned = self.reading_itself(the)?;
         let key = The::key_operand(name);
         let entry = entry.to_string();
         let pins = matches!(the, The::Relation(_));
-        let origin = match self.origin() {
+        let origin = match turned.origin() {
             Some(origin) if pins => match &origin.key {
                 Some(Term::Constant(Value::String(at))) if *at != entry => return Ok(None),
                 _ => Some(Origin {
@@ -154,7 +164,7 @@ impl DeductiveRule {
             None => None,
         };
 
-        let mut premises: Vec<Premise> = self.analysis().premises().cloned().collect();
+        let mut premises: Vec<Premise> = turned.analysis().premises().cloned().collect();
         let mut descriptor = field.descriptor().clone().named(the.clone());
         if !pins {
             // The body may name a variable of its own as the key's operand
@@ -191,6 +201,146 @@ impl DeductiveRule {
             Some(origin) => turned.with_origin(origin),
             None => turned,
         }))
+    }
+
+    /// This head with every read of the one value of the cell it writes made
+    /// by the name `the`, one of the two of the fact (see
+    /// [`facing`](Self::facing)). The head as it is where it reads none by
+    /// the other.
+    fn reading_itself(&self, the: &The) -> Result<Self, TypeError> {
+        let Some((name, field)) = self.conclusion().attribute_field() else {
+            return Ok(self.clone());
+        };
+        let operand = Term::<Any>::var(The::key_operand(name));
+        // The key it concludes at, in the words of the body the read is of.
+        let key = match (field.the(), self.origin()) {
+            (The::Relation(_), _) => None,
+            (_, Some(origin)) => origin.key.as_ref(),
+            (_, None) => Some(&operand),
+        };
+        let entry = match (field.the(), the, key) {
+            (The::Relation(relation), ..) | (_, The::Relation(relation), _) => {
+                let relation = relation.as_str();
+                relation.split_once('/').map(|(_, entry)| entry)
+            }
+            (_, _, Some(Term::Constant(Value::String(entry)))) => Some(entry.as_str()),
+            _ => None,
+        };
+        // A head of every entry reads them by the collection as it is.
+        let Some(entry) = entry else {
+            return Ok(self.clone());
+        };
+        let Some(origin) = self.origin() else {
+            let turned = self.reading_cell(the, &Term::var("this"), entry, key)?;
+            return Ok(turned.map_or_else(
+                || self.clone(),
+                |turned| turned.turned_from(self.judged_as()),
+            ));
+        };
+        let Some(source) = origin.rule.reading_cell(the, &origin.entity, entry, key)? else {
+            return Ok(self.clone());
+        };
+        let head = source
+            .heads()?
+            .into_iter()
+            .find_map(|head| match head.rule.origin() {
+                Some(it) if it.at == origin.at => {
+                    let of = Origin {
+                        unturned: Some(origin.rule.clone()),
+                        ..it.clone()
+                    };
+                    Some(head.rule.with_origin(of))
+                }
+                _ => None,
+            });
+        Ok(head.map_or_else(|| self.clone(), |head| head.turned_from(self.judged_as())))
+    }
+
+    /// This rule reading the one value `of` has in the entry `entry` of a
+    /// keyed collection as `the`, the relation under its name or the
+    /// collection, wherever it reads it as the other. A read at the key
+    /// `key`, a variable, is of that entry too, and binds it. `None` where
+    /// it has no such read. A read of every value, or of another entity's,
+    /// stays as it is: it only passes values on, and by the other name it
+    /// reads what they settle at.
+    fn reading_cell(
+        &self,
+        the: &The,
+        of: &Term<Any>,
+        entry: &str,
+        key: Option<&Term<Any>>,
+    ) -> Result<Option<Self>, TypeError> {
+        let is_other = |other: &The| match (the, other) {
+            (The::Relation(relation), collection @ The::Collection { .. })
+            | (collection @ The::Collection { .. }, The::Relation(relation)) => collection
+                .entry(entry)
+                .is_ok_and(|at| at.as_str() == relation.as_str()),
+            _ => false,
+        };
+        let concepts = self.reading_derived(&is_other)?;
+        let rule = concepts.as_ref().unwrap_or(self);
+        let (mut turned, mut binds) = (false, false);
+        let mut turn = |query: &ConceptQuery| -> Option<ConceptQuery> {
+            let (name, field) = query.predicate.attribute_field()?;
+            let same = match (query.terms.get("this")?, of) {
+                (Term::Constant(read), Term::Constant(of)) => read == of,
+                (read, of) => read.name().is_some() && read.name() == of.name(),
+            };
+            if !same || field.cardinality() != Cardinality::One || !is_other(field.the()) {
+                return None;
+            }
+            let value = ConceptDescriptor::VALUE.to_string();
+            let mut terms = Parameters::new();
+            for (from, to) in [("this", "this"), (name, value.as_str())] {
+                if let Some(term) = query.terms.get(from) {
+                    terms.insert(to.to_string(), term.clone());
+                }
+            }
+            if matches!(the, The::Relation(_)) {
+                match (query.terms.get(&The::key_operand(name))?, key) {
+                    (Term::Constant(Value::String(at)), _) if at == entry => {}
+                    (read, Some(key)) if read.name().is_some() && read.name() == key.name() => {
+                        binds = true;
+                    }
+                    _ => return None,
+                }
+            } else {
+                let at = Term::Constant(Value::String(entry.to_string()));
+                terms.insert(The::key_operand(&value), at);
+            }
+            turned = true;
+            let read =
+                ConceptFieldDescriptor::required(field.descriptor().clone().named(the.clone()));
+            Some(ConceptQuery {
+                terms,
+                predicate: ConceptDescriptor::of_attribute(&read),
+            })
+        };
+        let mut premises: Vec<Premise> = Vec::new();
+        for premise in rule.analysis().premises() {
+            let read = match premise {
+                Premise::Assert(Proposition::Concept(query)) => {
+                    turn(query).map(|query| Premise::Assert(Proposition::Concept(query)))
+                }
+                Premise::Unless(Negation(Proposition::Concept(query))) => {
+                    turn(query).map(|query| Premise::Unless(Negation(Proposition::Concept(query))))
+                }
+                _ => None,
+            };
+            premises.push(read.unwrap_or_else(|| premise.clone()));
+        }
+        if !turned {
+            return Ok(None);
+        }
+        if let Some(key) = key.filter(|_| binds) {
+            premises.push(Premise::Assert(Proposition::Constraint(
+                Constraint::Equality(Equality::new(
+                    key.clone(),
+                    Term::Constant(Value::String(entry.to_string())),
+                )),
+            )));
+        }
+        rule.with_body(premises).map(Some)
     }
 
     /// Whether every head of this rule is its own body with variables
@@ -480,6 +630,7 @@ impl DeductiveRule {
                     value: write.value().clone(),
                     key: write.key.clone(),
                     pinned: None,
+                    unturned: None,
                 }),
             })),
             Err(TypeError::RequiredHeadFromOptional { .. }) if write.optional => Ok(None),
@@ -494,7 +645,7 @@ mod tests {
     wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
     use super::*;
-    use crate::attribute::{AttributeDescriptor, Cardinality, Type};
+    use crate::attribute::{AttributeDescriptor, Type};
     use crate::concept::query::ConceptQuery;
     use crate::parameters::Parameters;
     use crate::rule::{DeduceDescriptor, DeductiveRuleDescriptor};
@@ -753,8 +904,8 @@ mod tests {
         Ok(())
     }
 
-    /// A rule that compiles is rebuilt where another derives a relation or a
-    /// collection it reads, with the types it was accepted with: read where
+    /// A rule that compiles is rebuilt where another derives a relation it
+    /// reads, with the types it was accepted with: read where
     /// it may be missing, a variable meets another read of it in one number
     /// type alone, so an integer and a natural leave it missing in every row.
     #[dialog_common::test]
@@ -790,14 +941,14 @@ mod tests {
         }))?;
         let relation = |the: &The| matches!(the, The::Relation(_));
         let collection = |the: &The| !matches!(the, The::Relation(_));
-        for derived in [&relation as &dyn Fn(&The) -> bool, &collection] {
-            let read = rule.reading_derived(derived)?.expect("it reads one");
-            // None for the field that is missing in every row, as before.
-            assert_eq!(read.heads()?.len(), rule.heads()?.len());
-            for head in rule.heads()? {
-                assert!(head.rule.reading_derived(derived)?.is_some());
-            }
+        let read = rule.reading_derived(&relation)?.expect("it reads one");
+        // None for the field that is missing in every row, as before.
+        assert_eq!(read.heads()?.len(), rule.heads()?.len());
+        for head in rule.heads()? {
+            assert!(head.rule.reading_derived(&relation)?.is_some());
         }
+        // An entry it names is a relation, whatever collection holds it.
+        assert!(rule.reading_derived(&collection)?.is_none());
         Ok(())
     }
 

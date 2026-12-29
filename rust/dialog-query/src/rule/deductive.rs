@@ -140,6 +140,11 @@ pub struct Origin {
     /// ([`DeductiveRule::facing`]): a row of the body with another key
     /// derives nothing for it.
     pub pinned: Option<String>,
+    /// The source as it was before its reads of what this head concludes
+    /// were turned to the name it concludes it by
+    /// ([`DeductiveRule::facing`]), where some were: what the head is made
+    /// of again where the body is rewritten.
+    pub unturned: Option<DeductiveRule>,
 }
 impl Compile for DeductiveRule {
     const KIND: RuleKind = RuleKind::Deductive;
@@ -329,7 +334,8 @@ impl DeductiveRule {
         collections: bool,
     ) -> Result<Option<Self>, TypeError> {
         if let Some(origin) = self.origin() {
-            let Some(source) = origin.rule.reading(derived, collections)? else {
+            let source = origin.unturned.as_ref().unwrap_or(&origin.rule);
+            let Some(source) = source.reading(derived, collections)? else {
                 return Ok(None);
             };
             let head = source
@@ -445,6 +451,12 @@ impl DeductiveRule {
         if !rewritten {
             return Ok(None);
         }
+        self.with_body(premises).map(Some)
+    }
+
+    /// This rule, concluding what it does from `premises`, which bind what
+    /// its own do.
+    pub(super) fn with_body(&self, premises: Vec<Premise>) -> Result<Self, TypeError> {
         // A selecting rule folds its ranked fields; the rewritten body
         // binds the same variables, so the folds carry over as they are.
         let reduce: Vec<(String, ReduceSpec)> = self
@@ -456,9 +468,9 @@ impl DeductiveRule {
         if !self.is_shaped()
             && let Some(writes) = self.writes()
         {
-            return compile_writes_internal::<Self>(writes.clone(), premises).map(Some);
+            return compile_writes_internal::<Self>(writes.clone(), premises);
         }
-        compile_selective::<Self>(self.conclusion().clone(), premises, reduce).map(Some)
+        compile_selective::<Self>(self.conclusion().clone(), premises, reduce)
     }
 
     /// The checked `reduce` clause entries, in head-field order.

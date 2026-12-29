@@ -19,6 +19,7 @@ const CLAIMS: &str = "(concept :n/e :the xyz.n/e :as text) (concept :n/r :the xy
     (concept :c/n :the xyz.c/n :as any) (concept :s/p :the xyz.s/p :as any)
     (concept :s/q :the xyz.s/q :as any) (concept :n/i :the xyz.n/e :as integer)
     (concept :n/any :the xyz.n/e :as any) (concept :n/m :the xyz.n/m :as text)
+    (concept :s/a :the xyz.n.s/a :as text)
     (concept :rule/quarantined :the dialog.rule/quarantined :as entity)";
 
 const FACTS: &str = r#"(assert (a:1 :n/e "open")) (assert (a:2 :n/e "shut"))
@@ -67,6 +68,9 @@ async fn saved(rules: &[&str], pattern: &str) -> Result<(usize, Vec<String>)> {
             .pull(dialog_repository::Download::MinimalRanges);
         pull.perform(&other.operator).await?;
         other.submit(CLAIMS).await?;
+        other
+            .submit("(concept :s/a :the xyz.n.s/a :as text)")
+            .await?;
         answers.push(said(&mut other, pattern).await?);
     }
     let first = answers.swap_remove(0);
@@ -447,6 +451,82 @@ async fn it_reads_an_older_value_by_the_name_that_answers_it() -> Result<()> {
             aside == 0 && found == rows,
             "{rules:?}, {pattern}: {found:?}, {aside} set aside"
         );
+    }
+    Ok(())
+}
+
+/// An entry of a collection is a relation too. A rule that rewrites it is
+/// kept, and its value stands, by whichever name it reads and writes it, and
+/// whichever a select asks for: the last value by both, and each it had by the
+/// relation's `*`.
+#[dialog_common::test]
+async fn it_rewrites_an_entry_by_either_of_its_names() -> Result<()> {
+    let yes: &[&str] = &["open", "yes"];
+    let cases: [(&[&str], &[&str], &str); 8] = [
+        (
+            &[r#"(rule (deduce (?p :n/s {"a" "yes"})) (?p :n/s {"a" "open"}))"#],
+            yes,
+            "open",
+        ),
+        (
+            &[r#"(rule (deduce (?p :n/s {?k "yes"})) (?p :n/s {?k "open"}))"#],
+            yes,
+            "yes",
+        ),
+        (
+            &[r#"(rule (deduce (?p :s/a "yes")) (?p :s/a "open"))"#],
+            yes,
+            "open",
+        ),
+        (
+            &[r#"(rule (deduce (?p :s/a "yes")) (?p :n/s {"a" "open"}))"#],
+            yes,
+            "open",
+        ),
+        (
+            &[r#"(rule (deduce (?p :n/s {"a" "yes"})) (?p :s/a "open"))"#],
+            yes,
+            "open",
+        ),
+        (
+            &[r#"(rule (deduce (a:1 :n/s {"a" "yes"})) (a:1 :n/s {"a" "open"}))"#],
+            yes,
+            "open",
+        ),
+        // One after the other, and by one name after the other.
+        (
+            &[
+                r#"(rule (deduce (?p :n/s {"a" "yes"})) (?p :n/s {"a" "open"}))"#,
+                r#"(rule (deduce (?p :n/s {"a" "done"})) (?p :n/s {"a" "yes"}))"#,
+            ],
+            &["done", "open", "yes"],
+            "open",
+        ),
+        (
+            &[
+                r#"(rule (deduce (?p :s/a "yes")) (?p :n/s {"a" "open"}))"#,
+                r#"(rule (deduce (?p :n/s {"a" "done"})) (?p :s/a "yes"))"#,
+            ],
+            &["done", "open", "yes"],
+            "open",
+        ),
+    ];
+    for (rules, held, b) in cases {
+        let a = if held.len() == 3 { "done" } else { "yes" };
+        let entry = |key: &str, value: &str| format!("(a:1 :n/s {{{key:?} {value:?}}})");
+        let every = held.iter().map(|v| format!("(a:1 :s/a* {v:?})")).collect();
+        for (pattern, rows) in [
+            ("(?p :n/s {?k ?v})", vec![entry("a", a), entry("b", b)]),
+            (r#"(?p :n/s {"a" ?v})"#, vec![entry("a", a)]),
+            ("(?p :s/a ?v)", vec![format!("(a:1 :s/a {a:?})")]),
+            ("(?p :s/a* ?v)", every),
+        ] {
+            assert_eq!(
+                saved(rules, pattern).await?,
+                (0, rows),
+                "{rules:?} {pattern}"
+            );
+        }
     }
     Ok(())
 }

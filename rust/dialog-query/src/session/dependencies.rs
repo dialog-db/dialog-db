@@ -585,7 +585,8 @@ fn rewrites(rule: &DeductiveRule, query: &ConceptQuery) -> bool {
         origin.and_then(|origin| match operand {
             "this" => Some(&origin.entity),
             ConceptDescriptor::VALUE => Some(&origin.value),
-            _ => origin.key.as_ref(),
+            // A head that takes the rows of one key binds none.
+            _ => origin.key.as_ref().filter(|_| origin.pinned.is_none()),
         })
     };
     let called = |variable: &str| {
@@ -4426,12 +4427,13 @@ mod tests {
                 })
                 .collect()
             };
-        // Each reads any entry, its own among them, and whether `x` is deduced.
+        // Each reads any entry, its own among them, and whether its own is
+        // deduced.
         let lone = |rules: usize| -> Vec<DeductiveRule> {
             (0..rules)
                 .map(|n| {
-                    let reads = vec![entry(var("any")), deduced("app.list/x")];
-                    concluding(text(&format!("b{n}")), reads)
+                    let own = deduced(&format!("app.list/b{n}"));
+                    concluding(text(&format!("b{n}")), vec![entry(var("any")), own])
                 })
                 .collect()
         };
