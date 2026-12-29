@@ -4548,7 +4548,9 @@ impl QueryEnv<'_> {
     /// that makes a value deeper each time round
     /// ([`deepening_closed`](Self::deepening_closed)), or one new here that
     /// reads would leave out of a cycle typed twice already
-    /// ([`left_out_at_once`](Self::left_out_at_once)). `waiting` are the
+    /// ([`left_out_at_once`](Self::left_out_at_once)), or one over which a
+    /// rule asks of its cycle what the rows do not keep
+    /// ([`asks_a_cycle`](Self::asks_a_cycle)). `waiting` are the
     /// rules here that wait for a relation ([`awaiting`](Self::awaiting)),
     /// which writing `rules` may put in force.
     pub(crate) async fn commits_recursion(
@@ -4579,6 +4581,9 @@ impl QueryEnv<'_> {
         if let Some(closed) = staged.deepening_closed(&written, &program).await? {
             return Ok(Some(closed));
         }
+        if let Some(asks) = staged.asks_a_cycle(&written, &program).await? {
+            return Ok(Some(asks));
+        }
         match typed_twice.is_empty() {
             true => Ok(None),
             false => staged.left_out_at_once(&written, program).await,
@@ -4604,6 +4609,51 @@ impl QueryEnv<'_> {
         if whole.deepening().is_empty() {
             return Ok(None);
         }
+        let caused = self.first_setting_aside(written, whole, |program, anew| {
+            let mut deepening = program.deepening().into_iter();
+            deepening.find(|found| anew.iter().any(|aside| found.rules.contains(&aside.rule)))
+        });
+        let caused = caused.await?;
+        Ok(caused.map(|(rule, found)| (rule.this(), RuleError::deepens(rule, found))))
+    }
+
+    /// The rule of `written` over which a rule that asks of a relation on its
+    /// own cycle what the cycle's rows do not keep
+    /// ([`QuarantineReason::Unkept`]) is set aside in `whole`, as
+    /// [`deepening_closed`](Self::deepening_closed) finds one: the rule that
+    /// asks, or the one that makes the cycle a rule held asks it of.
+    async fn asks_a_cycle(
+        &self,
+        written: &Written,
+        whole: &Program,
+    ) -> Result<Option<(Entity, RuleError)>, EvaluationError> {
+        let mut rules = whole
+            .entries
+            .iter()
+            .flat_map(|(_, _, bundle)| bundle.installed());
+        if !rules.any(ProgramAnalysis::asks) {
+            return Ok(None);
+        }
+        let caused = self.first_setting_aside(written, whole, |_, anew| {
+            let unkept =
+                |aside: &Quarantine| matches!(aside.reason, QuarantineReason::Unkept { .. });
+            anew.iter().find(|aside| unkept(aside)).cloned()
+        });
+        let caused = caused.await?;
+        Ok(caused.map(|(rule, aside)| (rule.this(), RuleError::unkept(rule, &aside))))
+    }
+
+    /// The first rule of `written`, taken in the order of their identities,
+    /// over which `found` finds something, with what it finds, where it finds
+    /// something in `whole`, the rules in force once they are committed. It is
+    /// asked of the rules in force and of those of them set aside that the
+    /// rules held leave in force.
+    async fn first_setting_aside<'w, T>(
+        &self,
+        written: &'w Written,
+        whole: &Program,
+        found: impl Fn(&Program, &[Quarantine]) -> Option<T>,
+    ) -> Result<Option<(&'w DeductiveRule, T)>, EvaluationError> {
         // Walked from all that `whole` holds, as a rule may be reached there
         // only through one written.
         let every: Vec<ConceptDescriptor> = whole
@@ -4620,33 +4670,25 @@ impl QueryEnv<'_> {
             let mut aside = held.quarantined().iter();
             !aside.any(|held| held.rule == quarantine.rule)
         };
-        let closed = |program: Program| {
-            let deepening = program.deepening();
-            if deepening.is_empty() {
-                return None;
-            }
-            let analysis = program.analysis();
+        let closed = |program: &Program| {
+            let analysis = program.without(&[]).into_owned().analysis();
             let aside = analysis.quarantined().iter();
-            let anew: Vec<&Entity> = aside
-                .filter(|quarantine| left_in(quarantine))
-                .map(|quarantine| &quarantine.rule)
-                .collect();
-            let mut deepening = deepening.into_iter();
-            deepening.find(|found| anew.iter().any(|rule| found.rules.contains(*rule)))
+            let anew: Vec<Quarantine> = aside.filter(|it| left_in(it)).cloned().collect();
+            (!anew.is_empty()).then(|| found(program, &anew)).flatten()
         };
-        let Some(mut found) = closed(whole.without(&[]).into_owned()) else {
+        let Some(mut found) = closed(whole) else {
             return Ok(None);
         };
         let (mut least, mut most) = (0, written.0.len());
         while most - least > 1 {
             let taken = least + (most - least) / 2;
-            match closed(program(taken).await?) {
+            match closed(&program(taken).await?) {
                 Some(earlier) => (most, found) = (taken, earlier),
                 None => least = taken,
             }
         }
         let rule = most.checked_sub(1).and_then(|at| written.0.get(at));
-        Ok(rule.map(|rule| (rule.this(), RuleError::deepens(rule, found))))
+        Ok(rule.map(|rule| (rule, found)))
     }
 
     /// The rule of `written` that every read of `program`, the rules in

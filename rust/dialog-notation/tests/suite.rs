@@ -32,6 +32,8 @@ mod answers_kept;
 mod any_as_stored;
 #[path = "apply.rs"]
 mod apply;
+#[path = "asked_of_a_cycle.rs"]
+mod asked_of_a_cycle;
 #[path = "assert_rule.rs"]
 mod assert_rule;
 #[path = "attribute_named_of.rs"]
