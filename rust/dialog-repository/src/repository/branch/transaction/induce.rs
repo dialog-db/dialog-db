@@ -1510,7 +1510,10 @@ where
                 // A rule with no trigger writes where its conditions come to
                 // hold. A match that held before the round was written for
                 // then, and what was written since stands.
-                let comes_to_hold = trigger.is_none() && !installed.contains(&entity);
+                // What it reads of the records every commit writes, such as the
+                // revision a branch stands at, moves with no round to run it.
+                let comes_to_hold =
+                    trigger.is_none() && !installed.contains(&entity) && !reads_records(&rule);
                 if comes_to_hold && stood.is_none() {
                     stood = Some(match &previous {
                         Some((view, landing)) => before(view, *landing),
@@ -3647,6 +3650,18 @@ fn premise_reach(rule: &InductiveRule) -> PremiseReach {
         }
     }
     reach
+}
+
+/// Whether `rule` reads the records that wake no rule
+/// ([`induction_ignores`]).
+fn reads_records(rule: &InductiveRule) -> bool {
+    let PremiseReach {
+        positive,
+        unless,
+        direct,
+    } = premise_reach(rule);
+    let mut reads = positive.iter().chain(&unless).chain(&direct);
+    reads.any(|read| matches!(read, Reach::Relation(the) if induction_ignores(the.as_str())))
 }
 
 /// What a rule's premises read, as [`premise_reach`] splits it.
