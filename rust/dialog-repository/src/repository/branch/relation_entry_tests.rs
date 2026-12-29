@@ -96,26 +96,51 @@ fn concluding(when: Json, unless: Json) -> Result<DeductiveRule> {
     Ok(descriptor.compile()?)
 }
 
+/// Where a rule concludes what it reads in any layer.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Place {
+    /// In the primary, as a head that names no layer does.
+    Primary,
+    /// In the layer it read it in, which the head and the premise name `at`.
+    Same,
+}
+
+impl Place {
+    /// The rule concluding `head` from `read`, each one field, in this place.
+    fn rule(self, mut head: Json, mut read: Json) -> Result<DeductiveRule> {
+        if self == Place::Same {
+            let fields = [&mut head, &mut read["assert"]["with"]];
+            for field in fields.into_iter().filter_map(Json::as_object_mut) {
+                for field in field.values_mut() {
+                    field["in"] = variable("at");
+                }
+            }
+            read["where"]["at"] = variable("at");
+        }
+        rule(head, json!([read]))
+    }
+}
+
 /// `l {*} <- s {*}`: a rule concluding every entry of the collection.
-fn collecting(keyed: &str) -> Result<DeductiveRule> {
-    rule(
+fn collecting(keyed: &str, place: Place) -> Result<DeductiveRule> {
+    place.rule(
         json!({ "l": entries("l", keyed, "many") }),
-        json!([{
+        json!({
             "assert": { "with": { "s": entries("s", keyed, "many") } },
             "where": { "this": variable("this"), "s": variable("l"), "s/key": variable("l/key") }
-        }]),
+        }),
     )
 }
 
 /// `l/title <- source`, of values of the type `of`.
-fn naming(source: &str, of: &str) -> Result<DeductiveRule> {
+fn naming(source: &str, of: &str, place: Place) -> Result<DeductiveRule> {
     let field = |the: &str| json!({ "the": the, "as": of, "cardinality": "many" });
-    rule(
+    place.rule(
         json!({ "a": field("l/title") }),
-        json!([{
+        json!({
             "assert": { "with": { "s": field(source) } },
             "where": { "this": variable("this"), "s": variable("a") }
-        }]),
+        }),
     )
 }
 
@@ -147,7 +172,7 @@ struct Case {
     writes: Vec<Write>,
 }
 
-fn cases() -> Result<Vec<Case>> {
+fn cases(place: Place) -> Result<Vec<Case>> {
     let collected = || {
         vec![
             derives("s/title", "l/title", "one"),
@@ -165,7 +190,12 @@ fn cases() -> Result<Vec<Case>> {
         writes.push(derives("x/e", "l/title", second));
         writes
     };
-    let two = || Ok::<_, anyhow::Error>(vec![collecting("dictionary")?, naming("x/e", "text:")?]);
+    let two = || {
+        Ok::<_, anyhow::Error>(vec![
+            collecting("dictionary", place)?,
+            naming("x/e", "text:", place)?,
+        ])
+    };
     let mut typed = collected();
     typed.push(Write {
         derived: ("x/n", Value::UnsignedInt(7)),
@@ -174,32 +204,32 @@ fn cases() -> Result<Vec<Case>> {
     Ok(vec![
         Case {
             named: "a rule of the collection",
-            rules: vec![collecting("dictionary")?],
+            rules: vec![collecting("dictionary", place)?],
             writes: collected(),
         },
         Case {
             named: "a rule of the collection, the entry written before",
-            rules: vec![collecting("dictionary")?],
+            rules: vec![collecting("dictionary", place)?],
             writes: written(true, collected()),
         },
         Case {
             named: "a rule of the collection, the entry written after",
-            rules: vec![collecting("dictionary")?],
+            rules: vec![collecting("dictionary", place)?],
             writes: written(false, collected()),
         },
         Case {
             named: "a rule of the relation",
-            rules: vec![naming("s/title", "text:")?],
+            rules: vec![naming("s/title", "text:", place)?],
             writes: named(),
         },
         Case {
             named: "a rule of the relation, the entry written before",
-            rules: vec![naming("s/title", "text:")?],
+            rules: vec![naming("s/title", "text:", place)?],
             writes: written(true, named()),
         },
         Case {
             named: "a rule of the relation, the entry written after",
-            rules: vec![naming("s/title", "text:")?],
+            rules: vec![naming("s/title", "text:", place)?],
             writes: written(false, named()),
         },
         Case {
@@ -219,12 +249,18 @@ fn cases() -> Result<Vec<Case>> {
         },
         Case {
             named: "a rule of each, the relation's of another type",
-            rules: vec![collecting("dictionary")?, naming("x/n", "natural:")?],
+            rules: vec![
+                collecting("dictionary", place)?,
+                naming("x/n", "natural:", place)?,
+            ],
             writes: typed,
         },
         Case {
             named: "a rule of the members of the sequence, and of the relation",
-            rules: vec![collecting("sequence")?, naming("x/e", "text:")?],
+            rules: vec![
+                collecting("sequence", place)?,
+                naming("x/e", "text:", place)?,
+            ],
             writes: vec![
                 derives("s/N", "l/N", "one"),
                 derives("x/e", "l/title", "three"),
@@ -499,7 +535,7 @@ async fn reads_match<S: PeerSpace>(
     let reads = reads()?;
     let beside = [both("x/o", "other"), both("x/k", "title")];
     let mut wrong = Vec::new();
-    for case in cases()? {
+    for case in cases(Place::Primary)? {
         let repo = test_repo(session, peer).await;
         let derived = repo.branch("derived").open().perform(session).await?;
         let stored = repo.branch("stored").open().perform(session).await?;
@@ -590,7 +626,7 @@ async fn wakes<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Resu
     let premise = concept(json!({ "v": { "the": "y/saw", "cardinality": "many" } }));
     let names = bound(&premise);
     let mut wrong = Vec::new();
-    for case in cases()? {
+    for case in cases(Place::Primary)? {
         for (named, reading) in [
             ("the relation", attribute("l/title", "many", variable("v"))),
             (
@@ -654,7 +690,7 @@ async fn wakes<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Resu
 /// withdrawal of each, under either name.
 async fn follows<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
     let mut wrong = Vec::new();
-    for case in cases()? {
+    for case in cases(Place::Primary)? {
         for (named, premise) in [
             (
                 "a concept of the relation",
@@ -748,61 +784,14 @@ async fn stacked<S: PeerSpace>(
 }
 
 /// Within a layer named, or in each layer, a read under either name
-/// answers what that layer's facts derive.
+/// answers what is written there and what the rules conclude there: all of
+/// it in the primary where they name no layer, whichever layer they read it
+/// in.
 async fn layered<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
-    let own: Entity = session_layer();
     let mut wrong = Vec::new();
-    for case in cases()? {
-        let repo = test_repo(session, peer).await;
-        let derived = repo.branch("derived").open().perform(session).await?;
-        let stored = repo.branch("stored").open().perform(session).await?;
-        install(&derived, session, &case.rules).await?;
-        let (derived, stored) = (
-            derived.stack().perform(session).await?,
-            stored.stack().perform(session).await?,
-        );
-        // The writes in turn in the session and in the primary.
-        for (at, write) in case.writes.iter().enumerate() {
-            for (stack, (the, is)) in [(&derived, &write.derived), (&stored, &write.stored)] {
-                let claim = claim(the, is)?;
-                let transaction = stack.transaction();
-                match at % 2 {
-                    0 => transaction.assert(claim.at(own.clone())),
-                    _ => transaction.assert(claim),
-                }
-                .commit()
-                .publish()
-                .perform(session)
-                .await?;
-            }
-        }
-        for layer in [json!("memory:"), json!(own.to_string()), variable("where")] {
-            for mut field in [
-                text("l/title", "many"),
-                text("l/title", "one"),
-                entries("l", "dictionary", "many"),
-                entries("l", "dictionary", "one"),
-            ] {
-                // One layer's read of a one-valued collection loses, where
-                // the entries are stored, what another layer overrules
-                // (#1260): nothing right to compare with.
-                if !layer.is_object() && field["the"].is_object() && field["cardinality"] == "one" {
-                    continue;
-                }
-                field["in"] = layer.clone();
-                let mut premise = concept(json!({ "l": field }));
-                if layer.is_object() {
-                    premise["where"]["where"] = layer.clone();
-                }
-                let expected = stacked(&stored, session, &premise).await?;
-                match stacked(&derived, session, &premise).await {
-                    Ok(answer) if answer == expected => {}
-                    other => wrong.push(format!(
-                        "{}: {field} in {layer}: {other:?}, stored {expected:?}",
-                        case.named
-                    )),
-                }
-            }
+    for place in [Place::Primary, Place::Same] {
+        for case in cases(place)? {
+            layered_in(session, peer, place, &case, &mut wrong).await?;
         }
     }
     assert!(
@@ -811,6 +800,80 @@ async fn layered<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Re
         wrong.len(),
         wrong.join("\n")
     );
+    Ok(())
+}
+
+/// [`layered`] of one case, the reads that differ added to `wrong`.
+async fn layered_in<S: PeerSpace>(
+    session: &Peer<S, Session>,
+    peer: &Peer<S>,
+    place: Place,
+    case: &Case,
+    wrong: &mut Vec<String>,
+) -> Result<()> {
+    let own: Entity = session_layer();
+    let repo = test_repo(session, peer).await;
+    let derived = repo.branch("derived").open().perform(session).await?;
+    let stored = repo.branch("stored").open().perform(session).await?;
+    install(&derived, session, &case.rules).await?;
+    let (derived, stored) = (
+        derived.stack().perform(session).await?,
+        stored.stack().perform(session).await?,
+    );
+    // The writes in turn in the session and in the primary.
+    let mut writes = Vec::new();
+    let mut moved = Vec::new();
+    for (at, write) in case.writes.iter().enumerate() {
+        let upper = at % 2 == 0;
+        let concluded = write.derived.0 != write.stored.0;
+        writes.push((&derived, &write.derived, upper));
+        match upper && concluded && place == Place::Primary {
+            // What a rule concludes in the primary from the session ranks
+            // as the session does, over all the primary holds.
+            true => moved.push((&stored, &write.stored, false)),
+            false => writes.push((&stored, &write.stored, upper)),
+        }
+    }
+    for (stack, (the, is), upper) in writes.into_iter().chain(moved) {
+        let claim = claim(the, is)?;
+        let transaction = stack.transaction();
+        match upper {
+            true => transaction.assert(claim.at(own.clone())),
+            false => transaction.assert(claim),
+        }
+        .commit()
+        .publish()
+        .perform(session)
+        .await?;
+    }
+    for layer in [json!("memory:"), json!(own.to_string()), variable("where")] {
+        for mut field in [
+            text("l/title", "many"),
+            text("l/title", "one"),
+            entries("l", "dictionary", "many"),
+            entries("l", "dictionary", "one"),
+        ] {
+            // One layer's read of a one-valued collection loses, where
+            // the entries are stored, what another layer overrules
+            // (#1260): nothing right to compare with.
+            if !layer.is_object() && field["the"].is_object() && field["cardinality"] == "one" {
+                continue;
+            }
+            field["in"] = layer.clone();
+            let mut premise = concept(json!({ "l": field }));
+            if layer.is_object() {
+                premise["where"]["where"] = layer.clone();
+            }
+            let expected = stacked(&stored, session, &premise).await?;
+            match stacked(&derived, session, &premise).await {
+                Ok(answer) if answer == expected => {}
+                other => wrong.push(format!(
+                    "{place:?}, {}: {field} in {layer}: {other:?}, stored {expected:?}",
+                    case.named
+                )),
+            }
+        }
+    }
     Ok(())
 }
 

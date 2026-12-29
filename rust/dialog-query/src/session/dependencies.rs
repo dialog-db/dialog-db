@@ -299,6 +299,10 @@ pub enum QuarantineReason {
     TypedRecursion {
         /// The relation the cycle types twice.
         relation: Entity,
+        /// The keyed collection the relation is an entry of, where a rule of
+        /// the program concludes entries of it: the author may know the
+        /// relation by that name alone.
+        collection: Option<Entity>,
         /// The concepts of the cycle, sorted.
         cycle: Vec<Entity>,
         /// The lesser, by the fixed order of types ([`Type`]'s `Ord`), of
@@ -1304,6 +1308,29 @@ impl RuleEdges<'_> {
             .filter(|_| self.rule().is_some())
     }
 
+    /// The keyed collection the rule concludes the entry [`concept`] of, by
+    /// that node or by the relation under its name, which the rule is turned
+    /// to conclude ([`DeductiveRule::facing`]).
+    ///
+    /// [`concept`]: RuleEdges::concept
+    fn collection(&self) -> Option<Entity> {
+        let relation = match &self.concept {
+            Node::Entry { collection, .. } => return Some(collection.clone()),
+            Node::Any(_) => return None,
+            Node::Concept(relation) => relation,
+        };
+        let (_, entry) = relation.as_str().rsplit_once('/')?;
+        let origin = self.source.and_then(DeductiveRule::origin);
+        let written = self.held.iter().chain(origin.map(|origin| &origin.rule));
+        let mut heads = written.flat_map(DeductiveRule::concluded);
+        heads.find_map(|field| {
+            let the = field.the();
+            let at = on_entity(&the.entry(entry).ok()?)?;
+            (matches!(the, The::Collection { .. }) && at == *relation)
+                .then(|| ProgramAnalysis::node(&ConceptDescriptor::of_attribute(field)))
+        })
+    }
+
     /// Each relation the rule reads under a type, with the type. A read
     /// whose edge is left out of the graph is none here.
     fn read_types(&self) -> &[(Node, Type)] {
@@ -1321,6 +1348,27 @@ impl RuleEdges<'_> {
                 .collect()
         })
     }
+}
+
+/// The keyed collection each of `relations` is an entry of, by the relation,
+/// where one of `rules` concludes it as such: the relation and the entry are
+/// one fact, and a cycle typing it may be found under either name.
+fn collections<'r>(
+    rules: &[RuleEdges<'_>],
+    relations: impl Iterator<Item = &'r Node>,
+) -> HashMap<Entity, Entity> {
+    let relations: HashSet<Entity> = relations.map(Node::shown).collect();
+    let mut found = HashMap::new();
+    for rule in rules {
+        let relation = rule.concept.shown();
+        if relations.contains(&relation)
+            && !found.contains_key(&relation)
+            && let Some(collection) = rule.collection()
+        {
+            found.insert(relation, collection);
+        }
+    }
+    found
 }
 
 /// When the first of `rules` concluding each node was installed.
@@ -1878,6 +1926,8 @@ impl Graph {
             }
             break;
         }
+        let typed = found.values().map(|twice| &self.nodes[twice.relation]);
+        let collections = collections(rules, typed);
         order
             .into_iter()
             .filter_map(|id| {
@@ -1891,12 +1941,14 @@ impl Graph {
                 cycle.sort();
                 cycle.dedup();
                 let [expected, found] = twice.types;
+                let relation = self.nodes[twice.relation].shown();
                 Some(Quarantine {
                     held: held_in(rules, id),
                     rule: id.clone(),
                     concept: bundles.map(|rule| &rule.bundle).min()?.clone(),
                     reason: QuarantineReason::TypedRecursion {
-                        relation: self.nodes[twice.relation].shown(),
+                        collection: collections.get(&relation).cloned(),
+                        relation,
                         cycle,
                         expected,
                         found,
@@ -2010,7 +2062,11 @@ impl Graph {
             .into_iter()
             .map(|(relation, types)| (&self.nodes[relation], types))
             .collect();
+        if given.is_empty() {
+            return Vec::new();
+        }
         given.sort_by_key(|(relation, _)| *relation);
+        let collections = collections(rules, given.iter().map(|(relation, _)| *relation));
         given
             .into_iter()
             .map(|(relation, types)| {
@@ -2018,10 +2074,12 @@ impl Graph {
                 let cycle = cycles
                     .entry(component)
                     .or_insert_with(|| self.shown_with(relation).into());
+                let relation = relation.shown();
                 TypedCycle {
                     cycle: cycle.clone(),
                     given: types.into_iter().collect(),
-                    relation: relation.shown(),
+                    collection: collections.get(&relation).cloned(),
+                    relation,
                 }
             })
             .collect()
@@ -2508,6 +2566,9 @@ impl<'a> Edges<'a> {
 pub struct TypedCycle {
     /// The relation.
     relation: Entity,
+    /// The keyed collection it is an entry of, where a rule concludes
+    /// entries of it.
+    collection: Option<Entity>,
     /// The concepts of the cycle, sorted.
     cycle: Arc<[Entity]>,
     /// Each type given.
@@ -2558,6 +2619,7 @@ impl TypedCycle {
                 let other = typed.given.iter().find(|kind| *kind != gained)?;
                 Some(QuarantineReason::TypedRecursion {
                     relation: typed.relation.clone(),
+                    collection: typed.collection.clone(),
                     cycle: typed.cycle.to_vec(),
                     expected: *gained.min(other),
                     found: *gained.max(other),
@@ -5107,7 +5169,7 @@ mod tests {
                 assert!(
                     matches!(
                         &quarantine.reason,
-                        QuarantineReason::TypedRecursion { relation: typed, cycle, expected, found }
+                        QuarantineReason::TypedRecursion { relation: typed, collection: None, cycle, expected, found }
                             if *typed == relation
                                 && cycle.contains(&relation)
                                 && [*expected, *found] == two_least

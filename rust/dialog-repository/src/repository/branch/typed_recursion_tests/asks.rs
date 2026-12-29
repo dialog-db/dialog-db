@@ -287,12 +287,18 @@ fn listing(
 }
 
 /// The entries of the dictionary `app.list` under `key`, read through the
-/// collection: a read of the relation of that name runs none of its rules.
+/// collection.
 async fn listed<S: PeerSpace>(
     branch: &Branch,
     operator: &Peer<S, Session>,
     key: &str,
 ) -> Result<Vec<String>> {
+    let rows = branch.select(reading(key)?);
+    spelled(&rows.perform(operator).try_vec().await?)
+}
+
+/// A read of the entries of the dictionary `app.list` under `key`.
+fn reading(key: &str) -> Result<ConceptQuery> {
     let predicate: ConceptDescriptor = serde_json::from_value(json!({ "with": { "value": {
         "the": { "domain": "app.list", "keyed": "dictionary" }, "cardinality": "many"
     } } }))?;
@@ -302,14 +308,14 @@ async fn listed<S: PeerSpace>(
     }
     let key = Term::Constant(Value::String(key.to_string()));
     terms.insert("value/key".to_string(), key);
-    let rows = branch.select(ConceptQuery { predicate, terms });
-    spelled(&rows.perform(operator).try_vec().await?)
+    Ok(ConceptQuery { predicate, terms })
 }
 
-/// The same of the entries of a keyed collection that are on a cycle: the
-/// commit is refused, whether the rule that asks or the one that closes the
-/// cycle is written last, and of a peer's rules the last written of the cycle
-/// is set aside.
+/// The same of two entries of a keyed collection that are on a cycle, asked by
+/// a rule of one of them: the commit is refused, whether the rule that asks or
+/// the one that closes the cycle is written last, and of a peer's rules the
+/// one that closes a cycle with what it asks is set aside. A rule of a third entry that asks
+/// is outside the cycle: it stays in every order, and the entries answer.
 async fn entries_scenario<S: PeerSpace>(
     operator: &Peer<S, Session>,
     peer: &Peer<S>,
@@ -322,13 +328,12 @@ async fn entries_scenario<S: PeerSpace>(
     let on = listing(order, "y", "app.list/x", None)?;
     let back = listing(order, "x", "app.list/y", None)?;
     for asked in [FactDetail::Cause, FactDetail::Deduced] {
-        let asks = listing(order, "z", "app.list/x", Some(asked))?;
+        let asks = listing(order, "y", "app.list/x", Some(asked))?;
         let name = format!("{asked:?}");
 
         for (last, held, by) in [
             (&asks, [&base, &on, &back], vec![]),
             (&back, [&base, &on, &asks], vec![asks.this()]),
-            (&on, [&base, &back, &asks], vec![asks.this()]),
         ] {
             let branch = format!("{name}-{}", last.this());
             let branch = seeded(&repo, operator, &branch.replace(':', "-")).await?;
@@ -356,22 +361,37 @@ async fn entries_scenario<S: PeerSpace>(
                 plant(&branch, operator, &[rules[(first + at) % rules.len()]]).await?;
             }
             let (aside, errors) = set_aside(&branch, operator).await?;
-            let last = (first + rules.len() - 1) % rules.len();
-            // The base is of no cycle, so the one before it is the last.
-            let last = if last == 0 { &asks } else { rules[last] };
+            // The rule that asks and the one back are a cycle by themselves,
+            // and the later of the two goes.
+            let last = if first == 3 { &back } else { &asks };
             assert_eq!(aside, vec![last.this()], "{name}, from {first}");
             assert!(
                 matches!(errors.as_slice(), [(_, reason)] if reason.starts_with("unkept:")),
                 "{errors:?}"
             );
-            assert_eq!(listed(&branch, operator, "x").await?, one, "{name}");
-            let derived = listed(&branch, operator, "y").await?;
-            let gone = last.this() == on.this();
-            assert_eq!(derived.is_empty(), gone, "{name}: {derived:?}");
-            if asked == FactDetail::Deduced {
-                let answers = listed(&branch, operator, "z").await?;
-                let gone = last.this() == asks.this();
-                assert_eq!(answers.is_empty(), gone, "{name}: {answers:?}");
+            for key in ["x", "y"] {
+                assert_eq!(listed(&branch, operator, key).await?, one, "{name}: {key}");
+            }
+        }
+
+        let beside = listing(order, "z", "app.list/x", Some(asked))?;
+        let rules = [&base, &on, &back, &beside];
+        for first in 0..rules.len() {
+            let branch = seeded(&repo, operator, &format!("{name}-beside-{first}")).await?;
+            for at in 0..rules.len() {
+                install(&branch, operator, &[rules[(first + at) % rules.len()]]).await?;
+            }
+            assert!(set_aside(&branch, operator).await?.0.is_empty(), "{name}");
+            let answered = ["x", "y", "z"];
+            let count = if asked == FactDetail::Cause { 2 } else { 3 };
+            for key in &answered[..count] {
+                assert_eq!(listed(&branch, operator, key).await?, one, "{name}: {key}");
+            }
+            for key in answered {
+                let mut live = branch.subscribe(reading(key)?);
+                live.poll(operator).await?;
+                let anew = listed(&branch, operator, key).await?;
+                assert_eq!(spelled(live.results())?, anew, "{name}: {key}, live");
             }
         }
     }

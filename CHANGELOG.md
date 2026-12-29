@@ -4761,6 +4761,10 @@ What this changes for you:
   as on any such loop, and reported under `dialog.rule/quarantined`. So a
   program that answered can lose a rule: one that reads an entry as an
   integer and concludes the same relation as a text, for example.
+- The refusal of a relation typed twice on a cycle names both spellings where
+  a rule concludes it as an entry: `on:k.d/c, which is also the entry "c" of
+  k.d,`. `RuleError::TypedRecursion` and `QuarantineReason::TypedRecursion`
+  have a field for it, `collection`.
 - A collection with a loop through one entry is still told apart by its
   entries, so a negation from one entry to another of it sets no rule aside.
 - `rule::statement::Reach` has `filed_under`, which gives the index keys the
@@ -13831,7 +13835,12 @@ anything was a silent mistake.
   ([#1294](https://github.com/dialog-db/dialog-db/pull/1294)). Nothing is
   rewritten, and there is nothing to run. A stored rule on a loop that only
   the two names together close is set aside on upgrade, and listed under
-  `dialog.rule/quarantined`. An older release reads what this one writes, and
+  `dialog.rule/quarantined`. Such a set answers on 0.5.0, for example an
+  integer `x/v` from `k.d/c`, the entry `"c"` of `k.d` from that `x/v`, and a
+  text `k.d/c` from another relation. Here one of them is left out, the one of
+  the greatest identity where `Branch::upgrade_rules` moved them at once, and the
+  others go on answering. No fact is lost. Conclude the text under a name of its
+  own to have both. An older release reads what this one writes, and
   goes on leaving those rows out, so two replicas of different releases can
   answer such a read differently.
 - Nothing a replica stores changes, and nothing is rewritten: the

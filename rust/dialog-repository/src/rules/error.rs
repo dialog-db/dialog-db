@@ -218,6 +218,9 @@ pub enum RuleError {
         concept: Entity,
         /// The relation the cycle types twice.
         relation: Entity,
+        /// The keyed collection the relation is an entry of, where a rule
+        /// concludes entries of it.
+        collection: Option<Entity>,
         /// The concepts of the cycle, sorted.
         cycle: Vec<Entity>,
         /// The lesser, by the fixed order of types, of the two types
@@ -620,12 +623,14 @@ impl From<&Quarantine> for RuleError {
             },
             QuarantineReason::TypedRecursion {
                 relation,
+                collection,
                 cycle,
                 expected,
                 found,
             } => RuleError::TypedRecursion {
                 concept: quarantine.concept.clone(),
                 relation: relation.clone(),
+                collection: collection.clone(),
                 cycle: cycle.clone(),
                 expected: *expected,
                 found: *found,
@@ -854,19 +859,25 @@ impl Display for RuleError {
             RuleError::TypedRecursion {
                 concept,
                 relation,
+                collection,
                 cycle,
                 expected,
                 found,
                 beside,
             } => {
-                write!(f, "concluding {concept} puts {relation} on a cycle through")?;
+                write!(f, "concluding {concept} puts {relation}")?;
+                if let Some((collection, key)) = spelled_entry(collection, relation) {
+                    write!(f, ", which is also the entry {key:?} of {collection},")?;
+                }
+                f.write_str(" on a cycle through")?;
                 for concept in cycle {
                     write!(f, " {concept}")?;
                 }
                 write!(
                     f,
                     " that types it as {expected:?} and as {found:?}, and a relation on a cycle \
-                     of rules takes one type"
+                     of rules takes one type: conclude the values of the other type \
+                     under a name of their own"
                 )?;
                 if !beside.is_empty() {
                     f.write_str(". It does so beside")?;
@@ -882,6 +893,17 @@ impl Display for RuleError {
 }
 
 impl Error for RuleError {}
+
+/// The entry `relation` is of the keyed `collection`, as its author writes
+/// it: the domain of the collection, and the key.
+fn spelled_entry<'a>(
+    collection: &'a Option<Entity>,
+    relation: &'a Entity,
+) -> Option<(&'a str, &'a str)> {
+    let (domain, _) = collection.as_ref()?.as_str().rsplit_once('/')?;
+    let (_, key) = relation.as_str().rsplit_once('/')?;
+    Some((domain.strip_prefix("on:").unwrap_or(domain), key))
+}
 
 /// A stored body read as the rule it is: deductive or inductive.
 #[derive(Clone, Debug)]

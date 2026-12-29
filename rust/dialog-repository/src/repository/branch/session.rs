@@ -5518,9 +5518,11 @@ impl<'a> QueryEnv<'a> {
         let (_, every) = try_join(self.read_every_rule(), self.every_rule()).await?;
         let mut seen: HashSet<Entity> = HashSet::new();
         let mut concluded: Vec<ConceptDescriptor> = Vec::new();
+        let mut written: HashSet<(Entity, Entity)> = HashSet::new();
         for rule in every {
             for (_, field) in rule.conclusion().with().iter() {
                 let descriptor = ConceptDescriptor::of_attribute(field);
+                written.insert((rule.this(), ProgramAnalysis::node(&descriptor)));
                 if seen.insert(descriptor.this()) {
                     concluded.push(descriptor);
                 }
@@ -5546,13 +5548,18 @@ impl<'a> QueryEnv<'a> {
         .await?;
         let mut quarantined: Vec<Quarantine> = Vec::new();
         for (runs, analysis) in analyses {
-            for quarantine in analysis.quarantined() {
-                if runs.contains(&quarantine.rule) && !quarantined.contains(quarantine) {
-                    quarantined.push(quarantine.clone());
-                }
-            }
+            let found = analysis.quarantined().iter();
+            quarantined.extend(found.filter(|it| runs.contains(&it.rule)).cloned());
         }
-        quarantined.sort_by(|a, b| (&a.rule, &a.concept).cmp(&(&b.rule, &b.concept)));
+        // A rule of an entry is met under both its names, and is one rule:
+        // it is reported under the name it is written with, where an
+        // analysis found it there.
+        let other_name = |it: &Quarantine| {
+            let mut held = it.held.iter();
+            !held.any(|rule| written.contains(&(rule.clone(), it.concept.clone())))
+        };
+        quarantined.sort_by_cached_key(|it| (it.rule.clone(), other_name(it), it.concept.clone()));
+        quarantined.dedup_by(|later, first| later.rule == first.rule);
         Ok(quarantined)
     }
 

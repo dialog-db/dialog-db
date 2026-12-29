@@ -1,9 +1,9 @@
 //! A subscription follows the first rule for one entry of a keyed
-//! collection, and its last one going (#1276). A rule reads the entry
-//! `k.d/c` through the collection `k.d` while no rule concludes `k.d/c`
-//! itself, so the first such rule changes what it reads. Run on the
-//! volatile and the filesystem providers, the rule committed here and
-//! arriving from a peer.
+//! collection, and its last one going (#1276). The entry `k.d/c` is what
+//! the rules of the collection `k.d` and those of `k.d/c` itself conclude
+//! together (#1082), so the first rule of its own adds what it concludes and
+//! takes nothing away. Run on the volatile and the filesystem providers, the
+//! rule committed here and arriving from a peer.
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
@@ -180,7 +180,9 @@ async fn land<S: PeerSpace>(
 }
 
 /// The collection's rule reads one relation and the entry's own the other,
-/// one of which holds facts: at each step, `held` agrees with a select.
+/// one of which holds facts: at each step, `held` agrees with a select. The
+/// entry's own first rule changes an answer where it is the one that reads
+/// facts, and none where the collection's does.
 async fn follows<S: PeerSpace>(
     session: &Peer<S, Session>,
     peer: &Peer<S>,
@@ -209,6 +211,7 @@ async fn follows<S: PeerSpace>(
     let mut first = reader.rules()?;
     let entry = entering(collection)?;
     first.push(entry.clone());
+    let adds = own == "x/n";
     let own = [deriving("k.d/c", own)?];
     let second = [deriving("k.d/c", "q/r")?];
     let mut moved = false;
@@ -247,7 +250,10 @@ async fn follows<S: PeerSpace>(
             moved |= step.starts_with("the entry's first") && *held != before;
         }
     }
-    ensure!(moved, "the entry's first rule changes an answer");
+    ensure!(
+        moved == adds,
+        "the entry's first rule changes an answer: {moved}, it reads facts: {adds}"
+    );
     Ok(())
 }
 
@@ -291,10 +297,9 @@ async fn it_follows_the_first_rule_for_an_entry_on_a_filesystem_branch() -> Resu
     follows_every_reader(&session, &peer).await
 }
 
-/// Following the entry's rules wakes a query no more often: a rule for
-/// another entry and a write elsewhere do not wake it, and a write of
-/// another entry wakes the entry read by a rule as often as the entry read
-/// by its name.
+/// Following the entry's rules wakes a query no more often: a write of
+/// another entry, a rule for one and a write elsewhere do not wake it,
+/// whether the entry is read by a rule or by its name.
 async fn wakes_no_more_often<S: PeerSpace>(
     session: &Peer<S, Session>,
     peer: &Peer<S>,
@@ -324,7 +329,7 @@ async fn wakes_no_more_often<S: PeerSpace>(
         })
     };
     for (step, evaluations) in [
-        ("another entry", 1),
+        ("another entry", 0),
         ("elsewhere", 0),
         ("another entry's rule", 0),
         ("its own facts", 1),
