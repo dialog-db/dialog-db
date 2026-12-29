@@ -14,8 +14,8 @@ use dialog_corpus::history::Edition;
 use dialog_corpus::selector::Constrained;
 use dialog_corpus::tree::{CorpusNode, selector_range};
 use dialog_corpus::{
-    AtHand, Changes, DialogCorpusError, Entity, Estimate, Fact, FactStream, FactView, Holding,
-    LayerIndex, Layered, Likelihood, Lookahead, Outlook, Overlaid, Preload, PreloadQueue,
+    AtHand, Changes, DialogCorpusError, EachAtHand, Entity, Estimate, Fact, FactStream, FactView,
+    Holding, LayerIndex, Layered, Likelihood, Lookahead, Outlook, Overlaid, Preload, PreloadQueue,
     PreloadRequest, Select, SelectIn, Selector, SortKey, Speculation, Statement, sort_key,
 };
 use dialog_corpus::{Relation as CorpusRelation, Standing, Value};
@@ -704,7 +704,7 @@ pub(crate) async fn refuse_laid(
     (rule, body, reason): RefusedLaid,
     laid: Ephemeral,
     lines: Vec<Source>,
-    env: &Erased,
+    env: &Erased<'_>,
 ) -> EvaluationError {
     let map = reason.stored_variable().and_then(|name| {
         let maps = source::map_values(laid.scan(&source::maps_of(&rule)));
@@ -1023,7 +1023,7 @@ impl<T> Capabilities for T where
 
 /// A read's capabilities, erased: the type every query environment
 /// holds its environment as.
-pub(crate) type Erased = dyn Capabilities;
+pub(crate) type Erased<'a> = dyn Capabilities + 'a;
 
 pub(crate) struct QueryEnv<'a> {
     /// Owned (cheaply cloned: shared caches) so the env's only
@@ -1093,7 +1093,7 @@ pub(crate) struct QueryEnv<'a> {
     /// apart so that an evaluation, which has none, is no larger for it
     /// ([`judging`](Self::judging), [`noting_unheld`](Self::noting_unheld)).
     verdict: Option<Arc<Verdict>>,
-    env: &'a Erased,
+    env: &'a Erased<'a>,
 }
 
 /// What a query asks for ahead of reading it.
@@ -1227,7 +1227,7 @@ impl<'a> QueryEnv<'a> {
     /// A runtime env over `sources` alone (see [`layered`](Self::layered)):
     /// what the tests build directly.
     #[cfg(test)]
-    pub(crate) fn new(sources: Vec<Source>, overlay: Ephemeral, env: &'a Erased) -> Self {
+    pub(crate) fn new(sources: Vec<Source>, overlay: Ephemeral, env: &'a Erased<'a>) -> Self {
         Self::layered(sources, None, overlay, env, Report::default(), false)
     }
 
@@ -1256,7 +1256,7 @@ impl<'a> QueryEnv<'a> {
         sources: Vec<Source>,
         layered: Option<Arc<SessionLayers>>,
         overlay: Ephemeral,
-        env: &'a Erased,
+        env: &'a Erased<'a>,
         shared: Report,
         reporting: bool,
     ) -> Self {
@@ -1295,7 +1295,7 @@ impl<'a> QueryEnv<'a> {
 
     /// A runtime env over `composite`: its lines and its memory layers
     /// (see [`layered`](Self::layered)).
-    pub(crate) fn over(composite: Composite, overlay: Ephemeral, env: &'a Erased) -> Self {
+    pub(crate) fn over(composite: Composite, overlay: Ephemeral, env: &'a Erased<'a>) -> Self {
         Self::composed(composite, overlay, env, Report::default(), false)
     }
 
@@ -1306,7 +1306,7 @@ impl<'a> QueryEnv<'a> {
     pub(crate) fn reporting(
         composite: Composite,
         overlay: Ephemeral,
-        env: &'a Erased,
+        env: &'a Erased<'a>,
         report: Report,
     ) -> Self {
         Self::composed(composite, overlay, env, report, true)
@@ -1315,7 +1315,7 @@ impl<'a> QueryEnv<'a> {
     fn composed(
         composite: Composite,
         overlay: Ephemeral,
-        env: &'a Erased,
+        env: &'a Erased<'a>,
         shared: Report,
         reporting: bool,
     ) -> Self {
@@ -2105,7 +2105,7 @@ impl Clone for QueryEnv<'_> {
 /// built in its box ([`Select::execute_boxed`](crate::Select)).
 pub(crate) async fn select_from_source<'a>(
     source: &Source,
-    env: &'a Erased,
+    env: &'a Erased<'a>,
     input: Selector<Constrained>,
 ) -> Result<FactStream<'a>, DialogCorpusError> {
     let select = crate::Select::from_view(source.as_view(), input);
@@ -2143,7 +2143,7 @@ trait Walk: 'static {
     /// direction.
     fn line<'a, 's>(
         source: &'s Source,
-        env: &'a Erased,
+        env: &'a Erased<'a>,
         input: Selector<Constrained>,
     ) -> impl Future<Output = Result<FactStream<'a>, DialogCorpusError>> + ConditionalSend + 's
     where
@@ -2158,7 +2158,7 @@ impl Walk for Forward {
 
     fn line<'a, 's>(
         source: &'s Source,
-        env: &'a Erased,
+        env: &'a Erased<'a>,
         input: Selector<Constrained>,
     ) -> impl Future<Output = Result<FactStream<'a>, DialogCorpusError>> + ConditionalSend + 's
     where
@@ -2183,7 +2183,7 @@ impl<Env: ?Sized + 'static> Walk for Backward<Env> {
     #[allow(clippy::manual_async_fn)]
     fn line<'a, 's>(
         source: &'s Source,
-        env: &'a Erased,
+        env: &'a Erased<'a>,
         input: Selector<Constrained>,
     ) -> impl Future<Output = Result<FactStream<'a>, DialogCorpusError>> + ConditionalSend + 's
     where
@@ -2857,6 +2857,22 @@ impl Provider<AtHand> for QueryEnv<'_> {
         for source in &self.sources {
             let select = crate::Select::from_view(source.as_view(), input.clone());
             if !select.at_hand(self.env as &dyn TreeEnv).await {
+                return false;
+            }
+        }
+        true
+    }
+}
+
+#[dialog_capability::provider]
+impl Provider<EachAtHand> for QueryEnv<'_> {
+    async fn execute(&self, input: Vec<Selector<Constrained>>) -> bool {
+        if !self.fetches() {
+            return true;
+        }
+        for source in &self.sources {
+            let view = source.as_view();
+            if !crate::Select::each_at_hand(view, &input, &(self.env as &dyn TreeEnv)).await {
                 return false;
             }
         }
@@ -4637,7 +4653,9 @@ impl QueryEnv<'_> {
     /// that makes a value deeper each time round
     /// ([`deepening_closed`](Self::deepening_closed)), or one new here that
     /// reads would leave out of a cycle typed twice already
-    /// ([`left_out_at_once`](Self::left_out_at_once)). `waiting` are the
+    /// ([`left_out_at_once`](Self::left_out_at_once)), or one over which a
+    /// rule asks of its cycle what the rows do not keep
+    /// ([`asks_a_cycle`](Self::asks_a_cycle)). `waiting` are the
     /// rules here that wait for a relation ([`awaiting`](Self::awaiting)),
     /// which writing `rules` may put in force.
     pub(crate) async fn commits_recursion(
@@ -4668,6 +4686,9 @@ impl QueryEnv<'_> {
         if let Some(closed) = staged.deepening_closed(&written, &program).await? {
             return Ok(Some(closed));
         }
+        if let Some(asks) = staged.asks_a_cycle(&written, &program).await? {
+            return Ok(Some(asks));
+        }
         match typed_twice.is_empty() {
             true => Ok(None),
             false => staged.left_out_at_once(&written, program).await,
@@ -4693,6 +4714,51 @@ impl QueryEnv<'_> {
         if whole.deepening().is_empty() {
             return Ok(None);
         }
+        let caused = self.first_setting_aside(written, whole, |program, anew| {
+            let mut deepening = program.deepening().into_iter();
+            deepening.find(|found| anew.iter().any(|aside| found.rules.contains(&aside.rule)))
+        });
+        let caused = caused.await?;
+        Ok(caused.map(|(rule, found)| (rule.this(), RuleError::deepens(rule, found))))
+    }
+
+    /// The rule of `written` over which a rule that asks of a relation on its
+    /// own cycle what the cycle's rows do not keep
+    /// ([`QuarantineReason::Unkept`]) is set aside in `whole`, as
+    /// [`deepening_closed`](Self::deepening_closed) finds one: the rule that
+    /// asks, or the one that makes the cycle a rule held asks it of.
+    async fn asks_a_cycle(
+        &self,
+        written: &Written,
+        whole: &Program,
+    ) -> Result<Option<(Entity, RuleError)>, EvaluationError> {
+        let mut rules = whole
+            .entries
+            .iter()
+            .flat_map(|(_, _, bundle)| bundle.installed());
+        if !rules.any(ProgramAnalysis::asks) {
+            return Ok(None);
+        }
+        let caused = self.first_setting_aside(written, whole, |_, anew| {
+            let unkept =
+                |aside: &Quarantine| matches!(aside.reason, QuarantineReason::Unkept { .. });
+            anew.iter().find(|aside| unkept(aside)).cloned()
+        });
+        let caused = caused.await?;
+        Ok(caused.map(|(rule, aside)| (rule.this(), RuleError::unkept(rule, &aside))))
+    }
+
+    /// The first rule of `written`, taken in the order of their identities,
+    /// over which `found` finds something, with what it finds, where it finds
+    /// something in `whole`, the rules in force once they are committed. It is
+    /// asked of the rules in force and of those of them set aside that the
+    /// rules held leave in force.
+    async fn first_setting_aside<'w, T>(
+        &self,
+        written: &'w Written,
+        whole: &Program,
+        found: impl Fn(&Program, &[Quarantine]) -> Option<T>,
+    ) -> Result<Option<(&'w DeductiveRule, T)>, EvaluationError> {
         // Walked from all that `whole` holds, as a rule may be reached there
         // only through one written.
         let every: Vec<ConceptDescriptor> = whole
@@ -4709,33 +4775,25 @@ impl QueryEnv<'_> {
             let mut aside = held.quarantined().iter();
             !aside.any(|held| held.rule == quarantine.rule)
         };
-        let closed = |program: Program| {
-            let deepening = program.deepening();
-            if deepening.is_empty() {
-                return None;
-            }
-            let analysis = program.analysis();
+        let closed = |program: &Program| {
+            let analysis = program.without(&[]).into_owned().analysis();
             let aside = analysis.quarantined().iter();
-            let anew: Vec<&Entity> = aside
-                .filter(|quarantine| left_in(quarantine))
-                .map(|quarantine| &quarantine.rule)
-                .collect();
-            let mut deepening = deepening.into_iter();
-            deepening.find(|found| anew.iter().any(|rule| found.rules.contains(*rule)))
+            let anew: Vec<Quarantine> = aside.filter(|it| left_in(it)).cloned().collect();
+            (!anew.is_empty()).then(|| found(program, &anew)).flatten()
         };
-        let Some(mut found) = closed(whole.without(&[]).into_owned()) else {
+        let Some(mut found) = closed(whole) else {
             return Ok(None);
         };
         let (mut least, mut most) = (0, written.0.len());
         while most - least > 1 {
             let taken = least + (most - least) / 2;
-            match closed(program(taken).await?) {
+            match closed(&program(taken).await?) {
                 Some(earlier) => (most, found) = (taken, earlier),
                 None => least = taken,
             }
         }
         let rule = most.checked_sub(1).and_then(|at| written.0.get(at));
-        Ok(rule.map(|rule| (rule.this(), RuleError::deepens(rule, found))))
+        Ok(rule.map(|rule| (rule, found)))
     }
 
     /// The rule of `written` that every read of `program`, the rules in
