@@ -4521,7 +4521,7 @@ async fn it_draws_no_member_of_another_record() -> Result<()> {
     let mut said = records.to_vec();
     said.push(r#"(assert (page:1 :s/at "B"))"#);
     draws_in_every_order(
-        &[title, cards, "(unless (?p :s/at ?m))"],
+        &[title, cards, "(unless (?p :s/at (some ?m)))"],
         view,
         &said,
         &[all[0], all[2], all[3]],
@@ -4832,7 +4832,7 @@ async fn it_leaves_out_an_element_whatever_else_reads_its_value() -> Result<()> 
     )
     .await?;
     leaves_out_the_same(
-        &["(?p :s/title _)", name, "(unless (?n = \"M\"))"],
+        &["(?p :s/title _)", name, "(unless ((some ?n) = \"M\"))"],
         &[(
             "[:main (option [:u ?n])]",
             [
