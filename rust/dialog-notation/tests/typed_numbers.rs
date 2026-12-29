@@ -38,7 +38,7 @@ const KINDS: [&str; 15] = [
 ];
 
 /// Numbers written with their type, each with the bare number it is.
-const NUMBERS: [(&str, &str); 14] = [
+const NUMBERS: [(&str, &str); 16] = [
     ("(natural 1)", "1"),
     ("(natural8 1)", "1"),
     ("(natural 200)", "200"),
@@ -53,6 +53,9 @@ const NUMBERS: [(&str, &str); 14] = [
     ("(float 0.1)", "0.1"),
     ("(float 300.0)", "300.0"),
     ("(float 1e300)", "1e300"),
+    // Of more digits than a float holds.
+    ("(float 0.1234567890123456789)", "0.1234567890123456789"),
+    ("(natural 12345678901234567890)", "12345678901234567890"),
 ];
 
 /// Whether a claim of `kind` takes the number: said here once more, by what
@@ -64,7 +67,7 @@ fn takes(kind: &str, number: &str) -> Result<bool> {
         "any" | "float" => true,
         "natural" => whole && (0.0..1e30).contains(&number),
         "natural8" => whole && (0.0..=255.0).contains(&number),
-        "natural64" => whole && (0.0..1e19).contains(&number),
+        "natural64" => whole && (0.0..1.8e19).contains(&number),
         "integer" => whole && number.abs() < 1e30,
         "integer8" => whole && (-128.0..=127.0).contains(&number),
         "integer64" => whole && number.abs() < 9e18,
@@ -176,6 +179,11 @@ async fn it_writes_nothing_where_a_typed_number_is_refused() -> Result<()> {
             "natural",
             "(float 1.5)",
             "`(float 1.5)` is no natural: write the whole number meant",
+        ),
+        (
+            "natural",
+            "(float 1.1234567890123456789)",
+            "`(float 1.1234567890123456789)` is no natural: write the whole number meant",
         ),
     ] {
         for write in writes("assert", value) {
