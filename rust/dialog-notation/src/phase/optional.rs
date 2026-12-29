@@ -1003,6 +1003,7 @@ fn unmarked(premise: &Syntax, relations: &Relations) -> Vec<Error> {
 /// `(some ?x)` on each plain variable in it that may be missing by `claim`:
 /// where a premise that reads it so is refused ([`unmarked`]), what it is
 /// written as. `None` where there is none.
+#[cfg(feature = "repository")]
 pub(crate) fn there(value: &Syntax, claim: &Claim) -> Option<Syntax> {
     let some = |value: &Syntax| super::apply(super::SOME, vec![value.clone()]);
     if claim.optional() && !claim.in_channel() && plain(value).is_some() {
