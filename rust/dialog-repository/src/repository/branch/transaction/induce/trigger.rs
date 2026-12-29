@@ -63,6 +63,7 @@ use dialog_query::concept::query::affected::{affected_by_premise, reads_of_premi
 use dialog_query::rule::statement::{Reach, direct_reach};
 use dialog_query::selection::Standing;
 use dialog_query::type_system::Type as Kind;
+use dialog_query::unmade::Maker;
 use dialog_query::{
     Any, Environment, EvaluationError, InductiveRule, Match, Negation, Planner, Premise,
     Proposition, Term,
@@ -961,7 +962,7 @@ async fn matches_at(
     let mut scope = Environment::new();
     let mut asked = Vec::new();
     match within {
-        None => asked.push((premises, Match::new())),
+        None => asked.push((None, Match::new())),
         Some((read, entities)) => {
             if let Some(name) = read.of.name() {
                 scope.add(name);
@@ -975,16 +976,28 @@ async fn matches_at(
                     None if seed.bind(&read.of, of).is_err() => continue,
                     None => {}
                 }
-                let premises = premises.iter().map(|premise| read.named(premise, entity));
-                asked.push((premises.collect(), seed));
+                asked.push((Some((read, entity)), seed));
             }
         }
     }
     let mut plans = Vec::with_capacity(asked.len());
-    for (premises, seed) in asked {
-        let plan = Planner::with_types(premises, Arc::clone(&rule.analysis().types))
+    for (within, seed) in asked {
+        let types = &rule.analysis().types;
+        let body = || match within {
+            Some((read, entity)) => {
+                let premises = premises.iter().map(|premise| read.named(premise, entity));
+                premises.collect()
+            }
+            None => premises.clone(),
+        };
+        let plan = Planner::with_types(body(), Arc::clone(types))
             .plan(&scope)
             .map_err(|error| Unread::Planning(error.to_string()))?;
+        let maker = || Maker::new([rule.this()], body(), Arc::clone(types));
+        let plan = plan.made_by(|| match within.and_then(|(read, _)| read.of.name()) {
+            Some(name) => maker().about(name),
+            None => maker(),
+        });
         plans.push((plan, seed));
     }
     if plans.is_empty() {
@@ -1262,13 +1275,12 @@ async fn touched_matches(
                 within.is_none_or(looked) && !held[at].contains(row)
             })
     };
-    matches.retain(|matched| {
-        trigger
-            .reads
-            .iter()
-            .enumerate()
-            .any(|(at, read)| read.row(matched).is_some_and(|row| touched(at, &row)))
-    });
+    let fired = |matched: &Match| {
+        let mut reads = trigger.reads.iter().enumerate();
+        reads.any(|(at, read)| read.row(matched).is_some_and(|row| touched(at, &row)))
+    };
+    matches.retain(fired);
+    view.settle_left_out_of(rule, fired).await;
     Ok(matches)
 }
 

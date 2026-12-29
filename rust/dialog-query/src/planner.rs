@@ -11,8 +11,9 @@ pub use conclusion::Conclusion;
 pub use conjunction::*;
 pub use disjunction::*;
 pub(crate) use feasibility::{Needs, categorize};
+use fit::Fit;
+pub(crate) use fit::Given;
 pub use fit::{Check, PlanChecks};
-use fit::{Fit, Given};
 use order::{Costs, Order, Taken};
 pub use plan::*;
 pub(crate) use plan::{apply_types, field_kind};
@@ -279,6 +280,7 @@ impl Planner {
                     env: step_env,
                     ranges: shared.clone(),
                     narrowing,
+                    maker: None,
                 },
             ));
         }
