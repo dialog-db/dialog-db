@@ -62,6 +62,7 @@ use dialog_corpus::{
     Cardinality, Changes, DialogCorpusError, Entity, Relation, Selector, Statement as _,
     Update as _, Value,
 };
+use dialog_effects::archive::prelude::*;
 use dialog_effects::credential::prelude::*;
 use dialog_effects::storage::{Directory, Location};
 use dialog_network::Route as HydrationRoute;
@@ -5178,12 +5179,20 @@ async fn trigger_blocks<S: PeerSpace>(
 /// nothing reported, since nothing it reads as it resolves the claim is
 /// missing. A commit into the primary through a `StackTransaction` lands
 /// the first time: the commit-time probe reads the triggers before the
-/// layers are read, and the tree is held as not reading through. The
-/// claim naming it is the newest, so the layer stands at it and it is
-/// reported: a read of the layer fails with `UnreadLayer` and a write
-/// into it is refused with `LayerUnread`, each naming the layer, the
-/// tree and a block of the triggers, and the refused write writes
-/// nothing.
+/// layers are read, and the commits go on without the layer. The
+/// claim naming the tree is the newest, so the layer stands at it and it is
+/// reported. A read of the notes needs no trigger, so it answers as before the
+/// commit, and so does a subscription, and neither asks a remote. A write
+/// into the layer is refused with `LayerUnread`, naming the layer, the
+/// tree and a block of the triggers, and writes nothing.
+///
+/// Then the blocks arrive in `a`'s own archive, by no sync and with the remote
+/// still away: at its next read the same open stack reports nothing, and the
+/// write lands.
+///
+/// Until #2343 the commit held the tree as one that does not read through, and
+/// every read of the layer failed until the next sync or open, whether the
+/// blocks arrived or not (#1935).
 ///
 /// Before the maintainer's ruling of 2026-12-16, the claim was passed
 /// over for `a`'s older one. Without the probe, the commit's dispatch
@@ -5220,6 +5229,17 @@ async fn triggers_unread<S: PeerSpace>(replicas: Vec<Apart<S>>) -> Result<()> {
         "the stack stands at b's tree"
     );
     assert_eq!(a_reports(&stack), Vec::<String>::new());
+    let both = ids(&["a1", "b1"]);
+    assert_eq!(read(&stack, &failing).await?, both, "before the commit");
+    let the = Term::from(QueryRelation::from("doc/note".parse::<Relation>().unwrap()));
+    let every = the
+        .of(Term::<Entity>::var("e"))
+        .is(Term::<String>::var("v"));
+    let every = AttributeQuery::from(every).with_layer(Term::Constant(Value::Entity(notes())));
+    let mut live = stack.subscribe(every);
+    stack.settle(&failing).await?;
+    let first: usize = live.poll().iter().map(|delta| delta.asserted.len()).sum();
+    assert_eq!(first, 2, "the subscription holds both notes");
     branch.refresh(&failing).await?;
     let head = branch.revision();
     let landed = stack
@@ -5238,13 +5258,18 @@ async fn triggers_unread<S: PeerSpace>(replicas: Vec<Apart<S>>) -> Result<()> {
         "{:?}",
         a_reports(&stack)
     );
-    let read = read(&stack, &a.operator).await;
-    assert!(
-        triggers
-            .iter()
-            .any(|block| unread_layer_at(&read, &theirs.tree, block.as_bytes())),
-        "{read:?}"
-    );
+    let asked = failing.fetched();
+    for _ in 0..2 {
+        assert_eq!(read(&stack, &failing).await?, both, "after the commit");
+        stack.settle(&failing).await?;
+        assert!(
+            live.poll()
+                .iter()
+                .all(|delta| delta.asserted.is_empty() && delta.retracted.is_empty()),
+            "the subscription holds them after the commit"
+        );
+    }
+    assert_eq!(failing.fetched(), asked, "no read asks a remote");
     let head = branch.revision();
     let written = stack
         .transaction()
@@ -5262,6 +5287,31 @@ async fn triggers_unread<S: PeerSpace>(replicas: Vec<Apart<S>>) -> Result<()> {
     );
     branch.refresh(&failing).await?;
     assert_eq!(branch.revision(), head, "the refused write wrote nothing");
+
+    for block in &triggers {
+        let bytes = ArchiveScope::new(Subject::from(b.stack.primary().of().clone()))
+            .index()
+            .get(block.clone())
+            .perform(&b.operator)
+            .await?
+            .expect("b holds its triggers");
+        ArchiveScope::new(Subject::from(a.stack.primary().of().clone()))
+            .index()
+            .put(bytes)
+            .perform(&a.operator)
+            .await?;
+    }
+    failing.heal();
+    assert_eq!(read(&stack, &failing).await?, both, "once they arrived");
+    assert_eq!(a_reports(&stack), Vec::<String>::new());
+    stack
+        .transaction()
+        .assert(noted("a2", true))
+        .commit()
+        .publish()
+        .perform(&failing)
+        .await?;
+    assert_eq!(read(&stack, &failing).await?, ids(&["a1", "a2", "b1"]));
     Ok(())
 }
 

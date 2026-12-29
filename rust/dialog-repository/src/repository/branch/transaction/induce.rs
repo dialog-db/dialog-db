@@ -124,7 +124,9 @@ use crate::rules::{
     TriggerFootprint, derives_attr, on_attr, own_body, reads_attr, source_attr, source_bodies,
     sources_of, transient_attr,
 };
-use crate::stack::durable::{Durables, Local, Unread, claims, corrupt, judge, read_failure};
+use crate::stack::durable::{
+    Durables, Lacked, Local, Unread, claims, corrupt, judge, read_failure,
+};
 use crate::stack::effect::invoked;
 use crate::{CommitError, Entry, RemoteSite, Report, Revision, Staged};
 use dormancy::Dormancy;
@@ -1943,10 +1945,15 @@ async fn lacking(
         if changes.iter_in().any(|(layer, ..)| *layer == durable.layer) {
             return None;
         }
-        if fetched && known.is_none() {
-            state.lacks(tree, Unread::away(read_failure(error)));
+        let missing = lack(&durable.layer, block, false);
+        if fetched
+            && known.is_none()
+            && let Some(missing) = &missing
+        {
+            let why = Unread::away(read_failure(error));
+            state.lacks(tree, Lacked::Read(missing.clone()), why);
         }
-        return lack(&durable.layer, block, false);
+        return missing;
     }
     if unread {
         return None;
@@ -2371,8 +2378,8 @@ impl StackContext {
 /// Read the rule triggers the tree of each of `lines` holds, as every
 /// dispatch over the layer does ([`Dispatch::resolve`]), where the
 /// tree's head does not hold them yet. A tree that does not read there
-/// is held by `state` as one that does not read through
-/// ([`Durables::fault`]). Answers whether one was found: the layers are
+/// is held by `state` as one the commits go on without and queries read as
+/// before ([`Durables::lacks`]). Answers whether one was found: the layers are
 /// then to be read again, without the claims naming it.
 ///
 /// A read this replica's own storage failed to answer, or answered with
@@ -2394,17 +2401,9 @@ pub(crate) async fn probe_lines<Env: RuleEnv>(
         let Err(error) = Dispatch::resolve(view, env).await else {
             continue;
         };
-        let archive = state.archive();
-        let store = crate::erased(env);
-        let local = Local(store);
-        let locally = async {
-            for the in [on_attr(), reads_attr()] {
-                claims(&archive, &revision.tree, &the, None, &local).await?;
-            }
-            Ok(())
-        };
-        if let Err(why) = judge(error, locally).await? {
-            state.fault(&revision.tree, why);
+        let local = Local(crate::erased(env));
+        if let Err(why) = judge(error, state.triggers(&revision.tree, &local)).await? {
+            state.lacks(&revision.tree, Lacked::Triggers, why);
             faulted = true;
         }
     }

@@ -57,6 +57,13 @@
 //! is walked to find this out: each of those reads is one the stack
 //! makes anyway.
 //!
+//! Where only a commit missed a block, one of the rule triggers or one an
+//! effect's own read asks for, the commits go on without the layer and a
+//! query still reads it ([`Durables::lacks`]). Such a tree, and one whose
+//! declarations were missing, is asked for again in the local archive as the
+//! stack is next used ([`Durables::mended`]), so blocks that arrive by any way
+//! make the layer whole again with no sync.
+//!
 //! A range a rule's body reads, as a commit evaluates it, is not one of
 //! those reads, and the commit that meets a block missing under it
 //! fails, unless the rule can wait (`stack/waiting.rs`). The block is then
@@ -120,6 +127,7 @@ use dialog_effects::archive::{Get, Import, Put};
 use dialog_effects::authority::{Attest, Identify, OperatorExt as _};
 use dialog_effects::blob::{Import as BlobImport, Load as BlobLoad, Read as BlobRead};
 use dialog_effects::memory::Resolve;
+use dialog_query::rule::statement::{on_attr, reads_attr};
 use dialog_search_tree::{DialogSearchTreeError, NodeBody, NoveltyOp, nodes};
 use dialog_storage::DialogStorageError;
 use futures_util::StreamExt as _;
@@ -515,8 +523,8 @@ pub(crate) struct Unread {
     /// fetched now, and so may read later, rather than content that
     /// does not read.
     pub(crate) later: bool,
-    /// The revision the claim names, where only an effect's read is known to
-    /// have missed a block of its tree ([`Durables::lacks`]): a read goes to
+    /// The revision the claim names, where only a commit is known to have
+    /// missed a block of its tree ([`Durables::lacks`]): a read goes to
     /// the tree all the same, and fails only if it needs the block too.
     pub(crate) stands: Option<Box<Revision>>,
 }
@@ -1504,9 +1512,19 @@ pub(crate) struct Durables {
     /// were asked for. Their blocks may be on their way, so they are asked
     /// for again ([`mended`](Self::mended)) before the next sync.
     early: RwLock<HashSet<TreeReference>>,
-    /// Of those, the trees only an effect's read missed a block of
-    /// ([`lacks`](Self::lacks)).
-    lacking: RwLock<HashSet<TreeReference>>,
+    /// Of those, the trees only a commit missed something of
+    /// ([`lacks`](Self::lacks)), each with what. They are asked for again as
+    /// the ones above are.
+    lacking: RwLock<HashMap<TreeReference, Lacked>>,
+}
+
+/// What a commit read of a layer's tree and found neither here nor on a remote.
+#[derive(Debug, Clone)]
+pub(crate) enum Lacked {
+    /// The rows the layer's rules are found by, which every commit reads.
+    Triggers,
+    /// What an effect's own read asked for.
+    Read(Missing),
 }
 
 /// The trees one write into a layer finds not to read through, kept beside
@@ -1586,7 +1604,7 @@ impl Durables {
             held: RwLock::new(HashMap::new()),
             faults: RwLock::new(HashMap::new()),
             early: RwLock::new(HashSet::new()),
-            lacking: RwLock::new(HashSet::new()),
+            lacking: RwLock::new(HashMap::new()),
         }
     }
 
@@ -1612,14 +1630,15 @@ impl Durables {
         self.lacking.write().remove(tree);
     }
 
-    /// Hold `tree` as one an effect's read missed a block of, for `why`: the
-    /// commits after it leave the effects that read it waiting, and ask no
-    /// store for the block again until the next sync. All the stack reads of
-    /// the tree itself reads, so what a query asks of it is still answered
-    /// from it.
-    pub(crate) fn lacks(&self, tree: &TreeReference, why: Unread) {
+    /// Hold `tree` as one a commit missed `lacked` of, for `why`: the commits
+    /// after it go on without the layer, and ask no remote for it again until
+    /// the next sync. All the stack reads of the tree itself reads, so what a
+    /// query asks of it is still answered from it. Once this replica holds what
+    /// was missed, by whatever way it came, the layer is whole again
+    /// ([`mended`](Self::mended)).
+    pub(crate) fn lacks(&self, tree: &TreeReference, lacked: Lacked, why: Unread) {
         self.fault(tree, why);
-        self.lacking.write().insert(tree.clone());
+        self.lacking.write().insert(tree.clone(), lacked);
     }
 
     /// Why `tree` is held as one that does not read through, when it is.
@@ -1755,7 +1774,7 @@ impl Durables {
             match faults.get(&claim.tree) {
                 Some(why) => {
                     let mut why = why.clone();
-                    if self.lacking.read().contains(&claim.tree) {
+                    if self.lacking.read().contains_key(&claim.tree) {
                         why.stands = Some(Box::new(revision));
                     }
                     unread.push((claim, why));
@@ -2088,7 +2107,8 @@ impl Durables {
     /// the declarations [`read_held`](Self::read_held) goes on to read. A
     /// layer's blocks arrive one at a time, and one read before they are all
     /// there is not to be held as one that does not read. A tree held as not
-    /// reading through ([`fault`](Self::fault)) waits for the next sync.
+    /// reading through ([`fault`](Self::fault)) is [`mended`](Self::mended), or
+    /// waits for the next sync.
     async fn arrived(&self, pinned: &Pinned, store: &dyn TreeEnv) -> bool {
         let archive = &self.archive();
         let local = &Local(store);
@@ -2109,8 +2129,30 @@ impl Durables {
         read.is_ok()
     }
 
-    /// Forget the trees held as ones whose declarations were not here, where
-    /// they are in the local archive by now. Answers whether one was.
+    /// Whether what a commit missed of `tree` is in the local archive by now.
+    async fn holds_lacked(&self, tree: &TreeReference, lacked: &Lacked, local: &Local<'_>) -> bool {
+        match lacked {
+            Lacked::Triggers => self.triggers(tree, local).await.is_ok(),
+            Lacked::Read(missing) => self.holds(missing, local).await,
+        }
+    }
+
+    /// Read the rows the rules `tree` holds are found by.
+    pub(crate) async fn triggers(
+        &self,
+        tree: &TreeReference,
+        store: &dyn TreeEnv,
+    ) -> Result<(), CommitError> {
+        let archive = self.archive();
+        for the in [on_attr(), reads_attr()] {
+            claims(&archive, tree, &the, None, store).await?;
+        }
+        Ok(())
+    }
+
+    /// Forget the trees held as ones whose declarations were not here, or that
+    /// a commit missed something of, where that is in the local archive by now.
+    /// Answers whether one was.
     async fn mended(&self, store: &dyn TreeEnv) -> bool {
         let early: Vec<_> = self.early.read().iter().cloned().collect();
         let local = &Local(store);
@@ -2121,6 +2163,17 @@ impl Durables {
             // Another reader may have found meanwhile that it does not read
             // further down, which stays held.
             if self.early.write().remove(tree) {
+                self.faults.write().remove(tree);
+                mended = true;
+            }
+        }
+        let lacking = self.lacking.read().clone();
+        let read = lacking
+            .iter()
+            .map(|(tree, lacked)| self.holds_lacked(tree, lacked, local));
+        let read = join_all(read).await;
+        for ((tree, _), _) in lacking.iter().zip(read).filter(|(_, read)| *read) {
+            if self.lacking.write().remove(tree).is_some() {
                 self.faults.write().remove(tree);
                 mended = true;
             }
@@ -2268,7 +2321,7 @@ impl DurableLayer {
     }
 
     /// The layer as a query reads it: [`source`](Self::source), but where
-    /// only an effect is known to miss a block of the tree the layer stands
+    /// only a commit is known to miss a block of the tree the layer stands
     /// at, the tree ([`Unread::stands`]).
     pub(crate) fn read(&self) -> Source {
         let stands = self
