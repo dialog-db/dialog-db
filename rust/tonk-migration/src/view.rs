@@ -342,7 +342,9 @@ impl<'a> Facet<'a> {
         value: Option<&str>,
     ) -> Result<(String, String), Kept> {
         if let Some(event) = key.strip_prefix("on:") {
-            return self.handler(element, event, value.unwrap_or_default());
+            let name = format!("on/{event}");
+            let event = self.event(&name)?;
+            return self.handler(element, &name, event, value.unwrap_or_default());
         }
         let key = key.strip_prefix("html:").unwrap_or(key);
         // An element of a drawing has names of two cases.
@@ -350,10 +352,19 @@ impl<'a> Facet<'a> {
             "viewBox" | "preserveAspectRatio" => key.to_string(),
             _ => key.to_ascii_lowercase(),
         };
-        if key.starts_with("on") && !key.contains('-') && !element.name.contains('-') {
-            return Err(Kept::NoCounterpart {
-                said: format!("a script under `{key}`"),
-            });
+        // `onclick=<command>`, the older way: the command's fields say what of
+        // the event each holds.
+        if let Some(kind) = key.strip_prefix("on")
+            && kind.starts_with(|letter: char| letter.is_ascii_alphabetic())
+        {
+            let command = value.unwrap_or_default().trim();
+            if command.is_empty() || command.contains(|c: char| !is_name(c)) {
+                return Err(Kept::NoCounterpart {
+                    said: format!("a script under `{key}`, which 0.5 does not run"),
+                });
+            }
+            let event = self.of_command(kind, command)?;
+            return self.handler(element, &key, event, command);
         }
         let value = value.unwrap_or_default();
         let parts = segments(value);
@@ -440,15 +451,52 @@ impl<'a> Facet<'a> {
         Ok(variable(name, field.optional && !self.many(name)))
     }
 
-    /// `on:<event>=<command>` as the attribute that invokes it.
+    /// The event that `on<kind>=<command>` stands for: each field of the command
+    /// whose relation is `dom.event.<path>/<name>` is read from there.
+    fn of_command(&self, kind: &str, command: &str) -> Result<Event, Kept> {
+        let mut event = Event {
+            kind: kind.into(),
+            ..Event::default()
+        };
+        let address = Names::address(self.space, command);
+        let fields = self.space.concepts.get(address);
+        for (label, attribute) in fields.into_iter().flat_map(|held| &held.fields) {
+            let id = self.space.attributes.get(attribute).map(|held| &held.id);
+            let Some(path) = id.and_then(|id| id.strip_prefix("dom.event")) else {
+                continue;
+            };
+            match path {
+                ".do/prevent-default" => event.prevent_default = true,
+                ".do/stop-propagation" => event.stop_propagation = true,
+                _ if path.contains(".do/") => {
+                    return Err(Kept::NoCounterpart {
+                        said: format!(
+                            "a command that does something to the page, `dom.event{path}`"
+                        ),
+                    });
+                }
+                _ => {
+                    let source: String = path
+                        .split(['.', '/'])
+                        .filter(|part| !part.is_empty())
+                        .map(|part| format!(".{}", camel(part)))
+                        .collect();
+                    event.sources.insert(label.clone(), source);
+                }
+            }
+        }
+        Ok(event)
+    }
+
+    /// `event`, which the view calls `name`, as the attribute that invokes
+    /// `command`.
     fn handler(
         &mut self,
         element: &Element,
-        event: &str,
+        name: &str,
+        event: Event,
         command: &str,
     ) -> Result<(String, String), Kept> {
-        let name = format!("on/{event}");
-        let event = self.event(&name)?;
         let address = Names::address(self.space, command);
         let sent = match self.names.commands.get(address) {
             Some(Ok(record)) => record,
@@ -812,6 +860,23 @@ pub(crate) fn constant(text: &str, field: &Field) -> Result<String, Kept> {
 }
 
 /// `expectedAccount` as an attribute has it, `expected-account`.
+/// A letter of the name of a command.
+fn is_name(letter: char) -> bool {
+    letter.is_ascii_alphanumeric() || "-./:_".contains(letter)
+}
+
+/// `current-target` as `currentTarget`.
+fn camel(name: &str) -> String {
+    let mut parts = name.split('-');
+    let mut out = parts.next().unwrap_or_default().to_string();
+    for part in parts {
+        let mut letters = part.chars();
+        out.extend(letters.next().map(|letter| letter.to_ascii_uppercase()));
+        out += letters.as_str();
+    }
+    out
+}
+
 fn kebab(name: &str) -> String {
     name.chars().fold(String::new(), |mut out, letter| {
         if letter.is_ascii_uppercase() {

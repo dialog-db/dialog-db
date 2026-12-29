@@ -369,6 +369,10 @@ fn record(space: &Space, address: &str, concept: &Concept) -> Result<Record, Kep
                 name: attribute.clone(),
             })?;
         let (relation, key) = split(&held.id);
+        // What a field of a command does to the event is no value of it.
+        if concept.command && relation.starts_with("dom.event") && relation.contains(".do/") {
+            continue;
+        }
         let value = kind(&held.kind)?;
         fields.insert(
             label.clone(),
@@ -440,8 +444,9 @@ fn full(name: &str, fields: &BTreeMap<String, Field>) -> String {
             break;
         }
     }
-    // `dialog.` and `db.` are the database's own to write.
-    if domain.len() < 2 || matches!(domain[0], "dialog" | "db") {
+    // `dialog.` and `db.` are the database's own to write, and `dom.event.` says
+    // where a command's field is read, not whose it is.
+    if domain.len() < 2 || matches!(domain[0], "dialog" | "db") || domain[..2] == ["dom", "event"] {
         domain = vec!["xyz", "tonk", "space"];
     }
     let (last, before) = words.split_last().unwrap_or((&"concept", &[]));

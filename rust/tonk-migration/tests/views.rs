@@ -178,7 +178,7 @@ fn it_keeps_a_view_it_can_not_say() {
         (
             "ui",
             "<b onclick='x()'>a</b>",
-            said("a script under `onclick`"),
+            said("a script under `onclick`, which 0.5 does not run"),
         ),
         (
             "ui",
@@ -212,6 +212,55 @@ fn it_keeps_a_view_it_can_not_say() {
     ] {
         assert_eq!(shown(&doors(facet, template)), Err(kept), "{template}");
     }
+}
+
+/// The older way to invoke a command, `onclick=<command>`, whose fields say
+/// where in the event each is read, and what is done to the event.
+#[test]
+fn it_converts_a_handler_of_the_older_way() {
+    let ring = |facet: &str, ids: [&str; 2]| {
+        let mut space = doors("ui", facet);
+        let ring = space.concepts.get_mut("concept:ring").expect("a command");
+        ring.fields = BTreeMap::from([
+            ("door".into(), "the:one".into()),
+            ("does".into(), "the:two".into()),
+        ]);
+        let one = attribute(ids[0], "entity:", "last:");
+        let two = attribute(ids[1], "boolean:", "last:");
+        space.attributes.insert("the:one".into(), one);
+        space.attributes.insert("the:two".into(), two);
+        shown(&space).map(|converted| converted.text)
+    };
+    let dataset = "dom.event.current-target.dataset/the-door";
+    let text = ring(
+        "<b data-the-door={this} onclick=ring>a</b>",
+        [dataset, "dom.event.do/prevent-default"],
+    );
+    let text = text.expect("a text");
+    assert!(
+        text.contains(
+            "[:b {:data-the-door ?this :onclick {:assert (:space/ring! {:door ?this}) \
+             :prevent-default true}} \"a\"]"
+        ),
+        "{text}"
+    );
+    let text = ring(
+        "<b data-the-door={this} onchange=ring>a</b>",
+        [dataset, "dom.event.current-target/checked"],
+    );
+    let text = text.expect("a text");
+    assert!(
+        text.contains(":onchange (:space/ring! {:does .currentTarget.checked :door ?this})"),
+        "{text}"
+    );
+    let said = |said: &str| Err(Kept::NoCounterpart { said: said.into() });
+    assert_eq!(
+        ring(
+            "<b data-the-door={this} onclick=ring>a</b>",
+            [dataset, "dom.event.current-target.do/reset"],
+        ),
+        said("a command that does something to the page, `dom.event.current-target.do/reset`")
+    );
 }
 
 /// A view of a concept that the space does not hold, and one of a concept
