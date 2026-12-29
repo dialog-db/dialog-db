@@ -14,6 +14,27 @@ says how to cut a release.
 
 ## Unreleased
 
+### A deduction may read a command, and no message calls it a mistake
+
+[#2352](https://github.com/dialog-db/dialog-db/pull/2352)
+
+What a rule says holds while its conditions are met, and a command is a
+condition that is met for one turn. So `(rule (deduce (?item :grocery/tapped
+true)) (_ :grocery/tap! {:item ?item}))` holds for that turn. Dialog warned of
+it and proposed a rule that stores the fact instead.
+
+What this changes for you:
+
+- The warning is gone. The rule means what it meant, and is stored as it was.
+- Messages about rules that write no longer say that an effect fires, or that
+  it writes once. They say which conditions are missing or are met again. The
+  text of `diagnostic::REFIRES` is now "its conditions are met again by its own
+  write". No error variant changes.
+
+Why: the warning treated a rule with a meaning as a mistake, and the words
+"fires" and "once" described deductions and rules that write as two different
+mechanisms. Both hold while their conditions do.
+
 ### A select that names `:channel` reads the channel alone
 
 [#2350](https://github.com/dialog-db/dialog-db/pull/2350), for [#2348](https://github.com/dialog-db/dialog-db/issues/2348).
