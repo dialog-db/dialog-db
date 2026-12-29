@@ -4,7 +4,7 @@
 //! Path layout and containment live in the shared [`super`] module; this file
 //! only performs I/O.
 
-use super::{FileReader, FileSystem, FileSystemError, FileSystemHandle};
+use super::{FileReader, FileSystem, FileSystemError, FileSystemHandle, Swap};
 use crate::resource::Resource;
 use async_stream::try_stream;
 use dialog_effects::storage::{Directory, Location};
@@ -547,11 +547,64 @@ async fn write_kept(
 
 /// Rename the staged file at `tmp` to `path`, or remove it.
 async fn place(tmp: &Path, path: &Path) -> io::Result<()> {
-    let renamed = fs::rename(tmp, path).await;
+    let (tmp, path) = (tmp.to_path_buf(), path.to_path_buf());
+    spawn_blocking(move || place_now(&tmp, &path))
+        .await
+        .map_err(io::Error::other)?
+}
+
+/// [`place`], on the thread that calls it.
+fn place_now(tmp: &Path, path: &Path) -> io::Result<()> {
+    #[cfg(test)]
+    slow::reached(path);
+    let renamed = std::fs::rename(tmp, path);
     if renamed.is_err() {
-        let _ = fs::remove_file(tmp).await;
+        let _ = std::fs::remove_file(tmp);
     }
     renamed
+}
+
+/// [`FileSystemHandle::swap`]: the lock is taken, the file read and written
+/// and the lock given up on one blocking thread, which owns all of it and
+/// which nothing stops. What is awaited here is the turn before it, where a
+/// future that is dropped has done nothing, and the answer after it.
+pub(super) async fn swap<T, E, F>(handle: &FileSystemHandle, decide: F) -> Result<T, E>
+where
+    T: Send + 'static,
+    E: From<FileSystemError> + Send + 'static,
+    F: FnOnce(Option<Vec<u8>>) -> Result<(Swap, T), E> + Send + 'static,
+{
+    let path: PathBuf = handle.try_into()?;
+    let turn = turn(&lock_path(&path)).lock_owned().await;
+    let swapped = spawn_blocking(move || {
+        let io = |e: io::Error| FileSystemError::Io(e.to_string());
+        let _guard = LockGuard::beside(&path, turn)?;
+        let held = match std::fs::read(&path) {
+            Ok(bytes) => Some(bytes),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+            Err(e) => return Err(io(e).into()),
+        };
+        let (swap, answer) = decide(held)?;
+        match swap {
+            Swap::Keep => {}
+            Swap::Put(contents) => {
+                let tmp = stage_now(&path, &contents, Kept::Plain).map_err(io)?;
+                place_now(&tmp, &path).map_err(io)?;
+            }
+            Swap::Remove => {
+                #[cfg(test)]
+                slow::reached(&path);
+                match std::fs::remove_file(&path) {
+                    Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(io(e).into()),
+                    _ => {}
+                }
+            }
+        }
+        Ok(answer)
+    });
+    swapped
+        .await
+        .map_err(|e| FileSystemError::Io(e.to_string()))?
 }
 
 /// Write `contents` to `handle` unless a file is there: stage into a sibling
@@ -607,16 +660,26 @@ async fn create_locked(
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).await.map_err(io)?;
     }
-    let _creating = creating(handle, &path).await?;
-    reached(Step::Locked);
-    if fs::try_exists(&path).await.map_err(io)? {
-        return Ok(false);
-    }
-    let tmp = stage(&path, contents, kept).await.map_err(io)?;
-    reached(Step::Staged);
-    place(&tmp, &path).await.map_err(io)?;
-    reached(Step::Placed);
-    Ok(true)
+    let creating = creating(handle, &path).await?;
+    let contents = contents.to_vec();
+    // On one thread that owns the right to create, as in [`swap`]: a create
+    // that is given up does not place its file over one made since.
+    spawn_blocking(move || {
+        let _creating = creating;
+        reached(Step::Locked);
+        if std::fs::exists(&path)? {
+            return Ok(false);
+        }
+        let tmp = stage_now(&path, &contents, kept)?;
+        reached(Step::Staged);
+        place_now(&tmp, &path)?;
+        reached(Step::Placed);
+        Ok(true)
+    })
+    .await
+    .map_err(io::Error::other)
+    .flatten()
+    .map_err(io)
 }
 
 /// The file whose system lock a process holds while it creates a file in its
@@ -740,6 +803,35 @@ fn reached(step: Step) {
     }
 }
 
+/// A file system that takes a while over one change, for the tests that give
+/// up a write while it runs.
+#[cfg(test)]
+pub(super) mod slow {
+    use parking_lot::Mutex;
+    use std::path::{Path, PathBuf};
+    use std::thread::sleep;
+    use std::time::Duration;
+
+    static NEXT: Mutex<Vec<(PathBuf, Duration)>> = Mutex::new(Vec::new());
+
+    /// Have the next rename onto `path`, or removal of it, take `time`.
+    pub(in super::super) fn next(path: &Path, time: Duration) {
+        NEXT.lock().push((path.to_path_buf(), time));
+    }
+
+    /// A rename onto `path`, or its removal, is about to run.
+    pub(super) fn reached(path: &Path) {
+        let time = {
+            let mut next = NEXT.lock();
+            let found = next.iter().position(|(at, _)| at == path);
+            found.map(|at| next.swap_remove(at).1)
+        };
+        if let Some(time) = time {
+            sleep(time);
+        }
+    }
+}
+
 /// How many names a staged file is tried under. A second try means that a
 /// random name was taken.
 const STAGE_ATTEMPTS: usize = 8;
@@ -748,17 +840,20 @@ const STAGE_ATTEMPTS: usize = 8;
 /// could not be written whole is removed.
 async fn stage(path: &Path, contents: &[u8], kept: Kept) -> io::Result<PathBuf> {
     let (path, contents) = (path.to_path_buf(), contents.to_vec());
-    spawn_blocking(move || {
-        let (mut file, tmp) = open_staged(&path, kept, token)?;
-        if let Err(error) = file.write_all(&contents) {
-            drop(file);
-            let _ = std::fs::remove_file(&tmp);
-            return Err(error);
-        }
-        Ok(tmp)
-    })
-    .await
-    .map_err(io::Error::other)?
+    spawn_blocking(move || stage_now(&path, &contents, kept))
+        .await
+        .map_err(io::Error::other)?
+}
+
+/// [`stage`], on the thread that calls it.
+fn stage_now(path: &Path, contents: &[u8], kept: Kept) -> io::Result<PathBuf> {
+    let (mut file, tmp) = open_staged(path, kept, token)?;
+    if let Err(error) = file.write_all(contents) {
+        drop(file);
+        let _ = std::fs::remove_file(&tmp);
+        return Err(error);
+    }
+    Ok(tmp)
 }
 
 /// Create the file a write of `path` is staged in: a sibling named by
@@ -989,26 +1084,19 @@ impl FileWriter {
     }
 }
 
-/// Acquire the write lock for the given handle's CAS critical section: in
-/// this process, a turn among the tasks writing the same cell, waited for;
-/// then the lock file at `{path}.lock` (see [`LockGuard`]), which another
-/// process may hold, and which is not waited for.
+/// Take the write lock of the cell at `handle`: in this process, a turn among
+/// the tasks writing the same cell, waited for; then the lock file at
+/// `{path}.lock` (see [`LockGuard`]), which another process may hold, and
+/// which is not waited for.
 ///
 /// Two tasks of one process writing one cell therefore take turns, and
 /// the second compares against what the first wrote, as a write to a
 /// volatile or IndexedDB cell does. Only a holder in another process
 /// refuses the write, with [`FileSystemError::Held`].
-pub(crate) async fn lock(handle: &FileSystemHandle) -> Result<LockGuard, FileSystemError> {
+async fn lock(handle: &FileSystemHandle) -> Result<LockGuard, FileSystemError> {
     let path: PathBuf = handle.try_into()?;
-    let lock_path = lock_path(&path);
-    // Ensure parent directory exists for the lock file
-    if let Some(parent) = lock_path.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| FileSystemError::Io(e.to_string()))?;
-    }
-    let turn = turn(&lock_path).lock_owned().await;
-    let mut guard = LockGuard::acquire(lock_path)?;
-    guard.turn = Some(turn);
-    Ok(guard)
+    let turn = turn(&lock_path(&path)).lock_owned().await;
+    LockGuard::beside(&path, turn)
 }
 
 /// The turns of this process's writers, by lock file: an entry lives while
@@ -1034,7 +1122,7 @@ fn turn(path: &Path) -> Arc<AsyncMutex<()>> {
 /// The lock file for the cell at `path`: `{path}.lock`. The suffix is
 /// appended rather than set as the extension, so cells `a.x` and `a.y` get
 /// locks of their own instead of sharing `a.lock`.
-pub(crate) fn lock_path(path: &Path) -> PathBuf {
+pub(super) fn lock_path(path: &Path) -> PathBuf {
     sibling(path, ".lock")
 }
 
@@ -1093,7 +1181,7 @@ const CLAIM_ATTEMPTS: usize = 2;
 /// file is deleted by hand. So does a gone holder's lock on a filesystem
 /// without hard links, and one whose recovery was interrupted by a crash
 /// (delete its `{lock}.stale.{token}` too).
-pub(crate) struct LockGuard {
+struct LockGuard {
     path: PathBuf,
     content: String,
     /// This process's turn at the cell, when [`lock`] took one: given up
@@ -1119,6 +1207,19 @@ enum Holder {
 }
 
 impl LockGuard {
+    /// Take the lock of the cell at `path`, whose `turn` in this process the
+    /// caller waited for.
+    fn beside(path: &Path, turn: OwnedMutexGuard<()>) -> Result<Self, FileSystemError> {
+        let path = lock_path(path);
+        // Ensure parent directory exists for the lock file
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| FileSystemError::Io(e.to_string()))?;
+        }
+        let mut guard = Self::acquire(path)?;
+        guard.turn = Some(turn);
+        Ok(guard)
+    }
+
     /// Take the lock at the given path.
     ///
     /// If the lock is held, returns [`FileSystemError::Held`] immediately
