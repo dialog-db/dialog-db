@@ -2361,9 +2361,9 @@ where
             }),
             env,
         );
-        let induction = async { beside(pin!(induction), &mut ahead).await };
+        let induction = Box::pin(async { beside(pin!(induction), &mut ahead).await });
         let raced = match idle.take() {
-            Some((idle, start)) => match select(pin!(induction), idle).await {
+            Some((idle, start)) => match select(induction, idle).await {
                 Either::Left((induced, _)) => Ok(induced?),
                 Either::Right((settled, _)) => Err((settled, start)),
             },
