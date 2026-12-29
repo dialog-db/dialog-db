@@ -722,85 +722,29 @@ impl ConceptQuery {
             }
             Some(total)
         } else {
-            // Entity is not bound - categorize attributes to find best execution strategy
-            let mut bound_one: Option<&ConceptFieldDescriptor> = None;
-            let mut bound_many: Option<&ConceptFieldDescriptor> = None;
-            let mut unbound_one: Option<&ConceptFieldDescriptor> = None;
-            let mut unbound_many: Option<&ConceptFieldDescriptor> = None;
-
-            for (name, attribute) in self.predicate.with().iter() {
-                if let Some(param) = self.terms.get(name) {
-                    if param.is_bound(env) {
-                        match attribute.cardinality() {
-                            Cardinality::One => {
-                                bound_one = Some(attribute);
-                                break; // Best case found, stop searching
-                            }
-                            Cardinality::Many if bound_many.is_none() => {
-                                bound_many = Some(attribute);
-                            }
-                            _ => {}
-                        }
-                    } else {
-                        // Term exists but not bound
-                        match attribute.cardinality() {
-                            Cardinality::One if unbound_one.is_none() => {
-                                unbound_one = Some(attribute);
-                            }
-                            Cardinality::Many if unbound_many.is_none() => {
-                                unbound_many = Some(attribute);
-                            }
-                            _ => {}
-                        }
-                    }
-                } else {
-                    // No term at all
-                    match attribute.cardinality() {
-                        Cardinality::One if unbound_one.is_none() => {
-                            unbound_one = Some(attribute);
-                        }
-                        Cardinality::Many if unbound_many.is_none() => {
-                            unbound_many = Some(attribute);
-                        }
-                        _ => {}
-                    }
-                }
-            }
-
-            // Determine initial scan strategy based on what we found
-            // For lead attribute: of=false (finding entity), is=bound (value bound or not)
-            let (lead, bound) = if let Some(attribute) = bound_one {
-                // Best case: bound Cardinality::One - lookup returns `this` directly
-                (attribute, true)
-            } else if let Some(attribute) = bound_many {
-                // Bound Cardinality::Many - scan with value constraint
-                (attribute, true)
-            } else if let Some(attribute) = unbound_one {
-                // No bound attributes but have Cardinality::One - cheaper scan
-                (attribute, false)
-            } else if let Some(attribute) = unbound_many {
-                // Worst case: use unbound Cardinality::Many
-                (attribute, false)
-            } else {
-                unreachable!("concept without attributes is not possible")
+            // The entity is found by one field, the lead, and each other field
+            // is a lookup of it. The best lead has its value bound, and holds
+            // one value where another holds several. Fields alike in both cost
+            // the same, so which of them leads, and what they are called, does
+            // not change the total.
+            let fields = self.predicate.with().iter().map(|(name, field)| {
+                let bound = self.terms.get(name).is_some_and(|term| term.is_bound(env));
+                (bound, field)
+            });
+            let mut lookups = 0;
+            let mut lead: Option<(bool, &ConceptFieldDescriptor)> = None;
+            let rank = |(bound, field): (bool, &ConceptFieldDescriptor)| {
+                (bound, field.cardinality() == Cardinality::One)
             };
-
-            // Start with initial cost including overhead for potential rule evaluation
-            // of=false (finding entity), is=bound
-            let mut total = CONCEPT_OVERHEAD + lead.estimate(false, bound);
-
-            for (name, attribute) in self.predicate.with().iter() {
-                if lead != attribute {
-                    total += attribute.estimate(
-                        true,
-                        if let Some(param) = self.terms.get(name) {
-                            param.is_bound(env)
-                        } else {
-                            false
-                        },
-                    );
+            for field in fields {
+                lookups += field.1.estimate(true, field.0);
+                if lead.is_none_or(|lead| rank(field) > rank(lead)) {
+                    lead = Some(field);
                 }
             }
+            let (bound, lead) = lead?;
+            let total = CONCEPT_OVERHEAD + lookups - lead.estimate(true, bound)
+                + lead.estimate(false, bound);
 
             Some(total)
         }
