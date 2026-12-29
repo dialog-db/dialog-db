@@ -18,7 +18,9 @@
    travels with the view rather than depending on a stylesheet the
    host injects. */
 
-:root{
+/* CHANGED: `:root` in the YAML, whose style came with the hub. This file is on every
+   page, and tonk-ui's styles.css gives most of these names values of its own. */
+:root:has(.tonk-hub){
   --page:#dedbd8; --ink:#38182a; --on-ink:#f7f6f5; --soft:#5b4953;
   /* the current role — a place you are in, split from the CTA register
      (Aug 20): near-ink, one step toward the page, so a tab never
@@ -45,7 +47,7 @@
 @font-face { font-family:Gestalte; font-weight:300; font-display:swap;
   src:url('/fonts/gestalte-300.otf') format('opentype'); }
 @media (prefers-color-scheme: dark){
-  :root{
+  :root:has(.tonk-hub){
     --page:#161313; --ink:#e2dfdd; --on-ink:#221c1d; --soft:#c8c3bf;
     --cur:#cdc9c5; /* the same step toward the page, inverted */
     --ring:rgba(226,223,221,0.55); --sep:rgba(226,223,221,.28); --frost:rgba(29,24,25,0.78);

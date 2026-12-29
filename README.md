@@ -88,6 +88,10 @@ that directory whole and serves it at `/library/`.
   too (`tonk-portal/src/bridge.rs`). `gooey/in-browser/hub.css`, which the page
   does not link today, goes before `profile-views.css`; the two INCLUDE lines in
   that file stand for these two and go.
+  A style came with its view and is now on every page: the hub's variables
+  (`--page`, `--ink`, …) are therefore under `:root:has(.tonk-hub)`, since
+  `tonk-ui/styles.css` has most of the names too. `hub.css` has rules for
+  `::view-transition` that no class narrows.
 - **Elements.** They stay facts of the library, `tonk:element/…`, their texts put
   in from `core/`, `profile/`, `tree-inspector/` and the rest as the library is
   loaded, which is what `!include/text` does in the YAML.
