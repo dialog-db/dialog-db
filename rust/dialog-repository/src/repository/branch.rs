@@ -82,6 +82,7 @@ pub use open::*;
 
 mod merge;
 mod migrate;
+pub(crate) mod missing;
 pub use migrate::*;
 mod pull;
 pub use pull::*;
@@ -119,6 +120,7 @@ use shown::Shown;
 
 pub(crate) mod transaction;
 
+pub(crate) mod repair;
 mod twin;
 pub use transaction::*;
 
@@ -165,6 +167,8 @@ mod cold_unless_tests;
 #[cfg(test)]
 mod concept_layer_tests;
 #[cfg(test)]
+mod concept_number_tests;
+#[cfg(test)]
 mod cycle_growth_tests;
 #[cfg(test)]
 mod cycle_pick_tests;
@@ -172,6 +176,8 @@ mod cycle_pick_tests;
 mod cycle_type_tests;
 #[cfg(test)]
 mod cycle_way_tests;
+#[cfg(test)]
+mod damaged_tests;
 #[cfg(test)]
 mod derived_optional_tests;
 #[cfg(test)]
@@ -235,6 +241,8 @@ mod long_rule_tests;
 #[cfg(test)]
 mod lookup_by_value_tests;
 #[cfg(test)]
+mod malformed_tests;
+#[cfg(test)]
 mod many_negated_tests;
 #[cfg(test)]
 mod missed_cycle_race_tests;
@@ -254,6 +262,8 @@ mod optional_field_tests;
 mod optional_layer_tests;
 #[cfg(test)]
 mod other_attribute_tests;
+#[cfg(test)]
+mod outgrown_value_tests;
 #[cfg(test)]
 mod overlay_standing_tests;
 #[cfg(test)]
