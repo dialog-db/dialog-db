@@ -46,13 +46,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::pin::pin;
 
 use dialog_corpus::tree::{CLAIM_VALUE, META_NAME};
-use dialog_corpus::{Entity, Value};
+use dialog_corpus::{Changes, Entity, Relation, Statement, Value};
 use dialog_query::Cardinality;
 use dialog_query::Term;
 use dialog_query::attribute::query::DynamicAttributeQuery;
 use dialog_query::attribute::query::all::AttributeQueryAll;
 use dialog_query::error::EvaluationError;
-use dialog_query::rule::statement::{derives_attr, on_attr, on_entity, source_attr};
+use dialog_query::rule::statement::{derives_attr, error_attr, on_attr, on_entity, source_attr};
+use dialog_repository::Transient;
 use futures_util::future::{Either, join, join_all, join3, join4, select, try_join_all};
 
 use crate::Error;
@@ -71,6 +72,8 @@ use crate::store::Read;
 use crate::supplied::stored::{shown, tidy};
 use crate::syntax::Syntax;
 use crate::syntax_rules::{StoredRules, check, check_forms, is_marked};
+use crate::view::shape::is_view;
+use crate::view::synced::shape_attr;
 use crate::written::Segment;
 
 /// [`check`] of `text` against `store`: a name it uses and does not claim
@@ -432,15 +435,164 @@ pub(crate) const META_DESCRIPTION: &str = "dialog.meta/description";
 pub(crate) struct Standing {
     /// The claims, each by its entity and its short name.
     pub(crate) claims: BTreeSet<(Entity, String)>,
-    /// What is said of a claim beside it: another name, `@name`, and a
-    /// description.
+    /// What is said of a claim or a definition beside it: another name,
+    /// `@name`, and a description.
     pub(crate) said: Vec<crate::Meta>,
     /// A warning for each claim of the document that a value written for one
     /// the database alone holds can be taken for, or the other way round.
     pub(crate) overlapping: Vec<Diagnostic>,
+    /// The definitions stored as the document writes them, each by its
+    /// entity.
+    pub(crate) definitions: BTreeSet<Entity>,
     /// What is to be said of a value it stores where a rule the database
     /// holds counts ([`crate::competing`]).
     pub(crate) competing: Vec<Diagnostic>,
+}
+
+/// The definitions `step` writes, each by its entity with the facts it is
+/// stored as.
+pub(crate) fn definitions(step: &Step) -> Vec<(Entity, Vec<(Relation, Value)>)> {
+    let stored = |write: &dyn Fn(&mut Changes)| {
+        let mut changes = Changes::new();
+        write(&mut changes);
+        let of = changes.iter().next()?.0.clone();
+        let facts = changes.iter();
+        let facts = facts.map(|(_, the, change)| (the.clone(), change.value().clone()));
+        Some((of, facts.collect::<Vec<_>>()))
+    };
+    let one = match step {
+        Step::Deduce(rule) => stored(&|changes| rule.as_ref().clone().assert(changes)),
+        Step::Induce(rule) => stored(&|changes| rule.as_ref().clone().assert(changes)),
+        Step::Syntax(rule) => stored(&|changes| rule.as_ref().clone().assert(changes)),
+        Step::Transient(concept) => stored(&|changes| Transient(concept.clone()).assert(changes)),
+        Step::Shaped(shaped) => {
+            let rules = shaped.stored.iter();
+            let mut rules: Vec<_> = rules
+                .filter_map(|rule| stored(&|changes| rule.clone().assert(changes)))
+                .collect();
+            // The form a page draws it by, which stands beside the author's.
+            if let (Some((_, facts)), Some(source)) = (rules.last_mut(), &shaped.source) {
+                facts.push((shape_attr(), source.clone()));
+            }
+            return rules;
+        }
+        _ => None,
+    };
+    one.into_iter().collect()
+}
+
+/// What the author of the view `of`, which is stored, has to know where other
+/// rules conclude its relation: a page draws the one stored last, and this one
+/// is not stored again. `None` where it is alone, or `of` is no view.
+async fn beside<S: Read<E>, E: Reader>(
+    views: &BTreeMap<Entity, &str>,
+    of: &Entity,
+    store: &S,
+    env: &E,
+) -> Result<Option<String>, EvaluationError> {
+    let Some(relation) = views.get(of) else {
+        return Ok(None);
+    };
+    let Some(on) = relation.parse().ok().and_then(|the| on_entity(&the)) else {
+        return Ok(None);
+    };
+    let deriving = AttributeQueryAll::new(
+        Term::from(dialog_query::Relation::from(derives_attr())),
+        Term::var("of"),
+        Term::Constant(Value::Entity(on)),
+        Term::var("cause"),
+    );
+    let rules = store.read(deriving, &[], env).await?.rows;
+    let others: BTreeSet<&Entity> = (rules.iter().map(|fact| &fact.of))
+        .filter(|rule| *rule != of && !views.contains_key(*rule))
+        .collect();
+    let retracts: Vec<String> = (others.iter())
+        .map(|rule| format!("`(uninstall {rule})`"))
+        .collect();
+    Ok((!others.is_empty()).then(|| {
+        format!(
+            "and other rules conclude {relation}: the last stored that can be drawn is, and to \
+             apply this one again does not make it the last. To keep it alone, {}",
+            retracts.join(" and ")
+        )
+    }))
+}
+
+/// Why each of `definitions` that `store` does not have in force is not, and
+/// what the author of a view has to know where other rules conclude its
+/// relation. `views` are the relations of those that are views.
+pub(crate) async fn not_in_force<S: Read<E>, E: Reader>(
+    definitions: &BTreeSet<Entity>,
+    views: &BTreeMap<Entity, &str>,
+    store: &S,
+    env: &E,
+) -> Result<BTreeMap<Entity, String>, EvaluationError> {
+    let said = definitions.iter().map(|of| async move {
+        let errors = AttributeQueryAll::new(
+            Term::from(dialog_query::Relation::from(error_attr())),
+            Term::from(of.clone()),
+            Term::var("is"),
+            Term::var("cause"),
+        );
+        let (errors, others) =
+            join(store.read(errors, &[], env), beside(views, of, store, env)).await;
+        let error = errors?.rows.into_iter().find_map(|fact| match fact.is {
+            Value::String(why) => Some(format!("and is not in force: {why}")),
+            _ => None,
+        });
+        let others = others?;
+        Ok::<_, EvaluationError>(error.or(others).map(|why| (of.clone(), why)))
+    });
+    let said = try_join_all(said).await?;
+    Ok(said.into_iter().flatten().collect())
+}
+
+/// The views `checked` writes, by the entity of the rule each is stored as,
+/// with the relation it is of.
+pub(crate) fn views(checked: &Checked) -> BTreeMap<Entity, &str> {
+    let views = checked.steps().iter().filter_map(|step| match step {
+        Step::Shaped(shaped) if is_view(&shaped.value) => {
+            Some((shaped.rule()?.this(), shaped.name.as_str()))
+        }
+        _ => None,
+    });
+    views.collect()
+}
+
+/// The definitions `checked` writes that the primary of `store` holds, whole
+/// and as they would be written. One the document takes back is written
+/// where it defines it again, and so is one that was uninstalled: the facts it
+/// is found by are gone.
+async fn defined<S: Read<E>, E: Reader>(
+    checked: &Checked,
+    retracted: &BTreeSet<Entity>,
+    primary: &Entity,
+    store: &S,
+    env: &E,
+) -> BTreeSet<Entity> {
+    let written: BTreeMap<Entity, Vec<(Relation, Value)>> = (checked.steps().iter())
+        .flat_map(definitions)
+        .filter(|(of, _)| !retracted.contains(of))
+        .collect();
+    let held = written.into_iter().map(|(of, facts)| async move {
+        let stored = AttributeQueryAll::new(
+            Term::var("the"),
+            Term::from(of.clone()),
+            Term::var("is"),
+            Term::var("cause"),
+        )
+        .with_layer(Term::from(primary.clone()));
+        // One held where the read fails is written.
+        let stored = store.read(stored, &[], env).await.ok()?.rows;
+        let holds = facts.iter().all(|(the, is)| {
+            let the = dialog_query::Relation::from(the.clone());
+            stored
+                .iter()
+                .any(|fact| *fact.the() == the && fact.is == *is)
+        });
+        holds.then_some(of)
+    });
+    join_all(held).await.into_iter().flatten().collect()
 }
 
 /// The claims `checked` makes, and what it says of them, that the primary of
@@ -464,11 +616,13 @@ pub(crate) async fn standing<S: Read<E>, E: Reader>(
     if only_reads(checked) && !looked_up(checked) {
         return Standing::default();
     }
-    let retracted: BTreeSet<&Entity> = checked
+    let retracted: BTreeSet<Entity> = checked
         .steps()
         .iter()
         .filter_map(|step| match step {
-            Step::Unrule(of) => Some(of),
+            Step::Unrule(of) => Some(of.clone()),
+            // One that a later form of the document takes the place of.
+            Step::Shaped(shaped) => Some(shaped.replaced.as_ref()?.this()),
             _ => None,
         })
         .collect();
@@ -480,6 +634,7 @@ pub(crate) async fn standing<S: Read<E>, E: Reader>(
             _ => None,
         })
         .collect();
+    let defines = checked.steps().iter().any(defines);
     let Some(primary) = primary() else {
         return Standing::default();
     };
@@ -508,12 +663,16 @@ pub(crate) async fn standing<S: Read<E>, E: Reader>(
             others,
         )
     }));
+    let definitions: BTreeSet<Entity> = (checked.steps().iter())
+        .flat_map(definitions)
+        .map(|(of, _)| of)
+        .collect();
     let said: Vec<&crate::Meta> = checked
         .steps()
         .iter()
         .filter_map(|step| match step {
             Step::Relate(said) => {
-                let of = claimed::of_claim(said)?;
+                let of = claimed::of_claim(said).or_else(|| definitions.get(&said.of).cloned())?;
                 (!retracted.contains(&of)).then_some(said)
             }
             _ => None,
@@ -594,33 +753,33 @@ pub(crate) async fn standing<S: Read<E>, E: Reader>(
     // What a commit reads first whatever it writes, asked beside the rest: a
     // document that says nothing new does not wait for it.
     let writes = checked.steps().iter().any(writes);
-    let commit = match writes || !claims.is_empty() {
+    let commit = match writes || defines || !claims.is_empty() {
         true => store.begin_commit(env),
         false => Box::pin(async {}),
     };
-    let answered = pin!(join4(
-        held,
-        said,
-        ahead,
-        competing(checked, &retracted, store, env)
-    ));
-    let (held, said, competing) = match select(answered, commit).await {
-        Either::Left(((claims, said, _, competing), commit)) => {
-            let stands = claims.iter().all(|(stands, _)| stands.is_some())
+    let defined = defined(checked, &retracted, primary, store, env);
+    let competing = competing(checked, &retracted, store, env);
+    let answered = pin!(join4(join(held, defined), said, ahead, competing));
+    let ((held, definitions), said, competing) = match select(answered, commit).await {
+        Either::Left(((held, said, _, competing), commit)) => {
+            let stands = held.0.iter().all(|(stands, _)| stands.is_some())
+                && (checked.steps().iter().flat_map(self::definitions))
+                    .all(|(of, _)| held.1.contains(&of))
                 && said.iter().all(Option::is_some)
                 && !writes;
             if !stands {
                 commit.await;
             }
-            (claims, said, competing)
+            (held, said, competing)
         }
         Either::Right(((), answered)) => {
-            let (claims, said, _, competing) = answered.await;
-            (claims, said, competing)
+            let (held, said, _, competing) = answered.await;
+            (held, said, competing)
         }
     };
     let mut standing = Standing {
         said: said.into_iter().flatten().collect(),
+        definitions,
         competing,
         ..Standing::default()
     };
@@ -640,7 +799,7 @@ pub(crate) async fn standing<S: Read<E>, E: Reader>(
 fn overlapping(
     claim: &crate::DeclaredClaim,
     values: impl Iterator<Item = Value>,
-    retracted: &BTreeSet<&Entity>,
+    retracted: &BTreeSet<Entity>,
 ) -> Vec<Claim> {
     let stored = &claim.stored;
     let others: BTreeMap<Entity, Claim> = values
@@ -675,6 +834,16 @@ fn overlapped(claim: &crate::DeclaredClaim, others: &[Claim]) -> Diagnostic {
     Diagnostic::warned(None, vec![Segment::Item(claim.source.index)], said)
 }
 
+/// Whether `step` writes nothing but definitions, each written only where it is
+/// not stored. One that takes the place of an earlier one retracts that too.
+fn defines(step: &Step) -> bool {
+    match step {
+        Step::Deduce(_) | Step::Induce(_) | Step::Syntax(_) | Step::Transient(_) => true,
+        Step::Shaped(shaped) => shaped.replaced.is_none(),
+        _ => false,
+    }
+}
+
 /// A warning on each value `checked` stores where a rule `store` holds counts
 /// and the analyzer knows of none: another session's, or a peer's. Which rules
 /// give a relation is asked for ahead whatever is said here; what is read more
@@ -682,7 +851,7 @@ fn overlapped(claim: &crate::DeclaredClaim, others: &[Claim]) -> Diagnostic {
 /// read, and of a body that is no rule, nothing is said.
 async fn competing<S: Read<E>, E: Reader>(
     checked: &Checked,
-    retracted: &BTreeSet<&Entity>,
+    retracted: &BTreeSet<Entity>,
     store: &S,
     env: &E,
 ) -> Vec<Diagnostic> {
@@ -819,10 +988,10 @@ pub(crate) async fn begun<S: Read<E>, E: Reader, T>(
     }
 }
 
-/// Whether `step` writes, whatever is said of a claim aside, which is
-/// written only where it does not stand.
+/// Whether `step` writes whatever the store holds: what is said of a claim
+/// or a definition, and a definition, are written only where they do not stand.
 fn writes(step: &Step) -> bool {
-    !matches!(step, Step::Query(_) | Step::Subscribed(_) | Step::Relate(_))
+    !defines(step) && !matches!(step, Step::Query(_) | Step::Subscribed(_) | Step::Relate(_))
 }
 
 /// The entities `trees` write or ask for facts of by their own name, each
