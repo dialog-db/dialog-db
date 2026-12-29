@@ -14,6 +14,33 @@ says how to cut a release.
 
 ## Unreleased
 
+### A revision of a layer that claims to have seen commits nobody made hides none
+
+[#PR](https://github.com/dialog-db/dialog-db/pull/PR), for [#2408](https://github.com/dialog-db/dialog-db/issues/2408).
+
+Where several replicas move one durable layer, a sync merges the revisions they
+point it at. A peer could point it at one that says it has seen commits Bob had
+yet to make. Whoever merged it left Bob's next commits out of the layer, Bob too.
+
+The merge now asks the tree of each revision for the signed record of the last
+commit it claims of each writer, beside what the merge reads, as a pull of a branch
+does since [#2398](https://github.com/dialog-db/dialog-db/pull/2398).
+
+What this changes for you:
+
+- Those commits are read by every replica that syncs, also where one had already
+  taken such a revision over. The revision a merge mints no longer makes the claim,
+  and a warning is logged.
+- A revision that descends from a record of a later format is not merged. It is
+  left beside the others and listed by `Stack::set_aside()`, as any that this
+  release cannot read.
+- Every replica that merges has to have this.
+
+Compatibility and migration: nothing stored or synced is rewritten.
+
+Why: a layer must not lose what was written into it because of what somebody else
+says.
+
 ### Breaking: a head that claims to have seen commits nobody made hides none
 
 [#2398](https://github.com/dialog-db/dialog-db/pull/2398), for [#1890](https://github.com/dialog-db/dialog-db/issues/1890).
