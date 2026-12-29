@@ -909,6 +909,43 @@ What this changes for you:
 
 Why: a collection with no `*` holds one value for each key.
 
+### A chain of effects that only Dialog answers ends
+
+[#2215](https://github.com/dialog-db/dialog-db/pull/2215), for [#2209](https://github.com/dialog-db/dialog-db/issues/2209).
+
+A rule may answer the answer to a command with another command. One that
+answered `dialog.node.fetched/node` with another `dialog.node.fetch/node` never
+ended: a host whose loop is `while effect.remaining()` went on for ever and sent
+a request at every step, for a rule a peer wrote. So did a rule that invokes a
+command nobody claims for each `dialog.command/unhandled`, with no request, and
+one that commits at each step and asks for the root that makes.
+
+What this changes for you:
+
+- Within one chain, a fetch of a node the chain has fetched before, found or
+  not, is not performed, and neither is a probe of one it has probed and not
+  fetched since. The command fails with the reason: it gets a
+  `dialog.command/failed` row, and `EffectReport::failed` names it. Where a
+  command of an earlier step was told that already, only the report names it.
+- Commands that ask for one node in the same step are all answered, as before,
+  now by one read, which sends the requests of one. A command invoked anew
+  begins a chain that remembers nothing.
+- A chain in which no provider of the host's claims a command is `MAX_STEPS`
+  steps at most, 1,024. Rules may invoke `MAX_COMMANDS` commands in a chain,
+  4,096, that no provider of the host's claims, the first to ask for each node
+  not counted. The commands left are in `EffectReport::failed`, and nothing is
+  written for them.
+- So a rule that goes over a tree from node to node, a step for each, is cut
+  short after 1,024 of them. Ask for all the children of a node together: that
+  takes a step for each level, whatever the tree holds. The report names the
+  command that was left and, in its reason, the relations it was invoked with:
+  look for the rule whose head writes them.
+- A host's own providers are not bounded: give a loop over `remaining` that
+  runs any a bound of its own, on the commands (`Effect::commands`), as the
+  examples do now.
+
+Why: no rule a peer can write may loop.
+
 ### An import takes back what an export wrote, and says what it leaves out
 
 [#2122](https://github.com/dialog-db/dialog-db/pull/2122), for [#2063](https://github.com/dialog-db/dialog-db/issues/2063).
@@ -958,6 +995,29 @@ peer could have written it, and the caller learns of the rest.
   with `RuleError::Older`, since their bodies are of a format this release
   does not read as it stands.
 
+### A scan costs less for the rows whose value is in their entry
+
+[#2286](https://github.com/dialog-db/dialog-db/pull/2286).
+
+A scan fetches the long values, which are in blocks of their own, for up to 16
+entries ahead of the row that is due. It made a future of every row for that,
+and an allocation, though most rows have nothing to fetch. It now does so for
+the rows it fetches for alone.
+
+What this changes for you:
+
+- A read of many short values takes fewer instructions: 11% fewer over a range
+  of numbers of several types, 4% fewer over a whole relation. It asks the
+  allocator for 38 to 87% fewer bytes. A lookup of one fact takes 2% fewer
+  instructions and 7% fewer bytes.
+- The rows, their order and the round trips are the same.
+
+Why: a scan with nothing to fetch paid for each row as if there were.
+
+#### Compatibility and migration
+
+Nothing stored or synced changes, and an embedder runs nothing.
+
 ### A join with a derived relation reads on while it waits for the rules
 
 [#2206](https://github.com/dialog-db/dialog-db/pull/2206), for [#2032](https://github.com/dialog-db/dialog-db/issues/2032).
@@ -997,6 +1057,28 @@ What this changes for you:
 - `dialog_corpus::base58btc` is what reads and writes them.
 
 Why: an export is a backup, and it held what no import could read.
+
+### A document whose names the analyzer knows is applied in fewer round trips
+
+[#2229](https://github.com/dialog-db/dialog-db/pull/2229), for [#2136](https://github.com/dialog-db/dialog-db/issues/2136).
+
+What applying a document reads first is asked for together: the rules that
+watch what it reads and writes, the entities it writes, and what the commit
+reads. That was done only for a document that claims a name or had one looked
+up. A host that keeps one analyzer over many documents waited for these reads
+one after another.
+
+What this changes for you:
+
+- On a device that holds nothing yet, a write and a select by a known name wait
+  for 3 round trips, where they waited for 7, and sixteen of each for 8, where
+  they waited for 13. None of the documents measured waits longer.
+- A write by a name that is looked up takes one round trip less too. A document
+  that only reads by such names waits and asks as before.
+- Over a stack of three layers a document makes a few requests more, beside the
+  others.
+
+Why: on a cold replica each round trip is a wait for the network.
 
 ### A constant that several claims of one name hold is refused with advice that works
 
