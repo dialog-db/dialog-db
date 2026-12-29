@@ -344,6 +344,7 @@ jobs:
       group: tests-${{ matrix.configuration }}-${{ github.event_name == 'push' && github.ref == 'refs/heads/feat/notation-integration' && github.ref || github.run_id }}
       cancel-in-progress: ${{ github.event_name == 'push' && github.ref == 'refs/heads/feat/notation-integration' }}
     strategy:
+      fail-fast: false
       matrix:
         # A draft pull request runs the first alone: see `on.pull_request`
         # above.
@@ -408,7 +409,7 @@ jobs:
             --accept-flake-config \
             --set-env-var TMPDIR /nix/tmp \
             --set-env-var CARGO_HOME /nix/cargo \
-            --command ${{ matrix.configuration }}
+            --command ${{ matrix.configuration }} --no-fail-fast
       - name: 'Report memory and swap'
         if: always()
         shell: bash
