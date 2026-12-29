@@ -298,6 +298,20 @@ async fn it_reads_what_was_deduced_alone_in_no_trip_more() -> Result<()> {
                (rule (deduce (?p :n/any* "c")) INNER)"#,
             2,
         ),
+        // The same circle, through another relation, and through two.
+        (
+            "through one",
+            r#"(rule (deduce (?p :n/any* "b")) (?p :a/e 1))
+               (rule (deduce (?p :c/x* 1)) INNER) (rule (deduce (?p :n/any* "c")) (?p :c/x* 1))"#,
+            2,
+        ),
+        (
+            "through two",
+            r#"(rule (deduce (?p :n/any* "b")) (?p :a/e 1))
+               (rule (deduce (?p :c/x* 1)) INNER) (rule (deduce (?p :c/y* 1)) (?p :c/x* 1))
+               (rule (deduce (?p :n/any* "c")) (?p :c/y* 1))"#,
+            2,
+        ),
         // Every entity has a stored fact of the relation, and most a count.
         (
             "counted",
@@ -317,7 +331,8 @@ async fn it_reads_what_was_deduced_alone_in_no_trip_more() -> Result<()> {
                 };
                 let inner = rules.replace("INNER", &inner);
                 let rules = format!(
-                    "(concept :a/e :the app.a/e :as integer) {inner} (rule (deduce (?p :n/o* ?v)) {read})"
+                    "(concept :a/e :the app.a/e :as integer) (concept :c/x :the app.c/x :as integer)
+                     (concept :c/y :the app.c/y :as integer) {inner} (rule (deduce (?p :n/o* ?v)) {read})"
                 );
                 let costs = costs(&rules, &texts, layers, ahead).await?;
                 let trips: Vec<u128> = costs.iter().map(|cost| cost.trips).collect();

@@ -64,7 +64,14 @@ fn copying(to: &str, from: &str, asked: Option<FactDetail>) -> serde_json::Value
             beside["where"]["cause"] = var("asked");
             when.push(beside);
         }
-        Some(FactDetail::Deduced) => read["where"]["deduced"] = json!(true),
+        // Of two reads, so that the variable is one of two places. Read for
+        // what was deduced alone, `true`, the relation asks for nothing.
+        Some(FactDetail::Deduced) => {
+            read["where"]["deduced"] = var("asked");
+            let mut any = read.clone();
+            any["where"]["is"] = json!({ "?": {} });
+            when.push(any);
+        }
         Some(FactDetail::Pick) => {
             read["assert"]["pick"] = json!({ "aggregate": "max", "listed": [] });
         }

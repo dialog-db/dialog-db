@@ -158,14 +158,16 @@ async fn it_tells_the_two_reads_of_one_circle_apart() -> Result<()> {
 }
 
 /// Two rules that close the circle once pulled together are both in force, and
-/// a fact stored on the other replica leads to nothing here.
+/// so are two a peer sent whole. A fact stored on the other replica leads to
+/// nothing here.
 #[dialog_common::test]
 async fn it_keeps_both_rules_after_a_pull() -> Result<()> {
     let through = "(rule (deduce (?t :t/within* ?a)) (?t :t/parent ?p) (?p :t/via* ?a))";
     let via = "(rule (deduce (?t :t/via* ?a))
       (_ claim-many {:the :app.t/within :of ?t :is ?a :deduced true}))";
     let named = "(concept :t/via :the app.t/via :as entity)";
-    for (ours, theirs) in [(through, via), (via, through)] {
+    let whole = format!("{through} {via}");
+    for (ours, theirs) in [(through, via), (via, through), ("", &whole)] {
         let (mut here, mut there) = Notebook::open_two().await?;
         here.submit(&format!("{TREE} {named} {FIRST} {OUTSIDE} {ours}"))
             .await?;
@@ -188,6 +190,69 @@ async fn it_keeps_both_rules_after_a_pull() -> Result<()> {
         assert_eq!(here.submit(ERRORS).await?.0, Vec::<String>::new());
     }
     Ok(())
+}
+
+/// Two rules that differ in `:deduced true` alone, their conclusion the same,
+/// answer each by its own on one branch that has answered the other: neither
+/// is given what was kept for the other, asked or live, in either order.
+#[dialog_common::test]
+async fn it_keeps_the_two_reads_of_a_relation_apart_on_one_branch() -> Result<()> {
+    let plain = OUTSIDE.replace(" :deduced true", "");
+    let all = [&PATHS[..], &[("t:3", "t:9")]].concat();
+    let plain = (plain.as_str(), rows("out", &all));
+    let alone = (OUTSIDE, rows("out", &PATHS));
+    for circle in ["", FURTHER] {
+        for order in [[&plain, &alone, &plain], [&alone, &plain, &alone]] {
+            let mut notebook = Notebook::open().await?;
+            notebook
+                .submit(&format!(
+                    "{TREE} (concept :rule/derives :the dialog.rule/derives :as entity) {FIRST} {circle}
+(assert (t:3 :t/within* t:9))"
+                ))
+                .await?;
+            let query = notebook.select(OUT)?;
+            let mut live = notebook.branch.subscribe(query.select.clone());
+            live.poll(&notebook.operator).await?;
+            for (rule, expected) in order {
+                // Off the circle only the first step is deduced.
+                let expected: Vec<String> = match circle {
+                    "" => {
+                        let steps = ["(t:1 :t/out* t:2)", "(t:2 :t/out* t:3)", "(t:3 :t/out* t:"];
+                        let near = |row: &&String| steps.iter().any(|step| row.starts_with(step));
+                        expected.iter().filter(near).cloned().collect()
+                    }
+                    _ => expected.clone(),
+                };
+                notebook.submit(rule).await?;
+                for _ in 0..2 {
+                    assert_eq!(notebook.submit(OUT).await?.0, expected, "{circle} {rule}");
+                }
+                live.poll(&notebook.operator).await?;
+                assert_eq!(
+                    said(&query, live.results())?,
+                    said_anew(&notebook, &query).await?,
+                    "{circle} {rule}"
+                );
+                assert_eq!(live.results().len(), expected.len(), "{circle} {rule}");
+                let derives = notebook.submit("(select (?r :rule/derives* ?on))").await?.0;
+                let row = derives.iter().find(|row| row.contains("on:app.t/out"));
+                let entity = row.and_then(|row| row.trim_start_matches('(').split(' ').next());
+                let entity = entity.expect("the rule is found by what it derives");
+                notebook.submit(&format!("(uninstall {entity})")).await?;
+                assert_eq!(notebook.submit(OUT).await?.0, Vec::<String>::new());
+                live.poll(&notebook.operator).await?;
+                assert_eq!(live.results().len(), 0, "{circle} {rule}");
+            }
+        }
+    }
+    Ok(())
+}
+
+/// What `query` answers on the branch as one asked anew.
+async fn said_anew(notebook: &Notebook, query: &Query) -> Result<Vec<String>> {
+    let mut fresh = notebook.branch.subscribe(query.select.clone());
+    fresh.poll(&notebook.operator).await?;
+    said(query, fresh.results())
 }
 
 fn said(query: &Query, rows: &[ConceptConclusion]) -> Result<Vec<String>> {
