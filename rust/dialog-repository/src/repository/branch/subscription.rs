@@ -1485,9 +1485,9 @@ where
                     .map(|(layer, memory)| (layer.clone(), Fixed::of(memory)))
                     .collect();
             }
-            // Asked before the first read that may fetch, and only by a poll
-            // that finds something changed: one that finds nothing asks the
-            // env for nothing.
+            // Taken where the poll first finds something changed: one that
+            // finds nothing asks the env for nothing. What `resolve` fetched
+            // before the head moved under it is not counted.
             let sequences = memories.iter().map(|(_, memory)| memory.sequence());
             if !told
                 && (current != self.revision
