@@ -89,6 +89,37 @@ Why: `(option ?x)` means one thing wherever it stands.
   same marked value, on a command. Its text is stored as another rule now. The
   stored one runs on, and both do the same, so nothing has to be uninstalled.
 
+### A value stored where a rule counts gets a warning
+
+[#2369](https://github.com/dialog-db/dialog-db/pull/2369), for [#2364](https://github.com/dialog-db/dialog-db/issues/2364).
+
+A rule counts what a shop has left, `(rule (deduce (?shop :shop/left (count
+?item))) …)`, and somebody stores `(assert (shop:bakery :shop/left 9))`. A read
+gives the newest of the two. So the 9 hides the count until the count changes,
+and is read again when that change is undone. Nothing said so.
+
+What this changes for you:
+
+- Such an `assert` gets a warning, on its own or in a rule. It names the relation
+  and what the rule deduces, says that the newest is read, and shows the
+  `retract` that ends it. The value is stored as before. Nothing is refused.
+- It is given for `count`, `distinct`, `list`, `max` and `min`, in the fact a rule
+  deduces or in one of its conditions, and for what a formula makes of one.
+- A rule that counts gets it too, where another rule the program knows stores a
+  value there.
+- A rule that the program never read, a peer's or an earlier session's, is found
+  in the database when the value is stored. The warning is then among those of
+  the applied document, `Applied::diagnostics` or `DocumentReport::diagnostics`.
+- Nothing is said of a rule that only hands on a fact, of a name written with a
+  `*`, of a fact in another layer than `:memory`, or of values stored before the
+  rule was.
+
+Compatibility and migration: nothing stored changes. Applying a document waits
+for no round trip more.
+
+Why: a typed total can be right, so it is not refused. But the author has to be
+told that the count is hidden.
+
 ### A deduction may read a command, and no message calls it a mistake
 
 [#2352](https://github.com/dialog-db/dialog-db/pull/2352)
@@ -1409,6 +1440,42 @@ What this changes for you:
 Why: the colon is how the notation writes a keyword and no part of its name, and a
 page needs one text to match.
 
+### A rule that runs and cannot do what it says is told by `dialog.rule/warning`
+
+[#2333](https://github.com/dialog-db/dialog-db/pull/2333), for [#1228](https://github.com/dialog-db/dialog-db/issues/1228).
+
+The check refuses an `unless` asking for a value its relation's type does not
+have, `(unless (?n :n/int ?k)) (?k = 3.5)`. A peer's rule arrives already
+written, and a claim can be declared again under another type below a rule that
+stands. Such a rule runs, and nothing said so. Nor did anything of a rule whose `coalesce` falls
+back to its own source or to a blank, `({:source ?a :fallback ?a} coalesce ?b)`,
+which leaves out each row whose source has no value.
+
+What this changes for you:
+
+- New: `dialog.rule/warning`, one text for each such `unless` and `coalesce`, on
+  the rule's entity. Of an `unless` it begins with `mistyped`, and says the
+  relation, the value and the type it is none of, and not what the rule leaves
+  out. Of a `coalesce` it begins with `no-fallback`, and says the relation its
+  source is read from.
+- Where a declaration decides, it is one the primary holds. A claim declared in
+  a layer alone brings no warning and takes none away.
+- Such a rule is not set aside for it. It is under none of `dialog.rule/invalid`,
+  `dialog.rule/error` and `dialog.rule/quarantined`, and answers as before.
+- A subscription to `dialog.rule/dormant` follows a revocation and a new
+  declaration. It kept what it held until a rule changed, while a read asked
+  anew was right.
+- New in Rust: `AnalyzedRule::negated_constants`, `AnalyzedRule::empty_fallbacks` and
+  `rule::warning`.
+
+Why: a rule that runs and does not do what its author meant is worth a word, and
+no reason to stop anything.
+
+#### Compatibility and migration
+
+- Nothing is rewritten or stored. The rows are answered from the rules and the
+  declarations a branch holds, a peer's too.
+
 ### Breaking: a page lists the hyphenated attributes its custom elements take
 
 [#2117](https://github.com/dialog-db/dialog-db/pull/2117), for [#2101](https://github.com/dialog-db/dialog-db/issues/2101).
@@ -1530,6 +1597,26 @@ What this changes for you:
 
 Why: a page that shows a tree has to say which nodes this replica holds without
 fetching the others.
+
+### A long rule compiles in time that follows its length more closely
+
+[#2336](https://github.com/dialog-db/dialog-db/pull/2336), part of [#2249](https://github.com/dialog-db/dialog-db/issues/2249).
+
+Compiling a rule looked at all of it again for each of its premises: when it typed
+the variables, when it chose the order to read in, when it found what each premise
+waits for, and when it told alike branches apart. Each now looks at the premises that
+hold the variable in question alone.
+
+What this changes for you:
+
+- A rule of many premises compiles in about a third of the time: one of 200
+  quotients in 1.5 s where it took 5.2 s (an optimised build).
+- Every rule keeps its identity and its plan, and answers what it did.
+- The numbering of a rule's variables still grows with the square of the rule. That
+  is the rest of #2249, and changing it changes identities.
+
+Why: how long a rule is, is its writer's choice, and every replica the rule is synced
+to compiles it.
 
 ### A rule and a select read the search tree
 
@@ -5066,7 +5153,8 @@ not in the next.
 #### Compatibility and migration
 
 - Nothing is rewritten. A rule already stored, or a peer's, is kept and runs as
-  before. Nothing reports it yet
+  before. `dialog.rule/warning` names one whose `unless` asks for a value
+  of another type
   ([#1228](https://github.com/dialog-db/dialog-db/issues/1228)).
 
 ### A write reads the nodes its buffered writes go to together
