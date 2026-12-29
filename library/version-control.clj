@@ -136,8 +136,8 @@
 ; These are read on the branch the view is.
 ; With no revision selected `selected` is left out, and the element's own default
 ; is empty.
-(concept :vc-console/ui :the xyz.tonk.vc-console/ui :as {:html any})
-(view/html (?site :vc-console/ui ?page)
+(concept :version-control-console-view/ui :the xyz.tonk.version-control.console.view/ui :as {:html any})
+(view/html (?site :version-control-console-view/ui ?page)
   (?site :version-control/console {:branch ?branch :entity (option ?selected)})
   (?r :vc-row/revision {:html ?revisions})
   (?child :revision/parent* ?parent)

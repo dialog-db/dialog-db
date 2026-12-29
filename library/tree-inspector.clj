@@ -318,8 +318,8 @@
 ; none where it names none. Ask it afresh, as today's page does, and do not keep it
 ; live, until #2217 is in: a kept read of the tree costs the square of its rows
 ; (#2172).
-(concept :tree-console/ui :the xyz.tonk.tree-console/ui :as {:html any})
-(view/html (?site :tree-console/ui ?page)
+(concept :tree-inspector-console-view/ui :the xyz.tonk.tree-inspector.console.view/ui :as {:html any})
+(view/html (?site :tree-inspector-console-view/ui ?page)
   (?site :tree-inspector/console {:branch ?branch :entity (option ?selected)})
   (?root :tree-row/root {:html ?roots})
   (?site :tree-console/node* {:exploration ?exploration :node ?node})

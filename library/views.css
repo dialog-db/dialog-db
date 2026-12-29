@@ -252,7 +252,7 @@ agent-prompt [data-agent-mode] { display: flex; flex-direction: column; gap: var
   border-color: var(--wa-color-surface-border);
 }
 
-/* :vc-console/ui, version-control/console.html */
+/* :version-control-console-view/ui, version-control/console.html */
 vc-history {
   --vc-ink: #1d1b19;
   --vc-muted: #6f6a63;

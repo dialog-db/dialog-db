@@ -662,9 +662,9 @@ concept:
 ; nested display. A view placed reads this branch. YAML 434.
 
 ; The index route: the draft notebook and the directory.
-(concept :notebook/index-page :the xyz.tonk.notebook.view/index-page :as {:html any})
+(concept :notebook-index-route-view/ui :the xyz.tonk.notebook.index-route.view/ui :as {:html any})
 
-(view/html (?site :notebook/index-page ?page)
+(view/html (?site :notebook-index-route-view/ui ?page)
   (?site :site/repo ?repo :in :session)
   (?site :site/branch ?branch :in :session)
   (tonk:notebook/directory :notebook/directory {:html ?directory})
@@ -684,9 +684,9 @@ concept:
 ; GAP: a placed view does not take what its caller's premises bind, so
 ; the page cannot give `notebook/ui` its route's branch and space: the
 ; markup is written out here, as the index page writes its own.
-(concept :notebook/page :the xyz.tonk.notebook.view/page :as {:html any})
+(concept :notebook-route-view/ui :the xyz.tonk.notebook.route.view/ui :as {:html any})
 
-(view/html (?site :notebook/page ?page)
+(view/html (?site :notebook-route-view/ui ?page)
   (?site :site/entity ?n :in :session)
   (?site :site/repo ?repo :in :session)
   (?site :site/branch ?branch :in :session)

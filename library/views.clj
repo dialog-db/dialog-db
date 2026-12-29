@@ -212,20 +212,24 @@ Then run `npx --yes @tonk/cli --space NAME status` and `npx --yes @tonk/cli help
   (?view = [:tonk-display {:entity ?this :model ?concept}]))
 
 ; The pages the routes name. YAML 2027, 2074, 2111, 2140, 2174.
+; A space's home is what the name `tonk/space` points to: the blank canvas, until
+; the space names a concept of its own. YAML 1682.
 (concept :space-route-view/ui :the xyz.tonk.space.route.view/ui :as {:html any})
 
 (view/html (?this :space-route-view/ui ?view)
   (?this :space/route {:replica ?replica :repo ?repo :branch ?branch})
-  (?view = [:tonk-display {:with [?branch "@" ?repo] :entity ?replica :model :xyz.tonk/space}]))
+  (id:tonk/space :name/referent ?home)
+  (?view = [:tonk-display {:with [?branch "@" ?repo] :entity ?replica :model ?home}]))
 
 (concept :workspace-shell-view/ui :the xyz.tonk.workspace.shell.view/ui :as {:html any})
 
 (view/html (?this :workspace-shell-view/ui ?view)
   (?this :workspace/shell {:replica ?replica :repo ?repo :branch ?branch})
+  (id:tonk/space :name/referent ?home)
   (?view = [:div {:class "workspace-shell"
                   :style "display:flex; flex-direction:column; min-height:100dvh;"}
              [:div {:class "display-view-slot"}
-               [:tonk-display {:entity ?replica :model :xyz.tonk/space :with [?branch "@" ?repo]}]]]))
+               [:tonk-display {:entity ?replica :model ?home :with [?branch "@" ?repo]}]]]))
 
 (concept :directory-route-view/ui :the xyz.tonk.directory.route.view/ui :as {:html any})
 
