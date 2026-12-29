@@ -95,12 +95,12 @@ use dialog_query::{
     AttributeQuery, Cardinality, ConceptQuery, DeductiveRule, Descriptor, FormulaQuery,
     InductiveRule, Parameters, Premise, Proposition, Term, the,
 };
-use dialog_search_tree::{Cache, KeyRanges, Manifest};
+use dialog_search_tree::{CACHE_CAPACITY, Cache, KeyRanges, Manifest};
 use parking_lot::{Mutex, RwLock};
 
 use crate::EphemeralRevision;
 use crate::{Revision, schema};
-use dialog_common::Blake3Hash;
+use dialog_common::{Blake3Hash, ConditionalSend, ConditionalSync};
 use graph::{RuleEdit, RuleGraph, RulesAt};
 
 // The `dialog.rule/*` vocabulary and the Statement lowerings that
@@ -918,18 +918,17 @@ pub(crate) struct RuleContent {
     /// not compile is judged once, as one that did. As many as rules: a
     /// branch an earlier release wrote is read before it is upgraded, with
     /// every rule in an earlier format.
-    failures: Cache<BodyKey, error::RuleError>,
+    failures: Rare<error::RuleError>,
     /// Why the upgrade leaves a body of an earlier format as it is, or
     /// `None` where it rewrites it, keyed like `bodies`: what
     /// `dialog.rule/error` and `dialog.rule/invalid` say of the body.
-    left: Cache<BodyKey, Option<Arc<str>>>,
+    left: Rare<Option<Arc<str>>>,
     /// Which of the bodies under one entity says what the entity is
     /// ([`own_body`]), keyed by the entity and all of those bodies. A pure
     /// function of its key, so never stale, and what a peer stores beside
     /// a rule is judged once for as long as the bodies there are the
-    /// same, however many they are. Takes its room at the first entity
-    /// with more than one body, which are rare.
-    deciding: Cache<BodyKey, usize>,
+    /// same, however many they are.
+    deciding: Rare<usize>,
     /// A selecting concept's rule and covering rule, keyed by the
     /// concept, the attributes it reads as derived and the one source
     /// rule deriving them (if one). Pure functions of their key, so
@@ -938,20 +937,68 @@ pub(crate) struct RuleContent {
     selecting: Cache<SelectingKey, Selecting>,
 }
 
+/// How many entries [`Rare`] holds before it takes room for all it may.
+const FEW: usize = 64;
+
+/// What is remembered of bodies most branches hold few of, or none, and a
+/// branch an earlier release wrote holds as many of as it has rules. A cache
+/// reserves its whole capacity at its first entry, so the first [`FEW`] go to
+/// one of that size, and only those past them to one of `capacity`.
+#[derive(Debug)]
+struct Rare<V: Clone + ConditionalSend + ConditionalSync> {
+    few: Cache<BodyKey, V>,
+    rest: Cache<BodyKey, V>,
+    held_by_few: usize,
+}
+
+impl<V: Clone + ConditionalSend + ConditionalSync> Default for Rare<V> {
+    fn default() -> Self {
+        Self::with_capacity(CACHE_CAPACITY)
+    }
+}
+
+impl<V: Clone + ConditionalSend + ConditionalSync> Rare<V> {
+    fn with_capacity(capacity: usize) -> Self {
+        let held_by_few = capacity.clamp(1, FEW);
+        Self {
+            few: Cache::deferred(held_by_few),
+            rest: Cache::deferred(capacity.saturating_sub(held_by_few)),
+            held_by_few,
+        }
+    }
+
+    fn get_cached(&self, key: &BodyKey) -> Option<V> {
+        self.few
+            .get_cached(key)
+            .or_else(|| self.rest.get_cached(key))
+    }
+
+    fn insert(&self, key: BodyKey, value: V) {
+        match self.few.len() < self.held_by_few {
+            true => self.few.insert(key, value),
+            false => self.rest.insert(key, value),
+        }
+    }
+
+    fn len(&self) -> usize {
+        self.few.len() + self.rest.len()
+    }
+}
+
 impl RuleContent {
     /// Rule content remembering up to `capacity` entries of each kind:
     /// heads, deductive bodies, inductive bodies, selecting rules, bodies
     /// that are no rule, what the upgrade does with those of an earlier
-    /// format, and entities of several bodies. The last three are rare, and
-    /// take their room at the first of the kind.
+    /// format, and entities of several bodies. The last three are
+    /// [`Rare`].
     pub(crate) fn with_capacity(capacity: usize) -> Self {
         Self {
             heads: Cache::with_capacity(capacity),
             bodies: Cache::with_capacity(capacity),
             inductive: Cache::with_capacity(capacity),
-            failures: Cache::deferred(capacity),
-            left: Cache::deferred(capacity),
-            deciding: Cache::deferred(capacity),
+            failures: Rare::with_capacity(capacity),
+            left: Rare::with_capacity(capacity),
+            deciding: Rare::with_capacity(capacity),
             selecting: Cache::with_capacity(capacity),
         }
     }
