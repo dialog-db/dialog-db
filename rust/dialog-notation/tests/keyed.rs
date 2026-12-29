@@ -760,3 +760,114 @@ async fn it_refuses_an_entry_at_a_key_that_is_no_text_whatever_its_value() -> Re
     }
     Ok(())
 }
+
+/// The key of an entry is text to the check as it is to a rule that runs,
+/// whichever word the collection declares its keys by (#2460): what is
+/// accepted concludes every entry, with a pick and without, asked anew and kept
+/// live, and what declares the key a keyword is refused with that reason. A
+/// keyword-keyed collection answers as a text-keyed one.
+#[dialog_common::test]
+async fn it_reads_a_key_as_text_however_the_collection_declares_it() -> Result<()> {
+    for declared in ["keyword", "text"] {
+        let mut notebook = Notebook::open().await?;
+        let claims = format!(
+            "(concept :k/entry :the xyz.k :as {{{declared} text}})
+             (concept :x/named :the xyz.x/named :as keyword)
+             (concept :x/most :the xyz.x/most :as {{:key text :value text}})
+             (concept :x/each :the xyz.x/each :as {{:key text :value text}})
+             (concept :x/key :the xyz.x/key :as text)
+             (concept :x/pair :the xyz.x/pair :as {{:key keyword :value text}})
+             (concept :x/kw :the xyz.x/kw :as keyword)"
+        );
+        notebook.submit(&claims).await?;
+        notebook
+            .submit(
+                "(rule (deduce (?x :x/most* {:key ?k :value (max ?v)})) (?x :k/entry* {?k ?v}))
+                 (rule (deduce (?x :x/each* {:key ?k :value ?v})) (?x :k/entry* {?k ?v}))
+                 (rule (deduce (?x :x/key* ?k)) (?x :k/entry* {?k ?v}))",
+            )
+            .await?;
+        let write = |key: &str| {
+            if declared == "text" {
+                format!("\"{key}\"")
+            } else {
+                format!(":{key}")
+            }
+        };
+        let mut kept = Vec::new();
+        for relation in [":x/most*", ":x/each*", ":x/key*"] {
+            let query = notebook.select(&format!("(select (?x {relation} ?v))"))?;
+            let mut standing =
+                dialog_notation::live::Live::new(notebook.branch.clone()).standing(&query)?;
+            standing.poll(&notebook.operator).await?;
+            kept.push(standing);
+        }
+        for (of, key, value) in [
+            ("t:1", "p", "a"),
+            ("t:1", "p", "c"),
+            ("t:1", "q", "a"),
+            ("t:1", "q", "b"),
+            ("t:2", "p", "d"),
+        ] {
+            let key = write(key);
+            notebook
+                .submit(&format!("(assert ({of} :k/entry* {{{key} \"{value}\"}}))"))
+                .await?;
+        }
+        notebook.branch.refresh(&notebook.operator).await?;
+        let expected = [
+            (
+                "(select (?x :x/most* ?v))",
+                vec![
+                    r#"(t:1 :x/most* {:key "p" :value "c"})"#,
+                    r#"(t:1 :x/most* {:key "q" :value "b"})"#,
+                    r#"(t:2 :x/most* {:key "p" :value "d"})"#,
+                ],
+            ),
+            (
+                "(select (?x :x/each* ?v))",
+                vec![
+                    r#"(t:1 :x/each* {:key "p" :value "a"})"#,
+                    r#"(t:1 :x/each* {:key "p" :value "c"})"#,
+                    r#"(t:1 :x/each* {:key "q" :value "a"})"#,
+                    r#"(t:1 :x/each* {:key "q" :value "b"})"#,
+                    r#"(t:2 :x/each* {:key "p" :value "d"})"#,
+                ],
+            ),
+            (
+                "(select (?x :x/key* ?k))",
+                vec![
+                    r#"(t:1 :x/key* "p")"#,
+                    r#"(t:1 :x/key* "q")"#,
+                    r#"(t:2 :x/key* "p")"#,
+                ],
+            ),
+        ];
+        for ((read, rows), standing) in expected.into_iter().zip(&mut kept) {
+            let said = notebook.submit(read).await?.0;
+            assert_eq!(said, rows, "{declared}: {read}");
+            let live = standing.poll(&notebook.operator).await?;
+            let live = live.map(|rows| rows.iter().map(ToString::to_string).collect());
+            let mut live: Vec<String> = live.unwrap_or_default();
+            live.sort();
+            assert_eq!(live, rows, "{declared}: {read}, kept live");
+        }
+
+        // A keyword is no key read, so a rule that needs one is refused.
+        for rule in [
+            "(rule (deduce (?x :x/pair* {:key ?k :value (max ?v)})) (?x :k/entry* {?k ?v}))",
+            "(rule (deduce (?x :x/pair* {:key ?k :value ?v})) (?x :k/entry* {?k ?v}))",
+            "(rule (deduce (?x :x/kw* ?k)) (?x :k/entry* {?k ?v}))",
+        ] {
+            let error = refused(&mut notebook, rule).await;
+            let said = error.to_string();
+            assert!(
+                said.contains("text") && !said.contains("read as keyword"),
+                "{declared}: {rule}: {said}"
+            );
+        }
+        let none = notebook.submit("(select (?x :x/pair* ?v))").await?.0;
+        assert_eq!(none, Vec::<String>::new(), "{declared}");
+    }
+    Ok(())
+}

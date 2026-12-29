@@ -1438,13 +1438,9 @@ fn typed_parts<'a>(value: &'a Syntax, kind: &'a Type, found: &mut Vec<(&'a Synta
                 }
             }
         }
-        (Syntax::Map(entries), Type::Keyed { key, value: kind }) => {
+        (Syntax::Map(entries), Type::Keyed { value: kind, .. }) => {
             for (entry_key, entry_value) in entries {
-                // A key names the attribute an entry is kept under:
-                // text, of a text or a positional collection.
-                if key == "text" || key == super::claim::POSITION {
-                    found.push((entry_key, Type::Word("text".into())));
-                }
+                found.push((entry_key, Type::of_key()));
                 typed_parts(entry_value, kind, found);
             }
         }
@@ -5076,13 +5072,9 @@ pub(super) fn typed_reads(
                     }
                 }
             }
-            (Syntax::Map(entries), Type::Keyed { key, value: kind }) => {
+            (Syntax::Map(entries), Type::Keyed { value: kind, .. }) => {
                 if let [(at, value)] = entries.as_slice() {
-                    let word = match key.as_str() {
-                        super::claim::POSITION => "text",
-                        word => word,
-                    };
-                    bind(at, &Type::Word(word.into()), known);
+                    bind(at, &Type::of_key(), known);
                     bind(value, kind, known);
                 }
             }
@@ -5559,15 +5551,10 @@ fn claimed(
                     }
                 }
             }
-            // An entry of a keyed collection, `{?k ?b}`: its key is of the
-            // collection's key type, a position a text.
-            (Syntax::Map(entries), Type::Keyed { key, value: kind }) => {
+            // An entry of a keyed collection, `{?k ?b}`.
+            (Syntax::Map(entries), Type::Keyed { value: kind, .. }) => {
                 if let [(at, value)] = entries.as_slice() {
-                    let word = match key.as_str() {
-                        super::claim::POSITION => "text",
-                        word => word,
-                    };
-                    bind(at, &Type::Word(word.into()), optional, known);
+                    bind(at, &Type::of_key(), optional, known);
                     bind(value, kind, optional, known);
                 }
             }

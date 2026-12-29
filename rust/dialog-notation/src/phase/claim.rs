@@ -214,6 +214,14 @@ impl Type {
         }
     }
 
+    /// The type a variable is of that stands for the key of an entry, `{?k
+    /// ?v}`, whatever word the collection declares its keys by. An entry is
+    /// kept under an attribute whose name is the key, `:p` and `"p"` alike,
+    /// and the engine reads that name as text.
+    pub(crate) fn of_key() -> Type {
+        Type::Word("text".into())
+    }
+
     /// The type `written` says, as a claim writes one.
     pub fn read(written: &Syntax) -> Result<Type, Error> {
         match written {
