@@ -246,7 +246,7 @@ where
             let counting = Counting::new(session);
             let env = match ahead {
                 true => counting,
-                false => counting.on_demand(),
+                false => counting.on_demand().await,
             };
             let source = branch.query();
             let read = source.select(query.clone()).perform(&env);
@@ -388,4 +388,32 @@ async fn it_reads_on_while_it_waits_for_rules_on_a_volatile_replica() -> Result<
 async fn it_reads_on_while_it_waits_for_rules_on_a_filesystem_replica() -> Result<()> {
     let root = tempfile::tempdir()?;
     assert_reads_on_while_it_waits_for_rules(replicas(root.path())).await
+}
+
+/// A join from each card to another, fetched on demand, looks up the cards of
+/// many rows together, as a peer whose fetch budget is zero does (#2340).
+/// Where the first lookup offered ahead is refused instead, each row waits for
+/// the one before it.
+#[dialog_common::test]
+async fn it_looks_up_many_rows_together_on_demand() -> Result<()> {
+    let looked_up = AttributeQuery::new(
+        Term::from(the!("card/a")),
+        Term::<Entity>::var("far"),
+        Term::var("a"),
+        Term::blank(),
+        Some(dialog_query::Cardinality::Many),
+    );
+    let premises = vec![
+        required(the!("card/far"), "far"),
+        Premise::Assert(Proposition::Attribute(Box::new(looked_up))),
+    ];
+    let query = PremiseQuery::new(premises, ["this", "a"])?;
+    let rule = derives("made/a", "card/a")?;
+    let peers = || async { Ok(test_session_with_peer().await) };
+    let counts = counted(peers, cards()?, rule, &[query], &[Order::Together]).await?;
+    for (rows, rounds) in counts.into_iter().flatten().flatten() {
+        assert_eq!(rows, CARDS);
+        assert!(rounds.len() <= 9, "{rounds:?}");
+    }
+    Ok(())
 }

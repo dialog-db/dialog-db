@@ -162,10 +162,12 @@ pub struct Demand {
     /// Ranges of the facts that decided what the evaluation read, rather
     /// than being read as rows of its answer, again on their own because
     /// a change of one can change any row: it invalidates the whole
-    /// result, not one entity's slice. Four kinds are recorded here: the
+    /// result, not one entity's slice. Five kinds are recorded here: the
     /// rule-discovery scans (`dialog.rule/*`), since a change there can
     /// install a rule, the reads of source maps (`dialog.source/names`),
     /// since a change there can change what is said of a rule left out,
+    /// the reads of declarations and revocations a report makes, since a
+    /// change there can change what is said of any rule,
     /// and, through a stack, the pointer facts of each
     /// durable layer the evaluation read ([`record_pointer`](Self::record_pointer)),
     /// since a change there moves the tree the layer is read at, and what
@@ -176,9 +178,9 @@ pub struct Demand {
     decided: Arc<Mutex<Arc<Ranges>>>,
     /// Of those, the ranges of the rule-discovery scans and of the reads of
     /// source maps: what of them a durable layer can hold. The others are of
-    /// facts that say where a layer stands and what its name means, which are
-    /// read of the primary, `session:` and the stack's own layer, and never
-    /// of a durable layer. Only a read through a stack has such layers, so
+    /// facts that say where a layer stands and what its name means, and of
+    /// declarations, which are read of the primary, `session:` and the stack's
+    /// own layer, and never of a durable layer. Only a read through a stack has such layers, so
     /// any other keeps none ([`layered`](Self::layered)).
     rules: Option<Arc<Mutex<Arc<Ranges>>>>,
     /// Whether a fact among those ranges is of an attribute that no note in
@@ -413,6 +415,21 @@ impl Demand {
             self.record_unnoted();
         }
         self.record_deciding(&selector_range(selector, manifest));
+    }
+
+    /// Record the demanded range of a read of the primary alone that decides
+    /// what is said of rules, a declaration's or a revocation's, built under
+    /// `manifest` as in [`Demand::record`]. No durable layer is compared for
+    /// it.
+    pub(crate) fn record_judged(
+        &self,
+        selector: &Selector<Constrained>,
+        manifest: &dialog_search_tree::Manifest,
+    ) {
+        self.keyed_under(manifest);
+        let range = selector_range(selector, manifest);
+        record_copy(&self.all, &range);
+        record_copy(&self.decided, &range);
     }
 
     /// Record `range`, of facts that decide what is read and that a durable

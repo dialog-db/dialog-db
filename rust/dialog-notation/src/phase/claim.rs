@@ -64,7 +64,9 @@ use crate::written::{Path, Segment};
 
 use super::resolve::{self, Fit};
 use super::view::Bound;
-use super::{Refusal, is_type_word, listing, member, option, typed, written_type};
+use super::{
+    Refusal, apply, is_type_word, listing, member, option, typed, typed_number, written_type,
+};
 
 /// The type of a relation's value.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -3666,5 +3668,66 @@ impl<T> std::ops::Deref for Uncompared<T> {
 impl<T> std::ops::DerefMut for Uncompared<T> {
     fn deref_mut(&mut self) -> &mut T {
         &mut self.0
+    }
+}
+
+/// Whether an entry of a record is `... _`, which lets the others be.
+pub(crate) fn is_open(key: &Syntax, value: &Syntax) -> bool {
+    matches!((key, value), (Syntax::Reference(key), Syntax::Blank) if key == crate::pattern::REST)
+}
+
+/// Whether a claim of the type `kind` says what the type word `word` says.
+pub(crate) fn says(kind: &Type, word: &str) -> bool {
+    kind.word() == Some(word)
+        || match kind {
+            Type::Any => word == "any",
+            Type::Keyword | Type::Enum(_) => word == "keyword",
+            _ => false,
+        }
+}
+
+/// `is` with each type its claim, of the type `kind`, says already left out:
+/// `(text ?n)` of a `text` is `?n`.
+pub(crate) fn untyped(is: &Syntax, kind: &Type) -> Syntax {
+    if let Some(inner) = option(is) {
+        return apply("option", vec![untyped(inner, kind)]);
+    }
+    if let Some((cases, inner)) = listing(is) {
+        let claimed = |case: &&str| matches!(kind, Type::Enum(known) if known.iter().any(|known| known == case));
+        return match kind {
+            Type::Enum(known) if known.len() == cases.len() && cases.iter().all(claimed) => {
+                inner.clone()
+            }
+            _ => is.clone(),
+        };
+    }
+    if let Some((word, inner)) = written_type(is).or_else(|| typed_number(is))
+        && says(kind, word)
+    {
+        return inner.clone();
+    }
+    match (is, kind) {
+        (Syntax::Map(entries), Type::Keyed { value: kind, .. }) => Syntax::Map(
+            (entries.iter())
+                .map(|(key, value)| (key.clone(), untyped(value, kind)))
+                .collect(),
+        ),
+        (Syntax::Map(entries), Type::Record(fields)) if !crate::select::is_set(is) => Syntax::Map(
+            entries
+                .iter()
+                // A record in a fact is open, said or not.
+                .filter(|(key, value)| !is_open(key, value))
+                .map(|(key, value)| {
+                    let field =
+                        member(key).and_then(|name| fields.iter().find(|(field, _)| field == name));
+                    let value = match field {
+                        Some((_, Field { kind, .. })) => untyped(value, kind),
+                        None => value.clone(),
+                    };
+                    (key.clone(), value)
+                })
+                .collect(),
+        ),
+        _ => is.clone(),
     }
 }
