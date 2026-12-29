@@ -660,7 +660,8 @@ impl RuleError {
     pub(crate) fn advised(&self, left: Option<&Left>) -> String {
         match (self, left) {
             (RuleError::Older { format }, None) => format!(
-                "{}: the body is in format {format}, which `upgrade_rules` rewrites to {FORMAT}",
+                "{}: the body is in format {format}, which `upgrade_rules` stores again as its \
+                 definition",
                 self.code()
             ),
             (RuleError::Older { format }, Some(why)) => format!(

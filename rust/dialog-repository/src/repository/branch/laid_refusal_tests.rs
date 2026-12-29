@@ -16,8 +16,8 @@ use dialog_peer::{Peer, PeerSpace, Session};
 use dialog_query::rule::DeductiveRuleDescriptor;
 use dialog_query::types::Any;
 use dialog_query::{
-    ConceptDescriptor, ConceptQuery, DeductiveRule, EvaluationError, Output as _, Parameters, Term,
-    TypeError, the,
+    ConceptConclusion, ConceptDescriptor, ConceptQuery, DeductiveRule, EvaluationError,
+    Output as _, Parameters, Term, TypeError, the,
 };
 use serde_json::{Value as Json, json};
 
@@ -226,7 +226,7 @@ async fn stored_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S
         let variant = match &committed {
             Err(CommitError::InvalidRule { reason, .. }) => match reason {
                 // No definition says it, so it has no name to be stored by.
-                RuleError::Older { .. } if rule.named_definition().is_none() => {
+                RuleError::IllTyped { .. } if rule.named_definition().is_none() => {
                     "channel-conclusion"
                 }
                 RuleError::Placed { .. } => "placed",
@@ -283,10 +283,21 @@ async fn unnamed_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<
     let layer = branch.query().with(&rule);
     let rows = layer.select(query()?).perform(session).try_vec().await?;
     assert_eq!(rows.len(), 1, "one text is elected: {rows:?}");
-    let concluded = format!("{rows:?}");
+    let said = |rows: &[ConceptConclusion]| {
+        let values = rows.iter().map(|row| {
+            let value = row.source().value_of("value").cloned();
+            (row.entity().clone(), value)
+        });
+        values.collect::<Vec<_>>()
+    };
+    let concluded = said(&rows);
+    assert!(
+        concluded.iter().all(|(_, value)| value.is_some()),
+        "{rows:?}"
+    );
     let layer = branch.query().with(&named);
     let rows = layer.select(query()?).perform(session).try_vec().await?;
-    assert_eq!(concluded, format!("{rows:?}"), "as the rule with a name");
+    assert_eq!(concluded, said(&rows), "as the rule with a name");
     Ok(())
 }
 

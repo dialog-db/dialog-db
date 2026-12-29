@@ -1530,10 +1530,14 @@ fn loopback_rules(layer: &str) -> Result<Vec<Decoded>> {
             "deduce": { "with": { "pinged": entity("log/pinged", None) } },
             "when": [premise(ping(Some(layer)), "pinged")]
         }))?),
-        Decoded::Deductive(serde_json::from_value(serde_json::json!({
-            "deduce": { "with": { "marked": entity("log/marked", Some(layer)) } },
-            "when": [premise(ping(None), "marked")]
-        }))?),
+        // No definition says it, as it concludes into a channel.
+        Decoded::Deductive(
+            serde_json::from_value::<DeductiveRuleDescriptor>(serde_json::json!({
+                "deduce": { "with": { "marked": entity("log/marked", Some(layer)) } },
+                "when": [premise(ping(None), "marked")]
+            }))?
+            .compile_unstored()?,
+        ),
         // A commit fires an inductive rule by a concept premise it
         // reads, not by an attribute premise, so these read the ping
         // from any layer to fire, and again from the loopback.
@@ -1646,6 +1650,27 @@ fn in_format_3(rule: &Decoded) -> Result<Vec<u8>> {
     })
 }
 
+/// What an earlier release stored for `rule` as it names `control:` wherever
+/// `rule` names `channel:`: the entity of it, and its body in format 3 where
+/// `format_3` and else in format 6. The two names are of one length, so the
+/// one is the other in place.
+fn in_control(rule: &Decoded, format_3: bool) -> Result<(Entity, Vec<u8>)> {
+    let mut body = match format_3 {
+        true => in_format_3(rule)?,
+        false => rule.encode(),
+    };
+    let (channel, control) = (b"channel:", b"control:");
+    let named = |at: &usize| body[*at..].starts_with(channel);
+    for at in (0..body.len()).filter(named).collect::<Vec<_>>() {
+        body[at..at + control.len()].copy_from_slice(control);
+    }
+    let entity = match rule {
+        Decoded::Deductive(_) => DeductiveRule::read_unstored(&body).map(|rule| rule.this()),
+        Decoded::Inductive(_) => InductiveRule::read_unstored(&body).map(|rule| rule.this()),
+    };
+    Ok((entity.context("a rule naming `control:`")?, body))
+}
+
 /// A rule naming `control:` that needs a relation derived, or is named as
 /// an effect too, needs it still once
 /// [`Branch::upgrade_rules`](crate::Branch::upgrade_rules) renames it
@@ -1658,13 +1683,13 @@ async fn needing_rename_scenario<S: PeerSpace>(
 ) -> Result<()> {
     let repo = test_repo(operator, peer).await;
     let branch = repo.branch("main").open().perform(operator).await?;
-    let needing = |layer: &str| -> Result<Vec<Decoded>> {
-        let needs = || vec!["doc/derived".to_string()];
+    let needing = || -> Result<Vec<Decoded>> {
+        let needs = || vec!["dialog.n.f.d/v".to_string()];
         let label = Label {
             trigger: Some("cmd.ping/target".into()),
         };
         let mut rules = Vec::new();
-        for rule in loopback_rules(layer)?.into_iter().skip(1).take(3) {
+        for rule in loopback_rules("channel:")?.into_iter().skip(1).take(3) {
             match rule {
                 Decoded::Deductive(rule) => {
                     rules.push(Decoded::Deductive(rule.needing(needs())?));
@@ -1678,10 +1703,13 @@ async fn needing_rename_scenario<S: PeerSpace>(
         }
         Ok(rules)
     };
-    let (control, channel) = (needing("control:")?, needing("channel:")?);
+    let channel = needing()?;
+    let mut control = Vec::new();
     let mut stored = Changes::new();
-    for rule in &control {
-        associate(&mut stored, source_attr(), &rule.this(), rule.stored());
+    for rule in &channel {
+        let (entity, body) = in_control(rule, false)?;
+        associate(&mut stored, source_attr(), &entity, Value::Bytes(body));
+        control.push(entity);
     }
     arrive(&branch, operator, stored).await?;
     branch.refresh(operator).await?;
@@ -1691,7 +1719,7 @@ async fn needing_rename_scenario<S: PeerSpace>(
     let mut moved: Vec<(Entity, Entity)> = control
         .iter()
         .zip(&channel)
-        .map(|(old, new)| (old.this(), new.this()))
+        .map(|(old, new)| (old.clone(), new.this()))
         .collect();
     moved.sort();
     let mut reinstalled = upgraded.reinstalled.clone();
@@ -1724,9 +1752,9 @@ async fn needing_rename_scenario<S: PeerSpace>(
 ///
 /// `marked`, a deduction concluding into `control:`, concludes into the
 /// channel once renamed, which a deduction may not (a channel's facts last
-/// one invocation): it is renamed all the same, set
-/// aside and reported under `dialog.rule/invalid` and `dialog.rule/error`
-/// (`RulesUpgraded::set_aside`), and every other rule answers as before.
+/// one invocation), so no definition says it: it is left as it is and
+/// reported under `dialog.rule/invalid` and `dialog.rule/error`
+/// (`RulesUpgraded::undecodable`), and every other rule answers as before.
 async fn control_rename_scenario<S: PeerSpace>(
     operator: &Peer<S, Session>,
     peer: &Peer<S>,
@@ -1734,16 +1762,16 @@ async fn control_rename_scenario<S: PeerSpace>(
     for format_3 in [true, false] {
         let repo = test_repo(operator, peer).await;
         let branch = repo.branch("main").open().perform(operator).await?;
-        let control = loopback_rules("control:")?;
-        let channel = loopback_rules("channel:")?;
+        let mut channel = loopback_rules("channel:")?;
+        let mut control = Vec::new();
         let mut stored = Changes::new();
-        for rule in &control {
-            let body = match format_3 {
-                true => in_format_3(rule)?,
-                false => rule.encode(),
-            };
-            associate(&mut stored, source_attr(), &rule.this(), Value::Bytes(body));
+        for rule in &channel {
+            let (entity, body) = in_control(rule, format_3)?;
+            associate(&mut stored, source_attr(), &entity, Value::Bytes(body));
+            control.push(entity);
         }
+        let marked = control.remove(4);
+        channel.remove(4);
         // The `seen` rule written again naming `channel:`, as its author
         // would, with its index facts, beside the old body. Its body alone is
         // what an uninstall leaves (see `unindexed_body_scenario`).
@@ -1789,7 +1817,7 @@ async fn control_rename_scenario<S: PeerSpace>(
 
         let upgraded = branch.upgrade_rules().perform(operator).await?;
         branch.refresh(operator).await?;
-        let mut identities: Vec<Entity> = control.iter().map(Decoded::this).collect();
+        let mut identities = control.clone();
         identities.sort();
         let mut renamed = upgraded.renamed.clone();
         renamed.sort();
@@ -1801,7 +1829,7 @@ async fn control_rename_scenario<S: PeerSpace>(
         let mut moved: Vec<(Entity, Entity)> = control
             .iter()
             .zip(&channel)
-            .map(|(old, new)| (old.this(), new.this()))
+            .map(|(old, new)| (old.clone(), new.this()))
             .collect();
         for (old, new) in &moved {
             assert_ne!(old, new, "format 3 {format_3}: a new identity");
@@ -1832,13 +1860,10 @@ async fn control_rename_scenario<S: PeerSpace>(
             }
         };
         for (old, new) in control.iter().zip(&channel) {
-            if old.this() != new.this() {
-                assert!(
-                    sources(old.this()).await?.is_empty(),
-                    "format 3 {format_3}: the old body of {} is retracted",
-                    old.this()
-                );
-            }
+            assert!(
+                sources(old.clone()).await?.is_empty(),
+                "format 3 {format_3}: the old body of {old} is retracted"
+            );
             assert_eq!(
                 sources(new.this()).await?,
                 vec![new.stored()],
@@ -1848,12 +1873,12 @@ async fn control_rename_scenario<S: PeerSpace>(
         }
 
         // `marked`, a deduction into `control:`, concludes into the
-        // channel once renamed, which no deduction may: it is
-        // renamed and set aside, reported where a query reads it, and
-        // every other rule answers as before (below).
-        let marked = channel[4].this();
+        // channel once renamed, which no deduction may, so no definition
+        // says it: it is left as it is, reported where a query reads it,
+        // and every other rule answers as before (below).
+        assert!(upgraded.set_aside.is_empty(), "{upgraded:?}");
         assert_eq!(
-            upgraded.set_aside,
+            upgraded.undecodable,
             vec![marked.clone()],
             "format 3 {format_3}: {upgraded:?}"
         );
@@ -1879,7 +1904,7 @@ async fn control_rename_scenario<S: PeerSpace>(
                 .collect();
             assert!(
                 matches!(reported.as_slice(), [(rule, Value::String(reason))]
-                    if *rule == marked && reason.contains("channel:, a channel")),
+                    if *rule == marked && reason.contains("in a channel")),
                 "format 3 {format_3}: {attribute} reports the set-aside rule alone: {reported:?}"
             );
         }
@@ -2124,6 +2149,8 @@ async fn ordered_layer_scenario<S: PeerSpace>(
             (current.this(), vec![loopback("channel:", false)?]),
         ];
         expected.sort_by(|(a, _), (b, _)| a.cmp(b));
+        // A bound by a variable that equals it is the bound itself: one rule.
+        expected.dedup();
         Ok(expected)
     };
 
@@ -2134,13 +2161,13 @@ async fn ordered_layer_scenario<S: PeerSpace>(
     assert_eq!(reported, expected(&headed)?, "{upgraded:?}");
     assert_eq!(upgraded.renamed, vec![headed.this()], "{upgraded:?}");
     assert!(upgraded.unknown_layers.is_empty(), "{upgraded:?}");
-    let mut sources: Vec<(Entity, Option<Vec<u8>>)> = rules
+    let mut sources: Vec<(Entity, Option<Value>)> = rules
         .iter()
         .filter(|rule| rule.this() != headed.this())
-        .map(|rule| (rule.this(), Some(rule.encode())))
+        .map(|rule| (rule.this(), Some(rule.stored())))
         .collect();
     sources.push((headed.this(), None));
-    sources.push((renamed.this(), Some(renamed.encode())));
+    sources.push((renamed.this(), Some(renamed.stored())));
     for (rule, body) in sources {
         let held: Vec<Value> = committed(&branch, operator, "dialog.rule/source", &rule)
             .await?
@@ -2149,7 +2176,7 @@ async fn ordered_layer_scenario<S: PeerSpace>(
             .collect();
         assert_eq!(
             held,
-            body.into_iter().map(Value::Bytes).collect::<Vec<_>>(),
+            body.into_iter().collect::<Vec<_>>(),
             "{rule}: no bound renamed"
         );
     }
@@ -2868,7 +2895,8 @@ async fn synced_control_rule<S: PeerSpace>(
     let control = ping(Some("control:"))?;
     let earlier = ping(None)?.this();
     let mut stored = Changes::new();
-    associate(&mut stored, source_attr(), &earlier, control.stored());
+    let body = Value::Bytes(control.encode());
+    associate(&mut stored, source_attr(), &earlier, body);
     arrive(branch, operator, stored).await?;
     branch.refresh(operator).await?;
     Ok((control, earlier))
@@ -2920,19 +2948,15 @@ async fn rewritten_beside_scenario<S: PeerSpace>(
     );
     for (entity, body) in [
         (&earlier, None),
-        (&channel.this(), Some(channel.encode())),
-        (&rewritten.this(), Some(rewritten.encode())),
+        (&channel.this(), Some(channel.stored())),
+        (&rewritten.this(), Some(rewritten.stored())),
     ] {
         let held: Vec<Value> = committed(&branch, operator, "dialog.rule/source", entity)
             .await?
             .into_iter()
             .map(|fact| fact.is)
             .collect();
-        assert_eq!(
-            held,
-            body.into_iter().map(Value::Bytes).collect::<Vec<_>>(),
-            "{entity}"
-        );
+        assert_eq!(held, body.into_iter().collect::<Vec<_>>(), "{entity}");
     }
     let stack = branch.stack().perform(operator).await?;
     assert_eq!(
@@ -3019,16 +3043,16 @@ async fn unindexed_body_scenario<S: PeerSpace>(
             .step_by(2)
             .map(|at| u8::from_str_radix(&hex[at..at + 2], 16))
             .collect::<Result<_, _>>()?;
-        let (rule, own, body) = match kind {
+        let (rule, own, stored) = match kind {
             "deduce" => {
                 let rule = DeductiveRule::decode(&left).map_err(anyhow::Error::msg)?;
-                let (own, body) = (rule.this(), rule.encode());
-                (Rule::Deductive(rule), own, body)
+                let (own, stored) = (rule.this(), rule.stored());
+                (Rule::Deductive(rule), own, stored)
             }
             _ => {
                 let rule = InductiveRule::decode(&left).map_err(anyhow::Error::msg)?;
-                let (own, body) = (rule.this(), rule.encode());
-                (Rule::Inductive(rule), own, body)
+                let (own, stored) = (rule.this(), rule.stored());
+                (Rule::Inductive(rule), own, stored)
             }
         };
         assert_ne!(own, shared, "{kind}");
@@ -3072,7 +3096,7 @@ async fn unindexed_body_scenario<S: PeerSpace>(
             assert!(stays.is_empty(), "{kind}: {stays:?}");
             let bodies = committed(&branch, operator, source, &own).await?;
             assert!(
-                matches!(bodies.as_slice(), [one] if one.is == Value::Bytes(body.clone())),
+                matches!(bodies.as_slice(), [one] if one.is == stored),
                 "{kind}: {bodies:?}"
             );
             for the in index_attrs() {

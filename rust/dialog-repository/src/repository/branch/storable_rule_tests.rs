@@ -102,7 +102,7 @@ async fn stored_body<S: PeerSpace>(
     repo: &Repository<dialog_credentials::Credential>,
     session: &Peer<S, Session>,
     rule: &Entity,
-) -> Result<Vec<u8>> {
+) -> Result<Value> {
     let branch = repo.branch("main").load().perform(session).await?;
     let selector: Selector<Constrained> = Selector::new().of(rule.clone()).the(source_attr());
     let sources: Vec<Fact> = branch
@@ -116,10 +116,7 @@ async fn stored_body<S: PeerSpace>(
     let [source] = sources.as_slice() else {
         anyhow::bail!("one body is stored for the rule, found {}", sources.len());
     };
-    let Value::Bytes(bytes) = &source.is else {
-        anyhow::bail!("the body is bytes");
-    };
-    Ok(bytes.clone())
+    Ok(source.is.clone())
 }
 
 /// The names `the` holds by entity, as `name`, loaded afresh, reads the
@@ -173,9 +170,7 @@ async fn deductive_scenario<S: PeerSpace>(
 
     let body = stored_body(&repo, session, &identity).await?;
     assert!(
-        DeductiveRule::decode(&body)
-            .map_err(anyhow::Error::msg)?
-            .stored_as(&identity),
+        DeductiveRule::restore(&body)?.stored_as(&identity),
         "the body reads back as the rule under its identity"
     );
     assert_eq!(
@@ -207,9 +202,7 @@ async fn inductive_scenario<S: PeerSpace>(
 
     let body = stored_body(&repo, session, &identity).await?;
     assert!(
-        InductiveRule::decode(&body)
-            .map_err(anyhow::Error::msg)?
-            .stored_as(&identity),
+        InductiveRule::restore(&body)?.stored_as(&identity),
         "the body reads back as the rule under its identity"
     );
     Ok(())
@@ -234,9 +227,7 @@ async fn implicit_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer
 
     let body = stored_body(&repo, session, &identity).await?;
     assert!(
-        DeductiveRule::decode(&body)
-            .map_err(anyhow::Error::msg)?
-            .stored_as(&identity),
+        DeductiveRule::restore(&body)?.stored_as(&identity),
         "the body reads back as the rule under its identity"
     );
     Ok(())
@@ -309,7 +300,7 @@ fn it_stores_every_rule_the_fixtures_hold_that_compiles() {
         let body = as_upgrade_reads(stored_body);
         if let Ok(rule) = DeductiveRule::decode(&body) {
             let identity = rule.this();
-            let decoded = DeductiveRule::decode(&rule.encode())
+            let decoded = DeductiveRule::restore(&rule.stored())
                 .unwrap_or_else(|error| panic!("{case}: the body decodes: {error}"));
             assert!(
                 decoded.stored_as(&identity),
@@ -318,7 +309,7 @@ fn it_stores_every_rule_the_fixtures_hold_that_compiles() {
             stored.push(case);
         } else if let Ok(rule) = InductiveRule::decode(&body) {
             let identity = rule.this();
-            let decoded = InductiveRule::decode(&rule.encode())
+            let decoded = InductiveRule::restore(&rule.stored())
                 .unwrap_or_else(|error| panic!("{case}: the body decodes: {error}"));
             assert!(
                 decoded.stored_as(&identity),

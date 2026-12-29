@@ -164,10 +164,10 @@ enum Opaque {
     /// The entity holds bytes that are no rule as its only body, and the
     /// commit retracts them.
     OnlyBody,
-    /// The entity holds them beside `main`'s body of [`alike`], and the
+    /// The entity holds them beside the body of [`alike`], and the
     /// commit retracts [`alike`].
     LeftLast,
-    /// The entity holds them beside `main`'s body of [`alike`] and an
+    /// The entity holds them beside the body of [`alike`] and an
     /// index fact no body writes, and the commit retracts the bytes.
     RetractedBesideAStaleIndex,
 }
@@ -194,7 +194,7 @@ async fn opaque_scenario<S: PeerSpace>(
     let entity = rule.this();
     let source = source_attr().as_str().to_string();
     let junk = (source.clone(), Value::Bytes(JUNK.to_vec()));
-    let body = (source.clone(), Value::Bytes(rule.before()));
+    let body = (source.clone(), rule.stored());
     let repo = test_repo(session, peer).await;
     let branch = repo.branch("main").open().perform(session).await?;
     let indexes = indexes_of(&repo, session, &rule).await?;

@@ -389,7 +389,11 @@ async fn it_says_what_the_upgrade_does_with_a_body_beside_a_rule() -> Result<()>
                   rule answers by its own (older: the body is in format 3, ";
     assert!(said.iter().all(|said| said.starts_with(beside)), "{said:?}");
     let has = |part: &str| said.iter().filter(|said| said.contains(part)).count();
-    assert_eq!(has("which `upgrade_rules` rewrites to 6"), 1, "{said:?}");
+    assert_eq!(
+        has("which `upgrade_rules` stores again as its definition"),
+        1,
+        "{said:?}"
+    );
     assert_eq!(has("`upgrade_rules` leaves it as it is"), 1, "{said:?}");
     Ok(())
 }

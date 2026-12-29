@@ -572,12 +572,12 @@ async fn an_uninstall_takes_what_is_beside_a_rule_and_leaves_other_rules() -> Re
     let repo = test_repo(&operator, &profile).await;
     let name = "salary_from_bonus";
     let rule = DeductiveRule::decode(&source_from_main(name)).map_err(anyhow::Error::msg)?;
-    let own = Value::Bytes(rule.encode());
+    let own = rule.stored();
     let mut spelled = serde_json::to_value(&rule)?.to_string();
     spelled = spelled.replace("org/bonus", "org/award");
     let other: DeductiveRule = serde_json::from_str(&spelled)?;
     assert_ne!(other.this(), rule.this());
-    let copied = Value::Bytes(other.encode());
+    let copied = other.stored();
     for (at, beside) in [
         ("bytes", Value::Bytes(b"no rule".to_vec())),
         ("another", copied),

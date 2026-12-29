@@ -19,10 +19,12 @@ use dialog_corpus::{Cardinality, Changes, Entity, Selector, Statement as _, Upda
 use dialog_peer::helpers::test_session_with_peer;
 use dialog_peer::{Peer, Session};
 use dialog_query::concept::query::ConceptQuery;
+use dialog_query::definition::NamedDefinition;
+use dialog_query::definition::text::named;
 use dialog_query::query::Output as _;
 use dialog_query::rule::DeductiveRuleDescriptor;
 use dialog_query::rule::body::TERMS_FORMAT;
-use dialog_query::{ConceptDescriptor, DeductiveRule, Parameters, Term};
+use dialog_query::{ConceptDescriptor, DeductiveRule, Parameters, Term, TypeError};
 use dialog_storage::provider::storage::VolatileSpace;
 use futures_util::StreamExt as _;
 use serde_json::{Value as Json, json};
@@ -30,8 +32,8 @@ use std::collections::BTreeSet;
 
 type Operator = Peer<VolatileSpace, Session>;
 
-/// `doc/tag(x) := label :- doc/label(x) = label`, its body.
-fn body() -> Result<Vec<u8>> {
+/// `doc/tag(x) := label :- doc/label(x) = label`, compiled.
+fn body() -> Result<DeductiveRule> {
     let descriptor: DeductiveRuleDescriptor = serde_json::from_value(json!({
         "deduce": { "with": { "tag": { "the": "doc/tag", "as": "text:" } } },
         "when": [{
@@ -39,22 +41,16 @@ fn body() -> Result<Vec<u8>> {
             "where": { "this": { "?": { "name": "this" } }, "label": { "?": { "name": "tag" } } }
         }]
     }))?;
-    Ok(descriptor.compile()?.encode())
+    Ok(descriptor.compile()?)
 }
 
-/// A body that decodes and does not compile: an `integer:` head whose
-/// variable the body binds from a `text:` field.
-fn ill_typed() -> Result<Vec<u8>> {
-    Ok(serde_ipld_dagcbor::to_vec(&json!({
-        "format": 4,
-        "rule": {
-            "deduce": { "with": { "n": { "the": "org/n", "as": "integer:" } } },
-            "when": [{
-                "assert": { "with": { "label": { "the": "doc/label", "as": "text:" } } },
-                "where": { "this": { "?": { "name": "this" } }, "label": { "?": { "name": "n" } } }
-            }]
-        }
-    }))?)
+/// A definition that reads and does not compile: an `integer:` head whose
+/// variable the body binds from a text.
+fn ill_typed() -> NamedDefinition {
+    named(
+        "(deduce {:when #{(_ dialog/claim-one {:the :doc/label :of ?0 :is (text ?1)})}
+                  :assert #{(_ dialog/claim-one {:the :org/n :of ?0 :is (integer ?1)})}})",
+    )
 }
 
 /// A branch holding one plain fact.
@@ -77,19 +73,19 @@ async fn branch() -> Result<(Operator, Branch)> {
     Ok((operator, branch))
 }
 
-/// Commits `bytes` as the body of `rule` beside a plain fact, through a
+/// Commits `body` as the body of `rule` beside a plain fact, through a
 /// transaction.
 async fn write(
     branch: &Branch,
     operator: &Operator,
     rule: &Entity,
-    bytes: Vec<u8>,
+    body: Value,
 ) -> Result<(), CommitError> {
     let mut changes = Changes::new();
     changes.associate(
         "dialog.rule/source".parse().expect("an attribute"),
         rule.clone(),
-        Value::Bytes(bytes),
+        body,
         Cardinality::Many,
     );
     changes.associate(
@@ -136,7 +132,7 @@ async fn it_refuses_bytes_that_are_no_rule_body() -> Result<()> {
         &branch,
         &operator,
         &"rule:garbage".parse()?,
-        vec![0xff, 0x00],
+        Value::Bytes(vec![0xff, 0x00]),
     )
     .await;
     assert!(
@@ -164,7 +160,7 @@ async fn it_refuses_bytes_that_are_no_rule_body() -> Result<()> {
 async fn it_refuses_a_forged_rule_body() -> Result<()> {
     let (operator, branch) = branch().await?;
     let forged: Entity = "rule:forged".parse()?;
-    let refused = write(&branch, &operator, &forged, body()?).await;
+    let refused = write(&branch, &operator, &forged, body()?.stored()).await;
     assert!(
         matches!(
             &refused,
@@ -185,7 +181,13 @@ async fn it_refuses_a_forged_rule_body() -> Result<()> {
 #[dialog_common::test]
 async fn it_refuses_an_ill_typed_rule_body() -> Result<()> {
     let (operator, branch) = branch().await?;
-    let refused = write(&branch, &operator, &"rule:ill-typed".parse()?, ill_typed()?).await;
+    let refused = write(
+        &branch,
+        &operator,
+        ill_typed().entity(),
+        ill_typed().value().clone(),
+    )
+    .await;
     assert!(
         matches!(
             &refused,
@@ -204,33 +206,22 @@ async fn it_refuses_an_ill_typed_rule_body() -> Result<()> {
     Ok(())
 }
 
-/// A body whose spelling does not plan, a negation reading a variable
-/// nothing binds, is refused as ill-typed with the planner's reason, and
+/// A body whose spelling does not plan, a sum of a variable nothing binds, is refused as ill-typed with the planner's reason, and
 /// nothing of the commit is written. Every rule body a commit writes,
 /// through the API or as a plain fact, is read back and planned so.
 #[dialog_common::test]
 async fn it_refuses_a_rule_body_whose_spelling_does_not_plan() -> Result<()> {
     let (operator, branch) = branch().await?;
-    // A rule concluding a concept, in the format that holds such a head.
-    let unplannable = serde_ipld_dagcbor::to_vec(&json!({
-        "format": TERMS_FORMAT,
-        "rule": {
-            "deduce": { "with": { "tag": { "the": "doc/tag", "as": "text:" } } },
-            "when": [{
-                "assert": { "with": { "label": { "the": "doc/label", "as": "text:" } } },
-                "where": { "this": { "?": { "name": "this" } }, "label": { "?": { "name": "tag" } } }
-            }],
-            "unless": [{
-                "assert": { "with": { "label": { "the": "doc/label", "as": "text:" } } },
-                "where": { "this": { "?": { "name": "stranger" } }, "label": { "?": { "name": "tag" } } }
-            }]
-        }
-    }))?;
+    let unplannable = named(
+        "(deduce {:when #{(_ dialog/claim-one {:the :doc/label :of ?0 :is (text ?1)})
+                          ({:of ?2 :with 1} dialog/math-sum ?3)}
+                  :assert #{(_ dialog/claim-one {:the :doc/tag :of ?0 :is (text ?1)})}})",
+    );
     let refused = write(
         &branch,
         &operator,
-        &"rule:unplannable".parse()?,
-        unplannable,
+        unplannable.entity(),
+        unplannable.value().clone(),
     )
     .await;
     assert!(
@@ -239,7 +230,7 @@ async fn it_refuses_a_rule_body_whose_spelling_does_not_plan() -> Result<()> {
             Err(CommitError::InvalidRule {
                 reason: RuleError::IllTyped { reason },
                 ..
-            }) if reason.contains("stranger")
+            }) if reason.contains("math/sum")
         ),
         "{refused:?}"
     );
@@ -257,7 +248,13 @@ async fn it_refuses_a_rule_body_whose_spelling_does_not_plan() -> Result<()> {
 async fn it_refuses_a_rule_body_in_a_newer_format() -> Result<()> {
     let (operator, branch) = branch().await?;
     let newer = serde_ipld_dagcbor::to_vec(&json!({ "format": 99 }))?;
-    let refused = write(&branch, &operator, &"rule:newer".parse()?, newer).await;
+    let refused = write(
+        &branch,
+        &operator,
+        &"rule:newer".parse()?,
+        Value::Bytes(newer),
+    )
+    .await;
     assert!(
         matches!(
             &refused,
@@ -283,9 +280,8 @@ async fn it_refuses_a_rule_body_in_a_newer_format() -> Result<()> {
 #[dialog_common::test]
 async fn it_refuses_a_rule_body_an_application_writes_as_a_fact() -> Result<()> {
     let (operator, branch) = branch().await?;
-    let bytes = body()?;
-    let rule = dialog_query::DeductiveRule::decode(&bytes).map_err(anyhow::Error::msg)?;
-    let refused = write(&branch, &operator, &rule.this(), bytes).await;
+    let rule = body()?;
+    let refused = write(&branch, &operator, &rule.this(), rule.stored()).await;
     assert!(
         matches!(
             &refused,
@@ -298,15 +294,15 @@ async fn it_refuses_a_rule_body_an_application_writes_as_a_fact() -> Result<()> 
     Ok(())
 }
 
-/// What a commit judged is tied to the bytes it judged, not only to the
+/// What a commit judged is tied to the value it judged, not only to the
 /// entity: once a rule is installed through the API, and its body judged
-/// and remembered, other bytes written under the same entity are judged
+/// and remembered, another value written under the same entity is judged
 /// again and refused, alone or beside the rule staged in one transaction,
 /// and nothing of either commit is written.
 #[dialog_common::test]
 async fn it_refuses_other_bytes_under_an_entity_a_rule_was_installed_under() -> Result<()> {
     let (operator, branch) = branch().await?;
-    let rule = dialog_query::DeductiveRule::decode(&body()?).map_err(anyhow::Error::msg)?;
+    let rule = body()?;
     branch
         .transaction()
         .assert(rule.clone())
@@ -316,7 +312,13 @@ async fn it_refuses_other_bytes_under_an_entity_a_rule_was_installed_under() -> 
         .await?;
     assert_eq!(written(&branch, &operator).await?, (1, false));
 
-    let refused = write(&branch, &operator, &rule.this(), vec![0xff, 0x00]).await;
+    let refused = write(
+        &branch,
+        &operator,
+        &rule.this(),
+        Value::Bytes(vec![0xff, 0x00]),
+    )
+    .await;
     assert!(
         matches!(
             &refused,
@@ -335,7 +337,7 @@ async fn it_refuses_other_bytes_under_an_entity_a_rule_was_installed_under() -> 
     changes.associate(
         "dialog.rule/source".parse()?,
         rule.this(),
-        Value::Bytes(ill_typed()?),
+        ill_typed().value().clone(),
         Cardinality::Many,
     );
     changes.associate(
@@ -355,7 +357,7 @@ async fn it_refuses_other_bytes_under_an_entity_a_rule_was_installed_under() -> 
     assert!(
         matches!(
             &staged,
-            Err(CommitError::InvalidRule { rule: refused, reason: RuleError::IllTyped { .. } })
+            Err(CommitError::InvalidRule { rule: refused, reason: RuleError::Forged })
                 if *refused == rule.this()
         ),
         "{staged:?}"
@@ -566,7 +568,7 @@ async fn it_sets_aside_a_rule_body_an_inductive_rule_derives() -> Result<()> {
 /// three edges out and three in of every variable, drawn apart so that
 /// neither has a symmetry. Telling its variables apart takes more
 /// spellings than the canonical labelling tries (#1219).
-fn too_symmetric() -> Result<Vec<u8>> {
+fn too_symmetric() -> Json {
     let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
     let mut next = |bound: usize| {
         state ^= state << 13;
@@ -610,13 +612,10 @@ fn too_symmetric() -> Result<Vec<u8>> {
             ));
         }
     }
-    Ok(serde_ipld_dagcbor::to_vec(&json!({
-        "format": TERMS_FORMAT,
-        "rule": {
-            "deduce": { "with": { "n": { "the": "out/n", "as": "entity:" } } },
-            "when": when
-        }
-    }))?)
+    json!({
+        "deduce": { "with": { "n": { "the": "out/n", "as": "entity:" } } },
+        "when": when
+    })
 }
 
 /// What `branch` answers under the rule report `attribute`: each rule's
@@ -649,37 +648,30 @@ async fn reported(
         .collect())
 }
 
-/// A body too symmetric to name is refused at its writer's commit as
-/// ill-typed, saying so, and nothing of the commit is written. The same
-/// body arriving from a peer, already written, is set aside: the branch
-/// opens, the body is reported under `dialog.rule/invalid` and
-/// `dialog.rule/error`, and the fact beside it reads as before.
+/// A rule too symmetric to name is refused where its author compiles it, saying
+/// so, so there is nothing to commit. A body of the same rule that a peer of an
+/// earlier release stored is set aside: the branch opens, the body is reported
+/// under `dialog.rule/invalid` and `dialog.rule/error`, and the fact beside it
+/// reads as before.
 #[dialog_common::test]
 async fn it_refuses_a_rule_too_symmetric_to_name_and_sets_aside_a_peers() -> Result<()> {
     let (operator, branch) = branch().await?;
-    let rule: Entity = "rule:too-symmetric".parse()?;
-    let refused = write(&branch, &operator, &rule, too_symmetric()?).await;
+    let descriptor: DeductiveRuleDescriptor = serde_json::from_value(too_symmetric())?;
+    let refused = descriptor.compile();
     assert!(
-        matches!(
-            &refused,
-            Err(CommitError::InvalidRule {
-                rule: refused,
-                reason: RuleError::IllTyped { reason },
-            }) if *refused == rule && reason.contains("too symmetric")
-        ),
+        matches!(&refused, Err(TypeError::Unlabellable { .. })),
         "{refused:?}"
     );
-    assert_eq!(
-        written(&branch, &operator).await?,
-        (0, false),
-        "nothing is written"
-    );
 
+    let rule: Entity = "rule:too-symmetric".parse()?;
     let mut changes = Changes::new();
     changes.associate(
         "dialog.rule/source".parse()?,
         rule.clone(),
-        Value::Bytes(too_symmetric()?),
+        Value::Bytes(serde_ipld_dagcbor::to_vec(&json!({
+            "format": TERMS_FORMAT,
+            "rule": too_symmetric()
+        }))?),
         Cardinality::Many,
     );
     arrive(&branch, &operator, changes).await?;
@@ -692,14 +684,14 @@ async fn it_refuses_a_rule_too_symmetric_to_name_and_sets_aside_a_peers() -> Res
     assert!(
         invalid
             .iter()
-            .any(|(entity, why)| *entity == rule && why.contains("too symmetric")),
+            .any(|(entity, why)| *entity == rule && why.contains("too symmetric to name")),
         "{invalid:?}"
     );
     let error = reported(&branch, &operator, "dialog.rule/error").await?;
     assert!(
-        error.iter().any(|(entity, why)| *entity == rule
-            && why.starts_with("ill-typed:")
-            && why.contains("too symmetric")),
+        error
+            .iter()
+            .any(|(entity, why)| *entity == rule && why.starts_with("older:")),
         "{error:?}"
     );
     let label: Vec<_> = branch

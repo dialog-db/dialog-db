@@ -29,7 +29,7 @@ use super::second_body_tests::errors;
 use crate::helpers::filesystem_session_with_peer;
 use crate::helpers::{arrive, test_repo};
 use crate::rules::source_attr;
-use crate::{Branch, Repository, Stack, session_layer};
+use crate::{Branch, CommitError, Repository, RuleError, Stack, session_layer};
 
 mod settled_places;
 mod withdrawal_oracle;
@@ -40,7 +40,7 @@ const ENTITY_BEFORE: &str = "rule:8o28babUbUxfXrtPyusJ93JF35SXbJvtEaBAcWj18eBC";
 /// The entity this release stores it under: its head hashed as the set
 /// of writes it makes. (Spelled with its head as a concept, as #974
 /// spelled it, it was `rule:5uba3rKQvxednDzW9aipRmU6HMy4SY9fPZjujgsfBYCj`.)
-const ENTITY: &str = "rule:2HGEEs1nBSq5zRPdB4f4gpNVn9ibKuN57aaoHiKepz3T";
+const ENTITY: &str = "deduce:1:ARjkEMNRE7wKz8TKcruue6FvNkSKqLVqb2YxV2Tp74hi";
 
 /// The body `main` at `11a13275` stored.
 const BODY_BEFORE: &str = "a26472756c65a2647768656e83a2657768657265a2622330a1613fa1646e616d65627e326474686973a1613fa1646e616d65627e3066617373657274a16477697468a1622330a262617367656e746974793a6374686563702f6ba2657768657265a2622330a1613fa1646e616d65627e326474686973a1613fa1646e616d65627e3166617373657274a16477697468a1622330a262617367656e746974793a6374686563702f6ba2657768657265a3622330a1613fa1646e616d65627e31622331a1613fa1646e616d65627e306474686973a1613fa1646e616d65647468697366617373657274a16477697468a2622330a262617367656e746974793a6374686563702f63622331a262617367656e746974793a6374686563702f6366646564756365a16477697468a1627e32a262617367656e746974793a63746865656c6f672f7866666f726d617404";
@@ -951,8 +951,8 @@ impl Alike {
 }
 
 /// A replica on `main` installed [`alike`] under the entity this release
-/// gives it too, but with the body `main` wrote, with which the rule
-/// fires. When `reinstall`, this release installs it again before
+/// gives it too, but with the body `main` wrote, which waits for
+/// `upgrade_rules`: the rule does not fire. When `reinstall`, this release installs it again before
 /// `upgrade_rules` runs, and the entity holds two bodies, with which the
 /// rule fires. When `retract`, the rule is then retracted, which
 /// withdraws every body stored for it, `main`'s too, and every index:
@@ -1005,8 +1005,8 @@ async fn two_bodies_scenario<S: PeerSpace>(
         vec![Value::Bytes(before.clone())]
     );
     assert!(
-        rule.fires(&repo, &branch, session).await?,
-        "the body main wrote is the rule this release reads"
+        !rule.fires(&repo, &branch, session).await?,
+        "the body main wrote waits for the upgrade"
     );
 
     if reinstall {
@@ -1020,9 +1020,10 @@ async fn two_bodies_scenario<S: PeerSpace>(
             rule.fires(&repo, &branch, session).await?,
             "beside each other, the rule fires"
         );
+        let reported = errors(&branch, session, &entity).await?;
         assert!(
-            errors(&branch, session, &entity).await?.is_empty(),
-            "both are the rule's, so neither is reported"
+            matches!(reported.as_slice(), [why] if why.starts_with("older: ")),
+            "main's body is reported until the upgrade: {reported:?}"
         );
     }
     if retract {
@@ -1783,14 +1784,11 @@ async fn stack_derived<S: PeerSpace>(
     Ok(rows.len())
 }
 
-/// A stack's own layer holds [`alike`] as this release installs it, and,
-/// when `main_body`, the body `main` wrote beside it, and the rule
-/// derives for the stack's query. Retracting the rule in the layer
-/// retracts the body this release writes and every index, and the rule
-/// derives nothing. `main`'s body is left in the layer, inert without
-/// an index: a commit withdraws other bodies of a rule only from the
-/// primary, where rules are stored and `upgrade_rules` reads them, and
-/// no upgrade reads a layer.
+/// A stack's own layer holds [`alike`] as this release installs it, and the
+/// rule derives for the stack's query. Retracting the rule in the layer
+/// retracts its body and every index, and the rule derives nothing. When
+/// `main_body`, the body `main` wrote is beside it, and the commit is
+/// refused: no upgrade reads a layer.
 async fn layer_scenario<S: PeerSpace>(
     session: &Peer<S, Session>,
     peer: &Peer<S>,
@@ -1824,13 +1822,30 @@ async fn layer_scenario<S: PeerSpace>(
             dialog_corpus::Cardinality::Many,
         );
     }
-    stack
+    let installed = stack
         .transaction()
         .integrate(changes)
         .commit()
         .publish()
         .perform(session)
-        .await?;
+        .await;
+    if main_body {
+        assert!(
+            matches!(
+                &installed,
+                Err(CommitError::InvalidRule { rule, reason: RuleError::Older { .. } })
+                    if *rule == entity
+            ),
+            "{installed:?}"
+        );
+        assert_eq!(
+            stack_derived(&stack, session, deductive).await?,
+            0,
+            "nothing of the rule is written"
+        );
+        return Ok(());
+    }
+    installed?;
     assert_eq!(
         stack_derived(&stack, session, deductive).await?,
         1,
@@ -1858,12 +1873,7 @@ async fn layer_scenario<S: PeerSpace>(
         .into_iter()
         .map(|fact| fact.is)
         .collect();
-    let expected = if main_body {
-        vec![Value::Bytes(rule.before())]
-    } else {
-        vec![]
-    };
-    assert_eq!(left, expected, "what the layer holds of the rule");
+    assert_eq!(left, vec![], "what the layer holds of the rule");
     Ok(())
 }
 

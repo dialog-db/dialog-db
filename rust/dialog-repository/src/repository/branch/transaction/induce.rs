@@ -101,8 +101,8 @@ use dialog_query::rule::statement::Reach;
 use dialog_query::type_system::Type as Kind;
 use dialog_query::unmade::Maker;
 use dialog_query::{
-    Any, Binding, ConceptQuery, Environment, EvaluationError, InductiveRule, Match, Planner,
-    Premise, Proposition, Term, Type,
+    Any, Binding, ConceptDescriptor, ConceptQuery, Environment, EvaluationError, InductiveRule,
+    Match, Planner, Premise, Proposition, Term, Type,
 };
 use futures_util::future::{self, Either, join, join_all, try_join, try_join_all, try_join3};
 use futures_util::{StreamExt as _, TryStreamExt};
@@ -2891,7 +2891,7 @@ impl<'a> Dispatch<'a> {
                     }) {
                         return Ok(true);
                     }
-                    concepts.push(query.predicate.this());
+                    concepts.extend(commands_of(query));
                 }
                 _ => {}
             }
@@ -2900,25 +2900,6 @@ impl<'a> Dispatch<'a> {
             .transients(&concepts, overlay, env)
             .await?
             .contains(&true))
-    }
-
-    /// Whether the concept at `concept` carries the
-    /// `dialog.concept/transient` marker (see
-    /// [`transients`](Self::transients)).
-    async fn is_transient<Env: RuleEnv>(
-        &self,
-        concept: &Entity,
-        overlay: &OverlayTriggers,
-        env: &Env,
-    ) -> Result<bool, CommitError> {
-        let mut unread = Vec::new();
-        if self.known_transient(concept, overlay, &mut unread) {
-            return Ok(true);
-        }
-        let read = unread
-            .iter()
-            .map(|(line, head)| line.marked(head, concept, env));
-        Ok(together(read).await?.contains(&true))
     }
 
     /// Whether each of `concepts` carries the `dialog.concept/transient`
@@ -3055,10 +3036,8 @@ impl<'a> Dispatch<'a> {
             let Premise::Assert(Proposition::Concept(query)) = premise else {
                 continue;
             };
-            if !self
-                .is_transient(&query.predicate.this(), overlay, env)
-                .await?
-            {
+            let marked = self.transients(&commands_of(query), overlay, env).await?;
+            if !marked.contains(&true) {
                 continue;
             }
             let planned = || {
@@ -3530,6 +3509,18 @@ async fn fire_unmet<'a>(
         return Ok(());
     }
     emit_matches(rule, transient_head, matches, view, emits).await
+}
+
+/// The concepts whose being a command makes `query` a read of one: its own,
+/// and that of each fact it reads. An effect reads what it fires on of one
+/// entity together, a command's facts beside others of it.
+fn commands_of(query: &ConceptQuery) -> Vec<Entity> {
+    let mut concepts = vec![query.predicate.this()];
+    if query.predicate.with().iter().nth(1).is_some() {
+        let fields = query.predicate.with().iter();
+        concepts.extend(fields.map(|(_, field)| ConceptDescriptor::of_attribute(field).this()));
+    }
+    concepts
 }
 
 /// The reach of a rule's premises, split three ways: positive concept

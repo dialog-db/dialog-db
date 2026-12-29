@@ -444,14 +444,14 @@ async fn peer_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>)
     let var = |name: &str| serde_json::json!({ "?": { "name": name } });
     let retracting: InductiveRuleDescriptor = serde_json::from_value(serde_json::json!({
         "retract!": { "with": { "body": {
-            "the": "dialog.rule/source", "as": "bytes:", "cardinality": "many"
+            "the": "dialog.rule/source", "cardinality": "many"
         } } },
         "when": [{
             "assert": { "with": {
                 "target": { "the": "kill/target" },
-                "bytes": { "the": "kill/bytes", "as": "bytes:" }
+                "body": { "the": "kill/body" }
             } },
-            "where": { "this": var("cmd"), "target": var("this"), "bytes": var("body") }
+            "where": { "this": var("cmd"), "target": var("this"), "body": var("body") }
         }]
     }))?;
     let retracting = retracting.compile()?;
@@ -469,7 +469,7 @@ async fn peer_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>)
             cardinality: Some(Cardinality::Many),
         })
         .assert(AttributeStatement {
-            the: "kill/bytes".parse()?,
+            the: "kill/body".parse()?,
             of: command,
             is: unrelated.stored(),
             cardinality: Some(Cardinality::Many),
