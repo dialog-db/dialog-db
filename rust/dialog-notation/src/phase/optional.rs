@@ -891,18 +891,12 @@ pub(super) fn read_as(
                 .map(|(key, value)| (key.clone(), read_as(value, there, said)))
                 .collect(),
         ),
-        Syntax::Tuple(items) => {
-            let read = items.iter().map(|item| read_as(item, there, said));
-            let mut read: Vec<Syntax> = read.collect();
-            // A part of a list is there only where those before it are.
-            let last = (items.iter().zip(&read)).rposition(|(item, read)| item != read);
-            for item in read.iter_mut().take(last.unwrap_or(0)) {
-                if let Some(held) = option(item) {
-                    *item = said(held);
-                }
-            }
-            Syntax::Tuple(read)
-        }
+        Syntax::Tuple(items) => Syntax::Tuple(
+            items
+                .iter()
+                .map(|item| read_as(item, there, said))
+                .collect(),
+        ),
         Syntax::Application(operator, operand) => {
             let mut operand = operand.clone();
             let parts = operand.items.iter_mut().chain(operand.terms.values_mut());

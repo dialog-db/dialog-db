@@ -133,7 +133,7 @@ pub(crate) fn taken(core: &Core) -> Core {
             built(&premise.form, &mut left.there);
             left.there.extend(equated(&premise.form));
         }
-        premise.form = bare(&sourced(&premise.form));
+        premise.form = unmarked(&premise.form);
     }
     let deduces = core.kind == Kind::Deduce;
     let mut made = Vec::new();
@@ -217,7 +217,7 @@ pub(crate) fn asked(tree: &Syntax) -> Syntax {
             there.extend(equated(premise));
         }
         if premise.applies() != Some("unless") {
-            *premise = bare(&sourced(premise));
+            *premise = unmarked(premise);
         }
     }
     may.retain(|name| !there.contains(name));
@@ -237,6 +237,12 @@ pub(crate) fn asked(tree: &Syntax) -> Syntax {
         }
     }
     tree
+}
+
+/// `premise` with no `(some X)` in it, and the source of a `coalesce` written
+/// without its `(option …)`.
+pub(super) fn unmarked(premise: &Syntax) -> Syntax {
+    bare(&sourced(premise))
 }
 
 /// `premise` with the source of a `coalesce`, which takes one that is

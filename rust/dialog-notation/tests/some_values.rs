@@ -520,29 +520,6 @@ async fn it_skips_a_fact_that_says_a_part_of_a_list() -> Result<()> {
     Ok(())
 }
 
-/// A part of a list is there only where those before it are, so a condition that
-/// asks for the last asks for each.
-#[dialog_common::test]
-async fn it_reads_the_parts_before_one_that_is_there() -> Result<()> {
-    let mut notebook = Notebook::open().await?;
-    notebook.submit(CONCEPTS).await?;
-    notebook
-        .submit(
-            "(assert (i:1 :item/any [1 \"a\" \"b\"])) (assert (i:2 :item/any [1 \"a\"])) \
-             (assert (i:3 :item/any [1]))",
-        )
-        .await?;
-    notebook
-        .submit(
-            "(rule (deduce (?i :item/tag (some ?last))) \
-             (?i :item/any [_ (option ?first) (option ?last)]))",
-        )
-        .await?;
-    let tagged = notebook.submit("(select (?i :item/tag ?tag))").await?;
-    assert_eq!(tagged.0, [r#"(i:1 :item/tag "b")"#]);
-    Ok(())
-}
-
 /// The rules the branch holds, each with its entity, as they are shown.
 async fn shown<E: Writer>(program: &Program<'_, E>) -> Result<Vec<String>> {
     let rows = program.rows("(select (?def :syntax ?form))").await?;
@@ -579,18 +556,22 @@ async fn it_shows_the_mark_and_takes_what_it_shows() -> Result<()> {
             continue;
         }
         // `(option [:b ?note])` leaves the element out by a plain variable too,
-        // and is shown so. What equals a constant is read as that constant.
+        // and is shown so. What equals a constant is read as that constant, and
+        // a part of a list that a plain variable reads is there.
         let marked = rule.contains("(some ")
             && !rule.contains("(option [:b (some ")
-            && !rule.contains(r#"?note)) ((some ?note) = "oat")"#);
+            && !rule.contains(r#"?note)) ((some ?note) = "oat")"#)
+            && !rule.contains(":item/pair");
         if marked && !stored.iter().any(|row| row.contains("(some ")) {
             wrong.push(format!("{rule} is shown as {stored:?}"));
         }
         let notebook = Notebook::open().await?;
         let mut second = Program::open(&notebook.branch, &notebook.operator).await?;
         // A concept the case declares for itself comes first.
-        if let Some((concept, _)) = rule.split_once("entity)) ") {
-            second.write(&format!("{concept}entity))")).await?;
+        if let Some((concept, _)) = rule.split_once(" (rule ")
+            && concept.starts_with("(concept ")
+        {
+            second.write(concept).await?;
         }
         let forms: Vec<_> = stored.iter().map(|row| form(row)).collect();
         match second.write(&forms.join("\n")).await {
