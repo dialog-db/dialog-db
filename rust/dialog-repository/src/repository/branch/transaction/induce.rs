@@ -138,8 +138,8 @@ use std::pin::pin;
 use std::slice::from_ref;
 use std::sync::{Arc, LazyLock};
 use trigger::{
-    Acted, Bound, Holding, Stimulus, Trigger, arrivals_undone, before, bound, fire_lifted,
-    fire_triggered, still_holds, triggered_matches,
+    Acted, Bound, Holding, Stimulus, Trigger, arrivals_undone, before, bound, come_to_hold,
+    fire_lifted, fire_triggered, moved_matches, still_holds, triggered_matches,
 };
 
 /// What [`induce`] gives back: the transients the rules emitted, each
@@ -1225,6 +1225,9 @@ where
             let mut apart: BTreeSet<Entity> = BTreeSet::new();
             for (held, new) in saves {
                 for (rule, _) in new {
+                    if !restates {
+                        installs.insert(rule.clone());
+                    }
                     installing.insert(rule.clone());
                     installed.insert(rule);
                 }
@@ -1278,9 +1281,6 @@ where
                     }
                 }
             }
-            if !installed.is_empty() && !restates {
-                installs = installed_rules(changes);
-            }
             let mut woken = Vec::new();
             for (entity, named) in candidates {
                 if unsettled.contains(&entity) {
@@ -1333,6 +1333,8 @@ where
                 .map(|(_, _, rule, ..)| rule.conclusion().this());
             let heads: Vec<Entity> = heads.collect();
             let transient_heads = dispatch.transients(&heads, &overlay, env).await?;
+            // The state before the round, once a rule asks for it.
+            let mut stood = None;
             for ((entity, named, rule, trigger, (wakes, lifted)), transient_head) in
                 woken.into_iter().zip(transient_heads)
             {
@@ -1456,23 +1458,20 @@ where
                 // full where its trigger changed derivedly or is read
                 // directly; no other premise decides it. In full, only the
                 // matches of a trigger row the round touched are written.
-                let mut by_rows = false;
                 let full = match &trigger {
                     Some(trigger) => wakes && trigger.in_full(&direct, &expanded),
                     None => {
-                        let freed = |a: &Relation| unless.iter().any(|u| u.covers(a));
-                        let besides_rows = expanded
-                            .iter()
-                            .any(|a| positive.iter().chain(unless.iter()).any(|p| p.overlaps(a)))
-                            || retract_attrs.iter().any(freed)
-                            || replace_attrs.iter().any(freed);
-                        by_rows = !besides_rows
-                            && !expanded
-                                .iter()
-                                .any(|a| direct.iter().any(|d| d.overlaps(a)));
                         installed.contains(&entity)
-                            || besides_rows
+                            || expanded.iter().any(|a| {
+                                positive.iter().chain(unless.iter()).any(|p| p.overlaps(a))
+                            })
                             || touched.iter().any(|a| direct.iter().any(|d| d.overlaps(a)))
+                            || retract_attrs
+                                .iter()
+                                .any(|a| unless.iter().any(|u| u.covers(a)))
+                            || replace_attrs
+                                .iter()
+                                .any(|a| unless.iter().any(|u| u.covers(a)))
                     }
                 };
                 // What the rule or the data it reads makes a firing raise is
@@ -1499,8 +1498,22 @@ where
                 let mut derived = Changes::new();
                 let mut held = HeldClaims::default();
                 let mut emitted = Changes::new();
+                // A rule with no trigger writes where its conditions come to
+                // hold. A match that held before the round was written for
+                // then, and what was written since stands.
+                let comes_to_hold = trigger.is_none() && !installed.contains(&entity);
+                if comes_to_hold && stood.is_none() {
+                    stood = Some(match &previous {
+                        Some((view, landing)) => before(view, *landing),
+                        None => {
+                            let arrived = stimulus.placed(arrived);
+                            arrivals_undone(&view, composite, arrived, dated)
+                        }
+                    });
+                }
                 let mut emits = Emits {
                     rule: &entity,
+                    stood: stood.as_ref().filter(|_| comes_to_hold),
                     novelty: &mut derived,
                     held_claims: &mut held,
                     transients: &mut emitted,
@@ -1523,26 +1536,9 @@ where
                     (true, None) if installed.contains(&entity) => {
                         fire(&rule, transient_head, &view, &mut emits).await
                     }
-                    // A rule with no trigger writes where its conditions come
-                    // to hold: a match that held before the round was written
-                    // for then, and what was written since stands.
                     (true, None) => {
-                        let (view, previous) = (&view, &previous);
-                        // A row the round asserted is part of every match that
-                        // comes to hold, where nothing else woke the rule.
-                        let rows = by_rows.then_some(&assert_rows);
-                        // Boxed with the state before it, as below.
-                        Box::pin(async {
-                            let before = || match previous {
-                                Some((view, landing)) => before(view, *landing),
-                                None => {
-                                    let arrived = stimulus.placed(arrived);
-                                    arrivals_undone(view, composite, arrived, dated)
-                                }
-                            };
-                            fire_new(&rule, transient_head, rows, view, before, &mut emits).await
-                        })
-                        .await
+                        // Boxed, so a commit that fires none does not carry it.
+                        Box::pin(fire_new(&rule, transient_head, stimulus, &view, &mut emits)).await
                     }
                     (true, Some(trigger)) => {
                         let (view, previous) = (&view, &previous);
@@ -3276,6 +3272,9 @@ struct Unended {
 struct Emits<'e> {
     /// The rule fired, by its entity.
     rule: &'e Entity,
+    /// The state before the round, for a rule that writes nothing for a match
+    /// it holds.
+    stood: Option<&'e QueryEnv<'e>>,
     /// The durable heads the matches derive.
     novelty: &'e mut Changes,
     /// What the heads say of the claims the view holds.
@@ -3395,6 +3394,7 @@ impl Scratch {
             judge: Judge { held: None },
             aside: &mut self.aside,
             leaves: None,
+            stood: None,
             ends: false,
             acted: Vec::new(),
         }
@@ -3538,58 +3538,26 @@ async fn fire<'a>(
     emit_matches(rule, transient_head, matches, view, emits).await
 }
 
-/// As [`fire`], for the bindings that came to hold in the round: those that
-/// `before`, the state it started from, does not hold.
-///
-/// Where nothing but `rows` it asserted can let the rule hold, `rows` are
-/// given, and the state before is read for the bindings one of them is part
-/// of. Else both states are read whole, together.
+/// As [`fire`], for a rule with no trigger that writes for the matches that
+/// came to hold in the round alone: they are read at the entities `stimulus`
+/// can have moved, over the state before and `view`, where those can be told,
+/// and else everywhere. `emits` holds the state before.
 async fn fire_new<'a>(
     rule: &InductiveRule,
     transient_head: bool,
-    rows: Option<&Vec<Fact>>,
+    stimulus: &Stimulus,
     view: &QueryEnv<'a>,
-    before: impl FnOnce() -> QueryEnv<'a>,
     emits: &mut Emits<'_>,
 ) -> Result<(), CommitError> {
-    let read = rows.and_then(|rows| {
-        let trigger = Trigger::of_every_read(rule);
-        trigger.reads_all().then_some((rows, trigger))
-    });
-    let Some((rows, trigger)) = read else {
-        return fire_unmet(rule, transient_head, view, &before(), emits).await;
+    let moved = match emits.stood {
+        Some(before) => moved_matches(rule, stimulus, view, before, emits.aside).await?,
+        None => None,
     };
-    let matches = match trigger.matches_of(rule, rows, view).await? {
-        Ok(matches) => matches,
-        Err(reason) => {
-            emits.aside.push(reason);
-            return Ok(());
-        }
-    };
-    if matches.is_empty() {
-        return Ok(());
+    match moved {
+        Some(matches) if matches.is_empty() => Ok(()),
+        Some(matches) => emit_matches(rule, transient_head, matches, view, emits).await,
+        None => fire(rule, transient_head, view, emits).await,
     }
-    let mut found = Acted {
-        rule: rule.clone(),
-        trigger,
-        matches,
-    };
-    match still_holds(&found, &before()).await? {
-        Holding::Nothing => {}
-        Holding::Matches(held, _) => {
-            found
-                .matches
-                .retain(|matched| !held.contains(&bound(matched)));
-        }
-        Holding::Unread(reason) => {
-            emits.aside.push(reason);
-            return Ok(());
-        }
-    }
-    if found.matches.is_empty() {
-        return Ok(());
-    }
-    emit_matches(rule, transient_head, found.matches, view, emits).await
 }
 
 /// As [`fire`], for every binding but those `met` holds too, a state the rule
@@ -4160,6 +4128,17 @@ async fn emit_matches<'a>(
 ) -> Result<(), CommitError> {
     if let Some(leaves) = emits.leaves {
         matches.retain(|matched| !leaves.contains(&bound(matched)));
+    }
+    if let Some(before) = emits.stood {
+        // Boxed, so a rule that asks nothing of it does not carry it.
+        match Box::pin(come_to_hold(rule, matches, before)).await? {
+            Ok(new) if new.is_empty() => return Ok(()),
+            Ok(new) => matches = new,
+            Err(reason) => {
+                emits.aside.push(reason);
+                return Ok(());
+            }
+        }
     }
     let heads = written_heads(rule, &matches);
     if emits.ends || !rule.fires_on().is_empty() {
@@ -4851,6 +4830,7 @@ mod oracle {
                 judge: emits.judge,
                 aside: &mut aside,
                 leaves: emits.leaves,
+                stood: emits.stood,
                 ends: false,
                 acted: Vec::new(),
             };
@@ -6560,6 +6540,55 @@ mod tests {
             vec![Value::String("hello".to_string())],
             "an installed rule must fire over already-matching state"
         );
+        Ok(())
+    }
+
+    /// A program saved again with a rule more is not refused for the rule it
+    /// held, which has no end: that one goes on as it did, for the fact the
+    /// commit brings and for no other, and one that is asserted again brings
+    /// nothing.
+    #[dialog_common::test]
+    async fn it_refuses_no_rule_saved_again_beside_a_new_one() -> Result<()> {
+        let (operator, profile) = test_session_with_peer().await;
+        let repo = test_repo(&operator, &profile).await;
+        let branch = repo.branch("main").open().perform(&operator).await?;
+        let title = |of: &str| -> Result<_> {
+            let of: Entity = of.parse()?;
+            Ok(dialog_query::the!("doc/title")
+                .of(of)
+                .is("hello".to_string()))
+        };
+        let tagged = async |of: &str| -> Result<Vec<Value>> {
+            values(&branch, &operator, "derived/tag", &of.parse()?).await
+        };
+        let first = branch.transaction().assert(tagger());
+        first.commit().publish().perform(&operator).await?;
+        branch.refresh(&operator).await?;
+        let first = branch.transaction().assert(title("doc:1")?);
+        first.commit().publish().perform(&operator).await?;
+        branch.refresh(&operator).await?;
+        let edited = dialog_query::the!("derived/tag").of("doc:1".parse::<Entity>()?);
+        let edit = branch.transaction().assert(edited.is("edited".to_string()));
+        edit.commit().publish().perform(&operator).await?;
+        branch.refresh(&operator).await?;
+
+        let another: InductiveRule = serde_json::from_value(json!({
+            "assert!": { "with": { "note": { "the": "derived/note", "as": "text:" } } },
+            "when": [{
+                "assert": { "with": { "body": { "the": "doc/body", "as": "text:" } } },
+                "where": { "this": { "?": { "name": "this" } }, "body": { "?": { "name": "note" } } }
+            }]
+        }))?;
+        let again = branch
+            .transaction()
+            .assert(tagger())
+            .assert(another)
+            .assert(title("doc:1")?)
+            .assert(title("doc:2")?);
+        again.commit().publish().perform(&operator).await?;
+        branch.refresh(&operator).await?;
+        assert_eq!(tagged("doc:1").await?, [Value::String("edited".into())]);
+        assert_eq!(tagged("doc:2").await?, [Value::String("hello".into())]);
         Ok(())
     }
 

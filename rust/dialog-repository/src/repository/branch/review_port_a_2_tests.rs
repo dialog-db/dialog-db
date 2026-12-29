@@ -392,6 +392,20 @@ async fn inductive_layers_scenario<S: PeerSpace>(
                 .is_empty(),
             "{layer}: the rule is installed"
         );
+        // And what it writes into the layer fails no commit.
+        branch.refresh(operator).await?;
+        let doc: Entity = "doc:1".parse()?;
+        let title = dialog_query::the!("doc/title").of(doc.clone());
+        let to = dialog_query::the!("doc/layer").of(doc);
+        branch
+            .transaction()
+            .assert(title.is("hello".to_owned()))
+            .assert(to.is("session:x".parse::<Entity>()?))
+            .commit()
+            .publish()
+            .perform(operator)
+            .await
+            .map_err(|error| anyhow::anyhow!("{layer}: {error:?}"))?;
     }
     Ok(())
 }

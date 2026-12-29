@@ -329,7 +329,7 @@ async fn counted() -> Result<(Vec<Value>, Vec<Value>)> {
 }
 
 /// A command issued for an untouched entity is acted on like any
-/// other. Installing the rules counts each user's event once. `bob`'s
+/// other. Writing the events counts each user's once. `bob`'s
 /// click then counts `bob` again, and `alice` stays at one.
 #[dialog_common::test]
 async fn it_issues_no_command_for_an_untouched_entity() -> Result<()> {
@@ -972,9 +972,6 @@ async fn it_fires_in_full_when_a_derived_attribute_is_retracted() -> Result<()> 
 async fn it_leaves_an_untouched_entity_when_no_rule_derives_what_is_written() -> Result<()> {
     let world = world().await?;
     let record = rule(kind_head("user/kind"), vec![event(false)], vec![])?;
-    let mut ground = mirrored();
-    write(&mut ground, "evt/kind", "evt:3", text("drag"));
-    commit(&world, ground).await?;
     world
         .branch
         .transaction()
@@ -985,6 +982,9 @@ async fn it_leaves_an_untouched_entity_when_no_rule_derives_what_is_written() ->
         .perform(&world.operator)
         .await?;
     world.branch.refresh(&world.operator).await?;
+    let mut ground = mirrored();
+    write(&mut ground, "evt/kind", "evt:3", text("drag"));
+    commit(&world, ground).await?;
 
     let mut by_hand = Changes::new();
     write(&mut by_hand, "user/kind", "user:alice", text("by hand"));

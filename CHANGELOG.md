@@ -49,7 +49,9 @@ and what it overwrote was lost on every device after the next sync.
 
 - Nothing stored or synced changes, nor any identity.
 - A rule that is stored already is not refused, and nor is one that an upgrade
-  converts. Only a new install is.
+  converts or a peer brings. Only a new install is. A rule that an earlier
+  release stored without an entry for each relation it reads counts as new when
+  it is asserted again.
 - An older release goes on overwriting the edits, and syncs what it wrote.
 
 ### A value stored where a rule counts gets a warning
@@ -352,7 +354,7 @@ match is a mistake that showed only as an edit that did not stay.
   with this release, and each commit it acts in reports it. Write it again with an
   `unless`, and uninstall the older one. An older release still runs it.
 - A rule stored without a trigger, as 0.5 stores every one, is not subject to
-  this: it runs as before.
+  this. The commit that installs one is, see the entry on `induce` above.
 
 ### An `unless` over many rows asks for nothing the replica holds
 

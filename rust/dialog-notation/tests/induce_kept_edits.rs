@@ -24,6 +24,7 @@ type Repository = dialog_repository::Repository<dialog_credentials::Credential>;
 
 const CONCEPTS: &str = r#"(concept :g/title :the app.g/title :as text)
 (concept :g/count :the app.g/count :as integer)
+(concept :g/shelf :the app.g/shelf :as text)
 (concept :g/gone :the app.g/gone :as boolean)
 (concept :g/item :the app.g/item :as {:title text})
 (concept :g/named :the app.g/named :as text)
@@ -31,13 +32,17 @@ const CONCEPTS: &str = r#"(concept :g/title :the app.g/title :as text)
 (concept :g/label :the app.g/label :as text)"#;
 
 /// Rules that label an item by its title, by what they read.
-const RULES: [(&str, &str); 7] = [
+const RULES: [(&str, &str); 8] = [
     ("one fact", "(?i :g/title ?title)"),
     ("two facts", "(?i :g/title ?title) (?i :g/count ?count)"),
     ("a blank", "(?i :g/title ?title) (?i :g/count _)"),
     ("an equal", "(?i :g/title ?name) (?title = ?name)"),
     ("a record", "(?i :g/item {:title ?title})"),
     ("a deduced fact", "(?i :g/named ?title)"),
+    (
+        "an optional fact",
+        "(?i :g/title ?title) (?i :g/shelf (option ?shelf))",
+    ),
     (
         "an unless",
         "(?i :g/title ?title) (unless (?i :g/gone true))",
@@ -149,7 +154,7 @@ async fn writes_what_comes_to_hold<S: PeerSpace + 'static>(
 where
     Peer<S, Session>: Writer,
 {
-    for (reads, body) in &RULES[5..] {
+    for (reads, body) in [&RULES[5], &RULES[7]] {
         let mut desk = notebook(&operator, &repository).await?;
         desk.submit(&labels(body)).await?;
         desk.submit("(assert (i:eggs :g/gone true))").await?;
@@ -200,6 +205,36 @@ where
         let eggs = label(&mut desk, "i:eggs").await?;
         assert_eq!(eggs, [r#"(i:eggs :g/label "Eggs")"#], "{reads}");
     }
+    Ok(())
+}
+
+/// An optional fact taken back changes the match, which is written for as one
+/// without it, there alone.
+async fn writes_without_an_optional_fact<S: PeerSpace + 'static>(
+    operator: Peer<S, Session>,
+    repository: Repository,
+) -> Result<()>
+where
+    Peer<S, Session>: Writer,
+{
+    let mut desk = notebook(&operator, &repository).await?;
+    let by_shelf = r#"(induce {:when #{(?i :g/title _) (?i :g/shelf (option ?shelf))
+        ({:source ?shelf :fallback "none"} coalesce ?label)}
+        :assert #{(?i :g/label ?label)}})"#;
+    desk.submit(by_shelf).await?;
+    for id in ["i:milk", "i:eggs"] {
+        desk.submit(&item(id, "Item")).await?;
+        desk.submit(&format!(r#"(assert ({id} :g/shelf "3"))"#))
+            .await?;
+        let shelf = label(&mut desk, id).await?;
+        assert_eq!(shelf, [format!(r#"({id} :g/label "3")"#)]);
+    }
+    desk.submit(r#"(assert (i:eggs :g/label "Mine"))"#).await?;
+    desk.submit(r#"(retract (i:milk :g/shelf "3"))"#).await?;
+    let milk = label(&mut desk, "i:milk").await?;
+    assert_eq!(milk, [r#"(i:milk :g/label "none")"#]);
+    let eggs = label(&mut desk, "i:eggs").await?;
+    assert_eq!(eggs, [r#"(i:eggs :g/label "Mine")"#]);
     Ok(())
 }
 
@@ -265,6 +300,9 @@ on_both_providers! {
     refuses_one_installed_over_facts:
         it_refuses_one_installed_over_facts_on_a_volatile_branch,
         it_refuses_one_installed_over_facts_on_a_filesystem_branch;
+    writes_without_an_optional_fact:
+        it_writes_without_an_optional_fact_on_a_volatile_branch,
+        it_writes_without_an_optional_fact_on_a_filesystem_branch;
     feeds_itself_and_ends:
         it_feeds_itself_and_ends_on_a_volatile_branch,
         it_feeds_itself_and_ends_on_a_filesystem_branch;

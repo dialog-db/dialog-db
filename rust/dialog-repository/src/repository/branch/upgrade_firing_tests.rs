@@ -529,9 +529,10 @@ async fn revoked_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<
 }
 
 /// A rule moved here, withdrawn after, by this replica or by a peer, and then
-/// received again or installed again is new, as one never moved is: it fires
-/// over everything that holds, not over what came since the earlier release
-/// stopped.
+/// received again is new, as one never moved is: it fires over everything that
+/// holds, not over what came since the earlier release stopped. Installed again
+/// by this replica it is new too, and so refused, as it goes on matching. With
+/// an end it is taken, and fires over everything.
 async fn withdrawn_scenario<S: PeerSpace>(
     session: &Peer<S, Session>,
     peer: &Peer<S>,
@@ -586,17 +587,25 @@ async fn withdrawn_scenario<S: PeerSpace>(
                 "{refused:?}"
             );
             branch.refresh(session).await?;
+            for (of, label) in [
+                ("id:ann", vec![text("Edited")]),
+                ("id:bob", vec![text("Edited")]),
+                ("id:cat", vec![]),
+            ] {
+                let labels = values(&branch, session, "out/label", of).await?;
+                assert_eq!(labels, label, "{of}: refused, it writes nothing");
+            }
+            let mut ends = serde_json::to_value(&rule)?;
+            ends["unless"] = json!([read("out/label", "text:", "label", "label")]);
+            let ends: InductiveRule = serde_json::from_value(ends)?;
+            let again = branch.transaction().assert(ends);
+            again.commit().publish().perform(session).await?;
+            branch.refresh(session).await?;
         }
-        // Refused here, where it goes on matching, it writes nothing. A peer
-        // wrote it all the same, and is not refused: it runs.
-        let labels = match received {
-            true => [vec![text("Ann")], vec![text("Bob")], vec![text("Cat")]],
-            false => [vec![text("Edited")], vec![text("Edited")], vec![]],
-        };
-        for (of, label) in ["id:ann", "id:bob", "id:cat"].into_iter().zip(labels) {
+        for (of, name) in [("id:ann", "Ann"), ("id:bob", "Bob"), ("id:cat", "Cat")] {
             assert_eq!(
                 values(&branch, session, "out/label", of).await?,
-                label,
+                [text(name)],
                 "{of}: withdrawn by a peer {by_peer}, received {received}"
             );
         }
