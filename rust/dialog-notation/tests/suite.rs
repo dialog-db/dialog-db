@@ -372,6 +372,8 @@ mod optional_layer;
 mod optional_layer_live;
 #[path = "optional_lists.rs"]
 mod optional_lists;
+#[path = "optional_members.rs"]
+mod optional_members;
 #[path = "optional_reads.rs"]
 mod optional_reads;
 #[path = "optional_through_concept.rs"]
