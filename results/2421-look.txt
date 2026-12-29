@@ -1,0 +1,132 @@
+== control
+   5:make,create
+        make: done
+        create: done
+   6:switch-a
+        switch-a: done
+   5:look
+        LOOK branches listed: 4
+        LOOK active branch: [Entity(did:Yv379)]
+        LOOK main: true
+        LOOK a: true
+        LOOK a new branch: made
+        LOOK a upstream: set
+        LOOK the contact: connects
+   6:look
+        LOOK branches listed: 5
+        LOOK active branch: [Entity(did:Yv379)]
+        LOOK main: true
+        LOOK a: true
+        LOOK a new branch: made
+        LOOK a upstream: set
+        LOOK the contact: connects
+== label
+   5:make,create
+        make: done
+        create: done
+   5:switch-b
+        switch-b: done
+   6:point-2
+        point-2: done
+   5:look
+        LOOK branches listed: 4
+        LOOK active branch: ERROR Could not convert bytes into value: inline value payload did not decode
+        LOOK main: true
+        LOOK a: true
+        LOOK a new branch: made
+        LOOK a upstream: set
+        LOOK the contact: connects
+   6:look
+        LOOK branches listed: 5
+        LOOK active branch: [Entity(on/click:)]
+        LOOK main: true
+        LOOK a: true
+        LOOK a new branch: made
+        LOOK a upstream: set
+        LOOK the contact: connects
+   6:switch-a
+        switch-a: done
+   5:look
+        LOOK branches listed: 5
+        LOOK active branch: [Entity(did:FEbG6)]
+        LOOK main: true
+        LOOK a: true
+        LOOK a new branch: made
+        LOOK a upstream: set
+        LOOK the contact: connects
+== label capital
+   5:make,create
+        make: done
+        create: done
+   6:point-8
+        point-8: done
+   5:look
+        LOOK branches listed: 4
+        LOOK active branch: [Entity(a:)]
+        LOOK main: true
+        LOOK a: true
+        LOOK a new branch: made
+        LOOK a upstream: set
+        LOOK the contact: connects
+   6:look
+        LOOK branches listed: 5
+        LOOK active branch: [Entity(A:)]
+        LOOK main: true
+        LOOK a: true
+        LOOK a new branch: made
+        LOOK a upstream: set
+        LOOK the contact: connects
+== contact
+   5:make,create
+        make: done
+        create: done
+   6:contact
+        contact: done
+   5:look
+        look: ERROR State error: This head needs format level 1, and this release reads up to level 0; upgrade dialog to read it
+   6:look
+        LOOK branches listed: 4
+        LOOK active branch: []
+        LOOK main: true
+        LOOK a: true
+        LOOK a new branch: made
+        LOOK a upstream: set
+        LOOK the contact: connects
+== contact by 5
+   5:make,create
+        make: done
+        create: done
+   5:contact
+        contact: done
+   5:look
+        LOOK branches listed: 4
+        LOOK active branch: []
+        LOOK main: true
+        LOOK a: true
+        LOOK a new branch: made
+        LOOK a upstream: set
+        LOOK the contact: connects
+== web
+   5:make,create
+        make: done
+        create: done
+   6:web
+        web: done
+   5:look
+        look: ERROR State error: This head needs format level 1, and this release reads up to level 0; upgrade dialog to read it
+   6:look
+        LOOK branches listed: 4
+        LOOK active branch: []
+        LOOK main: true
+        LOOK a: true
+        LOOK a new branch: made
+        LOOK a upstream: set
+        LOOK the contact: connects
+== user in meta
+   5:make,create
+        make: done
+        create: done
+   6:meta-user
+        meta-user: done
+   5:look
+        look: ERROR Failed to open the branch registry: This head needs format level 1, and this release reads up to level 0; upgrade dialog to read it: This head needs format level 1, and this release reads up to level 0; upgrade dialog to read it

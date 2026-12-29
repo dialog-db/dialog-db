@@ -1,0 +1,414 @@
+== name-0: wrote 5 ['name-0: ERROR Branch on/click cannot be created: a branch name is one path segment'] | 6 ['name-0: ERROR Branch on/click cannot be created: a branch name is one path segment']
+   0.5.1 reads as 0.5.1 wrote; goes on: ['use: ERROR Branch main has no upstream to pull from', 'switch-a: done']
+== name-1: wrote 5 ['name-1: ERROR Branch été cannot be created: a branch name holds a character that is not a letter, digit, `.`, `_` or `-`'] | 6 ['name-1: ERROR Branch été cannot be created: a branch name holds a character that is not a letter, digit, `.`, `_` or `-`']
+   0.5.1 reads as 0.5.1 wrote; goes on: ['use: ERROR Branch main has no upstream to pull from', 'switch-a: done']
+== name-2: wrote 5 ['name-2: ERROR Branch 😀 x cannot be created: a branch name holds a character that is not a letter, digit, `.`, `_` or `-`'] | 6 ['name-2: ERROR Branch 😀 x cannot be created: a branch name holds a character that is not a letter, digit, `.`, `_` or `-`']
+   0.5.1 reads as 0.5.1 wrote; goes on: ['use: ERROR Branch main has no upstream to pull from', 'switch-a: done']
+== name-3: wrote 5 ['name-3: ERROR Branch with space cannot be created: a branch name holds a character that is not a letter, digit, `.`, `_` or `-`'] | 6 ['name-3: ERROR Branch with space cannot be created: a branch name holds a character that is not a letter, digit, `.`, `_` or `-`']
+   0.5.1 reads as 0.5.1 wrote; goes on: ['use: ERROR Branch main has no upstream to pull from', 'switch-a: done']
+== name-4: wrote 5 ['name-4: ERROR Branch a\x00b cannot be created: a branch name holds no control characters'] | 6 ['name-4: ERROR Branch a\x00b cannot be created: a branch name holds no control characters']
+   0.5.1 reads as 0.5.1 wrote; goes on: ['use: ERROR Branch main has no upstream to pull from', 'switch-a: done']
+== name-5: wrote 5 ['name-5: ERROR Branch line', 'break cannot be created: a branch name holds no control characters'] | 6 ['name-5: ERROR Branch line', 'break cannot be created: a branch name holds no control characters']
+   0.5.1 reads as 0.5.1 wrote; goes on: ['use: ERROR Branch main has no upstream to pull from', 'switch-a: done']
+== name-6: wrote 5 ['name-6: ERROR Branch .. cannot be created: a branch name is not a relative path'] | 6 ['name-6: ERROR Branch .. cannot be created: a branch name is not a relative path']
+   0.5.1 reads as 0.5.1 wrote; goes on: ['use: ERROR Branch main has no upstream to pull from', 'switch-a: done']
+== name-7: wrote 5 ['name-7: ERROR Branch a/../b cannot be created: a branch name is one path segment'] | 6 ['name-7: ERROR Branch a/../b cannot be created: a branch name is one path segment']
+   0.5.1 reads as 0.5.1 wrote; goes on: ['use: ERROR Branch main has no upstream to pull from', 'switch-a: done']
+== name-8: wrote 5 ['name-8: done'] | 6 ['name-8: done']
+   0.5.1 reads as 0.5.1 wrote; goes on: ['use: ERROR Branch main has no upstream to pull from', 'switch-a: done']
+== name-9: wrote 5 ['name-9: done'] | 6 ['name-9: done']
+   0.5.1 reads as 0.5.1 wrote; goes on: ['use: ERROR Branch main has no upstream to pull from', 'switch-a: done']
+== name-10: wrote 5 ['name-10: done'] | 6 ['name-10: done']
+   0.5.1 reads as 0.5.1 wrote; goes on: ['use: ERROR Branch main has no upstream to pull from', 'switch-a: done']
+== name-11: wrote 5 ['name-11: ERROR Branch id:x cannot be created: a branch name holds a character that is not a letter, digit, `.`, `_` or `-`'] | 6 ['name-11: ERROR Branch id:x cannot be created: a branch name holds a character that is not a letter, digit, `.`, `_` or `-`']
+   0.5.1 reads as 0.5.1 wrote; goes on: ['use: ERROR Branch main has no upstream to pull from', 'switch-a: done']
+== name-12: wrote 5 ['name-12: ERROR Branch x: cannot be created: a branch name holds a character that is not a letter, digit, `.`, `_` or `-`'] | 6 ['name-12: ERROR Branch x: cannot be created: a branch name holds a character that is not a letter, digit, `.`, `_` or `-`']
+   0.5.1 reads as 0.5.1 wrote; goes on: ['use: ERROR Branch main has no upstream to pull from', 'switch-a: done']
+== name-13: wrote 5 ['name-13: ERROR Branch "q" cannot be created: a branch name holds a character that is not a letter, digit, `.`, `_` or `-`'] | 6 ['name-13: ERROR Branch "q" cannot be created: a branch name holds a character that is not a letter, digit, `.`, `_` or `-`']
+   0.5.1 reads as 0.5.1 wrote; goes on: ['use: ERROR Branch main has no upstream to pull from', 'switch-a: done']
+== name-14: wrote 5 ['name-14: ERROR Branch  cannot be created: a branch name is not empty'] | 6 ['name-14: ERROR Branch  cannot be created: a branch name is not empty']
+   0.5.1 reads as 0.5.1 wrote; goes on: ['use: ERROR Branch main has no upstream to pull from', 'switch-a: done']
+== name-15: wrote 5 ['name-15: done'] | 6 ['name-15: done']
+   0.5.1 reads as 0.5.1 wrote; goes on: ['use: ERROR Branch main has no upstream to pull from', 'switch-a: done']
+== name-16: wrote 5 ['name-16: done'] | 6 ['name-16: done']
+   0.5.1 reads as 0.5.1 wrote; goes on: ['use: ERROR Branch main has no upstream to pull from', 'switch-a: done']
+== name-17: wrote 5 ['name-17: done'] | 6 ['name-17: done']
+   0.5.1 reads as 0.5.1 wrote; goes on: ['use: ERROR Branch main has no upstream to pull from', 'switch-a: done']
+== name-18: wrote 5 ['name-18: done'] | 6 ['name-18: done']
+   0.5.1 reads as 0.5.1 wrote; goes on: ['use: ERROR Branch main has no upstream to pull from', 'switch-a: done']
+== name-19: wrote 5 ['name-19: done'] | 6 ['name-19: done']
+   0.5.1 reads as 0.5.1 wrote; goes on: ['use: ERROR Branch main has no upstream to pull from', 'switch-a: done']
+== name-20: wrote 5 ['name-20: done'] | 6 ['name-20: done']
+   0.5.1 reads as 0.5.1 wrote; goes on: ['use: ERROR Branch main has no upstream to pull from', 'switch-a: done']
+== name-21: wrote 5 ['name-21: done'] | 6 ['name-21: done']
+   0.5.1 reads as 0.5.1 wrote; goes on: ['use: ERROR Branch main has no upstream to pull from', 'switch-a: done']
+== name-22: wrote 5 ['name-22: ERROR Branch n*1000 cannot be created: a branch name is at most 255 bytes'] | 6 ['name-22: ERROR Branch n*1000 cannot be created: a branch name is at most 255 bytes']
+   0.5.1 reads as 0.5.1 wrote; goes on: ['use: ERROR Branch main has no upstream to pull from', 'switch-a: done']
+== name-23: wrote 5 ['name-23: ERROR Branch n*5000 cannot be created: a branch name is at most 255 bytes'] | 6 ['name-23: ERROR Branch n*5000 cannot be created: a branch name is at most 255 bytes']
+   0.5.1 reads as 0.5.1 wrote; goes on: ['use: ERROR Branch main has no upstream to pull from', 'switch-a: done']
+== name-24: wrote 5 ['name-24: ERROR Branch n*100000 cannot be created: a branch name is at most 255 bytes'] | 6 ['name-24: ERROR Branch n*100000 cannot be created: a branch name is at most 255 bytes']
+   0.5.1 reads as 0.5.1 wrote; goes on: ['use: ERROR Branch main has no upstream to pull from', 'switch-a: done']
+== follow-0: wrote 5 ['follow-0: ERROR Storage error: "on/click" is not a branch name: a branch name is one path segment'] | 6 ['follow-0: ERROR Storage error: "on/click" is not a branch name: a branch name is one path segment']
+   0.5.1 reads as 0.5.1 wrote; goes on: ['use: ERROR Branch main has no upstream to pull from', 'switch-a: done']
+== follow-1: wrote 5 ['follow-1: ERROR Storage error: "été" is not a branch name: a branch name holds a character that is not a letter, digit, `.`, `_` or `-`'] | 6 ['follow-1: ERROR Storage error: "été" is not a branch name: a branch name holds a character that is not a letter, digit, `.`, `_` or `-`']
+   0.5.1 reads as 0.5.1 wrote; goes on: ['use: ERROR Branch main has no upstream to pull from', 'switch-a: done']
+== follow-3: wrote 5 ['follow-3: ERROR Storage error: "with space" is not a branch name: a branch name holds a character that is not a letter, digit, `.`, `_` or `-`'] | 6 ['follow-3: ERROR Storage error: "with space" is not a branch name: a branch name holds a character that is not a letter, digit, `.`, `_` or `-`']
+   0.5.1 reads as 0.5.1 wrote; goes on: ['use: ERROR Branch main has no upstream to pull from', 'switch-a: done']
+== follow-11: wrote 5 ['follow-11: ERROR Storage error: "id:x" is not a branch name: a branch name holds a character that is not a letter, digit, `.`, `_` or `-`'] | 6 ['follow-11: ERROR Storage error: "id:x" is not a branch name: a branch name holds a character that is not a letter, digit, `.`, `_` or `-`']
+   0.5.1 reads as 0.5.1 wrote; goes on: ['use: ERROR Branch main has no upstream to pull from', 'switch-a: done']
+== follow-19: wrote 5 ['follow-19: done'] | 6 ['follow-19: done']
+   0.5.1 reads as 0.5.1 wrote; goes on: ['use: ERROR Failed to load upstream branch: Branch n*65 not found: Branch n*65 not found', 'switch-a: done']
+== follow-23: wrote 5 ['follow-23: ERROR Storage error: "n*5000" is not a branch name: a branch name is at most 255 bytes'] | 6 ['follow-23: ERROR Storage error: "n*5000" is not a branch name: a branch name is at most 255 bytes']
+   0.5.1 reads as 0.5.1 wrote; goes on: ['use: ERROR Branch main has no upstream to pull from', 'switch-a: done']
+== point-0: wrote 5 ['point-0: done'] | 6 ['point-0: done']
+   0.5.1 reads as 0.5.1 wrote; goes on: ['use: ERROR Branch main has no upstream to pull from', 'switch-a: done']
+== point-1: wrote 5 ['point-1: done'] | 6 ['point-1: done']
+   0.5.1 reads as 0.5.1 wrote; goes on: ['use: ERROR Branch main has no upstream to pull from', 'switch-a: done']
+== point-2: wrote 5 ['point-2: ERROR "on/click:": Could not parse as URI: relative URL without a base'] | 6 ['point-2: done']
+   0.5.1 reads DIFFERS from 0.5.1 writing it; 0.6 READS IT OTHERWISE; goes on: ['use: ERROR Branch main has no upstream to pull from', 'switch-a: ERROR Storage error: Fact decode failed during commit: Could not convert bytes into value: inline value payload did not decode']
+     only after 0.5.1: DUMP <a> dialog.branch/name String("a")
+     only after 0.5.1: DUMP <a> dialog.branch/replica Entity(<replica>)
+     only after 0.5.1: DUMP <b> dialog.branch/name String("b")
+     only after 0.5.1: DUMP <b> dialog.branch/replica Entity(<replica>)
+     only after 0.5.1: DUMP <main> dialog.branch/name String("main")
+     only after 0.5.1: DUMP <main> dialog.branch/replica Entity(<replica>)
+     only after 0.5.1: DUMP listed a: opens
+     only after 0.5.1: DUMP listed b: opens
+     only after 0.5.1: DUMP listed main: opens
+     only after 0.5.1: DUMP listed meta: opens
+     only after 0.6:   dump: ERROR Could not convert bytes into value: inline value payload did not decode
+     0.6 reads:   DUMP <a> dialog.branch/name String("a")
+     0.6 reads:   DUMP <a> dialog.branch/replica Entity(<replica>)
+     0.6 reads:   DUMP <b> dialog.branch/name String("b")
+     0.6 reads:   DUMP <b> dialog.branch/replica Entity(<replica>)
+     0.6 reads:   DUMP <main> dialog.branch/name String("main")
+     0.6 reads:   DUMP <main> dialog.branch/replica Entity(<replica>)
+     0.6 reads:   DUMP <replica> dialog.replica/active-branch Entity(on/click:)
+     0.6 reads:   DUMP listed a: opens
+     0.6 reads:   DUMP listed b: opens
+     0.6 reads:   DUMP listed main: opens
+     0.6 reads:   DUMP listed meta: opens
+     0.5.1 reads: dump: ERROR Could not convert bytes into value: inline value payload did not decode
+== point-3: wrote 5 ['point-3: done'] | 6 ['point-3: done']
+   0.5.1 reads as 0.5.1 wrote; goes on: ['use: ERROR Branch main has no upstream to pull from', 'switch-a: done']
+== point-4: wrote 5 ['point-4: ERROR "a.b/c:": Could not parse as URI: relative URL without a base'] | 6 ['point-4: done']
+   0.5.1 reads DIFFERS from 0.5.1 writing it; 0.6 READS IT OTHERWISE; goes on: ['use: ERROR Branch main has no upstream to pull from', 'switch-a: ERROR Storage error: Fact decode failed during commit: Could not convert bytes into value: inline value payload did not decode']
+     only after 0.5.1: DUMP <a> dialog.branch/name String("a")
+     only after 0.5.1: DUMP <a> dialog.branch/replica Entity(<replica>)
+     only after 0.5.1: DUMP <b> dialog.branch/name String("b")
+     only after 0.5.1: DUMP <b> dialog.branch/replica Entity(<replica>)
+     only after 0.5.1: DUMP <main> dialog.branch/name String("main")
+     only after 0.5.1: DUMP <main> dialog.branch/replica Entity(<replica>)
+     only after 0.5.1: DUMP listed a: opens
+     only after 0.5.1: DUMP listed b: opens
+     only after 0.5.1: DUMP listed main: opens
+     only after 0.5.1: DUMP listed meta: opens
+     only after 0.6:   dump: ERROR Could not convert bytes into value: inline value payload did not decode
+     0.6 reads:   DUMP <a> dialog.branch/name String("a")
+     0.6 reads:   DUMP <a> dialog.branch/replica Entity(<replica>)
+     0.6 reads:   DUMP <b> dialog.branch/name String("b")
+     0.6 reads:   DUMP <b> dialog.branch/replica Entity(<replica>)
+     0.6 reads:   DUMP <main> dialog.branch/name String("main")
+     0.6 reads:   DUMP <main> dialog.branch/replica Entity(<replica>)
+     0.6 reads:   DUMP <replica> dialog.replica/active-branch Entity(a.b/c:)
+     0.6 reads:   DUMP listed a: opens
+     0.6 reads:   DUMP listed b: opens
+     0.6 reads:   DUMP listed main: opens
+     0.6 reads:   DUMP listed meta: opens
+     0.5.1 reads: dump: ERROR Could not convert bytes into value: inline value payload did not decode
+== point-5: wrote 5 ['point-5: ERROR "a_b:": Could not parse as URI: relative URL without a base'] | 6 ['point-5: done']
+   0.5.1 reads DIFFERS from 0.5.1 writing it; 0.6 READS IT OTHERWISE; goes on: ['use: ERROR Branch main has no upstream to pull from', 'switch-a: ERROR Storage error: Fact decode failed during commit: Could not convert bytes into value: inline value payload did not decode']
+     only after 0.5.1: DUMP <a> dialog.branch/name String("a")
+     only after 0.5.1: DUMP <a> dialog.branch/replica Entity(<replica>)
+     only after 0.5.1: DUMP <b> dialog.branch/name String("b")
+     only after 0.5.1: DUMP <b> dialog.branch/replica Entity(<replica>)
+     only after 0.5.1: DUMP <main> dialog.branch/name String("main")
+     only after 0.5.1: DUMP <main> dialog.branch/replica Entity(<replica>)
+     only after 0.5.1: DUMP listed a: opens
+     only after 0.5.1: DUMP listed b: opens
+     only after 0.5.1: DUMP listed main: opens
+     only after 0.5.1: DUMP listed meta: opens
+     only after 0.6:   dump: ERROR Could not convert bytes into value: inline value payload did not decode
+     0.6 reads:   DUMP <a> dialog.branch/name String("a")
+     0.6 reads:   DUMP <a> dialog.branch/replica Entity(<replica>)
+     0.6 reads:   DUMP <b> dialog.branch/name String("b")
+     0.6 reads:   DUMP <b> dialog.branch/replica Entity(<replica>)
+     0.6 reads:   DUMP <main> dialog.branch/name String("main")
+     0.6 reads:   DUMP <main> dialog.branch/replica Entity(<replica>)
+     0.6 reads:   DUMP <replica> dialog.replica/active-branch Entity(a_b:)
+     0.6 reads:   DUMP listed a: opens
+     0.6 reads:   DUMP listed b: opens
+     0.6 reads:   DUMP listed main: opens
+     0.6 reads:   DUMP listed meta: opens
+     0.5.1 reads: dump: ERROR Could not convert bytes into value: inline value payload did not decode
+== point-6: wrote 5 ['point-6: ERROR "*x*:": Could not parse as URI: relative URL without a base'] | 6 ['point-6: done']
+   0.5.1 reads DIFFERS from 0.5.1 writing it; 0.6 READS IT OTHERWISE; goes on: ['use: ERROR Branch main has no upstream to pull from', 'switch-a: ERROR Storage error: Fact decode failed during commit: Could not convert bytes into value: inline value payload did not decode']
+     only after 0.5.1: DUMP <a> dialog.branch/name String("a")
+     only after 0.5.1: DUMP <a> dialog.branch/replica Entity(<replica>)
+     only after 0.5.1: DUMP <b> dialog.branch/name String("b")
+     only after 0.5.1: DUMP <b> dialog.branch/replica Entity(<replica>)
+     only after 0.5.1: DUMP <main> dialog.branch/name String("main")
+     only after 0.5.1: DUMP <main> dialog.branch/replica Entity(<replica>)
+     only after 0.5.1: DUMP listed a: opens
+     only after 0.5.1: DUMP listed b: opens
+     only after 0.5.1: DUMP listed main: opens
+     only after 0.5.1: DUMP listed meta: opens
+     only after 0.6:   dump: ERROR Could not convert bytes into value: inline value payload did not decode
+     0.6 reads:   DUMP <a> dialog.branch/name String("a")
+     0.6 reads:   DUMP <a> dialog.branch/replica Entity(<replica>)
+     0.6 reads:   DUMP <b> dialog.branch/name String("b")
+     0.6 reads:   DUMP <b> dialog.branch/replica Entity(<replica>)
+     0.6 reads:   DUMP <main> dialog.branch/name String("main")
+     0.6 reads:   DUMP <main> dialog.branch/replica Entity(<replica>)
+     0.6 reads:   DUMP <replica> dialog.replica/active-branch Entity(*x*:)
+     0.6 reads:   DUMP listed a: opens
+     0.6 reads:   DUMP listed b: opens
+     0.6 reads:   DUMP listed main: opens
+     0.6 reads:   DUMP listed meta: opens
+     0.5.1 reads: dump: ERROR Could not convert bytes into value: inline value payload did not decode
+== point-7: wrote 5 ['point-7: ERROR "x?:": Could not parse as URI: relative URL without a base'] | 6 ['point-7: done']
+   0.5.1 reads DIFFERS from 0.5.1 writing it; 0.6 READS IT OTHERWISE; goes on: ['use: ERROR Branch main has no upstream to pull from', 'switch-a: ERROR Storage error: Fact decode failed during commit: Could not convert bytes into value: inline value payload did not decode']
+     only after 0.5.1: DUMP <a> dialog.branch/name String("a")
+     only after 0.5.1: DUMP <a> dialog.branch/replica Entity(<replica>)
+     only after 0.5.1: DUMP <b> dialog.branch/name String("b")
+     only after 0.5.1: DUMP <b> dialog.branch/replica Entity(<replica>)
+     only after 0.5.1: DUMP <main> dialog.branch/name String("main")
+     only after 0.5.1: DUMP <main> dialog.branch/replica Entity(<replica>)
+     only after 0.5.1: DUMP listed a: opens
+     only after 0.5.1: DUMP listed b: opens
+     only after 0.5.1: DUMP listed main: opens
+     only after 0.5.1: DUMP listed meta: opens
+     only after 0.6:   dump: ERROR Could not convert bytes into value: inline value payload did not decode
+     0.6 reads:   DUMP <a> dialog.branch/name String("a")
+     0.6 reads:   DUMP <a> dialog.branch/replica Entity(<replica>)
+     0.6 reads:   DUMP <b> dialog.branch/name String("b")
+     0.6 reads:   DUMP <b> dialog.branch/replica Entity(<replica>)
+     0.6 reads:   DUMP <main> dialog.branch/name String("main")
+     0.6 reads:   DUMP <main> dialog.branch/replica Entity(<replica>)
+     0.6 reads:   DUMP <replica> dialog.replica/active-branch Entity(x?:)
+     0.6 reads:   DUMP listed a: opens
+     0.6 reads:   DUMP listed b: opens
+     0.6 reads:   DUMP listed main: opens
+     0.6 reads:   DUMP listed meta: opens
+     0.5.1 reads: dump: ERROR Could not convert bytes into value: inline value payload did not decode
+== point-8: wrote 5 ['point-8: done'] | 6 ['point-8: done']
+   0.5.1 reads as 0.5.1 wrote; 0.6 READS IT OTHERWISE; goes on: ['use: ERROR Branch main has no upstream to pull from', 'switch-a: done']
+     0.6 reads:   DUMP <a> dialog.branch/name String("a")
+     0.6 reads:   DUMP <a> dialog.branch/replica Entity(<replica>)
+     0.6 reads:   DUMP <b> dialog.branch/name String("b")
+     0.6 reads:   DUMP <b> dialog.branch/replica Entity(<replica>)
+     0.6 reads:   DUMP <main> dialog.branch/name String("main")
+     0.6 reads:   DUMP <main> dialog.branch/replica Entity(<replica>)
+     0.6 reads:   DUMP <replica> dialog.replica/active-branch Entity(A:)
+     0.5.1 reads: DUMP <a> dialog.branch/name String("a")
+     0.5.1 reads: DUMP <a> dialog.branch/replica Entity(<replica>)
+     0.5.1 reads: DUMP <b> dialog.branch/name String("b")
+     0.5.1 reads: DUMP <b> dialog.branch/replica Entity(<replica>)
+     0.5.1 reads: DUMP <main> dialog.branch/name String("main")
+     0.5.1 reads: DUMP <main> dialog.branch/replica Entity(<replica>)
+     0.5.1 reads: DUMP <replica> dialog.replica/active-branch Entity(a:)
+== point-9: wrote 5 ['point-9: ERROR "+:": Could not parse as URI: relative URL without a base'] | 6 ['point-9: done']
+   0.5.1 reads DIFFERS from 0.5.1 writing it; 0.6 READS IT OTHERWISE; goes on: ['use: ERROR Branch main has no upstream to pull from', 'switch-a: ERROR Storage error: Fact decode failed during commit: Could not convert bytes into value: inline value payload did not decode']
+     only after 0.5.1: DUMP <a> dialog.branch/name String("a")
+     only after 0.5.1: DUMP <a> dialog.branch/replica Entity(<replica>)
+     only after 0.5.1: DUMP <b> dialog.branch/name String("b")
+     only after 0.5.1: DUMP <b> dialog.branch/replica Entity(<replica>)
+     only after 0.5.1: DUMP <main> dialog.branch/name String("main")
+     only after 0.5.1: DUMP <main> dialog.branch/replica Entity(<replica>)
+     only after 0.5.1: DUMP listed a: opens
+     only after 0.5.1: DUMP listed b: opens
+     only after 0.5.1: DUMP listed main: opens
+     only after 0.5.1: DUMP listed meta: opens
+     only after 0.6:   dump: ERROR Could not convert bytes into value: inline value payload did not decode
+     0.6 reads:   DUMP <a> dialog.branch/name String("a")
+     0.6 reads:   DUMP <a> dialog.branch/replica Entity(<replica>)
+     0.6 reads:   DUMP <b> dialog.branch/name String("b")
+     0.6 reads:   DUMP <b> dialog.branch/replica Entity(<replica>)
+     0.6 reads:   DUMP <main> dialog.branch/name String("main")
+     0.6 reads:   DUMP <main> dialog.branch/replica Entity(<replica>)
+     0.6 reads:   DUMP <replica> dialog.replica/active-branch Entity(+:)
+     0.6 reads:   DUMP listed a: opens
+     0.6 reads:   DUMP listed b: opens
+     0.6 reads:   DUMP listed main: opens
+     0.6 reads:   DUMP listed meta: opens
+     0.5.1 reads: dump: ERROR Could not convert bytes into value: inline value payload did not decode
+== point-10: wrote 5 ['point-10: ERROR "a\'b:": Could not parse as URI: relative URL without a base'] | 6 ['point-10: done']
+   0.5.1 reads DIFFERS from 0.5.1 writing it; 0.6 READS IT OTHERWISE; goes on: ['use: ERROR Branch main has no upstream to pull from', 'switch-a: ERROR Storage error: Fact decode failed during commit: Could not convert bytes into value: inline value payload did not decode']
+     only after 0.5.1: DUMP <a> dialog.branch/name String("a")
+     only after 0.5.1: DUMP <a> dialog.branch/replica Entity(<replica>)
+     only after 0.5.1: DUMP <b> dialog.branch/name String("b")
+     only after 0.5.1: DUMP <b> dialog.branch/replica Entity(<replica>)
+     only after 0.5.1: DUMP <main> dialog.branch/name String("main")
+     only after 0.5.1: DUMP <main> dialog.branch/replica Entity(<replica>)
+     only after 0.5.1: DUMP listed a: opens
+     only after 0.5.1: DUMP listed b: opens
+     only after 0.5.1: DUMP listed main: opens
+     only after 0.5.1: DUMP listed meta: opens
+     only after 0.6:   dump: ERROR Could not convert bytes into value: inline value payload did not decode
+     0.6 reads:   DUMP <a> dialog.branch/name String("a")
+     0.6 reads:   DUMP <a> dialog.branch/replica Entity(<replica>)
+     0.6 reads:   DUMP <b> dialog.branch/name String("b")
+     0.6 reads:   DUMP <b> dialog.branch/replica Entity(<replica>)
+     0.6 reads:   DUMP <main> dialog.branch/name String("main")
+     0.6 reads:   DUMP <main> dialog.branch/replica Entity(<replica>)
+     0.6 reads:   DUMP <replica> dialog.replica/active-branch Entity(a'b:)
+     0.6 reads:   DUMP listed a: opens
+     0.6 reads:   DUMP listed b: opens
+     0.6 reads:   DUMP listed main: opens
+     0.6 reads:   DUMP listed meta: opens
+     0.5.1 reads: dump: ERROR Could not convert bytes into value: inline value payload did not decode
+== point-11: wrote 5 ['point-11: ERROR "=:": Could not parse as URI: relative URL without a base'] | 6 ['point-11: done']
+   0.5.1 reads DIFFERS from 0.5.1 writing it; 0.6 READS IT OTHERWISE; goes on: ['use: ERROR Branch main has no upstream to pull from', 'switch-a: ERROR Storage error: Fact decode failed during commit: Could not convert bytes into value: inline value payload did not decode']
+     only after 0.5.1: DUMP <a> dialog.branch/name String("a")
+     only after 0.5.1: DUMP <a> dialog.branch/replica Entity(<replica>)
+     only after 0.5.1: DUMP <b> dialog.branch/name String("b")
+     only after 0.5.1: DUMP <b> dialog.branch/replica Entity(<replica>)
+     only after 0.5.1: DUMP <main> dialog.branch/name String("main")
+     only after 0.5.1: DUMP <main> dialog.branch/replica Entity(<replica>)
+     only after 0.5.1: DUMP listed a: opens
+     only after 0.5.1: DUMP listed b: opens
+     only after 0.5.1: DUMP listed main: opens
+     only after 0.5.1: DUMP listed meta: opens
+     only after 0.6:   dump: ERROR Could not convert bytes into value: inline value payload did not decode
+     0.6 reads:   DUMP <a> dialog.branch/name String("a")
+     0.6 reads:   DUMP <a> dialog.branch/replica Entity(<replica>)
+     0.6 reads:   DUMP <b> dialog.branch/name String("b")
+     0.6 reads:   DUMP <b> dialog.branch/replica Entity(<replica>)
+     0.6 reads:   DUMP <main> dialog.branch/name String("main")
+     0.6 reads:   DUMP <main> dialog.branch/replica Entity(<replica>)
+     0.6 reads:   DUMP <replica> dialog.replica/active-branch Entity(=:)
+     0.6 reads:   DUMP listed a: opens
+     0.6 reads:   DUMP listed b: opens
+     0.6 reads:   DUMP listed main: opens
+     0.6 reads:   DUMP listed meta: opens
+     0.5.1 reads: dump: ERROR Could not convert bytes into value: inline value payload did not decode
+== point-12: wrote 5 ['point-12: done'] | 6 ['point-12: done']
+   0.5.1 reads as 0.5.1 wrote; goes on: ['use: ERROR Branch main has no upstream to pull from', 'switch-a: done']
+== point-13: wrote 5 ['point-13: done'] | 6 ['point-13: done']
+   0.5.1 reads as 0.5.1 wrote; goes on: ['use: ERROR Branch main has no upstream to pull from', 'switch-a: done']
+== point-14: wrote 5 ['point-14: done'] | 6 ['point-14: done']
+   0.5.1 reads as 0.5.1 wrote; goes on: ['use: ERROR Branch main has no upstream to pull from', 'switch-a: done']
+== point-15: wrote 5 ['point-15: ERROR "id:a b": Could not parse as URI: URI must not contain whitespace or control characters: "id:a b"'] | 6 ['point-15: ERROR "id:a b": Could not parse as URI: URI must not contain whitespace or control characters: "id:a b"']
+   0.5.1 reads as 0.5.1 wrote; goes on: ['use: ERROR Branch main has no upstream to pull from', 'switch-a: done']
+== point-16: wrote 5 ['point-16: done'] | 6 ['point-16: done']
+   0.5.1 reads as 0.5.1 wrote; goes on: ['use: ERROR Branch main has no upstream to pull from', 'switch-a: done']
+== point-17: wrote 5 ['point-17: done'] | 6 ['point-17: done']
+   0.5.1 reads as 0.5.1 wrote; goes on: ['use: ERROR Branch main has no upstream to pull from', 'switch-a: done']
+== point-18: wrote 5 ['point-18: done'] | 6 ['point-18: done']
+   0.5.1 reads as 0.5.1 wrote; goes on: ['use: ERROR Branch main has no upstream to pull from', 'switch-a: done']
+== point-19: wrote 5 ['point-19: done'] | 6 ['point-19: done']
+   0.5.1 reads as 0.5.1 wrote; goes on: ['use: ERROR Branch main has no upstream to pull from', 'switch-a: done']
+== point-20: wrote 5 ['point-20: done'] | 6 ['point-20: done']
+   0.5.1 reads as 0.5.1 wrote; goes on: ['use: ERROR Branch main has no upstream to pull from', 'switch-a: done']
+== point-21: wrote 5 ['point-21: done'] | 6 ['point-21: done']
+   0.5.1 reads as 0.5.1 wrote; goes on: ['use: ERROR Branch main has no upstream to pull from', 'switch-a: done']
+== point-22: wrote 5 ['point-22: done'] | 6 ['point-22: done']
+   0.5.1 reads as 0.5.1 wrote; goes on: ['use: ERROR Branch main has no upstream to pull from', 'switch-a: done']
+== point-23: wrote 5 ['point-23: done'] | 6 ['point-23: done']
+   0.5.1 reads as 0.5.1 wrote; goes on: ['use: ERROR Branch main has no upstream to pull from', 'switch-a: done']
+== point-24: wrote 5 ['point-24: done'] | 6 ['point-24: done']
+   0.5.1 reads as 0.5.1 wrote; goes on: ['use: ERROR Branch main has no upstream to pull from', 'switch-a: done']
+== point-25: wrote 5 ['point-25: done'] | 6 ['point-25: done']
+   0.5.1 reads as 0.5.1 wrote; goes on: ['use: ERROR Branch main has no upstream to pull from', 'switch-a: done']
+== point-twice: wrote 5 ['switch-b: done', 'point-2: ERROR "on/click:": Could not parse as URI: relative URL without a base'] | 6 ['switch-b: done', 'point-2: done']
+   0.5.1 reads DIFFERS from 0.5.1 writing it; 0.6 READS IT OTHERWISE; goes on: ['use: ERROR Branch main has no upstream to pull from', 'switch-a: ERROR Storage error: Fact decode failed during commit: Could not convert bytes into value: inline value payload did not decode']
+     only after 0.5.1: DUMP <a> dialog.branch/name String("a")
+     only after 0.5.1: DUMP <a> dialog.branch/replica Entity(<replica>)
+     only after 0.5.1: DUMP <b> dialog.branch/name String("b")
+     only after 0.5.1: DUMP <b> dialog.branch/replica Entity(<replica>)
+     only after 0.5.1: DUMP <main> dialog.branch/name String("main")
+     only after 0.5.1: DUMP <main> dialog.branch/replica Entity(<replica>)
+     only after 0.5.1: DUMP <replica> dialog.replica/active-branch Entity(<b>)
+     only after 0.5.1: DUMP listed a: opens
+     only after 0.5.1: DUMP listed b: opens
+     only after 0.5.1: DUMP listed main: opens
+     only after 0.5.1: DUMP listed meta: opens
+     only after 0.6:   dump: ERROR Could not convert bytes into value: inline value payload did not decode
+     0.6 reads:   DUMP <a> dialog.branch/name String("a")
+     0.6 reads:   DUMP <a> dialog.branch/replica Entity(<replica>)
+     0.6 reads:   DUMP <b> dialog.branch/name String("b")
+     0.6 reads:   DUMP <b> dialog.branch/replica Entity(<replica>)
+     0.6 reads:   DUMP <main> dialog.branch/name String("main")
+     0.6 reads:   DUMP <main> dialog.branch/replica Entity(<replica>)
+     0.6 reads:   DUMP <replica> dialog.replica/active-branch Entity(on/click:)
+     0.6 reads:   DUMP listed a: opens
+     0.6 reads:   DUMP listed b: opens
+     0.6 reads:   DUMP listed main: opens
+     0.6 reads:   DUMP listed meta: opens
+     0.5.1 reads: dump: ERROR Could not convert bytes into value: inline value payload did not decode
+== contact: wrote 5 ['contact: done'] | 6 ['contact: done']
+   0.5.1 reads DIFFERS from 0.5.1 writing it; 0.6 READS IT OTHERWISE; goes on: ['use: ERROR State error: This head needs format level 1, and this release reads up to level 0; upgrade dialog to read it', 'switch-a: ERROR State error: This head needs format level 1, and this release reads up to level 0; upgrade dialog to read it']
+     only after 0.5.1: DUMP <a> dialog.branch/name String("a")
+     only after 0.5.1: DUMP <a> dialog.branch/replica Entity(<replica>)
+     only after 0.5.1: DUMP <b> dialog.branch/name String("b")
+     only after 0.5.1: DUMP <b> dialog.branch/replica Entity(<replica>)
+     only after 0.5.1: DUMP <main> dialog.branch/name String("main")
+     only after 0.5.1: DUMP <main> dialog.branch/replica Entity(<replica>)
+     only after 0.5.1: DUMP listed a: opens
+     only after 0.5.1: DUMP listed b: opens
+     only after 0.5.1: DUMP listed main: opens
+     only after 0.5.1: DUMP listed meta: opens
+     only after 0.6:   dump: ERROR State error: This head needs format level 1, and this release reads up to level 0; upgrade dialog to read it
+     0.6 reads:   DUMP <a> dialog.branch/name String("a")
+     0.6 reads:   DUMP <a> dialog.branch/replica Entity(<replica>)
+     0.6 reads:   DUMP <b> dialog.branch/name String("b")
+     0.6 reads:   DUMP <b> dialog.branch/replica Entity(<replica>)
+     0.6 reads:   DUMP <main> dialog.branch/name String("main")
+     0.6 reads:   DUMP <main> dialog.branch/replica Entity(<replica>)
+     0.6 reads:   DUMP listed a: opens
+     0.6 reads:   DUMP listed b: opens
+     0.6 reads:   DUMP listed main: opens
+     0.6 reads:   DUMP listed meta: opens
+     0.5.1 reads: dump: ERROR State error: This head needs format level 1, and this release reads up to level 0; upgrade dialog to read it
+== meta-user: wrote 5 ['meta-user: done'] | 6 ['meta-user: done']
+   0.5.1 reads DIFFERS from 0.5.1 writing it; 0.6 READS IT OTHERWISE; goes on: ['use: ERROR Failed to open the branch registry: This head needs format level 1, and this release reads up to level 0; upgrade dialog to read it: This head needs format level 1, and this release reads up to level 0; upgrade dialog to read it', 'switch-a: ERROR Failed to open the branch registry: This head needs format level 1, and this release reads up to level 0; upgrade dialog to read it: This head needs format level 1, and this release reads up to level 0; upgrade dialog to read it']
+     only after 0.5.1: DUMP <a> dialog.branch/name String("a")
+     only after 0.5.1: DUMP <a> dialog.branch/replica Entity(<replica>)
+     only after 0.5.1: DUMP <b> dialog.branch/name String("b")
+     only after 0.5.1: DUMP <b> dialog.branch/replica Entity(<replica>)
+     only after 0.5.1: DUMP <main> dialog.branch/name String("main")
+     only after 0.5.1: DUMP <main> dialog.branch/replica Entity(<replica>)
+     only after 0.5.1: DUMP listed a: opens
+     only after 0.5.1: DUMP listed b: opens
+     only after 0.5.1: DUMP listed main: opens
+     only after 0.5.1: DUMP listed meta: opens
+     only after 0.6:   dump: ERROR Failed to open the branch registry: This head needs format level 1, and this release reads up to level 0; upgrade dialog to read it: This head needs format level 1, and this release reads up to level 0; upgrade dialog to read it
+     0.6 reads:   DUMP <a> dialog.branch/name String("a")
+     0.6 reads:   DUMP <a> dialog.branch/replica Entity(<replica>)
+     0.6 reads:   DUMP <b> dialog.branch/name String("b")
+     0.6 reads:   DUMP <b> dialog.branch/replica Entity(<replica>)
+     0.6 reads:   DUMP <main> dialog.branch/name String("main")
+     0.6 reads:   DUMP <main> dialog.branch/replica Entity(<replica>)
+     0.6 reads:   DUMP listed a: opens
+     0.6 reads:   DUMP listed b: opens
+     0.6 reads:   DUMP listed main: opens
+     0.6 reads:   DUMP listed meta: opens
+     0.5.1 reads: dump: ERROR Failed to open the branch registry: This head needs format level 1, and this release reads up to level 0; upgrade dialog to read it: This head needs format level 1, and this release reads up to level 0; upgrade dialog to read it
+== meta-pull: wrote 5 ['pulled true', 'meta-pull: done'] | 6 ['pulled true', 'meta-pull: done']
+   0.5.1 reads DIFFERS from 0.5.1 writing it; 0.6 READS IT OTHERWISE; goes on: ['use: ERROR Failed to open the branch registry: This head needs format level 1, and this release reads up to level 0; upgrade dialog to read it: This head needs format level 1, and this release reads up to level 0; upgrade dialog to read it', 'switch-a: ERROR Failed to open the branch registry: This head needs format level 1, and this release reads up to level 0; upgrade dialog to read it: This head needs format level 1, and this release reads up to level 0; upgrade dialog to read it']
+     only after 0.5.1: DUMP <a> dialog.branch/name String("a")
+     only after 0.5.1: DUMP <a> dialog.branch/replica Entity(<replica>)
+     only after 0.5.1: DUMP <b> dialog.branch/name String("b")
+     only after 0.5.1: DUMP <b> dialog.branch/replica Entity(<replica>)
+     only after 0.5.1: DUMP <main> dialog.branch/name String("main")
+     only after 0.5.1: DUMP <main> dialog.branch/replica Entity(<replica>)
+     only after 0.5.1: DUMP listed a: opens
+     only after 0.5.1: DUMP listed b: opens
+     only after 0.5.1: DUMP listed main: opens
+     only after 0.5.1: DUMP listed meta: opens
+     only after 0.6:   dump: ERROR Failed to open the branch registry: This head needs format level 1, and this release reads up to level 0; upgrade dialog to read it: This head needs format level 1, and this release reads up to level 0; upgrade dialog to read it
+     0.6 reads:   DUMP <a> dialog.branch/name String("a")
+     0.6 reads:   DUMP <a> dialog.branch/replica Entity(<replica>)
+     0.6 reads:   DUMP <b> dialog.branch/name String("b")
+     0.6 reads:   DUMP <b> dialog.branch/replica Entity(<replica>)
+     0.6 reads:   DUMP <main> dialog.branch/name String("main")
+     0.6 reads:   DUMP <main> dialog.branch/replica Entity(<replica>)
+     0.6 reads:   DUMP listed a: opens
+     0.6 reads:   DUMP listed b: opens
+     0.6 reads:   DUMP listed main: opens
+     0.6 reads:   DUMP listed meta: opens
+     0.5.1 reads: dump: ERROR Failed to open the branch registry: This head needs format level 1, and this release reads up to level 0; upgrade dialog to read it: This head needs format level 1, and this release reads up to level 0; upgrade dialog to read it
+== push: wrote 5 ['push: ERROR Branch main has no upstream'] | 6 ['push: ERROR Branch main has no upstream']
+   0.5.1 reads as 0.5.1 wrote; goes on: ['use: ERROR Branch main has no upstream to pull from', 'switch-a: done']
+== migrate: wrote 5 ['migrated Ok(())', 'migrate: done'] | 6 ['migrated Ok(())', 'migrate: done']
+   0.5.1 reads as 0.5.1 wrote; goes on: ['use: ERROR Branch main has no upstream to pull from', 'switch-a: done']

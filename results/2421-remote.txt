@@ -1,0 +1,63 @@
+== remote-0: wrote 5 ['remote-0: done'] | 6 ['remote-0: done']
+   0.5.1 reads as 0.5.1 wrote; goes on: ['use: ERROR Branch main has no upstream to pull from', 'switch-a: done']
+== remote-1: wrote 5 ['remote-1: done'] | 6 ['remote-1: done']
+   0.5.1 reads as 0.5.1 wrote; goes on: ['use: ERROR Branch main has no upstream to pull from', 'switch-a: done']
+== remote-2: wrote 5 ['remote-2: done'] | 6 ['remote-2: done']
+   0.5.1 reads as 0.5.1 wrote; goes on: ['use: ERROR Branch main has no upstream to pull from', 'switch-a: done']
+== remote-3: wrote 5 ['remote-3: done'] | 6 ['remote-3: done']
+   0.5.1 reads as 0.5.1 wrote; goes on: ['use: ERROR Branch main has no upstream to pull from', 'switch-a: done']
+== remote-4: wrote 5 ['remote-4: done'] | 6 ['remote-4: done']
+   0.5.1 reads as 0.5.1 wrote; goes on: ['use: ERROR Branch main has no upstream to pull from', 'switch-a: done']
+== remote-5: wrote 5 ['remote-5: done'] | 6 ['remote-5: done']
+   0.5.1 reads as 0.5.1 wrote; goes on: ['use: ERROR Branch main has no upstream to pull from', 'switch-a: done']
+== remote-6: wrote 5 ['remote-6: done'] | 6 ['remote-6: done']
+   0.5.1 reads as 0.5.1 wrote; goes on: ['use: ERROR Branch main has no upstream to pull from', 'switch-a: done']
+== remote-7: wrote 5 ['remote-7: done'] | 6 ['remote-7: done']
+   0.5.1 reads as 0.5.1 wrote; goes on: ['use: ERROR Branch main has no upstream to pull from', 'switch-a: done']
+== remote-8: wrote 5 ['remote-8: done'] | 6 ['remote-8: done']
+   0.5.1 reads as 0.5.1 wrote; goes on: ['use: ERROR Branch main has no upstream to pull from', 'switch-a: done']
+== remote-9: wrote 5 ['remote-9: done'] | 6 ['remote-9: done']
+   0.5.1 reads as 0.5.1 wrote; goes on: ['use: ERROR Branch main has no upstream to pull from', 'switch-a: done']
+== remote-10: wrote 5 ['remote-10: done'] | 6 ['remote-10: done']
+   0.5.1 reads as 0.5.1 wrote; goes on: ['use: ERROR Branch main has no upstream to pull from', 'switch-a: done']
+== remote-11: wrote 5 ['remote-11: done'] | 6 ['remote-11: done']
+   0.5.1 reads as 0.5.1 wrote; goes on: ['use: ERROR Branch main has no upstream to pull from', 'switch-a: done']
+== remote-12: wrote 5 ['remote-12: done'] | 6 ['remote-12: done']
+   0.5.1 reads as 0.5.1 wrote; goes on: ['use: ERROR Branch main has no upstream to pull from', 'switch-a: done']
+== remote-13: wrote 5 ['remote-13: done'] | 6 ['remote-13: done']
+   0.5.1 reads as 0.5.1 wrote; goes on: ['use: ERROR Branch main has no upstream to pull from', 'switch-a: done']
+== remote-14: wrote 5 ['remote-14: done'] | 6 ['remote-14: done']
+   0.5.1 reads as 0.5.1 wrote; goes on: ['use: ERROR Branch main has no upstream to pull from', 'switch-a: done']
+== remote-15: wrote 5 ['remote-15: done'] | 6 ['remote-15: done']
+   0.5.1 reads as 0.5.1 wrote; goes on: ['use: ERROR Branch main has no upstream to pull from', 'switch-a: done']
+== remote-16: wrote 5 ['remote-16: done'] | 6 ['remote-16: done']
+   0.5.1 reads as 0.5.1 wrote; goes on: ['use: ERROR Branch main has no upstream to pull from', 'switch-a: done']
+== remote-17: wrote 5 ['remote-17: done'] | 6 ['remote-17: done']
+   0.5.1 reads as 0.5.1 wrote; goes on: ['use: ERROR Branch main has no upstream to pull from', 'switch-a: done']
+== remote-18: wrote 5 ['remote-18: done'] | 6 ['remote-18: done']
+   0.5.1 reads as 0.5.1 wrote; goes on: ['use: ERROR Branch main has no upstream to pull from', 'switch-a: done']
+== remote-19: wrote 5 ['remote-19: done'] | 6 ['remote-19: done']
+   0.5.1 reads as 0.5.1 wrote; goes on: ['use: ERROR Branch main has no upstream to pull from', 'switch-a: done']
+== remote-20: wrote 5 ['remote-20: done'] | 6 ['remote-20: done']
+   0.5.1 reads as 0.5.1 wrote; goes on: ['use: ERROR Branch main has no upstream to pull from', 'switch-a: done']
+== remote-21: wrote 5 ['remote-21: done'] | 6 ['remote-21: done']
+   0.5.1 reads as 0.5.1 wrote; goes on: ['use: ERROR Branch main has no upstream to pull from', 'switch-a: done']
+== remote-22: wrote 5 ['remote-22: done'] | 6 ['remote-22: done']
+   0.5.1 reads as 0.5.1 wrote; goes on: ['use: ERROR Branch main has no upstream to pull from', 'switch-a: done']
+== remote-23: wrote 5 ['remote-23: done'] | 6 ['remote-23: done']
+   0.5.1 reads as 0.5.1 wrote; goes on: ['use: ERROR Branch main has no upstream to pull from', 'switch-a: done']
+== remote-24: wrote 5 ['remote-24: done'] | 6 ['remote-24: done']
+   0.5.1 reads as 0.5.1 wrote; goes on: ['use: ERROR Branch main has no upstream to pull from', 'switch-a: done']
+== web: wrote 5 ['web: done'] | 6 ['web: done']
+   0.5.1 reads DIFFERS from 0.5.1 writing it; 0.6 READS IT OTHERWISE; goes on: ['use: ERROR State error: This head needs format level 1, and this release reads up to level 0; upgrade dialog to read it', 'switch-a: ERROR State error: This head needs format level 1, and this release reads up to level 
+     only after 0.5.1: DUMP <a> dialog.branch/name String("a")
+     only after 0.5.1: DUMP <a> dialog.branch/pull Entity(<main>)
+     only after 0.5.1: DUMP <a> dialog.branch/push Entity(<main>)
+     only after 0.5.1: DUMP <a> dialog.branch/replica Entity(<replica>)
+     only after 0.5.1: DUMP <b> dialog.branch/name String("b")
+     only after 0.5.1: DUMP <b> dialog.branch/replica Entity(<replica>)
+     only after 0.5.1: DUMP <main> dialog.branch/name String("main")
+     only after 0.5.1: DUMP <main> dialog.branch/name String("main")
+     only after 0.5.1: DUMP <main> dialog.branch/replica Entity(<replica>)
+     only after 0.5.1: DUMP <main> dialog.branch/replica Entity(<replica>)
+     only after 0.5.1: DUMP <replica> dialog.replica/peer Entity(did:web:example.com)

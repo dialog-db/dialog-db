@@ -1,0 +1,12 @@
+peer-open ['peer-open: done'] => as before
+peer-again ['peer-again: done'] => as before
+peer-connect ['peer-connect: done'] => as before
+peer-space ['peer-space: done'] => ['look: ERROR State error: This head needs format level 1, and this release reads up to level 0; upgrade dialog to read it']
+peer-save ['peer-save: done'] => ['look: ERROR State error: This head needs format level 1, and this release reads up to level 0; upgrade dialog to read it']
+contact ['contact: done'] => ['look: ERROR State error: This head needs format level 1, and this release reads up to level 0; upgrade dialog to read it']
+up ['up: done'] => as before
+use ['use: ERROR Branch main has no upstream to pull from'] => as before
+write ['write: done'] => ['LOOK branches listed: 4', 'LOOK active branch: [Entity(did:Y2VgH)]', 'LOOK main: true', 'LOOK a: ERROR This head needs format level 1, and this release reads up to level 0; upgrade dialog to read it', 'LOOK a new branch: made', 'LOOK a upstream: ERROR This head needs format level 1, and this release reads up to level 0; upgrade dialog to read it', 'LOOK the contact: connects']
+delete ['delete: ERROR Branch a cannot be deleted: it is the branch the replica has switched to'] => as before
+migrate ['migrated Ok(())', 'migrate: done'] => as before
+push ['push: ERROR Branch main has no upstream'] => as before

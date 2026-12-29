@@ -70,3 +70,21 @@ f8a9a608719996699b3aebf2384d43d194901cc4. In a worktree at either commit:
 
 `results/2422-*` hold what they printed. Give each worktree its own target
 directory: with one between two, cargo may hand back the other's binary.
+
+# For the review of #2421
+
+At f97c52030ad34ebe42548f5da961c33f6ad78920, against v0.5.1. In `two-releases/`.
+
+`zz_registry-0.6.rs` and `zz_registry-0.5.1.rs` are the author's program
+(`wip/tools-2401`) with more steps. Copy each to `rust/dialog-remote-fs/tests/zz_registry.rs`
+in a worktree of its release, add `dialog-effects` and `dialog-capability` to the
+dev-dependencies there, and build with `cargo test -p dialog-remote-fs --test zz_registry
+--no-run`, each release in a target directory of its own. Then, with `P5` and `P6`
+set to the two programs:
+
+- `two-releases.py`: a step written by 0.5.1 and by 0.6, and what 0.5.1 reads after
+  each: names, entities switched to, branches followed, replicas tracked.
+- `look.py`: what of a space 0.5.1 still does after 0.6 wrote a label or a contact.
+- `peer.py`: what 0.6 does of its peer, and whether 0.5.1 still opens the space.
+- `turns.py N`, `turns5.py N`: N random turns of both releases on one store. After
+  each step both read the list. In `turns5.py` 0.5.1 always makes the store.
