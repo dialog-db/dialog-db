@@ -1,0 +1,15 @@
+counter!:
+  this: c:1
+  count: 4
+
+todo!:
+  this: t:1
+  title: "Milk"
+  done: true
+
+todo!:
+  this: t:2
+  title: "Eggs"
+---
+
+increment!: { subject: c:1 }

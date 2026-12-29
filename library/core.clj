@@ -949,9 +949,7 @@
 (concept :invocation/invoked :the xyz.tonk.invocation/invoked :as float)
 
 ; The concept of the command that was run, whose `status` view renders it.
-; GAP: the attribute is `xyz.tonk.invocation/of`, and no claim may name one
-; whose name is `of`.
-(concept :invocation/of :the xyz.tonk.invocation/command :as entity)
+(concept :invocation/of :the xyz.tonk.invocation/of :as entity)
 
 ; A command someone ran and follows, on the command's own entity, kept
 ; in the stack's `session:` layer for the session.

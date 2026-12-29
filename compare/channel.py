@@ -44,7 +44,7 @@ for n in CHANNEL:
 for n in WANT:
     if n in CHANNEL: continue
     for f,d in desc(n)['with'].items():
-        port=concepts[n]['with'][f]['the'].replace('xyz.tonk.invocation/of','xyz.tonk.invocation/command')
+        port=concepts[n]['with'][f]['the']
         names.append((f'{n} {f}',port,d['the'],d['as'][:-1]))
 json.dump({'rules':out,'names':names},open(sys.argv[2],'w'),indent=1); open(sys.argv[3],'w').write('\n'.join(clj)+'\n')
 print(len(rules),'rules of the log,',len(names),'fields')
