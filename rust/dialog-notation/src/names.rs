@@ -468,13 +468,20 @@ pub(crate) struct Standing {
 ///
 /// They are asked for together, and beside them what applying the document
 /// and answering its selects read first, so that asking makes no round trip
-/// of its own (`tests/evaluation_trips.rs`). One the document also retracts is not
+/// of its own (`tests/evaluation_trips.rs`). A document that writes and claims
+/// nothing has those reads made too, whether its names were looked up or
+/// known. One that only reads has them made here where a name or a relation of
+/// it was looked up, so that the lookup is paid for, and as it is answered
+/// where it was known ([`begun`]). A claim the document also retracts is not
 /// asked for, nor is one held where the read fails: both are written.
 pub(crate) async fn standing<S: Read<E>, E: Reader>(
     checked: &Checked,
     store: &S,
     env: &E,
 ) -> Standing {
+    if only_reads(checked) && !looked_up(checked) {
+        return Standing::default();
+    }
     let retracted: BTreeSet<&Entity> = checked
         .steps()
         .iter()
@@ -491,13 +498,6 @@ pub(crate) async fn standing<S: Read<E>, E: Reader>(
             _ => None,
         })
         .collect();
-    // A document that says all it means, and claims nothing, asks nothing
-    // here. One whose names or relations were looked up asks what is read by
-    // the relations they came to, which nothing could ask before: together,
-    // so that the lookup is paid for.
-    if claims.is_empty() && checked.taken.is_empty() && !checked.looked_up {
-        return Standing::default();
-    }
     let Some(primary) = primary() else {
         return Standing::default();
     };
@@ -570,11 +570,7 @@ pub(crate) async fn standing<S: Read<E>, E: Reader>(
             _ => Vec::new(),
         })
         .collect();
-    let asked = checked.steps().iter().filter_map(|step| match step {
-        Step::Query(query) => Some(query.scans()),
-        _ => None,
-    });
-    let asked: Vec<AttributeQueryAll> = asked.flatten().take(AHEAD).collect();
+    let asked = scans(checked);
     // The rules of each relation the document claims or, where it claims
     // nothing, reads.
     let mut on: BTreeSet<Entity> = claims
@@ -588,6 +584,17 @@ pub(crate) async fn standing<S: Read<E>, E: Reader>(
             _ => None,
         }));
     }
+    // And of each it writes: the commit looks for what watches them.
+    let wrote = checked.steps().iter().filter_map(|step| match step {
+        Step::Assert(facts) | Step::Retract(facts) | Step::Issue(facts) => Some(&facts.with),
+        _ => None,
+    });
+    on.extend(
+        wrote
+            .flatten()
+            .take(AHEAD)
+            .filter_map(|fact| on_entity(&fact.the)),
+    );
     let asked = join_all(asked.into_iter().map(|query| store.begin(query, env)));
     let ahead = join(warm(on, written, store, env), asked);
     // What a commit reads first whatever it writes, asked beside the rest: a
@@ -615,6 +622,50 @@ pub(crate) async fn standing<S: Read<E>, E: Reader>(
     Standing {
         claims: claims.into_iter().flatten().collect(),
         said: said.into_iter().flatten().collect(),
+    }
+}
+
+/// What the selects of `checked` read of the facts stored.
+fn scans(checked: &Checked) -> Vec<AttributeQueryAll> {
+    let asked = checked.steps().iter().filter_map(|step| match step {
+        Step::Query(query) => Some(query.scans()),
+        _ => None,
+    });
+    asked.flatten().take(AHEAD).collect()
+}
+
+/// Whether a name or a relation `checked` uses was looked up.
+fn looked_up(checked: &Checked) -> bool {
+    checked.looked_up || !checked.taken.is_empty()
+}
+
+/// Whether `checked` claims nothing and writes nothing.
+fn only_reads(checked: &Checked) -> bool {
+    let asks = |step: &Step| matches!(step, Step::Query(_) | Step::Subscribed(_));
+    let claims = |declared: &Declaration| matches!(declared, Declaration::Claim(_));
+    checked.steps().iter().all(asks) && !checked.declarations().iter().any(claims)
+}
+
+/// `answers`, the answers of `checked` as they are read from `store`, and, for
+/// a document that only reads and whose names were known, beside them the facts
+/// its selects read first ([`standing`] asks for those of any other). A
+/// select reads the rules of a relation before its facts, and would wait for
+/// one after the other. It waits for nothing here: what a rule derives may
+/// have no fact stored, and is answered meanwhile.
+pub(crate) async fn begun<S: Read<E>, E: Reader, T>(
+    checked: &Checked,
+    store: &S,
+    env: &E,
+    answers: impl Future<Output = T>,
+) -> T {
+    let asked = match only_reads(checked) && !looked_up(checked) {
+        true => scans(checked),
+        false => Vec::new(),
+    };
+    let ahead = join_all(asked.into_iter().map(|query| store.begin(query, env)));
+    match select(pin!(answers), ahead).await {
+        Either::Left((answered, _)) => answered,
+        Either::Right((_, answers)) => answers.await,
     }
 }
 
