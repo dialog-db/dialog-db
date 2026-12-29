@@ -9,12 +9,13 @@ use anyhow::{Context as _, Result};
 use dialog_capability::Subject;
 use dialog_common::Blake3Hash;
 use dialog_common::helpers::entropy;
-use dialog_corpus::history::{Context, ContextCache};
+use dialog_corpus::history::{Context, ContextCache, Edition, Origin, Watermark};
 use dialog_corpus::tree::CorpusExt as _;
-use dialog_corpus::{ArchiveDelta, Index};
+use dialog_corpus::{ArchiveDelta, Index, context_entry};
 use dialog_corpus::{Cardinality, Changes, Entity, Relation, Statement as _, Value};
 use dialog_credentials::{Credential, SignerCredential};
 use dialog_effects::archive::prelude::ArchiveScope;
+use dialog_effects::authority::Attest;
 use dialog_effects::credential::prelude::*;
 use dialog_effects::storage::{Directory, Location};
 use dialog_peer::helpers::{Seed, test_session_with_peer, unique_name};
@@ -35,7 +36,8 @@ use crate::helpers::{Counting, Interposing, Order, Under, connect};
 use crate::stack::durable::context_of;
 use crate::{
     Branch, CommitError, ConnectedReplica, Download, LayerDeclaration, LayerType, PushError,
-    Repository, RepositoryExt as _, SiteAddress, Stack, SyncError, erased, integrate,
+    Repository, RepositoryExt as _, SiteAddress, Stack, SyncError, TreeReference, erased,
+    integrate, persist,
 };
 
 #[cfg(target_arch = "wasm32")]
@@ -179,11 +181,14 @@ impl Served {
     }
 
     /// Let `peer` reach the repository, and answer its `main` branch, which
-    /// tracks the remote's and holds nothing.
+    /// tracks the remote's and holds nothing. Its space has the key `seed`
+    /// gives it: opened by a new name alone it would draw one, and what it
+    /// commits would fall into other blocks from run to run.
     async fn joined<S: PeerSpace>(
         &self,
         session: &Peer<S, Session>,
         peer: &Peer<S>,
+        seed: &Seed,
     ) -> Result<Branch> {
         peer.access()
             .save(
@@ -197,8 +202,9 @@ impl Served {
             .perform(session)
             .await?;
         let replica = peer
-            .space(unique_name("replica"))
-            .open()
+            .space(seed.name("replica"))
+            .create()
+            .with_credential(seed.signer("replica").await?)
             .perform(session)
             .await?;
         let did = self.repository.did();
@@ -231,7 +237,9 @@ async fn sync_over<S: PeerSpace>(
     upstream.refresh(operator).await?;
     write(&upstream, many(0..size), operator).await?;
 
-    let branch = served.joined(&session, &peer).await?;
+    // A key for each size, as the replicas may share a directory.
+    let keys = Seed::new(size as u64);
+    let branch = served.joined(&session, &peer, &keys).await?;
     let env = Counting::new(session);
     branch.pull(Download::MinimalRanges).perform(&env).await?;
     let stack = branch.stack().perform(&env).await?;
@@ -308,8 +316,9 @@ async fn it_merges_a_layer_by_the_blocks_that_differ_on_the_filesystem() -> Resu
 
 /// The round trips of a cold replica's first four syncs over `count` layers
 /// of 60 notes, where both sides wrote over another held note of each layer
-/// before every one.
-async fn trips_over(count: usize) -> Result<Vec<usize>> {
+/// before every one. The blocks each trip asked for, by the keys `keys` gives
+/// the replica, which say how its tree falls into blocks.
+async fn trips_over(count: usize, keys: u64) -> Result<Vec<Vec<usize>>> {
     let seed = Seed::new(1655);
     let _entropy: entropy::Seeded = seed.entropy();
     let served = Served::new(&seed).await?;
@@ -341,8 +350,9 @@ async fn trips_over(count: usize) -> Result<Vec<usize>> {
     };
     write(&upstream, each(0..60, ""), operator).await?;
 
-    let (session, peer) = test_session_with_peer().await;
-    let branch = served.joined(&session, &peer).await?;
+    let keys = Seed::new(keys);
+    let (session, peer) = keys.session_with_peer().await;
+    let branch = served.joined(&session, &peer, &keys).await?;
     let env = Counting::new(session);
     branch.pull(Download::MinimalRanges).perform(&env).await?;
     let stack = branch.stack().perform(&env).await?;
@@ -367,31 +377,308 @@ async fn trips_over(count: usize) -> Result<Vec<usize>> {
         let sync = stack.sync(Download::MinimalRanges).perform(&env);
         let (synced, rounds) = env.rounds(Order::Together, sync).await;
         synced?;
-        took.push(rounds.len());
+        took.push(rounds);
     }
     Ok(took)
 }
 
 /// Layers that each lack a block their merge reads are waited for together: a
-/// sync takes 3 round trips at first and 2 later, 4 where its blocks part so,
-/// with one layer as with ten. Merged one after another, ten layers took 12 at
-/// the first.
+/// sync takes 3 round trips at first, and 2 or 3 later, with one layer as with
+/// ten. Merged one after another, ten layers took 12 at the first.
+///
+/// The primary is merged first, and where its tree falls into several blocks
+/// that asks for two of them one after another, the root and then the rest.
+/// With the keys of 12 and 15 it does, and asked for three, one alone each
+/// time, while the leaf the merge writes to waited for the other side's
+/// context (#2238).
 #[dialog_common::test]
 async fn it_waits_for_the_merges_of_all_layers_at_once() -> Result<()> {
-    let mut took = Vec::new();
+    let mut parted = 0;
     for count in [1, 3, 10] {
-        took.push(trips_over(count).await?);
+        for keys in [1, 12, 15] {
+            let took = trips_over(count, keys).await?;
+            assert!(
+                took.iter().all(|trips| trips.len() <= 3),
+                "blocks each trip of each sync asked for, {count} layers, keys {keys}: {took:?}"
+            );
+            parted += took.iter().filter(|trips| trips[1..] == [2, count]).count();
+        }
     }
-    assert!(
-        took.iter().flatten().all(|trips| *trips <= 4),
-        "round trips of each sync over 1, 3 and 10 layers: {took:?}"
-    );
+    assert!(parted > 0, "some primary falls into several blocks");
+    Ok(())
+}
+
+/// The blocks each trip asked for of a pull that merges: a replica that holds
+/// nothing pulls `size` notes, commits `ours` times and pulls again, after the
+/// upstream committed once more.
+async fn trips_of_a_merge(size: usize, ours: usize) -> Result<Vec<usize>> {
+    let seed = Seed::new(2238);
+    let _entropy: entropy::Seeded = seed.entropy();
+    let served = Served::new(&seed).await?;
+    let (upstream, operator) = (served.branch("main").await?, &served.operator);
+    commit(&upstream, plain(0..size), operator).await?;
+
+    let keys = Seed::new(7);
+    let (session, peer) = keys.session_with_peer().await;
+    let branch = served.joined(&session, &peer, &keys).await?;
+    let env = Counting::new(session);
+    branch.pull(Download::MinimalRanges).perform(&env).await?;
+    for at in 0..ours {
+        branch
+            .transaction()
+            .integrate(saying([5 + 7 * at], "ours"))
+            .commit()
+            .publish()
+            .perform(&env)
+            .await?;
+        branch.refresh(&env).await?;
+    }
+    commit(&upstream, saying([size / 2], "theirs"), operator).await?;
+    env.reset();
+    let pull = branch.pull(Download::MinimalRanges).perform(&env);
+    let (pulled, rounds) = env.rounds(Order::Together, pull).await;
+    pulled?;
+    Ok(rounds)
+}
+
+/// A pull of one branch waits no longer for what it reads ahead of its merge.
+/// The upstream's context comes with the root here, so there is no trip to
+/// save, and what is read ahead has to be asked for as the merge asks: the
+/// two parts of the change beside each other. One after the other, 600 notes
+/// took four trips and 4,000 took three (#2238).
+#[dialog_common::test]
+async fn it_waits_no_longer_for_what_it_reads_ahead_of_a_merge() -> Result<()> {
+    for (size, ours, expected) in [
+        (60, 1, vec![1]),
+        (600, 1, vec![1, 2, 2]),
+        (4_000, 1, vec![1, 2]),
+        (600, 3, vec![1, 4]),
+    ] {
+        let took = trips_of_a_merge(size, ours).await?;
+        assert_eq!(took, expected, "{size} notes, {ours} commits of ours");
+    }
     Ok(())
 }
 
 /// The two revisions of a merge, each by the root of its tree and its
 /// context.
 type Sides = [(Blake3Hash, Arc<Context>); 2];
+
+/// The blocks each trip asked for of a pull by a replica of 6,000 notes that
+/// wrote over 20 of them in one commit, after the upstream wrote over 300 in
+/// each of five. With `taken` the upstream holds the replica's commit as well,
+/// which the replica does not know: another took it from a second branch.
+async fn trips_beside_a_commit(taken: bool) -> Result<Vec<usize>> {
+    let seed = Seed::new(2238);
+    let _entropy: entropy::Seeded = seed.entropy();
+    let served = Served::new(&seed).await?;
+    let (upstream, operator) = (served.branch("main").await?, &served.operator);
+    commit(&upstream, plain(0..6_000), operator).await?;
+
+    let keys = Seed::new(7);
+    let (session, peer) = keys.session_with_peer().await;
+    let branch = served.joined(&session, &peer, &keys).await?;
+    let did = served.repository.did();
+    let origin = connect("again", served.address.clone(), did, &session).await?;
+    let side = origin.branch("side").open().perform(&session).await?;
+    let env = Counting::new(session);
+    branch.pull(Download::MinimalRanges).perform(&env).await?;
+    branch.refresh(&env).await?;
+    branch
+        .transaction()
+        .integrate(saying((0..20).map(|at| at * 97), "ours"))
+        .commit()
+        .publish()
+        .perform(&env)
+        .await?;
+    branch.refresh(&env).await?;
+    if taken {
+        let pushed = branch.push().to(&side).perform(&env).await?;
+        pushed.context("the side branch takes the commit")?;
+        let there = served.branch("side").await?;
+        there.pull(Download::Everything).perform(operator).await?;
+        there.refresh(operator).await?;
+        let pull = upstream.pull(Download::Everything).from(&there);
+        pull.perform(operator).await?;
+        upstream.refresh(operator).await?;
+    }
+    for at in 0..5 {
+        let theirs = (0..300).map(|it| (it * 97 + at) % 6_000);
+        commit(&upstream, saying(theirs, "theirs"), operator).await?;
+    }
+    env.reset();
+    let pull = branch.pull(Download::MinimalRanges).perform(&env);
+    let (pulled, rounds) = env.rounds(Order::Together, pull).await;
+    pulled?;
+    Ok(rounds)
+}
+
+/// A pull reads what its one commit lands in beside the upstream's context,
+/// also where the upstream holds that commit already and the merge does not
+/// replay it. Both take a trip less than the six they took. The second asks
+/// for five blocks more than the 66 it did (#2238).
+#[dialog_common::test]
+async fn it_waits_no_longer_where_the_upstream_holds_the_commit() -> Result<()> {
+    for taken in [false, true] {
+        let took = trips_beside_a_commit(taken).await?;
+        assert_eq!(took.len(), 5, "taken {taken}: {took:?}");
+        assert!(took.iter().sum::<usize>() <= 71, "taken {taken}: {took:?}");
+    }
+    Ok(())
+}
+
+/// The blocks each trip asked for of a pull by a replica of 6,000 notes that
+/// wrote over one of them, after the upstream was put back to its first 3,000
+/// and one more was written over there.
+async fn trips_from_an_upstream_put_back(keys: u64) -> Result<Vec<usize>> {
+    let seed = Seed::new(2238);
+    let _entropy: entropy::Seeded = seed.entropy();
+    let served = Served::new(&seed).await?;
+    let (upstream, operator) = (served.branch("main").await?, &served.operator);
+    commit(&upstream, plain(0..3_000), operator).await?;
+    let first = upstream.revision().context("a head")?;
+    commit(&upstream, plain(3_000..6_000), operator).await?;
+
+    let keys = Seed::new(keys);
+    let (session, peer) = keys.session_with_peer().await;
+    let branch = served.joined(&session, &peer, &keys).await?;
+    let env = Counting::new(session);
+    branch.pull(Download::MinimalRanges).perform(&env).await?;
+    branch.refresh(&env).await?;
+    branch
+        .transaction()
+        .integrate(saying([0], "ours"))
+        .commit()
+        .publish()
+        .perform(&env)
+        .await?;
+    branch.refresh(&env).await?;
+
+    let main = served.remote.branch("main").open().perform(operator);
+    let main = main.await?;
+    main.fetch().perform(operator).await?;
+    main.publish(first.clone()).perform(operator).await?;
+    let late = served.repository.branch("late").open();
+    let late = late.perform(operator).await?;
+    let main = served.remote.branch("main").open().perform(operator);
+    late.set_upstream(main.await?).perform(operator).await?;
+    late.pull(Download::Everything).perform(operator).await?;
+    late.refresh(operator).await?;
+    let back = late.revision().context("a head")?;
+    assert_eq!(back.version(), first.version(), "the upstream went back");
+    commit(&late, saying([0], "theirs"), operator).await?;
+
+    env.reset();
+    let pull = branch.pull(Download::MinimalRanges).perform(&env);
+    let (pulled, rounds) = env.rounds(Order::Together, pull).await;
+    pulled?;
+    Ok(rounds)
+}
+
+/// An upstream put back to before the sync base does not hold the base, so
+/// nothing is replayed onto it, and a pull that waited for what it read ahead
+/// took up to two trips more than the five it takes without (#2238).
+#[dialog_common::test]
+async fn it_waits_no_longer_for_an_upstream_that_was_put_back() -> Result<()> {
+    for keys in [7, 8] {
+        let took = trips_from_an_upstream_put_back(keys).await?;
+        assert!(took.len() <= 5, "keys {keys}: {took:?}");
+    }
+    Ok(())
+}
+
+/// Commit `changes` to `branch` and push a head of it whose context no head
+/// writes, as a peer can: an entry of it says more revisions than its edition
+/// leaves room for.
+async fn commit_malformed<S: PeerSpace>(
+    branch: &Branch,
+    changes: Changes,
+    operator: &Peer<S, Session>,
+) -> Result<()> {
+    branch
+        .transaction()
+        .integrate(changes)
+        .commit()
+        .publish()
+        .perform(operator)
+        .await?;
+    branch.refresh(operator).await?;
+    let store = erased(operator);
+    let mut head = branch.revision().context("a head")?;
+    let tree = Index::at(branch.subject(), Blake3Hash::from(*head.tree.hash()));
+    let watermark = Watermark {
+        edition: Edition::new(3),
+        count: 9,
+    };
+    let (key, entry) = context_entry(&Origin::from([0xEE; 32]), &watermark);
+    let edited = tree.edit().insert(key, entry, &store).await?;
+    let mut delta = ArchiveDelta::zero();
+    let edited = edited.persist(delta.nodes())?;
+    persist(&branch.subject(), &mut delta, operator).await?;
+    head.tree = TreeReference::from(*edited.root().as_bytes());
+    head.signature = Attest::new(head.payload()).perform(operator).await?;
+    let reset = branch.reset(head);
+    reset.perform_unchecked(operator).await?;
+    branch.refresh(operator).await?;
+    branch.push().perform(operator).await?.context("push")?;
+    Ok(())
+}
+
+/// The blocks each round trip of a pull brings, of a replica that wrote over
+/// one of 3,000 notes, while the upstream wrote `commits` times. Its head is
+/// malformed: before the replica took it and wrote on (`adopted`), or after.
+async fn trips_from_a_malformed_upstream(commits: usize, adopted: bool) -> Result<Vec<usize>> {
+    let seed = Seed::new(2238);
+    let _entropy: entropy::Seeded = seed.entropy();
+    let served = Served::new(&seed).await?;
+    let (upstream, operator) = (served.branch("main").await?, &served.operator);
+    match adopted {
+        true => commit_malformed(&upstream, plain(0..3_000), operator).await?,
+        false => commit(&upstream, plain(0..3_000), operator).await?,
+    }
+    let keys = Seed::new(7);
+    let (session, peer) = keys.session_with_peer().await;
+    let branch = served.joined(&session, &peer, &keys).await?;
+    let env = Counting::new(session);
+    branch.pull(Download::MinimalRanges).perform(&env).await?;
+    branch.refresh(&env).await?;
+    branch
+        .transaction()
+        .integrate(saying([0], "ours"))
+        .commit()
+        .publish()
+        .perform(&env)
+        .await?;
+    branch.refresh(&env).await?;
+    for at in 1..=commits {
+        let theirs = saying([at], "theirs");
+        match at == commits && !adopted {
+            true => commit_malformed(&upstream, theirs, operator).await?,
+            false => commit(&upstream, theirs, operator).await?,
+        }
+    }
+
+    env.reset();
+    let pull = branch.pull(Download::MinimalRanges).perform(&env);
+    let (pulled, rounds) = env.rounds(Order::Together, pull).await;
+    pulled?.context("the pull merges")?;
+    assert_eq!(branch.heads_set_aside(), vec![], "it could be told");
+    Ok(rounds)
+}
+
+/// A head whose context no head writes is mended before it is merged, so what
+/// a pull reads ahead is of the tree before, and it does not wait for that.
+/// Without reading ahead it takes 4 trips and 8, and 3 and 8 where the
+/// replica is there already (#2238, #1864).
+#[dialog_common::test]
+async fn it_waits_no_longer_for_a_head_it_mends() -> Result<()> {
+    for (commits, adopted, most) in [(1, false, 3), (40, false, 4), (1, true, 3), (40, true, 4)] {
+        let took = trips_from_a_malformed_upstream(commits, adopted).await?;
+        let case = format!("{commits} commits, adopted: {adopted}");
+        assert!(took.len() <= most, "{case}: {took:?}");
+    }
+    Ok(())
+}
 
 /// What merging `theirs` into `ours` fetches on a replica that holds
 /// neither, or the root of `ours` alone (`rooted`): the root it leaves, the
@@ -403,7 +690,7 @@ async fn merge_cold(
     rooted: bool,
 ) -> Result<(Blake3Hash, (u64, usize))> {
     let (session, peer) = test_session_with_peer().await;
-    let replica = served.joined(&session, &peer).await?;
+    let replica = served.joined(&session, &peer, &Seed::new(7)).await?;
     let env = Counting::new(session);
     let subject = replica.subject();
     let [ours, theirs] = [ours, theirs].map(|root| Index::at(subject.clone(), root.clone()));
@@ -557,7 +844,7 @@ async fn it_loses_no_write_that_lands_upstream_during_a_sync() -> Result<()> {
         write(&upstream, many(0..60), operator).await?;
 
         let (session, peer) = test_session_with_peer().await;
-        let branch = served.joined(&session, &peer).await?;
+        let branch = served.joined(&session, &peer, &Seed::new(7)).await?;
         branch
             .pull(Download::MinimalRanges)
             .perform(&session)
