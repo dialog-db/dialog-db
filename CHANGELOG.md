@@ -8222,6 +8222,36 @@ be acted on.
   kind stays stored and keeps deriving; only checking such a document
   again is refused.
 
+### A join of written values begins with the one that few things have
+
+[#2439](https://github.com/dialog-db/dialog-db/pull/2439), for
+[#2292](https://github.com/dialog-db/dialog-db/issues/2292).
+
+`(select (?p :shop/sells "salt") (?p :shop/city "Oslo"))` finds the shops that
+have one of the two values, and looks each of them up for the other. It began
+with the value that sorts first. Where a thousand shops sell salt and two are in
+Oslo, that is a thousand to look up. It now begins with the two.
+
+What this changes for you:
+
+- On a device that holds none of the database, such a join waits for fewer round
+  trips where one value is far rarer: 3 for a pair of texts over 16,000 things,
+  where it was 11 or 12. Of 1,832 joins counted none waits for more. Together they
+  take 3,068 trips where they took 5,144, and 21,481 blocks where they took 48,692.
+- It begins as before unless it learns in time that another value saves
+  something: that nothing has it, or that far fewer things have it than the first,
+  which more than 256 have. So a join of two rare values is as it was, and so is
+  one where both are about as common.
+- To learn it, a few blocks are read of the values it does not begin with. Of
+  the joins that wait as long as before, one in five fetches 1 to 3 blocks more.
+- The rows are the same, and in the same order. It is decided each time the
+  query runs, so a rule, its identity and the order it is written in stay out of
+  it. Only what is stored is compared: a join with a relation that a rule
+  derives begins as before.
+
+Why: each thing looked up on a device that holds nothing is fetched over the
+network.
+
 ### Breaking: a pull between two writers under one key is refused at any edition
 
 [#1847](https://github.com/dialog-db/dialog-db/pull/1847), for [#1832](https://github.com/dialog-db/dialog-db/issues/1832).
@@ -20948,36 +20978,6 @@ What this changes for you:
 
 Why: an attribute's type is part of which relation a claim belongs to,
 so a write must not remove a claim of a relation it does not write.
-
-### A join of written values begins with the one that few things have
-
-[#2439](https://github.com/dialog-db/dialog-db/pull/2439), for
-[#2292](https://github.com/dialog-db/dialog-db/issues/2292).
-
-`(select (?p :shop/sells "salt") (?p :shop/city "Oslo"))` finds the shops that
-have one of the two values, and looks each of them up for the other. It began
-with the value that sorts first. Where a thousand shops sell salt and two are in
-Oslo, that is a thousand to look up. It now begins with the two.
-
-What this changes for you:
-
-- On a device that holds none of the database, such a join waits for fewer round
-  trips where one value is far rarer: 3 for a pair of texts over 16,000 things,
-  where it was 11 or 12. Of 1,832 joins counted none waits for more. Together they
-  take 3,068 trips where they took 5,144, and 21,481 blocks where they took 48,692.
-- It begins as before unless it learns in time that another value saves
-  something: that nothing has it, or that far fewer things have it than the first,
-  which more than 256 have. So a join of two rare values is as it was, and so is
-  one where both are about as common.
-- To learn it, a few blocks are read of the values it does not begin with. Of
-  the joins that wait as long as before, one in five fetches 1 to 3 blocks more.
-- The rows are the same, and in the same order. It is decided each time the
-  query runs, so a rule, its identity and the order it is written in stay out of
-  it. Only what is stored is compared: a join with a relation that a rule
-  derives begins as before.
-
-Why: each thing looked up on a device that holds nothing is fetched over the
-network.
 
 ### Two numbers of one value are equal whatever types they were read as
 
