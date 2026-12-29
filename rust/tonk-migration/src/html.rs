@@ -25,6 +25,31 @@ impl Element {
     }
 }
 
+/// The names of a drawing that SVG spells with capitals. HTML has none, and a
+/// browser gives them back however they were written.
+const CASED: [&str; 14] = [
+    "clipPath",
+    "clipPathUnits",
+    "gradientTransform",
+    "gradientUnits",
+    "lengthAdjust",
+    "linearGradient",
+    "maskContentUnits",
+    "maskUnits",
+    "pathLength",
+    "preserveAspectRatio",
+    "radialGradient",
+    "spreadMethod",
+    "textLength",
+    "viewBox",
+];
+
+/// The name of an element or an attribute as a page has it.
+pub(crate) fn spelled(name: &str) -> String {
+    let cased = CASED.iter().find(|cased| cased.eq_ignore_ascii_case(name));
+    cased.map_or_else(|| name.to_ascii_lowercase(), ToString::to_string)
+}
+
 /// The elements with no end tag.
 const VOID: [&str; 14] = [
     "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source",
@@ -43,7 +68,7 @@ pub(crate) fn parse(text: &str) -> Vec<Node> {
             rest = rest.split_once('>').map_or("", |(_, after)| after);
         } else if let Some(end) = rest.strip_prefix("</") {
             let (name, after) = end.split_once('>').unwrap_or((end, ""));
-            close(&mut open, name.trim());
+            close(&mut open, &spelled(name.trim()));
             rest = after;
         } else if rest.starts_with('<')
             && rest[1..].starts_with(|letter: char| letter.is_ascii_alphabetic())
@@ -201,7 +226,7 @@ fn start(text: &str) -> (Element, bool, &str) {
         .find(|letter: char| letter.is_whitespace() || letter == '>' || letter == '/')
         .unwrap_or(text.len());
     let mut element = Element {
-        name: text[..end].to_ascii_lowercase(),
+        name: spelled(&text[..end]),
         ..Element::default()
     };
     let mut rest = text[end..].trim_start();

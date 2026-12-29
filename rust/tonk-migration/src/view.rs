@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde_json::Value;
 
 use crate::concept::{own, quoted, variable};
-use crate::html::{Element, Node, Segment, parse, segments};
+use crate::html::{Element, Node, Segment, parse, segments, spelled};
 use crate::names::{Field, Names, Record};
 use crate::{Converted, Event, Kept, Note, Origin, Outcome, Space, View};
 
@@ -85,10 +85,11 @@ impl<'a> Facet<'a> {
         let record = record.as_ref().map_err(|_| Kept::Needs {
             origin: Origin::Concept(address.to_string()),
         })?;
-        let claim = names
-            .views
-            .get(&(address.to_string(), facet.to_string()))
-            .ok_or_else(missing)?;
+        let of = (address.to_string(), facet.to_string());
+        if let Some(view) = names.replaced.get(&of) {
+            return Err(Kept::Replaced { view: view.clone() });
+        }
+        let claim = names.views.get(&of).ok_or_else(missing)?;
         Ok(Self {
             space,
             names,
@@ -303,6 +304,11 @@ impl<'a> Facet<'a> {
         }
         let mut attributes: Vec<(String, String)> = Vec::new();
         for (key, value) in &element.attributes {
+            // What a drawing program writes on its files. A page reads none
+            // of it, and a view refuses it.
+            if name == "svg" && FILE.contains(&key.to_ascii_lowercase().as_str()) {
+                continue;
+            }
             let (key, value) = self.attribute(element, key, value.as_deref())?;
             if attributes.iter().any(|(held, _)| *held == key) {
                 if let Some(event) = key.strip_prefix("on") {
@@ -347,11 +353,7 @@ impl<'a> Facet<'a> {
             return self.handler(element, &name, event, value.unwrap_or_default());
         }
         let key = key.strip_prefix("html:").unwrap_or(key);
-        // An element of a drawing has names of two cases.
-        let key = match key {
-            "viewBox" | "preserveAspectRatio" => key.to_string(),
-            _ => key.to_ascii_lowercase(),
-        };
+        let key = spelled(key);
         // `onclick=<command>`, the older way: the command's fields say what of
         // the event each holds.
         if let Some(kind) = key.strip_prefix("on")
@@ -813,6 +815,9 @@ fn folded(text: &str, at: usize, nodes: &[Node]) -> String {
     }
     out
 }
+
+/// What a drawing's file says of itself.
+const FILE: [&str; 4] = ["baseprofile", "version", "xml:space", "xmlns:xlink"];
 
 /// The elements that stand in a line of text.
 const INLINE: [&str; 24] = [

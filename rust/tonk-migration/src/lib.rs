@@ -224,6 +224,13 @@ pub enum Kept {
         /// What was kept.
         origin: Origin,
     },
+    /// It is a view tonk's library has in 0.6, changed in this space or of a
+    /// release no list has. Two would be stored under one name, and which of
+    /// them a page draws is chance.
+    Replaced {
+        /// The library's view, by its short name.
+        view: String,
+    },
     /// Its text is no text of 0.6 beside what else the space holds.
     Refused {
         /// What the check says.
@@ -235,6 +242,7 @@ impl fmt::Display for Kept {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Kept::Missing { name } => write!(f, "it names {name}, which is not here"),
+            Kept::Replaced { view } => write!(f, "tonk's own `:{view}` is drawn in its place"),
             Kept::Unreadable { found } => write!(f, "it does not read: {found}"),
             Kept::NoCounterpart { said } => write!(f, "nothing says it now: {said}"),
             Kept::Needs { origin } => write!(f, "it needs {origin}, which is kept as it was"),

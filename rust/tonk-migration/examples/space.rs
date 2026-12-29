@@ -124,6 +124,11 @@ async fn main() -> Result<()> {
         }
     );
 
+    // The space as it is now, for a device still on 0.5 to open.
+    if let Ok(path) = env::var("AFTER") {
+        copy(&root.path().join("moved"), Path::new(&path))?;
+    }
+
     for text in &texts {
         let checked = check(&analyzer, &branch, text, &session).await?;
         analyzer.applied(&checked);

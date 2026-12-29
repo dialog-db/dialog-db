@@ -358,3 +358,41 @@ fn it_takes_no_name_of_the_library() {
     let text = shown(&space).expect("a text").text;
     assert!(text.contains(":tonk/hub-own {:name ?name}"), "{text}");
 }
+
+/// A person's change to a view of the library is not stored beside the one
+/// 0.6's library brings.
+#[test]
+fn it_keeps_a_changed_view_of_the_library() {
+    let mut space = doors("ui", "<b>{name}</b>");
+    space.names = BTreeMap::from([("member".into(), "concept:door".into())]);
+    space.library.insert("concept:door".into());
+    assert_eq!(
+        shown(&space),
+        Err(Kept::Replaced {
+            view: "member-view/ui".into()
+        })
+    );
+    // One the library does not have is the person's.
+    let view = space.views.values_mut().next().expect("a view");
+    view.facets = BTreeMap::from([("badge".into(), "<b>{name}</b>".into())]);
+    let text = shown(&space).expect("a text").text;
+    assert!(text.starts_with("(concept :member-view/badge "), "{text}");
+}
+
+/// A drawing has the names SVG spells, however they were written, and what a
+/// drawing program writes on its files is left out.
+#[test]
+fn it_converts_a_drawing() {
+    let drawn = concat!(
+        r#"<svg version="1.1" xmlns:xlink="http://www.w3.org/1999/xlink" viewbox="0 0 9 9">"#,
+        r#"<linearGradient id="g" gradientunits="userSpaceOnUse"><stop offset="0"/>"#,
+        r#"</linearGradient><circle r="{name}"/></svg>"#,
+    );
+    let text = shown(&doors("ui", drawn)).expect("a text").text;
+    let markup = concat!(
+        r#"[:svg {:viewBox "0 0 9 9"} "#,
+        r#"[:linearGradient {:id "g" :gradientUnits "userSpaceOnUse"} [:stop {:offset "0"}]] "#,
+        r#"[:circle {:r ?name}]]"#,
+    );
+    assert!(text.contains(markup), "{text}");
+}

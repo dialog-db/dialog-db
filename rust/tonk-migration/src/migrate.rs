@@ -82,16 +82,19 @@ pub async fn migrate<E: MigrateEnv + Reader>(
         .await
         .map_err(MigrationError::Read)?;
     let marks: BTreeSet<Mark> = marks.into_iter().filter_map(Mark::read).collect();
-    let named: Vec<Mark> = held
+    // What each concept is called, with the relations of its fields.
+    let named: Vec<(Mark, BTreeSet<String>)> = held
         .names
         .iter()
-        .filter(|(_, address)| held.concepts.contains_key(*address))
         .filter_map(|(name, address)| {
-            Some(Mark {
+            let fields = held.concepts.get(address)?.fields.values();
+            let relations = fields.filter_map(|field| held.attributes.get(field));
+            let mark = Mark {
                 of: address.parse().ok()?,
                 says: Says::Named,
                 said: name.clone(),
-            })
+            };
+            Some((mark, relations.map(|field| field.id.clone()).collect()))
         })
         .collect();
     let mut outcomes = convert(&held);
@@ -127,7 +130,7 @@ async fn attempt<E: MigrateEnv + Reader>(
     marks: &BTreeSet<Mark>,
     library: &[&str],
     old: &BTreeSet<String>,
-    named: &[Mark],
+    named: &[(Mark, BTreeSet<String>)],
     analyzer: &Analyzer,
     env: &E,
 ) -> Result<Attempt, MigrationError> {
@@ -213,10 +216,13 @@ async fn attempt<E: MigrateEnv + Reader>(
             became: Ok(converted.notes.clone()),
         });
     }
-    // What is left Dialog converts, and names after.
-    if !rules.is_empty() {
-        said.extend(named.iter().cloned());
-    }
+    // What is left Dialog converts. It names the concept of each after.
+    let moved: BTreeSet<String> = rules
+        .iter()
+        .flat_map(|rule| rule.concludes().iter().map(ToString::to_string))
+        .collect();
+    let named = named.iter().filter(|(_, held)| !held.is_disjoint(&moved));
+    said.extend(named.map(|(mark, _)| mark.clone()));
     for mark in said.difference(marks) {
         transaction = transaction.assert(mark.clone());
     }

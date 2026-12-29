@@ -285,6 +285,12 @@ async fn it_leaves_what_was_changed_since() -> Result<()> {
     let late = garden.branch("main").await?;
     let main = garden.device("device").await?;
     garden.migrate(&main, LIBRARY).await?.context("a report")?;
+    // Dialog moves the name of a concept that a rule left to it concludes.
+    let named = garden.facts(&main, "xyz.tonk.migration/named").await?;
+    assert_eq!(
+        named.iter().collect::<Vec<_>>(),
+        [r#"concept:GWkBJ3vauHLZyib9dkhNUyEHtSxuXyrSVqKu7MLF3Xfq String("feeling")"#]
+    );
     let rules = garden.facts(&main, "dialog.rule/derives").await?;
     let bowl = "(select (?r :syntax `(view/html (_ :bowl-view/ui _) ... _)))";
     let view = garden.says(&main, bowl).await?;

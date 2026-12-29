@@ -94,6 +94,8 @@ pub(crate) struct Names {
     pub commands: BTreeMap<String, Result<Record, Kept>>,
     /// What a view is, by its concept's address and its facet.
     pub views: BTreeMap<(String, String), Claim>,
+    /// The views that 0.6's library has as well, and what it calls each.
+    pub replaced: BTreeMap<(String, String), String>,
 }
 
 impl Names {
@@ -186,6 +188,24 @@ impl Names {
             let (domain, name) = record.full.split_once('/').unwrap_or(("", &record.full));
             for facet in view.facets.keys() {
                 let long = format!("{domain}.{name}.view/{}", plain(facet));
+                // The library calls some of its views by the concept's name
+                // in 0.5 or by its address, and the concept by another.
+                let called = space.names.iter().filter(|(_, of)| *of == address);
+                let called = called.map(|(name, _)| name.as_str());
+                let called = called.chain(address.strip_prefix("tonk:")).map(|name| {
+                    let name = name.replace('/', ".");
+                    format!("xyz.tonk.{name}.view/{}", plain(facet))
+                });
+                let mut called: BTreeSet<String> = match space.library.contains(address) {
+                    true => called.collect(),
+                    false => BTreeSet::new(),
+                };
+                called.insert(long.clone());
+                if let Some((short, _)) = taken.iter().find(|(_, full)| called.contains(*full)) {
+                    let of = (address.clone(), facet.clone());
+                    names.replaced.insert(of, short.clone());
+                    continue;
+                }
                 names.views.insert(
                     (address.clone(), facet.clone()),
                     Claim {
