@@ -418,7 +418,7 @@ said so. The mark says it, as it does in a condition, a record and a head.
 
 ### Breaking: a type inside `[... PATTERN]` is refused
 
-[#PRNUM](https://github.com/dialog-db/dialog-db/pull/PRNUM), for [#2199](https://github.com/dialog-db/dialog-db/issues/2199).
+[#2482](https://github.com/dialog-db/dialog-db/pull/2482), for [#2199](https://github.com/dialog-db/dialog-db/issues/2199).
 
 `(?t :k/m [... {:a (text ?x)}])` also found the list `[{:a 4}]`: the type was
 dropped, and nothing said so.
