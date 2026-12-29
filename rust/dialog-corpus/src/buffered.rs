@@ -1615,9 +1615,11 @@ mod tests {
     }
 
     /// A batch whose reads go out together stores the tree of one that reads
-    /// for one instruction at a time, block for block, from the same nodes:
-    /// over batches longer than the instructions held at once, of facts that
-    /// share cells within a batch and between them.
+    /// for one instruction at a time, block for block, over batches longer
+    /// than the instructions held at once, of facts that share cells within a
+    /// batch and between them. It reads the same nodes, each once, and at most
+    /// one more: an instruction read for ahead of its turn doesn't know yet
+    /// that an earlier one of its batch writes the cell it asks for.
     #[dialog_common::test]
     async fn it_reads_for_many_instructions_together_and_stores_the_same_tree() -> Result<()> {
         let mut state = 0x9e37_79b9_u64;
@@ -1666,7 +1668,21 @@ mod tests {
                 reads.sort();
                 reads
             };
-            assert_eq!(reads(ahead), reads(single), "the same nodes, each once");
+            let (ahead_of_turn, in_turn) = (reads(ahead), reads(single));
+            assert!(
+                ahead_of_turn.windows(2).all(|pair| pair[0] != pair[1]),
+                "each node is read once"
+            );
+            assert!(
+                in_turn.iter().all(|node| ahead_of_turn.contains(node)),
+                "every node that is needed is read ahead"
+            );
+            assert!(
+                ahead_of_turn.len() <= in_turn.len() + 1,
+                "{} nodes read ahead for {}",
+                ahead_of_turn.len(),
+                in_turn.len()
+            );
             alone_for.push((ahead.longest_solo_run(), single.longest_solo_run()));
         }
         let (ahead, single) = alone_for[1];
