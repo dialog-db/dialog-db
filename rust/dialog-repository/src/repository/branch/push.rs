@@ -390,7 +390,21 @@ async fn holds<Env: ResolveEnv>(
         })
     };
     if observes(&theirs.version()).await? {
-        return Ok(true);
+        // That is our head's word. One it took over from another writer can
+        // claim commits it was never given, and a push over them would take
+        // them from the remote (#1890).
+        let version = theirs.version();
+        if !super::twin::checks()
+            || version.origin == head.origin()
+            || base.is_some_and(|base| *base == theirs.tree)
+            || branch.based().checked().observes(&version)
+        {
+            return Ok(true);
+        }
+        let tree = Index::at(subject.clone(), NodeHash::from(*head.tree.hash()));
+        return super::twin::signed_in(&tree, &version, store)
+            .await
+            .map_err(|error| Unconfirmed::Failed(error.into()));
     }
     let settled = base.filter(|base| **base == theirs.tree).and_then(|base| {
         branch
@@ -745,6 +759,7 @@ where
                 revision.tree.clone(),
                 (revision.version(), None),
                 revision.version(),
+                None,
                 None,
                 env,
             )

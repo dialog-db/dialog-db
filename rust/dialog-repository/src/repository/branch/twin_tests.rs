@@ -51,6 +51,10 @@ use crate::{
     SiteAddress, TreeReference,
 };
 
+#[cfg(not(target_arch = "wasm32"))]
+mod claim_cost_tests;
+mod false_claim_tests;
+
 /// A replica of one repository, on storage of its own.
 struct Replica<S: PeerSpace> {
     session: Peer<S, Session>,
@@ -68,7 +72,11 @@ struct World {
 
 impl World {
     async fn new(remotes: usize) -> Result<Self> {
-        let seed = Seed::new(1832);
+        Self::seeded(1832, remotes).await
+    }
+
+    async fn seeded(seed: u64, remotes: usize) -> Result<Self> {
+        let seed = Seed::new(seed);
         let space = seed.credential("space").await?;
         let mut addresses = Vec::new();
         for _ in 0..remotes {

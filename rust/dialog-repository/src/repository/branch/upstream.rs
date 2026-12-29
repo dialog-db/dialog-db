@@ -15,7 +15,7 @@ use crate::{
 use dialog_capability::{Did, Provider, Subject};
 use dialog_common::ConditionalSync;
 use dialog_corpus::Entity;
-use dialog_corpus::history::{RevisionRecord, Version};
+use dialog_corpus::history::{Context, Origin, RevisionRecord, Version, Watermark};
 use dialog_effects::memory::{Publish, Resolve};
 use serde::{Deserialize, Serialize};
 
@@ -478,6 +478,10 @@ pub(crate) struct Bases {
     /// what it writes.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     dropped: Vec<RevisionRecord>,
+    /// How far each writer's commits were found signed in our tree, when a
+    /// pull last merged (#1890).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    checked: Vec<(Origin, Watermark)>,
 }
 
 /// One upstream's sync base, the revision whose tree it is, and the head
@@ -499,6 +503,11 @@ struct DoubtedBase {
 }
 
 impl Bases {
+    /// How far each writer's claims were checked.
+    pub(super) fn checked(&self) -> Context {
+        self.checked.iter().copied().collect()
+    }
+
     /// The records of dropped merges.
     pub(crate) fn dropped(&self) -> &[RevisionRecord] {
         &self.dropped
@@ -660,6 +669,7 @@ impl Branch {
         (version, doubts): (Version, Option<Doubts>),
         held: Version,
         dropped: Option<&Version>,
+        checked: Option<&Context>,
         env: &Env,
     ) -> Result<(), E>
     where
@@ -676,6 +686,14 @@ impl Branch {
             bases.record(target.clone(), tree.clone(), base, held);
             if let Some(dropped) = dropped {
                 bases.replace(dropped, held);
+            }
+            if let Some(checked) = checked {
+                let mut known = bases.checked();
+                known.merge(checked);
+                bases.checked = known
+                    .iter()
+                    .map(|(origin, seen)| (*origin, *seen))
+                    .collect();
             }
             match marker.publish(bases, env).await {
                 Ok(_) => return Ok(()),

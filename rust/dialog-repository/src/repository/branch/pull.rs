@@ -762,6 +762,7 @@ async fn reconcile<'a, Env: ResolveEnv>(
                 base,
                 dropped: None,
                 doubts: None,
+                checked: None,
             })));
         }
 
@@ -818,9 +819,20 @@ async fn reconcile<'a, Env: ResolveEnv>(
             let mut doubted = None;
             if doubts.is_none()
                 && current.tree != upstream_revision.tree
-                && let (Some(theirs), _) = try_join(
-                    twin::context_of(&upstream_revision, &upstream_tree, store),
-                    async { Ok(local_index.manifest(&store).await?) },
+                && let ((Some(theirs), _), held) = try_join(
+                    try_join(
+                        twin::context_of(&upstream_revision, &upstream_tree, store),
+                        async { Ok(local_index.manifest(&store).await?) },
+                    ),
+                    // Whether our tree holds that head, or our head only says
+                    // so (#1890).
+                    async {
+                        let version = upstream_revision.version();
+                        Ok(!twin::checks()
+                            || version.origin == current.origin()
+                            || branch.based().checked().observes(&version)
+                            || twin::signed_in(&local_index, &version, store).await?)
+                    },
                 )
                 .await?
             {
@@ -829,8 +841,15 @@ async fn reconcile<'a, Env: ResolveEnv>(
                     theirs: Side::new(&upstream_revision, Arc::new(theirs), &upstream_tree),
                     base: (base.as_ref())
                         .map(|_| (base_tree.clone(), base_version, base_doubts.clone())),
+                    checked: branch.based().checked(),
                 };
-                doubted = Box::pin(twins.refuse(branch, store, env)).await?;
+                doubted = Box::pin(twins.twins(branch, store, env)).await?;
+                let given_up = doubted
+                    .as_ref()
+                    .is_some_and(|doubted| doubted.ours.is_some());
+                if !held || given_up {
+                    doubted = Box::pin(twins.refuse(branch, store, env)).await?;
+                }
                 // Our head does not hold it after all.
                 if let Some(doubts) = doubted.take_if(|doubted| doubted.ours.is_some()) {
                     let merge = doubting(branch, upstream, upstream_revision, doubts, env);
@@ -847,6 +866,7 @@ async fn reconcile<'a, Env: ResolveEnv>(
                 base,
                 dropped: None,
                 doubts: doubted.and_then(|doubted| doubted.theirs),
+                checked: None,
             })));
         }
 
@@ -900,6 +920,7 @@ async fn reconcile<'a, Env: ResolveEnv>(
                     base,
                     dropped: None,
                     doubts: None,
+                    checked: None,
                 })));
             }
         }
@@ -927,9 +948,17 @@ async fn reconcile<'a, Env: ResolveEnv>(
                     theirs: Side::new(&upstream_revision, theirs.clone(), &upstream_tree),
                     base: (base.as_ref())
                         .map(|_| (base_tree.clone(), base_version, base_doubts.clone())),
+                    checked: branch.based().checked(),
                 })
             });
 
+        // Whatever lands from here on was held against the trees: what is not
+        // believed of the two contexts is out of them.
+        let checked = upstream_context.as_ref().map(|theirs| {
+            let mut checked = Context::clone(&local_context);
+            checked.merge(theirs);
+            checked
+        });
         let asked = async {
             match &twins {
                 Some(twins) => Box::pin(twins.refuse(branch, store, env)).await,
@@ -997,6 +1026,7 @@ async fn reconcile<'a, Env: ResolveEnv>(
                     base,
                     dropped: None,
                     doubts: None,
+                    checked: checked.clone(),
                 })));
             }
         }
@@ -1067,6 +1097,7 @@ async fn reconcile<'a, Env: ResolveEnv>(
                 base,
                 dropped,
                 doubts: None,
+                checked: checked.clone(),
             })));
         }
 
@@ -1294,6 +1325,7 @@ async fn reconcile<'a, Env: ResolveEnv>(
                         base,
                         dropped: None,
                         doubts: None,
+                        checked: checked.clone(),
                     })));
                 }
                 if merged_tree == local.tree {
@@ -1307,6 +1339,7 @@ async fn reconcile<'a, Env: ResolveEnv>(
                         base,
                         dropped: None,
                         doubts: None,
+                        checked: checked.clone(),
                     })));
                 }
 
@@ -1360,6 +1393,7 @@ async fn reconcile<'a, Env: ResolveEnv>(
                     base,
                     dropped: None,
                     doubts: None,
+                    checked: checked.clone(),
                 })));
             }
             // Reverse replay, for first contact when we are the smaller
@@ -1473,6 +1507,7 @@ async fn reconcile<'a, Env: ResolveEnv>(
                         base,
                         dropped: None,
                         doubts: None,
+                        checked: checked.clone(),
                     })));
                 }
                 if merged_tree == local.tree {
@@ -1486,6 +1521,7 @@ async fn reconcile<'a, Env: ResolveEnv>(
                         base,
                         dropped: None,
                         doubts: None,
+                        checked: checked.clone(),
                     })));
                 }
 
@@ -1540,6 +1576,7 @@ async fn reconcile<'a, Env: ResolveEnv>(
                     base,
                     dropped: None,
                     doubts: None,
+                    checked: checked.clone(),
                 })));
             }
         }
@@ -1694,6 +1731,7 @@ async fn reconcile<'a, Env: ResolveEnv>(
             base,
             dropped: None,
             doubts: None,
+            checked: checked.clone(),
         })))
     }
 }
@@ -2133,6 +2171,8 @@ pub struct Merged<'a> {
     /// What was not believed of the upstream head, and is not to be of the
     /// sync base it becomes.
     doubts: Option<Doubts>,
+    /// How far the claims of the two heads were checked, once this lands.
+    checked: Option<Context>,
 }
 
 impl Merged<'_> {
@@ -2308,6 +2348,7 @@ impl PreparedPull<'_> {
             base,
             dropped,
             doubts,
+            checked,
         } = match self {
             PreparedPull::NoOp => return Ok(None),
             PreparedPull::Merged(merged) => *merged,
@@ -2406,6 +2447,7 @@ impl PreparedPull<'_> {
                     (merges.version(), doubts),
                     new_revision.version(),
                     dropped.as_ref(),
+                    checked.as_ref(),
                     env,
                 )
                 .await?;

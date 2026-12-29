@@ -136,13 +136,30 @@ impl Side {
         Ok(signed.contains(&true))
     }
 
+    /// Those of `versions` this side's tree holds no signed record of.
+    async fn unsigned(
+        &self,
+        versions: Vec<Version>,
+        store: &dyn TreeEnv,
+    ) -> Result<Vec<Version>, DialogCorpusError> {
+        #[cfg(test)]
+        ASKED.fetch_add(versions.len(), std::sync::atomic::Ordering::SeqCst);
+        let signed = versions.iter().map(|version| self.signed(version, store));
+        let signed = try_join_all(signed).await?;
+        let found = versions.into_iter().zip(signed);
+        Ok(found
+            .filter(|(_, signed)| !signed)
+            .map(|(version, _)| version)
+            .collect())
+    }
+
     /// What to believe of this side's own claims of the keys in `lines`, which
     /// it cannot vouch for: what the signed records its head descends from
     /// say, or, where one of a key is missing, what the base held of it.
     ///
     /// The walk is as long as the ancestry. It is taken once for a claim: the
     /// pull that asks goes on to a head that states what it finds.
-    async fn recorded(
+    pub(super) async fn recorded(
         &self,
         lines: Vec<(Origin, Option<Watermark>)>,
         store: &dyn TreeEnv,
@@ -174,14 +191,7 @@ impl Side {
         version: &Version,
         store: &dyn TreeEnv,
     ) -> Result<bool, DialogCorpusError> {
-        let history = TreeHistory::new(self.tree.clone(), store);
-        match history.revision_record(version).await {
-            Ok(record) => Ok(record.is_some()),
-            Err(DialogCorpusError::InvalidSignature(_) | DialogCorpusError::InvalidValue(_)) => {
-                Ok(false)
-            }
-            Err(error) => Err(error),
-        }
+        signed_in(&self.tree, version, store).await
     }
 }
 
@@ -202,6 +212,44 @@ pub(super) struct Twins {
     /// The sync base: its tree, the version of the head that held it when
     /// that is known, and what was not believed of that head.
     pub(super) base: Option<(Index, Option<Version>, Option<Doubts>)>,
+    /// How far each writer's commits were found signed in our tree by an
+    /// earlier pull. A claim that goes no further is not asked about again.
+    pub(super) checked: Context,
+}
+
+/// Turns the check of claims off, to measure what it costs.
+#[cfg(test)]
+pub(super) static UNCHECKED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// How many records the check asked for.
+#[cfg(test)]
+pub(super) static ASKED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Whether the check of claims is made.
+pub(super) fn checks() -> bool {
+    #[cfg(test)]
+    if UNCHECKED.load(std::sync::atomic::Ordering::SeqCst) {
+        return false;
+    }
+    true
+}
+
+/// Whether the tree of a head that claims `version` holds its record, signed
+/// by the key it names (#1890).
+pub(super) async fn signed_in(
+    tree: &Index,
+    version: &Version,
+    store: &dyn TreeEnv,
+) -> Result<bool, DialogCorpusError> {
+    let history = TreeHistory::new(tree.clone(), store);
+    match history.revision_record(version).await {
+        Ok(record) => Ok(record.is_some()),
+        Err(DialogCorpusError::InvalidSignature(_) | DialogCorpusError::InvalidValue(_)) => {
+            Ok(false)
+        }
+        Err(error) => Err(error),
+    }
 }
 
 /// The context `head` publishes, read from the head itself.
@@ -246,6 +294,19 @@ pub(super) struct Doubted {
 }
 
 impl Doubts {
+    /// `first`, and what `second` says of keys that `first` does not name.
+    fn either(first: Option<Self>, second: Option<Self>) -> Option<Self> {
+        let (Some(mut first), Some(second)) = (first.clone(), second.clone()) else {
+            return first.or(second);
+        };
+        for (origin, settled) in second.lines {
+            if first.lines.iter().all(|(named, _)| *named != origin) {
+                first.lines.push((origin, settled));
+            }
+        }
+        Some(first)
+    }
+
     /// `believed`, without the lines doubted: what this replica's tree can be
     /// relied on to state as it is.
     pub(super) fn stated(&self, believed: &Context) -> Context {
@@ -337,7 +398,91 @@ impl Twins {
     /// to believe of it. Our own head can have taken such a claim over, and
     /// then the key's own commits are what tells: the claim gives way to
     /// them. `None` when the two sides agree.
+    ///
+    /// Beside that, each claim that goes past what was `checked` is held
+    /// against the tree of the head that makes it (see [`unfounded`]).
+    ///
+    /// [`unfounded`]: Self::unfounded
     pub(super) async fn refuse<Env: ResolveEnv>(
+        &self,
+        branch: &Branch,
+        store: &dyn TreeEnv,
+        env: &Env,
+    ) -> Result<Option<Doubted>, PullError> {
+        let (twins, claims) = try_join(
+            Box::pin(self.twins(branch, store, env)),
+            Box::pin(async { Ok(self.unfounded(store).await?) }),
+        )
+        .await?;
+        Ok(match (twins, claims) {
+            (None, claims) => claims,
+            (twins, None) => twins,
+            (Some(twins), Some(claims)) => Some(Doubted {
+                ours: Doubts::either(claims.ours, twins.ours),
+                theirs: Doubts::either(claims.theirs, twins.theirs),
+            }),
+        })
+    }
+
+    /// What either head claims of a writer past the last commit of theirs its
+    /// tree holds a signed record of (#1890).
+    ///
+    /// The head that mints a revision vouches for it, and so does the record
+    /// of the last revision claimed: one read of a point for each writer whose
+    /// claim moved, all asked for together. Only for a claim without one is the
+    /// head's ancestry walked, which says how far it goes.
+    async fn unfounded(&self, store: &dyn TreeEnv) -> Result<Option<Doubted>, DialogCorpusError> {
+        if !checks() {
+            return Ok(None);
+        }
+        let open = |side: &Side| -> Vec<Version> {
+            (side.context.iter())
+                .filter(|(origin, _)| **origin != side.head.origin())
+                .map(|(origin, claimed)| Version::new(*origin, claimed.edition))
+                .filter(|version| !self.checked.observes(version))
+                .collect()
+        };
+        let ours = open(&self.ours);
+        // What both claim is asked of ours first: one record tells for both.
+        let (shared, theirs): (Vec<_>, Vec<_>) =
+            (open(&self.theirs).into_iter()).partition(|version| ours.contains(version));
+        let (mut ours, theirs) = try_join(
+            self.ours.unsigned(ours, store),
+            self.theirs.unsigned(theirs, store),
+        )
+        .await?;
+        let shared = shared.into_iter().filter(|version| ours.contains(version));
+        let mut theirs = theirs;
+        theirs.extend(self.theirs.unsigned(shared.collect(), store).await?);
+        if ours.is_empty() && theirs.is_empty() {
+            return Ok(None);
+        }
+        warn!(
+            ?ours,
+            ?theirs,
+            "a head claims commits it holds no signed record of"
+        );
+        let lines = |versions: &mut Vec<Version>| -> Vec<_> {
+            (versions.drain(..))
+                .map(|version| (version.origin, self.checked.get(&version.origin).copied()))
+                .collect()
+        };
+        let (ours, theirs) = (lines(&mut ours), lines(&mut theirs));
+        let recorded = async |side: &Side, lines: Vec<_>| match lines.is_empty() {
+            true => Ok(None),
+            false => side.recorded(lines, store).await.map(Some),
+        };
+        let (ours, theirs) = try_join(
+            Box::pin(recorded(&self.ours, ours)),
+            Box::pin(recorded(&self.theirs, theirs)),
+        )
+        .await?;
+        Ok(Some(Doubted { ours, theirs }))
+    }
+
+    /// The commits of one writer the two sides disagree on (see
+    /// [`refuse`](Self::refuse)).
+    pub(super) async fn twins<Env: ResolveEnv>(
         &self,
         branch: &Branch,
         store: &dyn TreeEnv,
