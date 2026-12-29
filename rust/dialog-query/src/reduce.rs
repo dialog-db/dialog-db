@@ -1013,8 +1013,19 @@ impl Reduce {
     }
 
     /// [`fold`](Self::fold) over rows already in hand, without awaiting:
-    /// the same grouping and the same folds, so the same rows.
+    /// the same grouping and the same folds, so the same rows. A group that
+    /// would fold to a value past a limit is left out, and nothing says so:
+    /// [`fold_rows_met`](Self::fold_rows_met) does.
     pub fn fold_rows<'r>(
+        self,
+        rows: impl IntoIterator<Item = &'r Match>,
+    ) -> Result<Vec<Match>, EvaluationError> {
+        self.fold_rows_met(rows, &mut LimitsMet::new())
+    }
+
+    /// [`fold_rows`](Self::fold_rows), where each limit a group is left out
+    /// for joins `met`.
+    pub fn fold_rows_met<'r>(
         self,
         rows: impl IntoIterator<Item = &'r Match>,
         met: &mut LimitsMet,

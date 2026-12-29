@@ -3719,9 +3719,11 @@ What this changes for you:
 - A program can ask what a read left out for a limit. A query cannot:
   `dialog.rule/error` says what holds of a rule whatever is read, and this
   depends on the facts a read meets.
-- `Reduce::fold` and `Reduce::fold_rows` take a `&mut LimitsMet`, which says
-  which limits the groups left out met, and so do `Fold::fold_groups` and
-  `Fold::realize_group`. The last gives `None` for a group left out.
+- `Reduce::fold` takes a `&mut LimitsMet`, which says which limits the groups
+  left out met, and so do `Fold::fold_groups` and `Fold::realize_group`. The
+  last gives `None` for a group left out. `Reduce::fold_rows` is called as
+  before and leaves such a group out without a word: `Reduce::fold_rows_met`
+  says which limits.
   `Reduce::evaluate` is removed: use `fold`. An environment of your own that
   evaluates queries implements `unmade::LeavesOut`.
 
