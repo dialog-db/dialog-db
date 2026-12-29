@@ -779,13 +779,15 @@ async fn it_answers_a_select_of_one_member_with_the_whole_record() -> Result<()>
         author
             .submit(&format!(
                 "{CLAIMED} (assert (b:1 :b/name \"N\" :b/x 3))
-                 (assert (b:2 :b/card {{:name \"N\" :x {held}}}))
                  (rule (deduce (?b :b/card {{:name ?n :x {built}}}))
                    (?b :b/name ?n) (?b :b/x ?x))"
             ))
             .await?;
         other.branch.refresh(&other.operator).await?;
-        other.submit(CLAIMED).await?;
+        // One stored, beside the one the rule builds.
+        let stored = format!("(assert (b:2 :b/card {{:name \"N\" :x {held}}}))");
+        other.submit(&format!("{CLAIMED} {stored}")).await?;
+        author.branch.refresh(&author.operator).await?;
         for asked in ["{:name ?n}", "{:name _}", "{:x ?x}", "?v"] {
             for of in ["b:1", "b:2"] {
                 let select = format!("(select ({of} :b/card {asked}))");

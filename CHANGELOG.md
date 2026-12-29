@@ -53,8 +53,10 @@ What this changes for you:
   program did, and no longer empties the set where the engine reads it.
 - An `assert` under the name of such a rule, by a program that knows the rule, is
   still refused.
-- (being measured) The first select of such a value on a replica that holds nothing
-  may take one more round trip, for the program that wrote the rule.
+- The first select of such a value by the program that wrote the rule, on a replica
+  that holds nothing, takes the round trips it took: the program asks for the
+  rules and the facts they read together. It makes more requests, 8 where it made
+  3 in the case measured.
 
 Why: what a program knew of a rule decided what the same facts and rules answered.
 
