@@ -1004,6 +1004,79 @@ fn canonical_of(premises: &str, names: &[String]) -> Value {
     canonical
 }
 
+/// A write says no type of a variable that a fact gives, since the fact gives
+/// no value of another type. A type nothing else gives stays.
+#[dialog_common::test]
+fn it_says_the_type_a_fact_gives_once() {
+    let canonical = |read: &str, written: &str| {
+        let rule = value(&format!(
+            "(deduce {{:when #{{(memory: dialog/claim-one {{:the :a/b :of ?0 :is {read}}})}} \
+             :assert #{{(_ dialog/claim-one {{:the :c/d :of ?0 :is {written}}})}}}})"
+        ));
+        let definition = Definition::read(&rule).expect("a definition");
+        definition.canonical().expect("a canonical value")
+    };
+    let typed = "(natural8 ?1)";
+    assert_eq!(canonical(typed, typed), canonical(typed, "?1"));
+    // The premise keeps it, so the rule says its type whatever is claimed.
+    assert_ne!(canonical(typed, "?1"), canonical("?1", "?1"));
+    assert_ne!(canonical("?1", typed), canonical("?1", "?1"));
+    assert_ne!(
+        canonical("(natural ?1)", typed),
+        canonical("(natural ?1)", "?1")
+    );
+}
+
+/// An effect's write says its type of numbers though a fact gives it, since that
+/// is what the write reads its relation through: a retraction of an `integer`
+/// finds a stored `4.3`. Any other type it says once.
+#[dialog_common::test]
+fn it_says_the_number_type_of_an_effect_s_write() {
+    let canonical = |kind: &str, writes: &str, written: &str| {
+        let rule = value(&format!(
+            "(induce {{:when #{{(memory: dialog/claim-one {{:the :a/b :of ?0 :is ({kind} ?1)}})}} \
+             :{writes} #{{(memory: dialog/claim-one {{:the :c/d :of ?0 :is {written}}})}}}})"
+        ));
+        let definition = Definition::read(&rule).expect("a definition");
+        definition.canonical().expect("a canonical value")
+    };
+    for writes in ["assert", "retract"] {
+        let said = |kind: &str| canonical(kind, writes, &format!("({kind} ?1)"));
+        assert_ne!(said("integer"), canonical("integer", writes, "?1"));
+        assert_ne!(said("float"), canonical("float", writes, "?1"));
+        assert_eq!(said("text"), canonical("text", writes, "?1"));
+    }
+}
+
+/// A `distinct` writes one set whichever way the write says to pick, so it is one
+/// definition, and says `claim-one`, as a relation with no star does. A value
+/// picked by itself is one definition too.
+#[dialog_common::test]
+fn it_says_a_fold_in_one_way() {
+    let canonical = |pick: &str, fold: &str| {
+        let rule = value(&format!(
+            "(deduce {{:when #{{(memory: dialog/claim-many {{:the :a/b :of ?0 :is ?1}})}} \
+             :assert #{{(_ dialog/{pick} {{:the :c/d :of ?0 :is ({fold} ?1)}})}}}})"
+        ));
+        let definition = Definition::read(&rule).expect("a definition");
+        definition.canonical().expect("a canonical value")
+    };
+    let both = |fold: &str| (canonical("claim-one", fold), canonical("claim-many", fold));
+    let (one, many) = both("distinct");
+    assert_eq!(one, many);
+    let said = Definition::read(&one).expect("a definition");
+    let Definition::Deduce(said) = &said else {
+        panic!("a deduction");
+    };
+    assert_eq!(said.assert[0].pick, Pick::One);
+    let (one, many) = both("count");
+    assert_ne!(one, many);
+    for pick in ["max", "min"] {
+        let itself = canonical("claim-one", &format!("{pick} ?1 by"));
+        assert_eq!(itself, canonical("claim-one", pick));
+    }
+}
+
 /// A cell of the tree's own nodes that is asked for and named nowhere else says
 /// nothing, as one that is not asked for. So such a premise is one definition
 /// however it is said, and is said once.
@@ -1020,6 +1093,14 @@ fn it_says_a_cell_that_is_not_read_as_one_not_asked_for() {
         "({0} dialog/tree-value {:bytes {2}}) ({0} dialog/tree-value {:bytes {3}})",
     ] {
         assert_eq!(asked(same), one, "{same}");
+    }
+    // One that parts a key is a formula to the engine, and says no more either.
+    let parted = asked("({0} dialog/key-part {:text {1}})");
+    for same in [
+        "({0} dialog/key-part {:text {1} :at _})",
+        "({0} dialog/key-part {:kind {2} :text {1} :at {3}})",
+    ] {
+        assert_eq!(asked(same), parted, "{same}");
     }
     let kinds = "({0} dialog/tree-node {:kind {1}})";
     assert_eq!(
@@ -1286,6 +1367,11 @@ fn it_says_each_part_in_one_way() {
     let with = |more: &str| canonical_of(&format!("{base} {more}"), &names(6, 0));
     for (one, other) in [
         ("({1} dialog/= 1)", "(1 dialog/= {1})"),
+        // The one input of a formula, bare or by the name of its cell.
+        (
+            "({1} dialog/text-from {3})",
+            "({:value {1}} dialog/text-from {3})",
+        ),
         ("({1} dialog/< 1)", "(1 dialog/> {1})"),
         ("({1} dialog/>= 1)", "(1 dialog/<= {1})"),
         ("({1} dialog/< {2})", "({2} dialog/> {1})"),
@@ -1982,7 +2068,7 @@ fn it_gives_random_rules_the_names_it_gave() {
         [
             (
                 2_070,
-                "d62b7d1c9e70a3205ca8bced303648999ce905622a2a7677c27b2da476d52d92".into()
+                "dc4dae54863f86559ed3ba1a96ffa85d5fcfc173ab23f1bb22846b77ed084956".into()
             ),
             (
                 1_077,

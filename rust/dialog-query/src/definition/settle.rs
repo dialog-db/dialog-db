@@ -3,6 +3,7 @@
 //! author chose.
 
 use super::canonical::blanked;
+use super::given::once_said;
 use super::lower::given_by_name;
 use super::once::once;
 use super::tie::untied;
@@ -19,11 +20,13 @@ use std::mem::swap;
 /// premises once.
 pub(super) fn settled(definition: &Definition) -> Result<Definition, WriteError> {
     let mut definition = definition.clone();
+    let effect = matches!(definition, Definition::Induce(_));
     let (when, mut writes) = match &mut definition {
         Definition::Deduce(rule) => (&mut rule.when, vec![&mut rule.assert]),
         Definition::Induce(rule) => (&mut rule.when, vec![&mut rule.assert, &mut rule.retract]),
     };
     untied(when, &mut writes)?;
+    once_said(when, &mut writes, effect);
     for held in when.iter_mut() {
         for premise in held.premises_mut() {
             terms(premise, &mut |term, _| near(term));

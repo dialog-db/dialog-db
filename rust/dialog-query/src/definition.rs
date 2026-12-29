@@ -129,6 +129,7 @@ mod built;
 mod canonical;
 mod divided;
 mod error;
+mod given;
 mod lower;
 mod named;
 mod names;

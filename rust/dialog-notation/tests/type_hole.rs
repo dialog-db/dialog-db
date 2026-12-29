@@ -506,7 +506,7 @@ fn stored_as_a_peer(local: &str, swaps: &[(&str, &str)]) -> Result<dialog_query:
             .primitive;
         for step in phase::compile(&primitive)?.steps {
             if let Step::Deduce(rule) = step {
-                stored = Some(*rule);
+                stored = Some(rule.rule);
             }
         }
     }

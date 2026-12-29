@@ -34,6 +34,7 @@ use crate::syntax::{self, Parameters, Syntax};
 use crate::view::shape::{self, ShapeError};
 
 use super::core::Kind;
+use super::defined::defined;
 use super::primitive::{Definition, Fact, Premise, Selector, The};
 use super::{claim, keyword, member, option, typed};
 
@@ -633,7 +634,26 @@ fn rules(
         Kind::Deduce => crate::compile::Kind::Deduce,
         Kind::Induce | Kind::Assert | Kind::Retract => crate::compile::Kind::Induce,
     };
-    crate::compile::rule_of(kind, description, label, when, unless, heads, &form)
+    let steps = crate::compile::rule_of(kind, description, label, when, unless, heads, &form)?;
+    with_definition(steps, definition)
+}
+
+/// `steps`, which install the rule `written` is, with its definition beside the
+/// engine's rule. A rule is refused for that last, so that what else is wrong
+/// with it is said first.
+pub(crate) fn with_definition(
+    mut steps: Vec<Step>,
+    written: &Definition,
+) -> Result<Vec<Step>, Error> {
+    for step in &mut steps {
+        let made = match step {
+            Step::Deduce(rule) => &mut rule.definition,
+            Step::Induce(rule) => &mut rule.definition,
+            _ => continue,
+        };
+        *made = Some(defined(written)?);
+    }
+    Ok(steps)
 }
 
 /// The attribute an effect fires on, as `definition` says it, `:on`: an
