@@ -94,7 +94,7 @@ async fn costs<S: PeerSpace>(
             .await?;
         let cache = branch.rule_cache();
         cache.uncompared.store(true, Ordering::Relaxed);
-        let env = Counting::new(operator.clone()).on_demand();
+        let env = Counting::new(operator.clone()).on_demand().await;
         let transaction = branch.transaction();
         let transaction = match act {
             0 => transaction.assert(the!("own/a").of("id:own".parse::<Entity>()?).is(1i64)),
