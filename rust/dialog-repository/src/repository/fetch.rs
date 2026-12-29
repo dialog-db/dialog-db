@@ -37,7 +37,7 @@ use std::task::{Context, Poll};
 
 use dialog_corpus::selector::Constrained;
 use dialog_corpus::{FetchBudget, Likelihood, PreloadQueue, PreloadRequest, Selector};
-use futures_util::future::join;
+use futures_util::future::{join, join_all};
 use futures_util::stream::FuturesUnordered;
 use futures_util::{Stream, StreamExt as _};
 
@@ -97,7 +97,8 @@ const NEEDED_LIMIT: usize = 256;
 /// stream's lifetime. Hints it took and did not finish go back to the
 /// queue when it drops (see the [`Drop`] impl).
 ///
-/// Each job replicates its selector against every source in `sources`:
+/// Each job replicates its selector against every source in `sources`, all at
+/// once:
 /// every block the walk touches lands in the node cache the env holds and,
 /// through the env's hydrating load, the local archive — so the later demand
 /// read is local. Job errors surface as nothing (a preload that fails
@@ -191,12 +192,15 @@ where
             let selector = Arc::new(selector);
             let walked = selector.clone();
             let future = async move {
-                for source in sources {
-                    // Warming is advisory: an error ends this source's
-                    // walk silently, and the demand read that actually
-                    // needs the data owns the failure.
-                    let _ = warm_source(source, &routes, env, &walked, likelihood).await;
-                }
+                // The sources beside each other: what the read needs in the
+                // last does not wait for the round trips of the others.
+                // Warming is advisory: an error ends its source's walk
+                // silently, and the demand read that actually needs the data
+                // owns the failure.
+                let walks = sources
+                    .into_iter()
+                    .map(|source| warm_source(source, &routes, env, &walked, likelihood));
+                join_all(walks).await;
                 likelihood
             };
             self.inflight.push(Job {
