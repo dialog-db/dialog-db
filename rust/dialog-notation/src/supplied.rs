@@ -404,6 +404,7 @@ fn word(error: &Error) -> &str {
         Error::OnlyOptional(..) => "only-optional",
         Error::SharedOptional(..) => "shared-optional",
         Error::WritesOptional(..) => "writes-optional",
+        Error::PartMissing(..) => "part-missing",
         Error::Unfitting(..) => "unfitting",
         Error::Forged(_) => "forged",
         Error::Concluded(_) => "concluded",

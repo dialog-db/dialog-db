@@ -103,13 +103,9 @@ async fn a_subscription_over_several_relations_with_a_pattern_answers_as_the_sel
         &analyzer,
         &format!("{CLAIMS} {definitions} (select (?x :t/card ?c))"),
     );
-    let subscription = checked
-        .steps()
-        .iter()
-        .find_map(|step| match step {
-            dialog_notation::Step::Subscribed(subscription) => Some((**subscription).clone()),
-            _ => None,
-        })
+    let subscription = dialog_notation::view::shape::Subscription::edits(&analyzer, &checked)?
+        .into_iter()
+        .next()
         .ok_or_else(|| anyhow::anyhow!("the select is subscribed: {:?}", checked.steps()))?;
     let leveled = dialog_notation::live::Live::new(notebook.branch.clone()).watch(&subscription)?;
     let mut mount = dialog_notation::view::mount::Mount::new(leveled.chains().to_vec())?;
