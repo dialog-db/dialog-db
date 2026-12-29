@@ -238,3 +238,52 @@ async fn it_finds_a_rule_in_the_trips_of_a_new_query() -> Result<()> {
     }
     Ok(())
 }
+
+/// Where facts arrived in the primary alone, the poll waits for no more than
+/// its own walk, and the look after it for no layer: it reads where they
+/// stand, in a block of the primary, if the poll did not.
+#[dialog_common::test]
+async fn it_looks_where_the_layers_stand_and_into_none() -> Result<()> {
+    for count in [1, 2, 12, 40] {
+        for synced in [false, true] {
+            let seed = Seed::new(1_326_100 + count as u64);
+            let _entropy = seed.entropy();
+            let (a, b) = pair(apart(&seed, volatile_peers(&seed, 2).await).await?);
+            let layers: Vec<Entity> = (0..count).map(layer).collect();
+            let mut declared = Changes::new();
+            for layer in &layers {
+                LayerDeclaration::new(layer.clone(), LayerType::Branch).assert(&mut declared);
+            }
+            a.commit(declared).await?;
+            a.stack.repoint(&a.operator).await?;
+            write(&a, &layers, filler()?).await?;
+            a.commit(filler()?).await?;
+            a.sync(Download::MinimalRanges).await?;
+            b.pull().await?;
+            let mut live = b.stack.subscription(derived()?);
+            live.poll(&b.operator).await?;
+            for round in 0..3 {
+                let mut facts = Changes::new();
+                let of = format!("do:z{round}").parse()?;
+                let is = Value::String("z".into());
+                facts.associate("doc/filler".parse()?, of, is, Cardinality::One);
+                a.commit(facts).await?;
+                a.sync(Download::MinimalRanges).await?;
+                if synced {
+                    b.sync(Download::MinimalRanges).await?;
+                } else {
+                    let pull = b.stack.primary().pull(Download::MinimalRanges);
+                    pull.perform(&b.operator).await?;
+                }
+                let env = Counting::new(b.operator.clone());
+                let (polled, poll) = env.rounds(Order::Together, live.poll(&env)).await;
+                polled?;
+                let env = Counting::new(b.operator.clone());
+                let (misled, look) = env.rounds(Order::Together, live.check(&env)).await;
+                assert!(!misled?);
+                println!("EACH {count} synced {synced} {round}: poll {poll:?} look {look:?}");
+            }
+        }
+    }
+    Ok(())
+}

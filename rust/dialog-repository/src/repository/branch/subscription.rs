@@ -1804,9 +1804,13 @@ where
                 before.vouches(noted.get(layer).unwrap_or(&nothing))
             });
         if vouched {
-            // Nothing moved, so there is nothing to look into either.
-            let same = noted == self.noted && !self.believed;
-            let placed = same.then(|| self.placed.clone());
+            // Notes and revisions that stand do not say that the layers do: a
+            // peer can give another tree under the same revision. Whether one
+            // did is left to the look, which reads where the layers point.
+            // Only a primary that points no layer anywhere, before and now,
+            // leaves nothing to look into.
+            let nowhere = noted.is_empty() && self.noted.is_empty() && !self.believed;
+            let placed = nowhere.then(|| self.placed.clone());
             return Ok(Some(Stand { noted, placed }));
         }
         let Some(check) = self.check_to(head) else {
