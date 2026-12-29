@@ -10,7 +10,7 @@
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
-use super::unsaid::{assert_never_held, folding, laying};
+use super::unsaid::{self, assert_never_held, laying};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::helpers::filesystem_session_with_peer;
 use crate::helpers::{arrive, test_repo};
@@ -2077,7 +2077,7 @@ fn waiting_pair(start: &str) -> Result<[DeductiveRule; 3]> {
         }))?;
         Ok(rule.compile()?)
     };
-    let (deriving, ready) = folding(start)?;
+    let (deriving, ready) = unsaid::folding(start)?;
     let when = vec![
         read(&ready, "a", "r"),
         read("n/side", "a", "m"),

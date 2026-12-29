@@ -349,7 +349,7 @@ async fn effect_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S
             let effect = effect(cause)?;
             if cause {
                 let mut stored = Changes::new();
-                effect.assert(&mut stored);
+                (&effect).assert(&mut stored);
                 arrive(&one, session, stored).await?;
                 one.refresh(session).await?;
             } else {
