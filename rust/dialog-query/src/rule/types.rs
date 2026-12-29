@@ -1917,6 +1917,10 @@ impl TypeEnv {
                     }
                 }
             }
+            // What is there, or the fallback, each as it is: a fold's count.
+            Proposition::Constraint(Constraint::Coalesce(coalesce)) if made => {
+                add(coalesce.is.name(), coalesce.is.kind());
+            }
             // A member of a record is read where the record is taken
             // apart, by an equality of it with a pattern.
             Proposition::Constraint(Constraint::Equality(taken)) => {
