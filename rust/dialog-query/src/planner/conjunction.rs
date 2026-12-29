@@ -830,7 +830,7 @@ impl Conjunction {
         whole: Option<&Conjunction>,
         base: &Match,
         env: &'a Env,
-    ) -> bool
+    ) -> Result<bool, EvaluationError>
     where
         Env: crate::Scope<'a>,
     {
@@ -893,7 +893,7 @@ impl Conjunction {
                 })
         });
         if !selectors.is_empty() && point {
-            return true;
+            return Ok(true);
         }
 
         // A required scan pinned to a value or an entity admits a handful of
@@ -912,7 +912,7 @@ impl Conjunction {
             })
         });
         if !optional.is_empty() && pinned {
-            return false;
+            return Ok(false);
         }
 
         // A concept read has no range to estimate before it runs: a rule
@@ -927,7 +927,7 @@ impl Conjunction {
             _ => false,
         });
         if relation_pinned {
-            return false;
+            return Ok(false);
         }
 
         // An estimate counts what is stored, and says nothing of what a rule
@@ -940,9 +940,9 @@ impl Conjunction {
                 _ => false,
             });
         let mut asking = pin!(self.may_be_derived(weighs, env).shared());
-        let known = asking.as_mut().now_or_never();
+        let known = asking.as_mut().now_or_never().transpose()?;
         if known == Some(true) && reads_more {
-            return false;
+            return Ok(false);
         }
 
         let estimate =
@@ -987,7 +987,7 @@ impl Conjunction {
                 Some(_) => estimates.await,
                 None => match future::select(asking.as_mut(), estimates).await {
                     future::Either::Left((told, estimates)) => {
-                        derived = Some(told);
+                        derived = Some(told?);
                         estimates.await
                     }
                     future::Either::Right((sizes, _)) => sizes,
@@ -1011,7 +1011,7 @@ impl Conjunction {
             Some(_) if balanced_by(size_of(Some(0))) != balanced_by(size_of(narrowest)) => {
                 let derived = match derived {
                     Some(derived) => derived,
-                    None => *derived.insert(asking.as_mut().await),
+                    None => *derived.insert(asking.as_mut().await?),
                 };
                 if derived { narrowest } else { Some(0) }
             }
@@ -1029,7 +1029,7 @@ impl Conjunction {
         let range = driver.filter(|at| widened[*at]).map(|at| queries[at]);
         let within = |balance: usize| widest <= driven.saturating_mul(balance as u64);
         if driven == 0 || (range.is_some() && number.is_none() && driven <= LOOPED_RANGE) {
-            return false;
+            return Ok(false);
         }
         if !within(MERGE_COST_BALANCE) {
             let fetching = match number.or(range) {
@@ -1047,22 +1047,22 @@ impl Conjunction {
                 _ => false,
             };
             if !fetching {
-                return false;
+                return Ok(false);
             }
         }
         let balances = |size: u64| size <= min_size.saturating_mul(MERGE_COST_BALANCE as u64);
         if !beside.into_iter().all(balances) {
-            return false;
+            return Ok(false);
         }
         let told = async {
             match derived {
-                Some(derived) => derived,
+                Some(derived) => Ok(derived),
                 None if reads_more => asking.await,
-                None => false,
+                None => Ok(false),
             }
         };
         let (after, derived) = future::join(join_all(after.into_iter().map(&estimate)), told).await;
-        after.into_iter().all(balances) && !(derived && reads_more)
+        Ok(after.into_iter().all(balances) && !(derived? && reads_more))
     }
 
     /// Whether to merge, by what `row` binds
@@ -1123,11 +1123,11 @@ impl Conjunction {
         // Where nothing is estimated nothing is read ahead: a read begun and
         // dropped is a request that brings nothing.
         if let Some(balanced) = estimates.as_mut().now_or_never() {
-            return Ok(chosen(balanced));
+            return Ok(chosen(balanced?));
         }
         // What the merge reads is few rows and here, and the range is not.
         if let Some(merged) = merged
-            && self.may_be_derived(true, env).now_or_never() == Some(false)
+            && self.may_be_derived(true, env).now_or_never() == Some(Ok(false))
         {
             if merged.is_small_and_held(row, env).await {
                 return Ok(Choice::Merge);
@@ -1139,7 +1139,7 @@ impl Conjunction {
             }
         }
         if merged.is_none() && !self.steps.iter().any(is_computed) {
-            return Ok(chosen(estimates.await));
+            return Ok(chosen(estimates.await?));
         }
         let mut reading: Option<Pin<Box<dyn Selection + 'a>>> = None;
         let mut looping: Option<Begun<'a>> = None;
@@ -1199,7 +1199,7 @@ impl Conjunction {
                     }
                 };
                 match future::select(pin!(measured), estimates).await {
-                    future::Either::Left((Some(balanced), _)) => balanced,
+                    future::Either::Left((Some(balanced), _)) => Ok(balanced),
                     future::Either::Left((None, estimates)) => estimates.await,
                     future::Either::Right((balanced, _)) => balanced,
                 }
@@ -1212,7 +1212,7 @@ impl Conjunction {
                     ended?;
                     false
                 }
-                future::Either::Right((balanced, _)) => balanced,
+                future::Either::Right((balanced, _)) => balanced?,
             }
         };
         Ok(match (balanced, looping, reading) {
@@ -1231,24 +1231,40 @@ impl Conjunction {
     /// which that cannot be told is taken for derived.
     ///
     /// `concepts` says whether the attribute concepts read are asked after too.
-    async fn may_be_derived<'a, Env>(&self, concepts: bool, env: &'a Env) -> bool
+    ///
+    /// Either plan reads the rules of its first read, so where those fail to
+    /// be read, that is the answer: taken for derived, the plan chosen would
+    /// ask for the block that failed again.
+    async fn may_be_derived<'a, Env>(
+        &self,
+        concepts: bool,
+        env: &'a Env,
+    ) -> Result<bool, EvaluationError>
     where
         Env: crate::Scope<'a>,
     {
-        let asked: Vec<_> = self
-            .steps
-            .iter()
-            .filter_map(|step| match step {
-                Plan::OptionalScan(_, optional) => Some(Cow::Borrowed(optional.query())),
-                Plan::Concept(..) if !concepts => None,
-                step => scan_of(step),
+        let first = self.steps.iter().position(|step| !is_computed(step));
+        let steps = self.steps.iter().enumerate();
+        let asked: Vec<_> = steps
+            .filter_map(|(at, step)| {
+                let query = match step {
+                    Plan::OptionalScan(_, optional) => Some(Cow::Borrowed(optional.query())),
+                    Plan::Concept(..) if !concepts => None,
+                    step => scan_of(step),
+                };
+                Some((Some(at) == first, query?))
             })
             .collect();
-        let asked: Vec<&DynamicAttributeQuery> = asked.iter().map(Cow::as_ref).collect();
-        join_all(asked.into_iter().map(|query| query.may_be_derived(env)))
-            .await
-            .into_iter()
-            .any(|derived| derived.unwrap_or(true))
+        let asking = asked.iter().map(async |(first, query)| {
+            let derived = query.may_be_derived(env).await;
+            match first {
+                true => derived,
+                false => Ok(derived.unwrap_or(true)),
+            }
+        });
+        let derived = join_all(asking).await;
+        let derived: Vec<bool> = derived.into_iter().collect::<Result<_, _>>()?;
+        Ok(derived.contains(&true))
     }
 
     /// The scan the loop drives from and a merge reads first, where the first
@@ -1329,7 +1345,7 @@ impl Conjunction {
             join_all(whole.into_iter().map(&measure)),
         )
         .await;
-        if derived {
+        if derived != Ok(false) {
             return None;
         }
         let range = range?.entries;
@@ -2255,7 +2271,7 @@ mod tests {
         // comparably sized, so the estimates are balanced and the merge is
         // taken.
         assert!(
-            plan.scans_balanced_for(None, &Match::new(), &env).await,
+            plan.scans_balanced_for(None, &Match::new(), &env).await?,
             "with no value pinned the ranges are comparable and should merge"
         );
 
@@ -2270,7 +2286,7 @@ mod tests {
             Value::String("name-7".to_string()),
         )?;
         assert!(
-            !plan.scans_balanced_for(None, &pinned, &env).await,
+            !plan.scans_balanced_for(None, &pinned, &env).await?,
             "with the name value pinned the name scan is selective and should fold"
         );
 
@@ -2343,12 +2359,12 @@ mod tests {
             let mut pinned = Match::new();
             pinned.bind(&Term::<Any>::var("pinned"), value.clone())?;
             assert_eq!(
-                plan.scans_balanced_for(None, &pinned, &env).await,
+                plan.scans_balanced_for(None, &pinned, &env).await?,
                 held,
                 "at hand: {cardinality:?} {pinned_by} {value:?}"
             );
             assert_eq!(
-                plan.scans_balanced_for(None, &pinned, &cold).await,
+                plan.scans_balanced_for(None, &pinned, &cold).await?,
                 merges,
                 "to fetch: {cardinality:?} {pinned_by} {value:?}"
             );
@@ -2392,13 +2408,13 @@ mod tests {
         assert_eq!(plan.merge_variable().as_deref(), Some("this"));
 
         assert!(
-            plan.scans_balanced_for(None, &Match::new(), &env).await,
+            plan.scans_balanced_for(None, &Match::new(), &env).await?,
             "nothing pinned: the reads merge on the entity"
         );
         let mut pinned = Match::new();
         pinned.bind(&Term::<Any>::var("title"), Value::String("Milk".into()))?;
         assert!(
-            !plan.scans_balanced_for(None, &pinned, &env).await,
+            !plan.scans_balanced_for(None, &pinned, &env).await?,
             "the title pinned: the fold drives from it"
         );
         Ok(())
@@ -2466,11 +2482,14 @@ mod tests {
         };
         // A broad value merges, a unique one folds: the runs below are
         // decided differently.
-        assert!(plan.scans_balanced_for(None, &pinned("even")?, &env).await);
+        assert!(
+            plan.scans_balanced_for(None, &pinned("even")?, &env)
+                .await?
+        );
         assert!(
             !plan
                 .scans_balanced_for(None, &pinned("solo-7")?, &env)
-                .await
+                .await?
         );
         // A planner that is not told puts the names first. The loop would read
         // every one, and a merge ends with the only role.
@@ -2478,7 +2497,7 @@ mod tests {
         assert!(
             untold
                 .scans_balanced_for(None, &pinned("solo-7")?, &env)
-                .await
+                .await?
         );
 
         let rows = vec![
@@ -3306,7 +3325,7 @@ mod tests {
                         Some("this"),
                         "{when:?} {unless:?}"
                     );
-                    assert!(plan.scans_balanced_for(None, &row, &env).await, "{when:?}");
+                    assert!(plan.scans_balanced_for(None, &row, &env).await?, "{when:?}");
                 }
                 let merge: Vec<Match> = plan
                     .clone()
@@ -3397,7 +3416,7 @@ mod tests {
         );
         for row in &rows {
             assert!(
-                plan.scans_balanced_for(None, row, env).await,
+                plan.scans_balanced_for(None, row, env).await?,
                 "expected the scans to be balanced so the left merge is taken"
             );
         }
