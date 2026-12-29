@@ -20,6 +20,8 @@
 mod absent_twice;
 #[path = "accepted.rs"]
 mod accepted;
+#[path = "added_on_each_device.rs"]
+mod added_on_each_device;
 #[path = "answer_places.rs"]
 mod answer_places;
 #[path = "answer_shapes.rs"]
@@ -68,6 +70,8 @@ mod collection_member;
 mod collections;
 #[path = "commands.rs"]
 mod commands;
+#[path = "competing_values.rs"]
+mod competing_values;
 #[path = "computed_numbers.rs"]
 mod computed_numbers;
 #[path = "concept_layer.rs"]

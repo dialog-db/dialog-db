@@ -231,7 +231,7 @@ pub enum RuleError {
         /// they answer nothing here, by the entity each is stored under:
         /// one waiting for a relation that the refused rules derive, or
         /// one set aside for a cycle through an absence test. With these
-        /// retracted the refused rules are accepted. Empty where rules
+        /// uninstalled the refused rules are accepted. Empty where rules
         /// that answer are enough to refuse it, and of a rule set aside.
         beside: Vec<Entity>,
     },
@@ -873,7 +873,7 @@ impl Display for RuleError {
                     for rule in beside {
                         write!(f, " {rule}")?;
                     }
-                    f.write_str(", which answers nothing here: retract it to write this rule")?;
+                    f.write_str(", which answers nothing here: uninstall it to write this rule")?;
                 }
                 Ok(())
             }
@@ -1806,7 +1806,7 @@ mod tests {
     #[cfg(target_arch = "wasm32")]
     wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
-    use super::{Hydrated, RuleError, judge};
+    use super::{Hydrated, RuleError, Type, judge};
     use crate::RuleCache;
     use dialog_corpus::Entity;
     use dialog_query::DeductiveRule;
@@ -1927,5 +1927,28 @@ mod tests {
             ill_typed.invalid_reason().as_deref(),
             Some("undecodable: refused")
         );
+    }
+
+    /// The rules a refusal for a cycle typed twice names as in the way are
+    /// told to be uninstalled, the word a document takes a rule out by.
+    #[dialog_common::test]
+    fn it_says_to_uninstall_what_stands_in_the_way() -> anyhow::Result<()> {
+        let refused = RuleError::TypedRecursion {
+            concept: "concept:c".parse()?,
+            relation: "on:x/v".parse()?,
+            cycle: vec!["concept:c".parse()?],
+            expected: Type::SignedInt,
+            found: Type::String,
+            beside: vec!["rule:one".parse()?],
+        }
+        .to_string();
+        assert!(
+            refused.ends_with(
+                "It does so beside rule:one, which answers nothing here: uninstall it to write \
+                 this rule"
+            ),
+            "{refused}"
+        );
+        Ok(())
     }
 }
