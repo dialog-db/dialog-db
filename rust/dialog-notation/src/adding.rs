@@ -193,7 +193,9 @@ impl Adds<'_> {
                 let (of, the, is) = plain(mark)?;
                 let guards = |part: &&Syntax| match part.operand().map(|it| it.items.as_slice()) {
                     Some([fact]) => plain(fact).is_some_and(|(guarded, by, value)| {
-                        guarded == of && by == the && (value == Syntax::Blank || value == is)
+                        guarded == of
+                            && by == the
+                            && (value == Syntax::Blank || value == is && variables(&is).is_empty())
                     }),
                     _ => false,
                 };

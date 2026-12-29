@@ -140,6 +140,7 @@ async fn it_shows_a_rule_only_where_it_counts_the_same() -> Result<()> {
     let guard = "(unless (?i :grocery/counted _)) (assert (?i :grocery/counted true))";
     let shops = "(concept :grocery/shop :the d.grocery/shop :as entity)
         (concept :grocery/done :the d.grocery/done :as boolean)
+        (concept :grocery/counted-in :the d.grocery/counted-in :as entity)
         (concept :shop/name :the d.shop/name :as text)";
     let one = "(shop:corner :shop/size ?n) ({:of ?n :with 1} math-sum ?m)
         (assert (shop:corner :shop/size ?m))";
@@ -215,6 +216,14 @@ async fn it_shows_a_rule_only_where_it_counts_the_same() -> Result<()> {
                 "(rule (?i :grocery/name _) {guard} (shop:corner :shop/size ?n)
                    ({{:of ?n :times 2}} math-product ?q) ({{:of ?q :with 1}} math-sum ?m)
                    (assert (shop:corner :shop/size ?m)))"
+            ),
+            None,
+        ),
+        // It counts an item again in each shop.
+        (
+            format!(
+                "(rule (?i :grocery/shop ?s) (unless (?i :grocery/counted-in ?s)) {one}
+                   (assert (?i :grocery/counted-in ?s)))"
             ),
             None,
         ),
