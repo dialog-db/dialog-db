@@ -1447,6 +1447,45 @@ peer could have written it, and the caller learns of the rest.
   with `RuleError::Older`, since their bodies are of a format this release
   does not read as it stands.
 
+### Breaking: a number a rule concludes is of its claim's type
+
+[#1937](https://github.com/dialog-db/dialog-db/pull/1937).
+
+```clj
+(concept :n/out :the demo.n/out :as integer)
+(rule (deduce (?a :n/out 1)) (?a :n/kind ?k))
+```
+
+A number in what a rule concludes was of the type it is spelled in, here a
+natural. It is now of the type the claim says, as a number an effect writes is.
+
+What this changes for you:
+
+- A rule that concludes a number, by itself or in a record, is accepted where
+  its claim's type has the number.
+- `1` and `1.0` under one claim are one rule. They were two.
+- A number the claim's type does not have is refused for that, "`1.5` is no
+  integer", and not for want of a claim of `float`.
+- A stored rule that concludes an integer is shown as `(integer 1)`. A bare `1`
+  there is a natural.
+- Under a claim of `any` a number keeps the type it is spelled in.
+- A whole number past 64 bits that the claim's type has, `1e30` under `integer`,
+  is taken in an effect, an assert and a retraction too, which refused it.
+
+Why: how an author spells a number says nothing about the relation it goes
+into, and the claim does.
+
+#### Compatibility and migration
+
+- A rule that concludes a number has another identity where the claim's type
+  is not the one its number was spelled in: `1` under `integer` or `float`,
+  `1.0` under `natural`. Submitting its text again stores a second rule beside
+  the one stored before. Both conclude the same number, so no answer read
+  through the claim changes; read through another claim of the relation, of
+  `any`, a `1.0` may read `1`. Nothing is rewritten, and the new rule is stored
+  in the form `(integer 1)` written there already was. To leave one,
+  uninstall the older by its entity, `(uninstall rule:…)`.
+
 ### A scan costs less for the rows whose value is in their entry
 
 [#2286](https://github.com/dialog-db/dialog-db/pull/2286).
