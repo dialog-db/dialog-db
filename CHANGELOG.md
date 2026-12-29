@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### A filter most of a list passes reads the list as without the filter
 
-[#NNNN](https://github.com/dialog-db/dialog-db/pull/NNNN), for [#2265](https://github.com/dialog-db/dialog-db/issues/2265).
+[#2495](https://github.com/dialog-db/dialog-db/pull/2495), for [#2265](https://github.com/dialog-db/dialog-db/issues/2265).
 
 A comparison with a constant on one field of a concept, such as `(?price <
 4000)`, was always read by the range of the field's values. The rows then come
@@ -31,6 +31,7 @@ What this changes for you:
   filter take 4 or 5 round trips where they took 42 (0.5.1 took 5).
 - A filter that few things pass is still read by its range. It sends up to two
   requests more, beside the others.
+- Two separate reads with such a filter are read as before.
 - Which answers a query gives does not change. Rows may come in another order.
 
 Why: 0.5.1 read every filter this way, and a list with a loose filter opened
