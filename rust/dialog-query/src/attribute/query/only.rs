@@ -782,8 +782,10 @@ impl AttributeQueryOnly {
         // scans the next rows will issue are offered as preload hints, so
         // a cold replica replicates them concurrently instead of paying
         // one round trip per row (see `super::pipelined`). The hint
-        // mirrors the sliding-window path's blanked scan exactly; the
-        // challenge path pipelines its secondary lookups itself, below.
+        // mirrors the sliding-window path's blanked scan exactly, and of the
+        // challenge path the scan that finds its candidates: that path
+        // pipelines its secondary lookups itself, below, but only among the
+        // candidates of one row, and a value each row gives has few of them.
         let hinted = selector.clone();
         let mut selection = Pipelined::new(selection, env, move |base: &Match| {
             if hinted.absent_blocked(base) {
@@ -803,6 +805,8 @@ impl AttributeQueryOnly {
                 )
                 .with_layer(resolved.layer().clone());
                 (&scan).try_into().ok()
+            } else if attribute_known && value_known {
+                hinted.selecting(&resolved, base).ok()
             } else {
                 None
             }
