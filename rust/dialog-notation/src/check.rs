@@ -64,6 +64,10 @@ pub struct Checked {
     pub(crate) taken: Vec<crate::claimed::Taken>,
     /// Whether a relation it names in the primitive form was looked up.
     pub(crate) looked_up: bool,
+    /// What it stores that no rule the analyzer knows counts into
+    /// ([`crate::competing`]).
+    #[cfg(feature = "repository")]
+    pub(crate) stored: Vec<crate::competing::Stored>,
     /// What a database held under a name the document uses, set aside.
     pub(crate) set_aside: Vec<crate::claimed::SetAside>,
     /// The forms rules about syntax made of the document's, each name its
@@ -273,6 +277,8 @@ impl Checked {
                 written: parsed.written,
                 taken: Vec::new(),
                 looked_up: false,
+                #[cfg(feature = "repository")]
+                stored: Vec::new(),
                 set_aside: Vec::new(),
                 #[cfg(feature = "repository")]
                 made: Vec::new(),
@@ -771,6 +777,7 @@ fn checked_without(
         checked.step_forms = forms;
         checked.analyzed_forms = analysis.origin.clone();
         refiring(&mut checked, &trees, &trial);
+        crate::competing::warn(&mut checked, &trees, &trial);
         checked.repeats = analysis.repeats.clone();
         let before = before.as_ref().unwrap_or(analyzer);
         checked.landing = trial.landing(before, trees.len(), &BTreeSet::new());
@@ -1793,6 +1800,7 @@ fn read_forms(
     }
     unread(&mut checked, &trees, analyzer, &refused);
     refiring(&mut checked, &trees, analyzer);
+    crate::competing::warn(&mut checked, &trees, analyzer);
     let before = retracted.as_ref().unwrap_or(before);
     // A form passed over defines nothing either: one refused for what is
     // said of it is among them.
