@@ -65,7 +65,7 @@ fn entities(rows: &[String]) -> BTreeSet<String> {
 /// and does not answer the entities [`met`] names.
 async fn asked(word: &str, many: &str) -> Result<Vec<String>> {
     let mut document = format!(
-        "(concept :x/typed{many} :the nb.x/n :as {word}) (concept :x/all{many} :the nb.x/n :as any)\n\
+        "(concept :x/typed :the nb.x/n :as {word}) (concept :x/all :the nb.x/n :as any)\n\
          (concept :x/member :the nb.x/record :as {{:n {word}}}) (concept :x/record :the nb.x/record :as {{:n any}})\n\
          (concept :x/go :the nb.x/go :as boolean)\n"
     );
@@ -111,7 +111,7 @@ async fn asked(word: &str, many: &str) -> Result<Vec<String>> {
                  (rule (deduce (?p :o/b{name} true)) {tie} {read} {go})\n\
                  (rule (deduce (?p :k/c{name} {{:x ?p}})) {read} {tie})\n\
                  (rule (?p :x/go! true) @name :app/e{name} {read} {tie} (assert (?p :o/e{name} true)))\n\
-                 (rule {read} @name :app/h{name} {tie} (assert (?p :o/h{name} true)))\n"
+                 (rule {read} @name :app/h{name} {tie} (unless (?p :o/h{name} true)) (assert (?p :o/h{name} true)))\n"
             );
             questions.extend([
                 (format!("(select {read} {tie})"), met.clone()),
@@ -370,6 +370,35 @@ async fn it_leaves_a_stored_rule_the_meaning_it_was_stored_with() -> Result<()> 
             .await?
             .0;
         assert_eq!(entities(&rows), expected, "{rule}");
+    }
+    Ok(())
+}
+
+/// A whole number no float holds, stored by a claim that keeps it, is found
+/// through a claim of `float` by the number written in the read, in either
+/// spelling, as by the same number tied to a variable: a float reads it as
+/// the float nearest to it, on both sides of the comparison.
+#[dialog_common::test]
+async fn it_finds_a_number_past_the_floats_as_it_is_written() -> Result<()> {
+    const NUMBER: &str = "9007199254740993";
+    let mut notebook = Notebook::open().await?;
+    for (at, many) in ["", "*"].into_iter().enumerate() {
+        let document = format!(
+            "(concept :b/n{at} :the nb.big{at}/n :as natural) (concept :b/a{at} :the nb.big{at}/n :as any)\n\
+             (concept :b/f{at} :the nb.big{at}/n :as float)\n\
+             (assert (p:1 :b/n{at}{many} {NUMBER})) (assert (p:2 :b/a{at}{many} {NUMBER}))"
+        );
+        let (_, said) = notebook.submit(&document).await?;
+        assert!(said.iter().all(|it| it.refusal.is_none()), "{said:?}");
+        let both = BTreeSet::from(["p:1".to_string(), "p:2".to_string()]);
+        for read in [
+            format!("(select (?p :b/f{at}{many} ?x) (?x = {NUMBER}))"),
+            format!("(select (?p :b/f{at}{many} {NUMBER}))"),
+            format!("(select (?p :b/f{at}{many} (natural {NUMBER})))"),
+        ] {
+            let rows = notebook.submit(&read).await?.0;
+            assert_eq!(entities(&rows), both, "{read}: {rows:?}");
+        }
     }
     Ok(())
 }
