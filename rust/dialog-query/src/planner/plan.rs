@@ -1729,7 +1729,7 @@ fn crosses_number_types(own: &Kind, inferred: &Kind) -> bool {
 
 /// The number types `kind` holds, if any.
 fn numbers(kind: &Kind) -> Option<Primitive> {
-    kind.primitive_part().intersect(Primitive::NUMERIC)
+    kind.primitive_part().intersect(Primitive::NUMBERS)
 }
 
 #[cfg(test)]
