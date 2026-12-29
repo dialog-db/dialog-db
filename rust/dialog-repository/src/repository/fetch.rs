@@ -98,10 +98,9 @@ const NEEDED_LIMIT: usize = 256;
 /// queue when it drops (see the [`Drop`] impl).
 ///
 /// Each job replicates its selector against every source in `sources`, all at
-/// once:
-/// every block the walk touches lands in the node cache the env holds and,
-/// through the env's hydrating load, the local archive — so the later demand
-/// read is local. Job errors surface as nothing (a preload that fails
+/// once: every block the walk touches lands in the node cache the env holds
+/// and, through the env's hydrating load, the local archive — so the later
+/// demand read is local. Job errors surface as nothing (a preload that fails
 /// must stay invisible; the demand read owns the error).
 ///
 /// A source is warmed only while its misses hydrate from somewhere, as
@@ -377,7 +376,7 @@ mod tests {
     use super::*;
     use crate::Download;
     use crate::RepositoryExt as _;
-    use crate::helpers::{Counting, connect};
+    use crate::helpers::{Counting, Order, connect};
     use dialog_capability::Provider;
     use dialog_capability::{Capability, Subject};
     use dialog_common::{Held, Holdings, Holds};
@@ -1042,7 +1041,18 @@ mod tests {
         /// A replica on its own profile and storage, adopting the head by
         /// reference: it holds none of the tree.
         async fn replica(&self) -> Result<(Replica, crate::Branch)> {
-            let (replica_operator, replica_profile) = test_session_with_peer().await;
+            let (operator, profile) = test_session_with_peer().await;
+            let replica = self.replica_of(&operator, &profile).await?;
+            Ok((Counting::new(operator), replica))
+        }
+
+        /// The same on the storage of `replica_profile`, which may hold
+        /// others.
+        async fn replica_of(
+            &self,
+            replica_operator: &Peer<VolatileSpace, Session>,
+            replica_profile: &Peer<VolatileSpace>,
+        ) -> Result<crate::Branch> {
             replica_profile
                 .access()
                 .save(
@@ -1053,46 +1063,46 @@ mod tests {
                         .perform(&self.operator)
                         .await?,
                 )
-                .perform(&replica_operator)
+                .perform(replica_operator)
                 .await?;
             let replica_repo = replica_profile
                 .space(unique_name("partial-replica"))
                 .open()
-                .perform(&replica_operator)
+                .perform(replica_operator)
                 .await?;
             let origin = connect(
                 "origin",
                 self.address.clone(),
                 self.repository.did(),
-                &replica_operator,
+                replica_operator,
             )
             .await?;
             let replica = replica_repo
                 .branch("main")
                 .open()
-                .perform(&replica_operator)
+                .perform(replica_operator)
                 .await?;
             let remote = origin
                 .branch("main")
                 .open()
-                .perform(&replica_operator)
+                .perform(replica_operator)
                 .await?;
             replica
                 .set_upstream(remote)
-                .perform(&replica_operator)
+                .perform(replica_operator)
                 .await?;
             replica
                 .pull(Download::MinimalRanges)
-                .perform(&replica_operator)
+                .perform(replica_operator)
                 .await?
                 .expect("the replica adopts the upstream head");
             let replica = replica_repo
                 .branch("main")
                 .open()
-                .perform(&replica_operator)
+                .perform(replica_operator)
                 .await?;
 
-            Ok((Counting::new(replica_operator), replica))
+            Ok(replica)
         }
     }
 
@@ -1676,5 +1686,58 @@ mod tests {
         assert_eq!(queue.pending(), 0, "the second driver finished the walk");
 
         assert_read_is_local(&env, &replica, "b/name").await
+    }
+
+    /// The round trips the walk of one hint takes over the replicas of
+    /// `origins`, read as the layers of one query are.
+    async fn trips_of_a_hint(origins: &[&Origin], order: Order) -> Result<usize> {
+        let (operator, profile) = test_session_with_peer().await;
+        let mut sources = Vec::new();
+        for origin in origins {
+            let replica = origin.replica_of(&operator, &profile).await?;
+            sources.push(Source::from(replica));
+        }
+        let env = Counting::new(operator);
+        hint(&env, "b/name").await;
+        let queue = Provider::<Speculation>::execute(&env, ()).await;
+        let erased: &Erased<'_> = &env;
+        let mut driver = Driven::new(
+            stream::pending::<()>(),
+            sources,
+            erased,
+            queue,
+            Arc::default(),
+        );
+        let ((), rounds) = env.rounds(order, drive_to_idle(&mut driver)).await;
+        Ok(rounds.len())
+    }
+
+    /// A hint is walked in every layer at once: over three layers, each of a
+    /// repository of its own, it takes the round trips of the one that takes
+    /// the most, where one layer after the other took the sum of them.
+    #[dialog_common::test]
+    async fn it_walks_a_hint_in_every_layer_at_once() -> Result<()> {
+        let mut origins = Vec::new();
+        for seed in 1..=3 {
+            origins.push(Origin::publish(Some(&Seed::new(seed)), &[]).await?);
+        }
+        for order in Order::ALL {
+            let mut alone = Vec::new();
+            for origin in &origins {
+                alone.push(trips_of_a_hint(&[origin], order).await?);
+            }
+            let all: Vec<&Origin> = origins.iter().collect();
+            let together = trips_of_a_hint(&all, order).await?;
+            assert!(
+                alone.iter().all(|trips| *trips > 1),
+                "fixture: a walk goes down more than one level, {alone:?}"
+            );
+            assert_eq!(
+                Some(&together),
+                alone.iter().max(),
+                "{order:?}: the layers one by one take {alone:?}"
+            );
+        }
+        Ok(())
     }
 }
