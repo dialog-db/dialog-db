@@ -130,13 +130,14 @@ names is known when the rule is stored, and it stands in the value.
     keeps working. An author's commit that would set its own rule aside is
     refused. Not taken: setting aside every rule of the cycle, as this first
     did. A peer could then turn off a rule that worked by writing one more.
-    A rule is as old as the claim that stores it, and a claim written again is a
-    new one. So a commit of a rule the branch holds writes no claim of it
-    **[mine]**: a document applied again would otherwise make its own rules the
-    newest, and have them set aside for one they were older than. The cost: a
-    rule withdrawn on one replica while another applies its document again stays
-    withdrawn once they sync. Not taken: refusing such a document, since
-    documents are applied again as a matter of course.
+    A rule is as old as the first of the claims that store it and still stand
+    **[mine]**, so a document applied again leaves its rules as old as they were.
+    The commit writes the claim again all the same, as it does for every other
+    rule (#2165): a rule withdrawn on one replica while another applies its
+    document again stands whole once they sync. Not taken: writing no claim of a
+    rule the branch holds, as this first did. The withdrawal then took the body
+    and left what was written beside it. Not taken either: refusing such a
+    document, since documents are applied again as a matter of course.
 13. **A peer's rule is bounded. [mine]** 64 KiB for the value, and the bound on
     work that #1696 sets for the numbering.
 14. **A rule only the driver refuses is set aside at the compile. [mine]**

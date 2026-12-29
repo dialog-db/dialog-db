@@ -634,7 +634,7 @@ impl SyntaxRules {
             let mut facts = Vec::with_capacity(rows.len());
             for row in rows {
                 match row.to_owned() {
-                    Ok(fact) => facts.push((fact, Standing::new(row.standing()))),
+                    Ok(fact) => facts.push((fact, Standing::new(row.first_standing()))),
                     Err(DialogCorpusError::CorruptEntry(reason)) => {
                         pass_over(row.key(), reason);
                     }
@@ -653,16 +653,14 @@ impl SyntaxRules {
 /// beside them ([`RuleError::ReadsGathered`]): a peer's is set aside,
 /// and the commit's own is refused where its author can act.
 ///
-/// Gives those of `written` that `at` holds already. A rule is as old as the
-/// claim that stores it, so the commit writes no claim of these: one written
-/// again would become the newest, and be set aside for a rule it was older
-/// than.
+/// A rule counts from the first of its writes that still stands, as every rule
+/// does, so one written again is no newer for it.
 pub(crate) async fn refuse_joint<Env>(
     at: Source,
     written: Vec<SyntaxRule>,
     withdrawn: BTreeSet<Entity>,
     env: &Env,
-) -> Result<Vec<Entity>, CommitError>
+) -> Result<(), CommitError>
 where
     Env: Provider<Get>
         + Provider<ArchiveLoad>
@@ -685,8 +683,6 @@ where
         .map(|(entity, reason)| (entity.clone(), reason.clone()));
     match refused {
         Some((rule, reason)) => Err(CommitError::InvalidRule { rule, reason }),
-        None => Ok((own.into_iter())
-            .filter(|entity| rules.installed.contains_key(entity))
-            .collect()),
+        None => Ok(()),
     }
 }
