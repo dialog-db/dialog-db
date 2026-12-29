@@ -5,18 +5,27 @@
 //! out the same one: each otherwise keeps what the other's rule undoes, and
 //! every sync rewrites the value. So the choice looks at the rules and at when
 //! each was installed ([`Installed`]), and not at what fired first, at which
-//! value arrived or at how many rounds had run: of the rules of a cycle the
-//! last one installed goes, and between rules of one revision the greater
-//! identity. It is the order a cycle of deductive rules that types a relation
-//! twice is broken in.
+//! value arrived or at how many rounds had run. Of the rules of a cycle the
+//! last one installed goes without which the others come to rest ([`ends`]),
+//! and between rules of one revision the greater identity.
 //!
-//! Which rules those are is known in two steps. By what each writes and reads
-//! ([`Link`]), rules that lead to one another may be a cycle. But a rule may
-//! follow a cycle and write its relation, on another entity: one that copies
-//! the tag of a page to the next. Leaving that one out ends nothing. So the
-//! rounds are asked ([`Search`]): they run to where they turned, and go on
-//! from there with the rules installed first alone. The first rule that they
-//! turn with, and don't without, is the one to go.
+//! Which rules those are is read off what fired ([`Firing`]): in the later half
+//! of the rounds, each match that changed something is noted with the facts it
+//! rests on and those it changed, and leads to each match that reads what it
+//! wrote. The ones that lead back to themselves are the cycle. It is the same
+//! one wherever the rounds entered it, so a replica that starts from another
+//! value of it leaves out the same rule. Where the rules have two cycles and
+//! the values of two replicas lead into one each, each breaks its own.
+//!
+//! A rule may follow a cycle and write its relation, on another entity: one
+//! that copies the tag of a page to the next. Nothing leads from there back to
+//! the page, so it is on no cycle, and stays. It is on one where the page it
+//! writes to turns, as it puts the tag back each time. But the page turns
+//! without it too, so another rule goes.
+//!
+//! Rounds that make a new entity each time, or walk over more of them than were
+//! noted, lead back to none. Then the rules are asked and not the matches
+//! ([`Link`]): those that by what each writes and reads lead to one another.
 //!
 //! A rule that only reads what a cycle writes is on no cycle, and stays. So,
 //! at first, does each cycle that another one feeds: an effect that puts back
@@ -24,9 +33,9 @@
 //! itself where a value it follows turns. The rounds run again without the
 //! rule set aside, and a cycle that goes on by itself is found then.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use dialog_corpus::{Entity, Instruction};
+use dialog_corpus::{Entity, Instruction, Value};
 use dialog_query::InductiveRule;
 use dialog_query::concept::query::Installed;
 use dialog_query::rule::statement::Reach;
@@ -41,13 +50,52 @@ use crate::{CommitError, Divergence};
 /// them is withdrawn.
 const UNSETTLED: &str = "did not settle within";
 
+/// A fact a match rests on: that a relation holds a value, or, under `unless`,
+/// that it doesn't. `of` and `is` are given where the match says them.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(super) struct Rests {
+    pub(super) the: Reach,
+    pub(super) of: Option<Entity>,
+    pub(super) is: Option<Value>,
+    pub(super) unless: bool,
+}
+
+/// How a match changes a cell.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) enum Does {
+    /// It takes the value out.
+    Retracts,
+    /// It adds the value, which takes out any other: the cell holds one.
+    Replaces,
+    /// It adds the value beside the others.
+    Adds,
+}
+
+/// A change a match made.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(super) struct Moved {
+    pub(super) the: Reach,
+    pub(super) of: Entity,
+    pub(super) is: Value,
+    pub(super) does: Does,
+}
+
+/// A match that changed something: the rule, what the match rests on and what
+/// it changed.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(super) struct Firing {
+    pub(super) rule: Entity,
+    pub(super) reads: Vec<Rests>,
+    pub(super) writes: Vec<Moved>,
+}
+
 /// The rules that derived something in a run, each with the round it last did
 /// and the lines whose index names it.
 #[derive(Default)]
 pub(super) struct Firings {
     last: BTreeMap<Entity, (u32, Named)>,
-    /// The round after which they are noted.
-    since: u32,
+    /// The matches of the later rounds, each with the last it was of.
+    turns: HashMap<Firing, u32>,
 }
 
 impl Firings {
@@ -61,28 +109,44 @@ impl Firings {
         }
     }
 
-    /// Forget what fired up to `round`, and note what does after it.
-    pub(super) fn clear(&mut self, round: u32) {
-        self.last.clear();
-        self.since = round;
+    /// Whether the matches of `round` are to be noted: a run whose rounds
+    /// settle seldom comes to one.
+    pub(super) fn notes(&self, round: u32) -> bool {
+        round > self.bound() / 2
     }
 
-    /// The round a run may reach: [`MAX_ROUNDS`] from where they are noted,
-    /// and more where more than half as many rules derive. Rules on no cycle settle in as many
+    /// Note that a match of `round` was `turn`.
+    pub(super) fn turned(&mut self, round: u32, turn: Firing) {
+        self.turns.insert(turn, round);
+    }
+
+    /// Forget what fired.
+    pub(super) fn clear(&mut self) {
+        self.last.clear();
+        self.turns.clear();
+    }
+
+    /// The round a run may reach: [`MAX_ROUNDS`], and more where more than
+    /// half as many rules derive. Rules on no cycle settle in as many
     /// rounds as there are rules, so a run that goes past this has a cycle,
     /// and has gone round one that each rule derives in once.
     pub(super) fn bound(&self) -> u32 {
         let rules = u32::try_from(self.last.len()).unwrap_or(u32::MAX / 2);
-        self.since + MAX_ROUNDS.max(rules.saturating_mul(2))
+        MAX_ROUNDS.max(rules.saturating_mul(2))
     }
 
     /// The rules that derived once what leads into a cycle had: past as many
     /// rounds as there are rules.
     pub(super) fn turning(&self) -> Vec<(&Entity, &Named)> {
-        let rules = u32::try_from(self.last.len()).unwrap_or(u32::MAX);
-        let lead = self.since.saturating_add(rules);
+        let lead = u32::try_from(self.last.len()).unwrap_or(u32::MAX);
         let turning = self.last.iter().filter(|(_, (last, _))| *last > lead);
         turning.map(|(rule, (_, named))| (rule, named)).collect()
+    }
+
+    /// The matches noted once the rounds were past half of those they may run.
+    pub(super) fn turns(&self) -> Vec<&Firing> {
+        let turns = self.turns.iter().filter(|(_, last)| self.notes(**last));
+        turns.map(|(turn, _)| turn).collect()
     }
 
     /// The rules that derived in `round`, and in none after it.
@@ -155,6 +219,15 @@ impl Link {
         }
     }
 
+    /// Whether a change of `read`, which a match of this rule read, can fire
+    /// it: not where it is an effect's circumstance.
+    fn woken_by(&self, read: &Reach) -> bool {
+        match &self.wakes {
+            Wakes::Trigger(trigger) => trigger.minds(read),
+            Wakes::Premises(_) => true,
+        }
+    }
+
     /// Whether what this rule derives can fire `other`.
     fn fires(&self, other: &Link) -> bool {
         let Moves {
@@ -189,46 +262,29 @@ pub(super) struct Broken {
     pub(super) beside: Vec<Entity>,
 }
 
-/// Rules that lead to one another, in the order they were installed, and how
-/// far it is known which of them keep the others firing.
-struct Cycle {
-    rules: Vec<(Installed, Entity)>,
-    /// So many of them, the ones installed first, keep firing one another.
-    turns: usize,
-    /// So many of them don't.
-    settles: usize,
-}
-
-impl Cycle {
-    /// How many of them run next: half of those in question, and where none
-    /// is, those that settle.
-    fn runs(&self) -> usize {
-        match self.found() {
-            true => self.settles,
-            false => self.settles.midpoint(self.turns),
-        }
-    }
-
-    /// Whether the rule to set aside is known.
-    fn found(&self) -> bool {
-        self.settles + 1 == self.turns
-    }
-}
-
-/// The search for the rule of each cycle to set aside. The rounds run from the
-/// start again, and after the one they had not settled in, with a part of each
-/// cycle. A cycle of `n` rules is searched in `log2 n` such runs, and one of a
-/// single rule in none.
-pub(super) struct Search {
-    /// The round after which a part of the rules runs.
-    pub(super) ran: u32,
-    cycles: Vec<Cycle>,
-}
-
-impl Search {
-    /// Search each cycle among `links` that no other feeds, which did not
-    /// settle within `ran` rounds.
-    pub(super) fn of(links: &[Link], ran: u32) -> Self {
+/// The rule to set aside of each cycle that no other feeds: of the matches
+/// `turns`, or of the rules `links` where no match leads back to itself.
+pub(super) fn broken(links: &[Link], turns: &[&Firing]) -> Vec<Broken> {
+    let order = |at: &usize| (&links[*at].installed, &links[*at].rule);
+    let places: BTreeMap<&Entity, usize> = links
+        .iter()
+        .enumerate()
+        .map(|(at, link)| (&link.rule, at))
+        .collect();
+    let turns: Vec<Turn<'_>> = turns
+        .iter()
+        .filter_map(|turn| Some((*places.get(&turn.rule)?, *turn)))
+        .collect();
+    let mut goes: Vec<(usize, Vec<usize>)> = turned(links, &turns)
+        .into_iter()
+        .map(|ring| {
+            let rules: BTreeSet<usize> = ring.iter().map(|(at, _)| *at).collect();
+            let mut rules: Vec<usize> = rules.into_iter().collect();
+            rules.sort_by_key(order);
+            (ends(links, &ring, &rules), rules)
+        })
+        .collect();
+    if goes.is_empty() {
         let fired: Vec<Vec<usize>> = links
             .iter()
             .map(|link| {
@@ -237,64 +293,190 @@ impl Search {
                 fired.map(|(at, _)| at).collect()
             })
             .collect();
-        let cycles = cycles(&fired).into_iter().map(|cycle| {
-            let rule = |at: usize| (links[at].installed.clone(), links[at].rule.clone());
-            let mut rules: Vec<_> = cycle.into_iter().map(rule).collect();
-            rules.sort();
-            Cycle {
-                turns: rules.len(),
-                settles: 0,
-                rules,
-            }
-        });
-        Self {
-            ran,
-            cycles: cycles.collect(),
+        let found = cycles(&fired).into_iter();
+        goes = found
+            .filter_map(|ring| Some((ring.iter().copied().max_by_key(order)?, ring)))
+            .collect();
+    }
+    // One rule may be the one to go of several.
+    let mut broken: BTreeMap<&Entity, (usize, BTreeSet<&Entity>)> = BTreeMap::new();
+    for (last, ring) in goes {
+        let others = ring.iter().filter(|at| **at != last);
+        let (_, beside) = broken
+            .entry(&links[last].rule)
+            .or_insert_with(|| (last, BTreeSet::new()));
+        beside.extend(others.map(|at| &links[*at].rule));
+    }
+    let broken = broken.into_iter().map(|(rule, (last, beside))| Broken {
+        rule: rule.clone(),
+        installed: links[last].installed.clone(),
+        beside: beside.into_iter().cloned().collect(),
+    });
+    broken.collect()
+}
+
+/// A match, with the place of its rule among the links.
+type Turn<'t> = (usize, &'t Firing);
+
+/// Which of `rules`, those of the matches `ring` in the order they were
+/// installed, is to go: the last one without which the others come to rest.
+/// Where no single one is enough, the first that those before it turn with;
+/// and where the matches do not say how they go on, as where a number grows
+/// with each, the last.
+fn ends(links: &[Link], ring: &[Turn<'_>], rules: &[usize]) -> usize {
+    let last = rules[rules.len() - 1];
+    let of = |turns: &dyn Fn(usize) -> bool| {
+        let left = ring.iter().filter(|(at, _)| turns(*at));
+        goes_on(links, left.copied().collect())
+    };
+    if !of(&|_| true) {
+        return last;
+    }
+    let mut enough = rules.iter().rev();
+    if let Some(rule) = enough.find(|rule| !of(&|at| at != **rule)) {
+        return *rule;
+    }
+    let first = (1..=rules.len()).find(|first| of(&|at| rules[..*first].contains(&at)));
+    first.map_or(last, |first| rules[first - 1])
+}
+
+/// What matches do to one cell: how many add each value and take it out, and
+/// how many leave their own there alone.
+#[derive(Default)]
+struct Tally<'t> {
+    adds: HashMap<&'t Value, usize>,
+    takes: HashMap<&'t Value, usize>,
+    replaces: usize,
+    replaces_by: HashMap<&'t Value, usize>,
+}
+
+impl Tally<'_> {
+    /// Whether a match adds `is`, or anything where it is not said.
+    fn adds(&self, is: Option<&Value>) -> bool {
+        match is {
+            Some(is) => self.adds.contains_key(is),
+            None => !self.adds.is_empty(),
         }
     }
 
-    /// Whether `rule` is left out of `round`.
-    pub(super) fn leaves_out(&self, rule: &Entity, round: u32) -> bool {
-        let mut cycles = self.cycles.iter();
-        round > self.ran
-            && cycles.any(|cycle| {
-                let mut out = cycle.rules[cycle.runs()..].iter();
-                out.any(|(_, held)| held == rule)
-            })
-    }
-
-    /// Take what a run showed: the rules that kept firing in it.
-    pub(super) fn note(&mut self, turning: &BTreeSet<Entity>) {
-        for cycle in self.cycles.iter_mut().filter(|cycle| !cycle.found()) {
-            let runs = cycle.runs();
-            let mut ran = cycle.rules[..runs].iter();
-            match ran.any(|(_, rule)| turning.contains(rule)) {
-                true => cycle.turns = runs,
-                false => cycle.settles = runs,
+    /// Whether a match takes `is` out, or anything where it is not said.
+    fn takes(&self, is: Option<&Value>) -> bool {
+        match is {
+            Some(is) => {
+                let own = self.replaces_by.get(is).copied().unwrap_or_default();
+                self.takes.contains_key(is) || self.replaces > own
             }
+            None => !self.takes.is_empty(),
         }
     }
+}
 
-    /// The rule of each cycle to set aside, once that is known of all.
-    pub(super) fn broken(&self) -> Option<Vec<Broken>> {
-        if !self.cycles.iter().all(Cycle::found) {
-            return None;
-        }
-        let broken = self.cycles.iter().map(|cycle| {
-            let (installed, rule) = cycle.rules[cycle.settles].clone();
-            let beside = cycle.rules[..cycle.settles].iter();
-            let mut beside: Vec<Entity> = beside.map(|(_, rule)| rule.clone()).collect();
-            beside.sort();
-            Broken {
-                rule,
-                installed,
-                beside,
+/// Whether some of `turns` keep one another going, once each has fired: all
+/// that one of them takes from another is given again by one of them, and each
+/// is given something anew.
+fn goes_on(links: &[Link], mut turns: Vec<Turn<'_>>) -> bool {
+    // What deductive rules conclude from a change is not followed: a match that
+    // rests on it may go on.
+    let rules: BTreeSet<usize> = turns.iter().map(|(at, _)| *at).collect();
+    let derived: BTreeSet<&Reach> = rules
+        .iter()
+        .flat_map(|at| &links[*at].moves.derived)
+        .collect();
+    loop {
+        let mut cells: HashMap<(&Reach, &Entity), Tally<'_>> = HashMap::new();
+        for moved in turns.iter().flat_map(|(_, turn)| &turn.writes) {
+            let tally = cells.entry((&moved.the, &moved.of)).or_default();
+            if moved.does == Does::Retracts {
+                *tally.takes.entry(&moved.is).or_default() += 1;
+                continue;
             }
-        });
-        let mut broken: Vec<_> = broken.collect();
-        broken.sort_by(|one, other| one.rule.cmp(&other.rule));
-        Some(broken)
+            *tally.adds.entry(&moved.is).or_default() += 1;
+            if moved.does == Does::Replaces {
+                tally.replaces += 1;
+                *tally.replaces_by.entry(&moved.is).or_default() += 1;
+            }
+        }
+        let held = turns.len();
+        let lasts = |(at, turn): &Turn<'_>| {
+            let mut anew = false;
+            for read in &turn.reads {
+                let known = matches!(read.the, Reach::Relation(_))
+                    && (read.is.is_some() || read.unless)
+                    && !derived.iter().any(|reach| read.the.overlaps(reach));
+                let (given, taken) = match &read.of {
+                    Some(of) if known => {
+                        let is = read.is.as_ref();
+                        let tally = cells.get(&(&read.the, of));
+                        let adds = tally.is_some_and(|tally| tally.adds(is));
+                        let takes = tally.is_some_and(|tally| tally.takes(is));
+                        match read.unless {
+                            true => (takes, adds),
+                            false => (adds, takes),
+                        }
+                    }
+                    _ => (true, false),
+                };
+                if taken && !given {
+                    return false;
+                }
+                anew |= given && links[*at].woken_by(&read.the);
+            }
+            anew
+        };
+        let left: Vec<Turn<'_>> = turns.iter().copied().filter(lasts).collect();
+        turns = left;
+        if turns.is_empty() || turns.len() == held {
+            return !turns.is_empty();
+        }
     }
+}
+
+/// The matches of each cycle that `turns` make and no other feeds.
+///
+/// A match leads to another over a relation it changed and the other rests on:
+/// of one entity, or of any where one side does not say which. What deductive
+/// rules conclude from a change is of any.
+fn turned<'t>(links: &[Link], turns: &[Turn<'t>]) -> Vec<Vec<Turn<'t>>> {
+    // The cells read, each a node after the matches, and the matches it leads
+    // to: a change leads over a cell, so as many matches as read one and
+    // change it take no edge for each pair.
+    let mut edges: Vec<Vec<usize>> = vec![Vec::new(); turns.len()];
+    let mut read: BTreeMap<&Reach, BTreeMap<Option<&Entity>, usize>> = BTreeMap::new();
+    for (node, (at, turn)) in turns.iter().enumerate() {
+        let woken = turn.reads.iter();
+        for Rests { the, of, .. } in woken.filter(|read| links[*at].woken_by(&read.the)) {
+            let cells = read.entry(the).or_default();
+            let cell = *cells.entry(of.as_ref()).or_insert_with(|| {
+                edges.push(Vec::new());
+                edges.len() - 1
+            });
+            edges[cell].push(node);
+        }
+    }
+    // Every cell read of a relation, for a change that does not say of what.
+    let mut whole: BTreeMap<&Reach, usize> = BTreeMap::new();
+    for (reach, cells) in &read {
+        whole.insert(reach, edges.len());
+        edges.push(cells.values().copied().collect());
+    }
+    for (node, (at, turn)) in turns.iter().enumerate() {
+        for Moved { the, of, .. } in &turn.writes {
+            for (_, cells) in read.iter().filter(|(read, _)| read.overlaps(the)) {
+                let same = cells.get(&Some(of));
+                let any = cells.get(&None);
+                edges[node].extend(same.into_iter().chain(any));
+            }
+        }
+        for reach in &links[*at].moves.derived {
+            let read = whole.iter().filter(|(read, _)| read.overlaps(reach));
+            edges[node].extend(read.map(|(_, cells)| *cells));
+        }
+    }
+    let matches = |ring: Vec<usize>| {
+        let turns = ring.into_iter().filter_map(|node| turns.get(node));
+        turns.copied().collect()
+    };
+    cycles(&edges).into_iter().map(matches).collect()
 }
 
 /// The nodes that lead back to themselves over `edges`, those that lead to
@@ -374,8 +556,8 @@ pub(super) fn reason(rule: &Entity, beside: &[Entity], rounds: u32) -> String {
     }
     let named: Vec<&str> = beside.iter().map(Entity::as_str).collect();
     format!(
-        "{settles} beside those of {}, and were set aside: of the rules that keep firing \
-         one another it is the one installed last",
+        "{settles} beside those of {}, and were set aside: of the rules without \
+         which the others end it is the one installed last",
         named.join(", ")
     )
 }
@@ -448,39 +630,5 @@ mod tests {
         assert_eq!(rings(&[&[0], &[2], &[1, 3], &[0]]), vec![vec![1, 2]]);
         assert_eq!(rings(&[&[1], &[2], &[]]), Vec::<Vec<usize>>::new());
         assert_eq!(rings(&[&[1], &[2], &[0]]), vec![vec![0, 1, 2]]);
-    }
-
-    /// Of eight rules that lead to one another, the first that the ones before
-    /// it settle without is found in three runs, whichever it is.
-    #[dialog_common::test]
-    fn it_finds_the_first_rule_a_cycle_turns_with() {
-        let rule = |at: usize| -> Entity { format!("rule:{at}").parse().unwrap() };
-        for last in 0..8 {
-            let mut search = Search {
-                ran: 16,
-                cycles: vec![Cycle {
-                    rules: (0..8).map(|at| (Installed::Pending, rule(at))).collect(),
-                    turns: 8,
-                    settles: 0,
-                }],
-            };
-            let mut runs = 0;
-            let broken = loop {
-                if let Some(broken) = search.broken() {
-                    break broken;
-                }
-                runs += 1;
-                assert!((0..8).all(|at| !search.leaves_out(&rule(at), 16)));
-                let ran = (0..8).map(rule).filter(|at| !search.leaves_out(at, 17));
-                let ran: BTreeSet<Entity> = ran.collect();
-                search.note(&match ran.contains(&rule(last)) {
-                    true => ran,
-                    false => BTreeSet::new(),
-                });
-            };
-            assert_eq!(runs, 3);
-            assert_eq!(broken[0].rule, rule(last));
-            assert_eq!(broken[0].beside, (0..last).map(rule).collect::<Vec<_>>());
-        }
     }
 }

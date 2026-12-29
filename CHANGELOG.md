@@ -3255,16 +3255,17 @@ Why: a name is the reader's, and says which of its fields a value is for.
 
 - Nothing stored or synced changes.
 
-### Rules that undo one another come to rest: the one installed last is set aside, on every replica
+### Rules that undo one another come to rest: the same one is set aside on every replica
 
 [#2129](https://github.com/dialog-db/dialog-db/pull/2129), fixes
 [#1363](https://github.com/dialog-db/dialog-db/issues/1363).
 
 Two inductive rules can undo one another: one turns "w" into "v", another "v"
 into "w". A commit ends that by setting a rule aside. Which one now depends
-only on the rules of the cycle and on when each was installed: the last one
-installed goes, and between rules of one revision the one of the greater
-identity.
+on the rules of the cycle and on when each was installed: the last one installed
+goes without which the others come to rest, and between rules of one revision the
+one of the greater identity. It no longer matters which value of the cycle the
+commit starts from.
 
 What this changes for you:
 
@@ -3278,6 +3279,8 @@ What this changes for you:
   reads what a cycle writes, such as one that copies it elsewhere, runs, also
   where it copies it to another entity of the same relation. Before, it could be
   set aside with them, or both rules of a cycle could.
+- Where the same rules have two cycles that share no value, and the values of two
+  replicas lead into one each, each replica sets aside a rule of its own cycle.
 - A commit that installs a rule closing a cycle with a rule already there, and
   whose rounds do not settle, is refused, `CommitError::InductionDivergence`,
   and nothing is written: the rule would be the one set aside. Before, the other

@@ -579,6 +579,13 @@ impl Trigger {
         })
     }
 
+    /// Whether a change of what `read` reaches can fire the effect: it is of
+    /// the trigger, or a guard reads it.
+    pub(super) fn minds(&self, read: &Reach) -> bool {
+        let mut guarded = self.guards.iter().flat_map(|guard| &guard.reaches);
+        self.is_of(read) || guarded.any(|guarded| guarded.overlaps(read))
+    }
+
     /// Whether the effect is evaluated in full: no row seeds a trigger
     /// that changed derivedly, or that a premise reads directly. Nor does
     /// one seed a trigger read in one layer here and another there, as a

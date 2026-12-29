@@ -279,6 +279,71 @@ async fn two_rings_lose_a_rule_each<S: PeerSpace>(
     Ok(())
 }
 
+/// Four rules on two relations, whose rounds pass through every rule or turn
+/// between two alone, by what the page starts from. The rules set aside are
+/// the same from every start: replicas that hold them and write another value
+/// each leave out the same ones.
+async fn every_start_loses_the_same_rules<S: PeerSpace>(
+    session: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    const KIND: &str = "xyz.g/kind";
+    let both = || {
+        json!({ "with": {
+            "it": { "the": TAG, "as": "text:", "cardinality": "one" },
+            "kind": { "the": KIND, "as": "text:", "cardinality": "one" }
+        } })
+    };
+    let of = |concept: Json, it: &str| json!({ "assert": concept, "where": { "this": var("this"), "it": it } });
+    let is = |name: &str, value: &str| json!({ "assert": "==", "where": { "this": var(name), "is": value } });
+    let rule = |head: Json, when: Json| -> Result<InductiveRule> {
+        Ok(serde_json::from_value(
+            json!({ "assert!": head, "when": when }),
+        )?)
+    };
+    let kind = || field(KIND, "text:");
+    let a = turns("a", "b")?;
+    let b = rule(
+        tag(),
+        json!([of(tag(), "b"), of(kind(), "y"), is("it", "a")]),
+    )?;
+    let c = rule(
+        both(),
+        json!([
+            of(tag(), "b"),
+            of(kind(), "x"),
+            is("it", "a"),
+            is("kind", "y")
+        ]),
+    )?;
+    let d = rule(
+        kind(),
+        json!([of(tag(), "b"), of(kind(), "y"), is("it", "x")]),
+    )?;
+    // Without D, A and B turn on, and without B the other three do. Without
+    // C nothing does.
+    for order in [[&a, &b, &c, &d], [&a, &b, &d, &c]] {
+        let aside = BTreeSet::from([c.this()]);
+        for (tagged, kinded) in [("a", "x"), ("b", "x"), ("a", "y"), ("b", "y")] {
+            let repo = test_repo(session, peer).await;
+            let branch = repo.branch("main").open().perform(session).await?;
+            for rule in order {
+                let commit = branch.transaction().assert(rule.clone()).commit();
+                commit.publish().perform(session).await?;
+                branch.refresh(session).await?;
+            }
+            let mut start = Changes::new();
+            for (the, is) in [(TAG, tagged), (KIND, kinded)] {
+                let is = Value::String(is.into());
+                start.associate(the.parse()?, page(1), is, Cardinality::One);
+            }
+            let set_aside = publish(&branch, session, start).await?;
+            assert_eq!(set_aside, aside, "from {tagged}, {kinded}");
+        }
+    }
+    Ok(())
+}
+
 /// The last rule of the ring is refused where it is installed over a page the
 /// two turn on, beside the rule that follows them or not, and the commit
 /// names the rule of the ring. Nothing of it is kept.
@@ -322,6 +387,22 @@ async fn it_keeps_a_rule_that_follows_a_ring_on_a_volatile_branch() -> Result<()
 async fn it_refuses_the_last_rule_of_a_ring_on_a_volatile_branch() -> Result<()> {
     let (session, peer) = test_session_with_peer().await;
     a_ring_is_refused(&session, &peer).await
+}
+
+#[dialog_common::test]
+async fn it_sets_the_same_rules_aside_from_every_start_on_a_volatile_branch() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    every_start_loses_the_same_rules(&session, &peer).await
+}
+
+/// Native only: the filesystem provider is the native one. In the browser
+/// `it_sets_the_same_rules_aside_from_every_start_on_a_volatile_branch` covers it.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_sets_the_same_rules_aside_from_every_start_on_a_filesystem_branch() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+    every_start_loses_the_same_rules(&session, &peer).await
 }
 
 #[dialog_common::test]

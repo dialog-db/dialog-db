@@ -132,7 +132,7 @@ use dormancy::Dormancy;
 use held::HeldClaims;
 use lag::{Arrivals, Install, Turn, arrivals, upgraded};
 pub(crate) use ring::Withdrawn;
-use ring::{Broken, Firings, Link, Moves, Search};
+use ring::{Broken, Does, Firing, Firings, Link, Moved, Moves, Rests};
 use std::fmt::Display;
 use std::iter::once;
 use std::mem::take;
@@ -627,9 +627,6 @@ where
     // The rules whose firing derived something in this run, each with the
     // round it last did: what a cycle that does not settle is made of.
     let mut firings = Firings::default();
-    // Which rule of a cycle that did not settle goes, while the rounds run
-    // again to tell. Boxed, as few commits have one.
-    let mut search: Option<Box<Search>> = None;
     // The rules the commit, or what arrived before it, withdraws.
     let mut gone = Withdrawn::default();
     // What the round before this one read, and how many of its staged
@@ -690,7 +687,7 @@ where
     let mut deferred: Option<Box<Deferred>> = None;
     'rounds: loop {
         let settled = every.stimulus.is_empty() && behind.is_empty();
-        if settled && search.is_none() {
+        if settled {
             // The commit has settled: no match an effect acted on may still
             // hold in the state it leaves, or the effect would act on it
             // again for good.
@@ -810,7 +807,7 @@ where
                 break;
             };
             changes.undo(take(&mut folded));
-            firings.clear(0);
+            firings.clear();
             every = start.every.clone();
             behind = start.behind.clone();
             previous = None;
@@ -824,21 +821,14 @@ where
             continue;
         }
         round += 1;
-        let mut looking = search.iter();
-        if looking.any(|search| round == search.ran + 1) {
-            // From here on a part of the rules runs, and what fires is noted
-            // anew.
-            firings.clear(round - 1);
-        }
-        if settled || round > firings.bound() || rerun {
+        if round > firings.bound() || rerun {
             // What a rule derives never fails the commit that fires it
             // (the rule may be one a peer wrote): a run that does not
             // settle sets aside one rule of each cycle that kept firing by
             // itself, whole, and starts again without them, so what the
             // other rules derive lands and nothing the set-aside rules
-            // derived in any round does. Which rule keeps a cycle going is
-            // found by running again too ([`Search`]). Each search sets aside
-            // at least one more rule, so it ends. Which rule goes is the same
+            // derived in any round does. Each run sets aside at least one
+            // more rule, so it ends. Which rule goes is the same
             // on every replica that holds the cycle ([`ring`]). A rule this
             // commit installs itself is the last installed, and its writer is
             // there to act: it is refused instead.
@@ -847,71 +837,50 @@ where
             };
             if take(&mut rerun) {
                 // Another rule waits, so the rounds go another way.
-                search = None;
                 changes.undo(take(&mut folded));
             } else {
-                let looking = match search.take() {
-                    Some(mut looking) => {
-                        let turning = match settled {
-                            true => BTreeSet::new(),
-                            false => {
-                                let turning = firings.turning().into_iter();
-                                turning.map(|(rule, _)| rule.clone()).collect()
-                            }
-                        };
-                        looking.note(&turning);
-                        looking
-                    }
-                    None => {
-                        // Boxed, so a commit whose rounds settle does not
-                        // carry it.
-                        let links = Box::pin(async {
-                            let overlay = OverlayTriggers::scan(changes);
-                            let turning = firings.turning().into_iter();
-                            let links = turning
-                                .map(|(rule, named)| dispatch.link(rule, named, &overlay, env));
-                            try_join_all(links).await
-                        });
-                        let links: Vec<Link> = links.await?.into_iter().flatten().collect();
-                        Box::new(Search::of(&links, round - 1))
-                    }
-                };
+                let ran = round - 1;
+                // Boxed, so a commit whose rounds settle does not carry it.
+                let links = Box::pin(async {
+                    let overlay = OverlayTriggers::scan(changes);
+                    let turning = firings.turning().into_iter();
+                    let links =
+                        turning.map(|(rule, named)| dispatch.link(rule, named, &overlay, env));
+                    try_join_all(links).await
+                });
+                let links: Vec<Link> = links.await?.into_iter().flatten().collect();
                 changes.undo(take(&mut folded));
-                if let Some(mut broken) = looking.broken() {
-                    let ran = looking.ran;
-                    if broken.is_empty() {
-                        // Nothing says why they go on, so what derived last goes.
-                        let ended = firings.ended_in(ran).into_iter();
-                        broken.extend(ended.map(|rule| Broken {
-                            rule,
-                            installed: Installed::Pending,
-                            beside: Vec::new(),
-                        }));
-                    }
-                    // An upgrade's commit installs no rule in that sense: one it
-                    // moves was the line's before it, whoever wrote it, and is
-                    // set aside as one held is. Refusing would leave every other
-                    // rule of the line unmoved. Nor does saving a rule again that
-                    // is held.
-                    let installing = match reads.restates {
-                        true => BTreeSet::new(),
-                        false => installed_rules(changes),
-                    };
-                    let own = |it: &Broken| {
-                        it.installed == Installed::Pending && installing.contains(&it.rule)
-                    };
-                    if broken.is_empty() || broken.iter().any(own) {
-                        return Err(ring::divergence(ran, broken.into_iter().find(own)));
-                    }
-                    for Broken { rule, beside, .. } in broken {
-                        unsettled_reasons.push((rule.clone(), ring::reason(&rule, &beside, ran)));
-                        unsettled.insert(rule);
-                    }
-                } else {
-                    search = Some(looking);
+                let mut broken = ring::broken(&links, &firings.turns());
+                if broken.is_empty() {
+                    // Nothing says why they go on, so what derived last goes.
+                    let ended = firings.ended_in(ran).into_iter();
+                    broken.extend(ended.map(|rule| Broken {
+                        rule,
+                        installed: Installed::Pending,
+                        beside: Vec::new(),
+                    }));
+                }
+                // An upgrade's commit installs no rule in that sense: one it
+                // moves was the line's before it, whoever wrote it, and is
+                // set aside as one held is. Refusing would leave every other
+                // rule of the line unmoved. Nor does saving a rule again that
+                // is held.
+                let installing = match reads.restates {
+                    true => BTreeSet::new(),
+                    false => installed_rules(changes),
+                };
+                let own = |it: &Broken| {
+                    it.installed == Installed::Pending && installing.contains(&it.rule)
+                };
+                if broken.is_empty() || broken.iter().any(own) {
+                    return Err(ring::divergence(ran, broken.into_iter().find(own)));
+                }
+                for Broken { rule, beside, .. } in broken {
+                    unsettled_reasons.push((rule.clone(), ring::reason(&rule, &beside, ran)));
+                    unsettled.insert(rule);
                 }
             }
-            firings.clear(0);
+            firings.clear();
             every = start.every.clone();
             behind = start.behind.clone();
             previous = None;
@@ -1320,10 +1289,7 @@ where
             }
             let mut woken = Vec::new();
             for (entity, named) in candidates {
-                let mut looking = search.iter();
-                if unsettled.contains(&entity)
-                    || looking.any(|search| search.leaves_out(&entity, round))
-                {
+                if unsettled.contains(&entity) {
                     continue;
                 }
                 let Some(rule) = dispatch.load(&entity, &named, &overlay, env).await? else {
@@ -1545,6 +1511,7 @@ where
                     aside: &mut reasons,
                     leaves: left.get(&entity).map(|(_, leaves)| leaves),
                     acted: Vec::new(),
+                    turned: firings.notes(round).then(Vec::new),
                 };
                 let fired = match (full, &trigger) {
                     (true, None) if round == 1 && apart.contains(&entity) => {
@@ -1631,6 +1598,7 @@ where
                     .await;
                     or_later!('rounds, fired, entity, postponable);
                 }
+                let turned = emits.turned.take();
                 let met = take(&mut emits.acted);
                 if !met.is_empty()
                     && let Some(trigger) = Trigger::of(&rule)
@@ -1645,6 +1613,22 @@ where
                 aside.extend(reasons.into_iter().map(|reason| (entity.clone(), reason)));
                 if !derived.is_empty() || !emitted.is_empty() {
                     firings.note(&entity, round, &named);
+                    if let Some(turned) = turned {
+                        let landed = [&derived, &emitted].into_iter().flat_map(|changes| {
+                            let layered = changes.iter_in().map(|(_, of, the, _)| (of, the));
+                            layered.chain(changes.iter().map(|(of, the, _)| (of, the)))
+                        });
+                        let landed: BTreeSet<_> = landed.collect();
+                        for mut turn in turned {
+                            turn.writes.retain(|moved| match &moved.the {
+                                Reach::Relation(the) => landed.contains(&(&moved.of, the)),
+                                Reach::Domain { .. } => false,
+                            });
+                            if !turn.writes.is_empty() {
+                                firings.turned(round, turn);
+                            }
+                        }
+                    }
                 }
                 if let Some(held) = layers
                     && !held.durable.is_empty()
@@ -3379,6 +3363,9 @@ struct Emits<'e> {
     /// The matches an effect's heads were written for, whether or not they
     /// changed anything.
     acted: Vec<Match>,
+    /// Each match, with all it writes, whether or not that changes anything,
+    /// where they are to be noted ([`Firings::notes`]).
+    turned: Option<Vec<Firing>>,
 }
 
 /// How a firing's matches are judged: against the layers the commit
@@ -3482,6 +3469,7 @@ impl Scratch {
             aside: &mut self.aside,
             leaves: None,
             acted: Vec::new(),
+            turned: None,
         }
     }
 }
@@ -3710,6 +3698,56 @@ fn premise_reach(rule: &InductiveRule) -> PremiseReach {
         }
     }
     reach
+}
+
+/// The facts `matched` rests on: each relation a premise names, with the entity
+/// and the value the match has there.
+fn rests_on(rule: &InductiveRule, matched: &Match) -> Vec<Rests> {
+    use dialog_query::Negation;
+    use dialog_query::rule::statement::direct_reach;
+
+    let value = |term: &Term<Any>| match matched.lookup(term) {
+        Ok(Binding::Present(value)) => Some(value),
+        _ => None,
+    };
+    let entity = |term: &Term<Any>| match value(term) {
+        Some(Value::Entity(entity)) => Some(entity),
+        _ => None,
+    };
+    let mut facts = Vec::new();
+    for premise in &rule.analysis().premises {
+        let (proposition, unless) = match premise {
+            Premise::Assert(proposition) => (proposition, false),
+            Premise::Unless(Negation(proposition)) => (proposition, true),
+        };
+        if let Proposition::Concept(query) = proposition {
+            let of = query.terms.get("this").and_then(entity);
+            for (name, field) in query.predicate.with().iter() {
+                facts.push(Rests {
+                    the: Reach::of(field.descriptor().the()),
+                    of: of.clone(),
+                    is: query.terms.get(name).and_then(value),
+                    unless,
+                });
+            }
+        } else if let Some(the) = direct_reach(proposition) {
+            let (of, is) = match proposition {
+                Proposition::Attribute(query) => {
+                    (entity(&Term::from(query.of())), value(query.is()))
+                }
+                // One that found nothing rests on that.
+                Proposition::OptionalAttribute(query) => (entity(&Term::from(query.of())), None),
+                _ => (None, None),
+            };
+            facts.push(Rests {
+                the,
+                of,
+                is,
+                unless,
+            });
+        }
+    }
+    facts
 }
 
 /// What a rule's premises read, as [`premise_reach`] splits it.
@@ -4204,6 +4242,27 @@ async fn emit_matches<'a>(
     let heads = written_heads(rule, &matches);
     if !rule.fires_on().is_empty() {
         emits.acted.extend(matches.iter().cloned());
+    }
+    if let Some(turned) = &mut emits.turned {
+        let written = matches.iter().zip(&heads);
+        turned.extend(written.filter_map(|(matched, head)| {
+            let cells = head.as_ref().ok()?.iter();
+            let writes = cells.map(|(polarity, of, the, is, cardinality, ..)| Moved {
+                the: Reach::Relation(the.clone()),
+                of: of.clone(),
+                is: is.clone(),
+                does: match (polarity, cardinality) {
+                    (Polarity::Retract, _) => Does::Retracts,
+                    (Polarity::Assert, Cardinality::One) => Does::Replaces,
+                    (Polarity::Assert, Cardinality::Many) => Does::Adds,
+                },
+            });
+            Some(Firing {
+                rule: emits.rule.clone(),
+                reads: rests_on(rule, matched),
+                writes: writes.collect(),
+            })
+        }));
     }
 
     // A seeded rule is evaluated once per stimulus row a premise names,
@@ -4892,6 +4951,7 @@ mod oracle {
                 aside: &mut aside,
                 leaves: emits.leaves,
                 acted: Vec::new(),
+                turned: None,
             };
             emit_matches(rule, transient_head, per_row, view, &mut expected).await?;
         }

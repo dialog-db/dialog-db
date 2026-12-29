@@ -13,6 +13,8 @@ use dialog_query::{Any, Statement};
 use futures_util::TryStreamExt as _;
 use serde_json::{Value as Json, json};
 
+use std::slice::from_ref;
+
 use super::*;
 use crate::placement::session_layer;
 use crate::rules::error::set_aside_attr;
@@ -342,6 +344,88 @@ async fn settles<S: PeerSpace>(
         }
     }
     Ok(())
+}
+
+/// Four rules on a tag and a kind that turn from any value of the two, and
+/// come to rest from every one without the third alone.
+fn four() -> Result<[InductiveRule; 4]> {
+    let of = |the: &str, it: &str| json!({ "assert": field(the), "where": { "this": var("this"), "it": it } });
+    let is = |name: &str, value: &str| json!({ "assert": "==", "where": { "this": var(name), "is": value } });
+    let both = json!({ "with": {
+        "it": { "the": TAG, "as": "text:", "cardinality": "one" },
+        "kind": { "the": KIND, "as": "text:", "cardinality": "one" }
+    } });
+    let rule = |head: Json, when: Json| -> Result<InductiveRule> {
+        Ok(serde_json::from_value(
+            json!({ "assert!": head, "when": when }),
+        )?)
+    };
+    Ok([
+        turns("a", "b")?,
+        rule(
+            field(TAG),
+            json!([of(TAG, "b"), of(KIND, "y"), is("it", "a")]),
+        )?,
+        rule(
+            both,
+            json!([of(TAG, "b"), of(KIND, "x"), is("it", "a"), is("kind", "y")]),
+        )?,
+        rule(
+            field(KIND),
+            json!([of(TAG, "b"), of(KIND, "y"), is("it", "x")]),
+        )?,
+    ])
+}
+
+/// Each replica installs two of the four rules, and has the others by a sync.
+/// Then each writes another value, which leads into the cycle at another
+/// place, before it hears of the other's. Each sets aside the same rule by
+/// itself, and syncing comes to rest with no other set aside.
+async fn starts_apart<S: PeerSpace>(replicas: Vec<Apart<S>>, starts: [[&str; 2]; 2]) -> Result<()> {
+    let (a, b) = pair(replicas);
+    let case = format!("{starts:?}");
+    let [one, two, three, four] = four()?;
+    b.commit(rules(&[two])).await?;
+    b.commit(rules(&[four])).await?;
+    a.commit(rules(&[one])).await?;
+    a.commit(rules(from_ref(&three))).await?;
+    for replica in [&a, &b, &a] {
+        replica.sync(Download::QueriedRanges).await?;
+    }
+    let goes = BTreeSet::from([three.this()]);
+    for (replica, start) in [&a, &b].into_iter().zip(starts) {
+        let mut changes = Changes::new();
+        for (the, is) in [TAG, KIND].into_iter().zip(start) {
+            let is = Value::String(is.into());
+            changes.associate(the.parse()?, "doc:1".parse()?, is, Cardinality::One);
+        }
+        replica.commit(changes).await?;
+        assert_eq!(replica.aside(), goes, "{case}: {}", replica.name);
+    }
+    rests(&a, &b, &case).await?;
+    for replica in [&a, &b] {
+        let said = replica.aside();
+        assert!(said.is_subset(&goes), "{case}: {}: {said:?}", replica.name);
+    }
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_sets_one_rule_aside_on_replicas_that_start_apart() -> Result<()> {
+    let starts = [["a", "x"], ["b", "x"], ["a", "y"], ["b", "y"]];
+    for (at, one) in starts.into_iter().enumerate() {
+        for (beside, two) in starts.into_iter().enumerate() {
+            let seed = Seed::new(1440 + 4 * at as u64 + beside as u64);
+            let _entropy = seed.entropy();
+            let replicas = apart(&seed, volatile_peers(&seed, 2).await).await?;
+            starts_apart(replicas, [one, two]).await?;
+        }
+    }
+    let seed = Seed::new(1460);
+    let _entropy = seed.entropy();
+    let root = tempfile::tempdir()?;
+    let peers = filesystem_peers(&seed, 2, root.path()).await?;
+    starts_apart(apart(&seed, peers).await?, [starts[0], starts[2]]).await
 }
 
 /// One more than what `from` holds, while that is under `bound`, in `to`.
