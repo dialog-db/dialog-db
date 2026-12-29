@@ -49,7 +49,7 @@ use crate::Error;
 use crate::pattern::rest_of;
 use crate::primitive::{LIST, listed};
 use crate::syntax::{Syntax, unwritten};
-use crate::view::shape::spread::is_rows;
+use crate::view::shape::spread::{Gather, is_rows, said};
 
 /// The refusal of each of `premises`, all that must hold together, that
 /// reads what may be missing as if it never were, with its place among them.
@@ -249,17 +249,35 @@ fn marked(value: &Syntax) -> String {
     super::apply("option", vec![value.clone()]).to_string()
 }
 
-/// The refusal of `form` for each member of a record and each part of a list in
-/// `written`, the value it holds, that says in a plain variable what is one of
-/// `missing`, also where the record or list is what a `distinct` or a pick is
-/// of, or a row after the dots. `kind` is what the value is typed.
+/// The refusal of `form` for each place in `written`, the value it holds, that
+/// says in a plain variable what is one of `missing`: a member of a record,
+/// also of one inside another, what a `count`, a `distinct` or a pick is of,
+/// and a row after the dots with its key. `kind` is what the value is typed.
 fn omitted(form: &Syntax, written: &Syntax, kind: Option<&Type>, missing: &Missing) -> Vec<Error> {
     let mut refused = Vec::new();
     match (Folded::of(written), written) {
-        // The member a record is picked by is there in the one that is picked.
         (Some(folded), _) => {
-            let ranked = folded.by.and_then(plain).filter(|_| folded.picks);
-            refused.extend(omitted(form, folded.of, None, &missing.without(ranked)));
+            let marked = folded.marked(&|name| missing.has(name));
+            let written = folded.said(folded.tree);
+            for (of, place) in [(Some(folded.of), Place::Of), (folded.by, Place::By)] {
+                let Some(of) = of else { continue };
+                match missing.held(of) {
+                    Some(name) => refused.push(missing.refused(form, of, name, None, |_| {
+                        match (place, folded.how) {
+                            (Place::By, How::Row) => (written.clone(), Way::Key),
+                            _ => (written.clone(), Way::Passed(folded.said(&marked))),
+                        }
+                    })),
+                    None if place == Place::Of => {
+                        let ranked = folded.by.and_then(|by| plain(option(by).unwrap_or(by)));
+                        // The member a record is picked by is asked as what
+                        // it is picked by.
+                        let rest = missing.without(ranked.filter(|_| folded.how == How::Pick));
+                        refused.extend(omitted(form, of, None, &rest));
+                    }
+                    None => {}
+                }
+            }
         }
         (None, Syntax::Map(entries)) => {
             let members = match kind {
@@ -449,34 +467,137 @@ impl Missing {
     }
 }
 
+/// Which part of a fold a variable is.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Place {
+    /// What it is of.
+    Of,
+    /// What it goes by.
+    By,
+}
+
+/// What a fold does with the rows it is over.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum How {
+    /// `(count ?x)` or `(distinct ?x)`.
+    Gather,
+    /// `(max ?x)`, `(max ?t :by ?x)` or a `min` of either.
+    Pick,
+    /// `... (distinct ?x)`, `... {?at ?x}` or `(list ?x :by ?at)`.
+    Row,
+}
+
 /// A value made of many rows, taken apart.
 struct Folded<'a> {
+    tree: &'a Syntax,
+    how: How,
     of: &'a Syntax,
     by: Option<&'a Syntax>,
-    /// Whether it is one of them, a `max` or a `min`.
-    picks: bool,
 }
 
 impl<'a> Folded<'a> {
     fn of(tree: &'a Syntax) -> Option<Self> {
+        let made = |how, of, by| Some(Folded { tree, how, of, by });
         if is_rows(tree) {
+            let how = Gather::of(tree).map_or(How::Row, |_| How::Gather);
             let items = &tree.operand()?.items;
-            return Some(Folded {
-                of: items.first()?,
-                by: items.get(1),
-                picks: false,
-            });
+            return made(how, items.first()?, items.get(1));
         }
-        let word = tree.applies()?;
-        let picks = matches!(word, "max" | "min");
-        if !picks && !matches!(word, "count" | "distinct" | LIST) {
-            return None;
-        }
-        let (of, by) = match listed(tree) {
-            Some((of, by)) => (of, Some(by)),
-            None => (wrapped(tree, word)?, None),
+        let how = match tree.applies()? {
+            "count" | "distinct" => How::Gather,
+            "max" | "min" => How::Pick,
+            LIST => How::Row,
+            _ => return None,
         };
-        Some(Folded { of, by, picks })
+        match listed(tree) {
+            Some((of, by)) => made(how, of, Some(by)),
+            None => made(how, wrapped(tree, tree.applies()?)?, None),
+        }
+    }
+
+    /// The fold with the mark on each part of it that is a variable `may`
+    /// says of.
+    fn marked(&self, may: &dyn Fn(&str) -> bool) -> Syntax {
+        self.with(&|part| match plain(part) {
+            Some(name) if may(name) => super::apply("option", vec![part.clone()]),
+            _ => part.clone(),
+        })
+    }
+
+    /// `tree`, this fold or one made of it, as an author writes it: where a
+    /// record is picked by a member of it, that member, `:amount (max ?a)`.
+    fn said(&self, tree: &Syntax) -> String {
+        let picked = |by: &Syntax| {
+            let Syntax::Map(entries) = self.of else {
+                return None;
+            };
+            let (key, _) = entries.iter().find(|(_, value)| Some(value) == self.by)?;
+            let pick = super::apply(tree.applies()?, vec![by.clone()]);
+            Some(format!(":{} {pick}", member(key)?))
+        };
+        let by = listed(tree).filter(|_| self.how == How::Pick);
+        by.and_then(|(_, by)| picked(by))
+            .unwrap_or_else(|| said(tree))
+    }
+
+    /// The fold with what it is of and what it goes by each as `part` gives it.
+    fn with(&self, part: &dyn Fn(&Syntax) -> Syntax) -> Syntax {
+        let mut tree = self.tree.clone();
+        if let Syntax::Application(_, operand) = &mut tree {
+            let by = operand.items.len() - 1;
+            operand.items[0] = part(&operand.items[0]);
+            if self.by.is_some() {
+                operand.items[by] = part(&operand.items[by]);
+            }
+        }
+        tree
+    }
+}
+
+/// `written`, what a rule concludes, with each mark on what a fold is of taken
+/// away: a fold is over the values there are, and passes over a row with none.
+/// A pick is of the rows that have what it goes by, so `there` is given each
+/// variable that has to have a value.
+fn passed(written: &Syntax, there: &mut BTreeSet<String>) -> Syntax {
+    if is_data(written) {
+        return written.clone();
+    }
+    if let Some(folded) = Folded::of(written) {
+        if folded.how == How::Pick {
+            let parts = [Some(folded.of), folded.by].into_iter().flatten();
+            let marked = parts.filter_map(option).filter_map(plain);
+            there.extend(marked.map(str::to_string));
+        }
+        let ranked = folded.by.and_then(option).and_then(plain);
+        let ranked = ranked.filter(|_| folded.how == How::Pick);
+        let inner = std::cell::RefCell::new(there);
+        return folded.with(&|part| match (option(part), part) {
+            (Some(held), _) if plain(held).is_some() => held.clone(),
+            // The member that a record is picked by is there as well.
+            (_, Syntax::Map(entries)) => {
+                let entries = entries.iter().map(|(key, value)| {
+                    let value = match option(value) {
+                        Some(held) if ranked.is_some() && plain(held) == ranked => held.clone(),
+                        _ => passed(value, &mut inner.borrow_mut()),
+                    };
+                    (key.clone(), value)
+                });
+                Syntax::Map(entries.collect())
+            }
+            _ => passed(part, &mut inner.borrow_mut()),
+        });
+    }
+    match written {
+        Syntax::Map(entries) => Syntax::Map(
+            entries
+                .iter()
+                .map(|(key, value)| (key.clone(), passed(value, there)))
+                .collect(),
+        ),
+        Syntax::Tuple(items) => {
+            Syntax::Tuple(items.iter().map(|item| passed(item, there)).collect())
+        }
+        _ => written.clone(),
     }
 }
 
@@ -496,9 +617,6 @@ fn present_in(premise: &Syntax, there: &BTreeSet<String>) -> Syntax {
                 .map(|(key, value)| (key.clone(), present_in(value, there)))
                 .collect(),
         ),
-        Syntax::Tuple(items) => {
-            Syntax::Tuple(items.iter().map(|item| present_in(item, there)).collect())
-        }
         Syntax::Application(operator, operand) => {
             let mut operand = operand.clone();
             let parts = operand.items.iter_mut().chain(operand.terms.values_mut());
@@ -765,7 +883,7 @@ pub(crate) fn present(core: &Core) -> Core {
     // Where every fact a rule concludes, writes or retracts is of one variable
     // that may be missing, there is nothing to do without it: it is read as
     // one that is there.
-    let there = sole(&core);
+    let mut there = sole(&core);
     if !there.is_empty() {
         for fact in core.assert.iter_mut().chain(&mut core.retract) {
             if let Syntax::Application(_, operand) = &mut fact.form {
@@ -784,6 +902,15 @@ pub(crate) fn present(core: &Core) -> Core {
                     .items
                     .iter_mut()
                     .for_each(|item| *item = plain(item));
+            }
+        }
+    } else {
+        // Each fold is over what there is.
+        for written in &mut core.assert {
+            if let Syntax::Application(_, operand) = &mut written.form {
+                for item in &mut operand.items {
+                    *item = passed(item, &mut there);
+                }
             }
         }
     }
@@ -863,11 +990,15 @@ pub enum Way {
     /// The member of a record, with what would type it otherwise, `(option
     /// text)`, where it has to be there.
     Member(Option<String>),
+    /// The fold with its mark, `(count (option ?nick))`.
+    Passed(String),
     /// The whole of what a rule concludes, writes or retracts, by that word,
     /// with its mark.
     Whole(&'static str, String),
     /// The list with the mark on its last part, `[?name (option ?nick)]`.
     Last(String),
+    /// The key of a row, which has no mark.
+    Key,
     /// No way but to keep the rows that have it: the concept needs it.
     Kept,
 }
@@ -909,6 +1040,11 @@ impl std::fmt::Display for Omitted {
                     "declare {written} as `{optional}` and write `{written} (option {value})`"
                 )
             }
+            Way::Passed(marked) => write!(
+                f,
+                "`{written}` takes {variable} as if it always had a value, and only an \
+                 `(option …)` reads it: write `{marked}`, which passes over what has none{or}"
+            ),
             Way::Whole(done, marked) => write!(
                 f,
                 "{form} is {done} as if {variable} always had a value, and only an `(option …)` \
@@ -918,6 +1054,12 @@ impl std::fmt::Display for Omitted {
                 f,
                 "`{written}` holds {variable} as if it always had a value, and only an `(option \
                  …)` reads it: write `{marked}`, which ends before it where there is none{or}"
+            ),
+            Way::Key => write!(
+                f,
+                "`{written}` orders its rows by {variable}, which may have no value, since only \
+                 an `(option …)` reads it: give each row a key by `({{:source {variable} \
+                 :fallback …}} coalesce ?key)`{or}"
             ),
             Way::Kept => write!(
                 f,

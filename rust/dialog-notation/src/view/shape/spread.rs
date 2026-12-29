@@ -131,8 +131,14 @@ impl Gather {
             Syntax::Reference(word) if word == "count" => Gather::Count,
             _ => return None,
         };
-        match (operand.items.as_slice(), operand.terms.is_empty()) {
-            ([Syntax::Variable(_)], true) => Some(Syntax::Application(
+        // One that may be missing, `(count (option ?x))`, is passed over where
+        // it is ([`crate::phase::optional`]).
+        let [of] = operand.items.as_slice() else {
+            return None;
+        };
+        let of = crate::phase::option(of).unwrap_or(of);
+        match (of, operand.terms.is_empty()) {
+            (Syntax::Variable(_), true) => Some(Syntax::Application(
                 Box::new(Syntax::Reference(gather.operator().into())),
                 operand.clone(),
             )),
