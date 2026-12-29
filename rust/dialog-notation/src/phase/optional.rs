@@ -105,6 +105,10 @@ pub(crate) fn used(
             continue;
         }
         let source = coalesced(premise);
+        // A source `(text ?x)` is no term, and is refused as that.
+        if source.is_some_and(|source| written_type(source).is_some()) {
+            continue;
+        }
         let mut plainly = Vec::new();
         plain_in(premise, &mut plainly);
         plainly.sort();
