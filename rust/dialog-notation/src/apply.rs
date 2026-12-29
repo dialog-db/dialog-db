@@ -627,7 +627,7 @@ async fn staged<T: Stage + Read<E>, E: Reader>(
         }
         transaction
     };
-    let mut left: Vec<Diagnostic> = Vec::new();
+    let mut left: Vec<Diagnostic> = standing.competing;
     for (step, at) in checked.steps.iter().zip(&checked.step_forms) {
         transaction = claim(transaction, *at, &mut forms);
         let mut did = Vec::new();
@@ -782,15 +782,25 @@ async fn staged<T: Stage + Read<E>, E: Reader>(
                 if !bodied && !found.iter().any(|claim| finding.contains(claim.the())) {
                     found.clear();
                 }
-                // A body that is no rule of the entity, a peer's, is found by
-                // nothing and reported. It goes whole. One of a newer release
-                // is a definition this one cannot read, out of force already.
-                let known = |claim| is_rule(rule, claim) || is_newer(claim);
-                if bodied && found.is_empty() && !facts.iter().any(known) {
+                // A body that is no rule of the entity, a peer's, is reported
+                // whatever is stored beside it, so it goes with the index. Where
+                // the entity holds no other, all a rule is stored as goes, and
+                // what was said of the entity stays: it may be more than a rule.
+                // One of a newer release is a definition this one cannot read,
+                // out of force already.
+                let known =
+                    |claim: &dialog_query::Claim| is_rule(rule, claim) || is_newer(rule, claim);
+                let (own, none): (Vec<_>, Vec<_>) = facts
+                    .iter()
+                    .filter(|claim| *claim.the() == body)
+                    .partition(|claim| known(claim));
+                if own.is_empty() && !none.is_empty() {
                     let stored = |claim: &&dialog_query::Claim| {
                         claim.the().to_string().starts_with(RULE_FACTS)
                     };
-                    found.extend(facts.iter().filter(stored));
+                    found = facts.iter().filter(stored).collect();
+                } else {
+                    found.extend(none);
                 }
                 // A view the document writes anew took its place, and what it
                 // was stored as went with it.
@@ -883,10 +893,18 @@ fn goes_with_rule(the: &str) -> bool {
         || the.starts_with(dialog_corpus::tree::META)
 }
 
-/// Whether `claim` is a body of a format a newer release writes.
-fn is_newer(claim: &dialog_query::Claim) -> bool {
+/// Whether `claim` is a body a newer release writes under `entity`: of a later
+/// format, or a definition of a later version.
+fn is_newer(entity: &Entity, claim: &dialog_query::Claim) -> bool {
+    use dialog_query::definition::{NamedDefinition, NamedError};
     use dialog_query::rule::body::{FORMAT, format_of};
-    matches!(&claim.is, Value::Bytes(body) if format_of(body).is_some_and(|of| of > FORMAT))
+    match &claim.is {
+        Value::Bytes(body) => format_of(body).is_some_and(|of| of > FORMAT),
+        body => matches!(
+            NamedDefinition::read(entity, body),
+            Err(NamedError::Newer { .. })
+        ),
+    }
 }
 
 /// Whether `claim` is the body of the rule `entity`.

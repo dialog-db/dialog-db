@@ -17,16 +17,19 @@
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::Result;
-use dialog_corpus::{Changes, Entity, Statement as _};
+use dialog_corpus::{
+    Cardinality, Changes, Composite, Entity, MAX_DEPTH, Statement as _, Update as _, Value,
+};
 use dialog_notation::apply::Writer;
 use dialog_notation::compiler::check;
 use dialog_notation::store::Read;
+use dialog_notation::view::shape::Subscription;
 use dialog_notation::{Analyzer, ApplyError, LeftOut, Segment, Severity, Step, apply};
 use dialog_peer::helpers::{test_repo, test_session_with_peer};
 use dialog_peer::{Peer, Session};
 use dialog_query::concept::descriptor::ConceptDescriptor;
 use dialog_query::concept::query::ConceptQuery;
-use dialog_query::rule::DeductiveRuleDescriptor;
+use dialog_query::rule::{DeduceDescriptor, DeductiveRuleDescriptor};
 use dialog_query::{Parameters, Term, the};
 use dialog_repository::Branch;
 use dialog_storage::provider::storage::VolatileSpace;
@@ -237,6 +240,76 @@ async fn it_says_the_layer_of_a_rule_left_out_as_its_author_wrote_it() -> Result
     Ok(())
 }
 
+/// A rule of a peer that puts what `xyz.test/held` holds in a list, and one
+/// value held that already nests as deep as a value may: the read answers
+/// the other row, and says at its form which rule left a row out, and why.
+#[dialog_common::test]
+async fn it_says_which_rule_left_a_row_out_for_a_value_too_deep() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    let repo = test_repo(&session, &peer).await;
+    let branch = repo.branch("main").open().perform(&session).await?;
+    let held = json!({ "?": { "name": "held" } });
+    let listing: DeduceDescriptor = serde_json::from_value(json!({
+        "deduce": [{
+            "attribute": { "the": "xyz.test/listed", "cardinality": "many" },
+            "of": { "?": { "name": "this" } },
+            "is": { "match": { "list": [held.clone()] } }
+        }],
+        "when": [{
+            "assert": { "the": { "symbol:": "xyz.test/held" }, "cardinality": "many" },
+            "where": { "of": { "?": { "name": "this" } }, "is": held }
+        }]
+    }))?;
+    let listing = listing.compile()?;
+    let rule = listing.this();
+    let mut changes = Changes::new();
+    listing.assert(&mut changes);
+    let mut deep = Value::String("core".into());
+    for _ in 0..MAX_DEPTH {
+        deep = Value::Composite(Composite::list([deep])?);
+    }
+    for (of, is) in [("id:alice", deep), ("id:bob", Value::String("flat".into()))] {
+        changes.associate("xyz.test/held".parse()?, of.parse()?, is, Cardinality::Many);
+    }
+    dialog_repository::arrive(&branch, &session, changes).await?;
+    branch.refresh(&session).await?;
+
+    let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
+    let text =
+        "(concept :test/listed :the xyz.test/listed :as any)\n(select (?x :test/listed* ?p))";
+    let checked = check(&analyzer, text);
+    assert!(
+        checked.refusals().next().is_none(),
+        "{:?}",
+        checked.diagnostics()
+    );
+    let applied = apply(&mut analyzer, &branch, &checked, &session).await?;
+    let [asked] = applied.answers.forms.as_slice() else {
+        anyhow::bail!("one select answers: {:?}", applied.answers.forms);
+    };
+    let rows = asked.answered.as_ref().expect("rows");
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    let warnings: Vec<_> = applied
+        .answers
+        .diagnostics
+        .iter()
+        .filter(|diagnostic| diagnostic.left_out.is_some())
+        .collect();
+    let [warning] = warnings.as_slice() else {
+        anyhow::bail!("one warning: {warnings:?}");
+    };
+    assert_eq!(warning.severity(), Severity::Warning);
+    assert!(warning.refusal.is_none());
+    assert!(matches!(warning.path.first(), Some(Segment::Item(1))));
+    assert!(
+        warning.message.contains(&rule.to_string())
+            && warning.message.contains("nested deeper than 128"),
+        "{}",
+        warning.message
+    );
+    Ok(())
+}
+
 /// T4. A document with a refusal applies nothing, the read that reaches
 /// the left-out rule and the write beside it alike.
 #[dialog_common::test]
@@ -331,14 +404,6 @@ async fn reports_what_a_subscription_left_out<E: Writer>(branch: Branch, session
         "{:?}",
         checked.diagnostics()
     );
-    assert!(
-        checked
-            .steps()
-            .iter()
-            .any(|step| matches!(step, Step::Subscribed(_))),
-        "its subscription answers the select: {:?}",
-        checked.steps()
-    );
     let applied = apply(&mut analyzer, &branch, &checked, &session).await?;
     let [unreached, asked] = applied.answers.forms.as_slice() else {
         anyhow::bail!("each select answers: {:?}", applied.answers.forms);
@@ -411,24 +476,28 @@ async fn reports_what_a_live_select_left_out<E: Writer>(branch: Branch, session:
     );
     apply(&mut analyzer, &branch, &checked, &session).await?;
     let live: dialog_notation::live::Live = (&branch).into();
-    let mut watched = Vec::new();
-    let mut standing = None;
+    let watched = Subscription::edits(&analyzer, &checked)?;
+    let mut watched = watched
+        .iter()
+        .map(|subscription| live.watch(subscription))
+        .collect::<Result<Vec<_>, _>>()?;
+    // What a select of a value a rule builds answers is kept as any other is.
+    let mut standing = Vec::new();
     for step in checked.steps() {
-        match step {
-            Step::Subscribed(subscription) => watched.push(live.watch(subscription)?),
-            Step::Query(query) => standing = Some(live.standing(&**query)?),
-            _ => {}
+        if let Step::Query(query) = step {
+            standing.push(live.standing(&**query)?);
         }
     }
     let [unreached, reached] = watched.as_mut_slice() else {
         anyhow::bail!("each shaped select is watched");
     };
-    let Some(mut standing) = standing else {
-        anyhow::bail!("the plain select is kept");
+    let [_, built, standing] = standing.as_mut_slice() else {
+        anyhow::bail!("each select is kept");
     };
     let mut said = async |round: &str, left: bool| -> Result<()> {
         unreached.poll(&session).await?;
         reached.poll(&session).await?;
+        built.poll(&session).await?;
         standing.poll(&session).await?;
         assert!(
             unreached.left_out().is_empty(),
@@ -437,6 +506,7 @@ async fn reports_what_a_live_select_left_out<E: Writer>(branch: Branch, session:
         );
         for (what, left_out) in [
             ("levels", reached.left_out()),
+            ("select of what a rule builds", built.left_out()),
             ("select", standing.left_out()),
         ] {
             assert_eq!(
