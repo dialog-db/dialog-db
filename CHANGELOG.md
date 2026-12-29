@@ -43,8 +43,10 @@ What this changes for you:
 - A pull that merges a head which descends from a revision record of a later
   format, or of a writer whose kind of key this release does not know, fails with
   `DialogCorpusError::OtherRelease`. Following such a head goes on.
-- A pull that only follows an upstream checks nothing and reads nothing more. The
-  first merge after it checks what the followed head claims.
+- A pull that only follows an upstream checks nothing. It takes no round trip more,
+  and reads at most one path of blocks more, beside the others, where the context of
+  its own head is not in memory. The first merge after it checks what the followed
+  head claims.
 - Every replica that merges has to have this. One of an older release still
   believes such a claim, and can still take the commits from the remote.
 - What this replica retracted stays retracted when the claim it saw the retracted
