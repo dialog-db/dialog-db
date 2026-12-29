@@ -160,6 +160,11 @@ async fn it_waits_for_nothing_after_a_sync() -> Result<()> {
 async fn it_leaves_where_the_layers_stand_to_the_look() -> Result<()> {
     for count in [1, 2, 12, 40] {
         for pulled in [Download::Everything, Download::MinimalRanges] {
+            // The block of the primary that its own walk reads.
+            let walked: &[usize] = match pulled {
+                Download::Everything => &[],
+                _ => &[1],
+            };
             let label = format!("{count} layers, {pulled:?}");
             let seed = Seed::new(1_739_200 + count as u64);
             let _entropy = seed.entropy();
@@ -189,11 +194,6 @@ async fn it_leaves_where_the_layers_stand_to_the_look() -> Result<()> {
             let (found, look) = env.rounds(Order::Together, subscription.check(&env)).await;
             assert!(!found?, "{label}");
             assert_eq!(subscription.recomputes(), evaluated, "{label}");
-            // The block of the primary that its own walk reads.
-            let walked: &[usize] = match pulled {
-                Download::Everything => &[],
-                _ => &[1],
-            };
             assert_eq!(poll, walked, "{label}: the poll");
             assert!(look.is_empty(), "{label}: the look after it: {look:?}");
         }
