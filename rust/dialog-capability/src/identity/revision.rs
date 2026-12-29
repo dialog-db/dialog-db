@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::Did;
 
-use super::{Entity, Fields, MINTS};
+use super::{Entity, Fields, MINTS, READS_UP_TO};
 use crate::history::{
     Context, Edition, HistoryError, Origin, Version, Watermark, ed25519_key_of,
     verify_issuer_signature,
@@ -469,7 +469,10 @@ impl Revision {
         let error = match serde_ipld_dagcbor::from_slice::<Self>(bytes) {
             Ok(head) => match head.verify() {
                 Ok(()) => return Ok(head),
-                Err(error) => error,
+                Err(error) => match head.with_lost_format() {
+                    Some(head) => return Ok(head),
+                    None => error,
+                },
             },
             Err(error) => {
                 HistoryError::InvalidReference(format!("the head does not decode: {error}"))
@@ -479,6 +482,21 @@ impl Revision {
             return Err(error);
         }
         Err(written_by_another_release(bytes).unwrap_or(error))
+    }
+
+    /// This head with the format fields its issuer signed, when it carries none
+    /// and its signature holds only with them. The signature covers the fields,
+    /// so what is answered is what the issuer minted, and nothing else is.
+    fn with_lost_format(&self) -> Option<Self> {
+        if !self.format.is_empty() {
+            return None;
+        }
+        (1..=READS_UP_TO)
+            .map(|level| Self {
+                format: Fields::at_level(level),
+                ..self.clone()
+            })
+            .find(|head| head.verify().is_ok())
     }
 
     /// Verify that the signature is the issuer's Ed25519 signature over
@@ -724,6 +742,60 @@ mod tests {
         decoded
             .verify()
             .expect("the decoded head still carries a valid signature");
+    }
+
+    /// 0.5.0 leaves the format fields out of a head it copies to a remote. Such
+    /// a head is read as the one its issuer signed, and nothing else is.
+    #[test]
+    fn it_reads_a_head_whose_format_was_left_out() {
+        let read = |head: &Revision| Revision::read(&serde_ipld_dagcbor::to_vec(head).unwrap());
+        let stripped = |head: &Revision| Revision {
+            format: Fields::default(),
+            ..head.clone()
+        };
+        for level in 0..=READS_UP_TO {
+            let head = signed_head(&key(1), |head| head.format = Fields::at_level(level));
+            assert_eq!(read(&stripped(&head)).unwrap(), head, "level {level}");
+        }
+
+        let sent = stripped(&signed_head(&key(1), |_| {}));
+        let edits: [(&str, fn(&mut Revision)); 7] = [
+            ("tree", |head| head.tree = TreeReference::from([8; 32])),
+            ("edition", |head| head.edition = head.edition.successor()),
+            ("branch", |head| {
+                head.branch = "branch:other".parse().unwrap()
+            }),
+            ("issuer", |head| head.issuer = did_of(&key(2))),
+            ("context", |head| head.context = None),
+            ("region", |head| head.region = true),
+            ("another level", |head| {
+                head.format = Fields::at_level(READS_UP_TO)
+            }),
+        ];
+        for (what, edit) in edits {
+            let mut forged = sent.clone();
+            edit(&mut forged);
+            assert!(
+                matches!(read(&forged), Err(HistoryError::InvalidSignature(_))),
+                "{what}"
+            );
+        }
+        for bit in 0..512 {
+            let mut forged = sent.clone();
+            forged.signature[bit / 8] ^= 1 << (bit % 8);
+            assert!(read(&forged).is_err(), "bit {bit}");
+        }
+        // Signed by another key in the issuer's name.
+        let mut forged = sent.clone();
+        let whole = Revision {
+            format: Fields::at_level(MINTS),
+            ..sent
+        };
+        forged.signature = key(2).sign(&whole.payload()).to_bytes().to_vec();
+        assert!(matches!(
+            read(&forged),
+            Err(HistoryError::InvalidSignature(_))
+        ));
     }
 
     /// A validly SIGNED head whose edition sits at the protocol ceiling is

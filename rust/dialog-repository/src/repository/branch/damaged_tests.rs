@@ -543,3 +543,47 @@ async fn it_calls_a_head_damaged_only_where_two_reads_agree() -> Result<()> {
     assert_eq!(reads, 1, "a sound head is read once");
     Ok(())
 }
+
+/// A program still on 0.5.0 opens the store of `writer` and pushes: the head
+/// it puts at the remote is `writer`'s without the format field. A replica that
+/// never saw the remote gets every commit, and its push keeps them (#2441).
+async fn reads_a_head_without_its_format<S: PeerSpace, F: AsyncFn() -> Result<Disk<S>>>(
+    disk: F,
+) -> Result<()> {
+    let world = World::new(1).await?;
+    let writer = world.replica("writer", disk().await?).await?;
+    let fresh = world.replica("fresh", disk().await?).await?;
+    writer.write("base").await?;
+    writer.push(0).await?;
+    writer.write("theirs").await?;
+    writer.push(0).await?;
+    let sent = writer.forged(|head| head.format = Fields::default())?;
+    assert_ne!(sent, writer.forged(|_| {})?, "a field was left out");
+    writer.plant(sent).await?;
+
+    fresh.pull(0).await?;
+    assert_eq!(fresh.branch.heads_set_aside(), vec![]);
+    assert_eq!(fresh.branch.revision(), writer.branch.revision());
+    assert_eq!(fresh.notes().await?, ["base", "theirs"]);
+    fresh.write("ours").await?;
+    fresh.push(0).await?;
+    assert_eq!(fresh.stored().await?.content, fresh.forged(|_| {})?);
+
+    writer.sync(0).await?;
+    assert_eq!(writer.notes().await?, ["base", "ours", "theirs"]);
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_reads_a_head_an_older_release_copied() -> Result<()> {
+    reads_a_head_without_its_format(volatile).await
+}
+
+/// Native only: in the browser a replica is kept in IndexedDB and OPFS, and
+/// the web run of `it_reads_a_head_an_older_release_copied` pins the same there.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_reads_a_head_an_older_release_copied_on_a_filesystem_replica() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    reads_a_head_without_its_format(async || directory(&root).await).await
+}
