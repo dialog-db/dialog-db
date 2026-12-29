@@ -49,7 +49,7 @@ const ACCOUNTS: &str = r#"
 /// `retired-at` and `noted-at`.
 const RECORD: &str =
     "(concept :account/record :the xyz.account/record :as {:label text :name text :noted-at (option text) :retired-at (option text)})
-     (rule (deduce (?a :account/record {:name ?n :retired-at ?r :noted-at ?t :label ?l}))
+     (rule (deduce (?a :account/record {:name ?n :retired-at (option ?r) :noted-at (option ?t) :label ?l}))
       (?a :account/name ?n)
       (?a :account/retired-at (option ?r))
       (?a :account/noted-at (option ?t))
@@ -137,9 +137,9 @@ const RETIRED_RULE: &str = "(concept :account/retired :the xyz.account/retired :
        (?a :account/retired-at (option ?r)))";
 
 /// A stored rule's head that says a variable only optional fields bind
-/// would conclude nothing where the field is absent, and Dialog-DB
-/// refuses such a rule (`RequiredHeadFromOptional`): it is refused when
-/// the document is checked, naming the variable, and nothing is kept. A
+/// would conclude nothing where the field is absent, which its concept says
+/// is always there: it is refused when the document is checked, naming the
+/// variable, and nothing is kept. A
 /// concept so written keeps the answer instead
 /// (`it_keeps_the_answer_of_a_concept_saying_an_absent_value`).
 #[dialog_common::test]
@@ -148,9 +148,8 @@ fn it_refuses_a_head_saying_what_only_an_optional_field_binds() -> Result<()> {
     let refused: Vec<_> = checked.refusals().collect();
     assert!(
         matches!(refused.as_slice(), [refusal]
-            if matches!(refusal.refusal, Some(dialog_notation::Error::Refused(_)))
-                && refusal.message.contains("?r")
-                && refusal.message.contains("optional")),
+            if matches!(refusal.refusal, Some(dialog_notation::Error::WritesUnmarked(_)))
+                && refusal.message.contains("add the premise `(text ?r)`")),
         "{refused:?}"
     );
     assert!(checked.steps().is_empty(), "nothing is kept");
@@ -202,7 +201,7 @@ fn it_counts_what_a_view_template_says_as_read() {
 
 /// A concept of each account's `retired-at`, a field only an optional
 /// premise binds, the account itself bound by its required name.
-const RETIRED: &str = "(rule (deduce (?a :app.account/retired {:is ?r}))\n  \
+const RETIRED: &str = "(rule (deduce (?a :app.account/retired {:is (option ?r)}))\n  \
     (?a :account/name _)\n  \
     (?a :account/retired-at (option ?r)))";
 

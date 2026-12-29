@@ -207,6 +207,7 @@
 //! to keep a variable that tells rows apart. `(collect ?x)`, the word
 //! before `distinct`, is refused saying so.
 
+mod adding;
 mod analyze;
 #[cfg(feature = "repository")]
 pub mod apply;
@@ -214,6 +215,7 @@ pub mod apply;
 #[cfg_attr(not(feature = "repository"), allow(dead_code))]
 mod check;
 mod claimed;
+mod competing;
 mod compile;
 mod data;
 mod declare;
@@ -386,9 +388,13 @@ impl Error {
             Error::Unclaimed(a) => Error::Unclaimed(a),
             // The premise is shown as written.
             Error::ReadUnmarked(why) => Error::ReadUnmarked(why),
+            Error::WritesUnmarked(why) => Error::WritesUnmarked(why),
             Error::OnlyOptional(a, b) => Error::OnlyOptional(a, b),
             Error::SharedOptional(a, b, c) => Error::SharedOptional(a, b, c),
             Error::WritesOptional(a, b, c) => Error::WritesOptional(a, b, c),
+            Error::PartMissing(a, b, record) => {
+                Error::PartMissing(say(&a), b, record.map(|record| say(&record)))
+            }
             // The use and the claims are shown as written.
             Error::Unfitting(a, claims) => Error::Unfitting(a, claims),
             // The fact is shown as written.
@@ -440,7 +446,7 @@ impl Error {
             Error::TwoMeanings(form, name) => Error::TwoMeanings(say(&form), name),
             Error::Ambiguous(on, attributes) => Error::Ambiguous(on, attributes),
             Error::PremisedWrite(form) => Error::PremisedWrite(say(&form)),
-            Error::Bare(form) => Error::Bare(say(&form)),
+            Error::Bare(form, open) => Error::Bare(say(&form), open),
             Error::Retired(form, instead) => Error::Retired(form, instead),
             // The command, its field and the variable are shown as written.
             Error::Unfilled(a, b, c, d) => Error::Unfilled(a, b, c, d),
@@ -1093,6 +1099,11 @@ pub enum Error {
     /// ([`phase::optional`]).
     #[error("{0}")]
     ReadUnmarked(Box<phase::optional::Unmarked>),
+    /// A record that a rule writes, sends or builds holds in a plain
+    /// variable what only `(option …)` reads, so it may be missing
+    /// ([`phase::optional`]).
+    #[error("{0}")]
+    WritesUnmarked(Box<phase::optional::Omitted>),
     /// A premise, the first, reads what may be missing of a variable, the
     /// second, that no other premise says anything of: it would hold of
     /// every subject there is.
@@ -1119,6 +1130,17 @@ pub enum Error {
          value: declare it `(option {1})`, or write `{2}` where it is known to have one"
     )]
     WritesOptional(String, String, String),
+    /// A list a rule writes, the first, has a part, the second, that may be
+    /// missing and isn't its last. What stands behind it would stand in its
+    /// place where it is missing. The third is the record to write instead,
+    /// where each part has a name to stand under in one.
+    #[error(
+        "`{0}` lets `{1}` be missing before its end: where there is none, what stands behind it \
+         would stand in its place. Write a record{record}, which leaves the member out, or write \
+         `(option {1})` as the last part",
+        record = .2.as_ref().map(|record| format!(", `{record}`")).unwrap_or_default()
+    )]
+    PartMissing(String, String, Option<String>),
     /// A use of a short name, the one given, fits none of the claims
     /// of that name, each given by its signature: a claim is its name
     /// and its signature, and the use's terms fit neither.
@@ -1707,12 +1729,12 @@ pub enum Error {
     /// and how to say it.
     #[error("{0} takes a value apart, which a rule can't do under `unless` yet. {1}")]
     NegatedPattern(String, String),
-    /// An effect's trigger, its `:on` as written, that no premise under
-    /// its `:when` reads: an effect fires when a fact of its trigger
-    /// comes to hold, so it reads it there.
+    /// The `:on` of a rule that writes, as written, that no premise under its
+    /// `:when` reads: the premises are checked when a fact of it comes to
+    /// hold, so one of them reads it.
     #[error(
-        "{0} triggers the effect, and no premise under `:when` reads it: an effect fires on a \
-         relation its premises read, `(rule (?t :todo/toggle! {{}}) @name :app.todo/flip …)`"
+        "`:on` names {0}, and no premise under `:when` reads it: it names relations that the \
+         premises read, `(rule (?t :todo/toggle! {{}}) @name :app.todo/flip …)`"
     )]
     Untriggered(String),
     /// An effect's trigger, its `:on` as written, that its premises read
@@ -1721,9 +1743,10 @@ pub enum Error {
     /// that fires on an entry yet. One stored by another writer with the
     /// name of a single entry as its trigger is read, and fires on it.
     #[error(
-        "an effect cannot fire on an entry of a collection yet, and `{0}` is one: write it \
-         with no trigger, `(induce {{:when #{{(?x :todo/tags* {{\"home\" ?v}})}} :assert \
-         #{{(?x :todo/home ?v)}}}})`, which fires on a write of any relation its premises read"
+        "`:on` cannot name an entry of a collection yet, and `{0}` is one: write the rule \
+         without it, `(induce {{:when #{{(?x :todo/tags* {{\"home\" ?v}})}} :assert \
+         #{{(?x :todo/home ?v)}}}})`, whose premises are checked on \
+         a write of any relation they read"
     )]
     EntryTrigger(String),
     /// An effect that does not end what it acts on, with the facts it acted
@@ -1743,7 +1766,7 @@ pub enum Error {
     /// that is no keyword: the key and the value, as written. An effect
     /// fires on a relation, `domain/name`.
     #[error(
-        "`:{0} {1}` names no relation: an effect fires on a relation, `:on :app.todo/toggle`, \
+        "`:{0} {1}` names no relation: `:on` names one the rule reads, `:on :app.todo/toggle`, \
          and a `deduce` is named by the one it derives into"
     )]
     Unnamed(String, String),
@@ -1761,20 +1784,20 @@ pub enum Error {
     )]
     Unread(Vec<String>),
     /// A `deduce` written with `:on`, the value given as written: a
-    /// deduction holds while its premises hold and fires on nothing. An
-    /// effect, an `induce`, fires on a relation.
+    /// deduction holds while its premises do, whatever is written. The
+    /// premises of an `induce` are checked on a write of the relations it
+    /// names.
     #[error(
-        "`:on {0}` is written on a `deduce`, which holds while its premises hold and fires on \
-         nothing: an effect, `(rule …)` or `induce`, fires on a relation"
+        "`:on {0}` is written on a `deduce`, which holds while its premises do and takes no `:on`: \
+         leave it out"
     )]
     Untriggerable(String),
     /// A short name of an effect's trigger that names several attributes:
     /// the name as written and the attributes, each `:domain/name`. An
-    /// `induce`'s `:on` whose premises read it as two claims. An
-    /// effect fires on one attribute, so the trigger is written in full.
+    /// `induce`'s `:on` whose premises read it as two claims. It
+    /// names one attribute, so it is written in full.
     #[error(
-        "{0} names {attributes}: an effect fires on one attribute, so write the one meant in \
-         full",
+        "{0} names {attributes}: `:on` names one attribute, so write the one meant in full",
         attributes = .1.join(" and ")
     )]
     Ambiguous(String, Vec<String>),
@@ -1798,11 +1821,11 @@ pub enum Error {
     )]
     TwoMeanings(String, String),
     /// A top-level `retract` written with premises, the form as written. A
-    /// rule takes back nothing while its conditions hold, and what is retracted whenever a fact comes
-    /// to hold is retracted by an effect.
+    /// `retract` on its own takes one fact back. What is retracted while
+    /// conditions are met is written as a rule.
     #[error(
-        "{0} has premises, and a `retract` outside an effect takes one fact back, once: to \
-         retract when a fact comes to hold, write an effect, `(rule (?todo :todo/drop! {{}}) \
+        "{0} has premises, and a `retract` on its own takes one fact back: to retract \
+         while conditions are met, write a rule, `(rule (?todo :todo/drop! {{}}) \
          premise… (retract (?todo :todo/status ?status)))`; for a fact that holds only while \
          something else does, write `(rule (deduce (?todo :todo/status ?status)) premise…)`, which \
          ends by itself"
@@ -1811,13 +1834,15 @@ pub enum Error {
     /// A fact written on its own that is no command, the fact as written:
     /// only a command with no subject, a relation whose name ends in `!`,
     /// is sent so. Nothing says whether any other fact is asserted or
-    /// asked for.
+    /// asked for. The flag is whether a variable or `_` stands in it, which
+    /// an `assert` of its own does not take either.
     #[error(
         "{0} is a fact on its own, and only a command is written so, naming no entity, \
          `(:todo/add! {{:title \"milk\"}})`, a relation whose name ends in `!` and what it is \
-         sent: to write the fact once, with no variable in it, say `(assert {0})`"
+         sent: {advice}",
+        advice = written_once(.0, *.1)
     )]
-    Bare(String),
+    Bare(String, bool),
     /// A spelling an earlier release read and this one does not: what was
     /// written, and what is written instead.
     #[error("{0} is no longer written: {1}")]
@@ -1826,4 +1851,16 @@ pub enum Error {
     /// refusal says which way (`design/views/differential-subscriptions.md`).
     #[error("{0}")]
     Shape(crate::view::shape::ShapeError),
+}
+
+/// How the bare `fact` is written once, which its `assert` is only where it
+/// is not `open`, no variable and no `_` standing in it.
+fn written_once(fact: &str, open: bool) -> String {
+    if open {
+        "to write the fact once, say `(assert FACT)` of it with its entity and its values written \
+         out, no variable and no `_` among them"
+            .into()
+    } else {
+        format!("to write the fact once, say `(assert {fact})`")
+    }
 }

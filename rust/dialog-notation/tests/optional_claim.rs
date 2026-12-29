@@ -48,6 +48,10 @@ async fn refusal(notebook: &mut Notebook, text: &str) -> Result<Error> {
 
 /// Every form whose premises are the two given, by its name.
 fn forms(premises: &str) -> [(&'static str, String); 4] {
+    let nick = match premises.contains("(option ?n)") {
+        true => "(option ?n)",
+        false => "?n",
+    };
     [
         ("select", format!("(select {premises})")),
         (
@@ -56,7 +60,7 @@ fn forms(premises: &str) -> [(&'static str, String); 4] {
         ),
         (
             "concept",
-            format!("(rule (deduce (?p :app.app/person {{:nick ?n}})) {premises})"),
+            format!("(rule (deduce (?p :app.app/person {{:nick {nick}}})) {premises})"),
         ),
         (
             "effect",
@@ -440,15 +444,6 @@ async fn it_refuses_an_optional_value_a_claim_says_is_always_there() -> Result<(
             )
         );
     }
-    // One that writes nothing else writes nothing where it is missing, and
-    // is told how to ask for the rows that have it.
-    let alone =
-        effect("alone", "(?p :app/nick (option ?n))").replace("(assert (?p :app/seen true))", "");
-    let error = refusal(&mut notebook, &alone).await?;
-    assert!(
-        matches!(&error, Error::Refused(said) if said.contains("nothing else is written")),
-        "{error}"
-    );
     notebook
         .submit(
             "(rule (_ :app/go! {:who ?p}) @name :demo/kept \
