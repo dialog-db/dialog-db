@@ -69,6 +69,7 @@ use crate::selection::{Binding, Match};
 use crate::source::{DerivesRelation, SelectRules};
 use crate::term::Term;
 use crate::types::Any;
+use crate::unmade::Maker;
 use crate::{Entity, Environment, Value};
 
 /// The attributes the rules reachable from a concept read as
@@ -127,6 +128,74 @@ where
     Env: crate::Scope<'a>,
 {
     elected(Some(body), Vec::new(), env).await
+}
+
+/// The rules whose rows about a thing decide only the rows of `query`, or of
+/// `body` where it asks for no concept, about the same thing: each is reached
+/// through reads about the head alone. Deriving the query again for one thing
+/// then derives every one of them for it, and for nothing else.
+///
+/// By the identities the rules are held under. Every rule `query` reaches is
+/// resolved for it, as [`elected_attributes`] resolves them.
+pub async fn rules_about_the_head<'a, Env>(
+    query: Option<&ConceptQuery>,
+    body: Option<Body<'_>>,
+    env: &'a Env,
+) -> Result<BTreeSet<Entity>, EvaluationError>
+where
+    Env: crate::Scope<'a>,
+{
+    let mut queue: Vec<(ConceptDescriptor, bool)> = Vec::new();
+    queue.extend(query.map(|query| (query.predicate.clone(), true)));
+    if let Some(body) = body {
+        queue.extend(read_about(body, true, env).await?);
+    }
+    // Whether each concept, and each rule, is reached so on every way to it.
+    let mut concepts: HashMap<Entity, bool> = HashMap::new();
+    let mut rules: HashMap<Entity, bool> = HashMap::new();
+    while let Some((concept, about)) = queue.pop() {
+        match concepts.insert(concept.this(), about) {
+            None => {}
+            // Reached once more, and now through another thing.
+            Some(true) if !about => {}
+            Some(before) => {
+                concepts.insert(concept.this(), before);
+                continue;
+            }
+        }
+        let bundle = Provider::<SelectRules>::execute(env, concept).await?;
+        let about = about && bundle.recursion().is_none();
+        for rule in bundle.rules() {
+            for held in bundle.maker(rule).rules() {
+                *rules.entry(held.clone()).or_insert(true) &= about;
+            }
+            queue.extend(read_about(Body::of(rule), about, env).await?);
+        }
+    }
+    rules.retain(|_, about| *about);
+    Ok(rules.into_keys().collect())
+}
+
+/// The concepts whose rules `body` reads, each with whether it reads them
+/// `about` its head.
+async fn read_about<'a, Env>(
+    body: Body<'_>,
+    about: bool,
+    env: &'a Env,
+) -> Result<Vec<(ConceptDescriptor, bool)>, EvaluationError>
+where
+    Env: crate::Scope<'a>,
+{
+    let reads = reads_of(body.premises(), env).await?;
+    let of_head = |read: &DerivedRead| {
+        let slot = read_slot(&body.premises()[read.premise]);
+        slot.is_some_and(|(this, _, _)| this.name() == Some(body.head()))
+    };
+    let reads = reads.into_iter().map(|read| {
+        let about = about && of_head(&read);
+        (read.target.concept, about)
+    });
+    Ok(reads.collect())
 }
 
 /// The attributes read as single-valued by `body`, when there is one, and
@@ -1449,6 +1518,14 @@ impl Plans {
             Planner::with_types(body.premises().to_vec(), body.types().clone())
                 .plan(scope)
                 .ok()
+                // A row left out here is no derivation, so its head is not
+                // found. Whoever says what is left out is told of it, and of
+                // the premises, as the head may be bound after the value.
+                .map(|plan| {
+                    let premises = || body.premises().to_vec();
+                    let maker = || Maker::new([], premises(), body.types().clone());
+                    plan.made_by(|| maker().about(body.head()))
+                })
         };
         if let Some((_, kept)) = self.0.iter().find(|(known, _)| known == scope) {
             debug_assert!(*kept == plan(), "a plan kept is the plan made again");

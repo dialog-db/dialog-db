@@ -176,6 +176,10 @@ Two spellings read across layers, and both say so:
 
 With a variable, the answer has a row for each layer that holds a value; the rows show the fact and not the layer. With `_`, a plain read gives one value, picked between the layers as a read picks between two stored facts, and a starred read gives every layer's.
 
+The value `_` picks is not always the one written last. Layers share no clock. Each counts its own commits, and the pick goes to the value whose layer had counted higher when it was written. Say `:memory` holds a shop too, written long ago, and Bob then enters the bakery in a session that has seen few commits. The answer is the old shop until the session has counted further, and what it counts may be about anything. A program that cares which layer wins names it, `:in :session`, or reads each with `:in ?layer` and chooses.
+
+For a relation that takes `any` type of value, one layer may hold a text and another a number. A value written in a question that says `:in _`, such as `"Eggs"`, is looked for among the texts alone, and is found. The same value in a variable that another premise gives is looked for among all of them, and is not found where the number is the one picked.
+
 Both include the channel. A question with neither never sees a command.
 
 ## Which layer
@@ -184,15 +188,9 @@ Both include the channel. A question with neither never sees a command.
 |---|---|---|
 | something a person decided about the list | `:memory` | everyone should see it, and it should still be there tomorrow |
 | something true of this device, now | `:session` | another device has its own answer: where it is, what is selected, what is half typed |
-| something that happened | `:channel` | it should be acted on once and then be gone |
+| something that happened | `:channel` | it holds for one turn, for the rules that read it, and then is gone |
 
 A fact in the wrong layer shows as one of two bugs. Selection that jumps when someone else taps is a session fact written to `:memory`. A setting that is lost when the app restarts is a memory fact written to `:session`.
-
-<div class="aside">
-
-**What is still open.** What should `:in _` call the newest value, when layers do not share a clock? ([#1457](https://github.com/dialog-db/dialog-db/issues/1457)).
-
-</div>
 
 <div class="aside">
 

@@ -1184,7 +1184,7 @@ async fn it_gives_a_concepts_optional_keyed_and_described_lines_as_data() -> Res
     // Optional in one fact of several relations, nothing described.
     let inline = concept(&format!(
         "{claims}(concept :t/card :the xyz.t/card :as {{:due (option text) :title text}})
-                 (rule (deduce (?t :t/card {{:title ?x :due ?d}}))
+                 (rule (deduce (?t :t/card {{:title ?x :due (option ?d)}}))
   (?t :t/title ?x :t/due (option ?d)))"
     ))?;
     assert_eq!(
@@ -1194,7 +1194,13 @@ async fn it_gives_a_concepts_optional_keyed_and_described_lines_as_data() -> Res
             name: "t/card".into(),
             description: None,
             entity: Some("t".into()),
-            fields: vec![("title".into(), var("x")), ("due".into(), var("d"))],
+            fields: vec![
+                ("title".into(), var("x")),
+                (
+                    "due".into(),
+                    dialog_notation::parse("(option ?d)")?.remove(0)
+                ),
+            ],
             lines: vec![title(None)?, due(None)?],
             descriptors: vec![serde_json::from_value(card)?],
         }

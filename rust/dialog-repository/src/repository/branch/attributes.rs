@@ -454,7 +454,7 @@ impl Declarations {
     pub(crate) async fn instructions(
         self,
         source: &Source,
-        env: &Erased,
+        env: &Erased<'_>,
     ) -> Result<Vec<Instruction>, CommitError> {
         let mut changes = Changes::new();
         let description = description_attr();

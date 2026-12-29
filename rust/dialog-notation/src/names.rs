@@ -52,13 +52,14 @@ use dialog_query::Term;
 use dialog_query::attribute::query::DynamicAttributeQuery;
 use dialog_query::attribute::query::all::AttributeQueryAll;
 use dialog_query::error::EvaluationError;
-use dialog_query::rule::statement::{derives_attr, on_attr, on_entity};
-use futures_util::future::{Either, join, join_all, join3, select, try_join_all};
+use dialog_query::rule::statement::{derives_attr, on_attr, on_entity, source_attr};
+use futures_util::future::{Either, join, join_all, join3, join4, select, try_join_all};
 
 use crate::Error;
 use crate::analyze::Analyzer;
 use crate::check::Checked;
 use crate::claimed::{self, SetAside, Taken};
+use crate::competing::settled;
 use crate::compile::Step;
 use crate::declare::Declaration;
 use crate::diagnostic::Diagnostic;
@@ -67,6 +68,7 @@ use crate::parse::parse_document;
 use crate::phase::claim::{Claim, attribute_shape, bare, dialogs, overlaps};
 use crate::phase::primitive::{Fact, The};
 use crate::store::Read;
+use crate::supplied::stored::{shown, tidy};
 use crate::syntax::Syntax;
 use crate::syntax_rules::{StoredRules, check, check_forms, is_marked};
 use crate::written::Segment;
@@ -436,6 +438,9 @@ pub(crate) struct Standing {
     /// A warning for each claim of the document that a value written for one
     /// the database alone holds can be taken for, or the other way round.
     pub(crate) overlapping: Vec<Diagnostic>,
+    /// What is to be said of a value it stores where a rule the database
+    /// holds counts ([`crate::competing`]).
+    pub(crate) competing: Vec<Diagnostic>,
 }
 
 /// The claims `checked` makes, and what it says of them, that the primary of
@@ -593,24 +598,30 @@ pub(crate) async fn standing<S: Read<E>, E: Reader>(
         true => store.begin_commit(env),
         false => Box::pin(async {}),
     };
-    let answered = pin!(join3(held, said, ahead));
-    let (held, said) = match select(answered, commit).await {
-        Either::Left(((claims, said, _), commit)) => {
+    let answered = pin!(join4(
+        held,
+        said,
+        ahead,
+        competing(checked, &retracted, store, env)
+    ));
+    let (held, said, competing) = match select(answered, commit).await {
+        Either::Left(((claims, said, _, competing), commit)) => {
             let stands = claims.iter().all(|(stands, _)| stands.is_some())
                 && said.iter().all(Option::is_some)
                 && !writes;
             if !stands {
                 commit.await;
             }
-            (claims, said)
+            (claims, said, competing)
         }
         Either::Right(((), answered)) => {
-            let (claims, said, _) = answered.await;
-            (claims, said)
+            let (claims, said, _, competing) = answered.await;
+            (claims, said, competing)
         }
     };
     let mut standing = Standing {
         said: said.into_iter().flatten().collect(),
+        competing,
         ..Standing::default()
     };
     for (claim, (stands, others)) in claims.iter().zip(held) {
@@ -662,6 +673,60 @@ fn overlapped(claim: &crate::DeclaredClaim, others: &[Claim]) -> Diagnostic {
         },
     );
     Diagnostic::warned(None, vec![Segment::Item(claim.source.index)], said)
+}
+
+/// A warning on each value `checked` stores where a rule `store` holds counts
+/// and the analyzer knows of none: another session's, or a peer's. Which rules
+/// give a relation is asked for ahead whatever is said here; what is read more
+/// is their bodies, where there are any. Of a relation whose rules cannot be
+/// read, and of a body that is no rule, nothing is said.
+async fn competing<S: Read<E>, E: Reader>(
+    checked: &Checked,
+    retracted: &BTreeSet<&Entity>,
+    store: &S,
+    env: &E,
+) -> Vec<Diagnostic> {
+    let relations: BTreeSet<&str> = checked.stored.iter().map(|it| it.the.as_str()).collect();
+    let rules = join_all(relations.into_iter().take(AHEAD).map(|the| async move {
+        let on = on_entity(&the.parse().ok()?)?;
+        let derives = AttributeQueryAll::new(
+            Term::from(dialog_query::Relation::from(derives_attr())),
+            Term::var("of"),
+            Term::Constant(Value::Entity(on)),
+            Term::var("cause"),
+        );
+        let found = store.read(derives, &[], env).await.ok()?.rows;
+        let rules: BTreeSet<Entity> = found.into_iter().map(|fact| fact.of).collect();
+        let bodies = rules
+            .into_iter()
+            .filter(|rule| !retracted.contains(rule))
+            .take(AHEAD)
+            .map(|rule| async move {
+                let source = AttributeQueryAll::new(
+                    Term::from(dialog_query::Relation::from(source_attr())),
+                    Term::from(rule.clone()),
+                    Term::var("is"),
+                    Term::var("cause"),
+                );
+                let bodies = store.read(source, &[], env).await.ok()?.rows;
+                bodies.iter().find_map(|fact| match &fact.is {
+                    Value::Bytes(body) => shown(&rule, body).ok().map(tidy).map(settled),
+                    _ => None,
+                })
+            });
+        Some((the, join_all(bodies).await))
+    }));
+    let rules: BTreeMap<&str, Vec<_>> = rules
+        .await
+        .into_iter()
+        .flatten()
+        .map(|(the, rules)| (the, rules.into_iter().flatten().collect()))
+        .collect();
+    let stored = checked.stored.iter().filter_map(|stored| {
+        let mut rules = rules.get(stored.the.as_str())?.iter();
+        rules.find_map(|rule| crate::competing::beside(stored, rule, checked))
+    });
+    stored.collect()
 }
 
 /// What the selects of `checked` read of the facts stored.

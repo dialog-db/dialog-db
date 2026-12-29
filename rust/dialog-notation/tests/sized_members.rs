@@ -114,7 +114,7 @@ async fn it_reads_a_sized_type_alike_wherever_it_is_written() -> Result<()> {
         let mut read = as_read(|is| format!("{{:v {is}}}"));
         read.push("(t:9 :c/out {})".into());
         assert_eq!(
-            concluded(&mut notebook, "{:v ?v}", option).await?,
+            concluded(&mut notebook, "{:v (option ?v)}", option).await?,
             read,
             "{kind}"
         );
