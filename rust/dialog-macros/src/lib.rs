@@ -19,6 +19,18 @@ mod query;
 mod site;
 mod test;
 
+/// The library of the crate it is in, once more, as a test program of its own.
+///
+/// For a `[[test]]` target whose file is beside `lib.rs`, in a crate whose
+/// tests CI compiles as several programs. [`macro@test`] keeps in each the
+/// tests that are its part.
+#[proc_macro]
+pub fn test_program(_: TokenStream) -> TokenStream {
+    test::parts::program()
+        .unwrap_or_else(|error| quote::quote! { compile_error!(#error); })
+        .into()
+}
+
 /// A cross-platform test macro with automatic service provisioning.
 ///
 /// This macro is re-exported as [`dialog_common::test`] (with the `helpers` feature).

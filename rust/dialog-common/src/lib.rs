@@ -163,6 +163,8 @@ pub mod helpers;
 /// also run in a build without `helpers`.
 #[cfg(any(test, feature = "helpers"))]
 pub use dialog_macros::test;
+#[cfg(any(test, feature = "helpers"))]
+pub use dialog_macros::test_program;
 
 /// Provider macro for defining service providers for integration tests.
 ///

@@ -26,7 +26,7 @@
 //! - Wasm inner (`dialog_test_wasm_integration` cfg): deserializes the address the test
 //!   runner passed on from the outer test's env var, runs test
 
-mod parts;
+pub mod parts;
 
 use parts::Place;
 use proc_macro::TokenStream;

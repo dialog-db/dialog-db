@@ -15,12 +15,6 @@ helpers = ["dep:anyhow"]
 integration-tests = ["dialog-common/integration-tests"]
 # Enable web integration tests
 web-integration-tests = ["dialog-common/web-integration-tests"]
-# For CI: compile the library's tests as three programs, each with a third of
-# them, because one takes more memory to compile than a runner has. The
-# programs beside the library's own are `lib.rs` again, by way of a link;
-# `#[dialog_common::test]` keeps a test in one of them by the file it is in.
-# Without the feature the library's program has every test, as anywhere else.
-test-parts = []
 
 [dependencies]
 tracing = { workspace = true }
@@ -108,15 +102,23 @@ tokio = { workspace = true, features = [
     "rt-multi-thread",
 ] }
 
+# CI compiles the library's tests as programs of their own, a third of them in
+# each, because one takes more memory to compile than a runner has. It does so
+# by the cfg `tests_parted` (`flake.nix`). Then these are `lib.rs` again, each
+# with its tests, and the library's own program keeps only those that take an
+# address. Without it these are empty and the library's program has every test.
+# `#[dialog_common::test]` puts a test in one of them by the file it is in.
+[[test]]
+name = "tests_first"
+path = "src/tests_first.rs"
+
 [[test]]
 name = "tests_second"
 path = "src/tests_second.rs"
-required-features = ["test-parts"]
 
 [[test]]
 name = "tests_third"
 path = "src/tests_third.rs"
-required-features = ["test-parts"]
 
 [[bench]]
 name = "delegation_prove"
@@ -129,4 +131,4 @@ harness = false
 [lints.rust]
 unsafe_code = "forbid"
 # This cfg is used by the dialog_common::test proc macro for wasm inner tests
-unexpected_cfgs = { level = "warn", check-cfg = ["cfg(dialog_test_wasm_integration)"] }
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(dialog_test_wasm_integration)", "cfg(tests_parted)"] }
