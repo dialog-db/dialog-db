@@ -39,8 +39,8 @@ cost us more". So before you patch one of the copies on #2476:
   the cheaper.
 - A patch that adds a state, a flag or a special case to a copy counts as the
   dearer one, unless the release needs it and the join can't be in time.
-- If 0.5.1 has the fault too, and it neither changes what is stored nor is met
-  by tonk more than today, don't patch it. It is cured when the copies are
+- If 0.5.1 has the fault too, and it neither loses data, nor changes what is
+  stored, nor is met by tonk more than today, don't patch it. It is cured when the copies are
   joined. A fault that is new in 0.6 stays listed on #1346 for the maintainer.
 
 A reviewer names a second place that a change adds, and where the first one
