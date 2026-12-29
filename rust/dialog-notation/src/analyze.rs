@@ -1962,6 +1962,12 @@ impl Analyzer {
             .any(|(_, tree)| !read_values(tree, attribute).is_empty())
     }
 
+    /// The analyzed trees of the rules kept on a branch through this
+    /// analyzer, and not retracted since.
+    pub(crate) fn kept(&self) -> impl Iterator<Item = &Syntax> {
+        self.stored.iter().map(|(_, tree)| &**tree)
+    }
+
     /// What each attribute a rule kept concludes is concluded from: the
     /// attributes those rules read, by the attribute.
     pub(crate) fn concluded_from(&self) -> BTreeMap<String, BTreeSet<String>> {

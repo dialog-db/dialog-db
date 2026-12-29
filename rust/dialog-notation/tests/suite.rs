@@ -20,6 +20,8 @@
 mod absent_twice;
 #[path = "accepted.rs"]
 mod accepted;
+#[path = "added_on_each_device.rs"]
+mod added_on_each_device;
 #[path = "answer_places.rs"]
 mod answer_places;
 #[path = "answer_shapes.rs"]
@@ -38,6 +40,8 @@ mod asked_of_a_cycle;
 mod assert_rule;
 #[path = "attribute_named_of.rs"]
 mod attribute_named_of;
+#[path = "begun_with_the_rarer.rs"]
+mod begun_with_the_rarer;
 #[path = "blank_inputs.rs"]
 mod blank_inputs;
 #[path = "bound_field.rs"]
@@ -68,10 +72,14 @@ mod collection_member;
 mod collections;
 #[path = "commands.rs"]
 mod commands;
+#[path = "competing_values.rs"]
+mod competing_values;
 #[path = "computed_numbers.rs"]
 mod computed_numbers;
 #[path = "concept_layer.rs"]
 mod concept_layer;
+#[path = "concepts_of_two_types.rs"]
+mod concepts_of_two_types;
 #[path = "conformance.rs"]
 mod conformance;
 #[path = "core_form.rs"]
@@ -100,6 +108,10 @@ mod definition_built;
 mod definition_forms;
 #[path = "definition_layer.rs"]
 mod definition_layer;
+#[path = "definition_lowered.rs"]
+mod definition_lowered;
+#[path = "definition_round.rs"]
+mod definition_round;
 #[path = "definition_syntax.rs"]
 mod definition_syntax;
 #[path = "definition_types.rs"]
@@ -361,6 +373,8 @@ mod optional_claim;
 mod optional_layer;
 #[path = "optional_layer_live.rs"]
 mod optional_layer_live;
+#[path = "optional_lists.rs"]
+mod optional_lists;
 #[path = "optional_reads.rs"]
 mod optional_reads;
 #[path = "optional_through_concept.rs"]

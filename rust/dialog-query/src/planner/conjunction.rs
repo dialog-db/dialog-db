@@ -18,13 +18,67 @@ use core::pin::{Pin, pin};
 use dialog_capability::Provider;
 use dialog_corpus::selector::Constrained;
 use dialog_corpus::{
-    AtHand, Estimate, Likelihood, Preload, PreloadRequest, Select, Selector, Value,
+    AtHand, Estimate, Likelihood, Narrowest, Preload, PreloadRequest, Select, Selector, Value,
 };
-use futures_util::future::{self, join_all, try_join, try_join_all};
-use futures_util::{StreamExt, stream};
+use futures_util::future::{self, Either, join_all, try_join, try_join_all};
+use futures_util::stream::Fuse;
+use futures_util::{StreamExt, ready, stream};
 use std::collections::HashSet;
 use std::ptr;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::task::Poll;
+use std::vec::IntoIter;
+
+/// The rows given to a plan that may be left for another, which is then given
+/// the same ones: they are kept until it is told which plan goes on.
+struct Replayed<'a> {
+    rows: Fuse<Pin<Box<dyn Selection + 'a>>>,
+    /// The rows given so far, while they may have to be given again.
+    kept: Option<Vec<Result<Match, EvaluationError>>>,
+    /// What is given before more of `rows`.
+    next: IntoIter<Result<Match, EvaluationError>>,
+}
+
+impl<'a> Replayed<'a> {
+    /// `first` and then the `rest`.
+    fn new(first: Match, rest: Pin<Box<dyn Selection + 'a>>) -> Arc<Mutex<Self>> {
+        Arc::new(Mutex::new(Self {
+            rows: rest.fuse(),
+            kept: Some(vec![Ok(first.clone())]),
+            next: vec![Ok(first)].into_iter(),
+        }))
+    }
+
+    /// The rows that are still to be given.
+    fn rows(given: &Arc<Mutex<Self>>) -> impl Selection + use<'a> {
+        let given = given.clone();
+        stream::poll_fn(move |context| {
+            let mut given = lock(&given);
+            if let Some(row) = given.next.next() {
+                return Poll::Ready(Some(row));
+            }
+            let row = ready!(given.rows.poll_next_unpin(context));
+            if let (Some(kept), Some(row)) = (&mut given.kept, &row) {
+                kept.push(row.clone());
+            }
+            Poll::Ready(row)
+        })
+    }
+
+    /// Give every row again, once.
+    fn again(&mut self) {
+        self.next = self.kept.take().unwrap_or_default().into_iter();
+    }
+
+    /// Keep none any more: the plan they are given to goes on.
+    fn settle(&mut self) {
+        self.kept = None;
+    }
+}
+
+fn lock<'l, 'a>(given: &'l Mutex<Replayed<'a>>) -> MutexGuard<'l, Replayed<'a>> {
+    given.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 /// Largest ratio of the widest to narrowest scan range estimate that still
 /// takes the merge path. Above it, one scan is selective enough that a nested
@@ -121,20 +175,38 @@ pub struct Conjunction {
     /// once for each value a blank meets, and so multiply each other's rows. Said by the plan, which is evaluated far more
     /// often than it is made.
     pub repeats: bool,
+    /// The plans that begin with each of the other reads this one might as
+    /// well have begun with: reads by a value of what no more than how many
+    /// facts hold it tells apart. `None` for most plans. Which one runs is
+    /// chosen where it runs ([`begun_narrowest`](Self::begun_narrowest)), by
+    /// what is stored then; the plan and the rule stay what they are.
+    pub others: Option<Arc<Vec<Conjunction>>>,
 }
 
 impl Conjunction {
+    /// What `change` makes of this plan, and of each of the
+    /// [`others`](Self::others) of it that may run in its place.
+    fn with_others(mut self, change: impl Fn(&Self) -> Self) -> Self {
+        if let Some(others) = &self.others {
+            self.others = Some(Arc::new(others.iter().map(change).collect()));
+        }
+        self
+    }
+
     /// This plan, each step of it that makes a value told apart as
     /// `maker`'s: what a row left out because the value is past a limit is
     /// said to be left out of ([`LeavesOut`]). `maker` is asked for only
     /// where a step makes one.
     ///
     /// [`LeavesOut`]: crate::unmade::LeavesOut
-    pub fn made_by(mut self, maker: impl Fn() -> Maker) -> Self {
-        for step in self.steps.iter_mut().filter(|step| step.makes()) {
-            step.hold(maker());
-        }
-        self
+    pub fn made_by(self, maker: impl Fn() -> Maker) -> Self {
+        let hold = |mut plan: Self| {
+            for step in plan.steps.iter_mut().filter(|step| step.makes()) {
+                step.hold(maker());
+            }
+            plan
+        };
+        hold(self).with_others(|other| hold(other.clone()))
     }
 
     /// This plan with the kind of each named value narrowed on its scans:
@@ -183,7 +255,7 @@ impl Conjunction {
                 **query = (**query).clone().with_type(kind).ranged();
             }
         }
-        bounded
+        bounded.with_others(|other| other.bounded(bounds))
     }
 
     /// This plan of a concept's own rule, which copies its stored facts, with
@@ -203,7 +275,7 @@ impl Conjunction {
                 _ => {}
             }
         }
-        plan
+        plan.with_others(Self::reading_stored)
     }
 
     /// This plan with each named variable narrowed on its scans and nested
@@ -264,7 +336,7 @@ impl Conjunction {
                 _ => {}
             }
         }
-        plan
+        plan.with_others(|other| other.narrowed(narrowed))
     }
 
     /// Evaluate this conjunction by executing all steps in order.
@@ -307,6 +379,9 @@ impl Conjunction {
             Some(_) => descent.root(),
             None => descent,
         };
+        if self.others.is_some() {
+            return self.begun_narrowest(Box::pin(selection), env, descent);
+        }
 
         // A conjunction whose every step is an attribute scan sorted on the
         // same free variable is an equi-join on that variable (the shape a
@@ -328,6 +403,112 @@ impl Conjunction {
             None => self.fold_within(selection, env, descent),
         };
         concluding(fitting(rows, conclusion), conclusions)
+    }
+
+    /// The rows of this plan, or of one of its [`others`](Self::others) whose
+    /// first read finds clearly fewer facts for the first row of `selection`.
+    /// Every one of them finds the same rows. They differ in how many facts
+    /// the first read gives, for each of which the others are looked up.
+    ///
+    /// This plan runs while it is told which one that is, and goes on where it
+    /// is this one or where its first row is there before. So it waits for
+    /// nothing longer than if nobody had asked: over several layers a first
+    /// row may be looked up while the range is still read in another layer.
+    /// Where all that tells it is held it is told at once, and nothing is run
+    /// for nothing.
+    ///
+    /// It is asked anew each time a plan runs: a live query that runs again
+    /// reads the nodes that tell it from what is held.
+    fn begun_narrowest<'a, Env>(
+        mut self,
+        selection: Pin<Box<dyn Selection + 'a>>,
+        env: &'a Env,
+        descent: Descent<'a>,
+    ) -> Pin<Box<dyn Selection + 'a>>
+    where
+        Env: crate::Scope<'a>,
+    {
+        let others = self.others.take().unwrap_or_default();
+        Box::pin(crate::try_stream! {
+            let mut selection = selection;
+            let Some(first) = selection.next().await else {
+                return;
+            };
+            let first = first?;
+            let given = Replayed::new(first.clone(), selection);
+            let mut rows = self
+                .clone()
+                .evaluate_within(Replayed::rows(&given), env, descent.clone());
+            let told = Box::pin(self.narrowest_of(&others, &first, env));
+            let (told, row) = match future::select(told, rows.next()).await {
+                Either::Left((told, _)) => (told, None),
+                Either::Right((None, _)) => return,
+                Either::Right((row, _)) => (None, row),
+            };
+            match told.and_then(|at| others.get(at)) {
+                Some(plan) => {
+                    // Dropped first: it is asked for nothing more.
+                    drop(rows);
+                    lock(&given).again();
+                    rows = plan.clone().evaluate_within(Replayed::rows(&given), env, descent);
+                }
+                None => lock(&given).settle(),
+            }
+            if let Some(row) = row {
+                yield row?;
+            }
+            for await row in rows {
+                yield row?;
+            }
+        })
+    }
+
+    /// Which of `others` to begin with for `row`, as its first read finds
+    /// nothing, or clearly fewer facts than that of this plan (see
+    /// [`Narrowest`]), or `None` for this plan, also where that is not known.
+    async fn narrowest_of<'a, Env>(
+        &self,
+        others: &[Self],
+        row: &Match,
+        env: &'a Env,
+    ) -> Option<usize>
+    where
+        Env: crate::Scope<'a>,
+    {
+        let plans = [self].into_iter().chain(others);
+        let ranges = join_all(plans.map(|plan| plan.first_range(row, env))).await;
+        let ranges: Option<Vec<_>> = ranges.into_iter().collect();
+        // One that fails to be read is met again, and reported, by the plan.
+        let narrowest = Provider::<Narrowest>::execute(env, ranges?).await.ok()??;
+        narrowest.checked_sub(1)
+    }
+
+    /// What the first read of this plan reads of what is stored for `row`,
+    /// or `None` where something else answers it too, as a rule may.
+    async fn first_range<'a, Env>(&self, row: &Match, env: &'a Env) -> Option<Selector<Constrained>>
+    where
+        Env: crate::Scope<'a>,
+    {
+        let at = self.steps.iter().position(Plan::reads)?;
+        // What stands before it only computes, and may bind its value.
+        let mut row = row.clone();
+        for step in &self.steps[..at] {
+            let rows = stream::iter([Ok(row)]);
+            let mut rows =
+                step.clone()
+                    .evaluate_boxed_within(Box::pin(rows), env, Descent::default());
+            row = rows.next().await?.ok()?;
+        }
+        match &self.steps[at] {
+            Plan::Scan(_, query) => query.resolved_selector(&row).ok(),
+            Plan::Concept(header, query) => {
+                let narrowing = header.narrowing.as_deref();
+                query
+                    .stored_range(&row, header.ranges.as_deref(), narrowing, env)
+                    .await
+            }
+            _ => None,
+        }
     }
 
     /// The nested-loop fold: each step feeds its output to the next.
@@ -1228,6 +1409,7 @@ mod tests {
     #[cfg(target_arch = "wasm32")]
     wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
+    use super::{Replayed, lock};
     use crate::attribute::Relation;
     use crate::attribute::query::AttributeQuery;
     use crate::formula::math::Sum;
@@ -1251,7 +1433,7 @@ mod tests {
     use dialog_peer::{Peer, Session};
     use dialog_repository::{Branch, Transaction};
     use dialog_storage::provider::storage::VolatileSpace;
-    use futures_util::{TryStreamExt, stream};
+    use futures_util::{StreamExt, TryStreamExt, stream};
     use std::collections::BTreeSet;
 
     /// A two-attribute conjunction over a shared entity is structurally merge
@@ -1410,6 +1592,211 @@ mod tests {
                 merges,
                 "to fetch: {cardinality:?} {pinned_by} {value:?}"
             );
+        }
+        Ok(())
+    }
+
+    /// Reads of written values of three relations: `a` of `test/a`, `b` of
+    /// `test/b`, and of `test/c` one that every fourth entity has.
+    fn reads_by_value(a: &str, b: &str) -> [Premise; 3] {
+        [
+            (the!("test/a"), a, "c1"),
+            (the!("test/b"), b, "c2"),
+            (the!("test/c"), "four", "c3"),
+        ]
+        .map(|(the, value, cause)| {
+            Premise::Assert(Proposition::Attribute(Box::new(AttributeQuery::new(
+                Term::from(the),
+                Term::<Entity>::var("this"),
+                Term::constant(value.to_string()),
+                Term::var(cause),
+                Some(Cardinality::Many),
+            ))))
+        })
+    }
+
+    /// 2,000 entities. Of `test/a` and of `test/b` each has `most`, and one in
+    /// 100 has `rare` beside it; of `test/c` one in four has `four`.
+    async fn held_by_value() -> anyhow::Result<(TestPeer, Branch)> {
+        fixture(|mut tx| {
+            for at in 0..2000 {
+                let entity: Entity = format!("id:thing-{at}").parse().expect("an entity");
+                for the in [the!("test/a"), the!("test/b")] {
+                    tx = tx.assert(the.clone().of(entity.clone()).is("most".to_string()));
+                    if at % 100 == 0 {
+                        tx = tx.assert(the.of(entity.clone()).is("rare".to_string()));
+                    }
+                }
+                if at % 4 == 0 {
+                    tx = tx.assert(the!("test/c").of(entity).is("four".to_string()));
+                }
+            }
+            tx
+        })
+        .await
+    }
+
+    const WRITTEN: [[usize; 3]; 6] = [
+        [0, 1, 2],
+        [0, 2, 1],
+        [1, 0, 2],
+        [1, 2, 0],
+        [2, 0, 1],
+        [2, 1, 0],
+    ];
+
+    /// A join of reads by a written value is one plan in whatever order it is
+    /// written, and finds the same rows in the same order whichever of them
+    /// it begins with, also where they find as many facts.
+    #[dialog_common::test]
+    async fn it_finds_the_same_rows_whichever_read_a_join_begins_with() -> anyhow::Result<()> {
+        let (operator, branch) = held_by_value().await?;
+        let env = TestEnv::new(&branch, &operator, RuleRegistry::new());
+        for (a, b, found) in [
+            ("most", "most", 500),
+            ("rare", "rare", 20),
+            ("most", "rare", 20),
+            ("rare", "most", 20),
+            ("rare", "none", 0),
+        ] {
+            let premises = reads_by_value(a, b);
+            let planned = |order: [usize; 3]| {
+                Planner::from(order.map(|at| premises[at].clone()).to_vec())
+                    .plan(&Environment::new())
+            };
+            let plan = planned(WRITTEN[0])?;
+            for order in WRITTEN {
+                assert_eq!(planned(order)?, plan, "{a} {b} written as {order:?}");
+            }
+            let others = plan.others.clone().expect("three reads to begin with");
+            assert_eq!(others.len(), 2);
+            let mut alone = plan.clone();
+            alone.others = None;
+            let mut begun = Vec::new();
+            let mut answers = Vec::new();
+            for plan in [&alone].into_iter().chain(others.iter()).chain([&plan]) {
+                begun.push(plan.steps[0].as_premise().to_string());
+                let rows: Vec<Match> = plan
+                    .clone()
+                    .evaluate(stream::iter([Ok(Match::new())]), &env)
+                    .try_collect()
+                    .await?;
+                let this = Term::<Any>::var("this");
+                let rows: Vec<Binding> = rows
+                    .iter()
+                    .map(|row| row.lookup(&this))
+                    .collect::<Result<_, _>>()?;
+                answers.push(rows);
+            }
+            begun.truncate(3);
+            assert_eq!(begun.iter().collect::<BTreeSet<_>>().len(), 3, "{begun:?}");
+            assert_eq!(answers[0].len(), found, "{a} {b}");
+            for (at, rows) in answers.iter().enumerate() {
+                assert_eq!(rows, &answers[0], "{a} {b}, begun with the read {at}");
+            }
+        }
+        Ok(())
+    }
+
+    /// The rows and their order are the same however late it is told which
+    /// read to begin with, and are there where that is never told: nothing
+    /// waits for it. Over several layers it is told late, once the last of
+    /// them is read.
+    #[dialog_common::test]
+    async fn it_waits_for_no_read_that_it_may_begin_with() -> anyhow::Result<()> {
+        let (operator, branch) = held_by_value().await?;
+        let registry = RuleRegistry::new();
+        let given = |count: i64| {
+            let rows = (0..count).map(|at| {
+                let mut row = Match::new();
+                row.bind(&Term::<Any>::var("given"), Value::from(at))?;
+                Ok(row)
+            });
+            rows.collect::<Result<Vec<_>, EvaluationError>>()
+        };
+        let mut told: Vec<Option<(usize, Option<usize>)>> = vec![None];
+        for polls in [0, 1, 2, 5, 40, 400] {
+            told.extend([None, Some(0), Some(1), Some(2)].map(|at| Some((polls, at))));
+        }
+        for (a, b, found) in [
+            ("most", "rare", 20),
+            ("rare", "rare", 20),
+            ("rare", "none", 0),
+        ] {
+            let plan = Planner::from(reads_by_value(a, b).to_vec()).plan(&Environment::new())?;
+            for count in [1, 3] {
+                let mut answers = Vec::new();
+                for told in &told {
+                    let env = TestEnv::new(&branch, &operator, registry.clone());
+                    let env = env.telling_narrowest(*told);
+                    let rows = stream::iter(given(count)?.into_iter().map(Ok));
+                    let rows: Vec<Match> = plan.clone().evaluate(rows, &env).try_collect().await?;
+                    let rows = rows.iter().map(|row| {
+                        let bound =
+                            ["given", "this"].map(|name| row.lookup(&Term::<Any>::var(name)));
+                        let [given, this] = bound;
+                        Ok((given?, this?))
+                    });
+                    answers
+                        .push(rows.collect::<Result<Vec<(Binding, Binding)>, EvaluationError>>()?);
+                }
+                assert_eq!(answers[0].len(), found * count as usize, "{a} {b}");
+                for (told, rows) in told.iter().zip(&answers) {
+                    assert_eq!(rows, &answers[0], "{a} {b} of {count}, told {told:?}");
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// What was given to a plan that is left is given again, an error among
+    /// it, and then what was not given yet.
+    #[dialog_common::test]
+    async fn it_gives_the_rows_again_to_the_plan_that_goes_on() -> anyhow::Result<()> {
+        let row = |at: i64| {
+            let mut row = Match::new();
+            row.bind(&Term::<Any>::var("given"), Value::from(at))?;
+            Ok::<_, EvaluationError>(row)
+        };
+        let error = || EvaluationError::Store("lost".into());
+        let rest = || Box::pin(stream::iter([row(1), Err(error()), row(2)]));
+        let all = [row(0), row(1), Err(error()), row(2)];
+        for taken in 0..=4 {
+            let given = Replayed::new(row(0)?, rest());
+            let before: Vec<_> = Replayed::rows(&given).take(taken).collect().await;
+            assert_eq!(before, all[..taken]);
+            lock(&given).again();
+            let again: Vec<_> = Replayed::rows(&given).collect().await;
+            assert_eq!(again, all, "after {taken}");
+        }
+        let given = Replayed::new(row(0)?, rest());
+        lock(&given).settle();
+        let rows: Vec<_> = Replayed::rows(&given).collect().await;
+        assert_eq!(rows, all);
+        assert!(
+            lock(&given).kept.is_none(),
+            "nothing is kept once it is told"
+        );
+        Ok(())
+    }
+
+    /// Of reads by a written value the one that finds fewest facts is begun
+    /// with, whichever relation it is of.
+    #[dialog_common::test]
+    async fn it_begins_a_join_with_the_read_that_finds_fewest() -> anyhow::Result<()> {
+        let (operator, branch) = held_by_value().await?;
+        let env = TestEnv::new(&branch, &operator, RuleRegistry::new());
+        for (a, b, fewest) in [
+            ("most", "rare", "test/b"),
+            ("rare", "most", "test/a"),
+            ("most", "most", "test/c"),
+        ] {
+            let plan = Planner::from(reads_by_value(a, b).to_vec()).plan(&Environment::new())?;
+            let others = plan.others.clone().expect("three reads to begin with");
+            let begun = plan.narrowest_of(&others, &Match::new(), &env).await;
+            let begun = begun.map_or(&plan, |at| &others[at]);
+            let first = begun.steps[0].as_premise().to_string();
+            assert!(first.contains(fewest), "{a} {b}: {first}");
         }
         Ok(())
     }
