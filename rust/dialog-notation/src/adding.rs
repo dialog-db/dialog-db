@@ -15,19 +15,13 @@ use std::collections::BTreeSet;
 use crate::phase::claim::Relations;
 use crate::phase::primitive::{Definition, Fact, Premise, The};
 use crate::phase::resolve::is_channel;
-use crate::phase::{fact_parts, keyword, typed_number};
+use crate::phase::{applied_layer, fact_parts, typed_number};
 use crate::syntax::{Parameters, Syntax};
 
 /// What a rule that adds to a number it reads says.
 pub(crate) struct Adds<'r> {
-    /// The fact it stores the sum in.
-    pub(crate) fact: &'r Fact,
-    /// The attribute of it.
+    /// The attribute of the number.
     pub(crate) the: &'r str,
-    /// Whether it adds the number 1, so that it counts.
-    counts: bool,
-    /// The variables that hold the number read, and what comes of it.
-    held: BTreeSet<String>,
 }
 
 /// The formulas that give another number each time they are given what they
@@ -43,6 +37,39 @@ fn variables(term: &Syntax) -> BTreeSet<String> {
 fn is_one(value: &Syntax) -> bool {
     let value = typed_number(value).map_or(value, |(_, number)| number);
     value.to_string() == "1"
+}
+
+/// The number and the sum of `({:of ?n :with 1} math-sum ?more)`, a written 1
+/// added to a variable.
+fn one_more(part: &Syntax) -> Option<(&Syntax, &Syntax)> {
+    let Syntax::Application(input, output) = part else {
+        return None;
+    };
+    let (Syntax::Map(entries), [Syntax::Reference(name), sum @ Syntax::Variable(_)]) =
+        (&**input, output.items.as_slice())
+    else {
+        return None;
+    };
+    if name.trim_start_matches("dialog/") != "math-sum" || !output.terms.is_empty() {
+        return None;
+    }
+    match entries.as_slice() {
+        [(_, number @ Syntax::Variable(_)), (_, one)]
+        | [(_, one), (_, number @ Syntax::Variable(_))]
+            if is_one(one) && number != sum =>
+        {
+            Some((number, sum))
+        }
+        _ => None,
+    }
+}
+
+/// The subject, the relation and the value of a fact that names no layer and
+/// no `*`.
+fn plain(fact: &Syntax) -> Option<(&Syntax, &Syntax, Syntax)> {
+    let (of, the, is) = fact_parts(fact)?;
+    let starred = the.as_label().is_none_or(|name| name.ends_with('*'));
+    (applied_layer(fact).is_none() && !starred).then_some((of?, the, is))
 }
 
 /// Whether `fact` stays on the device it is written on.
@@ -69,7 +96,13 @@ pub(crate) fn adds(rule: &Definition) -> Option<Adds<'_>> {
         if stays(fact) {
             return None;
         }
-        let same = |read: &Fact| read.the == fact.the && read.of == fact.of;
+        // A number in another layer is another number.
+        let named = |layer: &Syntax| layer.as_label().map(str::to_string);
+        let same = |read: &Fact| {
+            read.the == fact.the
+                && read.of == fact.of
+                && (named(&read.layer).zip(named(&fact.layer))).is_none_or(|(one, of)| one == of)
+        };
         // Something else than the number has it add.
         if !read.iter().any(|read| !same(read) && !stays(read)) {
             return None;
@@ -78,7 +111,6 @@ pub(crate) fn adds(rule: &Definition) -> Option<Adds<'_>> {
             .flat_map(|read| variables(&read.is))
             .collect();
         let mut added = BTreeSet::new();
-        let mut counts = false;
         // In whatever order the premises stand.
         loop {
             let before = (held.len(), added.len());
@@ -100,82 +132,106 @@ pub(crate) fn adds(rule: &Definition) -> Option<Adds<'_>> {
                 if !input.is_disjoint(&added) || adding && !input.is_disjoint(&held) {
                     added.extend(variables(to));
                 }
-                if adding && name.ends_with("math-sum") {
-                    counts |= matches!(from, Syntax::Map(entries)
-                        if entries.iter().any(|(_, value)| is_one(value)));
-                }
             }
             if (held.len(), added.len()) == before {
                 break;
             }
         }
-        (!variables(&fact.is).is_disjoint(&added)).then_some(Adds {
-            fact,
-            the,
-            counts,
-            held,
-        })
+        (!variables(&fact.is).is_disjoint(&added)).then_some(Adds { the })
     })
 }
 
 impl Adds<'_> {
-    /// The rule to write in place of `written`, the author's own, where it
-    /// counts by what its other conditions find:
+    /// The rule to write in place of `written`, the author's own:
     /// `(rule (deduce (shop:corner :shop/size (count ?item))) (?item
-    /// :grocery/name _))`. `name` is what its relation is called.
+    /// :grocery/name _))`.
     ///
-    /// The number and what is worked out from it are left out, and so is a
-    /// guard, an `unless` about a fact the rule stores itself. There is none
-    /// where it is not certain what is counted, nor where the rule takes back
-    /// what it counted.
-    pub(crate) fn instead(&self, written: &Syntax, name: &str) -> Option<Syntax> {
-        if !self.counts || written.applies() != Some("rule") {
+    /// It is given for one shape alone, in which it surely finds what the
+    /// author's counts, and for no other: the rule reads the number `?n`, adds
+    /// a written 1 to it, stores the sum as the same fact, and neither number
+    /// stands anywhere else. It stores nothing more but a mark on what it
+    /// counted, which is also its guard, `(unless (?item :grocery/counted
+    /// _))`. Without a guard, its conditions are about one thing alone.
+    /// Everything else it says is a condition, and is kept.
+    pub(crate) fn instead(&self, written: &Syntax) -> Option<Syntax> {
+        let operand = written.operand()?;
+        if written.applies() != Some("rule") || !operand.terms.is_empty() {
             return None;
         }
-        let parts = &written.operand()?.items;
-        let facts = |word: &'static str| {
-            let said = parts
-                .iter()
-                .filter(move |part| part.applies() == Some(word));
-            said.filter_map(Syntax::operand).flat_map(|it| &it.items)
-        };
-        if facts("retract").next().is_some() {
-            return None;
-        }
-        let stores = |fact: &Syntax| {
-            let relation = |fact| fact_parts(fact).map(|(_, relation, _)| relation);
-            relation(fact).is_some_and(|the| facts("assert").any(|it| relation(it) == Some(the)))
-        };
-        let mut guarded = BTreeSet::new();
-        let mut when = Vec::new();
-        for part in parts {
-            let facts = part.operand().map(|it| it.items.as_slice());
+        let (mut stored, mut unless, mut when) = (Vec::new(), Vec::new(), Vec::new());
+        for part in &operand.items {
+            let facts = &part.operand()?.items;
             match part.applies() {
-                Some("assert") => {}
-                Some("unless") if facts.unwrap_or_default().iter().any(stores) => {
-                    guarded.extend(variables(part));
-                }
-                _ if !variables(part).is_disjoint(&self.held) => {}
+                Some("assert") => stored.extend(facts),
+                Some("retract") => return None,
+                Some("unless") => unless.push(part),
                 _ => when.push(part),
             }
         }
-        // What is counted: what the conditions are about, and where that is
-        // of several things the one the guard is about.
-        let subjects = variables(&self.fact.of);
-        let mut about: BTreeSet<String> = when
-            .iter()
-            .filter_map(|part| match fact_parts(part)?.0? {
-                Syntax::Variable(of) if !subjects.contains(of) => Some(of.clone()),
-                _ => None,
-            })
-            .collect();
-        if about.len() > 1 {
-            about.retain(|name| guarded.contains(name));
+        // The sum, and what it is the sum of.
+        let (at, number, sum) = when.iter().enumerate().find_map(|(at, part)| {
+            let (number, sum) = one_more(part)?;
+            Some((at, number, sum))
+        })?;
+        when.remove(at);
+        let place = |fact: &Syntax| plain(fact).map(|(of, the, _)| (of.clone(), the.clone()));
+        let of_value = |facts: &[&Syntax], value: &Syntax| {
+            facts
+                .iter()
+                .position(|fact| plain(fact).is_some_and(|(.., is)| is == *value))
+        };
+        let read = place(when.remove(of_value(&when, number)?))?;
+        let total = stored.remove(of_value(&stored, sum)?);
+        if place(total)? != read {
+            return None;
         }
-        let counted = match about.len() {
-            1 => about.pop_first()?,
+        let (subject, relation) = read;
+        // The guard: that what is stored beside the sum is not so yet.
+        let guard = match stored.as_slice() {
+            [] => None,
+            [mark] => {
+                let (of, the, is) = plain(mark)?;
+                let guards = |part: &&Syntax| match part.operand().map(|it| it.items.as_slice()) {
+                    Some([fact]) => plain(fact).is_some_and(|(guarded, by, value)| {
+                        guarded == of && by == the && (value == Syntax::Blank || value == is)
+                    }),
+                    _ => false,
+                };
+                unless.remove(unless.iter().position(guards)?);
+                Some(of)
+            }
             _ => return None,
         };
+        when.extend(unless);
+        let used: BTreeSet<String> = when.iter().flat_map(|part| variables(part)).collect();
+        let numbers = variables(number).into_iter().chain(variables(sum));
+        let subjects = variables(&subject);
+        if numbers.into_iter().any(|name| used.contains(&name)) || !subjects.is_subset(&used) {
+            return None;
+        }
+        let counted = match guard {
+            Some(Syntax::Variable(of)) => of.clone(),
+            Some(_) => return None,
+            None => {
+                let mut others = used.difference(&subjects);
+                let one = others.next()?.clone();
+                if others.next().is_some() {
+                    return None;
+                }
+                one
+            }
+        };
+        // What is counted is what a condition is about, or finds.
+        let found = |part: &&Syntax| {
+            part.applies() != Some("unless")
+                && fact_parts(part).is_some_and(|(of, _, is)| {
+                    let counted = Syntax::Variable(counted.clone());
+                    of == Some(&counted) || is == counted
+                })
+        };
+        if subjects.contains(&counted) || !when.iter().any(found) {
+            return None;
+        }
         let apply = |word: &str, items| {
             Syntax::Application(
                 Box::new(Syntax::Reference(word.into())),
@@ -186,20 +242,15 @@ impl Adds<'_> {
             )
         };
         let head = Syntax::Application(
-            Box::new(self.fact.of.clone()),
+            Box::new(subject),
             Parameters {
-                items: vec![
-                    keyword(name),
-                    apply("count", vec![Syntax::Variable(counted)]),
-                ],
+                items: vec![relation, apply("count", vec![Syntax::Variable(counted)])],
                 terms: Default::default(),
             },
         );
         let mut parts = vec![apply("deduce", vec![head])];
         parts.extend(when.into_iter().cloned());
-        // One that no condition gives the subject of is no rule.
-        let given: BTreeSet<String> = parts[1..].iter().flat_map(variables).collect();
-        subjects.is_subset(&given).then(|| apply("rule", parts))
+        Some(apply("rule", parts))
     }
 
     /// What the relation is called.

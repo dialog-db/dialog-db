@@ -132,8 +132,8 @@ async fn it_refuses_no_rule_that_adds() -> Result<()> {
 }
 
 /// The rule shown finds what the author's counts: it keeps an `unless` that is
-/// a condition, and counts what the guard is about. Where neither says what is
-/// counted, or the rule takes it back, none is shown.
+/// a condition, and counts what the guard is about. Of any rule that does more
+/// or less than add 1 for each, none is shown.
 #[dialog_common::test]
 async fn it_shows_a_rule_only_where_it_counts_the_same() -> Result<()> {
     let adds = "(?s :shop/size ?n) ({:of ?n :with 1} math-sum ?m) (assert (?s :shop/size ?m))";
@@ -158,8 +158,78 @@ async fn it_shows_a_rule_only_where_it_counts_the_same() -> Result<()> {
                  (?i :grocery/shop ?s))",
             ),
         ),
+        // One thing alone, so no guard has to say which.
+        (
+            format!("(rule (?i :grocery/shop ?s) {adds})"),
+            Some("(rule (deduce (?s :shop/size (count ?i))) (?i :grocery/shop ?s))"),
+        ),
         (
             format!("(rule (?s :shop/name _) (?i :grocery/shop ?s) {one})"),
+            None,
+        ),
+        // The guard is about the shop, so shops are counted.
+        (
+            format!(
+                "(rule (?i :grocery/shop ?s) (unless (?s :grocery/counted _)) {one}
+                   (assert (?s :grocery/counted true)))"
+            ),
+            Some("(rule (deduce (shop:corner :shop/size (count ?s))) (?i :grocery/shop ?s))"),
+        ),
+        // A second `unless`, of the relation of the guard, is a condition.
+        (
+            format!(
+                "(rule (?i :grocery/name _) (unless (shop:corner :grocery/counted true)) {guard} {one})"
+            ),
+            Some(
+                "(rule (deduce (shop:corner :shop/size (count ?i))) (?i :grocery/name _) \
+                 (unless (shop:corner :grocery/counted true)))",
+            ),
+        ),
+        // A price, a price and 1, 1 twice, and double and 1.
+        (
+            format!(
+                "(rule (?i :grocery/price ?p) {guard} (shop:corner :shop/size ?n)
+                   ({{:of ?p :with 1}} math-sum ?q) ({{:of ?n :with ?p}} math-sum ?m)
+                   (assert (shop:corner :shop/size ?m)))"
+            ),
+            None,
+        ),
+        (
+            format!(
+                "(rule (?i :grocery/price ?p) {guard} (shop:corner :shop/size ?n)
+                   ({{:of ?p :with 1}} math-sum ?q) ({{:of ?n :with ?q}} math-sum ?m)
+                   (assert (shop:corner :shop/size ?m)))"
+            ),
+            None,
+        ),
+        (
+            format!(
+                "(rule (?i :grocery/name _) {guard} (shop:corner :shop/size ?n)
+                   ({{:of ?n :with 1}} math-sum ?q) ({{:of ?q :with 1}} math-sum ?m)
+                   (assert (shop:corner :shop/size ?m)))"
+            ),
+            None,
+        ),
+        (
+            format!(
+                "(rule (?i :grocery/name _) {guard} (shop:corner :shop/size ?n)
+                   ({{:of ?n :times 2}} math-product ?q) ({{:of ?q :with 1}} math-sum ?m)
+                   (assert (shop:corner :shop/size ?m)))"
+            ),
+            None,
+        ),
+        // It stops at 10.
+        (
+            format!("(rule (?i :grocery/name _) (?n < 10) {guard} {one})"),
+            None,
+        ),
+        // It keeps its number in a layer of its own.
+        (
+            format!(
+                "(rule (?i :grocery/name _) {guard} (shop:corner :shop/size ?n :in memory:notes)
+                   ({{:of ?n :with 1}} math-sum ?m)
+                   (assert (shop:corner :shop/size ?m :in memory:notes)))"
+            ),
             None,
         ),
         (
@@ -223,6 +293,12 @@ async fn it_tells_only_of_what_adds_on_several_devices() -> Result<()> {
                 "(rule {guard} (shop:corner :shop/size ?n :in :session) {sum}
                    (assert (shop:corner :shop/size ?m :in :session)))"
             ),
+            0,
+            false,
+        ),
+        // The number it reads is the device's own, and not the one it stores.
+        (
+            format!("(rule {guard} (shop:corner :shop/size ?n :in :session) {sum} {write})"),
             0,
             false,
         ),

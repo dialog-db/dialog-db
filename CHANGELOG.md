@@ -25,9 +25,10 @@ the total of one.
 
 What this changes for you:
 
-- Such a rule gets a warning that says so. Where it adds 1, the warning shows the
-  rule to write instead, `(rule (deduce (shop:corner :shop/size (count ?item)))
-  (?item :grocery/name _))`, made of the rule's own conditions.
+- Such a rule gets a warning that says so. Where the rule does nothing but add 1
+  for each thing it finds, the warning shows the rule to write instead, made of its
+  own conditions: `(rule (deduce (shop:corner :shop/size (count ?item))) (?item
+  :grocery/name _))`.
 - Where the rule's own write also meets its conditions again, one warning says
   both. It still holds the text of `diagnostic::REFIRES`, and no longer proposes a
   command there.

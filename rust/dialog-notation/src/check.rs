@@ -1006,14 +1006,15 @@ fn refiring(checked: &mut Checked, trees: &[Syntax], analyzer: &Analyzer) {
         let message = match adds {
             Some(adds) => {
                 let name = adds.name(analyzer.relations());
-                let instead = trees.get(*at).and_then(|form| adds.instead(form, &name));
+                let instead = trees.get(*at).and_then(|form| adds.instead(form));
                 let instead = match instead {
                     Some(rule) => format!(
                         "A rule that deduces the count stores nothing, and is right on every \
                          device: `{rule}`."
                     ),
-                    None => "Store what is added as facts of their own, and have what reads them \
-                             work the total out."
+                    None => "A total worked out from the facts themselves is right on every \
+                             device: count them in a rule that deduces, `(count ?x)`, or store \
+                             what is added as facts of their own."
                         .to_string(),
                 };
                 let refires = refires
