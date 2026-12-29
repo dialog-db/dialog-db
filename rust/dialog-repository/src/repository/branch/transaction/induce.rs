@@ -540,9 +540,13 @@ where
         dated,
         stand,
     } = {
-        // Where the rules are read, what comes after them is asked for too.
+        // Where the rules have yet to be read at the head, what a dispatch asks
+        // for after them is asked for too. Kept from the last commit, they cost
+        // no wait to do so beside.
+        let head = view.revision();
+        let known = head.is_none_or(|head| view.rule_cache().footprint(head).is_some());
         let next = async || {
-            if !reads.syncing {
+            if !known && !reads.syncing {
                 join(
                     lag::landing(view, changes, env),
                     lag::commands_marked(view, env),
