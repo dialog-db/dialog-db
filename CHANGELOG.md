@@ -2094,6 +2094,29 @@ of one row.
   the upgrade on, and an older release goes on answering it as before, so two
   replicas on different releases may differ in what such an `unless` leaves out.
 
+### A plan does not depend on what fields are called, nor on which side of an `=` is first
+
+[#2465](https://github.com/dialog-db/dialog-db/pull/2465), for [#2363](https://github.com/dialog-db/dialog-db/issues/2363).
+
+Two writings of one rule could be planned in another order and at another cost. Among
+premises that cost the same, the planner took first a concept whose first field had the
+earlier name, and read the two sides of an `=` as they were written. And what a concept
+costs where its entity is not known left out a field that reads the same relation in
+the same way as the field its entities are found by.
+
+What this changes for you:
+
+- Two writings of one rule, which have one identity, get one plan at one cost. Rename a
+  field of a concept, or turn an `=` around, and its reads are made in the same order.
+- Premises that cost the same may run in another order than before. The answers are the
+  same.
+- A concept that reads one relation the same way in two fields is estimated one lookup
+  dearer where its entity is not known.
+
+Compatibility and migration: nothing stored is rewritten and no identity moves.
+
+Why: no name and no order an author chooses changes what a rule does or costs.
+
 ### Breaking: one or every value is said where a relation is used
 
 [#2028](https://github.com/dialog-db/dialog-db/pull/2028), for [#1955](https://github.com/dialog-db/dialog-db/issues/1955).
@@ -2348,29 +2371,6 @@ the float, and submitting its text again makes another rule where the digits are
 not those of the float. Upgrade every reader before you share such a number: 0.5.0
 knows no decimal, so it may read the fact as the float nearest it, and it does not
 read a rule that holds one, a whole number past 64 bits among them.
-
-### A plan does not depend on what fields are called, nor on which side of an `=` is first
-
-[#2465](https://github.com/dialog-db/dialog-db/pull/2465), for [#2363](https://github.com/dialog-db/dialog-db/issues/2363).
-
-Two writings of one rule could be planned in another order and at another cost. Among
-premises that cost the same, the planner took first a concept whose first field had the
-earlier name, and read the two sides of an `=` as they were written. And what a concept
-costs where its entity is not known left out a field that reads the same relation in
-the same way as the field its entities are found by.
-
-What this changes for you:
-
-- Two writings of one rule, which have one identity, get one plan at one cost. Rename a
-  field of a concept, or turn an `=` around, and its reads are made in the same order.
-- Premises that cost the same may run in another order than before. The answers are the
-  same.
-- A concept that reads one relation the same way in two fields is estimated one lookup
-  dearer where its entity is not known.
-
-Compatibility and migration: nothing stored is rewritten and no identity moves.
-
-Why: no name and no order an author chooses changes what a rule does or costs.
 
 ### A claim names its parts: `(claim :todo/title :the app.todo/title :as text)`
 
