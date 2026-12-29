@@ -2504,22 +2504,6 @@ impl ConceptQuery {
             .is_some_and(|(name, _)| self.terms.get(name).is_some_and(|term| term.is_optional()))
     }
 
-    /// Whether every row this query yields plainly binds each of its terms to
-    /// a value: no field may be missing, and no term is a pattern or says a
-    /// type of its own that could admit `Nothing`. `false` says only that the
-    /// [`schema`](Self::schema) has to be asked.
-    pub(crate) fn always_present(&self) -> bool {
-        !self.terms.has_shapes()
-            && self.terms.iter().all(|(_, term)| !term.is_optional())
-            && self.listed().next().is_none()
-            && self.predicate.with().iter().all(|(_, field)| {
-                !field.is_optional()
-                    && field
-                        .content_type()
-                        .is_none_or(|ty| !Kind::from(ty).is_optional())
-            })
-    }
-
     /// How this query's rows are elected on their way out, if they
     /// are: the query reads an attribute concept some rule contributes
     /// rows to, so several candidates per entity may arrive and the

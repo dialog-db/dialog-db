@@ -16,6 +16,7 @@ use std::iter;
 use super::rename::{Rename, fresh_name, rename_premises, rename_term, variables};
 use crate::attribute::The;
 use crate::concept::descriptor::{ConceptDescriptor, ConceptFieldDescriptor};
+use crate::concept::query::ConceptQuery;
 use crate::constraint::{Constraint, Equality, TypeOf};
 use crate::error::TypeError;
 use crate::premise::Premise;
@@ -40,6 +41,25 @@ pub struct Head {
     pub rule: DeductiveRule,
 }
 
+/// Whether every row `query` yields plainly binds each of its terms to a
+/// value: no field may be missing, and no term is a pattern or says a type of
+/// its own that lists or could admit `Nothing`. `false` says only that the
+/// query's schema has to be asked.
+fn always_present(query: &ConceptQuery) -> bool {
+    let plain = |term: &Term<Any>| {
+        term.kind()
+            .is_none_or(|kind| !kind.is_optional() && !kind.lists())
+    };
+    !query.terms.has_shapes()
+        && query.terms.iter().all(|(_, term)| plain(term))
+        && query.predicate.with().iter().all(|(_, field)| {
+            !field.is_optional()
+                && field
+                    .content_type()
+                    .is_none_or(|ty| !Kind::from(ty).is_optional())
+        })
+}
+
 /// Whether `premise` binds a variable to a value that may be missing: an
 /// attribute or a field read where it may be, or a member of a record.
 fn may_leave_missing(premise: &Premise) -> bool {
@@ -49,7 +69,7 @@ fn may_leave_missing(premise: &Premise) -> bool {
     // Most premises are concepts that say so themselves, and a schema is
     // built anew each time it is asked for.
     if let Proposition::Concept(query) = proposition
-        && query.always_present()
+        && always_present(query)
     {
         return false;
     }
