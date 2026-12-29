@@ -836,7 +836,7 @@ fn lift_head(
              `integer`, `natural`, `float`, `text` or `entity`"
         ))));
     }
-    let claims = relations.claims(named);
+    let claims = relations.settled(named);
     let Some(claim) = claims.first() else {
         return Ok(None);
     };
