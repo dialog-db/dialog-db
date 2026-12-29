@@ -8017,7 +8017,7 @@ What this changes for you:
 - A select, an `unless` and a concept or view that writes an entry's key out
   no longer fetch the other entries on a cold replica, over one layer and over
   several, whether the entry is there or not. With 20,000 entries a select of
-  one entity took 5 round trips and 83 requests, and takes 3 and 4.
+  one entity took 5 round trips and 83 requests, and takes 2 and 4.
 - The same read of every entity, `(?x :m/e* {:a ?v})`, fetches that key's
   entries alone. A reader that takes the first rows of the key that begins the
   collection fetches no more for them than before. Any other key's entries are
