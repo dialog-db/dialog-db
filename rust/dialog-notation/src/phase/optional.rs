@@ -158,6 +158,11 @@ fn folded(premise: &Syntax) -> bool {
     read.unwrap_or(false) || coalesced(premise).is_some_and(made)
 }
 
+/// `value` without the `(option …)` or the `(some …)` around it.
+pub(super) fn unmarked(value: &Syntax) -> &Syntax {
+    option(value).or_else(|| some(value)).unwrap_or(value)
+}
+
 /// The source of `premise`, a `coalesce`.
 fn coalesced(premise: &Syntax) -> Option<&Syntax> {
     let (Syntax::Map(entries), "coalesce", _) = formula_parts(premise)? else {

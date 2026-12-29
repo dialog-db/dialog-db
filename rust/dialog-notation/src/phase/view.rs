@@ -2821,10 +2821,11 @@ fn coalesced<'a>(input: &Syntax, types: &'a BTreeMap<String, Bound>) -> Option<&
     let Syntax::Map(input) = input else {
         return None;
     };
-    input.iter().find_map(|(key, value)| match value {
-        Syntax::Variable(source) if member(key) == Some("source") => types.get(source),
+    let source = input.iter().find(|(key, _)| member(key) == Some("source"));
+    match super::optional::unmarked(&source?.1) {
+        Syntax::Variable(source) => types.get(source),
         _ => None,
-    })
+    }
 }
 
 /// [`bound_types`] for the warning on a write, with a value read of a
