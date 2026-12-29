@@ -1,0 +1,15 @@
+  holding {"<": 497, "=(": 2656, "==": 2180, "concept": 3251, "f log": 2540, "fold count": 587, "fold list": 635, "in log": 1198, "k log": 516, "keyed": 704, "l log": 981, "map": 3356, "math/sum": 792, "members": 6411, "read": 14144, "rest": 2081, "retract": 4433, "tuple": 5699, "unless": 5015, "w out": 12200, "wk": 1848}
+seed 4: 14144 compiled, 8475 with a symmetry, 13964 forms, 13964 identities, 180 met again; 9856 refused
+  refused 6632: Type inference failed: 
+  refused 523: log.k/[symbol] 
+  refused 409: Rule concept:BKeSy7aRtbgpDFB1GCXLvAPVDRm9z7eDKix79E5cBhxf 
+  refused 257: Rule concept:D1P4UnfVCsAEtqEPF45KJYK5cSpzFdPNMUNmeor5e4vW 
+  refused 212: Symbol(Relation("log/q", [108, 111, 103, 47, 113, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 
+  refused 212: Symbol(Relation("log/p", [108, 111, 103, 47, 112, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 
+  refused 158: Symbol(Relation("log/r", [108, 111, 103, 47, 114, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 
+  refused 123: Rule concept:HFdajhxtRdPfX9fxo9ChieknzYx239tjnpyig7jPAv5A 
+  refused 116: Rule concept:HWHrxpuPkYZSD3UQRqrDN9yq44wdRTevset38jURrk8z 
+  refused 105: Rule concept:99h6hbWe8sa6TVbCwEBcvpyVf54bv1fNZNVYpr52a2vd 
+  refused 79: Rule concept:EEY9pRuqCSQd1prkEq1TWNKG37oTRFt7Z5cfzTdfGWHg 
+  refused 74: Rule concept:EBA8rSWGXipLZ6qdUV6Whk3dfuU7J7ZHsiqXerScTcyM 
+faults: []

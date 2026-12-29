@@ -1,0 +1,23 @@
+diff --git a/rust/dialog-query/src/rule/canonical.rs b/rust/dialog-query/src/rule/canonical.rs
+index 6c30e42a..6d71d3d1 100644
+--- a/rust/dialog-query/src/rule/canonical.rs
++++ b/rust/dialog-query/src/rule/canonical.rs
+@@ -734,9 +734,16 @@ fn respell(
+         if let Some(classes) = classes {
+             class_slots(&mut slots, classes);
+         }
+-        if (keyed == Keyed::Exactly && sides(premise).is_some()) || interchangeable(premise, this)?
+-        {
++        if interchangeable(premise, this)? {
+             one_side(&mut slots);
++        } else if let (Keyed::Exactly, Some((one, other))) = (keyed, sides(premise)) {
++            // The shape holds the two sides as a set, so what each side is
++            // stands beside its variable.
++            for (key, name) in slots.iter_mut() {
++                let side = if one.name() == Some(name) { one } else { other };
++                *key = format!("side {:?}", nameless(side, this)?);
++            }
++            slots.sort();
+         }
+         together.premise(premise, classes, &mut slots)?;
+         atoms.push(Atom { shape, slots });

@@ -1,0 +1,42 @@
+# Programs for the review of #2404
+
+Reviewed at 5adfeb46fa72fb938c693c49b6cb141feace4c8d, against integration at
+27c90823bd9aebba0021bbdc13820f94cdad57eb (its merge base).
+
+They stand outside the workspace, so that nothing on the reviewed branch changes.
+Paths are absolute: put this directory at `/home/user/tools`, then
+
+    git worktree add --detach /home/user/pr   5adfeb46f
+    git worktree add --detach /home/user/base 27c90823b
+    sh build.sh        # both harness crates, in release
+
+which leaves the programs in `/home/user/target-pr/release` and
+`/home/user/target-base/release`. The head of each `zz_*.rs` says how to run it.
+
+- `zz_random`: random symmetrical rules against a slow numbering that tries every
+  order. `SEED=3 RULES=24000 MAXV=6`; `runs.sh` holds the runs made.
+- `zz_links`: every place in which one part of a rule holds alike groups of
+  variables. `ROUNDS=30`.
+- `zz_exact`, `zz_fold`: the exact spelling, which names a stored fold. Finding 2.
+  `zz_fold write` on one commit, `zz_fold read` on the other: finding 3.
+- `zz_time`: symmetrical shapes. `SHAPE=set N=400 STACK=2048 BODY=1`: finding 1.
+  `SHAPE=cfi N=16`: finding 4.
+- `zz_corpus` and `corpus.sh`: the rules the notation tests store, on both commits.
+  Needs a third worktree, `/home/user/corpus`, with `corpus-hook.patch` applied.
+- `trial-cure.patch`: a cure tried for finding 2, with `h-fix`. Only a trial.
+
+`h-repo` commits rules to a real branch: `cargo build` in it (with
+`CARGO_TARGET_DIR=/home/user/target-repo`), then
+`review-repo < bodies` for what `zz_fold write` or `zz_fold misnamed` prints, or
+`review-repo '<document>'` to submit notation text and print the bodies it stores.
+
+The corpus, in full:
+
+    git worktree add --detach /home/user/corpus 5adfeb46f
+    git -C /home/user/corpus apply /home/user/tools/corpus-hook.patch
+    sh corpus-build.sh; bash corpus.sh; bash compare.sh; python3 symmetrical.py
+
+`own-tests.sh` runs the pull request's own tests and those of the upgrade.
+To see `zz_links` find a fault, build it with `together.premise(...)` in
+`canonical.rs` left out: fields by key, by layer, by pair, and patterns under an
+`unless` equality then split.

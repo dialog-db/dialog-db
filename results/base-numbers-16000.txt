@@ -1,0 +1,26 @@
+  holding {"<": 147, "=(": 3453, "==": 902, "concept": 1155, "f log": 964, "fold count": 174, "fold list": 205, "in log": 299, "k log": 175, "keyed": 175, "l log": 226, "map": 1462, "math/sum": 250, "members": 2720, "read": 5543, "rest": 1161, "retract": 1726, "tuple": 3999, "unless": 2151, "w out": 4982, "wk": 507}
+seed 7: 5543 compiled, 2217 with a symmetry, 5524 forms, 5519 identities, 19 met again; 10457 refused
+  refused 8666: Type inference failed: 
+  refused 357: log.k/[symbol] 
+  refused 235: Rule concept:BKeSy7aRtbgpDFB1GCXLvAPVDRm9z7eDKix79E5cBhxf 
+  refused 153: Rule concept:D1P4UnfVCsAEtqEPF45KJYK5cSpzFdPNMUNmeor5e4vW 
+  refused 140: Symbol(Relation("log/r", [108, 111, 103, 47, 114, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 
+  refused 110: Symbol(Relation("log/p", [108, 111, 103, 47, 112, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 
+  refused 106: Symbol(Relation("log/q", [108, 111, 103, 47, 113, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 
+  refused 74: Rule concept:EEY9pRuqCSQd1prkEq1TWNKG37oTRFt7Z5cfzTdfGWHg 
+  refused 58: Rule concept:99h6hbWe8sa6TVbCwEBcvpyVf54bv1fNZNVYpr52a2vd 
+  refused 51: Rule concept:HFdajhxtRdPfX9fxo9ChieknzYx239tjnpyig7jPAv5A 
+  refused 46: Rule concept:HWHrxpuPkYZSD3UQRqrDN9yq44wdRTevset38jURrk8z 
+  refused 33: Rule concept:EBA8rSWGXipLZ6qdUV6Whk3dfuU7J7ZHsiqXerScTcyM 
+FAULT merged: two forms, one identity: 5
+rule(when{in2 log/n(_ 1.0 ) read log/held(_ A0 ) read log/held(_ B0 ) } assert{w out/x(ent A0 ) w out/x(ent B0 ) } retract{} )
+rule(when{in2 log/n(_ 1 ) read log/held(_ A0 ) read log/held(_ B0 ) } assert{w out/x(ent A0 ) w out/x(ent B0 ) } retract{} )
+{"deduce":[{"attribute":{"cardinality":"many","the":"out/x"},"is":{"?":{"name":"f0"}},"of":{"entity:":"ent:one"}},{"attribute":{"cardinality":"many","the":"out/x"},"is":{"?":{"name":"b"}},"of":{"entity:":"ent:one"}}],"when":[{"assert":{"cardinality":"many","the":{"symbol:":"log/held"}},"where":{"is":{"?":{"name":"b"}},"of":{"?":{}}}},{"assert":{"cardinality":"many","the":{"symbol:":"log/held"}},"where":{"is":{"?":{"name":"f0"}},"of":{"?":{}}}},{"assert":{"cardinality":"many","the":{"symbol:":"log/n"}},"where":{"is":1.0,"of":{"?":{}}}}]}
+{"deduce":[{"attribute":{"cardinality":"many","the":"out/x"},"is":{"?":{"name":"f1"}},"of":{"entity:":"ent:one"}},{"attribute":{"cardinality":"many","the":"out/x"},"is":{"?":{"name":"zz"}},"of":{"entity:":"ent:one"}}],"when":[{"assert":{"cardinality":"many","the":{"symbol:":"log/held"}},"where":{"is":{"?":{"name":"f1"}},"of":{"?":{}}}},{"assert":{"cardinality":"many","the":{"symbol:":"log/held"}},"where":{"is":{"?":{"name":"zz"}},"of":{"?":{}}}},{"assert":{"cardinality":"many","the":{"symbol:":"log/n"}},"where":{"is":1,"of":{"?":{}}}}]}
+
+rule(when{in2 log/n(A0 1 ) in2 log/n(B0 1 ) read log/held(_ A0 ) read log/held(_ B0 ) } assert{w out/x(A0 B0 ) w out/x(B0 A0 ) } retract{} )
+rule(when{in2 log/n(A0 1.0 ) in2 log/n(B0 1.0 ) read log/held(_ A0 ) read log/held(_ B0 ) } assert{w out/x(A0 B0 ) w out/x(B0 A0 ) } retract{} )
+{"deduce":[{"attribute":{"cardinality":"many","the":"out/x"},"is":{"?":{"name":"k"}},"of":{"?":{"name":"x"}}},{"attribute":{"cardinality":"many","the":"out/x"},"is":{"?":{"name":"x"}},"of":{"?":{"name":"k"}}}],"when":[{"assert":{"cardinality":"many","the":{"symbol:":"log/held"}},"where":{"is":{"?":{"name":"x"}},"of":{"?":{}}}},{"assert":{"cardinality":"many","the":{"symbol:":"log/n"}},"where":{"is":1,"of":{"?":{"name":"x"}}}},{"assert":{"cardinality":"many","the":{"symbol:":"log/n"}},"where":{"is":1,"of":{"?":{"name":"k"}}}},{"assert":{"cardinality":"many","the":{"symbol:":"log/held"}},"where":{"is":{"?":{"name":"k"}},"of":{"?":{}}}}]}
+{"deduce":[{"attribute":{"cardinality":"many","the":"out/x"},"is":{"?":{"name":"~1"}},"of":{"?":{"name":"zz"}}},{"attribute":{"cardinality":"many","the":"out/x"},"is":{"?":{"name":"zz"}},"of":{"?":{"name":"~1"}}}],"when":[{"assert":{"cardinality":"many","the":{"symbol:":"log/n"}},"where":{"is":1.0,"of":{"?":{"name":"~1"}}}},{"assert":{"cardinality":"many","the":{"symbol:":"log/held"}},"where":{"is":{"?":{"name":"~1"}},"of":{"?":{}}}},{"assert":{"cardinality":"many","the":{"symbol:":"log/held"}},"where":{"is":{"?":{"name":"zz"}},"of":{"?":{}}}},{"assert":{"cardinality":"many","the":{"symbol:":"log/n"}},"where":{"is":1.0,"of":{"?":{"name":"zz"}}}}]}
+
+faults: [("merged: two forms, one identity", 5)]

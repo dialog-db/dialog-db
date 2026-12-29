@@ -1,0 +1,11 @@
+[package]
+name = "review"
+version = "0.0.0"
+edition = "2024"
+[dependencies]
+dialog-query = { path = "/home/user/pr/rust/dialog-query" }
+serde_json = "1"
+serde_ipld_dagcbor = "*"
+[profile.release]
+debug = 0
+[workspace]

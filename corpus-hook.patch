@@ -1,0 +1,61 @@
+diff --git a/rust/dialog-query/src/rule.rs b/rust/dialog-query/src/rule.rs
+index b4dae4a7..69f782a1 100644
+--- a/rust/dialog-query/src/rule.rs
++++ b/rust/dialog-query/src/rule.rs
+@@ -1537,3 +1537,20 @@ mod tests {
+         assert_eq!(optional, vec!["nickname"]);
+     }
+ }
++
++/// Review: append each body once per process to `$REVIEW_DUMP/<pid>`.
++pub(crate) fn review_dump(body: &[u8]) {
++    use std::io::Write as _;
++    static SEEN: std::sync::Mutex<Option<(std::collections::HashSet<Vec<u8>>, std::fs::File)>> = std::sync::Mutex::new(None);
++    let Ok(dir) = std::env::var("REVIEW_DUMP") else { return };
++    let mut seen = SEEN.lock().unwrap();
++    let (known, file) = seen.get_or_insert_with(|| {
++        let path = format!("{dir}/{}", std::process::id());
++        (Default::default(), std::fs::OpenOptions::new().create(true).append(true).open(path).unwrap())
++    });
++    if known.insert(body.to_vec()) {
++        let mut line: String = body.iter().map(|byte| format!("{byte:02x}")).collect();
++        line.push('\n');
++        file.write_all(line.as_bytes()).unwrap();
++    }
++}
+diff --git a/rust/dialog-query/src/rule/deductive.rs b/rust/dialog-query/src/rule/deductive.rs
+index fcb3240b..119fded3 100644
+--- a/rust/dialog-query/src/rule/deductive.rs
++++ b/rust/dialog-query/src/rule/deductive.rs
+@@ -959,6 +959,13 @@ impl DeductiveRule {
+     /// reads one relation into two fields. No store holds such a body: a
+     /// commit reads every rule body back, and refuses what does not read.
+     pub fn encode(&self) -> Vec<u8> {
++        {
++            let body = self.encode_unhooked();
++            crate::rule::review_dump(&body);
++            body
++        }
++    }
++    fn encode_unhooked(&self) -> Vec<u8> {
+         let spelling = self.canonical_spelling();
+         if let Some(writes) = &spelling.writes {
+             let body = Borrowed::new(
+diff --git a/rust/dialog-query/src/rule/inductive.rs b/rust/dialog-query/src/rule/inductive.rs
+index 9efab5c5..7e5c4e85 100644
+--- a/rust/dialog-query/src/rule/inductive.rs
++++ b/rust/dialog-query/src/rule/inductive.rs
+@@ -345,6 +345,13 @@ impl InductiveRule {
+     /// a set of writes. Every rule that compiles has one: each premise
+     /// it can hold, a direct attribute read included, has a spelling.
+     pub fn encode(&self) -> Vec<u8> {
++        {
++            let body = self.encode_unhooked();
++            crate::rule::review_dump(&body);
++            body
++        }
++    }
++    fn encode_unhooked(&self) -> Vec<u8> {
+         let spelling = self.spelling();
+         let body = Borrowed::new(
+             RuleKind::Inductive,

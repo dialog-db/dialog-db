@@ -1,0 +1,1 @@
+cd /home/user/corpus && CARGO_TARGET_DIR=/home/user/target-corpus CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0 cargo test -p dialog-notation --no-run --features integration-tests > /home/user/tools/corpus-build.log 2>&1; echo "exit $?" >> /home/user/tools/corpus-build.log
