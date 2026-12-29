@@ -179,6 +179,8 @@ pub(crate) struct Reads<'a> {
     /// Whether the commit reads the layers of a stack, or is one on the
     /// branch alone, which reads none and leaves them owed.
     pub(crate) stacked: bool,
+    /// Whether a sync commits ([`StackContext::syncing`]).
+    pub(crate) syncing: bool,
     /// What the stack knows of the durable ones: where a read of this commit
     /// finds that the tree of one does not read through, it says so there.
     pub(crate) state: Option<&'a Durables>,
@@ -451,7 +453,7 @@ where
     };
     changes.undo(take(&mut folded));
     // Boxed, as few commits meet it.
-    let (owing, why) = Box::pin(unindexed(view, error, env)).await?;
+    let (owing, refusal) = Box::pin(unindexed(view, error, env)).await?;
     let mut stimulus = Stimulus::default();
     stimulus.land(changes.clone().into_instructions());
     stimulus.land_layered(changes);
@@ -459,11 +461,11 @@ where
     let staged = OverlayTriggers::scan(changes);
     let files = !staged.sources.is_empty() || !staged.on.is_empty() || !staged.reads.is_empty();
     if files || !staged.removed.is_empty() || Passing::of(&stimulus, reads.durables).derives {
-        return Err(CommitError::RulesUnread { reason: why.reason });
+        return Err(refusal);
     }
     tracing::warn!(
-        reason = %why.reason,
-        "a rule the branch holds does not read here: none runs until it does"
+        reason = %read_failure(&refusal),
+        "what the rules read is not held here: none runs until it is"
     );
     Ok((Changes::new(), Vec::new(), 0, Vec::new(), Vec::new(), owing))
 }
@@ -2633,18 +2635,16 @@ impl<'a> Dispatch<'a> {
         let footprint = match cache.footprint(head) {
             Some(footprint) => footprint,
             None => {
-                let mut footprint = TriggerFootprint::default();
-                for claim in committed(&view, Selector::new().the(on_attr()), env).await? {
-                    if let Value::Entity(key) = claim.is {
-                        footprint.on.insert(key);
-                    }
-                }
-                for claim in committed(&view, Selector::new().the(reads_attr()), env).await? {
-                    if let Value::Entity(key) = claim.is {
-                        footprint.reads.insert(key);
-                    }
-                }
-                let footprint = Arc::new(footprint);
+                let on = by_key(committed(&view, Selector::new().the(on_attr()), env).await?);
+                let reads = Selector::new().the(reads_attr());
+                let reads = by_key(committed(&view, reads, env).await?);
+                let footprint = Arc::new(TriggerFootprint {
+                    on: on.keys().cloned().collect(),
+                    reads: reads.keys().cloned().collect(),
+                });
+                // Which rules each key names was read with it: asked by key, it
+                // lies in another index, which may not be held here.
+                cache.record_filed(head, on, reads);
                 cache.record_footprint(head.clone(), footprint.clone());
                 footprint
             }
@@ -3264,6 +3264,17 @@ impl<'a> Dispatch<'a> {
         };
         Ok(source_bodies(sources_of(entity, claims)))
     }
+}
+
+/// The entities `rows` of an index file under each key.
+fn by_key(rows: Vec<Fact>) -> BTreeMap<Entity, Vec<Entity>> {
+    let mut keys: BTreeMap<Entity, Vec<Entity>> = BTreeMap::new();
+    for row in rows {
+        if let Value::Entity(key) = row.is {
+            keys.entry(key).or_default().push(row.of);
+        }
+    }
+    keys
 }
 
 /// Whether induction drops facts under `the`: version-control records
@@ -7413,6 +7424,7 @@ mod tests {
                 composite: &Composite::of(view.to_source()),
                 durables: &[],
                 stacked: false,
+                syncing: false,
                 state: None,
                 asleep: &[],
                 unread: false,

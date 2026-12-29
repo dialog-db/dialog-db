@@ -2308,6 +2308,7 @@ where
             composite: &composite,
             durables: stack.map_or(&[], |stack| &stack.durables),
             stacked: stack.is_some(),
+            syncing: stack.is_some_and(|stack| stack.syncing),
             state: stack.map(|stack| &*stack.state),
             asleep,
             unread: false,

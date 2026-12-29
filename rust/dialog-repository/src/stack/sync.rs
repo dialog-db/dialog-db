@@ -481,7 +481,7 @@ pub(crate) async fn push<Env: SyncEnv>(
 /// Record in the stack's own layer what moved, where anything did.
 pub(crate) async fn record<Env: SyncEnv>(stack: &Stack, env: &Env) -> Result<(), CommitError> {
     if stack.unrecorded() {
-        Box::pin(stack.invocation().perform(env)).await?;
+        Box::pin(stack.syncing().perform(env)).await?;
     }
     Ok(())
 }

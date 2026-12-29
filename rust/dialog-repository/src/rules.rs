@@ -2047,6 +2047,20 @@ impl RuleCache {
         self.inner.write().triggers.insert(on, (head, entities));
     }
 
+    /// Record what [`record_triggers`](Self::record_triggers) and
+    /// [`record_reads`](Self::record_reads) do of every key at `head`.
+    pub(crate) fn record_filed(
+        &self,
+        head: &Revision,
+        on: BTreeMap<Entity, Vec<Entity>>,
+        reads: BTreeMap<Entity, Vec<Entity>>,
+    ) {
+        let mut inner = self.inner.write();
+        let at = |(key, rules)| (key, (head.clone(), rules));
+        inner.triggers.extend(on.into_iter().map(at));
+        inner.reads.extend(reads.into_iter().map(at));
+    }
+
     /// Cached committed deductive-rule entities reading `on` if
     /// scanned at `head`.
     pub(crate) fn reads(&self, on: &Entity, head: &Revision) -> Option<Vec<Entity>> {

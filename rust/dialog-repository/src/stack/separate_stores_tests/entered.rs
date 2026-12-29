@@ -3,8 +3,9 @@
 
 use super::*;
 use crate::HeldCaches;
-use crate::helpers::{Counting, Order};
+use crate::helpers::{Counting, Failing, Order, Refusal};
 use dialog_query::rule::canonical::Label;
+use std::collections::BTreeMap;
 
 const DONE: &str = "cmd/done";
 const SEEN: &str = "log/seen";
@@ -73,6 +74,50 @@ impl<S: PeerSpace> Apart<S> {
         Ok(acted)
     }
 
+    /// Pull the primary alone, which runs no rule: a stack's sync runs them over
+    /// what it brings.
+    async fn brings(&self, download: Download) -> Result<()> {
+        let pull = self.stack.primary().pull(download);
+        pull.perform(&self.operator).await?;
+        self.stack.repoint(&self.operator).await?;
+        Ok(())
+    }
+
+    /// Commit `changes` on the primary, running no rule: what the effect wrote
+    /// after that, another replica's rules wrote.
+    async fn raw(&self, changes: Changes) -> Result<()> {
+        let branch = self.stack.primary();
+        let commit = branch.commit(stream::iter(changes.into_instructions()));
+        commit.perform(&self.operator).await?;
+        Ok(())
+    }
+
+    /// Pull and push the primary, running no rule either: a stack's sync that
+    /// repoints a layer commits, and its rules run.
+    async fn pass(&self) -> Result<()> {
+        let branch = self.stack.primary();
+        branch
+            .pull(Download::MinimalRanges)
+            .perform(&self.operator)
+            .await?;
+        self.push().await
+    }
+
+    /// What the effect wrote, taken away, so that what fires again shows.
+    async fn taken(&self) -> Result<Vec<String>> {
+        let acted = self.acted().await?;
+        let mut taken = Changes::new();
+        for of in &acted {
+            let is = Value::String("a".into());
+            taken.dissociate(SEEN.parse()?, of.parse()?, is);
+        }
+        if !acted.is_empty() {
+            self.stack.primary().refresh(&self.operator).await?;
+            self.commit(taken).await?;
+        }
+        Ok(acted)
+    }
+
     /// Commit `changes` through the stack, or on the branch alone.
     async fn save(&self, stacked: bool, changes: Changes) -> Result<(), CommitError> {
         if stacked {
@@ -118,10 +163,10 @@ async fn saves<S: PeerSpace>(
 ) -> Result<()> {
     let (a, mut b) = level(replicas, true).await?;
     for (of, at) in [("zz:1", 1000), ("zz:2", 2000)] {
-        a.commit(text(DONE, of, "a")?).await?;
-        a.commit(filler(at, &APART)?).await?;
+        a.raw(text(DONE, of, "a")?).await?;
+        a.raw(filler(at, &APART)?).await?;
         a.sync(Download::MinimalRanges).await?;
-        b.sync(download.clone()).await?;
+        b.brings(download.clone()).await?;
         HeldCaches::of(&b.operator).clear();
         b.offline().await?;
         for id in ["doc:x", "doc:y"] {
@@ -152,28 +197,293 @@ async fn saves<S: PeerSpace>(
 }
 
 /// The first save after a pull waits for no remote on account of what the pull
-/// brought, whichever pull it was, and after one that brings what the replica
-/// uses the effect fires at that save.
+/// brought, whichever pull it was. After one that brings what the replica uses,
+/// an effect it concerns fires at the first save. After one that does not, such
+/// an effect may read what is not here, for one round trip.
 async fn waits_for_none<S: PeerSpace>(replicas: Vec<Apart<S>>, download: Download) -> Result<()> {
     let (a, b) = level(replicas, true).await?;
-    a.commit(text(DONE, "zz:1", "a")?).await?;
-    a.commit(filler(1000, &APART)?).await?;
+    a.raw(filler(1000, &APART)?).await?;
     a.sync(Download::MinimalRanges).await?;
-    b.sync(download.clone()).await?;
+    b.brings(download.clone()).await?;
     HeldCaches::of(&b.operator).clear();
     let env = Counting::new(b.operator.clone());
-    let save = b
-        .stack
-        .transaction()
-        .assert(text("doc/note", "doc:b", "next")?);
-    let save = save.commit().publish().perform(&env);
-    let (saved, rounds) = env.rounds(Order::Together, save).await;
+    let note = text("doc/note", "doc:b", "next")?;
+    let save = b.stack.transaction().assert(note).commit().publish();
+    let (saved, rounds) = env.rounds(Order::Together, save.perform(&env)).await;
     saved?;
     assert_eq!(rounds, Vec::<usize>::new(), "{download:?}: round trips");
+
+    a.raw(text(DONE, "zz:1", "a")?).await?;
+    a.raw(filler(2000, &APART)?).await?;
+    a.sync(Download::MinimalRanges).await?;
+    b.brings(download.clone()).await?;
+    HeldCaches::of(&b.operator).clear();
+    let note = text("doc/note", "doc:b", "last")?;
+    let save = b.stack.transaction().assert(note).commit().publish();
+    let (saved, rounds) = env.rounds(Order::Together, save.perform(&env)).await;
+    saved?;
+    assert!(rounds.len() < 2, "{download:?}: {rounds:?}");
     if download == Download::QueriedRanges {
+        assert_eq!(rounds, Vec::<usize>::new(), "to fire");
         assert_eq!(b.acted().await?, ["zz:1"], "it fired at the first save");
     }
     Ok(())
+}
+
+/// An effect installed while what a pull brought is not held yet runs over it
+/// too once it comes: for this replica those facts arrive after the effect.
+async fn installed_meanwhile<S: PeerSpace>(replicas: Vec<Apart<S>>) -> Result<()> {
+    let (a, b) = level(replicas, false).await?;
+    a.raw(text(DONE, "zz:1", "a")?).await?;
+    a.raw(filler(1000, &APART)?).await?;
+    a.pass().await?;
+    b.brings(Download::MinimalRanges).await?;
+    HeldCaches::of(&b.operator).clear();
+    // What is owed is what some rule reads, so another effect reads it first.
+    let mut other = Changes::new();
+    let reads = |the: &str| {
+        serde_json::json!({
+            "assert": { "with": { "v": { "the": the, "as": "text:", "in": "memory:" } } },
+            "where": {
+                "this": { "?": { "name": "this" } },
+                "v": { "?": { "name": "v" } }
+            }
+        })
+    };
+    let rule: InductiveRule = serde_json::from_value(serde_json::json!({
+        "assert!": { "with": { "v": { "the": "log/other", "as": "text:" } } },
+        "when": [reads(DONE)],
+        "unless": [reads("log/other")]
+    }))?;
+    rule.assert(&mut other);
+    b.commit(other).await?;
+    b.commit(text("doc/note", "doc:b", "between")?).await?;
+    let mut changes = Changes::new();
+    effect()?.assert(&mut changes);
+    b.commit(changes).await?;
+    let mut fired = Vec::new();
+    for at in 0..3 {
+        b.sync(Download::MinimalRanges).await?;
+        b.commit(text("doc/note", "doc:b", &format!("{at}"))?)
+            .await?;
+        fired.extend(b.taken().await?);
+    }
+    assert_eq!(fired, ["zz:1"]);
+    Ok(())
+}
+
+/// A save that ends at any of the cells it writes, beside what a pull did not
+/// bring, loses no firing and doubles none.
+async fn stopped<S: PeerSpace>(replicas: Vec<Apart<S>>) -> Result<()> {
+    let (a, b) = level(replicas, true).await?;
+    let mut refused = 0;
+    for at in 1..=5 {
+        let of = format!("zz:t{at}");
+        a.raw(text("doc/title", &of, "t")?).await?;
+        a.raw(text(DONE, &of, "a")?).await?;
+        a.raw(filler(1000 * at as usize, &APART)?).await?;
+        a.pass().await?;
+        b.brings(Download::MinimalRanges).await?;
+        HeldCaches::of(&b.operator).clear();
+        for refusal in [Refusal::Cell, Refusal::CellTaken] {
+            let env = Failing::new(b.operator.clone());
+            let branch = b.repository.branch("main").open().perform(&env).await?;
+            let stack = branch.stack().perform(&env).await?;
+            env.refuse(refusal, at);
+            let note = text("doc/note", "doc:b", &format!("{refusal:?} {at}"))?;
+            let saved = stack.assert(note).perform(&env).await;
+            refused += usize::from(saved.is_err());
+        }
+        b.stack.primary().refresh(&b.operator).await?;
+        let mut fired = Vec::new();
+        for go_on in 0..4 {
+            b.commit(text("doc/note", "doc:b", &format!("{at} {go_on}"))?)
+                .await?;
+            fired.extend(b.taken().await?);
+            a.pass().await?;
+            b.sync(Download::MinimalRanges).await?;
+        }
+        assert_eq!(fired, [of], "stopped at {at}");
+    }
+    assert!(refused > 1, "{refused} saves ended");
+    Ok(())
+}
+
+/// A replica that has only joined, and synced once since, holds little of the
+/// tree its rules ran over and little of the one it stands at. Neither keeps a
+/// save from landing with the line gone: only the cell it writes may, which is
+/// not held either (#2322). The stack opens again, and once the line is back
+/// what came fires once.
+async fn joined<S: PeerSpace>(replicas: Vec<Apart<S>>, download: Download) -> Result<()> {
+    let (a, mut b) = pair(replicas);
+    let mut changes = Changes::new();
+    effect()?.assert(&mut changes);
+    a.commit(changes).await?;
+    a.commit(filler(0, &AROUND)?).await?;
+    a.commit(text("doc/title", "zz:1", "t")?).await?;
+    a.commit(text("doc/note", "doc:b", "theirs")?).await?;
+    a.sync(Download::MinimalRanges).await?;
+    b.sync(Download::MinimalRanges).await?;
+
+    a.raw(text(DONE, "zz:1", "a")?).await?;
+    a.raw(filler(1000, &AROUND)?).await?;
+    a.pass().await?;
+    b.sync(download.clone()).await?;
+    HeldCaches::of(&b.operator).clear();
+    b.offline().await?;
+    let note = text("doc/note", "doc:b", "offline")?;
+    let saved = b.save(true, note.clone()).await;
+    if let Err(error) = &saved {
+        let raw = b.raw(note).await;
+        assert!(raw.is_err(), "{download:?}: {error:?}");
+    }
+    b.offline().await?;
+    b.stack.waiting().perform(&b.operator).await?;
+
+    b.reopen().await?;
+    let mut fired = Vec::new();
+    for at in 0..4 {
+        b.sync(Download::MinimalRanges).await?;
+        b.commit(text("doc/note", "doc:b", &format!("{at}"))?)
+            .await?;
+        fired.extend(b.taken().await?);
+        a.pass().await?;
+    }
+    assert_eq!(fired, ["zz:1"], "{download:?}");
+    Ok(())
+}
+
+/// A sync that brings nothing else of what it adopts still runs the rules over
+/// it, as nobody's write waits for that, and the save after it waits for none.
+async fn runs_in_a_sync<S: PeerSpace>(replicas: Vec<Apart<S>>) -> Result<()> {
+    let (a, b) = level(replicas, true).await?;
+    a.raw(text(DONE, "zz:1", "a")?).await?;
+    a.raw(filler(1000, &AROUND)?).await?;
+    a.pass().await?;
+    b.sync(Download::MinimalRanges).await?;
+    assert_eq!(b.acted().await?, ["zz:1"], "it fired in the sync");
+    HeldCaches::of(&b.operator).clear();
+    let env = Counting::new(b.operator.clone());
+    let note = text("doc/note", "doc:b", "next")?;
+    let save = b.stack.transaction().assert(note).commit().publish();
+    let (saved, rounds) = env.rounds(Order::Together, save.perform(&env)).await;
+    saved?;
+    assert_eq!(rounds, Vec::<usize>::new());
+    Ok(())
+}
+
+/// What a random program does to `b`, whose pulls bring nothing, or bring all
+/// of it at once.
+///
+/// Answers how often the effect fired for each document, those a trigger of
+/// which was taken back, and how often each was written. What was taken back
+/// before it could be read fires nothing, and where all of it is held it had
+/// fired by then. What was written twice fires once for each that is read
+/// apart (#1439).
+async fn order<S: PeerSpace>(
+    replicas: Vec<Apart<S>>,
+    seed: u64,
+    whole: bool,
+) -> Result<(
+    BTreeMap<String, usize>,
+    (BTreeSet<String>, BTreeMap<String, usize>),
+    String,
+)> {
+    let (a, mut b) = level(replicas, true).await?;
+    for at in 0..5 {
+        a.raw(text("doc/title", &format!("zz:t{at}"), "t")?).await?;
+    }
+    let pulls = |minimal: bool| match (whole, minimal) {
+        (true, _) => Download::Everything,
+        (_, true) => Download::MinimalRanges,
+        _ => Download::QueriedRanges,
+    };
+    let mut choices = Choices(seed);
+    let (mut fired, mut back, mut writes) = (BTreeMap::new(), BTreeSet::new(), BTreeMap::new());
+    let mut count = |rows: Vec<String>| {
+        for row in rows {
+            *fired.entry(row).or_insert(0) += 1;
+        }
+    };
+    let (mut steps, mut away) = (String::new(), false);
+    for at in 0..14 {
+        let of = format!("zz:t{}", choices.below(5));
+        let step = choices.below(9);
+        steps.push_str(&format!(" {step}/{of}"));
+        let takes = |of: &str| -> Result<Changes> {
+            let mut taken = Changes::new();
+            taken.dissociate(DONE.parse()?, of.parse()?, Value::String("a".into()));
+            Ok(taken)
+        };
+        match step {
+            0 | 1 => {
+                a.raw(text(DONE, &of, "a")?).await?;
+                *writes.entry(of).or_insert(0) += 1;
+            }
+            2 => {
+                a.raw(takes(&of)?).await?;
+                back.insert(of);
+            }
+            3 => a.raw(filler(1000 + 400 * at, &APART)?).await?,
+            4 | 5 if !away => {
+                a.pass().await?;
+                b.brings(pulls(step == 4)).await?;
+                HeldCaches::of(&b.operator).clear();
+            }
+            6 => {
+                // The one kept whole is told that the line is back by the
+                // same sync, and none is lost for it.
+                away = !away;
+                if away {
+                    b.offline().await?;
+                } else {
+                    b.reopen().await?;
+                    a.pass().await?;
+                    b.sync(pulls(true)).await?;
+                }
+            }
+            7 if !away => count(b.taken().await?),
+            // Through another stack over the same store.
+            8 => {
+                let held = b
+                    .repository
+                    .branch("main")
+                    .open()
+                    .perform(&b.operator)
+                    .await?;
+                let other = held.stack().perform(&b.operator).await?;
+                let note = text("doc/note", "doc:b", &format!("other {at}"))?;
+                let saved = other.assert(note.clone()).perform(&b.operator).await;
+                b.stack.primary().refresh(&b.operator).await?;
+                // Where what the write replaces is not held, no commit lands.
+                if let Err(error) = saved {
+                    let raw = b.raw(note).await;
+                    assert!(raw.is_err(), "{seed}, {whole}, {steps}: {error:?}");
+                    steps.push('!');
+                }
+            }
+            _ => {
+                let note = text("doc/note", "doc:b", &format!("{at}"))?;
+                // Where what the write replaces is not held, no commit lands.
+                if let Err(error) = b.save(true, note.clone()).await {
+                    let raw = b.raw(note).await;
+                    assert!(raw.is_err(), "{seed}, {whole}, {steps}: {error:?}");
+                    steps.push('!');
+                }
+            }
+        }
+    }
+    if away {
+        b.reopen().await?;
+    }
+    for at in 0..5 {
+        a.pass().await?;
+        b.sync(pulls(at > 0)).await?;
+        b.commit(text("doc/note", "doc:b", &format!("end {at}"))?)
+            .await?;
+        count(b.taken().await?);
+    }
+    Ok((fired, (back, writes), steps))
 }
 
 /// Which rules there are may not be held either, where a peer saved one. A save
@@ -200,9 +510,9 @@ async fn knows_no_rule<S: PeerSpace>(replicas: Vec<Apart<S>>, stacked: bool) -> 
         other.assert(&mut changes);
     }
     a.commit(changes).await?;
-    a.commit(text(DONE, "zz:1", "a")?).await?;
+    a.raw(text(DONE, "zz:1", "a")?).await?;
     a.sync(Download::MinimalRanges).await?;
-    b.sync(Download::MinimalRanges).await?;
+    b.brings(Download::MinimalRanges).await?;
     HeldCaches::of(&b.operator).clear();
     b.offline().await?;
 
@@ -230,6 +540,45 @@ async fn knows_no_rule<S: PeerSpace>(replicas: Vec<Apart<S>>, stacked: bool) -> 
     Ok(())
 }
 
+/// Whatever the order in which a replica pulls, saves, loses the line and has it
+/// back, an effect fires as often for a document as where every pull brings all
+/// there is and the next save runs over it.
+#[dialog_common::test]
+async fn it_fires_as_where_every_pull_brings_all() -> Result<()> {
+    let mut wrong = Vec::new();
+    // As many more as a run by hand asks for.
+    let seeds = std::env::var("DIALOG_ENTERED_SEEDS").ok();
+    let seeds = seeds.and_then(|seeds| seeds.parse().ok()).unwrap_or(12);
+    for at in 0..seeds {
+        let mut told = Vec::new();
+        for whole in [true, false] {
+            let seed = Seed::new(2_315_100 + at * 2 + u64::from(whole));
+            let _entropy = seed.entropy();
+            let replicas = apart(&seed, volatile_peers(&seed, 2).await).await?;
+            told.push(Box::pin(order(replicas, at, whole)).await?);
+        }
+        let ((least, _, _), (all, (back, writes), steps)) =
+            (told.pop().unwrap(), told.pop().unwrap());
+        let documents: BTreeSet<_> = all.keys().chain(least.keys()).collect();
+        for of in documents {
+            let count = |it: &BTreeMap<String, usize>| it.get(of).copied().unwrap_or(0);
+            let (all, least) = (count(&all), count(&least));
+            let writes = writes.get(of).copied().unwrap_or(0);
+            let fits = match (back.contains(of), writes > 1) {
+                (true, true) => least <= writes,
+                (false, true) => least <= writes && (least > 0) == (all > 0),
+                (true, false) => least <= all,
+                (false, false) => least == all,
+            };
+            if !fits {
+                wrong.push(format!("{at}: {of} fired {least}, not {all}:{steps}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    Ok(())
+}
+
 macro_rules! on_both {
     ($($scenario:ident($($with:expr),*) => $volatile:ident, $filesystem:ident;)+) => {$(
         #[dialog_common::test]
@@ -252,6 +601,21 @@ macro_rules! on_both {
 }
 
 on_both! {
+    installed_meanwhile() =>
+        it_runs_an_effect_installed_before_what_came_was_held_on_a_volatile_replica,
+        it_runs_an_effect_installed_before_what_came_was_held_on_a_filesystem_replica;
+    joined(Download::MinimalRanges) =>
+        it_saves_having_only_joined_on_a_volatile_replica,
+        it_saves_having_only_joined_on_a_filesystem_replica;
+    joined(Download::QueriedRanges) =>
+        it_saves_having_only_joined_and_brought_what_it_uses_on_a_volatile_replica,
+        it_saves_having_only_joined_and_brought_what_it_uses_on_a_filesystem_replica;
+    runs_in_a_sync() =>
+        it_fires_in_a_sync_that_brings_little_on_a_volatile_replica,
+        it_fires_in_a_sync_that_brings_little_on_a_filesystem_replica;
+    stopped() =>
+        it_fires_once_beside_a_save_that_ended_on_a_volatile_replica,
+        it_fires_once_beside_a_save_that_ended_on_a_filesystem_replica;
     knows_no_rule(true) =>
         it_saves_where_the_rules_are_away_on_a_volatile_replica,
         it_saves_where_the_rules_are_away_on_a_filesystem_replica;

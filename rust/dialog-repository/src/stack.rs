@@ -929,13 +929,19 @@ impl Stack {
     /// channel, and the publish does not land them back on its outside
     /// end.
     pub(crate) fn receiving(&self, received: Changes) -> Transaction<&Branch> {
-        self.repointing(received, Changes::new())
+        self.repointing(received, Changes::new(), false)
     }
 
     /// [`receiving`](Self::receiving), whose commit also writes
     /// `pointers`, the pointer facts of durable layers, into the primary
-    /// as machinery: what a sync's merge names.
-    pub(crate) fn repointing(&self, received: Changes, pointers: Changes) -> Transaction<&Branch> {
+    /// as machinery: what a sync's merge names. `syncing` says whether a sync
+    /// makes it ([`StackContext::syncing`]).
+    pub(crate) fn repointing(
+        &self,
+        received: Changes,
+        pointers: Changes,
+        syncing: bool,
+    ) -> Transaction<&Branch> {
         let transaction = self.inner.primary.transaction();
         let primary = transaction.view().to_source();
         let state = self.inner.layout.durables();
@@ -957,6 +963,7 @@ impl Stack {
             channels,
             received,
             pointers,
+            syncing,
             scheduled: self.inner.subscriptions.scheduled(),
         })
     }

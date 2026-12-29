@@ -179,6 +179,9 @@ pub(crate) struct StackContext {
     /// application or a rule writes may name a `dialog.` relation, so a
     /// pointer is never one of the transaction's own writes.
     pub(crate) pointers: Changes,
+    /// Whether a sync commits, and nobody's write waits for it: what the sync
+    /// brought by reference is asked for, for the rules to run over.
+    pub(crate) syncing: bool,
     /// The stack's mark that a poll of its subscriptions is scheduled:
     /// set by a publish that moved the primary or wrote into a memory
     /// layer.
