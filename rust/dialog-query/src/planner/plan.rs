@@ -6,6 +6,8 @@ use crate::concept::query::{ConceptNarrowing, ConceptQuery};
 use crate::constraint::{Constraint, Equality};
 use crate::corpus::{Type as ValueType, Value};
 use crate::error::EvaluationError;
+use crate::formula::cell::Cell;
+use crate::formula::number::Numeric;
 use crate::formula::query::FormulaQuery;
 use crate::matching::reads_several;
 use crate::negation::Negation;
@@ -974,9 +976,24 @@ fn read_literals(constraint: Constraint, types: &TypeEnv) -> Constraint {
     }
 }
 
+/// A variable that a positive equality ties to a number written out.
+pub(crate) struct Tied {
+    name: String,
+    /// The number, as it is written.
+    number: Value,
+    /// The number, as a formula computes with it: a literal, which the row
+    /// gives its type, or the float nearest it where the variable is declared
+    /// of no whole number, as an operand of a quotient is.
+    operand: Value,
+    /// Whether a premise under `unless` other than arithmetic has to be told
+    /// the number: no float holds it exactly (`9007199254740993`, one more than
+    /// 2^53), and no float reads it. Any other such variable holds what is
+    /// compared there already.
+    apart: bool,
+}
+
 /// Each variable a positive equality ties to a number written out, directly
-/// or through others, that no float holds exactly (`9007199254740993`, one
-/// more than 2^53), with that number.
+/// or through others, with that number.
 ///
 /// Such a number is read as the float nearest it where a float stands, and
 /// what a float reads is what the positive premises type ([`read_literals`]).
@@ -984,12 +1001,17 @@ fn read_literals(constraint: Constraint, types: &TypeEnv) -> Constraint {
 /// number as it is written, which no float equals: `unless_tied` writes the
 /// number in the variable's place.
 ///
-/// Left out are a variable the rule reads through a float, which holds the
-/// nearest already, and one another premise than an equality or a comparison
+/// Arithmetic computes in the type of what it is given, and a number written
+/// out takes the type of the row, while a variable's is one of the row's. So
+/// what it is computed of is written in the variable's place wherever it
+/// stands ([`operands_tied`]).
+///
+/// Left out is a variable another premise than an equality or a comparison
 /// binds: that is a number read, and it is met exactly.
-pub(crate) fn tied_numbers(premises: &[Premise], types: &TypeEnv) -> Vec<(String, Value)> {
+pub(crate) fn tied_numbers(premises: &[Premise], types: &TypeEnv) -> Vec<Tied> {
     let mut tied: Vec<(&str, Value)> = Vec::new();
     let mut equal: Vec<(&str, &str)> = Vec::new();
+    let mut fractional: HashSet<&str> = HashSet::new();
     for premise in premises {
         let Premise::Assert(Proposition::Constraint(Constraint::Equality(equality))) = premise
         else {
@@ -998,13 +1020,25 @@ pub(crate) fn tied_numbers(premises: &[Premise], types: &TypeEnv) -> Vec<(String
         let (Pattern::Term(this), Pattern::Term(is)) = (&equality.this, &equality.is) else {
             continue;
         };
+        for side in [this, is] {
+            if let Some(name) = side.name()
+                && side.kind().is_some_and(|kind| {
+                    let types = kind.primitive_part();
+                    types.contains(ValueType::Float)
+                        && !types.contains(ValueType::UnsignedInt)
+                        && !types.contains(ValueType::SignedInt)
+                })
+            {
+                fractional.insert(name);
+            }
+        }
         match (this, is) {
             (Term::Variable { .. }, Term::Variable { .. }) => {
                 equal.extend(this.name().zip(is.name()));
             }
             (variable, Term::Constant(number)) | (Term::Constant(number), variable) => {
                 if let Some(name) = variable.name()
-                    && nearest_float(number).is_some_and(|near| !near.same_number(number))
+                    && number.data_type().is_number()
                 {
                     tied.push((name, number.clone()));
                 }
@@ -1028,13 +1062,25 @@ pub(crate) fn tied_numbers(premises: &[Premise], types: &TypeEnv) -> Vec<(String
         runs.push((run, number));
     }
     runs.into_iter()
-        .filter(|(run, _)| {
-            let floats = |name: &&str| types.get(name).is_some_and(Kind::reads_floats);
-            !run.iter().any(floats) && !premises.iter().any(|premise| binds(premise, run))
-        })
+        .filter(|(run, _)| !premises.iter().any(|premise| binds(premise, run)))
         .flat_map(|(run, number)| {
+            let near = nearest_float(&number);
+            let apart = near.as_ref().is_some_and(|near| !near.same_number(&number))
+                && !run
+                    .iter()
+                    .any(|name| types.get(name).is_some_and(Kind::reads_floats));
+            let fractional = &fractional;
             run.into_iter()
-                .map(move |name| (name.to_string(), number.clone()))
+                .map(move |name| Tied {
+                    name: name.to_string(),
+                    number: number.clone(),
+                    operand: match (&near, fractional.contains(name)) {
+                        (Some(near), true) => near.clone(),
+                        _ => computed(number.clone()),
+                    },
+                    apart,
+                })
+                .collect::<Vec<_>>()
         })
         .collect()
 }
@@ -1068,6 +1114,15 @@ fn nearest_float(number: &Value) -> Option<Value> {
     matches!(read, Value::Float(float) if float.is_finite()).then_some(read)
 }
 
+/// `number`, a decimal, as a number arithmetic computes with: the whole number
+/// it is, or the float nearest it ([`Numeric::literal`]).
+fn computed(number: Value) -> Value {
+    match (&number, Numeric::literal(&number)) {
+        (Value::Decimal(_), Some(literal)) => Value::from(literal),
+        _ => number,
+    }
+}
+
 /// `number` as a constant term, the float nearest it where `floats`.
 fn as_read(number: Value, floats: bool) -> Term<Any> {
     Term::Constant(match floats {
@@ -1082,14 +1137,16 @@ fn as_read(number: Value, floats: bool) -> Term<Any> {
 /// exactly the rows the same premise outside `unless` leaves out. A
 /// comparison is left as it is: it types nothing outside `unless` either, and
 /// compares the number as it is written there too.
-pub(crate) fn unless_tied(premise: Premise, tied: &[(String, Value)]) -> Premise {
+pub(crate) fn unless_tied(premise: Premise, tied: &[Tied]) -> Premise {
     let Premise::Unless(Negation(proposition)) = premise else {
         return premise;
     };
     let number = |term: &Term<Any>| {
         let name = term.name()?;
-        let (_, number) = tied.iter().find(|(known, _)| known == name)?;
-        Some(number.clone())
+        let known = tied
+            .iter()
+            .find(|known| known.apart && known.name == name)?;
+        Some(known.number.clone())
     };
     // A term typed as a float reads the float, as the number written there
     // does.
@@ -1127,16 +1184,23 @@ pub(crate) fn unless_tied(premise: Premise, tied: &[(String, Value)]) -> Premise
             })
         }
         Proposition::Formula(formula) => {
+            // What it is computed of is written in by [`operands_tied`].
+            let formula = with_operands(formula, tied);
             let cells = formula.cells();
             let mut terms = Parameters::new();
             for (cell, term) in formula.parameters().iter() {
                 // A cell of floats takes the float: a formula checks the
                 // constants it is given by their type.
-                let floats = cells
-                    .get(cell)
+                let cell_of = cells.get(cell);
+                let floats = cell_of
                     .and_then(|cell| cell.content_type().as_ref())
                     .is_some_and(Kind::reads_floats);
                 let term = match number(term) {
+                    // Arithmetic takes no decimal, so a number tied as one is
+                    // given to it as a number it computes with.
+                    Some(number) if cell_of.is_some_and(Cell::computes) => {
+                        as_read(computed(number), floats)
+                    }
                     Some(number) => as_read(number, floats),
                     None => term.clone(),
                 };
@@ -1147,6 +1211,46 @@ pub(crate) fn unless_tied(premise: Premise, tied: &[(String, Value)]) -> Premise
         }
         other => other,
     }))
+}
+
+/// `premise`, where it is a formula, with the number each variable of `tied`
+/// ([`tied_numbers`]) is tied to written in its place among what the formula
+/// is computed of: `(?k = 18446744073709551616)` beside
+/// `({:of ?k :by 1} math-quotient ?v)` asks what the number written there
+/// asks. What the formula makes keeps its variable, which is compared by value.
+pub(crate) fn operands_tied(premise: Premise, tied: &[Tied]) -> Premise {
+    match premise {
+        Premise::Assert(Proposition::Formula(formula)) => {
+            Premise::Assert(Proposition::Formula(with_operands(formula, tied)))
+        }
+        premise => premise,
+    }
+}
+
+/// `formula` with the number each of its operands is tied to in its place.
+fn with_operands(formula: FormulaQuery, tied: &[Tied]) -> FormulaQuery {
+    let cells = formula.cells();
+    let mut terms = formula.parameters();
+    let written: Vec<(String, Term<Any>)> = terms
+        .iter()
+        .filter(|(slot, _)| {
+            cells.get(slot).is_some_and(|cell| {
+                cell.computes() && matches!(cell.requirement(), Requirement::Required(_))
+            })
+        })
+        .filter_map(|(slot, term)| {
+            let name = term.name()?;
+            let known = tied.iter().find(|known| known.name == name)?;
+            Some((slot.clone(), Term::Constant(known.operand.clone())))
+        })
+        .collect();
+    if written.is_empty() {
+        return formula;
+    }
+    for (slot, number) in written {
+        terms.insert(slot, number);
+    }
+    formula.with_parameters(terms).unwrap_or(formula)
 }
 
 fn apply_types_to_proposition(proposition: Proposition, types: &TypeEnv) -> Proposition {
@@ -1369,7 +1473,7 @@ fn crosses_number_types(own: &Kind, inferred: &Kind) -> bool {
 
 /// The number types `kind` holds, if any.
 fn numbers(kind: &Kind) -> Option<Primitive> {
-    kind.primitive_part().intersect(Primitive::NUMERIC)
+    kind.primitive_part().intersect(Primitive::NUMBERS)
 }
 
 #[cfg(test)]

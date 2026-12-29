@@ -10,7 +10,7 @@
 use anyhow::Result;
 use dialog_notation::compiler::check;
 use dialog_notation::live::LiveError;
-use dialog_notation::{Analyzer, ApplyError, Diagnostic, apply};
+use dialog_notation::{Analyzer, ApplyError, Diagnostic, apply, not_in_force};
 use dialog_peer::helpers::{test_repo, test_session_with_peer};
 use dialog_peer::{Peer, Session};
 use dialog_repository::Branch;
@@ -254,7 +254,12 @@ impl<E: dialog_notation::apply::Writer> Notebook<E> {
         // Sorted, so a report reads the same whatever order the rows came
         // in, and never deduplicated: an answer given twice is seen twice.
         report.sort();
-        Ok((report, applied.diagnostics))
+        // Whoever submits a document reads what it did, so is told too why a
+        // definition it had stored already is not in force.
+        let mut diagnostics = applied.diagnostics;
+        let report_of = &applied.report;
+        diagnostics.extend(not_in_force(&self.branch, &checked, report_of, &self.operator).await?);
+        Ok((report, diagnostics))
     }
 }
 impl<E> Notebook<E> {
@@ -379,13 +384,19 @@ fn live(error: LiveError) -> anyhow::Error {
 pub struct AcceptsEveryName;
 
 impl dialog_notation::view::policy::Policy for AcceptsEveryName {
-    fn element(&self, _: &str, _: &dialog_notation::Syntax) -> Result<(), dialog_notation::Error> {
+    fn element(
+        &self,
+        _: &str,
+        _: dialog_notation::view::Namespace,
+        _: &dialog_notation::Syntax,
+    ) -> Result<(), dialog_notation::Error> {
         Ok(())
     }
 
     fn attribute(
         &self,
         _: &str,
+        _: dialog_notation::view::Namespace,
         _: &str,
         _: &dialog_notation::view::Attribute,
     ) -> Result<(), dialog_notation::Error> {

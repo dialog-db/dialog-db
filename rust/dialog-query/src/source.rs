@@ -203,6 +203,8 @@ pub(crate) mod test {
         /// Which read of several finds fewest, where that is not read: what
         /// it says, and after how many polls. None for never.
         narrowest: Option<Option<(usize, Option<usize>)>>,
+        /// How many times it was asked that.
+        compared: Arc<AtomicUsize>,
     }
 
     /// What evaluation keeps between queries is the operator's to hold.
@@ -235,6 +237,7 @@ pub(crate) mod test {
                 selects: Arc::default(),
                 at_hand: true,
                 narrowest: None,
+                compared: Arc::default(),
             }
         }
 
@@ -262,6 +265,11 @@ pub(crate) mod test {
         /// [`reset`](Self::reset).
         pub fn selects(&self) -> usize {
             self.selects.load(Ordering::SeqCst)
+        }
+
+        /// How many times it was asked which read of several finds fewest.
+        pub fn compared(&self) -> usize {
+            self.compared.load(Ordering::Relaxed)
         }
 
         /// Start counting streamed facts and selects from zero.
@@ -389,6 +397,7 @@ pub(crate) mod test {
             &self,
             input: Vec<Selector<Constrained>>,
         ) -> Result<Option<usize>, DialogCorpusError> {
+            self.compared.fetch_add(1, Ordering::Relaxed);
             match self.narrowest {
                 Some(Some((polls, told))) => {
                     for _ in 0..polls {

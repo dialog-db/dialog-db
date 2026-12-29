@@ -360,6 +360,28 @@ impl Numeric {
     }
 }
 
+impl Numeric {
+    /// The number a literal in arithmetic computes with. A rule holds a whole
+    /// number past 64 bits by its digits, as a decimal, which no arithmetic
+    /// takes: it is the whole number it writes, or the float nearest it where
+    /// 128 bits do not hold it. `None` for a value that is no number, and for
+    /// a decimal past every float. A decimal that is data is no literal, and
+    /// is not read so.
+    pub(crate) fn literal(value: &Value) -> Option<Self> {
+        let Value::Decimal(decimal) = value else {
+            return Numeric::try_from(value.clone()).ok();
+        };
+        if let Some(natural) = decimal.to_u128() {
+            return Some(Numeric::UnsignedInt(natural));
+        }
+        if let Some(integer) = decimal.to_i128() {
+            return Some(Numeric::SignedInt(integer));
+        }
+        let float = decimal.to_f64();
+        float.is_finite().then_some(Numeric::Float(float))
+    }
+}
+
 impl TryFrom<Value> for Numeric {
     type Error = CorpusTypeError;
 
