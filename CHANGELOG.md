@@ -9443,6 +9443,9 @@ What this changes for you:
   about five times. A change that reaches nothing the page shows costs the
   few rows it did.
 - A poll that has to wait for what it reads costs what it did.
+- `dialog_corpus::Outlook` has one more field, `waited`: whether what asks has
+  had to fetch anything since it began. A provider of `Lookahead` sets it, or
+  takes `..Outlook::default()`.
 
 Why: each fact that changed cost as much as two reads of the whole rule,
 for an entity the rule already names.
