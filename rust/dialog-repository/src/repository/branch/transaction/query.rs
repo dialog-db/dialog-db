@@ -733,6 +733,67 @@ mod tests {
         Ok(())
     }
 
+    /// Whether a typed head keeps the values of its type alone in a loop.
+    #[dialog_common::test]
+    async fn zz_typed_head_in_a_loop() -> anyhow::Result<()> {
+        use dialog_query::rule::DeductiveRuleDescriptor;
+        use dialog_query::{ConceptDescriptor, ConceptQuery, Parameters};
+        let (operator, profile) = test_session_with_peer().await;
+        let repo = test_repo(&operator, &profile).await;
+        fn field(the: &str, as_: Option<&str>) -> serde_json::Value {
+            let mut field = serde_json::json!({ "the": the, "pick": "all:" });
+            if let Some(as_) = as_ {
+                field["as"] = serde_json::json!(as_);
+            }
+            serde_json::json!({ "with": { "v": field } })
+        }
+        let int = Some("integer:");
+        let programs = [
+            ("apart", vec![(("p/a", int), ("p/c", None))]),
+            ("loop, head typed", vec![(("p/c", None), ("p/a", None)), (("p/a", int), ("p/c", None))]),
+            ("loop, head and read typed", vec![(("p/c", None), ("p/a", int)), (("p/a", int), ("p/c", None))]),
+            ("loop, one type, own read", vec![(("p/a", int), ("p/c", None)), (("p/c", None), ("p/a", None)), (("p/a", None), ("p/c", None))]),
+        ];
+        for (at, (told, rules)) in programs.into_iter().enumerate() {
+            let branch = repo.branch(format!("loop-{at}")).open().perform(&operator).await?;
+            let item: Entity = "id:alice".parse()?;
+            let mut facts = dialog_corpus::Changes::new();
+            for (n, the) in ["p/a", "p/c"].iter().enumerate() {
+                for is in [dialog_corpus::Value::SignedInt(n as i128 + 1), dialog_corpus::Value::String(format!("t{n}"))] {
+                    dialog_corpus::Update::associate(&mut facts, the.parse()?, item.clone(), is, dialog_corpus::Pick::All);
+                }
+            }
+            branch.transaction().assert(facts).commit().publish().perform(&operator).await?;
+            for ((to, to_as), (from, from_as)) in rules {
+                let json = serde_json::json!({
+                    "deduce": field(to, to_as),
+                    "when": [{ "assert": field(from, from_as), "where": {
+                        "this": { "?": { "name": "this" } }, "v": { "?": { "name": "v" } } } }]
+                });
+                let descriptor: DeductiveRuleDescriptor = serde_json::from_value(json)?;
+                let said = match descriptor.compile() {
+                    Err(error) => format!("does not compile: {error}"),
+                    Ok(rule) => match branch.transaction().assert(&rule).commit().publish().perform(&operator).await {
+                        Ok(_) => "saved".into(),
+                        Err(error) => format!("refused: {error}"),
+                    },
+                };
+                println!("ZO {told} | {to}:{to_as:?} <- {from}:{from_as:?} | {said}");
+            }
+            for the in ["p/a", "p/c"] {
+                for as_ in [None, int, Some("text:")] {
+                    let predicate: ConceptDescriptor = serde_json::from_value(field(the, as_))?;
+                    let mut terms = Parameters::new();
+                    terms.insert("this".into(), Term::var("this"));
+                    terms.insert("v".into(), Term::var("v"));
+                    let rows = branch.query().select(ConceptQuery { predicate, terms }).perform(&operator).try_vec().await;
+                    println!("ZO {told} | {the} as {as_:?}: {:?}", rows.map(|rows| rows.len()).map_err(|e| e.to_string()));
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// An uncommitted rule staged on a transaction derives a relation
     /// the transaction's query elects over: the pending view reads the
     /// pending candidates under `max` without the rule or the data
