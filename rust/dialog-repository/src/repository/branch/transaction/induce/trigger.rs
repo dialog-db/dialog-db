@@ -935,13 +935,7 @@ pub(super) async fn fire_lifted<'a>(
             super::oracle::fired_in_full();
             matches_at(rule, trigger.premises.clone(), None, view).await
         }
-        Some(moved) => {
-            let reads = reads.iter().map(|read| {
-                let within = Some((*read, &moved.0[&read.at]));
-                matches_at(rule, trigger.premises.clone(), within, view)
-            });
-            try_join_all(reads).await.map(|found| found.concat())
-        }
+        Some(moved) => matches_moved(rule, trigger, reads, moved, view).await,
     };
     let matches = match found {
         Ok(matches) => matches,
@@ -1067,6 +1061,8 @@ async fn matches_at(
     if plans.is_empty() {
         return Ok(Vec::new());
     }
+    #[cfg(test)]
+    super::oracle::read_bodies(plans.len());
     let found = view
         .setting_aside(|| {
             let rows = plans
@@ -1078,6 +1074,34 @@ async fn matches_at(
         .map_err(Unread::Evaluation)?;
     let found: Vec<Vec<Match>> = found;
     Ok(found.into_iter().flatten().collect())
+}
+
+/// The matches of the whole body of `rule` over `view` that read one of
+/// `reads` at an entity it can have `moved` at, all asked for together.
+///
+/// The body is read once for the reads of one variable, however many there
+/// are: a rule of a thousand premises about `?x` is not read a thousand times.
+async fn matches_moved(
+    rule: &InductiveRule,
+    trigger: &Trigger,
+    reads: Vec<&Read>,
+    moved: &Moved,
+    view: &QueryEnv<'_>,
+) -> Result<Vec<Match>, Unread> {
+    let mut about: Vec<(&Read, BTreeSet<Entity>)> = Vec::new();
+    for read in reads {
+        let at = &moved.0[&read.at];
+        match about.iter_mut().find(|(other, _)| other.of == read.of) {
+            Some((_, entities)) => entities.extend(at.iter().cloned()),
+            None => about.push((read, at.clone())),
+        }
+    }
+    about.retain(|(_, entities)| !entities.is_empty());
+    let found = about.iter().map(|(read, entities)| {
+        let within = Some((*read, entities));
+        matches_at(rule, trigger.premises.clone(), within, view)
+    });
+    Ok(try_join_all(found).await?.concat())
 }
 
 /// Why the trigger's rows before a round were not read.
@@ -1379,14 +1403,8 @@ pub(super) async fn moved_matches(
             return Ok(None);
         }
     };
-    let mut asked = BTreeSet::new();
-    let reads = reads.into_iter().filter(|read| asked.insert(read.at));
-    let found = reads.map(|read| {
-        let within = Some((read, &moved.0[&read.at]));
-        matches_at(rule, trigger.premises.clone(), within, view)
-    });
-    match try_join_all(found).await {
-        Ok(found) => Ok(Some(found.concat())),
+    match matches_moved(rule, &trigger, reads, &moved, view).await {
+        Ok(found) => Ok(Some(found)),
         Err(unread) => {
             let what = "its firing where a fact moved";
             aside.push(match unread {

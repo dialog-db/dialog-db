@@ -25,6 +25,9 @@ What this changes for you:
 
 - A device that pulls a name and the label somebody edited keeps the label, and
   so does a new device, and the first one when it pulls from them.
+- The first commit of a device that has made none writes the label of everybody
+  the pull brought and nobody labelled, where it changes something the rule
+  reads.
 - Where a device without the rule changes the name, the label stays as it is.
   To have it follow the name, deduce it. To have the rule write over any other
   label, add `(unless (?who :user/label ?name))`.
@@ -132,6 +135,36 @@ What this changes for you:
 - The rule is taken, and writes for its other matches.
 
 Why: what writes nothing doesn't act again.
+
+### A command invoked again after another one is the one that holds
+
+[#2382](https://github.com/dialog-db/dialog-db/pull/2382), for [#1278](https://github.com/dialog-db/dialog-db/issues/1278).
+
+Of several commands to one entity in a submission the last holds. That was
+not so where the entity is the one a command derives from its payload: "a",
+then "b", then "a" again left "b", since the second "a" was taken for a
+repeat of the first and dropped.
+
+What this changes for you:
+
+- `(:n/say! "a") (assert (E :n/say! "b")) (:n/say! "a")`, with `E` the entity
+  `(:n/say! "a")` derives, leaves "a", whichever way the one between writes
+  the attribute. `(:n/say! "a")` written again, or as its `assert`, with no
+  other command to its entity between is still one invocation and one step.
+- `(retract (?t :n/say! "x"))` and `(retract (:n/say! "x"))` are refused with
+  `Error::Unsupported`, as the retract is with its entity written out: what
+  retracting a command means is not decided. They were `Error::Refused` and
+  `Error::Subjectless`, and said to write the entity.
+- `(assert (?t :n/say! "x"))` is no longer told to become a deduction, which
+  concludes no command, but a rule that asserts it.
+- A bare fact with a variable or `_` in it is no longer told to be put in an
+  `assert` as it stands, which is refused too. `Error::Bare` has a second
+  field that says whether one stands in it.
+
+Nothing stored or synced changes its form.
+
+Why: a repeat was told by its form alone, whatever came between, so the
+answer was the one before last with nothing said.
 
 ### Breaking: a list says `(option ?x)` of a last part that may be missing, and ends before it
 
