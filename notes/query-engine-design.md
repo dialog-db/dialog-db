@@ -180,5 +180,5 @@ whose value falls outside the term's kind (`Type::admits`), `Match::bind` valida
 last-resort contract check, and `Equality` propagates `Absent` only into terms that explicitly admit
 `Nothing`. An `Absent` binding matches nothing in any scalar slot, in both polarities; under negation
 this makes "has no nickname" pass "unless the nickname is banned" instead of matching every banned
-value. Narrowing is positive-polarity-only; negated subqueries are typed in their own context (see
+value. Narrowing comes from positive premises only; a read under `unless` takes the types they give (see
 [`polarity-and-negation.md`](./polarity-and-negation.md)).

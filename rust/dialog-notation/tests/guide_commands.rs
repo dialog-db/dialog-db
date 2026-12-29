@@ -603,8 +603,7 @@ async fn it_sets_aside_what_a_stored_rule_would_never_end() -> Result<()> {
 
 /// A deduction may have a command among its conditions: its fact holds for
 /// the command's turn, where another rule reads it and writes, and is found
-/// by no question afterwards. Dialog warns of it in the words the chapter
-/// prints.
+/// by no question afterwards.
 #[dialog_common::test]
 async fn it_deduces_from_a_command_for_one_turn() -> Result<()> {
     let mut notebook = list().await?;
@@ -619,15 +618,7 @@ async fn it_deduces_from_a_command_for_one_turn() -> Result<()> {
 "#,
         )
         .await?;
-    let said: Vec<&str> = said.iter().map(|said| said.message.as_str()).collect();
-    assert!(
-        matches!(said.as_slice(), [one] if one.contains(
-            "(?item :grocery/tapped true) holds only while the command \
-             (_ :grocery/toggle! {:item ?item}) is there, which is for one turn, and \
-             nothing is stored."
-        )),
-        "{said:?}"
-    );
+    assert!(said.is_empty(), "{said:?}");
     run(
         &mut notebook,
         r#"

@@ -3129,10 +3129,11 @@ fn attribute(field: &Field, role: Role) -> Result<Json, Error> {
     if let (Role::Field, Some(pick)) = (role, pick) {
         attribute.insert("pick".into(), json!(pick));
     }
-    // A command's claims are the channel's by the concept they
-    // are of, which is transient, not by `in:`.
+    // A command that is written is the channel's by the concept it is of,
+    // which is transient, not by `in:`. A read of the channel says so:
+    // one that names no layer reads them all.
     match &field.layer {
-        Some(_) if field.on_channel() => {}
+        Some(_) if role == Role::Attribute && field.on_channel() => {}
         Some(Term::Entity(layer)) => {
             attribute.insert("in".into(), json!(layer));
         }
