@@ -242,6 +242,13 @@ pub(crate) fn resolve_written_whole(
     let unfit = super::optional::unfit(core, relations);
     let mut said: Vec<Refusal> = unsaid.into_iter().map(premise).collect();
     said.extend(unfit.into_iter().map(written));
+    let unmarked = super::optional::unmarked_written(core, relations);
+    said.extend(unmarked.into_iter().map(|(asserts, at, error)| {
+        let facts = if asserts { &core.assert } else { &core.retract };
+        let whole = super::subjectless(&facts[at].form);
+        let value: &[Segment] = if whole { &[] } else { &[Segment::Item(1)] };
+        (facts[at].written(value), error)
+    }));
     let present = &super::optional::present(core);
     let resolved = Refusals::beside(said, resolve_whole(present, relations, judged))?;
     if judged == Judged::Whole {

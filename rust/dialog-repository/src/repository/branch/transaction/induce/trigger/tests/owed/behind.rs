@@ -9,15 +9,15 @@ use dialog_corpus::DialogCorpusError;
 use super::*;
 
 pub(super) const THIRD: &str = "memory:third";
-const LOG: &str = "memory:log";
+pub(super) const LOG: &str = "memory:log";
 const FILLER: usize = 1500;
 
 mod claims;
 
 /// An effect on `cmd/done` read in `on`, one effect for each `on`. It
 /// adds the title the primary holds to `memory:log`: a firing that reads every
-/// layer, as one that writes into the primary or replaces a value does, fails
-/// its commit while one is away.
+/// layer, as one that writes into the primary or replaces a value does, waits
+/// while one is away ([`super::waits`]).
 pub(super) fn rule_on(on: &str) -> Result<InductiveRule> {
     let var = |name: &str| json!({ "?": { "name": name } });
     let seen = json!({

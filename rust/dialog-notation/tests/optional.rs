@@ -49,7 +49,7 @@ const ACCOUNTS: &str = r#"
 /// `retired-at` and `noted-at`.
 const RECORD: &str =
     "(concept :account/record :the xyz.account/record :as {:label text :name text :noted-at (option text) :retired-at (option text)})
-     (rule (deduce (?a :account/record {:name ?n :retired-at ?r :noted-at ?t :label ?l}))
+     (rule (deduce (?a :account/record {:name ?n :retired-at (option ?r) :noted-at (option ?t) :label ?l}))
       (?a :account/name ?n)
       (?a :account/retired-at (option ?r))
       (?a :account/noted-at (option ?t))
@@ -185,7 +185,7 @@ fn it_counts_what_a_view_template_says_as_read() {
          (view/html (?a :account/row ?row)\n  \
          (?a :account/name ?n)\n  \
          (?a :account/retired-at (option ?r))\n  \
-         (?row = [:li {{:title ?r}} ?n]))\n"
+         (?row = [:li {{:title (option ?r)}} ?n]))\n"
     );
     let checked = check(
         &Analyzer::new()
@@ -202,7 +202,7 @@ fn it_counts_what_a_view_template_says_as_read() {
 
 /// A concept of each account's `retired-at`, a field only an optional
 /// premise binds, the account itself bound by its required name.
-const RETIRED: &str = "(rule (deduce (?a :app.account/retired {:is ?r}))\n  \
+const RETIRED: &str = "(rule (deduce (?a :app.account/retired {:is (option ?r)}))\n  \
     (?a :account/name _)\n  \
     (?a :account/retired-at (option ?r)))";
 
@@ -314,7 +314,7 @@ fn blocks(row: &str) -> String {
 /// handler.
 #[dialog_common::test]
 async fn it_leaves_out_only_the_element_showing_an_absent_field_a_handler_sends() -> Result<()> {
-    let row = r#"[:li ?l [:small ?t] [:button {:onclick (:blk/untag! {:block ?b :tag ?t})} "x"]]"#;
+    let row = r#"[:li ?l (option [:small ?t]) [:button {:onclick (:blk/untag! {:block ?b :tag (option ?t)})} "x"]]"#;
     let mut notebook = Notebook::open().await?;
     let (_, said) = notebook
         .submit(&format!("{BLOCKS}\n{}", blocks(row)))
@@ -387,7 +387,7 @@ async fn it_leaves_out_only_the_element_showing_an_absent_field_a_handler_sends(
 /// would have no value to send where the field is absent.
 #[dialog_common::test]
 async fn it_refuses_a_handler_sending_an_absent_field_to_a_required_one() -> Result<()> {
-    let row = r#"[:li ?l [:small ?t] [:button {:onclick (:blk/strict! {:block ?b :tag ?t})} "x"]]"#;
+    let row = r#"[:li ?l (option [:small ?t]) [:button {:onclick (:blk/strict! {:block ?b :tag ?t})} "x"]]"#;
     let analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
     let checked = check(&analyzer, &format!("{BLOCKS}\n{}", blocks(row)));
     let refused: Vec<_> = checked
@@ -405,15 +405,17 @@ async fn it_refuses_a_handler_sending_an_absent_field_to_a_required_one() -> Res
     Ok(())
 }
 
-/// A row whose own element shows the optional field, `[:li ?t [:small
-/// ?t]]`, has no row where the field is absent (the element that shows
-/// it is the row's own), and no repeat the author did not write is
-/// refused: the second block has no row.
+/// A premise that needs the optional field, `(text ?t)`, leaves out the rows
+/// where it is absent, so the row's own element shows it without a mark, `[:li
+/// ?t [:small ?t]]`: the second block has no row.
 #[dialog_common::test]
-async fn it_leaves_out_a_row_whose_own_element_shows_an_absent_field() -> Result<()> {
+async fn it_leaves_out_a_row_whose_premises_need_an_absent_field() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     let (_, said) = notebook
-        .submit(&format!("{BLOCKS}\n{}", blocks("[:li ?t [:small ?t]]")))
+        .submit(&format!(
+            "{BLOCKS}\n{}",
+            blocks("[:li ?t [:small ?t]]").replace("(option ?t))", "(option ?t)) (text ?t)")
+        ))
         .await?;
     assert!(said.is_empty(), "{said:?}");
     let select = "(select (app:main :app/blocks {:html ?h}))";

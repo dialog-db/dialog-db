@@ -36,9 +36,10 @@ use std::sync::Arc;
 #[derive(Clone, Default)]
 pub struct Environment {
     variables: Arc<HashSet<String>>,
-    /// The other parts, the largest first. Empty in a set that never had
-    /// more than [`SMALL`] names.
-    parts: Vec<Arc<HashSet<String>>>,
+    /// The other parts, the largest first. None in a set that never had more
+    /// than [`SMALL`] names. A plan keeps many sets, so one without parts
+    /// pays a pointer for them.
+    parts: Option<Arc<Vec<Arc<HashSet<String>>>>>,
 }
 
 /// How many names a set holds in one part, copied whole where it is shared
@@ -47,8 +48,8 @@ const SMALL: usize = 64;
 
 impl PartialEq for Environment {
     fn eq(&self, other: &Self) -> bool {
-        match (self.parts.is_empty(), other.parts.is_empty()) {
-            (true, true) => self.variables == other.variables,
+        match (&self.parts, &other.parts) {
+            (None, None) => self.variables == other.variables,
             _ => self.len() == other.len() && self.iter().all(|name| other.contains(name)),
         }
     }
@@ -81,34 +82,47 @@ impl Environment {
     fn insert(&mut self, name: String) {
         if self.variables.len() >= SMALL && Arc::strong_count(&self.variables) > 1 {
             let mut part = take(&mut self.variables);
-            while let Some(last) = self.parts.pop_if(|last| last.len() <= part.len()) {
+            let parts = Arc::make_mut(self.parts.get_or_insert_default());
+            while let Some(last) = parts.pop_if(|last| last.len() <= part.len()) {
                 Arc::make_mut(&mut part).extend(last.iter().cloned());
             }
-            self.parts.push(part);
+            parts.push(part);
         }
         Arc::make_mut(&mut self.variables).insert(name);
     }
 
+    /// The parts beside the one names are added to.
+    fn others(&self) -> impl Iterator<Item = &Arc<HashSet<String>>> {
+        self.parts.iter().flat_map(|parts| parts.iter())
+    }
+
     /// Returns true if a variable name is bound in this environment.
     pub fn contains(&self, name: &str) -> bool {
-        self.variables.contains(name) || self.parts.iter().any(|part| part.contains(name))
+        self.variables.contains(name) || self.others().any(|part| part.contains(name))
     }
 
     /// Removes a variable name from the bound set. Returns true if it was present.
     pub fn remove(&mut self, name: &str) -> bool {
-        once(&mut self.variables)
-            .chain(&mut self.parts)
-            .any(|part| part.contains(name) && Arc::make_mut(part).remove(name))
+        if self.variables.contains(name) {
+            return Arc::make_mut(&mut self.variables).remove(name);
+        }
+        if !self.contains(name) {
+            return false;
+        }
+        let parts = self.parts.iter_mut().flat_map(Arc::make_mut);
+        let mut held = parts.filter(|part| part.contains(name));
+        held.next()
+            .is_some_and(|part| Arc::make_mut(part).remove(name))
     }
 
     /// Returns the number of bound variables.
     pub fn len(&self) -> usize {
-        self.variables.len() + self.parts.iter().map(|part| part.len()).sum::<usize>()
+        self.variables.len() + self.others().map(|part| part.len()).sum::<usize>()
     }
 
     /// Returns true if there are no bound variables.
     pub fn is_empty(&self) -> bool {
-        self.variables.is_empty() && self.parts.iter().all(|part| part.is_empty())
+        self.variables.is_empty() && self.others().all(|part| part.is_empty())
     }
 
     /// Extends this environment with all names from `other`, returning the
@@ -143,7 +157,7 @@ impl Environment {
     /// Iterate over the bound variable names.
     pub fn iter(&self) -> impl Iterator<Item = &str> {
         once(&self.variables)
-            .chain(&self.parts)
+            .chain(self.others())
             .flat_map(|part| part.iter())
             .map(String::as_str)
     }
@@ -213,12 +227,12 @@ mod tests {
             assert!(!held.contains(&names[at]));
             assert!(at == 0 || held.contains(&names[at - 1]));
         }
-        assert!(grown.parts.len() <= 12, "{} parts", grown.parts.len());
+        assert!((1..=12).contains(&grown.others().count()));
         let mut whole = Environment::new();
         names.iter().rev().for_each(|name| {
             whole.add(name.as_str());
         });
-        assert!(whole.parts.is_empty());
+        assert!(whole.parts.is_none());
         assert_eq!(grown, whole);
         assert_eq!(whole, grown);
         assert!(grown.remove("v7") && !grown.contains("v7"));

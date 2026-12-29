@@ -361,7 +361,7 @@ fn collect(element: &Element, path: &mut Vec<usize>, cut: &[Vec<usize>], into: &
         });
     };
     for (name, attribute) in &element.attributes {
-        match attribute {
+        match attribute.shown() {
             Attribute::Variable(field) => hole(field, Lands::Attribute(name.clone())),
             Attribute::Parts(parts) => {
                 for (index, piece) in parts.iter().enumerate() {
