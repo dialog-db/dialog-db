@@ -1505,6 +1505,8 @@ What this changes for you:
   own items, and two alike to the last item are one. A page that stays open
   draws the second when an item is added to one of them, and takes it away
   when that item goes ([#2332](https://github.com/dialog-db/dialog-db/issues/2332)).
+  A program that builds a `view::mount::Chain` by hand gives it two fields
+  more, `whole` and `unshown`; empty ones mean what a chain meant before.
 - `(count ?name)` beside `[... (distinct ?name)]` is the list's length.
 - What may be left out, `[:li ?name (option [:em ?note])]`, tells its row apart
   by the note, as before. Two items of one name and no note are one row, and an
