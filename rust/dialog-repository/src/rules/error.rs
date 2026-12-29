@@ -979,6 +979,12 @@ pub(crate) mod judged {
     pub(crate) fn take() -> usize {
         COUNT.with(|count| count.replace(0))
     }
+
+    /// Count from `bodies` on: what a test judges to compare with an answer
+    /// is none of what the answer judged.
+    pub(crate) fn set(bodies: usize) {
+        COUNT.with(|count| count.set(bodies));
+    }
 }
 
 /// A layer a head names, as the diagnostic says it: the entity, or the
