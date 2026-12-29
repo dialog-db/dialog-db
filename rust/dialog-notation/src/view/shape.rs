@@ -38,7 +38,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use dialog_corpus::Value;
-use dialog_query::DeductiveRule;
 use thiserror::Error;
 
 use super::lower::{Hole, Level, Line};
@@ -114,11 +113,7 @@ pub struct Part {
 }
 
 /// A rule's value whose shape is structured, laid out as levels.
-///
-/// Two are equal where one form gives both. Each time one is compiled the
-/// variables its rules are planned with are named anew, so the rules are
-/// compared by what they are stored as.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Shaped {
     /// The rule's relation, which names its chains.
     pub name: String,
@@ -148,9 +143,9 @@ pub struct Shaped {
     /// laid on the overlay while its levels are kept, as a standing
     /// select lays its own: a peer that takes the stored fold rule away
     /// never makes a view count `0` or gather nothing.
-    pub laid: Vec<DeductiveRule>,
+    pub laid: Vec<dialog_query::DeductiveRule>,
     /// The rules it is stored as, the author's last ([`super::stored`]).
-    pub stored: Vec<DeductiveRule>,
+    pub stored: Vec<dialog_query::DeductiveRule>,
     /// What [`stored`](Self::stored) was made of: its value and premises as
     /// written, a read of another shape a read, and the fact it concludes.
     pub(crate) stored_of: Option<Arc<(Syntax, Vec<Syntax>, Fact)>>,
@@ -159,7 +154,7 @@ pub struct Shaped {
     pub source: Option<Value>,
     /// The rule of the shape this one supersedes, taken back where this one
     /// is stored: one program keeps one shape of a relation.
-    pub replaced: Option<Box<DeductiveRule>>,
+    pub replaced: Option<Box<dialog_query::DeductiveRule>>,
     /// The relations of other shapes its premises read, whether as calls or
     /// not.
     pub(crate) reads: BTreeSet<String>,
@@ -170,7 +165,7 @@ pub struct Shaped {
 
 impl Shaped {
     /// The rule its author wrote, of the rules it is stored as.
-    pub fn rule(&self) -> Option<&DeductiveRule> {
+    pub fn rule(&self) -> Option<&dialog_query::DeductiveRule> {
         self.stored.last()
     }
 }
@@ -1917,9 +1912,23 @@ struct Reading {
     parts: Vec<Part>,
     /// Each part's row as written, its repeats in it.
     written: Vec<Syntax>,
+    /// Whether it stands in a page, `{:html …}`, whose items are elements: a
+    /// list of rows alone is none, and is refused ([`ShapeError::Unplaced`]).
+    page: bool,
 }
 
 impl Reading {
+    /// `item`, an item of a list, read as [`Self::shape`] reads it, but for a
+    /// list of rows alone, `[?name [... (distinct ?item)]]`, which stays a list
+    /// in the list.
+    fn item(&mut self, item: &Syntax, at: usize) -> Result<Shape, ShapeError> {
+        let shape = self.shape(item, at)?;
+        Ok(match (item, shape) {
+            (Syntax::Tuple(_), rows @ Shape::Repeat(_)) if !self.page => Shape::Tuple(vec![rows]),
+            (_, shape) => shape,
+        })
+    }
+
     /// `tree` read as the shape of a row of part `at`.
     fn shape(&mut self, tree: &Syntax, at: usize) -> Result<Shape, ShapeError> {
         Ok(match tree {
@@ -1962,13 +1971,19 @@ impl Reading {
             Syntax::Map(entries) => Shape::Record(
                 entries
                     .iter()
-                    .map(|(key, value)| Ok((key.clone(), self.shape(value, at)?)))
+                    .map(|(key, value)| {
+                        let around = self.page;
+                        self.page |= matches!(key, Syntax::Reference(name) if name == "html");
+                        let shape = self.shape(value, at);
+                        self.page = around;
+                        Ok((key.clone(), shape?))
+                    })
                     .collect::<Result<_, ShapeError>>()?,
             ),
             Syntax::Tuple(items) => Shape::Tuple(
                 items
                     .iter()
-                    .map(|item| self.shape(item, at))
+                    .map(|item| self.item(item, at))
                     .collect::<Result<_, _>>()?,
             ),
             Syntax::Application(operator, operand) if !names(tree).is_empty() => Shape::Apply(
@@ -2021,56 +2036,6 @@ fn shown<'a>(
             items.iter().for_each(|item| shown(item, within, into));
             terms.values().for_each(|term| shown(term, within, into));
         }
-    }
-}
-
-impl PartialEq for Shaped {
-    fn eq(&self, other: &Self) -> bool {
-        // Each field by its name, so that one added is thought of here.
-        let Shaped {
-            name,
-            entity,
-            subject,
-            value,
-            premises,
-            needed,
-            parts,
-            layers,
-            chains,
-            warnings,
-            laid,
-            stored,
-            stored_of,
-            source,
-            replaced,
-            reads,
-            held,
-        } = self;
-        let same = |one: &[DeductiveRule], other: &[DeductiveRule]| {
-            let (one, other) = (one.iter(), other.iter());
-            one.map(DeductiveRule::this)
-                .eq(other.map(DeductiveRule::this))
-        };
-        name == &other.name
-            && entity == &other.entity
-            && subject == &other.subject
-            && value == &other.value
-            && premises == &other.premises
-            && needed == &other.needed
-            && parts == &other.parts
-            && layers == &other.layers
-            && chains == &other.chains
-            && warnings == &other.warnings
-            && stored_of == &other.stored_of
-            && source == &other.source
-            && reads == &other.reads
-            && held == &other.held
-            && same(laid, &other.laid)
-            && same(stored, &other.stored)
-            && same(
-                replaced.as_deref().map_or(&[], std::slice::from_ref),
-                other.replaced.as_deref().map_or(&[], std::slice::from_ref),
-            )
     }
 }
 
@@ -2154,6 +2119,7 @@ impl Shaped {
                 gather: None,
             }],
             written: vec![value.clone()],
+            page: false,
         };
         let root = reading.shape(value, 0)?;
         reading.parts[0].row = root;
