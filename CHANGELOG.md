@@ -42,7 +42,9 @@ What this changes for you:
   writes several, the comparison under `unless`, and otherwise the match.
 - `(some ?x)` is also taken where a premise reads an optional concept,
   `(?item :grocery/quantity (some ?n))`. A plain `?n` elsewhere in that rule is
-  then right. A premise that names the type, `(natural ?n)`, still says so too.
+  then right, and so it is beside a formula or a comparison that says
+  `(some ?n)`, `((some ?n) < 2)`. A premise that names the type, `(natural ?n)`,
+  still says so too.
 - Two values that are both missing are not equal. `((some ?a) = (some ?b))`
   skips them, and `(unless ((some ?a) = (some ?b)))` keeps the match. The plain
   `(unless (?a = ?b))` used to leave it out.

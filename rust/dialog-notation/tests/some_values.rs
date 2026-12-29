@@ -318,8 +318,55 @@ const GATHERED: &[Case] = &[
     },
 ];
 
+/// A part of a list is read as a member of a record is, wherever the list is.
+const PARTS: &[Case] = &[
+    Case {
+        rule: "(concept :item/pair :the demo.item/pair :as any) \
+               (rule (deduce (?i :item/pair [?name (option ?note)])) ITEM) \
+               (rule (deduce (?i :item/any %note)) (?i :item/pair [_ (option ?note)]))",
+        select: ANY,
+        answers: [
+            &[r#"(i:1 :item/any "oat")"#],
+            &[
+                r#"(i:1 :item/any "oat")"#,
+                r#"(i:2 :item/any "free range")"#,
+            ],
+            &[],
+        ],
+    },
+    Case {
+        rule: "(concept :item/pair :the demo.item/pair :as any) \
+               (rule (deduce (?i :item/pair {:in [?name (option ?note)]})) ITEM) \
+               (rule (deduce (?i :item/any %note)) (?i :item/pair {:in [_ (option ?note)]}))",
+        select: ANY,
+        answers: [
+            &[r#"(i:1 :item/any "oat")"#],
+            &[
+                r#"(i:1 :item/any "oat")"#,
+                r#"(i:2 :item/any "free range")"#,
+            ],
+            &[],
+        ],
+    },
+    Case {
+        rule: "(concept :item/pair :the demo.item/pair :as any) \
+               (rule (deduce (?i :item/pair [{:name ?name :note (option ?note)}])) ITEM) \
+               (rule (deduce (?i :item/any %note)) (?i :item/pair [{:name _ :note (option ?note)}]))",
+        select: ANY,
+        answers: [
+            &[r#"(i:1 :item/any "oat")"#],
+            &[
+                r#"(i:1 :item/any "oat")"#,
+                r#"(i:2 :item/any "free range")"#,
+            ],
+            &[],
+        ],
+    },
+];
+
 fn cases() -> impl Iterator<Item = &'static Case> {
-    MATCHES.iter().chain(CONDITIONS).chain(GATHERED)
+    let matches = MATCHES.iter().chain(PARTS);
+    matches.chain(CONDITIONS).chain(GATHERED)
 }
 
 #[dialog_common::test]
@@ -432,6 +479,67 @@ async fn it_skips_one_fact_of_an_effect() -> Result<()> {
     );
     let tagged = notebook.submit("(select (?i :item/tag ?tag))").await?;
     assert_eq!(tagged.0, [r#"(i:1 :item/tag "oat")"#]);
+    Ok(())
+}
+
+/// The same where the value is a part of a list, in a list, in one a record has
+/// and in a record of a list.
+#[dialog_common::test]
+async fn it_skips_a_fact_that_says_a_part_of_a_list() -> Result<()> {
+    for (one, other, read) in [
+        ("[1 \"oat\"]", "[1]", "[_ (option ?note)]"),
+        ("{:in [1 \"oat\"]}", "{:in [1]}", "{:in [_ (option ?note)]}"),
+        (
+            "[{:n 1 :t \"oat\"}]",
+            "[{:n 1}]",
+            "[{:n _ :t (option ?note)}]",
+        ),
+    ] {
+        let go = format!(
+            "(rule (_ :item/go! {{:item ?i}}) (?i :item/name ?name) (?i :item/any {read}) \
+             (assert (?i :item/told ?name)) (assert (?i :item/tag %note)))"
+        );
+        let found = refusals(&filled(&go, None))?;
+        assert!(
+            matches!(&found[..], [Error::WritesUnmarked(_)]),
+            "{read}: {found:?}"
+        );
+        let mut notebook = Notebook::open().await?;
+        notebook.submit(CONCEPTS).await?;
+        notebook.submit(FACTS).await?;
+        let lists = format!("(assert (i:1 :item/any {one})) (assert (i:2 :item/any {other}))");
+        notebook.submit(&lists).await?;
+        notebook.submit(&filled(&go, Some("some"))).await?;
+        notebook.submit("(:item/go! {:item i:1})").await?;
+        notebook.submit("(:item/go! {:item i:2})").await?;
+        let told = notebook.submit("(select (?i :item/told ?name))").await?;
+        assert_eq!(told.0.len(), 2, "{read}: {:?}", told.0);
+        let tagged = notebook.submit("(select (?i :item/tag ?tag))").await?;
+        assert_eq!(tagged.0, [r#"(i:1 :item/tag "oat")"#], "{read}");
+    }
+    Ok(())
+}
+
+/// A part of a list is there only where those before it are, so a condition that
+/// asks for the last asks for each.
+#[dialog_common::test]
+async fn it_reads_the_parts_before_one_that_is_there() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    notebook.submit(CONCEPTS).await?;
+    notebook
+        .submit(
+            "(assert (i:1 :item/any [1 \"a\" \"b\"])) (assert (i:2 :item/any [1 \"a\"])) \
+             (assert (i:3 :item/any [1]))",
+        )
+        .await?;
+    notebook
+        .submit(
+            "(rule (deduce (?i :item/tag (some ?last))) \
+             (?i :item/any [_ (option ?first) (option ?last)]))",
+        )
+        .await?;
+    let tagged = notebook.submit("(select (?i :item/tag ?tag))").await?;
+    assert_eq!(tagged.0, [r#"(i:1 :item/tag "b")"#]);
     Ok(())
 }
 
