@@ -1667,12 +1667,10 @@ What this changes for you:
   blocks and answers the same.
 - A cold range beside a read that looks ahead goes on past its first rows one
   round trip sooner on demand, over a stored relation too.
-- A read that names its layer fetches ahead from that layer alone. It fetched
-  from every layer of the stack before, a read of a stored relation too.
-- Some cold reads that join over a relation in one layer of several, which they
-  name, take more round trips, such as `(select (?x :c/a* ?w) (?x :m/far ?y)
-  (?y :c/a* ?a :in memory:layer-1))` over 2,000 entities, 15 for 8 on demand and
-  12 for 7 where the storage fetches ahead. They fetch fewer blocks: 52 for 79.
+- A cold read over a derived relation whose reader stops at the first rows
+  may fetch more blocks than before, for rows it does not get to. So may one
+  that names the layer it reads, in the other layers, where those hold much of
+  the same entities.
 
 Why: a rule between a read and what is stored should not make the read wait
 for each leaf in turn.

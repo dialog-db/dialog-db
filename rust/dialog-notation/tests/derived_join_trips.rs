@@ -345,8 +345,9 @@ async fn cold(site: &Site, ahead: bool, asked: &str, rows: usize) -> Result<Cost
 }
 
 /// A join over a derived relation waits for few trips, on demand and ahead,
-/// over one layer and three, and asks for the blocks the same join over the
-/// stored relation asks for. Read one entity after another, the second would
+/// over one layer and three. Over one it asks for the blocks the same join
+/// over the stored relation asks for. Over three both ask ahead in every
+/// layer, the derived one for few blocks more. Read one entity after another, the second would
 /// wait for 26 trips. The first finds its entities by a range, which goes on
 /// past its first rows once the read beside it has asked for them.
 #[tokio::test(start_paused = true)]
@@ -365,9 +366,74 @@ async fn it_joins_a_derived_relation_in_few_trips() -> Result<()> {
             for (ahead, limit) in [false, true].into_iter().zip(limits) {
                 let derived = cold(&site, ahead, &asked.replace('%', ":m/a*"), rows).await?;
                 let stored = cold(&site, ahead, &asked.replace('%', ":c/a*"), rows).await?;
-                if derived.trips.max(stored.trips) > limit || derived.blocks != stored.blocks {
+                let more = if layers > 1 { stored.blocks / 3 } else { 0 };
+                if derived.trips.max(stored.trips) > limit || derived.blocks > stored.blocks + more
+                {
                     dearer.push((layers, asked, ahead, derived, stored));
                 }
+            }
+        }
+    }
+    assert!(dearer.is_empty(), "{dearer:#?}");
+    Ok(())
+}
+
+/// Relations of [`CLAIMS`]'s kind, over which rules derive others.
+const LAYERED_CLAIMS: &str = "
+(concept :c/a :the eg.c/a :as natural)
+(concept :c/t :the eg.c/t :as natural)
+(concept :c/far :the eg.c/far :as entity)
+(concept :m/a :the eg.m/a :as natural)
+(concept :m/far :the eg.m/far :as entity)
+(rule (deduce (?x :m/a* ?a)) (?x :c/a* ?a))
+(rule (deduce (?x :m/far* ?y)) (?x :c/far* ?y))
+";
+
+/// A served repository of three layers, each of which holds every relation of
+/// every entity.
+async fn layered() -> Result<Site> {
+    let mut held = Vec::new();
+    for at in 0..3 {
+        let mut changes = Changes::new();
+        for n in 0..SIZE {
+            for (the, is) in [
+                ("eg.c/a", Value::UnsignedInt(n as u128 % 7)),
+                ("eg.c/t", Value::UnsignedInt(n as u128 * 31 % 1_000)),
+                ("eg.c/far", Value::Entity(entity(n * 7_919 % SIZE)?)),
+            ] {
+                changes.associate_in(layer(at)?, the.parse()?, entity(n)?, is, Cardinality::Many);
+            }
+        }
+        held.push(changes);
+    }
+    served(LAYERED_CLAIMS, held).await
+}
+
+/// A join in which one premise names a layer waits for no more trips than
+/// before a derived relation looked ahead. What the read of one premise asks
+/// for ahead in the other layers, the premises beside it read next: asked for
+/// in the layer it names alone, the first read here waits for some trips more.
+#[tokio::test(start_paused = true)]
+async fn it_joins_a_read_of_one_layer_in_no_more_trips() -> Result<()> {
+    let _alone = simulation::counting().await;
+    let site = layered().await?;
+    let mut dearer = Vec::new();
+    for (asked, rows, limits) in [
+        (
+            "(select (?x :c/a* ?w) (?x :m/far ?y) (?y :c/a* ?a :in memory:layer-1))",
+            SIZE,
+            [0, 0],
+        ),
+        (
+            "(select (?y :m/a* ?a :in memory:) (?x :c/far ?y) (?x :c/t ?t))",
+            SIZE,
+            [0, 0],
+        ),
+    ] {
+        for (ahead, limit) in [false, true].into_iter().zip(limits) {
+            let cost = cold(&site, ahead, asked, rows).await?;
+            if cost.trips > limit {
+                dearer.push((asked, ahead, cost));
             }
         }
     }
