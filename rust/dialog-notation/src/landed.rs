@@ -1,6 +1,7 @@
 //! Telling an analyzer what a branch holds: every document on it read
 //! together, so that none depends on the order they are told in.
 
+use std::borrow::Cow;
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -10,15 +11,16 @@ use dialog_query::attribute::query::all::AttributeQueryAll;
 use dialog_query::rule::statement::{
     derives_attr, finding_attrs, induces_attr, on_attr, reads_attr, source_attr, trigger_attr,
 };
-use dialog_query::{Relation, Term, the};
+use dialog_query::{InductiveRule, Relation, Term, the};
 use dialog_repository::Branch;
 use futures_util::future::{try_join, try_join_all, try_join3};
 
 use crate::analyze::{Analyzer, Landing};
 use crate::check::{Checked, check_landed};
+use crate::claimed::SetAside;
 use crate::diagnostic::{Diagnostic, Severity};
 use crate::live::Reader;
-use crate::names::relations;
+use crate::names::{claims_of, relations, used};
 use crate::phase::Relations;
 use crate::phase::Words;
 use crate::phase::claim::{Claim, INFERRED, Wanted};
@@ -44,6 +46,9 @@ pub struct Told {
     pub readings: usize,
     /// The meanings of a document told from one tried before.
     pub shared: usize,
+    /// The names and relations looked up in the branch, as no document told
+    /// claims them.
+    pub looked_up: usize,
     apart: bool,
 }
 
@@ -89,6 +94,18 @@ fn count(readings: usize, shared: usize) {
     });
     #[cfg(not(feature = "inspect"))]
     let _ = (readings, shared);
+}
+
+/// Count names looked up towards [`told_by`].
+fn count_looked_up(names: usize) {
+    #[cfg(feature = "inspect")]
+    TOLD.with(|told| {
+        let mut now = told.get();
+        now.looked_up += names;
+        told.set(now);
+    });
+    #[cfg(not(feature = "inspect"))]
+    let _ = names;
 }
 
 /// Whether each meaning is tried apart ([`try_apart`]).
@@ -139,8 +156,8 @@ const ANEW: usize = 4;
 /// for no other form given. Several forms that may each have come to the same
 /// rules are read so that each of the rules is some form's. Where there is
 /// none, or several, the form is set aside, reported and never guessed, and
-/// the rest of its document is in force. So is a rule that concludes a name no
-/// document given claims, and a form that reads one. What reads a name that is
+/// the rest of its document is in force. So is a rule that concludes a name neither a
+/// document given nor the branch claims, and a form that reads one. What reads a name that is
 /// claimed is in force though a rule that concludes it is set aside; what reads
 /// the name of a view set aside, which claims nothing else, says which form it
 /// began with ([`Error::Unfounded`]). A rule the branch holds answers whether or not the
@@ -166,9 +183,18 @@ const ANEW: usize = 4;
 /// hold what it comes to by all, it is read by none and by each alone too, and
 /// what it comes to so is asked for beside the rest.
 ///
-/// A name is looked for among the claims of `texts` and of `analyzer`. Those the
-/// branch holds are not looked up, as [`check_on`](crate::check_on) does: tell
-/// the documents that claim a name with those that use it.
+/// A name is looked for among the claims of `texts` and of `analyzer`. One that
+/// neither has is looked up in the branch, as [`check_on`](crate::check_on)
+/// does, for each form that defines something: so what a check accepted is in
+/// force though the document that claims a name is not told. Each claim found
+/// is one its author may have known, as if a document told it, and a relation
+/// written in the primitive form is held to its claims so too. The analyzer is
+/// not told of it: a document to come reads the name where it claims it, or where
+/// `check_on` looks it up. What is stored under such a name and is no claim is
+/// set aside, and the documents that use the name say so
+/// ([`Checked::set_aside`]). A name that some document told claims is not
+/// looked up, so tell the documents that claim a name with those that use it: a
+/// form whose author knew another claim of it is set aside.
 ///
 /// Where the ways to read a form differ and are more than are tried, it is set
 /// aside too, and never read as one of them. A document that claims the names
@@ -199,7 +225,11 @@ const ANEW: usize = 4;
 /// for the rules found, and what they stand on. A form not in force as first
 /// read is then read by the claims they stand on, so a claim that no rule
 /// stands on changes nothing, however many there are. A few rounds may follow,
-/// where what is found changes how others read.
+/// where what is found changes how others read. Names no document claims are
+/// looked up beside the first round, and what the forms come to by the claims
+/// found is asked for after it: a round more, but for a branch of few rules,
+/// where those are fetched beside the names. Where every name is claimed none is
+/// looked up.
 ///
 /// The documents are read together, whatever their order. It decides one
 /// thing alone: where two authors each wrote a view of one relation, neither
@@ -269,42 +299,54 @@ pub async fn landed<E: Reader>(
         let made = documents(&before, parsed.clone(), StoredRules::Of(branch), env).await;
         made.map_err(store)
     };
-    let trees: Vec<&[Syntax]> = parsed.iter().map(|one| one.trees.as_slice()).collect();
-    let unclaimed = async {
-        let found = crate::names::unclaimed(&before, branch, &trees, env).await;
-        found.map_err(store)
-    };
-    let ((made, marked), ahead, unclaimed) = try_join3(made, ahead, unclaimed).await?;
-    let lines: Vec<String> = (unclaimed.values().flatten())
-        .map(|claim| claim.line())
-        .collect();
-    let Ahead { mut told, earlier } = ahead;
-    let earlier = earlier.map(|earlier| earlier.beside(lines.len()));
+    let ((made, marked), ahead) = try_join(made, ahead).await?;
+    let Ahead {
+        mut told,
+        mut untold,
+        mut earlier,
+    } = ahead;
     let own = made.len();
     let mut made: Vec<Text<'_>> = (texts.iter().zip(made))
-        .map(|(text, document)| Text::of(text, document))
+        .map(|(text, document)| Text::of(*text, document))
         .collect();
-    made.extend((lines.iter()).map(|line| Text::of(line, Document::plain(read(line).0))));
-    let mut readings = Readings::new(&before, marked, &made);
-    readings.after(earlier);
-    let mut aside = vec![Aside::new(); made.len()];
-    let settled = at_rest(&mut readings, &mut aside, branch, &mut told, env).await?;
+    let (settled, says) = loop {
+        // Each claim the branch holds of a name no document claims is read as
+        // one more document, by an author nobody knows.
+        made.truncate(own);
+        made.extend(untold.texts(&made));
+        let mut readings = Readings::new(&before, marked.clone(), &made);
+        readings.bring(&untold.brought);
+        readings.after(earlier.take().map(|earlier| earlier.beside(made.len())));
+        let mut aside = vec![Aside::new(); made.len()];
+        let settled = settle(&mut readings, &mut aside, &absent(&told.held), None);
+        let looking = untold.look(&readings, &settled, branch, env);
+        let asked = asked_first(&mut readings, &settled, branch, &mut told, true, env);
+        let ((), found) = try_join(asked, looking).await?;
+        if untold.take(found) {
+            let whole = vec![untold.brought.is_empty(); made.len()];
+            earlier = Some(readings.earlier(whole));
+            continue;
+        }
+        let settled = at_rest(&mut readings, &mut aside, branch, &mut told, settled, env).await?;
+        break (settled, readings.says);
+    };
     let effects = settled.documents.iter();
     let effects = effects.flat_map(|document| document.landing.effects());
     let effects = effects.filter(|rule| told.held.get(*rule) == Some(&true));
     let effects: BTreeSet<Entity> = effects.cloned().collect();
-    *analyzer = match lines.is_empty() {
+    // A claim the branch alone told is not this analyzer's to know.
+    *analyzer = match made.len() == own {
         true => settled.analyzer,
         false => {
-            let known = texts.iter().copied().zip(&settled.landings);
-            knowing(&before, &known.take(own).collect::<Vec<_>>(), None)
+            let given: Vec<_> = texts.iter().copied().zip(&settled.landings).collect();
+            knowing(&before, &given, None)
         }
     };
     let names = told.names.into_iter();
     let names = names.filter(|said| effects.contains(&said.of));
     names.for_each(|said| analyzer.call(said));
     let mut documents = settled.documents;
-    for (document, forms) in documents.iter_mut().zip(&readings.says) {
+    for (document, forms) in documents.iter_mut().zip(&says) {
         let silent = |said: &Diagnostic| {
             said.severity() == Severity::Error
                 && matches!(said.path.first(), Some(Segment::Item(at)) if forms.contains(at))
@@ -312,6 +354,12 @@ pub async fn landed<E: Reader>(
         document.diagnostics.retain(|said| !silent(said));
     }
     documents.truncate(own);
+    for (document, text) in documents.iter_mut().zip(&made) {
+        let words = written(&text.text);
+        let set_aside = untold.set_aside.iter();
+        let set_aside = set_aside.filter(|aside| words.contains(&aside.name));
+        document.set_aside.extend(set_aside.cloned());
+    }
     let documents = documents.into_iter().zip(&made);
     let documents = documents.map(|(document, text)| text.document.told(document));
     let documents = documents.zip(taken).map(|(mut document, taken)| {
@@ -338,10 +386,129 @@ struct Asked {
     names: Vec<Meta>,
 }
 
+/// What a branch claims of the names that the documents told use and none of
+/// them claims.
+#[derive(Default)]
+struct Untold {
+    /// The names and the relations looked for so far.
+    asked: BTreeSet<String>,
+    claims: Vec<Claim>,
+    /// Those a view brings for its name.
+    brought: Vec<Claim>,
+    /// What is stored under those names and is no claim a document could use.
+    set_aside: Vec<SetAside>,
+}
+
+/// What is found of names, and what was looked for.
+struct Found {
+    asked: BTreeSet<String>,
+    claims: Vec<Claim>,
+    /// Those found under a relation, each called by it.
+    of_relations: Vec<Claim>,
+    set_aside: Vec<SetAside>,
+}
+
+impl Untold {
+    /// Look up in `branch` what the forms of `readings` name, no document of
+    /// them gives in `settled` or would, and the host has not told the analyzer.
+    /// A form that only writes facts or asks is in force whatever its names
+    /// mean, so its names are not looked up.
+    fn look<'b, E: Reader>(
+        &self,
+        readings: &Readings<'_>,
+        settled: &Settled,
+        branch: &'b Branch,
+        env: &'b E,
+    ) -> impl Future<Output = Result<Found, EvaluationError>> + use<'b, E> {
+        let known = readings.before.relations();
+        let landings = settled.landings.iter();
+        let claimed = landings.flat_map(|landing| landing.declared.claimed());
+        let mut given: BTreeSet<String> = claimed.map(|name| bare(name).to_string()).collect();
+        given.extend(known.in_force().map(|(name, _)| bare(name).to_string()));
+        given.extend(self.asked.iter().cloned());
+        let (mut names, mut of) = (BTreeSet::new(), BTreeSet::new());
+        for (text, says) in readings.texts.iter().zip(&readings.says) {
+            // A rule concludes a name only where it is claimed.
+            let declared = text.trees.iter().filter(|tree| !is_rule(tree));
+            let declared = declared.filter_map(declares);
+            given.extend(declared.map(|name| bare(name).to_string()));
+            let forms = text.trees.iter().enumerate();
+            for (_, form) in forms.filter(|(at, _)| !says.contains(at)) {
+                names.extend(used(form));
+                of.extend(relations(form));
+            }
+        }
+        names.retain(|name| !given.contains(name));
+        of.retain(|the| !given.contains(the) && known.kept_under(the).is_empty());
+        async move {
+            let asked: BTreeSet<String> = names.union(&of).cloned().collect();
+            count_looked_up(asked.len());
+            let found = claims_of(names, of, branch, env).await;
+            let (claims, of_relations, set_aside) =
+                found.map_err(|error| EvaluationError::Store(error.to_string()))?;
+            Ok(Found {
+                asked,
+                claims,
+                of_relations,
+                set_aside,
+            })
+        }
+    }
+
+    /// Take what was `found`, and say whether it is anything to read by.
+    fn take(&mut self, found: Found) -> bool {
+        let before = self.claims.len() + self.brought.len();
+        self.asked.extend(found.asked);
+        self.set_aside.extend(found.set_aside);
+        for claim in found.claims.into_iter().chain(found.of_relations) {
+            let own = claim.the.strip_prefix(INFERRED);
+            let own = own.and_then(|own| own.strip_prefix('.'));
+            let claim = match own.filter(|own| own.contains('/')).map(str::to_string) {
+                Some(own) => claim.called(own),
+                None => claim,
+            };
+            let into = match claim.brought() {
+                true => &mut self.brought,
+                false => &mut self.claims,
+            };
+            // One found by its name says more than the same by its relation.
+            if !into.iter().any(|known| {
+                known.refers() == claim.refers()
+                    && (known.name == claim.name || claim.name == claim.the)
+            }) {
+                into.push(claim);
+            }
+        }
+        self.claims.len() + self.brought.len() > before
+    }
+
+    /// Each claim as a document that claims it alone. One found by its relation
+    /// goes by a name that none of `texts` writes.
+    fn texts<'a>(&self, texts: &[Text<'_>]) -> Vec<Text<'a>> {
+        let written: BTreeSet<String> = texts.iter().flat_map(|it| written(&it.text)).collect();
+        let mut nameless = (0..)
+            .map(|at| format!("claim/of{at}"))
+            .filter(|name| !written.contains(name));
+        let claims = self.claims.iter().map(|claim| {
+            let line = match claim.name == claim.the {
+                true => {
+                    let name = nameless.next().unwrap_or_default();
+                    claim.clone().called(name).line()
+                }
+                false => claim.line(),
+            };
+            let document = Document::plain(read(&line).0);
+            Text::of(line, document)
+        });
+        claims.collect()
+    }
+}
+
 /// What the forms of no author's word came to, read before the rules about
 /// syntax were found.
 struct Ahead {
     told: Asked,
+    untold: Untold,
     /// `None` where no form writes such a word, and nothing was read.
     earlier: Option<Earlier>,
 }
@@ -363,7 +530,7 @@ impl Ahead {
         let documents = texts.iter().zip(parsed).zip(wordless);
         let texts = documents.map(|((text, parsed), wordless)| {
             let plain = || Document::plain(parsed.clone());
-            Text::of(text, wordless.unwrap_or_else(plain))
+            Text::of(*text, wordless.unwrap_or_else(plain))
         });
         Some((texts.collect(), same))
     }
@@ -379,9 +546,11 @@ impl Ahead {
         env: &E,
     ) -> Result<Ahead, EvaluationError> {
         let mut told = Asked::default();
+        let mut untold = Untold::default();
         let Some((texts, same)) = Ahead::wordless(before, texts, parsed) else {
             return Ok(Ahead {
                 told,
+                untold,
                 earlier: None,
             });
         };
@@ -389,8 +558,10 @@ impl Ahead {
         let mut aside = vec![Aside::new(); texts.len()];
         let settled = settle(&mut readings, &mut aside, &BTreeSet::new(), None);
         let hinted = hinted(branch, hints(parsed, &settled), env);
+        let looking = untold.look(&readings, &settled, branch, env);
         let asked = asked_first(&mut readings, &settled, branch, &mut told, true, env);
-        let ((), hinted) = try_join(asked, hinted).await?;
+        let ((), hinted, found) = try_join3(asked, hinted, looking).await?;
+        untold.take(found);
         for stated in hinted {
             if told.held.insert(stated.rule, stated.held).is_none() {
                 told.names.extend(stated.names);
@@ -398,6 +569,7 @@ impl Ahead {
         }
         Ok(Ahead {
             told,
+            untold,
             earlier: Some(readings.earlier(same)),
         })
     }
@@ -432,22 +604,29 @@ async fn asked_first<E: Reader>(
 }
 
 /// The documents of `readings` read together until the branch says of each form
-/// in force that it holds what it comes to, the others set aside in `aside`.
+/// in force that it holds what it comes to, the others set aside in `aside`:
+/// from `settled`, of which it was [asked first](asked_first).
 async fn at_rest<E: Reader>(
     readings: &mut Readings<'_>,
     aside: &mut [Aside],
     branch: &Branch,
     told: &mut Asked,
+    settled: Settled,
     env: &E,
 ) -> Result<Settled, EvaluationError> {
     let texts = readings.texts;
     let mut anew = vec![0; texts.len()];
     let mut from = None;
-    let mut first = true;
+    let mut first = Some(settled);
     loop {
-        let settled = settle(readings, aside, &absent(&told.held), from.take());
-        asked_first(readings, &settled, branch, told, first, env).await?;
-        first = false;
+        let settled = match first.take() {
+            Some(settled) => settled,
+            None => {
+                let settled = settle(readings, aside, &absent(&told.held), from.take());
+                asked_first(readings, &settled, branch, told, false, env).await?;
+                settled
+            }
+        };
         let Asked { held, names } = &mut *told;
         let candidates = readings.candidates(&settled, held);
         let found = stated(branch, candidates, env).await?;
@@ -543,7 +722,7 @@ async fn at_rest<E: Reader>(
         // Two forms that may each have come to either of two rules are told
         // together: one came to the one, and one to the other.
         if !again && !undecided.is_empty() {
-            undecided.sort_by_key(|(at, ..)| texts[*at].text);
+            undecided.sort_by_key(|(at, ..)| &*texts[*at].text);
             let known = readings.accounted(&settled.documents, None, held);
             let ways: Vec<_> = undecided.iter().map(|(.., ways)| ways.clone()).collect();
             let taken = together(ways, &known);
@@ -778,22 +957,29 @@ async fn ask<'a, E: Reader>(
         effects.extend(document.landing.effects().cloned());
     }
     effects.retain(|effect| rules.contains(effect));
-    let asked = try_join(holding(branch, rules, env), called(branch, effects, env));
+    let rules = rules
+        .into_iter()
+        .map(|rule| (effects.contains(&rule), rule));
+    let asked = try_join(
+        holding(branch, rules.collect(), env),
+        called(branch, effects, env),
+    );
     let (rules, called) = asked.await?;
     held.extend(rules);
     names.extend(called);
     Ok(())
 }
 
-/// Whether `branch` holds each of `rules`, all asked for together. What is
+/// Whether `branch` holds each of `rules`, all asked for together, each given
+/// with whether it is an effect. What is
 /// asked for is all it says of the rule: the body of one uninstalled stays, and
 /// the facts beside it are what tells that it is held.
 async fn holding<E: Reader>(
     branch: &Branch,
-    rules: BTreeSet<Entity>,
+    rules: Vec<(bool, Entity)>,
     env: &E,
 ) -> Result<Vec<(Entity, bool)>, EvaluationError> {
-    try_join_all(rules.into_iter().map(|rule| async move {
+    try_join_all(rules.into_iter().map(|(effect, rule)| async move {
         let facts = AttributeQueryAll::new(
             Term::var("the"),
             Term::from(rule.clone()),
@@ -801,20 +987,24 @@ async fn holding<E: Reader>(
             Term::var("cause"),
         );
         let found = branch.read(facts, &[], env).await?;
-        let held = holds(found.rows.iter().map(|fact| &fact.the));
+        let held = holds(effect, found.rows.iter().map(|fact| &fact.the));
         Ok((rule, held))
     }))
     .await
 }
 
 /// Whether a rule of which these facts are stored is held: its body, and one
-/// that finds it. One without the latter is uninstalled.
-fn holds<'a>(facts: impl Iterator<Item = &'a Relation>) -> bool {
-    let (source, finding) = (source_attr(), finding_attrs());
+/// that finds a rule of its kind, an `effect` or not. One without the latter is
+/// uninstalled, whatever else a peer wrote beside its body.
+fn holds<'a>(effect: bool, facts: impl Iterator<Item = &'a Relation>) -> bool {
+    let (source, on) = (source_attr(), on_attr());
     let (mut body, mut found) = (false, false);
     for the in facts {
         body |= *the == Relation::from(source.clone());
-        found |= finding.iter().any(|it| *the == Relation::from(it.clone()));
+        found |= finding_attrs()
+            .into_iter()
+            .filter(|finding| (*finding == on) == effect)
+            .any(|finding| *the == Relation::from(finding));
     }
     body && found
 }
@@ -887,13 +1077,18 @@ async fn stated<E: Reader>(
             Value::Entity(on) => on.to_string().strip_prefix("on:").map(str::to_string),
             _ => None,
         });
+        let bodies = facts.iter().filter(|fact| fact.the == source);
+        let bodies: Vec<Value> = bodies.map(|fact| fact.is.clone()).collect();
+        let effect = bodies.iter().any(|body| match body {
+            Value::Bytes(body) => {
+                InductiveRule::decode(body).is_ok_and(|body| body.stored_as(&rule))
+            }
+            _ => false,
+        });
         Ok(Stated {
-            held: holds(facts.iter().map(|fact| &fact.the)),
+            held: holds(effect, facts.iter().map(|fact| &fact.the)),
             on: on.collect(),
-            bodies: (facts.iter())
-                .filter(|fact| fact.the == source)
-                .map(|fact| fact.is.clone())
-                .collect(),
+            bodies,
             names: facts
                 .iter()
                 .filter(|fact| fact.the == named)
@@ -1074,7 +1269,7 @@ fn settle(
     let (before, texts) = (readings.before, readings.texts);
     let from = from.map(From::Landings);
     let (mut documents, landings, rounds) = rest(readings, aside, gone, from);
-    let known = texts.iter().map(|text| text.text);
+    let known = texts.iter().map(|text| &*text.text);
     let known: Vec<_> = known.zip(&landings).collect();
     let analyzer = knowing(before, &known, None);
     // A document was read by those it names alone; what reads a command it
@@ -1318,9 +1513,8 @@ struct Readings<'a> {
 }
 
 impl Earlier {
-    /// This beside `more` documents, none of which was read.
-    fn beside(mut self, more: usize) -> Earlier {
-        let all = self.whole.len() + more;
+    /// This beside others not read yet, so that there are `all`.
+    fn beside(mut self, all: usize) -> Earlier {
         self.whole.resize(all, true);
         self.landings.resize_with(all, Vec::new);
         self.made.resize_with(all, BTreeMap::new);
@@ -1418,6 +1612,17 @@ impl<'a> Readings<'a> {
             tried: 0,
             #[cfg(test)]
             whole: false,
+        }
+    }
+
+    /// Read every document by `claims` too, which views bring for their names
+    /// ([`Relations::supply`]).
+    fn bring(&mut self, claims: &[Claim]) {
+        for claim in claims {
+            let name = bare(&claim.name).to_string();
+            self.reading
+                .relations_mut()
+                .supply(&name, vec![claim.clone()]);
         }
     }
 
@@ -2157,10 +2362,11 @@ impl<'a> Readings<'a> {
     }
 
     /// The rules that the forms which write a name with several claims in
-    /// `settled`, or of a relation with any in the primitive form, may have come to, and those that read what such a form
-    /// defines: what they come to by each claim of the name, before anything
-    /// is asked of the branch. Its facts are asked for beside the index that
-    /// tells which there are, and where it holds one no round is waited for.
+    /// `settled`, or of a relation with any in the primitive form, may have come
+    /// to, and those that read what such a form defines: what they come to by
+    /// each claim of the name, before anything is asked of the branch. Its facts
+    /// are asked for beside the index that tells which there are, and where it
+    /// holds one no round is waited for.
     ///
     /// Not of a form that writes a name with more claims than [`GUESSED`].
     fn guessed(&mut self, settled: &Settled) -> BTreeSet<Entity> {
@@ -2357,7 +2563,7 @@ impl<'a> Readings<'a> {
     ) -> Analyzer {
         let given: Vec<_> = by
             .iter()
-            .map(|by| (self.texts[*by].text, &landings[*by]))
+            .map(|by| (&*self.texts[*by].text, &landings[*by]))
             .collect();
         knowing(&self.reading, &given, read)
     }
@@ -2864,7 +3070,7 @@ fn undeclared(document: &Checked) -> BTreeSet<usize> {
 
 /// A document told, by its text.
 struct Text<'a> {
-    text: &'a str,
+    text: Cow<'a, str>,
     /// What its forms come to by the rules about syntax of the branch.
     document: Document,
     /// Those, without what is said of each: that is facts, and on the branch.
@@ -2872,11 +3078,11 @@ struct Text<'a> {
 }
 
 impl<'a> Text<'a> {
-    fn of(text: &'a str, document: Document) -> Self {
+    fn of(text: impl Into<Cow<'a, str>>, document: Document) -> Self {
         let mut trees = document.read.trees.clone();
         crate::relate::take(&mut trees);
         Text {
-            text,
+            text: text.into(),
             document,
             trees,
         }
@@ -3190,7 +3396,7 @@ mod tests {
 
     /// `texts` where no rule about syntax takes a form of them.
     fn plain<'a>(texts: &[&'a str]) -> Vec<Text<'a>> {
-        let plain = |text: &&'a str| Text::of(text, Document::plain(read(text).0));
+        let plain = |text: &&'a str| Text::of(*text, Document::plain(read(text).0));
         texts.iter().map(plain).collect()
     }
 
@@ -3264,7 +3470,7 @@ mod tests {
         let parsed = texts.iter().map(|text| read(text).0).collect();
         let (made, marked) = documents(&before, parsed, StoredRules::None, &env).await?;
         let made = texts.iter().zip(made);
-        let read: Vec<_> = made.map(|(text, made)| Text::of(text, made)).collect();
+        let read: Vec<_> = made.map(|(text, made)| Text::of(*text, made)).collect();
         let mut readings = Readings::new(&before, marked, &read);
         let mut aside = vec![Aside::new(); texts.len()];
         let settled = settle(&mut readings, &mut aside, &BTreeSet::new(), None);
@@ -3462,7 +3668,7 @@ mod tests {
         let parsed: Vec<Parsed> = texts.iter().map(|text| read(text).0).collect();
         let (made, marked) = documents(&before, parsed.clone(), StoredRules::None, &env).await?;
         let made = texts.iter().zip(made);
-        let read: Vec<_> = made.map(|(text, made)| Text::of(text, made)).collect();
+        let read: Vec<_> = made.map(|(text, made)| Text::of(*text, made)).collect();
         let mut readings = Readings::new(&before, marked, &read);
         readings.whole = whole;
         let mut aside = vec![Aside::new(); texts.len()];

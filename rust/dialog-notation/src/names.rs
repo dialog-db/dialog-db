@@ -234,35 +234,29 @@ where
     Ok(checked)
 }
 
-/// What `branch` holds under the names that `texts`, documents of it, use and
-/// neither they nor `analyzer` claim, and under the relations they name in the
-/// primitive form and claim by no name.
-pub(crate) async fn unclaimed<E: Reader>(
-    analyzer: &Analyzer,
+/// The short names `form` uses and does not claim, as [`wanted`] says them.
+pub(crate) fn used(form: &Syntax) -> BTreeSet<String> {
+    wanted(std::slice::from_ref(form)).into_keys().collect()
+}
+
+/// What `branch` holds under each of `names` and of `relations`, as
+/// [`check_on`] finds it: the claims, those found under a relation called by it,
+/// and what is set aside. Where the rules of the branch are few, all it says of
+/// them is fetched beside, so that what the claims lead to waits for nothing.
+pub(crate) async fn claims_of<E: Reader>(
+    names: BTreeSet<String>,
+    relations: BTreeSet<String>,
     branch: &Branch,
-    texts: &[&[Syntax]],
     env: &E,
-) -> Result<BTreeMap<String, Vec<Claim>>, Error> {
-    let trees: Vec<Syntax> = texts
-        .iter()
-        .flat_map(|trees| trees.iter().cloned())
-        .collect();
-    let known: BTreeSet<&str> = analyzer
-        .relations()
-        .in_force()
-        .map(|(name, _)| bare(name))
-        .collect();
-    let mut names = wanted(&trees);
-    names.retain(|name, _| !known.contains(name.as_str()));
-    if names.is_empty() {
-        return Ok(BTreeMap::new());
+) -> Result<(Vec<Claim>, Vec<Claim>, Vec<SetAside>), Error> {
+    if names.is_empty() && relations.is_empty() {
+        return Ok(Default::default());
     }
-    let looking = held(names.into_keys().collect(), Vec::new(), branch, env);
-    let held = match std::env::var_os("PLAIN").is_some() {
-        true => looking.await?,
-        false => branch.beside_rules(looking, env).await?,
-    };
-    Ok(held.claims)
+    let (names, relations) = (names.into_iter(), relations.into_iter());
+    let looking = held(names.collect(), relations.collect(), branch, env);
+    let held = branch.beside_rules(looking, env).await?;
+    let claims = held.claims.into_values().flatten().collect();
+    Ok((claims, held.of_relations, held.set_aside))
 }
 
 /// Give `claims`, by their names, to `supplied`, a copy of `analyzer` made

@@ -1459,7 +1459,7 @@ impl Claim {
 
     /// Whether it is the claim a view brings for its name where no claim
     /// declares one ([`inferred`](Self::inferred)), as its attribute says.
-    fn brought(&self) -> bool {
+    pub(crate) fn brought(&self) -> bool {
         let own = self.the.strip_prefix(INFERRED);
         own.and_then(|own| own.strip_prefix('.')) == Some(bare(&self.name))
     }
@@ -2119,14 +2119,17 @@ impl Declared {
     /// Every name and attribute it declares or derives into.
     #[cfg(feature = "repository")]
     pub(crate) fn names(&self) -> impl Iterator<Item = &str> {
-        let claims = self
-            .claims
-            .values()
-            .flat_map(|(_, given)| given)
-            .flat_map(|claim| [claim.name.as_str(), claim.the.as_str()]);
-        claims
+        self.claimed()
             .chain(self.derived.keys().map(String::as_str))
             .chain(self.folded.keys().map(String::as_str))
+    }
+
+    /// Every name and attribute it claims: none that a rule only concludes,
+    /// which no claim of it says a type for.
+    #[cfg(feature = "repository")]
+    pub(crate) fn claimed(&self) -> impl Iterator<Item = &str> {
+        let claims = self.claims.values().flat_map(|(_, given)| given);
+        claims.flat_map(|claim| [claim.name.as_str(), claim.the.as_str()])
     }
 
     /// Whether it changes no claim.
