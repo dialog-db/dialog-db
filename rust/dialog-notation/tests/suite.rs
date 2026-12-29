@@ -34,6 +34,8 @@ mod any_as_stored;
 mod apply;
 #[path = "assert_rule.rs"]
 mod assert_rule;
+#[path = "attribute_named_of.rs"]
+mod attribute_named_of;
 #[path = "blank_inputs.rs"]
 mod blank_inputs;
 #[path = "bound_field.rs"]
@@ -50,6 +52,10 @@ mod check_state;
 mod claim_spelling;
 #[path = "claim_takes.rs"]
 mod claim_takes;
+#[path = "claimed_names.rs"]
+mod claimed_names;
+#[path = "claimed_names_cost.rs"]
+mod claimed_names_cost;
 #[path = "closure.rs"]
 mod closure;
 #[path = "collection_member.rs"]
@@ -68,10 +74,16 @@ mod conformance;
 mod core_form;
 #[path = "core_writes.rs"]
 mod core_writes;
+#[path = "counts_in_layers.rs"]
+mod counts_in_layers;
 #[path = "cycle_beside_number.rs"]
 mod cycle_beside_number;
 #[path = "cycle_pick.rs"]
 mod cycle_pick;
+#[path = "cycle_trips.rs"]
+mod cycle_trips;
+#[path = "declared_names.rs"]
+mod declared_names;
 #[path = "deep_chain.rs"]
 mod deep_chain;
 #[path = "deep_keyed_chain.rs"]
@@ -96,16 +108,24 @@ mod determined;
 mod display;
 #[path = "display_macro.rs"]
 mod display_macro;
+#[path = "distinct_spread.rs"]
+mod distinct_spread;
 #[path = "effect.rs"]
 mod effect;
+#[path = "effect_after_pull.rs"]
+mod effect_after_pull;
 #[path = "effect_trigger.rs"]
 mod effect_trigger;
+#[path = "elected_shapes.rs"]
+mod elected_shapes;
 #[path = "election.rs"]
 mod election;
 #[path = "engine_rules.rs"]
 mod engine_rules;
 #[path = "equalities.rs"]
 mod equalities;
+#[path = "evaluation_trips.rs"]
+mod evaluation_trips;
 #[path = "every_problem.rs"]
 mod every_problem;
 #[path = "fallback_types.rs"]
@@ -124,6 +144,10 @@ mod float_members;
 mod float_rereview;
 #[path = "float_ties.rs"]
 mod float_ties;
+#[path = "fold_beside_an_entry.rs"]
+mod fold_beside_an_entry;
+#[path = "folds_over_the_head.rs"]
+mod folds_over_the_head;
 #[path = "form_values.rs"]
 mod form_values;
 #[path = "forms.rs"]
@@ -136,10 +160,30 @@ mod fresh;
 mod gaps;
 #[path = "gathered_keys.rs"]
 mod gathered_keys;
+#[path = "guarded_cases.rs"]
+mod guarded_cases;
+#[path = "guide_adapting.rs"]
+mod guide_adapting;
+#[path = "guide_channels.rs"]
+mod guide_channels;
+#[path = "guide_commands.rs"]
+mod guide_commands;
+#[path = "guide_converging.rs"]
+mod guide_converging;
 #[path = "guide_definitions.rs"]
 mod guide_definitions;
+#[path = "guide_layers.rs"]
+mod guide_layers;
 #[path = "guide_macros.rs"]
 mod guide_macros;
+#[path = "guide_model.rs"]
+mod guide_model;
+#[path = "guide_queries.rs"]
+mod guide_queries;
+#[path = "guide_sharing.rs"]
+mod guide_sharing;
+#[path = "guide_view.rs"]
+mod guide_view;
 #[path = "h2_review.rs"]
 mod h2_review;
 #[path = "handlers.rs"]
@@ -148,6 +192,8 @@ mod handlers;
 mod head_constants;
 #[path = "head_fold_names.rs"]
 mod head_fold_names;
+#[path = "inert_rule.rs"]
+mod inert_rule;
 #[path = "inferred.rs"]
 mod inferred;
 #[path = "inherited.rs"]
@@ -156,6 +202,8 @@ mod inherited;
 mod inner_forms;
 #[path = "joined_reads.rs"]
 mod joined_reads;
+#[path = "kept_rule.rs"]
+mod kept_rule;
 #[path = "key_range_trips.rs"]
 mod key_range_trips;
 #[path = "key_ranges.rs"]
@@ -226,14 +274,20 @@ mod live;
 mod live_equal_rows;
 #[path = "live_in_layers.rs"]
 mod live_in_layers;
+#[path = "live_recursion_in_layers.rs"]
+mod live_recursion_in_layers;
 #[path = "lone_of_member.rs"]
 mod lone_of_member;
 #[path = "lower.rs"]
 mod lower;
+#[path = "made_numbers.rs"]
+mod made_numbers;
 #[path = "many_negated.rs"]
 mod many_negated;
 #[path = "match_bound.rs"]
 mod match_bound;
+#[path = "member_election.rs"]
+mod member_election;
 #[path = "merge_order.rs"]
 mod merge_order;
 #[path = "model.rs"]
@@ -246,6 +300,8 @@ mod mutual_concepts;
 mod narrowing;
 #[path = "natural_and_integer.rs"]
 mod natural_and_integer;
+#[path = "never_holds.rs"]
+mod never_holds;
 #[path = "not_accepted.rs"]
 mod not_accepted;
 #[path = "notation.rs"]
@@ -256,6 +312,8 @@ mod number_bounds;
 mod number_grid;
 #[path = "number_meet.rs"]
 mod number_meet;
+#[path = "number_verdicts.rs"]
+mod number_verdicts;
 #[path = "numbers.rs"]
 mod numbers;
 #[path = "older_reports.rs"]
@@ -354,6 +412,8 @@ mod review_port_a_5;
 mod review_port_a_6;
 #[path = "revision_relations.rs"]
 mod revision_relations;
+#[path = "rewriting_rule.rs"]
+mod rewriting_rule;
 #[path = "round_trip.rs"]
 mod round_trip;
 #[path = "rule_identities.rs"]
@@ -378,18 +438,26 @@ mod shared_reads;
 mod signature;
 #[path = "sized.rs"]
 mod sized;
+#[path = "sized_conclusions.rs"]
+mod sized_conclusions;
 #[path = "sized_members.rs"]
 mod sized_members;
 #[path = "sized_numbers.rs"]
 mod sized_numbers;
 #[path = "star.rs"]
 mod star;
+#[path = "star_at_use.rs"]
+mod star_at_use;
 #[path = "store.rs"]
 mod store;
 #[path = "stored_pick.rs"]
 mod stored_pick;
+#[path = "stored_shapes.rs"]
+mod stored_shapes;
 #[path = "supplied.rs"]
 mod supplied;
+#[path = "synced_views.rs"]
+mod synced_views;
 #[path = "syntax_approval.rs"]
 mod syntax_approval;
 #[path = "syntax_differential.rs"]
@@ -422,10 +490,16 @@ mod syntax_value_cost;
 mod tied_constants;
 #[path = "tied_number_types.rs"]
 mod tied_number_types;
+#[path = "tied_shapes.rs"]
+mod tied_shapes;
 #[path = "ties_any_order.rs"]
 mod ties_any_order;
 #[path = "transaction.rs"]
 mod transaction;
+#[path = "tree_reads.rs"]
+mod tree_reads;
+#[path = "tree_trips.rs"]
+mod tree_trips;
 #[path = "type_hole.rs"]
 mod type_hole;
 #[path = "typed_blanks.rs"]
@@ -434,14 +508,20 @@ mod typed_blanks;
 mod typed_constants;
 #[path = "typed_listings.rs"]
 mod typed_listings;
+#[path = "uninstall.rs"]
+mod uninstall;
 #[path = "unless_any_key.rs"]
 mod unless_any_key;
+#[path = "unless_beyond_floats.rs"]
+mod unless_beyond_floats;
 #[path = "unless_facts.rs"]
 mod unless_facts;
 #[path = "unless_missing.rs"]
 mod unless_missing;
 #[path = "unless_number_types.rs"]
 mod unless_number_types;
+#[path = "unranked_listing.rs"]
+mod unranked_listing;
 #[path = "view.rs"]
 mod view;
 #[path = "view_shapes.rs"]

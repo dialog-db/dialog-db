@@ -23,8 +23,11 @@
 //! something close.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::LazyLock;
 
 use dialog_corpus::{Entity, Relation, Value};
+#[cfg(feature = "repository")]
+use dialog_query::attribute::query::all::AttributeQueryAll;
 use dialog_query::concept::descriptor::ConceptStatement;
 use dialog_query::definition::syntax::SyntaxRule;
 use dialog_query::error::TypeError;
@@ -34,16 +37,18 @@ use dialog_query::query::PremiseQuery;
 use dialog_query::query::PremiseRow;
 use dialog_query::supplied::{SyntaxExpandQuery, SyntaxReadQuery};
 use dialog_query::type_system::{Primitive, Type as ValueKind};
+use dialog_query::types::Type as CorpusType;
 use dialog_query::{
     Any, AttributeDescriptor, ConceptConclusion, ConceptQuery, DeductiveRule,
     DeductiveRuleDescriptor, FormulaQuery, InductiveRule, InductiveRuleDescriptor, ListPattern,
     MapPattern, Negation, Parameters as Cells, Pattern, Premise as DialogPremise, Proposition,
-    SetPart, Term as Variable,
+    ResolverQuery, Schema, SetPart, Term as Variable,
 };
 use serde_json::{Map, Value as Json, json};
 
 use crate::Error;
 use crate::pattern::{REST, rest_of};
+use crate::phase::primitive::RESOLVERS;
 use crate::primitive::{
     Field, Formula, Head, Keyed, Premise, QUASIQUOTE, QUOTE, Read, Rule, TYPED, TYPES, Term, sized,
     type_uri,
@@ -96,25 +101,11 @@ pub enum Step {
     /// frame of its subscription, and kept by the same levels. Nothing of
     /// it is written.
     Subscribed(Box<crate::view::shape::Subscription>),
-    /// A stored rule to retract, by its entity: every `dialog.rule/*`
-    /// fact stored under it, as stored. A rule is read from the branch
-    /// when the document is applied, so one stored in an earlier body
-    /// format goes whole, which encoding the rule again would not find.
+    /// A stored definition to uninstall, by its entity: the facts it is
+    /// found by go, and its body stays to be read; a claim goes whole. They
+    /// are read from the branch when the document is applied, so one stored
+    /// in an earlier body format is taken as well.
     Unrule(Entity),
-    /// The stored effects to revoke, `(retract (effect :todo/toggle!
-    /// @name :app.todo/flip))`: every inductive rule stored firing on
-    /// `trigger`, an attribute, that is called `name`, or every one firing
-    /// on it where `name` is `None`, `@name _`. Each is retracted as
-    /// [`Unrule`](Step::Unrule) retracts a rule. They are found where the
-    /// document is applied, by the `dialog.rule/trigger` index, and told
-    /// by the `dialog.meta/name` facts beside them: an effect of several
-    /// names is taken whole by any of them. None is no error.
-    Revoke {
-        /// The attribute the effects fire on.
-        trigger: String,
-        /// The name the effects are called by, or `None` for every one.
-        name: Option<String>,
-    },
 }
 
 /// A write at the top level with premises: what its premises match, and
@@ -706,6 +697,42 @@ fn redomained(
     let text = serde_json::to_string(concept).map_err(failed)?;
     let text = text.replace(&format!("\"{from}/"), &format!("\"{to}/"));
     serde_json::from_str(&text).map_err(failed)
+}
+
+impl Query {
+    /// The facts its premises ask the store for, whatever the others
+    /// answer: each relation read, of the entity and with the value the form
+    /// gives where it gives one.
+    #[cfg(feature = "repository")]
+    pub(crate) fn scans(&self) -> impl Iterator<Item = AttributeQueryAll> + '_ {
+        let read = self.premises.iter().filter_map(|premise| match premise {
+            DialogPremise::Assert(Proposition::Concept(read)) => Some(read),
+            _ => None,
+        });
+        read.flat_map(|read| {
+            let given = |name: &str| match read.terms.get(name) {
+                Some(dialog_query::Term::Constant(value)) => Some(value.clone()),
+                _ => None,
+            };
+            let of = match given("this") {
+                Some(Value::Entity(of)) => dialog_query::Term::from(of),
+                _ => dialog_query::Term::var("of"),
+            };
+            read.predicate
+                .with()
+                .iter()
+                .filter_map(move |(name, field)| {
+                    let is = given(name).map(dialog_query::Term::Constant);
+                    let the = field.the().to_string().parse::<dialog_query::Relation>();
+                    Some(AttributeQueryAll::new(
+                        dialog_query::Term::from(the.ok()?),
+                        of.clone(),
+                        is.unwrap_or_else(|| dialog_query::Term::var("is")),
+                        dialog_query::Term::var("cause"),
+                    ))
+                })
+        })
+    }
 }
 
 impl Query {
@@ -1641,19 +1668,11 @@ pub(crate) const RULE_BODY: &str = "dialog.rule/source";
 /// [`compile`], with no check of what `form` names and its refusals as
 /// they are made.
 /// The primitive head a stored rule's retraction expands to, from
-/// `(retract rule:…)`: no document writes it.
+/// `(uninstall rule:…)`: no document writes it.
 pub(crate) const UNRULED: &str = dialog_query::notation::UNRULED;
 
-/// The primitive head a stored effect's revoke expands to
-/// ([`dialog_query::notation::REVOKED`]).
-pub(crate) const REVOKED: &str = dialog_query::notation::REVOKED;
-
 pub(crate) fn compiled(form: &Syntax) -> Result<Vec<Step>, Error> {
-    compiled_with(
-        form,
-        &crate::phase::compile::Shapes::new(),
-        &std::collections::BTreeSet::new(),
-    )
+    compiled_with(form, &crate::phase::compile::Shapes::new())
 }
 
 /// [`compiled`], a primitive rule that places the value of a rule of
@@ -1661,12 +1680,11 @@ pub(crate) fn compiled(form: &Syntax) -> Result<Vec<Step>, Error> {
 pub(crate) fn compiled_with(
     form: &Syntax,
     shapes: &crate::phase::compile::Shapes,
-    functional: &std::collections::BTreeSet<String>,
 ) -> Result<Vec<Step>, Error> {
     // What is said of what a step reads is said by the names the form
     // was written with, as [`compile`] gives them.
     let names = crate::syntax::derived_names(form);
-    let mut steps = compiled_under(form, shapes, functional)?;
+    let mut steps = compiled_under(form, shapes)?;
     for step in &mut steps {
         step.name_reads(&names);
     }
@@ -1678,13 +1696,12 @@ pub(crate) fn compiled_with(
 fn compiled_under(
     form: &Syntax,
     shapes: &crate::phase::compile::Shapes,
-    functional: &std::collections::BTreeSet<String>,
 ) -> Result<Vec<Step>, Error> {
     // A primitive core form, a rule or a write made once, the form the
     // way down gives and one a document may write, is compiled by the
     // phase that compiles the primitive forms.
     if form.applies().and_then(crate::phase::Kind::of).is_some() {
-        return crate::phase::compile::compiled_with(form, shapes, functional);
+        return crate::phase::compile::compiled_with(form, shapes);
     }
     if form.applies() == Some(UNRULED) {
         return match form.operand().map(|operand| operand.items.as_slice()) {
@@ -1692,25 +1709,7 @@ fn compiled_under(
                 Ok(vec![Step::Unrule(rule.clone())])
             }
             _ => Err(Error::Refused(format!(
-                "{form}: a stored rule is retracted by its entity, `(retract rule:…)`"
-            ))),
-        };
-    }
-    if form.applies() == Some(REVOKED) {
-        let revoke = match form.operand().map(|operand| operand.items.as_slice()) {
-            Some([trigger, name]) => trigger.as_label().and_then(|trigger| match name {
-                Syntax::Blank => Some((trigger.to_string(), None)),
-                named => named
-                    .as_label()
-                    .map(|name| (trigger.to_string(), Some(name.to_string()))),
-            }),
-            _ => None,
-        };
-        return match revoke {
-            Some((trigger, name)) => Ok(vec![Step::Revoke { trigger, name }]),
-            None => Err(Error::Refused(format!(
-                "{form}: an effect is revoked by its trigger and its name, `(retract (effect \
-                 :todo/toggle! @name :app.todo/flip))`"
+                "{form}: a stored rule is uninstalled by its entity, `(uninstall rule:…)`"
             ))),
         };
     }
@@ -1791,6 +1790,7 @@ pub(crate) fn ruled(rule: Rule, form: &Syntax) -> Result<Vec<Step>, Error> {
     let kept = steps.iter().find_map(|step| match step {
         Step::Deduce(rule) => Some(rule.this()),
         Step::Induce(rule) => Some(rule.this()),
+        Step::Shaped(shaped) => shaped.rule().map(|rule| rule.this()),
         _ => None,
     });
     if let (Some(description), Some(entity)) = (&rule.description, kept) {
@@ -1974,10 +1974,11 @@ pub(crate) fn rule_of(
             if apply != "count"
                 && apply != crate::primitive::LIST
                 && apply != crate::primitive::DISTINCT
+                && !matches!(apply.as_str(), "max" | "min")
             {
                 return Err(Error::Unsupported(format!(
-                    "{} folds by {apply}: a deduction folds by `count`, by `distinct`, or by \
-                     `list` ordered by a position",
+                    "{} folds by {apply}: a deduction folds by `count`, `distinct`, `max` \
+                     or `min`, or by `list` ordered by a position",
                     field.attribute
                 )));
             }
@@ -2051,9 +2052,21 @@ pub(crate) fn rule_of(
                     variable(&place)
                 }
                 // A folded value is the variable folded, and the fold
-                // beside it: what it applies, and the position a list
-                // orders by.
-                Term::Fold { of: folded, .. } => scope.term(folded, field.kind.as_deref())?,
+                // beside it: what it applies, and what it orders or ranks
+                // by. A record a `max` or a `min` picks is built in the body,
+                // and the fold is of the variable it is bound to.
+                Term::Fold { of: folded, .. } => match &**folded {
+                    Term::Struct(record) if has_variable(record) => {
+                        let pattern = concluded(record, &mut |name| match name {
+                            Some(name) => Variable::var(scope.name(name)),
+                            None => Variable::blank(),
+                        })?;
+                        let place = scope.fresh();
+                        scope.shapes.push((place.clone(), record.clone(), pattern));
+                        variable(&place)
+                    }
+                    folded => scope.term(folded, field.kind.as_deref())?,
+                },
                 other => scope.term(other, field.kind.as_deref())?,
             };
             let mut write = json!({ "attribute": attribute, "of": of.clone(), "is": is });
@@ -2107,6 +2120,7 @@ pub(crate) fn rule_of(
             descriptor.deduce.needs = needs;
             let rule = descriptor
                 .compile()
+                .and_then(DeductiveRule::strict)
                 .map_err(|error| rule_refused(error, &first))?;
             Step::Deduce(Box::new(concluding_somewhere(rule)?))
         }
@@ -2120,6 +2134,7 @@ pub(crate) fn rule_of(
             Step::Induce(Box::new(
                 descriptor
                     .compile()
+                    .and_then(InductiveRule::strict)
                     .map_err(|error| rule_refused(error, &first))?,
             ))
         }
@@ -2847,7 +2862,7 @@ const ARITHMETIC: [&str; 7] = [
 /// Dialog-DB's formulas a rule may name, each with its inputs: the
 /// cells it reads, its value being `is`. A formula of one input takes it
 /// as the part before the fields.
-pub(crate) const ENGINE_FORMULAS: [(&str, &[&str]); 21] = [
+pub(crate) const ENGINE_FORMULAS: [(&str, &[&str]); 23] = [
     ("math-sum", &["of", "with"]),
     ("math-difference", &["of", "subtract"]),
     ("math-product", &["of", "times"]),
@@ -2869,12 +2884,80 @@ pub(crate) const ENGINE_FORMULAS: [(&str, &[&str]); 21] = [
     ("layer-memory", &["name"]),
     ("position", &["member", "after", "before"]),
     ("collection-member", &["of"]),
+    ("collection-concatenate", &["first", "second"]),
+    ("collection-firsts", &["of"]),
 ];
 
 /// The engine's partition of a list or a set by a pattern, as a rule
 /// names it: `({:of ?effects :by [:assert _]} collection-partition
 /// {:match ?asserts :rest ?others})`.
 pub(crate) const PARTITION: &str = "collection-partition";
+
+/// The engine's formulas that split the key of a tree's entry and the
+/// separator of one of its spans. Each gives rows of several cells, as a
+/// resolver does, and is written as one is: `({:of ?key} key-part {:kind
+/// ?kind :text ?text})`.
+pub(crate) const KEY_FORMULAS: [&str; 2] = ["key-part", "separator-part"];
+
+/// The engine's own schema of `name`, one of its sources of rows ([`CELLS`]).
+fn source_schema(name: &str) -> Option<Schema> {
+    let engine = engine(name)?;
+    let formula = FormulaQuery::registered()
+        .into_iter()
+        .find_map(|(known, schema)| (known == engine).then_some(schema));
+    formula.or_else(|| {
+        let blank = json!({ "assert": engine, "where": {} });
+        let resolver: ResolverQuery = serde_json::from_value(blank).ok()?;
+        Some(resolver.schema())
+    })
+}
+
+/// The cells of each of the engine's sources of rows a premise names, the
+/// resolvers ([`RESOLVERS`]) and [`KEY_FORMULAS`], by its short name: the
+/// word of each cell's type, as the engine declares it.
+static CELLS: LazyLock<BTreeMap<&'static str, BTreeMap<String, &'static str>>> =
+    LazyLock::new(|| {
+        RESOLVERS
+            .into_iter()
+            .chain(KEY_FORMULAS)
+            .filter_map(|name| {
+                let schema = source_schema(name)?;
+                let cells = schema.iter().filter_map(|(cell, field)| {
+                    let kind = field.content_type()?;
+                    let word = [
+                        ("text", CorpusType::String),
+                        ("natural", CorpusType::UnsignedInt),
+                        ("entity", CorpusType::Entity),
+                        ("bytes", CorpusType::Bytes),
+                        ("boolean", CorpusType::Boolean),
+                    ]
+                    .into_iter()
+                    .find_map(|(word, one)| (*kind == ValueKind::from(one)).then_some(word))?;
+                    Some((cell.to_string(), word))
+                });
+                Some((name, cells.collect()))
+            })
+            .collect()
+    });
+
+/// The cells of `name`, one of the engine's sources of rows ([`CELLS`]),
+/// each with the word of its type, `of` among them, what it reads. `None`
+/// for any other name.
+pub(crate) fn cells(name: &str) -> Option<&'static BTreeMap<String, &'static str>> {
+    CELLS.get(name)
+}
+
+/// The cell of the source of rows `name` ([`cells`]) that holds the entity of
+/// the row itself, made of what is read and the row's place in it: `None`
+/// where there is one row, and for any other name.
+pub(crate) fn row_entity(name: &str) -> Option<&'static str> {
+    match name {
+        "tree-span" => Some("span"),
+        "tree-entry" => Some("entry"),
+        "key-part" | "separator-part" => Some("part"),
+        _ => None,
+    }
+}
 
 /// Whether a struct holds a variable, which a rule binds: a struct with
 /// none is a value.
@@ -3400,6 +3483,29 @@ impl Scope {
         self.arithmetic(QUOTIENT, vec![("of".into(), of), ("by".into(), by)], is)
     }
 
+    /// The number `is`, written `text`, at what a formula making `kind`
+    /// makes. One the type holds and the descriptor has no whole number for,
+    /// `1.0e30`, is tied to a variable there, as `(?k = 1.0e30)` ties it: the
+    /// tie stands among what must hold, where the formula is under `unless`
+    /// too, since it is of a constant.
+    fn number_given(&mut self, is: &Term, text: &str, kind: Option<&str>) -> Result<Json, Error> {
+        let written = self.term(is, kind);
+        let held = |kind| {
+            let number = syntax::number(text).ok()?;
+            crate::phase::claim::as_number(kind, &number)
+        };
+        if written.is_ok() || kind.and_then(held).is_none() {
+            return written;
+        }
+        let place = self.fresh();
+        let number = self.term(is, None)?;
+        self.when.push(json!({
+            "assert": "==",
+            "where": { "this": variable(&place), "is": number }
+        }));
+        Ok(variable(&place))
+    }
+
     fn body(&mut self, rule: &Rule) -> Result<(), Error> {
         self.bound = rule.bound();
         for premise in &rule.when {
@@ -3851,15 +3957,23 @@ impl Scope {
             // `(:coalesce {:source ?found :fallback ?none :is ?rows})`: the
             // engine's `coalesce`, `is:` the source where it has a value
             // and the fallback where it is absent. `as:` is the type of what
-            // it gives: a row it gives another is no match.
+            // it gives, and `cases:` which it lists: a row it gives another
+            // is no match.
             "coalesce" if result.is_none() => {
                 let mut cells = Map::new();
+                let listed: Vec<String> = match formula.at("cases") {
+                    Some(Term::Struct(Syntax::Tuple(cases))) => cases
+                        .iter()
+                        .filter_map(|case| case.as_label().map(str::to_string))
+                        .collect(),
+                    _ => Vec::new(),
+                };
                 for cell in ["source", "fallback", "is"] {
                     let term = formula
                         .at(cell)
                         .ok_or_else(|| missing(&format!("`:{cell}` field")))?;
                     let term = match (cell, formula.at("as")) {
-                        ("is", Some(Term::Symbol(kind))) => self.typed(term, kind, &[])?,
+                        ("is", Some(Term::Symbol(kind))) => self.typed(term, kind, &listed)?,
                         _ => self.term(term, None)?,
                     };
                     cells.insert(cell.into(), term);
@@ -3928,6 +4042,30 @@ impl Scope {
                 let is = crate::phase::engine::kind_json(kind)?;
                 Ok(json!({ "assert": "type", "where": { "of": of, "is": is } }))
             }
+            // A read of a tree's node, or of a key's parts, by its cells:
+            // a cell not named, or given to `_`, is not read, and the two
+            // are one rule. A formula of the engine says each cell all the
+            // same, and a resolver none it does not read.
+            source if cells(source).is_some() && result.is_none() => {
+                let of = match (&formula.subject, formula.at("of")) {
+                    (Some(of), _) | (None, Some(of)) => self.term(of, None)?,
+                    (None, None) => return Err(missing("`:of` field")),
+                };
+                let mut terms = Map::from_iter([("of".to_string(), of)]);
+                for cell in cells(source).into_iter().flat_map(BTreeMap::keys) {
+                    match formula.at(cell) {
+                        _ if cell == "of" => {}
+                        Some(term) if !matches!(term, Term::Blank) => {
+                            terms.insert(cell.clone(), self.term(term, None)?);
+                        }
+                        _ if KEY_FORMULAS.contains(&source) => {
+                            terms.insert(cell.clone(), self.term(&Term::Blank, None)?);
+                        }
+                        _ => {}
+                    }
+                }
+                Ok(json!({ "assert": engine_name(source)?, "where": terms }))
+            }
             // One of Dialog-DB's own formulas, by its name: its parts
             // are its cells, the one written before the fields
             // its one input, and `is:` its value.
@@ -3982,6 +4120,11 @@ impl Scope {
                         )));
                     }
                     (Some(result), None) => result.clone(),
+                    // A number written out is one of the type the formula
+                    // makes: the length `2.0` is `2`.
+                    (None, Some(is @ Term::Number(text))) => {
+                        self.number_given(is, text, crate::phase::view::number_type_made(engine))?
+                    }
                     (None, Some(is)) => self.term(is, None)?,
                     (None, None) => return Err(missing("`:is` field")),
                 };
@@ -4376,7 +4519,11 @@ fn deductive(
     let mut descriptor: DeductiveRuleDescriptor =
         serde_json::from_value(written).map_err(|error| refused("the rule", error))?;
     descriptor.when.extend(patterns);
-    concluding_somewhere(descriptor.compile().map_err(refusal)?)
+    let rule = descriptor
+        .compile()
+        .and_then(DeductiveRule::strict)
+        .map_err(refusal)?;
+    concluding_somewhere(rule)
 }
 
 /// `rule`, refused where its head names what can be no layer.
@@ -4467,7 +4614,10 @@ fn rule_refused(error: TypeError, read: &Read) -> Error {
         // A key the body binds to a value of no text type: the key's
         // operand, `block/key`, is named by what was written for it.
         TypeError::HeadField {
-            field, inferred, ..
+            field,
+            variable,
+            inferred,
+            ..
         } if field.ends_with("/key") => {
             let inferred = inferred
                 .primitive_part()
@@ -4475,12 +4625,22 @@ fn rule_refused(error: TypeError, read: &Read) -> Error {
                 .map(type_word)
                 .collect::<Vec<_>>()
                 .join(" or ");
+            // A head of facts names the operand by the entry's value, `?r/key`.
+            let holds = |cell: &Field| match &cell.term {
+                Term::Variable(name) => format!("?{}/key", name.trim_start_matches('?')) == field,
+                _ => false,
+            };
             let written = read.fields.iter().find_map(|cell| match &cell.key {
-                Some((term, _)) if format!("{}/key", cell.label) == field => Some(term),
+                Some((term, _)) if format!("{}/key", cell.label) == field || holds(cell) => {
+                    Some(term)
+                }
                 _ => None,
             });
             let written = match written {
                 Some(Term::Variable(name)) if !crate::syntax::unwritten(name) => format!("?{name}"),
+                None if variable != field && !crate::syntax::unwritten(&variable) => {
+                    format!("?{variable}")
+                }
                 _ => "the key".to_string(),
             };
             Error::Refused(format!(
@@ -4493,15 +4653,25 @@ fn rule_refused(error: TypeError, read: &Read) -> Error {
         // named as written, not by the rule's identity.
         TypeError::RequiredHeadFromOptional { variable, .. } => {
             let name = variable.trim_start_matches('?');
-            let written = match crate::syntax::unwritten(name) {
-                true => "a value its head concludes".to_string(),
-                false => format!("?{name}"),
+            let (written, instead) = match crate::syntax::unwritten(name) {
+                true => (
+                    "a value its head concludes".to_string(),
+                    "a variable".to_string(),
+                ),
+                false => (format!("?{name}"), format!("`?{name}`")),
             };
             Error::Refused(format!(
-                "the rule's head says {written}, which only an optional premise binds: where \
-                 the value is absent the rule would conclude nothing; bind it from a premise \
-                 that holds a value, or read it through a rule, `(assert HEAD premise…)`, which keeps the answer"
+                "the rule's head says {written}, which only an optional premise binds, by an \
+                 `(option …)`: where the value is absent the rule would conclude nothing; write \
+                 {instead} in place of that `(option …)`, to read only what holds a value"
             ))
+        }
+        TypeError::Unsettled(shared) => {
+            // One the author ties to another by an equality is either.
+            let named = |name: &&String| !crate::syntax::unwritten(name.trim_start_matches('?'));
+            let name = shared.names.iter().find(named);
+            let name = name.map_or("_", |name| name.trim_start_matches('?'));
+            Error::SharedOptional(format!(":in ?{name}"), shared.first, shared.second)
         }
         error => refused("the rule", error),
     }
@@ -4544,6 +4714,7 @@ fn induce(rule: &Rule, read: &Read, head: &str) -> Result<InductiveRule, Error> 
     descriptor.when.extend(patterns);
     descriptor
         .compile()
+        .and_then(InductiveRule::strict)
         .map_err(|error| rule_refused(error, read))
 }
 
@@ -5548,6 +5719,22 @@ mod tests {
             steps("(rule (report (xyz.a {:of ?a :n ?n})) (xyz.a {:of ?a :n ?n}) (unless (xyz.b {:of ?a :n _})))")
                 .is_ok()
         );
+    }
+
+    /// A cell of a type the notation has no word for would be left out of what
+    /// a read gives, without a word.
+    #[test]
+    fn it_knows_every_cell_a_source_of_rows_gives() {
+        for name in RESOLVERS.into_iter().chain(KEY_FORMULAS) {
+            let schema = source_schema(name).expect("a schema of the engine");
+            let given: Vec<_> = schema.iter().map(|(cell, _)| cell.to_string()).collect();
+            let known = cells(name).expect("a source of rows");
+            assert!(!given.is_empty(), "{name}");
+            for cell in &given {
+                assert!(known.contains_key(cell), "{name} gives {cell}");
+            }
+            assert_eq!(known.len(), given.len(), "{name}");
+        }
     }
 
     #[test]

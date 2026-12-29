@@ -34,7 +34,7 @@ const WORDS: usize = 20;
 
 fn claims() -> String {
     (0..WORDS)
-        .map(|at| format!("(claim (:app/r{at} text) :demo.app/r{at})\n"))
+        .map(|at| format!("(claim :app/r{at} :the demo.app/r{at} :as text)\n"))
         .collect()
 }
 

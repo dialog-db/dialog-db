@@ -184,6 +184,7 @@ use crate::rules::layer_names::{
     Head, Naming, each_layer_name, each_layer_named, each_ordering, holds, named_mut,
 };
 use crate::rules::transient_attr;
+use crate::untyped::Untyped;
 use crate::{Branch, CommitError, Entry, RemoteSite, Report, Revision, Transient};
 use dialog_capability::{Fork, Provider};
 use dialog_common::{ConditionalSync, Holds};
@@ -199,8 +200,8 @@ use dialog_effects::blob::{Import as BlobImport, Read as BlobRead, Size as BlobS
 use dialog_effects::memory::{Publish, Resolve};
 use dialog_query::ConceptDescriptor;
 use dialog_query::migration::{
-    Rewritten, SizedFloats, Unmapped, concept_identity_v0, concept_identity_v1_of,
-    holds_single_float, rewrite_body,
+    Rewritten, SizedFloats, Unmapped, concept_identity_v0, concept_identity_v1,
+    concept_identity_v1_of, holds_single_float, rewrite_body,
 };
 use dialog_query::rule::body::{TERMS_FORMAT, format_of, says_list};
 use dialog_query::rule::statement::RuleFact;
@@ -443,7 +444,7 @@ impl Decoded {
         }
     }
 
-    fn encode(&self) -> Vec<u8> {
+    pub(crate) fn encode(&self) -> Vec<u8> {
         match self {
             Decoded::Deductive(rule) => rule.encode(),
             Decoded::Inductive(rule) => rule.encode(),
@@ -456,6 +457,14 @@ impl Decoded {
             Decoded::Deductive(rule) => Hydrated::Deductive(rule.clone()),
             Decoded::Inductive(rule) => Hydrated::Inductive(rule.clone()),
         }
+    }
+
+    /// What earlier releases named the concept the rule concludes, which their
+    /// index facts name. Not found is what a release before this one named a
+    /// concept with a field in a sized float, as the rule says no size now.
+    pub(crate) fn earlier_conclusions(&self) -> [Entity; 2] {
+        let concept = self.conclusion();
+        [concept_identity_v0(concept), concept_identity_v1(concept)]
     }
 
     fn conclusion(&self) -> &ConceptDescriptor {
@@ -952,7 +961,8 @@ impl UpgradeRules<'_> {
         }
         // Built from what this upgrade read: a lost race fails, for the
         // caller to upgrade again over the new head.
-        upgraded.revision = Some(transaction.commit().publish().once(env).await?);
+        let publishing: Untyped<'_, _> = Box::pin(transaction.commit().publish().once(env));
+        upgraded.revision = Some(publishing.await?);
         upgraded.unsettled = report
             .entries()
             .into_iter()
@@ -962,15 +972,9 @@ impl UpgradeRules<'_> {
             })
             .collect();
         if !withdrawn.is_empty() {
-            upgraded.revision = Some(
-                Box::pin(
-                    branch
-                        .commit(stream::iter(withdrawn))
-                        .machinery()
-                        .perform(env),
-                )
-                .await?,
-            );
+            let withdrawing = branch.commit(stream::iter(withdrawn)).machinery();
+            let withdrawing: Untyped<'_, _> = Box::pin(withdrawing.perform(env));
+            upgraded.revision = Some(withdrawing.await?);
         }
         Ok(upgraded)
     }

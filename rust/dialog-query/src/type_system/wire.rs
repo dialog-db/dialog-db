@@ -74,7 +74,9 @@ use crate::corpus::{Entity, Type as ValueType, Value, encode_value_owned};
 use crate::formula::number::Numeric;
 use crate::rule::body;
 
-use super::{ConceptRef, Interval, IntervalBound, NameShape, Primitive, Refinement, Type, Views};
+use super::{
+    Among, ConceptRef, Interval, IntervalBound, NameShape, Primitive, Refinement, Type, Views,
+};
 
 /// The wire name for each admissible type, and the `Primitive` bit it
 /// denotes. `option` has no `ValueType`: it is the synthetic absence
@@ -219,7 +221,8 @@ impl<'de> Deserialize<'de> for Type {
     }
 }
 
-/// Write a [`Type`] as the named wire form.
+/// Write a [`Type`] as the named wire form. The shapes a rule's premises take
+/// a value apart by are said by those premises, and not written.
 pub fn encode(kind: &Type) -> Json {
     let mut out = Map::new();
     out.insert("type".into(), encode_set(kind.primitive_part()));
@@ -278,7 +281,7 @@ fn encode_refinement(primitive: Primitive, refinement: &Refinement, out: &mut Ma
             .collect();
         out.insert("views".into(), Json::Array(views));
     }
-    if let Some(listed) = &refinement.among {
+    if let Some(Among::Entities(listed)) = refinement.among.as_deref() {
         let listed = listed
             .iter()
             .map(|entity| (entity.to_string(), Json::Object(Map::new())))
@@ -774,7 +777,7 @@ pub fn read(json: &Json) -> Result<Type, WireError> {
                 if listed.is_empty() || !admits(primitive, Primitive::from(ValueType::Entity)) {
                     return Err(WireError::Uninhabited("among"));
                 }
-                refinement.among = Some(Arc::new(listed));
+                refinement.among = Some(Arc::new(Among::Entities(listed)));
             }
             ">=" | ">" | "<=" | "<" => {
                 let bound = bound_value(value).map_err(|reason| WireError::Bound {

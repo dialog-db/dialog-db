@@ -44,6 +44,8 @@ impl DeclarationSource {
 pub struct DeclaredClaim {
     /// Its resolved name, type, cardinality, attribute and layer.
     pub claim: crate::phase::Claim,
+    /// The claim as it is stored.
+    pub stored: Box<crate::StoredClaim>,
     /// Where the author wrote this declaration.
     pub source: DeclarationSource,
     /// The comment above the written form.
@@ -64,10 +66,15 @@ impl DeclaredClaim {
             Type::Keyed { .. } => Syntax::Map(vec![(Syntax::Variable("key".into()), value)]),
             _ => value,
         };
+        // A positional collection is read by its starred name alone.
+        let name = match claim.value.positional() && !claim.starred() {
+            true => format!("{}*", claim.name),
+            false => claim.name.clone(),
+        };
         let read = Syntax::Application(
             Box::new(Syntax::Variable("subject".into())),
             Parameters {
-                items: vec![crate::phase::keyword(&claim.name), value],
+                items: vec![crate::phase::keyword(&name), value],
                 ..Default::default()
             },
         );
@@ -92,6 +99,7 @@ impl DeclaredClaim {
             )));
         };
         Ok(Self {
+            stored: Box::new(crate::StoredClaim::of(claim)?),
             claim: claim.clone(),
             source: DeclarationSource::new(at, written),
             description: said(written, &[Segment::Item(at)]),
@@ -150,7 +158,7 @@ pub struct Line {
     /// What the comment right above the line says.
     pub description: Option<String>,
     /// The field the concept's head gives the line's value, `title` for
-    /// `(concept (?t :todo/item {:title ?x}) (?t :todo/title ?x))`: the
+    /// `(assert (?t :todo/item {:title ?x}) (?t :todo/title ?x))`: the
     /// name a field goes by. None where the value is no head field.
     pub parameter_name: Option<String>,
     /// The attribute descriptor the line compiles to, as Dialog-DB reads
@@ -308,7 +316,7 @@ fn fact_concept(
     }))
 }
 
-/// The concept a `(concept head line…)` tree at `at` declares, with the
+/// The concept a `(assert head line…)` tree at `at` declares, with the
 /// descriptors a read of it compiles to through `analyzer`.
 pub(crate) fn concept(
     tree: &Syntax,

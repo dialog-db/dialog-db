@@ -19,11 +19,12 @@
 //! | `Constraint::TypeOf` | `(text ?a)` |
 //! | `Constraint::Coalesce` | `({:source ?a :fallback ?b} coalesce ?c)` |
 //! | `Constraint::Partition` | `({:of ?a :by PATTERN} collection-partition {:match ?b :rest ?c})` |
-//! | `Resolver` | `({:of ?n} tree-node {:kind ?k …})` |
+//! | `Resolver` | `(?n tree-node {:kind ?k …})` |
 
 use std::collections::BTreeMap;
 
 use dialog_query::constraint::Constraint;
+use dialog_query::type_system::Among;
 use dialog_query::types::Any;
 use dialog_query::{Proposition, Term};
 use serde_json::{Map, Value as Json, json};
@@ -138,6 +139,14 @@ pub fn premises(proposition: &Proposition) -> Result<Vec<Premise>, Error> {
                 .and_then(Json::as_str)
                 .map(short_of)
                 .unwrap_or_default();
+            if crate::compile::cells(&name).is_some() {
+                let (input, output) = source(&cells)?;
+                return Ok(vec![Premise::Formula {
+                    input,
+                    name,
+                    output,
+                }]);
+            }
             let inputs: Vec<(String, Syntax)> = cells
                 .iter()
                 .filter(|(cell, _)| cell.as_str() != "is")
@@ -217,18 +226,32 @@ pub fn premises(proposition: &Proposition) -> Result<Vec<Premise>, Error> {
                 .and_then(Json::as_str)
                 .map(short_of)
                 .unwrap_or_default();
-            let output = cells
-                .iter()
-                .filter(|(cell, _)| cell.as_str() != "of")
-                .map(|(cell, value)| Ok((key(cell), bare(term(value)?))))
-                .collect::<Result<Vec<_>, Error>>()?;
+            let (input, output) = source(&cells)?;
             Ok(vec![Premise::Resolver {
-                input: Syntax::Map(vec![(Syntax::Reference("of".into()), bare(cell("of")?))]),
+                input,
                 name,
-                output: Syntax::Map(output),
+                output,
             }])
         }
     }
+}
+
+/// What a source of rows ([`crate::compile::cells`]) with the cells `cells`
+/// reads, its `of`, and the record of what it gives, less the cells that
+/// nothing reads.
+fn source(cells: &Map<String, Json>) -> Result<(Syntax, Syntax), Error> {
+    let mut input = None;
+    let mut output = Vec::new();
+    for (cell, value) in cells {
+        let value = bare(term(value)?);
+        if cell == "of" {
+            input = Some(value);
+        } else if value != Syntax::Blank {
+            output.push((key(cell), value));
+        }
+    }
+    let input = input.ok_or_else(|| Error::Refused("a premise with no `of`".into()))?;
+    Ok((input, Syntax::Map(output)))
 }
 
 /// The fact an attribute read is: its relation, or a keyed collection's
@@ -546,6 +569,31 @@ fn unaliased(
     }
 }
 
+/// The engine's spelling of `(input name output)`, a read of a source of rows
+/// by its cells ([`crate::compile::cells`]): one of its formulas says each
+/// cell, one that nothing reads as a blank.
+fn source_spelled(input: &Syntax, name: &str, output: &Syntax) -> Result<Json, Error> {
+    let mut cells = Map::new();
+    if crate::compile::KEY_FORMULAS.contains(&name) {
+        for cell in crate::compile::cells(name).into_iter().flatten() {
+            cells.insert(cell.0.clone(), value(&Syntax::Blank)?);
+        }
+    }
+    let of = Syntax::Reference("of".into());
+    let read = match input {
+        Syntax::Map(entries) => entries.clone(),
+        single => vec![(of, single.clone())],
+    };
+    let Syntax::Map(given) = output else {
+        return Err(Error::Refused(format!("{output} is no record of cells")));
+    };
+    for (key, part) in read.iter().chain(given) {
+        let cell = member(key).ok_or_else(|| Error::Refused(format!("{key} names no cell")))?;
+        cells.insert(cell.to_string(), value(part)?);
+    }
+    Ok(json!({ "assert": engine_name(name)?, "where": cells }))
+}
+
 /// The selector a cardinality and a pick say.
 fn selector(cardinality: Option<&str>, pick: Option<&str>) -> Selector {
     match (cardinality, pick) {
@@ -604,6 +652,11 @@ pub fn proposition(premise: &Premise) -> Result<Proposition, Error> {
             }
             json!({ "assert": head, "where": cells })
         }
+        Premise::Formula {
+            input,
+            name,
+            output,
+        } if crate::compile::cells(name).is_some() => source_spelled(input, name, output)?,
         Premise::Formula {
             input,
             name,
@@ -669,22 +722,7 @@ pub fn proposition(premise: &Premise) -> Result<Proposition, Error> {
             input,
             name,
             output,
-        } => {
-            let mut cells = Map::new();
-            for (key, part) in [input, output]
-                .into_iter()
-                .filter_map(|map| match map {
-                    Syntax::Map(entries) => Some(entries),
-                    _ => None,
-                })
-                .flatten()
-            {
-                let cell =
-                    member(key).ok_or_else(|| Error::Refused(format!("{key} names no cell")))?;
-                cells.insert(cell.to_string(), value(part)?);
-            }
-            json!({ "assert": engine_name(name)?, "where": cells })
-        }
+        } => source_spelled(input, name, output)?,
     };
     serde_json::from_value(spelled).map_err(|error| refused("the premise", error))
 }
@@ -956,8 +994,10 @@ fn leaf(term: &Term<Any>) -> Result<Syntax, Error> {
     let optional = kind.is_optional();
     // A listing is shown with its cases, in the order the engine holds
     // them; an entity that is no keyword, as a peer may list, as it is.
-    let cases = kind.refinement().and_then(|refined| refined.among.as_ref());
-    if let Some(cases) = cases {
+    let cases = kind
+        .refinement()
+        .and_then(|refined| refined.among.as_deref());
+    if let Some(Among::Entities(cases)) = cases {
         let cases = cases
             .iter()
             .map(|case| Syntax::Constant(dialog_query::Value::Entity(case.clone())))

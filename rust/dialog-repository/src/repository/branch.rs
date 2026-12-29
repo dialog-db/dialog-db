@@ -117,6 +117,8 @@ pub use set_upstream::*;
 use shown::Shown;
 
 pub(crate) mod transaction;
+
+mod twin;
 pub use transaction::*;
 
 pub(crate) mod upstream;
@@ -134,6 +136,8 @@ pub use upstream::*;
 mod integration_tests;
 
 #[cfg(test)]
+mod asked_cycle_tests;
+#[cfg(test)]
 mod attributes_tests;
 #[cfg(test)]
 mod cause_match_tests;
@@ -150,6 +154,8 @@ mod cold_number_join_tests;
 #[cfg(test)]
 mod cold_report_tests;
 #[cfg(test)]
+mod cold_retract_tests;
+#[cfg(test)]
 mod cold_unless_tests;
 #[cfg(test)]
 mod concept_layer_tests;
@@ -157,6 +163,10 @@ mod concept_layer_tests;
 mod cycle_growth_tests;
 #[cfg(test)]
 mod cycle_pick_tests;
+#[cfg(test)]
+mod cycle_type_tests;
+#[cfg(test)]
+mod cycle_way_tests;
 #[cfg(test)]
 mod derived_optional_tests;
 #[cfg(test)]
@@ -186,6 +196,8 @@ mod format_tests;
 #[cfg(test)]
 mod head_type_tests;
 #[cfg(test)]
+mod import_tests;
+#[cfg(test)]
 mod isolation_tests;
 #[cfg(test)]
 mod kept_plan_tests;
@@ -204,6 +216,8 @@ mod last_across_layers_tests;
 #[cfg(test)]
 mod list_rule_tests;
 #[cfg(test)]
+mod live_recursion_tests;
+#[cfg(test)]
 mod log_tests;
 #[cfg(test)]
 mod long_recursion_tests;
@@ -220,13 +234,19 @@ mod named_layer_tests;
 #[cfg(test)]
 pub(crate) mod nested_value_tests;
 #[cfg(test)]
+mod never_holds_tests;
+#[cfg(test)]
 mod one_relation_twice_tests;
 #[cfg(test)]
 mod optional_field_tests;
 #[cfg(test)]
 mod optional_layer_tests;
 #[cfg(test)]
+mod other_attribute_tests;
+#[cfg(test)]
 mod overlay_standing_tests;
+#[cfg(test)]
+mod own_field_tests;
 #[cfg(test)]
 mod paging_tests;
 #[cfg(test)]
@@ -314,6 +334,10 @@ mod subscribe_rule_tests;
 mod supplied_tests;
 #[cfg(test)]
 mod syntax_rule_tests;
+#[cfg(test)]
+mod tied_beyond_floats_tests;
+#[cfg(test)]
+mod twin_tests;
 #[cfg(test)]
 mod typed_read_tests;
 #[cfg(test)]
@@ -498,15 +522,23 @@ pub(crate) fn readable_head(head: &Revision) -> Result<(), ResolveError> {
 /// it enters the cell, so no handle ever holds a refused head, and a read
 /// or commit through one later is refused again rather than reading the
 /// newer tree. Every resolve into a branch handle's head cell goes through
-/// here.
+/// here, and a write that waits for the head it finds lands with it
+/// ([`Shown::found`]).
 pub(crate) async fn resolve_readable<Env>(
     cell: &Cell<Revision>,
+    shown: &Shown,
     env: &Env,
 ) -> Result<(), ResolveError>
 where
     Env: Provider<memory::Resolve>,
 {
-    cell.resolve().perform_checked(env, readable_head).await
+    let show = |read: &mut dyn FnMut()| {
+        shown.found(|| {
+            read();
+            cell.content()
+        })
+    };
+    cell.resolve().perform_as(env, readable_head, show).await
 }
 
 /// The error a head this release does not read is refused with.
@@ -925,7 +957,7 @@ impl Branch {
     where
         Env: Provider<memory::Resolve> + ConditionalSync,
     {
-        resolve_readable(&self.revision, env).await?;
+        resolve_readable(&self.revision, &self.shown, env).await?;
         self.tracking.resolve().perform(env).await?;
         self.bases.resolve().perform(env).await?;
         self.load_dropped();
@@ -943,7 +975,7 @@ impl Branch {
     where
         Env: Provider<memory::Resolve> + ConditionalSync,
     {
-        resolve_readable(&self.revision, env).await?;
+        resolve_readable(&self.revision, &self.shown, env).await?;
         self.bases.resolve().perform(env).await?;
         self.load_dropped();
         Ok(())
@@ -1023,7 +1055,11 @@ impl Branch {
 
     /// Import facts into this branch from the given importer.
     ///
-    /// Each fact read from the importer is committed as an assertion.
+    /// What [`export`](Self::export) wrote goes back in, rules and other
+    /// definitions among it. The file is not trusted: what a commit would not
+    /// take from an application, or not install as a rule, stays out, the rest
+    /// goes in as one commit, and [`ImportedFacts::left_out`] says what stayed
+    /// out and why.
     pub fn import<I: Importer>(&self, importer: I) -> Import<'_, I> {
         Import::new(self, importer)
     }

@@ -24,7 +24,7 @@ mod driven;
 mod session;
 use session::Notebook;
 
-const CARDS: &str = "(claim (:card/title text) :xyz.card/title)\n";
+const CARDS: &str = "(claim :card/title :the xyz.card/title :as text)\n";
 
 /// The one refusal of `text`, checked with nothing installed.
 fn refusal(text: &str) -> Error {
@@ -69,7 +69,7 @@ async fn a_document_may_define_a_macro_named_app_query() -> Result<()> {
     let document = format!(
         "{CARDS}\
          (deduce {{:when #{{(?f :syntax-form `(app/query ?head ?premise))}}\n\
-                   :assert #{{(?f :syntax-expansion* `(concept ?head ?premise))}}}} @name :app/query)\n\
+                   :assert #{{(?f :syntax-expansion* `(assert ?head ?premise))}}}} @name :app/query)\n\
          (claim :card/heading :the xyz.card/heading :as {{:title text}})\n\
          (app/query (?c :card/heading {{:title ?t}}) (?c :card/title ?t))\n\
          (assert (card:a :card/title \"one\"))\n\
@@ -109,7 +109,7 @@ async fn a_bare_query_macro_is_refused_as_the_cores() -> Result<()> {
     let refused = refusals(&format!(
         "{CARDS}\
          (deduce {{:when #{{(?f :syntax-form `(query ?head ?premise))}}\n\
-                   :assert #{{(?f :syntax-expansion* `(concept ?head ?premise))}}}} @name :query)\n\
+                   :assert #{{(?f :syntax-expansion* `(assert ?head ?premise))}}}} @name :query)\n\
          (query (?c :card/heading {{:title ?t}}) (?c :card/title ?t))"
     ))
     .await?;
@@ -153,7 +153,7 @@ fn titled(titles: &[&str]) -> Vec<String> {
 /// what each rule of a word says is seen.
 fn many(text: &str) -> String {
     text.replace(":card/title ", ":card/title* ")
-        .replace("(claim (:card/title text)", "(claim (:card/title* text)")
+        .replace("(claim :card/title* ", "(claim :card/title ")
 }
 
 /// Clauses named apart are the rules of their word, and each has its say,
@@ -216,7 +216,7 @@ async fn a_later_definition_stands_beside_the_stored_one_until_it_is_retracted()
     let claims = [Syntax::try_from(&read(&many(CARDS))?[0])?];
     let stored = dialog_notation::syntax_rules::stored(&written, &claims)?;
     notebook
-        .submit(&format!("(retract {})", stored.entity()))
+        .submit(&format!("(uninstall {})", stored.entity()))
         .await?;
     notebook
         .submit("(retract (card:a :card/title* \"one\")) (retract (card:a :card/title* \"two\"))")

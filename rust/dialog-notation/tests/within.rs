@@ -38,8 +38,8 @@ async fn refused(notebook: &mut Notebook, text: &str) -> Error {
 /// Notebooks and their blocks: one with two, one whose two keys hold one
 /// block, and one with none.
 const NOTEBOOKS: &str = r#"
-    (claim (:nb/title text) :xyz.nb/title)
-    (claim (:nb/blocks* {position entity}) :xyz.nb)
+    (claim :nb/title :the xyz.nb/title :as text)
+    (claim :nb/blocks :the xyz.nb :as {position entity})
     (assert (nb:1 :nb/title "Field notes"))
     (assert (nb:1 :nb/blocks* {"N1" block:a}))
     (assert (nb:1 :nb/blocks* {"N2" block:b}))
@@ -51,11 +51,11 @@ const NOTEBOOKS: &str = r#"
 
 /// The same outline as a concept answering each entry, gathered.
 const ANSWERED: &str = r#"
-    (claim (:nb/entry* {:block entity :key text}) :xyz.nb/entry)
-    (concept (?n :nb/entry* {:key ?k :block ?b})
+    (claim :nb/entry :the xyz.nb/entry :as {:block entity :key text})
+    (assert (?n :nb/entry* {:key ?k :block ?b})
       (?n :nb/blocks* {?k ?b}))
-    (claim (:nb/outline {:blocks any :title text}) :xyz.nb/outline)
-    (concept (?n :nb/outline {:title ?t :blocks (distinct ?e)})
+    (claim :nb/outline :the xyz.nb/outline :as {:blocks any :title text})
+    (assert (?n :nb/outline {:title ?t :blocks (distinct ?e)})
       (?n :nb/title ?t)
       (?n :nb/entry* ?e))
 "#;
@@ -88,8 +88,8 @@ async fn it_collects_entries_as_a_concept_answering_them_does() -> Result<()> {
 async fn it_collects_a_reads_variable_as_a_set() -> Result<()> {
     assert_eq!(
         outline(
-            r#"(claim (:nb/outline {:blocks any :title text}) :xyz.nb/outline)
-               (concept (?n :nb/outline {:title ?t :blocks (distinct ?b)})
+            r#"(claim :nb/outline :the xyz.nb/outline :as {:blocks any :title text})
+               (assert (?n :nb/outline {:title ?t :blocks (distinct ?b)})
                  (?n :nb/title ?t)
                  (?n :nb/blocks* {?k ?b}))"#
         )
@@ -104,22 +104,22 @@ async fn it_collects_a_reads_variable_as_a_set() -> Result<()> {
 }
 
 /// A gathered premise's own variable used elsewhere in the value is
-/// refused at the check, `ShapeError::Unbound`: what the gathered
-/// premise first binds is its own.
+/// refused at the check, `ShapeError::Undetermined`: it can take a value
+/// for each that is gathered, and the row is one.
 #[dialog_common::test]
 async fn it_refuses_a_reads_own_variable_used_outside_it() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     notebook.submit(NOTEBOOKS).await?;
     let error = refused(
         &mut notebook,
-        r#"(claim (:nb/leak {:blocks any :key text}) :xyz.nb/leak)
-           (concept (?n :nb/leak {:key ?k :blocks (distinct ?b)})
+        r#"(claim :nb/leak :the xyz.nb/leak :as {:blocks any :key text})
+           (assert (?n :nb/leak {:key ?k :blocks (distinct ?b)})
              (?n :nb/title ?t)
              (?n :nb/blocks* {?k ?b}))"#,
     )
     .await;
     assert!(
-        matches!(&error, Error::Shape(ShapeError::Unbound(name)) if name == "k"),
+        matches!(&error, Error::Shape(ShapeError::Undetermined(name)) if name == "k"),
         "{error:?}"
     );
     Ok(())
@@ -128,8 +128,8 @@ async fn it_refuses_a_reads_own_variable_used_outside_it() -> Result<()> {
 /// The outline gathering the blocks in a premise: `(distinct ?b)` as the
 /// read's term, at every key, `{_ (distinct ?b)}`.
 const FOLDED: &str = r#"
-    (claim (:nb/outline {:blocks any :title text}) :xyz.nb/outline)
-    (concept (?n :nb/outline {:title ?t :blocks ?b})
+    (claim :nb/outline :the xyz.nb/outline :as {:blocks any :title text})
+    (assert (?n :nb/outline {:title ?t :blocks ?b})
       (?n :nb/title ?t)
       (?n :nb/blocks* {_ (distinct ?b)}))
 "#;
@@ -184,8 +184,8 @@ async fn it_refuses_a_distinct_over_two_reads() -> Result<()> {
     notebook.submit(NOTEBOOKS).await?;
     let error = refused(
         &mut notebook,
-        r#"(claim (:nb/two {:blocks any :title text}) :xyz.nb/two)
-           (concept (?n :nb/two {:title ?t :blocks ?b})
+        r#"(claim :nb/two :the xyz.nb/two :as {:blocks any :title text})
+           (assert (?n :nb/two {:title ?t :blocks ?b})
              (?n :nb/title ?t)
              (?n :nb/blocks* {_ (distinct ?b)})
              (?n :nb/title (distinct ?b)))"#,
@@ -207,8 +207,8 @@ async fn it_points_a_keyed_read_collecting_its_value_at_the_named_read() -> Resu
     notebook.submit(NOTEBOOKS).await?;
     let error = refused(
         &mut notebook,
-        r#"(claim (:nb/old {:blocks any :title text}) :xyz.nb/old)
-           (concept (?n :nb/old {:title ?t :blocks ?b})
+        r#"(claim :nb/old :the xyz.nb/old :as {:blocks any :title text})
+           (assert (?n :nb/old {:title ?t :blocks ?b})
              (?n :nb/title ?t)
              (?n :nb/blocks* (distinct ?b)))"#,
     )
@@ -216,6 +216,34 @@ async fn it_points_a_keyed_read_collecting_its_value_at_the_named_read() -> Resu
     assert!(
         matches!(&error, Error::Refused(why) if why.contains("{_ (distinct ?b)}")),
         "{error:?}"
+    );
+    Ok(())
+}
+
+/// One read may bind what a row shows and what it gathers: the row is
+/// there for what it shows, and counts the rest.
+#[dialog_common::test]
+async fn it_counts_a_member_of_the_read_that_binds_the_row() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    let defined = r#"
+        (claim :c/x :the app.c/x :as text)
+        (claim :c/y :the app.c/y :as text)
+        (claim :c/req :the app.c/req :as {:x text :y text})
+        (claim :c/r :the app.c/r :as {:x text :all natural})
+        (assert (?t :c/req* {:x ?x :y ?y}) (?t :c/x ?x) (?t :c/y* ?y))
+        (assert (?t :c/r {:x ?x :all (count ?y)}) (?t :c/x ?x) (?t :c/req* {:x ?x :y ?y}))
+        (assert (t:1 :c/x "a"))
+        (assert (t:1 :c/y* "p"))
+        (assert (t:1 :c/y* "q"))
+        (assert (t:2 :c/x "b"))
+        (assert (t:2 :c/y* "p"))"#;
+    notebook.submit(defined).await?;
+    assert_eq!(
+        report(&mut notebook, "(select (?t :c/r ?r))").await?,
+        vec![
+            r#"(t:1 :c/r {:x "a" :all 2})"#,
+            r#"(t:2 :c/r {:x "b" :all 1})"#,
+        ]
     );
     Ok(())
 }

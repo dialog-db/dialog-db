@@ -909,8 +909,12 @@ fn form(
             // does each field name. It stays the one part it is. A type word
             // written bare as a key, `{text entity}`, is a keyed collection's
             // key type and no field name: `(:list/item {text entity})`, the
-            // head of a claim, stays the collection it says.
-            if let [Part::Bare(Form::Map(entries))] = parts.as_slice()
+            // head of a claim, stays the collection it says. What `distinct`
+            // is given is a member of the set and no list of its parts, so a
+            // struct, `(distinct {:of ?t :key ?k})`, stays one.
+            let member = matches!(&head, Form::Symbol(word) if word == "distinct");
+            if !member
+                && let [Part::Bare(Form::Map(entries))] = parts.as_slice()
                 && !entries.is_empty()
                 && entries.iter().all(|(key, _)| {
                     (matches!(key, Form::Symbol(name)
@@ -1565,11 +1569,11 @@ mod tests {
             read("(quasiquote (app/greet ?who ... ?rest))").unwrap()
         );
         assert_eq!(held[0].to_string(), "`(app/greet ?who ... ?rest)");
-        let rule = "(deduce (?f :syntax-expansion* `(assert (?who :app/greeting ?text))) \
+        let rule = "(assert (?f :syntax-expansion* `(assert (?who :app/greeting ?text))) \
                     (?f :syntax-form `(app/greet ?who ?text)))";
         assert_eq!(
             read(rule).unwrap()[0].to_string(),
-            "(deduce (?f :syntax-expansion* `(assert (?who :app/greeting ?text))) \
+            "(assert (?f :syntax-expansion* `(assert (?who :app/greeting ?text))) \
              (?f :syntax-form `(app/greet ?who ?text)))"
         );
         assert_eq!(read("``?x").unwrap()[0].to_string(), "``?x");

@@ -100,22 +100,22 @@
     "(app/when-late (?t :app/late true) (app/overdue ?t))": [
       "(deduce {:when #{(?t :todo/overdue true)} :assert #{(?t :app/late true)}})"
     ],
-    "(deduce (?t :app/fine true) (?t :todo/title ?x) (app/neither (app/stale ?t) (?t :todo/done true)))": [
+    "(assert (?t :app/fine true) (?t :todo/title ?x) (app/neither (app/stale ?t) (?t :todo/done true)))": [
       "(deduce {:when #{(?t :todo/title ?x) (unless (?t :todo/overdue true)) (unless (?t :todo/done true))} :assert #{(?t :app/fine true)}})"
     ],
-    "(deduce (?t :app/late true) (?t :todo/title ?x) (app/overdue ?t))": [
+    "(assert (?t :app/late true) (?t :todo/title ?x) (app/overdue ?t))": [
       "(deduce {:when #{(?t :todo/title ?x) (?t :todo/overdue true)} :assert #{(?t :app/late true)}})"
     ],
-    "(deduce (?t :app/on-time true) (?t :todo/title ?x) (unless (app/overdue ?t)))": [
+    "(assert (?t :app/on-time true) (?t :todo/title ?x) (unless (app/overdue ?t)))": [
       "(deduce {:when #{(?t :todo/title ?x) (unless (?t :todo/overdue true))} :assert #{(?t :app/on-time true)}})"
     ],
-    "(deduce (?t :app/row {:html [:li (app/badge ?x) [:b (app/badge \"new\")]]}) (?t :todo/title ?x))": [
+    "(assert (?t :app/row {:html [:li (app/badge ?x) [:b (app/badge \"new\")]]}) (?t :todo/title ?x))": [
       "(deduce {:when #{(?t :todo/title ?x)} :assert #{(?t :app/row {:html [:li [:span {:class \"badge\"} ?x] [:b [:span {:class \"badge\"} \"new\"]]]})}})"
     ],
-    "(deduce (?x :app/known true) (app/total (app/cost ?x 1)))": [
+    "(assert (?x :app/known true) (app/total (app/cost ?x 1)))": [
       "(deduce {:when #{(?x :app/total 1)} :assert #{(?x :app/known true)}})"
     ],
-    "(deduce (?x :app/known true) (app/total (app/price ?x)))": [
+    "(assert (?x :app/known true) (app/total (app/price ?x)))": [
       "(deduce {:when #{(app/total (app/cost ?x 1))} :assert #{(?x :app/known true)}})"
     ],
     "(effect (?todo :todo/toggle! {}) :name :app.todo/flip (app/open ?todo) (assert (?todo :todo/done true)))": [
