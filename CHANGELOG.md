@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### A deduction may read a command, and no message calls it a mistake
 
-[PULL]
+[#2352](https://github.com/dialog-db/dialog-db/pull/2352)
 
 A rule's conclusion holds while its conditions are met, and a command is a
 condition that is met for one turn. So `(rule (deduce (?item :grocery/tapped
