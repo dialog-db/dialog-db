@@ -174,6 +174,8 @@ struct Body {
     parted: BTreeMap<String, Pattern>,
     /// What stands beside the quotients for the engine alone.
     divided: Divided,
+    /// The variables that stand in lists for data ([`Body::named`]).
+    data: Vec<(Value, Term)>,
 }
 
 impl Body {
@@ -195,6 +197,7 @@ impl Body {
             given: BTreeMap::new(),
             parted: parted(premises),
             divided: Divided::of(premises, &said)?,
+            data: Vec::new(),
         })
     }
 
@@ -310,12 +313,35 @@ impl Body {
             if kind.is_some() && self.given.get(name.as_str()) == Some(kind))
     }
 
-    /// The premises that say `types`, but of what a fact gives its type.
-    fn said_beside(&self, types: Vec<Term>) -> Vec<Member> {
-        let types = types.into_iter().filter(|typed| !self.gives(typed));
-        types
-            .map(|typed| Member::Holds(Premise::Typed(typed)))
-            .collect()
+    /// The premises of `beside`, but the types that a fact gives.
+    fn said_beside(&self, beside: Vec<Premise>) -> Vec<Member> {
+        let said = beside
+            .into_iter()
+            .filter(|said| !matches!(said, Premise::Typed(typed) if self.gives(typed)));
+        said.map(Member::Holds).collect()
+    }
+
+    /// The variable that a premise in `beside` says is `value`, one for each
+    /// value, so that what is said twice is still said twice alike.
+    fn named(&mut self, value: &Value, beside: &mut Vec<Premise>) -> Term {
+        let known = self.data.iter().find(|(known, _)| known == value);
+        let named = match known {
+            Some((_, named)) => named.clone(),
+            None => {
+                let named = self.fresh("data");
+                self.data.push((value.clone(), named.clone()));
+                named
+            }
+        };
+        let said = Premise::Constraint(Constraint {
+            left: Shape::Term(named.clone()),
+            is: Comparison::Equal,
+            right: Shape::Term(Term::Constant(value.clone())),
+        });
+        if !beside.contains(&said) {
+            beside.push(said);
+        }
+        named
     }
 
     /// Take the types off the parts of each list in `shape`, into `types`,
@@ -323,34 +349,36 @@ impl Body {
     /// done twice: with `room` for a premise beside, of all but what may be
     /// absent, and then with none, of the rest, whose variables have to have
     /// their types already.
-    fn lift(&mut self, shape: &mut Shape, room: bool, types: &mut Vec<Term>) -> Said<()> {
+    fn lift(&mut self, shape: &mut Shape, room: bool, beside: &mut Vec<Premise>) -> Said<()> {
         match shape {
             Shape::Term(_) => Ok(()),
             Shape::Optional(_) if room => Ok(()),
-            Shape::Optional(held) => self.lift(held, room, types),
+            Shape::Optional(held) => self.lift(held, room, beside),
             Shape::Record { entries, .. } => entries
                 .iter_mut()
-                .try_for_each(|(_, held)| self.lift(held, room, types)),
+                .try_for_each(|(_, held)| self.lift(held, room, beside)),
             Shape::Tuple(items) => items
                 .first
                 .iter_mut()
-                .try_for_each(|held| self.lift(held, room, types)),
-            Shape::List(items) => items
-                .first
-                .iter_mut()
-                .try_for_each(|held| self.lift_part(held, room, types)),
-            // No pattern is read as one ([`shape`]).
-            Shape::Set(_) | Shape::Spread(_) => Ok(()),
+                .try_for_each(|held| self.lift(held, room, beside)),
+            Shape::List(_) | Shape::Set(_) => self.lift_part(shape, room, beside),
+            Shape::Spread(held) => untyped_in_lists(held, false),
         }
     }
 
     /// [`lift`](Self::lift), of a part of a list.
-    fn lift_part(&mut self, part: &mut Shape, room: bool, types: &mut Vec<Term>) -> Said<()> {
+    fn lift_part(&mut self, part: &mut Shape, room: bool, beside: &mut Vec<Premise>) -> Said<()> {
         match part {
-            Shape::Term(Term::Constant(value)) if word::holds_mark(value) => {
-                Err(Unsayable::PartOfList(shown(value)))
+            // Data that holds what would read as a variable there: it stands
+            // beside the list, and a variable equal to it in its place.
+            Shape::Term(term @ Term::Constant(_)) => {
+                if let Term::Constant(value) = &*term
+                    && word::holds_mark(value)
+                {
+                    *term = self.named(&value.clone(), beside);
+                }
+                Ok(())
             }
-            Shape::Term(Term::Constant(_)) => Ok(()),
             Shape::Term(term) => {
                 let typed = term.clone();
                 let (Term::Variable {
@@ -360,7 +388,8 @@ impl Body {
                 else {
                     return Ok(());
                 };
-                if !room && !self.gives(&typed) && !types.contains(&typed) {
+                let said = Premise::Typed(typed.clone());
+                if !room && !self.gives(&typed) && !beside.contains(&said) {
                     return Err(Unsayable::TypeInList(write::spelled(&typed)));
                 }
                 *term = match untyped_term(typed.clone()) {
@@ -368,25 +397,41 @@ impl Body {
                     term => term,
                 };
                 if room && let Term::Variable { name, .. } = term {
-                    let typed = Term::Variable {
+                    let typed = Premise::Typed(Term::Variable {
                         name: name.clone(),
                         kind: Some(kind.clone()),
-                    };
-                    if !types.contains(&typed) {
-                        types.push(typed);
+                    });
+                    if !beside.contains(&typed) {
+                        beside.push(typed);
                     }
                 }
                 Ok(())
             }
             Shape::Optional(_) => Err(Unsayable::PartOfList("what may be absent".into())),
-            Shape::Record { entries, .. } => entries
-                .iter_mut()
-                .try_for_each(|(_, held)| self.lift_part(held, room, types)),
+            Shape::Record { entries, .. } => {
+                entries.iter_mut().try_for_each(|(_, held)| match held {
+                    // A premise beside it would ask that it is there.
+                    Shape::Optional(_) if room => Ok(()),
+                    Shape::Optional(inner) => {
+                        self.lift_part(inner, room, beside)?;
+                        *held = may_be_missing((**inner).clone());
+                        Ok(())
+                    }
+                    held => self.lift_part(held, room, beside),
+                })
+            }
             Shape::Tuple(items) | Shape::List(items) => items
                 .first
                 .iter_mut()
-                .try_for_each(|held| self.lift_part(held, room, types)),
-            Shape::Set(_) | Shape::Spread(_) => Ok(()),
+                .try_for_each(|held| self.lift_part(held, room, beside)),
+            Shape::Set(parts) => parts
+                .iter_mut()
+                .try_for_each(|held| self.lift_part(held, room, beside)),
+            // What takes several parts whole is of a type as any other is.
+            Shape::Spread(held) if matches!(**held, Shape::Term(Term::Variable { .. })) => {
+                self.lift_part(held, room, beside)
+            }
+            Shape::Spread(held) => untyped_in_lists(held, true),
         }
     }
 
@@ -436,7 +481,7 @@ impl Body {
                         Selected::Relation(the) => relation(the)?,
                         Selected::Collection(the) => entry(the, read.key.as_ref())?,
                     };
-                    let is = shape(&read.is)?;
+                    let is = read_shape(&read.is)?;
                     fact(Fact {
                         layer: read_layer(&read.layer)?,
                         pick: pick(read.cardinality, read.pick.as_ref())?,
@@ -488,7 +533,8 @@ impl Body {
                 })])
             }
             Proposition::Constraint(constraint) => {
-                Ok(constrained(constraint)?.into_iter().collect())
+                let premise = constrained(constraint)?;
+                Ok(premise.into_iter().collect())
             }
         }
     }
@@ -525,9 +571,9 @@ impl Body {
                 Some(Pattern::Term(EngineTerm::Variable {
                     name: Some(whole), ..
                 })) if self.parted.contains_key(whole.as_ref() as &str) => {
-                    shape(&self.parted[whole.as_ref() as &str])?
+                    read_shape(&self.parted[whole.as_ref() as &str])?
                 }
-                Some(held) => shape(&held)?,
+                Some(held) => read_shape(&held)?,
                 None => Shape::Term(Term::Blank { kind: None }),
             };
             if let Shape::Optional(_) = is
@@ -787,6 +833,17 @@ fn shapes(premise: &mut Premise) -> Vec<&mut Shape> {
     }
 }
 
+/// What a part of a form that may be left out is, under a key in a list.
+fn may_be_missing(held: Shape) -> Shape {
+    match word::symbol(word::OPTION) {
+        Some(option) => Shape::List(Items {
+            first: vec![Shape::Term(Term::Constant(option)), held],
+            rest: None,
+        }),
+        None => optional(held),
+    }
+}
+
 /// The terms of `shape` that give a variable its type.
 fn each_term<'a>(shape: &'a Shape, see: &mut impl FnMut(&'a Term)) {
     match shape {
@@ -952,6 +1009,59 @@ fn bare<T: Typed>(term: &EngineTerm<T>) -> Said<Term> {
     })
 }
 
+/// Whether no variable in a list or a set in `shape`, which stands after `...`,
+/// says a type. It is of a part of each of several items, and the variable is
+/// all of those, so a premise beside it would say another thing.
+fn untyped_in_lists(shape: &Shape, inside: bool) -> Said<()> {
+    match shape {
+        Shape::Term(
+            typed @ (Term::Variable { kind: Some(_), .. } | Term::Blank { kind: Some(_) }),
+        ) if inside => Err(Unsayable::TypeInList(write::spelled(typed))),
+        Shape::Term(Term::Constant(value)) if inside && word::holds_mark(value) => {
+            Err(Unsayable::PartOfList(shown(value)))
+        }
+        Shape::Term(_) => Ok(()),
+        Shape::Optional(_) if inside => Err(Unsayable::PartOfList("what may be absent".into())),
+        Shape::Optional(held) | Shape::Spread(held) => untyped_in_lists(held, inside),
+        Shape::Record { entries, .. } => entries
+            .iter()
+            .try_for_each(|(_, held)| untyped_in_lists(held, inside)),
+        Shape::Tuple(items) => {
+            let mut held = items.first.iter();
+            held.try_for_each(|held| untyped_in_lists(held, inside))
+        }
+        Shape::List(items) => {
+            let mut held = items.first.iter();
+            held.try_for_each(|held| untyped_in_lists(held, true))
+        }
+        Shape::Set(parts) => parts
+            .iter()
+            .try_for_each(|held| untyped_in_lists(held, true)),
+    }
+}
+
+/// `shape` of a premise, where a set is one that is read. One that is built
+/// there parts nothing, which no premise says.
+fn read_shape(pattern: &Pattern) -> Said<Shape> {
+    fn builds(pattern: &Pattern) -> bool {
+        match pattern {
+            Pattern::Term(_) => false,
+            Pattern::Map(map) => map.entries().iter().any(|(_, held)| builds(held)),
+            Pattern::List(list) => {
+                let held = list.items().iter().chain(list.each()).chain(list.after());
+                held.into_iter().any(builds)
+            }
+            Pattern::Set(set) => {
+                set.is_built() || set.parts().iter().any(|part| builds(part.pattern()))
+            }
+        }
+    }
+    match builds(pattern) {
+        true => Err(Unsayable::Pattern(pattern.to_string())),
+        false => shape(pattern),
+    }
+}
+
 fn shape(pattern: &Pattern) -> Said<Shape> {
     let rest = |rest: Option<&EngineTerm<Any>>| rest.map(bare).transpose();
     Ok(match pattern {
@@ -965,16 +1075,36 @@ fn shape(pattern: &Pattern) -> Said<Shape> {
             each: None,
             rest: rest(map.rest())?.map(|rest| Box::new(Shape::Term(rest))),
         },
-        // The grammar has the first items and a rest. What each of the others
-        // is, or the last of them, it says under a quasiquote alone.
-        Pattern::List(list) if list.each().is_some() || !list.after().is_empty() => {
-            return Err(Unsayable::Pattern(pattern.to_string()));
+        Pattern::Set(set) => {
+            let parts = set.parts().iter().map(|part| {
+                let held = shape(part.pattern())?;
+                Ok(match part.is_run() {
+                    true => Shape::Spread(Box::new(held)),
+                    false => held,
+                })
+            });
+            Shape::Set(parts.collect::<Said<_>>()?)
         }
-        Pattern::Set(_) => return Err(Unsayable::Pattern(pattern.to_string())),
         Pattern::List(list) => {
+            let mut first: Vec<_> = list.items().iter().map(shape).collect::<Said<_>>()?;
+            // What each of the items after the first is, or what takes them
+            // where more stand after it, is a part among the others.
+            let run = match (list.each(), list.run()) {
+                (Some(each), _) => Some(shape(each)?),
+                (None, Some(run)) if !list.after().is_empty() => Some(Shape::Term(bare(run)?)),
+                (None, _) => None,
+            };
+            let spreads = run.is_some();
+            first.extend(run.map(|run| Shape::Spread(Box::new(run))));
+            for held in list.after() {
+                first.push(shape(held)?);
+            }
             let items = Items {
-                first: list.items().iter().map(shape).collect::<Said<_>>()?,
-                rest: rest(list.run())?,
+                first,
+                rest: match spreads {
+                    true => None,
+                    false => rest(list.run())?,
+                },
             };
             match list.is_tuple() {
                 true => Shape::Tuple(items),
@@ -1154,7 +1284,7 @@ fn formula(name: &str, schema: &Schema, parameters: &Parameters) -> Said<Vec<Pre
             Pattern::Term(term) if says_nothing(term.kind(), field.content_type()) => {
                 Shape::Term(bare(term)?)
             }
-            held => shape(held)?,
+            held => read_shape(held)?,
         };
         let required = field.requirement().is_required();
         let is_given = match answers_is {
@@ -1209,9 +1339,11 @@ fn constrained(constraint: &EngineConstraint) -> Said<Option<Premise>> {
     };
     match constraint {
         EngineConstraint::Partition(_) => Err(Unsayable::Pattern(constraint.to_string())),
-        EngineConstraint::Equality(held) => {
-            compared(shape(&held.this)?, Comparison::Equal, shape(&held.is)?)
-        }
+        EngineConstraint::Equality(held) => compared(
+            read_shape(&held.this)?,
+            Comparison::Equal,
+            read_shape(&held.is)?,
+        ),
         EngineConstraint::LessThan(held) => {
             compared(value(&held.of)?, Comparison::Less, value(&held.with)?)
         }

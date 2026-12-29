@@ -40,7 +40,9 @@ use crate::error::TypeError;
 use crate::formula::{name, query::FormulaQuery};
 use crate::notation::fold::is_fold;
 use crate::parameters::Parameters;
-use crate::pattern::{ListPattern, MapPattern, MapPatternError, Pattern};
+use crate::pattern::{
+    ListPattern, MapPattern, MapPatternError, Pattern, SetPart, SetPattern, SetPatternError,
+};
 use crate::proposition::Proposition;
 use crate::proposition::shaped::{Read, Selected, Shaped};
 use crate::resolver::ResolverQuery;
@@ -183,9 +185,7 @@ pub enum OfSyntax {
     Gathered,
     /// `(keyword ?0)`, the kind of a node.
     Node,
-    /// `#{?0}`, a set of parts.
-    Set,
-    /// `(... ?0 b)`, a `...` before a part.
+    /// `(... ?0 b ... ?1)`, `...` more than once among the parts of one list.
     Spread,
     /// `{?0 ?1}`, an entry of any key.
     Entry,
@@ -197,8 +197,9 @@ impl fmt::Display for OfSyntax {
             OfSyntax::Names => "`:names`, what the names of a template mean",
             OfSyntax::Gathered => "every value read at once, as in `(?p :app/tag* (count ?n))`",
             OfSyntax::Node => "the kind of a node, as in `(keyword ?part)`",
-            OfSyntax::Set => "a set of parts, as in `#{(assert ?fact)}`",
-            OfSyntax::Spread => "`...` before a part, as in `(app/do ... (assert ?fact) ?last)`",
+            OfSyntax::Spread => {
+                "`...` more than once, as in `(app/do ... (assert ?fact) ... (retract ?other))`"
+            }
             OfSyntax::Entry => "an entry of any key, as in `{?key ?value}`",
         })
     }
@@ -307,6 +308,9 @@ pub enum LowerError {
         /// Why.
         reason: String,
     },
+    /// A set whose parts do not say which of them a member is in.
+    #[error("{0}")]
+    Set(#[from] SetPatternError),
     /// A record that is none.
     #[error("{0}")]
     Record(#[from] MapPatternError),
@@ -713,10 +717,15 @@ fn of_syntax(shape: &Shape) -> Option<OfSyntax> {
             let rest = rest.as_deref().and_then(of_syntax);
             held.chain(each).chain(rest).min()
         }
-        Shape::Tuple(items) | Shape::List(items) => items.first.iter().filter_map(of_syntax).min(),
-        Shape::Set(_) => Some(OfSyntax::Set),
-        Shape::Spread(_) => Some(OfSyntax::Spread),
-        Shape::Optional(held) => of_syntax(held),
+        Shape::Tuple(items) | Shape::List(items) => {
+            let spreads = items.first.iter();
+            let spreads = spreads.filter(|held| matches!(held, Shape::Spread(_)));
+            let several = spreads.count() + usize::from(items.rest.is_some()) > 1;
+            let held = items.first.iter().filter_map(of_syntax);
+            held.chain(several.then_some(OfSyntax::Spread)).min()
+        }
+        Shape::Set(parts) => parts.iter().filter_map(of_syntax).min(),
+        Shape::Spread(held) | Shape::Optional(held) => of_syntax(held),
     }
 }
 
@@ -989,7 +998,7 @@ impl Body {
             pick: pick.map(|pick| Ranking::new(pick, Vec::new())),
             optional,
             of: entity(&fact.of)?,
-            is: pattern(is)?,
+            is: pattern(is, Sets::Parted)?,
             key,
             cause: EngineTerm::blank(),
             layer,
@@ -999,8 +1008,13 @@ impl Body {
 
     fn constraint(&mut self, constraint: &Constraint) -> Result<Proposition, LowerError> {
         let Constraint { left, is, right } = constraint;
-        for side in [left, right] {
-            if matches!(side, Shape::Term(Term::Blank { .. })) {
+        for (side, other) in [(left, right), (right, left)] {
+            // A record of values is a value, and a blank equals it wherever it
+            // is one.
+            let equals = *is == Comparison::Equal
+                && matches!(side, Shape::Term(Term::Blank { kind: None }))
+                && !matches!(other, Shape::Term(_) | Shape::Optional(_));
+            if matches!(side, Shape::Term(Term::Blank { .. })) && !equals {
                 return misplaced(Place::Compared, side);
             }
         }
@@ -1034,8 +1048,9 @@ impl Body {
         let Some(name) = engine_name(formula) else {
             return Err(LowerError::UnknownFormula(said()));
         };
-        if name == COALESCE {
-            return self.coalesce(formula);
+        match name {
+            COALESCE => return self.coalesce(formula),
+            _ => {}
         }
         let resolver = resolver(name);
         let schema = match &resolver {
@@ -1338,7 +1353,7 @@ impl Body {
         match shape {
             Shape::Term(term) => self.term(term).map(Pattern::from),
             Shape::Optional(_) => misplaced(Place::Optional, shape),
-            shape => pattern(shape).map(settled),
+            shape => pattern(shape, Sets::Parted).map(settled),
         }
     }
 
@@ -1472,7 +1487,7 @@ impl Body {
                 blank => return misplaced(Place::Written, blank),
             },
             shape => {
-                let pattern = pattern(shape)?;
+                let pattern = pattern(shape, Sets::Built)?;
                 if pattern.has_blank() {
                     return misplaced(Place::Written, shape);
                 }
@@ -1510,7 +1525,8 @@ impl Body {
                 by,
                 fits: held,
             } => {
-                fits = held.as_ref().map(pattern).transpose()?;
+                let held = held.as_ref().map(|held| pattern(held, Sets::Parted));
+                fits = held.transpose()?;
                 let apply = match greatest {
                     true => Aggregator::Max,
                     false => Aggregator::Min,
@@ -1604,7 +1620,7 @@ fn one_of_concept(
         Shape::Term(Term::Blank {
             kind: Some(Said::Type(word)),
         }) => (Some(word.value_type()), EngineTerm::<Any>::blank().into()),
-        is => (None, pattern(is)?),
+        is => (None, pattern(is, Sets::Parted)?),
     };
     let mut terms = Parameters::new();
     terms.insert("this".into(), of.into());
@@ -1856,27 +1872,73 @@ fn settled(pattern: Pattern) -> Pattern {
     }
 }
 
+/// What a set in a shape is.
+#[derive(Clone, Copy)]
+enum Sets {
+    /// One that is read: its parts say which members each takes.
+    Parted,
+    /// One that is written: the set of what its parts are.
+    Built,
+}
+
 /// `shape` as the engine takes a value apart by it or makes one of it. A
 /// record that says no rest is its entries alone, as a tuple is its items.
-fn pattern(shape: &Shape) -> Result<Pattern, LowerError> {
+fn pattern(shape: &Shape, sets: Sets) -> Result<Pattern, LowerError> {
+    pattern_in(shape, sets, false)
+}
+
+/// [`pattern`], of a shape that stands under a quasiquote where `quoted`: a
+/// member that may be absent is a list there, `(option ?0)` under its key.
+fn pattern_in(shape: &Shape, sets: Sets, quoted: bool) -> Result<Pattern, LowerError> {
+    let quoted = quoted || matches!(shape, Shape::List(_) | Shape::Set(_));
+    let pattern = |held: &Shape, sets| pattern_in(held, sets, quoted);
+    let member = |held: &Shape| match held {
+        Shape::List(items) if quoted => match (missing(items), &items.rest) {
+            (Some(term), None) => pattern(&Shape::Optional(Box::new(term.clone())), sets),
+            _ => pattern(held, sets),
+        },
+        held => pattern(held, sets),
+    };
+    let each = |held: &[Shape]| {
+        let held = held.iter().map(|held| pattern(held, sets));
+        held.collect::<Result<Vec<_>, _>>()
+    };
     let sequence = |items: &Items, make: fn(Vec<Pattern>) -> ListPattern| {
-        let first = items
-            .first
-            .iter()
-            .map(pattern)
-            .collect::<Result<Vec<_>, _>>()?;
-        let list = make(first);
-        Ok::<Pattern, LowerError>(
-            match &items.rest {
-                Some(run) => list.with_run(rest(run)?),
-                None => list,
+        // `...` before a part stands once at most ([`of_syntax`]), and what is
+        // after it are the last items.
+        let run = items.first.iter().enumerate();
+        let mut run = run.filter_map(|(at, held)| match held {
+            Shape::Spread(held) => Some((at, held)),
+            _ => None,
+        });
+        let list = match (run.next(), &items.rest) {
+            (Some((at, held)), _) => {
+                let list = make(each(&items.first[..at])?).with_each(pattern(held, sets)?);
+                match &items.first[at + 1..] {
+                    [] => list,
+                    after => list.with_after(each(after)?),
+                }
             }
-            .into(),
-        )
+            (None, Some(run)) => make(each(&items.first)?).with_run(rest(run)?),
+            (None, None) => make(each(&items.first)?),
+        };
+        Ok::<Pattern, LowerError>(list.into())
     };
     Ok(match shape {
         Shape::Term(term) => leaf(term)?.into(),
-        Shape::Set(_) => return of_syntax_alone(OfSyntax::Set, spelled_shape(shape)),
+        Shape::Set(parts) => {
+            let parts = parts.iter().map(|part| {
+                Ok(match part {
+                    Shape::Spread(held) => SetPart::run(pattern(held, sets)?),
+                    part => SetPart::one(pattern(part, sets)?),
+                })
+            });
+            let parts = parts.collect::<Result<Vec<_>, LowerError>>()?;
+            Pattern::Set(match sets {
+                Sets::Parted => SetPattern::new(parts)?,
+                Sets::Built => SetPattern::of(parts),
+            })
+        }
         Shape::Spread(_) => return of_syntax_alone(OfSyntax::Spread, spelled_shape(shape)),
         Shape::Record {
             entries,
@@ -1889,7 +1951,7 @@ fn pattern(shape: &Shape) -> Result<Pattern, LowerError> {
             let map = MapPattern::new(
                 entries
                     .iter()
-                    .map(|(key, held)| Ok((key.clone(), pattern(held)?)))
+                    .map(|(key, held)| Ok((key.clone(), member(held)?)))
                     .collect::<Result<Vec<_>, LowerError>>()?,
             )?;
             match run {
@@ -1914,6 +1976,17 @@ fn pattern(shape: &Shape) -> Result<Pattern, LowerError> {
             other => return misplaced(Place::Optional, other),
         },
     })
+}
+
+/// The variable or the blank of `items` where they are `(option ?0)`.
+fn missing(items: &Items) -> Option<&Shape> {
+    match items.first.as_slice() {
+        [
+            Shape::Term(Term::Constant(opens)),
+            held @ Shape::Term(Term::Variable { .. } | Term::Blank { .. }),
+        ] if word::word(opens) == Some(word::OPTION) => Some(held),
+        _ => None,
+    }
 }
 
 /// The kind of a member that is of `kind`, or of any type, or is not there.

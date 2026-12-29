@@ -419,25 +419,16 @@ fn it_says_where_the_type_of_a_part_goes() {
 /// as that, and not as malformed.
 #[dialog_common::test]
 fn it_says_that_a_part_cannot_be_said() {
-    for (is, has) in [
-        ("[?1 ... ?2 ?3]", "items after the rest"),
-        ("[?1 ... _ 3]", "items after the rest"),
-        ("[?1 ... [?2 ?3]]", "a pattern after `...`"),
-        ("[?1 ... {}]", "a pattern after `...`"),
-        ("[?1 ... 2]", "a pattern after `...`"),
-        ("#{... ?1}", "a pattern of a set"),
-    ] {
-        let refused = Definition::read(&reading(is));
-        assert!(
-            matches!(&refused, Err(ReadError::Unsaid { what, .. }) if *what == has),
-            "{is}: {refused:?}"
-        );
-    }
+    let refused = Definition::read(&reading("#{... ?1}"));
+    assert!(
+        matches!(&refused, Err(ReadError::Unsaid { what, .. }) if *what == "a pattern of a set"),
+        "{refused:?}"
+    );
     // What no release is to write is malformed there too.
     for (is, part) in [
         ("[... ?1 ...]", Part::Rest),
         ("`#{:a ... (f ?1)}", Part::Term),
-        ("[?1 ... ... ?2]", Part::Term),
+        ("[?1 ... ... ?2]", Part::Rest),
         ("`(?1 ... ?2 ...)", Part::Rest),
         ("[?1 ... ?2 ?]", Part::Term),
         ("[? ... ?1 ?2]", Part::Term),
@@ -453,7 +444,7 @@ fn it_says_that_a_part_cannot_be_said() {
     // What no release is to write is malformed there too.
     for (is, part) in [
         ("[... ?1 ...]", Part::Rest),
-        ("[?1 ... ... ?2]", Part::Term),
+        ("[?1 ... ... ?2]", Part::Rest),
         ("`(?1 ... ?2 ...)", Part::Rest),
         ("[?1 ... ?2 ?]", Part::Term),
         ("[? ... ?1 ?2]", Part::Term),
@@ -575,7 +566,7 @@ fn it_refuses_what_the_grammar_does_not_have() {
         ("(text ?1 ?2)", Part::Term),
         ("...", Part::Term),
         ("?", Part::Term),
-        ("[... ... ?1]", Part::Term),
+        ("[... ... ?1]", Part::Rest),
         ("[1 ...]", Part::Rest),
         ("`(1 ... )", Part::Rest),
         ("{... [?1]}", Part::Rest),
