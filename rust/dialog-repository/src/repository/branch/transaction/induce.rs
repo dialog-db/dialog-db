@@ -4375,8 +4375,15 @@ async fn undoes(
             Polarity::Assert => asserting(fact, *cardinality, *lens),
             Polarity::Retract => Instruction::Retract(fact),
         };
-        let held = held_by(view, &instruction, layer.as_ref()).await?;
-        // What is there already is not written, and leaves the match whole.
+        // What a read returns already is not written, and leaves the match
+        // whole. A value that stands beneath a later one is not that: written
+        // again it would take the later one's place.
+        let from = layer.clone().unwrap_or_else(memory_layer);
+        let from = match instruction {
+            Instruction::Retract(_) => layer.as_ref(),
+            _ => Some(&from),
+        };
+        let held = held_by(view, &instruction, from).await?;
         if !is_novel(&instruction, held.as_ref()) {
             continue;
         }

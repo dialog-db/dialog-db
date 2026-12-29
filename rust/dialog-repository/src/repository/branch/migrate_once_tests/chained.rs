@@ -26,6 +26,9 @@ const STORES: [(&str, &[u8], &str); 2] = [
     ),
 ];
 
+/// A space tonk v0.6.17 wrote and nothing opened since.
+const OLDER: &[u8] = include_bytes!("../transaction/fixtures/tonk-v0.6.17.json.zst");
+
 /// The rows of the concept of `fields`, each its values by their titles.
 async fn rows(
     store: &Store,
@@ -132,5 +135,70 @@ async fn it_migrates_a_space_two_releases_wrote_in_turn() -> Result<()> {
         all.push(("Epsilon 11 red", "open"));
         items(&store, &again, &all, &format!("{name}, saved")).await?;
     }
+    Ok(())
+}
+
+/// A space no release since tonk v0.6.17 opened, whose rules are in a format
+/// 0.5.0 wrote no more. It answers what 0.5.0 made of it, whose first read
+/// installed them anew, and they run for what is written then.
+#[dialog_common::test]
+async fn it_migrates_a_space_0_5_0_never_opened() -> Result<()> {
+    let store = Store::open(OLDER).await?;
+    let main = store.branch("main").await?;
+    assert!(main.needs_migration(&store.session).await?);
+    let migrated = main.migrate().perform(&store.session).await?;
+    let rules = &migrated.rules;
+    assert_eq!(rules.reinstalled.len(), 27, "{rules:?}");
+    assert!(rules.unmapped.is_empty(), "{rules:?}");
+    assert!(migrated.set_aside.is_empty(), "{:?}", migrated.set_aside);
+    main.refresh(&store.session).await?;
+    assert!(!main.needs_migration(&store.session).await?);
+
+    let title = ("title", "my.item/title", "text:");
+    let size = ("size", "my.item/size", "float:");
+    let label = ("label", "my.item/label", "text:");
+    let big = ("size-of", "my.big/size", "float:");
+    let loud = ("title", "my.loud/title", "text:");
+    let read = async |fields: &[(&str, &str, &str)]| {
+        let found = rows(&store, &main, fields).await?.into_iter();
+        let mut found: Vec<_> = found.map(|(_, said)| said).collect();
+        found.sort();
+        Ok::<_, anyhow::Error>(found)
+    };
+    assert_eq!(read(&[title]).await?, ["Alpha", "Beta", "Gamma"]);
+    let items = ["Alpha 4 red", "Beta 12.5 blue", "Gamma 40 blue"];
+    assert_eq!(read(&[title, size, label]).await?, items);
+    assert_eq!(read(&[big]).await?, ["12.5", "40"]);
+    assert_eq!(read(&[loud]).await?, ["Alpha"]);
+
+    let mut changes = Changes::new();
+    for (the, is) in [
+        ("my.item/title", text("Epsilon")),
+        ("my.item/size", Value::Float(11.0)),
+        ("my.item/label", text("red")),
+    ] {
+        changes.associate(the.parse()?, "id:epsilon".parse()?, is, Cardinality::One);
+    }
+    let written = main.transaction().assert(changes).commit().publish();
+    written.perform(&store.session).await?;
+    main.refresh(&store.session).await?;
+    assert_eq!(read(&[big]).await?, ["11", "12.5", "40"]);
+    assert_eq!(read(&[loud]).await?, ["Alpha"]);
+
+    // The rule of a command a person wrote then runs too.
+    let beta = rows(&store, &main, &[title]).await?;
+    let beta = beta.into_iter().find(|(_, title)| title == "Beta");
+    let (beta, _) = beta.expect("it is there");
+    let mut rename = Changes::new();
+    let command: Entity = "id:rename".parse()?;
+    let of = Value::Entity(beta);
+    for (the, is) in [("my.rename/item", of), ("my.rename/name", text("Renamed"))] {
+        rename.associate(the.parse()?, command.clone(), is, Cardinality::One);
+    }
+    let sent = main.transaction().dispatch(rename).commit().publish();
+    sent.perform(&store.session).await?;
+    main.refresh(&store.session).await?;
+    let titles = ["Alpha", "Epsilon", "Gamma", "Renamed"];
+    assert_eq!(read(&[title]).await?, titles);
     Ok(())
 }

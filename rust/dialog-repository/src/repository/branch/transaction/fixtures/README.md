@@ -599,6 +599,20 @@ keys were made for it alone.
 In the first store v0.9.5's own upgrade has put Alpha back to "open".
 `../../migrate_once_tests/chained.rs` migrates them.
 
+## `tonk-v0.6.17.json.zst`
+
+A space tonk v0.6.17 wrote and no later release opened, in the format above. Its
+27 rules, 24 of the application's library and 3 a person wrote, have a body with
+no `format` key and types named `Text` and `Entity`. v0.9.5 installed each anew
+at its first read. The names and items were made up for this. The space's key
+was not kept: the one here, and the peer beside it, are those of
+`tonk-v0.6.17-v0.9.5.json.zst`.
+
+It holds the items Alpha (4, red), Beta (12.5, blue) and Gamma (40, blue), and
+the rules `big-item` (derived, of an item over ten), `loud` (derived, of an item
+that is not big) and `rename` (an effect on a command). The same file of tests
+migrates it.
+
 ## `v0.5.0-shared-20.json.zst` and `v0.5.0-shared-1000.json.zst`
 
 The directory a space is shared in, as `v0.5.0` pushed to it
