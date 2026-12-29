@@ -2030,12 +2030,16 @@ async fn stored<E: Reader>(branch: &Branch, env: &E, the: &str) -> Result<Vec<(E
 /// Take what says which form each rule of `branch` came of, as of rules saved in
 /// Rust or by a release before.
 async fn forget_forms<E: Writer>(branch: &Branch, env: &E) -> Result<()> {
-    let mut gone = branch.transaction();
+    let mut forms = Vec::new();
     for (of, is) in stored(branch, env, FORM).await? {
         let the = FORM.parse()?;
-        gone = gone.retract(RuleFact { the, of, is });
+        forms.push(RuleFact { the, of, is });
     }
-    gone.commit().publish().perform(env).await?;
+    let forget = branch.transact(|transaction| {
+        let gone = (forms.iter().cloned()).fold(transaction, |gone, form| gone.retract(form));
+        async move { Ok::<_, CommitError>(gone) }
+    });
+    forget.perform(env).await?;
     branch.refresh(env).await?;
     assert!(stored(branch, env, FORM).await?.is_empty());
     Ok(())
@@ -3221,13 +3225,16 @@ async fn it_holds_no_form_of_a_rule_that_is_gone() -> Result<()> {
                 apply(&mut author, &branch, &gone, &env).await?;
             }
             if way == "in Rust" {
-                let transaction = branch.transaction();
-                let transaction = match &checked.steps()[0] {
-                    Step::Deduce(rule) => transaction.retract((**rule).clone()),
-                    Step::Induce(rule) => transaction.retract((**rule).clone()),
-                    step => bail!("no rule: {step:?}"),
-                };
-                transaction.commit().publish().perform(&env).await?;
+                let step = checked.steps()[0].clone();
+                let retracted = branch.transact(|transaction| {
+                    let transaction = match &step {
+                        Step::Deduce(rule) => transaction.retract((**rule).clone()),
+                        Step::Induce(rule) => transaction.retract((**rule).clone()),
+                        step => panic!("no rule: {step:?}"),
+                    };
+                    async move { Ok::<_, CommitError>(transaction) }
+                });
+                retracted.perform(&env).await?;
             }
             let left = stored(&branch, &env, FORM).await?;
             assert!(left.is_empty(), "{way}: {form}: {left:?}");
