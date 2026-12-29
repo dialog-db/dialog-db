@@ -114,7 +114,7 @@ use graph::{RuleEdit, RuleGraph, RulesAt};
 use dialog_query::rule::source::names_attr;
 pub(crate) use dialog_query::rule::statement::{
     derives_attr, dormant_attr, error_attr, head_entities, invalid_attr, on_attr, operator_attr,
-    quarantined_attr, reads_attr, source_attr,
+    quarantined_attr, reads_attr, source_attr, warning_attr,
 };
 
 /// What every `dialog.rule/*` attribute starts with.
