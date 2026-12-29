@@ -3516,6 +3516,25 @@ What this changes for you:
 
 Why: a plain `?nick` skipped whoever had none and did not say so.
 
+### A definition says the type a `coalesce` gives its value through
+
+[#2388](https://github.com/dialog-db/dialog-db/pull/2388), for [#1664](https://github.com/dialog-db/dialog-db/issues/1664).
+
+`({:source ?a :fallback ?b} coalesce (natural ?c))` drops a row whose value is no
+`natural`. The definition of such a rule says so now.
+
+What this changes for you:
+
+- `Definition::try_from(&rule)` gives two definitions for two rules that say
+  another type there, or none. It gave one for both.
+- `Definition::lower` takes the type back into the rule.
+
+Why: a rule is to be stored and named by its definition, and two rules that
+answer differently may not share one.
+
+Compatibility and migration: nothing stored changes, since no rule is named by
+its definition yet.
+
 ### Breaking: a rule concludes no case that its target does not list
 
 [#1932](https://github.com/dialog-db/dialog-db/pull/1932), for [#1257](https://github.com/dialog-db/dialog-db/issues/1257).
