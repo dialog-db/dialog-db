@@ -41,7 +41,7 @@ use dialog_query::source::{
     AsideEpoch, DerivesRelation, MissedCycle, PassedOver, SelectRules, SetAside, Settled, Unsettled,
 };
 use dialog_query::type_system::reads_concluded;
-use dialog_query::{DeductiveRule, Negation, Premise, Proposition, Selection, Type};
+use dialog_query::{DeductiveRule, Negation, Premise, Proposition, Selection};
 use dialog_search_tree::DialogSearchTreeError;
 use dialog_search_tree::{KeyRanges, Manifest};
 use futures_util::future::{join, join_all, try_join, try_join_all};
@@ -5174,7 +5174,7 @@ impl<'a> QueryEnv<'a> {
             .iter()
             .map(|(_, read)| read.the.to_string())
             .collect();
-        let declared: BTreeMap<String, Vec<Option<Type>>> =
+        let declared: BTreeMap<String, Vec<Option<dialog_query::Type>>> =
             try_join_all(named.into_iter().map(|the| async move {
                 let kinds = self.declared_types(&the).await?;
                 Ok::<_, EvaluationError>((the, kinds))
@@ -5196,7 +5196,10 @@ impl<'a> QueryEnv<'a> {
 
     /// The type of each declaration of `identifier` the primary holds, `None`
     /// for one of any value. One that does not decode counts for nothing.
-    async fn declared_types(&self, identifier: &str) -> Result<Vec<Option<Type>>, EvaluationError> {
+    async fn declared_types(
+        &self,
+        identifier: &str,
+    ) -> Result<Vec<Option<dialog_query::Type>>, EvaluationError> {
         let Some(primary) = self.sources.first() else {
             return Ok(Vec::new());
         };
