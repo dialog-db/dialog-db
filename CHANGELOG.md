@@ -978,6 +978,29 @@ peer could have written it, and the caller learns of the rest.
   with `RuleError::Older`, since their bodies are of a format this release
   does not read as it stands.
 
+### A scan costs less for the rows whose value is in their entry
+
+[#2286](https://github.com/dialog-db/dialog-db/pull/2286).
+
+A scan fetches the long values, which are in blocks of their own, for up to 16
+entries ahead of the row that is due. It made a future of every row for that,
+and an allocation, though most rows have nothing to fetch. It now does so for
+the rows it fetches for alone.
+
+What this changes for you:
+
+- A read of many short values takes fewer instructions: 11% fewer over a range
+  of numbers of several types, 4% fewer over a whole relation. It asks the
+  allocator for 38 to 87% fewer bytes. A lookup of one fact takes 2% fewer
+  instructions and 7% fewer bytes.
+- The rows, their order and the round trips are the same.
+
+Why: a scan with nothing to fetch paid for each row as if there were.
+
+#### Compatibility and migration
+
+Nothing stored or synced changes, and an embedder runs nothing.
+
 ### A join with a derived relation reads on while it waits for the rules
 
 [#2206](https://github.com/dialog-db/dialog-db/pull/2206), for [#2032](https://github.com/dialog-db/dialog-db/issues/2032).
