@@ -283,12 +283,56 @@
   (?site :site/branch ?branch :in :session)
   (?site :site/entity (option ?entity) :in :session))
 
-; GAP (#2107): `tree-explore`, `tree-open` and `tree-close` name their entities in
-; the event, and the page has no row for any of them, so no handler is here.
+; What the page may act on, a row each. The element draws in its shadow root, which
+; no handler of the page can stand on, so it sends its event from the hidden row of
+; the entity it means, and the entity is the row's and never the event's (#2107).
+; `tree-inspector/send.js` finds the row.
+
+; A root the page can explore: that of a branch, of an exploration, and the one the
+; path names.
+(concept :tree-row/root :the xyz.tonk.tree-row/root :as {:html any})
+(view/html (?root :tree-row/root [:i {:class "tree-root-row" :data-root ?root
+                                      :ontree-explore (:tree-inspector/explore! {:root ?root :time .detail.time})}])
+  (?root :tree-inspector/root true))
+(concept :tree-inspector/root :the xyz.tonk.tree-inspector/root :as boolean)
+(rule (deduce (?root :tree-inspector/root true)) (_ :branch/tree ?root :in :session))
+(rule (deduce (?root :tree-inspector/root true)) (?root :tree-inspector/started _ :in :session))
+(rule (deduce (?root :tree-inspector/root true)) (_ :site/entity ?root :in :session))
+
+; A node an exploration can open or close: its root, each node open in it, and what
+; those name, the children of an index and the spilled values of entries. A child is
+; named by the node that is open, so none is read for this.
+(concept :tree-inspector/names :the xyz.tonk.tree-inspector.exploration/names :as entity)
+(rule (deduce (?exploration :tree-inspector/names* ?exploration))
+  (?exploration :tree-inspector/started _ :in :session))
+(rule (deduce (?exploration :tree-inspector/names* ?node))
+  (?exploration :tree-inspector/open-node* ?node :in :session))
+(rule (deduce (?exploration :tree-inspector/names* ?node))
+  (?exploration :tree-inspector/open-node* ?parent :in :session)
+  (?parent tree-span {:node ?node}))
+(rule (deduce (?exploration :tree-inspector/names* ?node))
+  (?exploration :tree-inspector/open-node* ?parent :in :session)
+  (?parent tree-entry {:spill ?node}))
+
+; The page. The rows of nodes are of the exploration the path names, and there are
+; none where it names none. Ask it afresh, as today's page does, and do not keep it
+; live, until #2217 is in: a kept read of the tree costs the square of its rows
+; (#2172).
 (concept :tree-console/ui :the xyz.tonk.tree-console/ui :as {:html any})
 (view/html (?site :tree-console/ui ?page)
   (?site :tree-inspector/console {:branch ?branch :entity (option ?selected)})
-  (?page = [:tree-inspector {:branch ?branch :selected (option ?selected)}]))
+  (?root :tree-row/root {:html ?roots})
+  (?site :tree-console/node* {:exploration ?exploration :node ?node})
+  (?page = [:tree-inspector {:branch ?branch :selected (option ?selected)}
+             [:div {:hidden true} ... (distinct ?roots)]
+             [:div {:hidden true}
+               ... (distinct [:i {:class "tree-node-row" :data-exploration ?exploration :data-node ?node
+                                  :ontree-open (:tree-inspector/open! {:exploration ?exploration :node ?node :time .detail.time})
+                                  :ontree-close (:tree-inspector/close! {:exploration ?exploration :node ?node :time .detail.time})}])]]))
+(concept :tree-console/node :the xyz.tonk.tree-console/node :as {:exploration entity :node entity})
+(rule (deduce (?site :tree-console/node* {:exploration ?exploration :node ?node}))
+  (?site :site/entity ?exploration :in :session)
+  (?exploration :tree-inspector/names* ?node))
 
 (assert (tonk:tree-inspector/route :route/path "/console/tree" :route/concept :xyz.tonk.tree-inspector/console))
 (assert (tonk:tree-inspector/route/exploration

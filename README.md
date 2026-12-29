@@ -6,8 +6,9 @@ Work for #2085, not for landing. The source is tonk's
 - `library/`: the port. The three files are checked and applied as one document,
   `core.clj` first.
   `views.clj` is read after them. Each of the others is read after `core.clj`
-  alone. `"@include ./x/y.js"` is the text of that file of tonk's library, put in
-  by `compare/embed.py FILE.clj DIR`. `table.clj` and `notebook.clj` are
+  alone. `"@include ./x/y.js"` is the text of that file, put in by
+  `compare/embed.py FILE.clj library TONKS_LIBRARY`: this directory's where it
+  has one, tonk's otherwise. `table.clj` and `notebook.clj` are
   `rust/dialog-notation/tests/fixtures/` with tonk's own names.
 - `facts/`: programs over it. `+` writes, `>` prints rows, `live` keeps a select.
 - `one.py`: puts the library and a file of facts into one script for `probe.rs`.
@@ -18,6 +19,11 @@ Work for #2085, not for landing. The source is tonk's
   and dev-dependencies it names.
 - `log.rs`: another example, the command log with providers
   (`--example log -- FILE`, the library as one line).
+- `channel.rs`: another example, the command log of the port beside the YAML's
+  on one branch, and what each concept of the channel holds in the turn, copied
+  into the session by a rule on each side. `compare/channel.py YAML OUT.json
+  OUT.clj` writes what it reads (`--example channel -- library/core.clj OUT.json
+  OUT.clj`).
 - `presence.rs`: another example, `space/presence` over two replicas
   (`--example presence -- 12 40`).
 
@@ -69,6 +75,25 @@ text (`compare/embed.py`).
 `compare/draftp.py` and `handp.py` drafted the first, `viewp.py` the views and
 `elemp.py` the elements; `cmpp.py`, `cmpp2.py` and `drawp.py` compare rows and
 pages with tonk's own CLI. They are how this was made, not a converter to keep.
+
+## Where the files go in tonk
+
+All of `library/` goes to `rust/tonk-core/assets/library/`, each file under the
+same path, the `.clj` files in place of the `.yaml` of the same name. Trunk copies
+that directory whole and serves it at `/library/`.
+
+- **Styles.** No view carries one. `views.css` and `profile-views.css` are linked in
+  `rust/tonk-ui/index.html` after `gooey/tonk-look.css`, with
+  `data-tonk-guest-css` as the others there have, so that a space's page gets them
+  too (`tonk-portal/src/bridge.rs`). `gooey/in-browser/hub.css`, which the page
+  does not link today, goes before `profile-views.css`; the two INCLUDE lines in
+  that file stand for these two and go.
+- **Elements.** They stay facts of the library, `tonk:element/…`, their texts put
+  in from `core/`, `profile/`, `tree-inspector/` and the rest as the library is
+  loaded, which is what `!include/text` does in the YAML.
+- **Two scripts differ from tonk's**: `tree-inspector/send.js` and
+  `version-control/detail.js` send their events from the row of the entity they
+  mean (#2107). `compare/browser/rows.cjs TONKS_LIBRARY` runs both in a browser.
 
 ## The languages
 

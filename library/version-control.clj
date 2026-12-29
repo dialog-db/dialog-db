@@ -87,10 +87,10 @@
 
 ; The rows <vc-history> reads, each an empty element whose attributes are one
 ; row.
-; GAP (#2107): the YAML's handlers stand on <vc-history> and read the revision
-; or the comment off the event. An entity comes from a view's premises, so each
-; stands on the row of its entity, and `detail.js` has to send its event from
-; that row.
+; CHANGED (#2107): the YAML's handlers stand on <vc-history> and read the revision
+; or the comment off the event. An entity comes from the row a handler stands on,
+; so each stands on the row of its entity, and `version-control/detail.js` sends
+; its event from that row.
 (concept :vc-row/revision :the xyz.tonk.vc-row/revision :as {:html any})
 (view/html (?this :vc-row/revision ?row)
   (?this :version-control/revision {:issuer ?issuer :authority ?authority :edition ?edition})
