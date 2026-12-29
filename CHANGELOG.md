@@ -14,6 +14,64 @@ says how to cut a release.
 
 ## Unreleased
 
+### Breaking: a list or a record a rule builds reads alike on every device
+
+For [#2314](https://github.com/dialog-db/dialog-db/issues/2314),
+[#2337](https://github.com/dialog-db/dialog-db/issues/2337) and
+[#2278](https://github.com/dialog-db/dialog-db/issues/2278).
+
+```clj
+(assert (s:1 :shop/items "Tea"))
+
+(rule (deduce (?shop :shop/items [... (distinct ?name)]))
+  (?shop :shop/name _) (?item :item/shop ?shop) (?item :item/name ?name))
+
+(select (s:1 :shop/items ?items))
+```
+
+The program that wrote the rule read the list, and every other one the later of
+the two, `"Tea"`. Both now read the later, and `:shop/items*` gives both, as
+where a rule counts or takes the least.
+
+What this changes for you:
+
+- A select of a list or a record that a rule of the program builds compiles to
+  `Step::Query`, and is answered and kept (`Live::standing`) as any other select
+  is. `Step::Subscribed` is a select of a page, `{:html …}`. A value of another
+  kind, `{:tui …}` too, is a record.
+- `Subscription::edits(&analyzer, &checked)` gives the subscription such a select
+  had, for a program that keeps a list or a record a row at a time with
+  `Live::watch`. It says what the rule alone concludes.
+- The members of such a record come by name, `{:lists […] :name "Home"}`, not in
+  the order the rule writes them.
+- A select that names some members, `{:name ?n}`, is answered with the whole
+  record, as a select of any other record is. The program that wrote the rule
+  answered with the members named.
+- A rule collects what another rule collected, `[... (distinct ?v)]` or
+  `(count ?v)` of a list, whoever wrote either. The program that knew the first
+  rule refused the second, or answered it from the first one's rows.
+- A rule of a list or a record may ask for a part of another rule's list,
+  `[?first ... _]`, for a member its value doesn't have, or in a layer it isn't in,
+  and finds nothing in the last two. The program that knew the first rule refused
+  these.
+- A select of such a value with `_` for its entity is refused, as of any other:
+  write a variable, `(select (?all :todo/total {:n ?n}))`.
+- A value that is not a number is left out of a list or a set, as every other
+  program did, and no longer empties the set where the engine reads it.
+- An `assert` under the name of such a rule, by a program that knows the rule, is
+  still refused.
+- The first select of such a value by the program that wrote the rule, on a replica
+  that holds nothing, takes the round trips it took: the program asks for the
+  rules and the facts they read together. It makes more requests, 8 where it made
+  3 in the case measured.
+
+Why: what a program knew of a rule decided what the same facts and rules answered.
+
+#### Compatibility and migration
+
+- Nothing is stored differently and nothing is rewritten. An older build reads
+  what this one stores, and answers as it did for the rules it knows.
+
 ### A rule that adds to a number it reads gets a warning
 
 [#2377](https://github.com/dialog-db/dialog-db/pull/2377), for [#2184](https://github.com/dialog-db/dialog-db/issues/2184).
