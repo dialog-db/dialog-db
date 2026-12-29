@@ -4601,11 +4601,10 @@ mod tests {
             .collect()
     }
 
-    /// Where the entries of a keyed collection are on a cycle and a rule of it
-    /// asks one of them what no row keeps, the last installed of the cycle goes,
-    /// and no other: whether the cycle is by the
-    /// two entries or by the whole collection. The report names the rule that
-    /// asks.
+    /// Where a rule of a keyed collection is on a cycle of its entries and asks
+    /// one of them what no row keeps, the last installed of the cycle goes, and
+    /// no other. The report names the rule that asks. One that asks from beside
+    /// the cycle is of no cycle, and all of them stay.
     #[dialog_common::test]
     fn it_sets_aside_the_last_installed_of_a_rule_that_asks_an_entry_and_its_cycle() {
         let base = concluding(text("x"), vec![fact("base/item", "list", var("item"))]);
@@ -4617,10 +4616,12 @@ mod tests {
             beside["where"]["cause"] = var("cause");
             vec![read, beside]
         };
-        // By the whole collection `x` reads itself, whatever derives `y`.
+        // By the two entries the rule that asks is of no cycle, and stays. By the
+        // whole collection `x` reads itself, whatever derives `y`, and the entry
+        // of the rule that asks.
         for (back, needs) in [
-            (entry(text("y")), &[1usize, 2, 3][..]),
-            (entry(var("any")), &[2, 3][..]),
+            (entry(text("y")), &[][..]),
+            (entry(var("any")), &[2usize, 3][..]),
         ] {
             let back = concluding(text("x"), vec![back]);
             for (what, asks) in [
@@ -4639,8 +4640,11 @@ mod tests {
                         order.iter().map(|at| rules[*at].clone()).collect();
                     let analysis = analysed(&program).expect("they stand");
                     let aside = analysis.quarantined();
-                    let last = order.iter().rfind(|at| needs.contains(at));
-                    let last = rules[*last.expect("one of them")];
+                    let Some(last) = order.iter().rfind(|at| needs.contains(at)) else {
+                        assert!(aside.is_empty(), "{what}, {order:?}: {aside:?}");
+                        continue;
+                    };
+                    let last = rules[*last];
                     let asked_by = match last.this() == asks.this() {
                         true => vec![],
                         false => vec![asks.this()],

@@ -37,7 +37,9 @@ What this changes for you:
 - A rule on other keys of a collection is no longer set aside for a loop it is
   not on: one that concludes the entry at `"c"` unless a fact read of the entry
   at `"b"`, beside a rule that reads the entry at `"a"` into itself. Nor is one
-  that asks whether an entry is deduced where no rule deduces it.
+  that asks whether an entry is deduced where no rule deduces it, or that asks
+  this of an entry on a loop it is not on itself. The commit that adds such a
+  rule was refused, and is accepted.
 - A rule that decides on one entry to conclude another, on a loop of the two,
   is now set aside and reported in `dialog.rule/quarantined`, as the same rule
   between two relations is. It was taken for a rule that rewrites the entry it
@@ -47,6 +49,9 @@ What this changes for you:
   picks the greatest. It gave one of them, not always the greatest (#2300).
 - A rule that reads an entry on a loop and binds the layer it is in,
   `(?p :k/s {"a" ?t} :in ?l)`, answers with every layer that holds it.
+- A cold read of what several rules conclude, or of a loop, takes fewer round
+  trips: what the rules read first is asked for at once, and not by one rule
+  after the other.
 - `fixpoint::Continuation::new` takes an `Arc<Mutex<Retained>>`, the tables of
   every loop a standing query rests on, where it took the one table.
 - A rule that reads and concludes an entry at a variable key, `{?k ?v}`, is still

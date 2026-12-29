@@ -2,6 +2,8 @@
 pub mod adornment;
 /// Affected-entity discovery for incremental maintenance.
 pub mod affected;
+/// What the rules of a program read first, asked for at once.
+mod ahead;
 /// Dispatch of a read with its entity bound to the rules that can match.
 mod dispatch;
 pub(crate) mod exit;
@@ -57,7 +59,10 @@ use crate::{
     Term, try_stream,
 };
 use dialog_capability::Provider;
-use dialog_corpus::{Holding, LayerId, Lookahead, encode_value_owned};
+use dialog_corpus::selector::Constrained;
+use dialog_corpus::{
+    Holding, LayerId, Lookahead, Preload, PreloadRequest, Selector, encode_value_owned,
+};
 use exit::{Exit, Exiting};
 use futures_util::future::{Either, try_join};
 use futures_util::{Stream, StreamExt, TryStreamExt, stream};
@@ -1469,6 +1474,51 @@ impl ConceptQuery {
         analysis.yielded(&self.predicate, Some(&key)) != Yielded::TopDown
     }
 
+    /// A read of all this one's relation holds, its values through `lens`.
+    fn every_entry(&self, lens: Option<&Kind>) -> Option<ConceptQuery> {
+        let (name, _) = self.predicate.attribute_field()?;
+        let mut terms = Parameters::new();
+        for operand in ["this", entry_key()]
+            .into_iter()
+            .chain(layer_slot(&self.predicate))
+        {
+            terms.insert(operand.to_string(), Term::var(operand.to_string()));
+        }
+        let value = match lens {
+            Some(kind) => Term::typed_var(name.to_string(), kind.clone()),
+            None => Term::var(name.to_string()),
+        };
+        terms.insert(name.to_string(), value);
+        Some(ConceptQuery {
+            predicate: self.predicate.clone(),
+            terms,
+        })
+    }
+
+    /// Asks for what [`read_off`](Self::read_off) by `rules` reads first, for
+    /// a read that waits for something else before it.
+    async fn ask_off<'a, Env>(
+        &self,
+        rules: &ConceptRules,
+        lens: Option<&Kind>,
+        env: &'a Env,
+    ) -> Result<(), EvaluationError>
+    where
+        Env: crate::Scope<'a>,
+    {
+        let Some(entries) = self.every_entry(lens) else {
+            return Ok(());
+        };
+        if !fetches(env).await {
+            return Ok(());
+        }
+        let plan = rules.plan(&entries.seeds(true), &Match::new());
+        // What is stored is read by the cycles too.
+        let concluding = plan.conjunctions().into_iter();
+        let concluding = concluding.skip(usize::from(rules.plans_implicit()));
+        ahead::ask_first(concluding.cloned().collect(), env).await
+    }
+
     /// Every entry this read reads by `rules` as a relation off every cycle
     /// is read ([`relation`](Self::relation)), its values through `lens`. A
     /// `ranking` picks among the candidates of each.
@@ -1483,7 +1533,7 @@ impl ConceptQuery {
     where
         Env: crate::Scope<'a>,
     {
-        let Some((name, _)) = self.predicate.attribute_field() else {
+        let Some(entries) = self.every_entry(lens) else {
             return Ok(Vec::new());
         };
         let mut reduced = Vec::new();
@@ -1491,22 +1541,6 @@ impl ConceptQuery {
             let own = ptr::eq(rule, rules.implicit());
             reduced.push(reduce_rows(&rules, rule, &Parameters::new(), env, descent, own).await?);
         }
-        let mut terms = Parameters::new();
-        for operand in ["this", entry_key()]
-            .into_iter()
-            .chain(layer_slot(&self.predicate))
-        {
-            terms.insert(operand.to_string(), Term::var(operand.to_string()));
-        }
-        let value = match lens {
-            Some(kind) => Term::typed_var(name.to_string(), kind.clone()),
-            None => Term::var(name.to_string()),
-        };
-        terms.insert(name.to_string(), value);
-        let entries = ConceptQuery {
-            predicate: self.predicate.clone(),
-            terms,
-        };
         // Each keeps the number it holds, which one written out is met by,
         // unless the caller's own type is what reads it.
         let declared = lens.is_none() || lens == declared(&self.predicate).as_ref();
@@ -1890,32 +1924,33 @@ impl ConceptQuery {
     /// the first of them remembers. `entity` and `key` are those the caller
     /// asks for, if any. Each is filled in where it stands, as this runs once
     /// for every row of the caller.
+    ///
+    /// Those whose first read was asked for ([`ask_ahead`](Self::ask_ahead)),
+    /// as `asked` says of each, are read last: what they wait for comes while
+    /// the others are read.
     async fn read_alternatives<'a, Env>(
         &self,
         alternatives: &mut [Read<'_>],
+        asked: &[bool],
         input: &Match,
-        entity: Option<&Value>,
-        key: Option<&Value>,
+        (entity, key): (Option<&Value>, Option<&Value>),
         env: &'a Env,
         descent: &Descent<'a>,
     ) -> Result<(), EvaluationError>
     where
         Env: crate::Scope<'a>,
     {
-        for (_, conjunction, found) in alternatives {
+        let last = |at: &usize| asked.get(*at).copied().unwrap_or(false);
+        let every = 0..alternatives.len();
+        for at in (every.clone().filter(|at| !last(at))).chain(every.filter(last)) {
+            let (_, conjunction, found) = &mut alternatives[at];
             *found = match conjunction.steps.as_slice() {
-                [Plan::Recall(_, recall)] => match (&recall.key, key) {
-                    (Some(Term::Constant(concluded)), Some(asked))
-                        if !concluded.same_number(asked) =>
-                    {
-                        Alternative::Passed
-                    }
-                    _ => Alternative::Recalled(
-                        recall
-                            .rows_for_within(recall.seeded(entity), env, descent)
-                            .await?,
-                    ),
-                },
+                [Plan::Recall(_, recall)] if recall.concludes_another(key) => Alternative::Passed,
+                [Plan::Recall(_, recall)] => Alternative::Recalled(
+                    recall
+                        .rows_for_within(recall.seeded(entity), env, descent)
+                        .await?,
+                ),
                 _ => {
                     // Seeded with the caller's entity only: its value is
                     // tested after the election.
@@ -1933,6 +1968,101 @@ impl ConceptQuery {
             };
         }
         Ok(())
+    }
+
+    /// Asks at once for what `alternatives` read that `input` alone tells: what
+    /// the first step of each reads, and each step that reads one entity. Read
+    /// one after the other, each would else wait for that by itself, and one
+    /// that nothing can be asked for, as the table of a cycle, after them.
+    ///
+    /// Returns of each whether its first read was asked for, and `None` where
+    /// `env` refuses it, as one that fetches nothing does. Every alternative is
+    /// read to its end, so nothing is asked for in vain but where a step before
+    /// it finds nothing.
+    async fn ask_ahead<'a, Env>(
+        &self,
+        alternatives: &[Read<'_>],
+        input: &Match,
+        (entity, key): (Option<&Value>, Option<&Value>),
+        env: &'a Env,
+    ) -> Result<Option<Vec<bool>>, EvaluationError>
+    where
+        Env: crate::Scope<'a>,
+    {
+        let outlook = Provider::<Lookahead>::execute(env, Holding::default()).await;
+        let Some(likelihood) = outlook.likelihood else {
+            return Ok(Some(Vec::new()));
+        };
+        let mut asked = vec![false; alternatives.len()];
+        for ((_, conjunction, _), asked) in alternatives.iter().zip(&mut asked) {
+            // The body, and the row it is evaluated from, as
+            // `read_alternatives` does.
+            let (steps, row) = match conjunction.steps.as_slice() {
+                [Plan::Recall(_, recall)] => {
+                    let of = recall.seeded(entity);
+                    if recall.concludes_another(key) || recall.remembered(of, env).is_some() {
+                        continue;
+                    }
+                    (recall.body.steps.as_slice(), recall.seed(of)?)
+                }
+                steps => {
+                    let row = extract_parameters(input, &self.seeds(true))
+                        .map_err(|e| EvaluationError::Store(e.to_string()))?;
+                    (steps, row)
+                }
+            };
+            for (nth, step) in steps.iter().enumerate() {
+                let selector = match step {
+                    Plan::Scan(_, scan) => scan.resolved_selector(&row).ok(),
+                    Plan::Concept(_, query) => query.lookup(&row),
+                    _ => None,
+                };
+                let Some(selector) = selector.filter(|asks| nth == 0 || asks.entity().is_some())
+                else {
+                    continue;
+                };
+                let request = PreloadRequest {
+                    selector,
+                    likelihood,
+                };
+                if !Provider::<Preload>::execute(env, request).await {
+                    return Ok(None);
+                }
+                *asked |= nth == 0;
+            }
+        }
+        Ok(Some(asked))
+    }
+
+    /// What this query reads of the stored facts given what `row` binds, where
+    /// it reads one relation, in whichever layer: the facts of the entity, or
+    /// all of them. `None` where it finds them by their value.
+    fn lookup(&self, row: &Match) -> Option<Selector<Constrained>> {
+        let (name, field) = self.predicate.attribute_field()?;
+        let The::Relation(the) = field.the() else {
+            return None;
+        };
+        if !self.layer_free() {
+            return None;
+        }
+        let bound = |operand: &str| {
+            let term = self.terms.get(operand)?;
+            term.as_constant()
+                .or_else(|| row.value_of(term.name()?))
+                .cloned()
+        };
+        let relation = Selector::new().the(CorpusRelation::from(the.clone()));
+        match bound("this") {
+            Some(Value::Entity(of)) => Some(relation.of(of)),
+            Some(_) => None,
+            None => {
+                let value = self.terms.get(name);
+                let ranged = value
+                    .and_then(Term::kind)
+                    .is_some_and(|kind| kind.refinement().is_some());
+                (!ranged && bound(name).is_none()).then_some(relation)
+            }
+        }
     }
 
     /// Evaluate an attribute concept some rule derives. Per input row,
@@ -1968,6 +2098,9 @@ impl ConceptQuery {
             let first = first?;
             // The plan of the rules, made when an input first reads them.
             let mut stored: Option<Arc<Disjunction>> = None;
+            // Whether what the rules read is asked for ahead: until the env
+            // refuses it.
+            let mut asks_ahead = true;
             // What a read of an entity's guard attributes learned of the
             // rules, kept for the next input (see [`dispatch`]).
             let mut derived = dispatch::Derived::default();
@@ -2128,12 +2261,18 @@ impl ConceptQuery {
                 // What is stored is read beside what the rules conclude: both
                 // are read whichever holds the winner, and over a tree this
                 // replica holds in part each may be round trips away.
-                let (entity_asked, key_asked) = (entity.as_ref(), asked_key.as_ref());
+                let of = (entity.as_ref(), asked_key.as_ref());
                 let stored_ones = alternatives.partition_point(|(head, ..)| head.is_none());
                 let (scans, concluding) = alternatives.split_at_mut(stored_ones);
+                let ahead = match asks_ahead && concluding.len() > 1 {
+                    true => app.ask_ahead(concluding, &input, of, env).await?,
+                    false => Some(Vec::new()),
+                };
+                asks_ahead &= ahead.is_some();
+                let ahead = ahead.unwrap_or_default();
                 try_join(
-                    app.read_alternatives(scans, &input, entity_asked, key_asked, env, &descent),
-                    app.read_alternatives(concluding, &input, entity_asked, key_asked, env, &descent),
+                    app.read_alternatives(scans, &[], &input, of, env, &descent),
+                    app.read_alternatives(concluding, &ahead, &input, of, env, &descent),
                 )
                 .await?;
                 let mut candidates: Vec<Candidate> = Vec::new();

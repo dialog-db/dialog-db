@@ -211,6 +211,12 @@ impl Exit {
         // has its rows kept has none.
         let typed = matches!(&reading, Exiting::Elected { lens: Some(_), .. });
         let whole = rules.continuation().is_none() || typed || descent.keeps();
+        // The rules of the entries no cycle yields are read after the cycles,
+        // and what they read is asked for before.
+        let beside = query.beside_cycles(rules);
+        if let Some(rest) = &beside {
+            Box::pin(query.ask_off(rest, reading.lens(), env)).await?;
+        }
         let rows = Box::pin(query.cycles(rules, whole, env, descent)).await?;
         // The cycle holds the newest stored value of a cell, whatever its
         // type, and not the one the caller's type elects.
@@ -229,7 +235,7 @@ impl Exit {
             _ => rows,
         };
         let mut rows = reading.take(rows, concept)?;
-        if let Some(rest) = query.beside_cycles(rules) {
+        if let Some(rest) = beside {
             let (lens, ranking) = (reading.lens(), reading.ranking());
             let read = query.read_off(rest, lens, ranking, env, descent);
             let mut rest = Box::pin(read).await?;

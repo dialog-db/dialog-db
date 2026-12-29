@@ -372,6 +372,56 @@ async fn it_reads_definitions_beside_their_claims() -> Result<()> {
     Ok(())
 }
 
+/// What the rules of an entry read is asked for at once: more of them wait
+/// for no more trips, and a loop beside them starts with them, not after.
+#[tokio::test(start_paused = true)]
+async fn it_asks_at_once_for_what_the_rules_of_an_entry_read() -> Result<()> {
+    let _alone = simulation::counting().await;
+    let concluding = |of: usize| {
+        (0..of).fold(String::new(), |mut rules, at| {
+            let _ = writeln!(
+                rules,
+                "(rule (deduce (?t :e/s {{\"d\" ?x}})) (?t :k{}/v ?x))",
+                relation(at, 8)
+            );
+            rules
+        })
+    };
+    let claimed =
+        "(concept :e/s :the app.es :as {text text}) (concept :e/up :the app.e/up :as entity)";
+    // What `costs_over` stores is checked by itself, and `asked` knows these.
+    let held = claims();
+    let looped = "(rule (deduce (?t :e/s {\"a\" ?x})) (?t :e/up ?u) (?u :e/s {\"a\" ?x}))
+        (rule (deduce (?t :e/s {\"a\" ?x})) (?t :k399/v ?x))
+        (rule (deduce (?t :e/s {\"d\" ?x})) (?t :e/s {\"a\" ?x}))";
+    let asked = "(select (?t :e/s* {\"d\" ?x}))";
+    let mut dearer = Vec::new();
+    for layers in [1, 3] {
+        for (beside, of) in [("", 1), (looped, 0)] {
+            let mut trips = Vec::new();
+            for rules in [of, 5] {
+                let stored = format!("{claimed} {held} {beside} {}", concluding(rules));
+                let text = format!("{claimed} {asked}");
+                let costs = costs_over(&stored, &[(text.as_str(), 0..0)], layers).await?;
+                let rows = costs[0].answers.iter().flatten().count();
+                // Seen with `--nocapture`.
+                println!(
+                    "{layers} layers, {rules} rules: {} trips, {rows} rows",
+                    costs[0].trips
+                );
+                let read = rules + usize::from(!beside.is_empty());
+                assert!(rows >= read * FACTS, "{rows} rows of {read} relations");
+                trips.push(costs[0].trips);
+            }
+            if trips[1] > trips[0] + 1 {
+                dearer.push((layers, beside.is_empty(), trips));
+            }
+        }
+    }
+    assert!(dearer.is_empty(), "{dearer:?}");
+    Ok(())
+}
+
 /// A page of lists that share nothing waits for the trips of the slowest
 /// of them, each on a page of its own.
 #[tokio::test(start_paused = true)]

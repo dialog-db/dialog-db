@@ -51,6 +51,7 @@
 //! afterwards.
 
 use super::affected::{MovedRead, moved_reads, relations_read};
+use super::ahead::ask_first;
 use super::growth::{
     Body, Counting, Finds, Growing, Limit, Made, Read, Site, Step, Weight, growing, is_outgrown,
     opened, outgrown,
@@ -3312,31 +3313,38 @@ where
     // reducing rule *with* an in-component occurrence never reaches
     // evaluation: that occurrence is an aggregating edge inside its
     // own component, rejected by [`ProgramAnalysis::check`].)
+    let mut seeds = Vec::new();
     for member in members.values() {
         for split in &member.rules {
-            if !split.occurrences.is_empty() {
-                continue;
+            if split.occurrences.is_empty() {
+                let plan = split.reading(split.rule.plan(&Environment::new()));
+                seeds.push((member, split, plan));
             }
-            let plan = split.reading(split.rule.plan(&Environment::new()));
-            let body = plan.evaluate_within(Match::eager().seed(), env, descent.clone());
-            let results: Vec<Match> = match split.rule.reducer() {
-                Some(reducer) if split.stored => {
-                    reducer
-                        .fold_held(body, declared(&member.descriptor))
-                        .await?
-                }
-                Some(reducer) => reducer.fold(body).await?,
-                None => body.try_collect().await?,
+        }
+    }
+    if seeds.len() > 1 {
+        let bodies = seeds.iter().map(|(.., plan)| plan.clone()).collect();
+        Box::pin(ask_first(bodies, env)).await?;
+    }
+    for (member, split, plan) in seeds {
+        let body = plan.evaluate_within(Match::eager().seed(), env, descent.clone());
+        let results: Vec<Match> = match split.rule.reducer() {
+            Some(reducer) if split.stored => {
+                reducer
+                    .fold_held(body, declared(&member.descriptor))
+                    .await?
+            }
+            Some(reducer) => reducer.fold(body).await?,
+            None => body.try_collect().await?,
+        };
+        for matched in results {
+            let Some(found) = split.found(&matched) else {
+                continue;
             };
-            for matched in results {
-                let Some(found) = split.found(&matched) else {
-                    continue;
-                };
-                let answer = seed_answer(&member.descriptor, &member.operands, &matched);
-                if let Some(mut answer) = answer {
-                    answer.found = found;
-                    table.give(&ProgramAnalysis::node(&member.descriptor), answer);
-                }
+            let answer = seed_answer(&member.descriptor, &member.operands, &matched);
+            if let Some(mut answer) = answer {
+                answer.found = found;
+                table.give(&ProgramAnalysis::node(&member.descriptor), answer);
             }
         }
     }

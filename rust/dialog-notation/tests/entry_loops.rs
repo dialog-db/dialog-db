@@ -489,7 +489,9 @@ async fn it_reads_the_entries_beside_a_loop_by_the_layer_of_each_read() -> Resul
     let every = "(?q :k/s* {?j ?w} :in ?l)";
     let stored = "(?q :k/s* {?j ?w} :in memory:)";
     let held = "(?p :k/s* {?k ?v} :in :session)";
-    notebook.submit("(concept :r/two :the app.r/two :as any)").await?;
+    notebook
+        .submit("(concept :r/two :the app.r/two :as any)")
+        .await?;
     for (nth, (one, other, rows)) in [
         (kept, session, 3),
         (held, stored, 3),
@@ -507,6 +509,51 @@ async fn it_reads_the_entries_beside_a_loop_by_the_layer_of_each_read() -> Resul
             .await?;
         let (found, _) = notebook.submit(&format!("(select {deduce})")).await?;
         assert_eq!(found.len(), rows, "{one} {other}: {found:?}");
+    }
+    Ok(())
+}
+
+/// A rule beside a loop of two entries asks of one whether it was deduced, and
+/// is answered as the same rule between relations is: it is not of the loop,
+/// whose rows do not keep that.
+#[dialog_common::test]
+async fn it_answers_an_entry_that_asks_a_loop_beside_it_what_was_deduced() -> Result<()> {
+    const ASKS: &str = "(rule (deduce (?p @c ?t)) (_ claim-many {:the :app.@a :of ?p :is (text ?t) :deduced true}))";
+    const LOOP: &str = "(rule (deduce (?p @a ?t)) (?p :r/from ?t))
+         (rule (deduce (?p @b ?t)) (?p @a ?t)) (rule (deduce (?p @a ?t)) (?p @b ?t))";
+    let program = Program {
+        star: "*",
+        forms: &[],
+    };
+    for (first, last) in [(ASKS, LOOP), (LOOP, ASKS)] {
+        for (spelling, domain) in [(Spelling::Entries, "ks"), (Spelling::Relations, "n")] {
+            let mut notebook = Notebook::open().await?;
+            let facts = "(assert (p:1 :r/from \"derived\")) (assert (p:2 @a \"stored\"))";
+            for form in [&Program::claims(spelling), facts, first, last] {
+                let form = form.replace(":app.@", &format!(":app.{domain}/"));
+                let (_, said) = notebook.submit(&program.spelled(spelling, &form)).await?;
+                ensure!(said.is_empty(), "{form}, {spelling:?}: {said:?}");
+            }
+            for (select, answer) in [
+                (
+                    "(select (?p @a ?t))",
+                    ["p:1 derived", "p:2 stored"].as_slice(),
+                ),
+                ("(select (?p @c ?t))", &["p:1 derived"]),
+            ] {
+                let rows = notebook.submit(&program.spelled(spelling, select)).await?.0;
+                let rows: BTreeSet<String> = rows
+                    .iter()
+                    .map(|row| {
+                        let who = row.split([' ', '(']).find(|word| word.starts_with("p:"));
+                        let value = texts(row).pop().unwrap_or_default();
+                        format!("{} {value}", who.unwrap_or_default())
+                    })
+                    .collect();
+                let answer: BTreeSet<String> = answer.iter().map(ToString::to_string).collect();
+                assert_eq!(rows, answer, "{select}, {spelling:?}");
+            }
+        }
     }
     Ok(())
 }
