@@ -68,6 +68,7 @@
 13 SURVIVED 34 tests that reach it
 14 SURVIVED 167 tests that reach it
 15 SURVIVED 160 tests that reach it
+16 WHOLE test result: ok. 3038 passed; 0 failed; 0 ignored; 0 measured; 25 filtered out; finished in 1795.74s test result: ok. 3038 passed; 0 failed; 0 ignored; 0 measured; 25 filtered out; finished in 1795.74s
 18 SURVIVED 37 tests that reach it
 19 SURVIVED 20 tests that reach it
 20 SURVIVED 20 tests that reach it
