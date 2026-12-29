@@ -2491,6 +2491,29 @@ way a rule could conclude another.
   rule saved by a build in between keeps concluding what it picks, whatever its
   concept takes, until it is saved again.
 
+### A write into a layer lands while an effect waits for a block of it
+
+For [#2407](https://github.com/dialog-db/dialog-db/issues/2407).
+
+With the remote away, an effect that needs a block this replica does not hold
+waits for it. Every write into the layer that holds the block was refused until
+it came. Now a write that does not need the block lands, as it did in 0.5.0.
+
+What this changes for you:
+
+- A write or a retraction into such a layer is refused only where it needs the
+  missing block itself: with `CommitError::LayerUnread`, and nothing is written.
+- One that lands asks no remote for the block, and neither does the next one.
+- The effect fires once when the block is here, after a restart too, and sees
+  what was written meanwhile.
+- A retraction from a layer that does not read is refused with
+  `CommitError::LayerUnread`, as every other write into it. Some gave
+  `DialogCorpusError::UnreadLayer`.
+
+Why: what an effect waits for is no reason to keep a person from saving.
+
+Compatibility and migration: nothing stored or synced changes.
+
 ### A save that meets a missing block takes away no rows
 
 [dialog-db/dialog-db#2372](https://github.com/dialog-db/dialog-db/pull/2372)
@@ -2512,8 +2535,8 @@ What this changes for you:
   store within reach answers, without a sync. It was refused at once before,
   whatever was within reach by then.
 - While an effect waits for a block of a layer (`Stack::waiting`), the layer
-  is still reported, writes into it are still refused, and reads of it now
-  answer. The same holds where its rules could not be looked up.
+  is still reported, and reads of it now answer. The same holds where its rules
+  could not be looked up, and there writes into it are still refused.
 - That ends as soon as this replica holds what was missing, by whatever way it
   came, at the stack's next read or poll. It took a sync or a new open. The
   layer is asked for in the local archive alone, and nothing is asked where
