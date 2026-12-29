@@ -105,7 +105,7 @@ async fn cold_read(states: Option<&[String]>, ahead: bool) -> Result<(usize, u64
     branch.set_upstream(tracked).perform(&session).await?;
     let env = match ahead {
         true => Counting::new(session),
-        false => Counting::new(session).on_demand(),
+        false => Counting::new(session).on_demand().await,
     };
     branch
         .pull(Download::MinimalRanges)
