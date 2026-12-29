@@ -123,7 +123,8 @@ const REWRITTEN: &str = "older: the body is in format 3, which `upgrade_rules` r
 /// just run. The upgrade writes nothing for it.
 #[dialog_common::test]
 async fn it_says_to_write_a_rule_again_that_the_upgrade_leaves() -> Result<()> {
-    let variable = "it holds no rule this release can store";
+    let variable = "it holds no rule this release can store: Required bindings l are not bound \
+                    in the rule environment";
     for (head, why) in [
         ("mail:box", "it names mail:box, which is no layer"),
         ("the variable a premise binds", variable),

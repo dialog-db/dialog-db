@@ -7858,7 +7858,7 @@ and not in another.
   lists it, until `Branch::upgrade_rules` is run again.
 - An attribute declared `float:64` has the identity of one declared `float:`.
   To find a concept by the identity 0.5.0 gave it, where a field was sized,
-  use `concept_identity_v1_of` with the sizes, `SizedFloats`.
+  use `concept_identity_v1_of` with the sizes, `EarlierReads`.
 - A rule a development build of 0.6 stored under a sized float answers nothing
   until `Branch::upgrade_rules` is run.
 

@@ -9,7 +9,7 @@ use anyhow::{Context as _, Result, ensure};
 use serde::Deserialize;
 use serde_json::Value as Json;
 
-use super::{Rewritten, SizedFloats, Unmapped, concept_identity_v1_of, rewrite_body};
+use super::{EarlierReads, Rewritten, SizedFloat, Unmapped, concept_identity_v1_of, rewrite_body};
 use crate::rule::{DeductiveRuleDescriptor, InductiveRuleDescriptor};
 use crate::{DeductiveRule, InductiveRule};
 
@@ -31,8 +31,8 @@ struct Rule {
 }
 
 impl Rule {
-    /// The rule `body` holds, whose head read through `floats`.
-    fn decode(effect: bool, body: &[u8], floats: &SizedFloats) -> Result<Rule, String> {
+    /// The rule `body` holds, whose head read as `reads` says.
+    fn decode(effect: bool, body: &[u8], reads: &EarlierReads) -> Result<Rule, String> {
         let (this, body, conclusion) = if effect {
             let rule = InductiveRule::decode(body)?;
             (rule.this(), rule.encode(), rule.conclusion().clone())
@@ -43,7 +43,7 @@ impl Rule {
         Ok(Rule {
             this: this.to_string(),
             body,
-            head: concept_identity_v1_of(&conclusion, floats).to_string(),
+            head: concept_identity_v1_of(&conclusion, reads).to_string(),
         })
     }
 }
@@ -79,8 +79,8 @@ impl Stored {
             Rewritten::Unchanged => stored.clone(),
             Rewritten::Unmapped(why) => return Ok(Read::Unmapped(why)),
         };
-        let floats = SizedFloats::of_head(&stored);
-        Ok(match Rule::decode(self.effect(), &body, &floats) {
+        let reads = EarlierReads::of_head(&stored);
+        Ok(match Rule::decode(self.effect(), &body, &reads) {
             Ok(rule) => Read::Carried(rule),
             Err(error) => Read::Undecodable(error),
         })
@@ -95,8 +95,8 @@ impl Stored {
             let rule: DeductiveRuleDescriptor = serde_json::from_value(self.rule.clone())?;
             rule.compile()?.encode()
         };
-        let floats = SizedFloats::of_head(&self.bytes()?);
-        Rule::decode(self.effect(), &body, &floats).map_err(anyhow::Error::msg)
+        let reads = EarlierReads::of_head(&self.bytes()?);
+        Rule::decode(self.effect(), &body, &reads).map_err(anyhow::Error::msg)
     }
 }
 
@@ -105,7 +105,10 @@ impl Stored {
 enum Left {
     /// A chain of relations, which nothing reads now.
     Chain,
-    /// A keyed collection under a pick that ranks what one key holds.
+    /// A premise over a keyed collection under a pick that ranks: no field
+    /// picks over one. 0.5.0 took one entry of the whole collection, where
+    /// its own documentation says one for each key. A head that picks is
+    /// carried without the pick, since it concluded every value.
     Pick(&'static str),
     /// 0.5.0 wrote the variable a head names its layer by under a name the
     /// body does not bind, and concluded without the layer.
@@ -118,18 +121,15 @@ enum Left {
 /// Why `form` is not carried, or `None` where it is.
 fn left(form: &str) -> Option<Left> {
     let named: Vec<&str> = form.split(", ").collect();
-    let collection = matches!(named[0], "dictionary" | "sequence");
+    let place = named.last().copied().unwrap_or_default();
+    let head = ["concluded", "asserted", "retracted"].contains(&place);
+    let ranked = matches!(named[0], "dictionary" | "sequence") && !head;
     match named.as_slice() {
         [chain, ..] if chain.starts_with("chain") => Some(Left::Chain),
-        [
-            _,
-            "in any layer",
-            ..,
-            "concluded" | "asserted" | "retracted",
-        ] => Some(Left::HeadLayer),
-        [_, "max" | "listed max", _] if collection => Some(Left::Pick("max")),
-        [_, "min", _] if collection => Some(Left::Pick("min")),
-        [_, "top" | "listed", _] if collection => Some(Left::Pick("top")),
+        [_, "in any layer", ..] if head => Some(Left::HeadLayer),
+        [_, "max" | "listed max", _] if ranked => Some(Left::Pick("max")),
+        [_, "min", _] if ranked => Some(Left::Pick("min")),
+        [_, "top" | "listed", _] if ranked => Some(Left::Pick("top")),
         ["variable typed maybe"] => Some(Left::Maybe),
         _ => None,
     }
@@ -176,6 +176,28 @@ fn it_reads_every_form_0_5_stores_as_the_rule_written_today() -> Result<()> {
             (Read::Undecodable(why), _) => anyhow::bail!("{form}: {why}"),
         }
     }
-    assert_eq!((carried, kept), (567, 115));
+    assert_eq!((carried, kept), (597, 85));
+    Ok(())
+}
+
+/// The old name of what a rule concludes is read off its head alone: a premise
+/// that read the same relation through another float does not change it.
+#[dialog_common::test]
+fn it_reads_the_earlier_reads_of_a_head_off_the_head() -> Result<()> {
+    let float = |kind: &str| serde_json::json!({ "with": { "v": { "the": "x/v", "as": kind } } });
+    let bound =
+        serde_json::json!({ "this": { "?": { "name": "this" } }, "v": { "?": { "name": "v" } } });
+    let rule = serde_json::json!({
+        "deduce": float("float:64"),
+        "when": [{ "assert": float("float:32"), "where": bound }],
+    });
+    let held = EarlierReads::default().with("x/v", SizedFloat::Double);
+    for body in [
+        rule.clone(),
+        serde_json::json!({ "format": 3, "rule": rule }),
+    ] {
+        let body = serde_ipld_dagcbor::to_vec(&body)?;
+        assert_eq!(EarlierReads::of_head(&body), held);
+    }
     Ok(())
 }

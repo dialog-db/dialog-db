@@ -9,7 +9,7 @@
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::{Context as _, Result, ensure};
-use dialog_corpus::{Cardinality, Changes, Statement as _, Update as _, Value};
+use dialog_corpus::{Cardinality, Changes, Entity, Statement as _, Update as _, Value};
 use dialog_peer::helpers::test_session_with_peer;
 use dialog_peer::{Peer, PeerSpace, Session};
 use dialog_query::migration::Unmapped;
@@ -41,6 +41,15 @@ const READS: &str = "a26472756c65a2647768656e81a2657768657265a2622330a2626973a16
 const COPIES: &str = "a26472756c65a2647768656e81a2657768657265a2622330a2626973a1613fa1646e616d65627e3163746865a1613fa1646e616d65627e306474686973a1613fa1646e616d65647468697366617373657274a16477697468a1622330a362617365746578743a63746865a2656b657965646a64696374696f6e61727966646f6d61696e636b2e64647069636b64616c6c3a6761737365727421a16477697468a1627e31a16374686564782f746f66666f726d617403";
 /// `dictionary, max, read`: [`READS`] under `max`.
 const READS_MAX: &str = "a26472756c65a2647768656e81a2657768657265a2622330a2626973a1613fa1646e616d65627e3163746865a1613fa1646e616d65627e306474686973a1613fa1646e616d65647468697366617373657274a16477697468a1622330a362617365746578743a63746865a2656b657965646a64696374696f6e61727966646f6d61696e636b2e64647069636b646d61783a66646564756365a16477697468a1627e31a16374686564782f746f66666f726d617403";
+
+/// `dictionary, max, concluded`: [`CONCLUDES`] under `max`.
+const CONCLUDES_MAX: &str = "a26472756c65a2647768656e82a2657768657265a2622330a1613fa1646e616d65627e306474686973a1613fa1646e616d65647468697366617373657274a16477697468a1622330a16374686563782f76a2657768657265a2622330a1613fa1646e616d65667e302f6b65796474686973a1613fa1646e616d65647468697366617373657274a16477697468a1622330a262617365746578743a6374686563782f6b66646564756365a16477697468a1627e30a362617365746578743a63746865a2656b657965646a64696374696f6e61727966646f6d61696e636b2e64647069636b646d61783a66666f726d617403";
+/// `chain, no pick, read`: `x/to` from `x/a`, or `x/b` where it has none.
+const READS_CHAIN: &str = "a26472756c65a2647768656e81a2657768657265a2622330a1613fa1646e616d65627e306474686973a1613fa1646e616d65647468697366617373657274a16477697468a1622330a262617365746578743a637468658263782f6163782f6266646564756365a16477697468a1627e30a16374686564782f746f66666f726d617403";
+/// `relation, in any layer, concluded`: concludes in a layer a premise binds.
+const CONCLUDES_IN: &str = "a26472756c65a2647768656e82a2657768657265a2622330a1613fa1646e616d65627e306474686973a1613fa1646e616d65647468697366617373657274a16477697468a1622330a16374686563782f76a2657768657265a2622330a1613fa1646e616d65627e316474686973a1613fa1646e616d65647468697366617373657274a16477697468a1622330a262617367656e746974793a6374686563782f6c66646564756365a16477697468a1627e30a362617365746578743a62696ea1613fa2646e616d65616c6474797065a1697072696d6974697665a1646269747318406374686563782f6166666f726d617403";
+/// `variable typed maybe`: concludes `x/to` of a value that may be missing.
+const MAYBE: &str = "a26472756c65a2647768656e81a2657768657265a2622330a1613fa2646e616d65627e306474797065a1697072696d6974697665a164626974731902016474686973a1613fa1646e616d65647468697366617373657274a16477697468a1622330a16374686563782f6166646564756365a16477697468a1627e30a16374686564782f746f66666f726d617403";
 
 fn var(name: &str) -> Json {
     json!({ "?": { "name": name } })
@@ -188,8 +197,14 @@ async fn carried<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Re
             [2, 4],
             [2, 4],
         ),
-        // The upgrade fires no effect over what was stored before it.
-        (vec![COPIES], vec![copies()], [1, 2], [0, 1]),
+        // A head concludes every value, whatever it picks.
+        (
+            vec![CONCLUDES_MAX, READS],
+            vec![concludes(), reads()],
+            [2, 4],
+            [2, 4],
+        ),
+        (vec![COPIES], vec![copies()], [1, 2], [1, 2]),
     ] {
         let repo = test_repo(session, peer).await;
         let old = repo.branch("old").open().perform(session).await?;
@@ -203,11 +218,12 @@ async fn carried<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Re
         let upgraded = upgrade(&old, session).await?;
         ensure!(upgraded.reinstalled.len() == bodies.len(), "{upgraded:?}");
         ensure!(upgraded.undecodable.is_empty(), "{upgraded:?}");
-        for (at, facts) in [&[][..], &later[..]].into_iter().enumerate() {
-            if !facts.is_empty() {
-                commit(&old, session, facts).await?;
-                commit(&new, session, facts).await?;
-            }
+        // An effect that had met none of what stands fires for it, at the
+        // upgrade or at the next commit.
+        let note = [("plain/note", "id:note", "read by no rule")];
+        for (at, facts) in [&note[..], &later[..]].into_iter().enumerate() {
+            commit(&old, session, facts).await?;
+            commit(&new, session, facts).await?;
             let found = answers(&old, session).await?;
             let counts = [found[0].len(), found[1].len()];
             assert_eq!(counts, [entries[at], values[at]], "{found:?}");
@@ -220,32 +236,81 @@ async fn carried<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Re
     Ok(())
 }
 
-/// A collection read under `max` has no spelling now: the rule is left and
-/// reported, and the rule beside it is carried.
+/// What `dialog.rule/error` says of the rule stored first.
+async fn said<S: PeerSpace>(branch: &Branch, session: &Peer<S, Session>) -> Result<Vec<String>> {
+    let read = json!({
+        "assert": { "with": { "v": { "the": "dialog.rule/error", "as": "text:" } } },
+        "where": { "this": { "entity:": BEFORE[0] }, "v": var("v") }
+    });
+    let premise = Premise::Assert(serde_json::from_value::<Proposition>(read)?);
+    let query = PremiseQuery::new(vec![premise], ["v"])?;
+    let source = branch.query();
+    let rows: Vec<PremiseRow> = source.select(query).perform(session).try_vec().await?;
+    let mut said = Vec::new();
+    for row in &rows {
+        if let Some(Value::String(text)) = row.get("v") {
+            said.push(text.clone());
+        }
+    }
+    Ok(said)
+}
+
+/// What no rule here says is left as it is, and `dialog.rule/error` names the
+/// rule and says why, before the upgrade and after it. The rule beside it is
+/// carried.
 async fn left<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
-    let repo = test_repo(session, peer).await;
-    let branch = repo.branch("main").open().perform(session).await?;
-    let held = [("x/v", "id:alice", "one"), ("x/k", "id:alice", "c")];
-    commit(&branch, session, &held).await?;
-    arrive(&branch, session, stored(&[READS_MAX, CONCLUDES])?).await?;
-    let upgraded = upgrade(&branch, session).await?;
-    let [(of, why)] = upgraded.unmapped.as_slice() else {
-        anyhow::bail!("one left: {upgraded:?}");
-    };
-    assert_eq!(of.to_string(), BEFORE[0]);
     let pick = Unmapped::Pick {
         the: "k.d/[symbol]".into(),
         pick: "max".into(),
     };
-    assert_eq!(why.as_slice(), [pick]);
-    let (moved, _) = upgraded.reinstalled.first().context("one is carried")?;
-    assert_eq!(moved.to_string(), BEFORE[1]);
-    let [entries, values] = answers(&branch, session).await?;
-    assert_eq!(
-        (entries.len(), values.len()),
-        (1, 0),
-        "{entries:?} {values:?}"
-    );
+    let chain = Unmapped::Chain {
+        relations: vec!["x/a".into(), "x/b".into()],
+    };
+    for (body, unmapped, why) in [
+        (READS_MAX, Some(pick), "k.d/[symbol] is read under `max`"),
+        (READS_CHAIN, Some(chain), "a chain of relations: x/a, x/b"),
+        (CONCLUDES_IN, None, "Required bindings l are not bound"),
+        (
+            MAYBE,
+            None,
+            "is optional but the conclusion requires a value",
+        ),
+    ] {
+        let repo = test_repo(session, peer).await;
+        let branch = repo.branch("main").open().perform(session).await?;
+        let held = [("x/v", "id:alice", "one"), ("x/k", "id:alice", "c")];
+        commit(&branch, session, &held).await?;
+        arrive(&branch, session, stored(&[body, CONCLUDES])?).await?;
+        branch.refresh(session).await?;
+        let before = said(&branch, session).await?;
+        let [error] = before.as_slice() else {
+            anyhow::bail!("{why}: one reason: {before:?}");
+        };
+        ensure!(error.contains(why), "{why}: {error}");
+        let again = "uninstall the rule and write it again";
+        ensure!(error.contains(again), "{why}: {error}");
+
+        let upgraded = upgrade(&branch, session).await?;
+        match unmapped {
+            Some(unmapped) => {
+                assert_eq!(upgraded.unmapped, [(BEFORE[0].parse()?, vec![unmapped])]);
+                ensure!(upgraded.undecodable.is_empty(), "{upgraded:?}");
+            }
+            None => {
+                assert_eq!(upgraded.undecodable, [BEFORE[0].parse::<Entity>()?]);
+                ensure!(upgraded.unmapped.is_empty(), "{upgraded:?}");
+            }
+        }
+        let (moved, _) = upgraded.reinstalled.first().context("one is carried")?;
+        assert_eq!(moved.to_string(), BEFORE[1]);
+        assert_eq!(said(&branch, session).await?, before);
+        let [entries, values] = answers(&branch, session).await?;
+        assert_eq!(
+            (entries.len(), values.len()),
+            (1, 0),
+            "{entries:?} {values:?}"
+        );
+    }
     Ok(())
 }
 

@@ -6,7 +6,8 @@ every type and constant, every type a variable can be given, and every
 formula, constraint and resolver. Of each it has:
 
 - `form`: which it is;
-- `rule`: the rule as this release spells it;
+- `rule`: the rule as this release spells it, which for a head over a keyed
+  collection under a pick is without the pick (set by hand after the capture);
 - `head`: the entity 0.5.0 gave the concept the rule concludes;
 - `body`: the bytes 0.5.0 stores for the rule, in hex.
 
