@@ -336,7 +336,7 @@ fn spell(rule: &Rule, random: &mut Random) -> Value {
             Some(read) => {
                 let the = match read.relation {
                     Some(relation) => term(relation),
-                    None => ATTRIBUTES[read.attribute].into(),
+                    None => json!({ "symbol:": ATTRIBUTES[read.attribute] }),
                 };
                 let mut bound = serde_json::Map::new();
                 bound.insert("of".into(), term(premise.this));
@@ -776,10 +776,16 @@ fn it_gives_one_identity_to_a_rule_and_none_other() {
     let mut identities: BTreeMap<String, String> = BTreeMap::new();
     let mut forms: BTreeMap<String, (String, Value)> = BTreeMap::new();
     let mut compiled = 0;
+    let mut named = 0;
     for case in 0..RULES {
         let rule = generate(&mut random);
         let first = spell(&rule, &mut random);
         let given = compile(&first);
+        let mut reads = rule
+            .premises
+            .iter()
+            .filter_map(|read| read.attribute.as_ref());
+        named += usize::from(given.is_ok() && reads.any(|read| read.relation.is_none()));
         for _ in 0..SPELLINGS {
             let other = spell(&rule, &mut random);
             let respelled = compile(&other);
@@ -831,6 +837,10 @@ fn it_gives_one_identity_to_a_rule_and_none_other() {
     assert!(
         compiled > RULES / 2,
         "{compiled} of {RULES} random rules compiled"
+    );
+    assert!(
+        named > RULES / 50,
+        "{named} rules read a relation by its name in an attribute premise"
     );
     assert!(
         identities.len() < compiled,
