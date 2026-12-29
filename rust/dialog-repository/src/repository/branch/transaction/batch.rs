@@ -1281,7 +1281,7 @@ impl TransactionCommit<&Branch> {
         // The layers a write named for them lands in once the commit
         // publishes: the stack's, its own `session:` among them, and on
         // a branch alone, the branch's session overlay as `session:`.
-        let stack = self.stack;
+        let mut stack = self.stack;
         let memories = match &stack {
             Some(stack) => stack.memories.clone(),
             None => vec![(session_layer(), overlay.clone())],
@@ -1317,6 +1317,16 @@ impl TransactionCommit<&Branch> {
                     return Err(Box::pin(refused.judge(error, erased(env))).await);
                 }
             };
+
+        // A rule's read found that the tree of a layer does not read through,
+        // and the rule waits: the stack stands without it from here, and
+        // reports it.
+        if let Some(stack) = stack.as_mut()
+            && stack.found()
+        {
+            stack.reread(base.as_ref(), env).await?;
+            stack.scheduled.set();
+        }
 
         // Version-keyed memos are batch-local (see the field docs on
         // `TransactionBatch::snapshot`); content-keyed caches stay
@@ -1493,6 +1503,7 @@ impl TransactionCommit<TransactionBatch> {
             };
         batch.durables = durables;
         batch.owing.installed.extend(owing.installed);
+        batch.owing.withdraw(owing.withdrawn);
         batch.owing.woke |= owing.woke;
         batch.owing.alone.extend(owing.alone);
         if batch.stack.is_some() {
@@ -2291,12 +2302,13 @@ where
     for (layer, share) in &shares {
         changes.merge(share.clone().into_layer(layer.clone()));
     }
-    let (induced, rounds, ran, mut aside, asserted, owing) = induce(
+    let (induced, rounds, ran, mut aside, asserted, mut owing) = induce(
         &view,
         Reads {
             composite: &composite,
             durables: stack.map_or(&[], |stack| &stack.durables),
             stacked: stack.is_some(),
+            state: stack.map(|stack| &*stack.state),
             asleep,
             declarations: written.declarations(),
             restates: written.restates(),
@@ -2351,6 +2363,16 @@ where
             env,
         ))
         .await?;
+    }
+    // Boxed, and only where a rule may go: most commits withdraw none.
+    let written_in = || shares.iter().chain(ticks.iter().flatten());
+    let withdraws = !retracted.is_empty()
+        || withdraw::unfiles(&changes)
+        || written_in().any(|(_, share)| share.has_recorded());
+    if withdraws {
+        let primary = view.to_source();
+        let withdrawn = withdraw::withdrawals(&changes, &primary, written_in(), &composite, env);
+        owing.withdraw(Box::pin(withdrawn).await?);
     }
     let machinery = machinery(&changes);
     // The layers the link declares in the primary, looked for only in a
@@ -2585,7 +2607,9 @@ fn retracts_into_layers(shares: &[(Entity, Changes)]) -> bool {
 /// it concludes, is refused, since its author can act on it here.
 ///
 /// So is one closing a cycle that makes a value deeper each time round
-/// (`RuleError::Deepens`), which reads would set a rule aside over. Every
+/// (`RuleError::Deepens`), which reads would set a rule aside over, and one a
+/// rule of which asks of a relation on it what the rows of a cycle do not keep
+/// (`RuleError::Unkept`). Every
 /// other cycle through an absence test is accepted, and a rule of it set
 /// aside.
 ///
@@ -2610,7 +2634,7 @@ async fn refuse_recursion(
     metadata: Ephemeral,
     changes: &Staged,
     rules: Vec<DeductiveRule>,
-    env: &Erased,
+    env: &Erased<'_>,
 ) -> Result<RuleGraph, CommitError> {
     let layers = || {
         let shares = changes
@@ -2693,7 +2717,7 @@ async fn without_deduced_retractions(
     metadata: Ephemeral,
     shares: Vec<(Entity, Changes)>,
     mut asked: Option<(&mut Asked, &[Entity])>,
-    env: &Erased,
+    env: &Erased<'_>,
 ) -> Result<Vec<(Entity, Changes)>, CommitError> {
     let view = QueryEnv::over(composite.clone(), metadata.clone(), env);
     let mut kept = Vec::with_capacity(shares.len());
@@ -2743,7 +2767,7 @@ async fn stored_in(
     layer: &Entity,
     metadata: &Ephemeral,
     (the, of, is): (&CorpusRelation, &Entity, &Value),
-    env: &Erased,
+    env: &Erased<'_>,
 ) -> Result<bool, CommitError> {
     let mut lines = composite.sources.iter().zip(&composite.names);
     let Some((source, _)) = lines.find(|(_, name)| name.as_ref() == Some(layer)) else {

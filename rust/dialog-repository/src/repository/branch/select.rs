@@ -12,8 +12,8 @@ use dialog_effects::blob::Load as BlobLoad;
 use dialog_search_tree::nodes;
 use dialog_search_tree::{DialogSearchTreeError, Manifest, NodeBody, Traversable as _, Visit};
 use dialog_storage::Blake3Hash;
-use futures_util::{Stream, TryStreamExt as _, pin_mut};
-use std::ops::Bound;
+use futures_util::{Stream, StreamExt as _, TryStreamExt as _, pin_mut};
+use std::ops::{Bound, RangeInclusive};
 
 use dialog_effects::archive::prelude::CatalogScope;
 
@@ -340,6 +340,44 @@ impl Select<'_> {
         };
         let tree = Index::at(self.view.subject(), NodeHash::from(tree_hash));
         tree.at_most(store, self.selector).await.ok().flatten()
+    }
+
+    /// Whether this replica holds every node on the way to the range of each
+    /// of `selectors` in `view`, and in it. One walk looks at them all, and
+    /// nothing is fetched.
+    pub(crate) async fn each_at_hand<S>(
+        view: View<'_>,
+        selectors: &[Selector<Constrained>],
+        store: &S,
+    ) -> bool
+    where
+        S: Provider<nodes::Read<CorpusNode>>
+            + Provider<nodes::Preload<CorpusNode>>
+            + ConditionalSync,
+    {
+        let Some(tree_hash) = view.root() else {
+            return true;
+        };
+        let tree = Index::at(view.subject(), NodeHash::from(tree_hash)).locally();
+        let Ok(manifest) = tree.manifest(store).await else {
+            return false;
+        };
+        let scope: Vec<RangeInclusive<Vec<u8>>> = selectors
+            .iter()
+            .map(|selector| {
+                let selector = selector.clone().for_manifest(&manifest);
+                let (first, last) = selector_range(&selector, &manifest).into_inner();
+                first.as_ref().to_vec()..=last.as_ref().to_vec()
+            })
+            .collect();
+        let visits = tree.traverse_available_within(store, &scope);
+        pin_mut!(visits);
+        while let Some(visit) = visits.next().await {
+            if !matches!(visit, Ok(Visit::Present(_))) {
+                return false;
+            }
+        }
+        true
     }
 
     /// Reads every node on the way to this select's range and in it, where

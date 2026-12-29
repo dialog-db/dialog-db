@@ -20,7 +20,7 @@
 use dialog_capability::Provider;
 use dialog_common::{ConditionalSync, Holds};
 use dialog_corpus::tree::CorpusNode;
-use dialog_corpus::{AtHand, AtMost, Estimate, Lookahead, Preload, Select, SelectIn};
+use dialog_corpus::{AtHand, AtMost, EachAtHand, Estimate, Lookahead, Preload, Select, SelectIn};
 use dialog_effects::{archive, blob};
 use dialog_search_tree::nodes;
 
@@ -54,6 +54,7 @@ pub trait Scope<'a>:
     + Provider<Estimate>
     + Provider<AtHand>
     + Provider<AtMost>
+    + Provider<EachAtHand>
     + BodyMemo
     + Holds
     + ConditionalSync
@@ -80,6 +81,7 @@ impl<'a, T> Scope<'a> for T where
         + Provider<Estimate>
         + Provider<AtHand>
         + Provider<AtMost>
+        + Provider<EachAtHand>
         + BodyMemo
         + Holds
         + ConditionalSync
