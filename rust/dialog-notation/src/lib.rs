@@ -210,6 +210,7 @@
 //! to keep a variable that tells rows apart. `(collect ?x)`, the word
 //! before `distinct`, is refused saying so.
 
+mod adding;
 mod analyze;
 #[cfg(feature = "repository")]
 pub mod apply;
