@@ -28,7 +28,7 @@ fn value(kind: &str, at: usize) -> Result<Value> {
     Ok(match kind {
         "links" => Value::Entity(format!("item:{at:08}").parse()?),
         "naturals" | "keys" => Value::UnsignedInt(at as u128),
-        "mixed" if at % 20 == 0 => Value::UnsignedInt(at as u128),
+        "mixed" if at.is_multiple_of(20) => Value::UnsignedInt(at as u128),
         "mixed" => Value::Float(at as f64 + 0.5),
         _ => Value::String(format!("{at:08}")),
     })
