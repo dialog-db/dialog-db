@@ -1266,7 +1266,7 @@
    "account-view/label",
    "{:html any}"
   ],
-  "xyz.tonk.adhoc-route.view/ui": [
+  "xyz.tonk.adhoc.route.view/ui": [
    "adhoc-route-view/ui",
    "{:html any}"
   ],
@@ -1338,7 +1338,7 @@
    "agent/session",
    "{:created-at natural :title text :reason entity}"
   ],
-  "xyz.tonk.artifact-route.view/ui": [
+  "xyz.tonk.artifact.route.view/ui": [
    "artifact-route-view/ui",
    "{:html any}"
   ],
@@ -1466,7 +1466,7 @@
    "db/session",
    "{:profile entity :operator entity :branch entity}"
   ],
-  "xyz.tonk.directory-route.view/ui": [
+  "xyz.tonk.directory.route.view/ui": [
    "directory-route-view/ui",
    "{:html any}"
   ],
@@ -1578,7 +1578,7 @@
    "invocation/unhandled",
    "boolean"
   ],
-  "xyz.tonk.library-component.view/label": [
+  "xyz.tonk.library.component.view/label": [
    "library-component-view/label",
    "{:html any}"
   ],
@@ -1826,7 +1826,7 @@
    "seed/version",
    "text"
   ],
-  "xyz.tonk.share-blocked.view/ui": [
+  "xyz.tonk.share.blocked.view/ui": [
    "share-blocked-view/ui",
    "{:html any}"
   ],
@@ -1906,7 +1906,7 @@
    "site/view",
    "text"
   ],
-  "xyz.tonk.space-route.view/ui": [
+  "xyz.tonk.space.route.view/ui": [
    "space-route-view/ui",
    "{:html any}"
   ],
@@ -2034,7 +2034,7 @@
    "table/sheet",
    "{:name text :order text :table entity}"
   ],
-  "xyz.tonk.tasks-console.view/ui": [
+  "xyz.tonk.tasks.console.view/ui": [
    "tasks-console-view/ui",
    "{:html any}"
   ],
@@ -2338,7 +2338,7 @@
    "version-control/uncomment",
    "{:comment entity}"
   ],
-  "xyz.tonk.workspace-shell.view/ui": [
+  "xyz.tonk.workspace.shell.view/ui": [
    "workspace-shell-view/ui",
    "{:html any}"
   ],
@@ -2500,17 +2500,17 @@
   ]
  },
  "taken": {
-  "account-active-view/recovery-setup": "xyz.tonk.account-active.view/recovery-setup",
-  "account-link-view/label": "xyz.tonk.account-link.view/label",
-  "account-linking-view/notice": "xyz.tonk.account-linking.view/notice",
-  "account-name-view/directory": "xyz.tonk.account-name.view/directory",
-  "account-name-view/editable": "xyz.tonk.account-name.view/editable",
-  "account-passkey-view/directory": "xyz.tonk.account-passkey.view/directory",
-  "account-registered-view/deletion": "xyz.tonk.account-registered.view/deletion",
-  "account-registered-view/email": "xyz.tonk.account-registered.view/email",
-  "account-registered-view/link-email": "xyz.tonk.account-registered.view/link-email",
-  "account-registered-view/settings": "xyz.tonk.account-registered.view/settings",
-  "account-status-view/notice": "xyz.tonk.account-status.view/notice",
+  "account-active-view/recovery-setup": "xyz.tonk.account.active.view/recovery-setup",
+  "account-link-view/label": "xyz.tonk.account.link.view/label",
+  "account-linking-view/notice": "xyz.tonk.account.linking.view/notice",
+  "account-name-view/directory": "xyz.tonk.account.name.view/directory",
+  "account-name-view/editable": "xyz.tonk.account.name.view/editable",
+  "account-passkey-view/directory": "xyz.tonk.account.passkey.view/directory",
+  "account-registered-view/deletion": "xyz.tonk.account.registered.view/deletion",
+  "account-registered-view/email": "xyz.tonk.account.registered.view/email",
+  "account-registered-view/link-email": "xyz.tonk.account.registered.view/link-email",
+  "account-registered-view/settings": "xyz.tonk.account.registered.view/settings",
+  "account-status-view/notice": "xyz.tonk.account.status.view/notice",
   "account-view/label": "xyz.tonk.account.view/label",
   "account/activated-at": "xyz.tonk.account/activated-at",
   "account/active": "xyz.tonk.account/active",
@@ -2538,7 +2538,7 @@
   "account/suspended-at": "xyz.tonk.account/suspended-at",
   "account/suspension-reason": "xyz.tonk.account/suspension-reason",
   "action/name": "tonk.dialog.intent.action/name",
-  "adhoc-route-view/ui": "xyz.tonk.adhoc-route.view/ui",
+  "adhoc-route-view/ui": "xyz.tonk.adhoc.route.view/ui",
   "adhoc/route": "xyz.tonk.adhoc/route",
   "agent-connection-view/directory": "xyz.tonk.agent-connection.view/directory",
   "agent-connection-view/ui": "xyz.tonk.agent-connection.view/ui",
@@ -2561,7 +2561,7 @@
   "agent/session": "xyz.tonk.agent/session",
   "answer/ask": "tonk.dialog.intent.answer/ask",
   "answer/readings": "tonk.dialog.intent.answer/readings",
-  "artifact-route-view/ui": "xyz.tonk.artifact-route.view/ui",
+  "artifact-route-view/ui": "xyz.tonk.artifact.route.view/ui",
   "artifact/route": "xyz.tonk.artifact/route",
   "asset-view/ui": "xyz.tonk.asset.view/ui",
   "asset/media-type": "tonk.dialog.asset/media-type",
@@ -2594,7 +2594,7 @@
   "cell/content": "xyz.tonk.table.cell/content",
   "cell/sheet": "xyz.tonk.table.cell/sheet",
   "cell/style": "xyz.tonk.table.cell/style",
-  "ceremony-status-view/settings": "xyz.tonk.ceremony-status.view/settings",
+  "ceremony-status-view/settings": "xyz.tonk.ceremony.status.view/settings",
   "ceremony/ceremony": "xyz.tonk.ceremony/ceremony",
   "ceremony/detail": "xyz.tonk.ceremony/detail",
   "ceremony/state": "xyz.tonk.ceremony/state",
@@ -2631,7 +2631,7 @@
   "device/reason": "xyz.tonk.device/reason",
   "device/title": "xyz.tonk.device/title",
   "devtools/inspect": "xyz.tonk.devtools/inspect",
-  "directory-route-view/ui": "xyz.tonk.directory-route.view/ui",
+  "directory-route-view/ui": "xyz.tonk.directory.route.view/ui",
   "directory/route": "xyz.tonk.directory/route",
   "element/attribute": "xyz.tonk.element.attribute",
   "element/description": "xyz.tonk.element/description",
@@ -2651,7 +2651,7 @@
   "hub/pinned": "xyz.tonk.hub/pinned",
   "identity/did": "xyz.tonk.identity/did",
   "identity/name": "xyz.tonk.identity/name",
-  "inspector-route-view/ui": "xyz.tonk.inspector-route.view/ui",
+  "inspector-route-view/ui": "xyz.tonk.inspector.route.view/ui",
   "inspector-view/directory": "xyz.tonk.inspector.view/directory",
   "inspector-view/ui": "xyz.tonk.inspector.view/ui",
   "inspector/route": "xyz.tonk.inspector/route",
@@ -2686,9 +2686,9 @@
   "issue/status": "io.gozala.issue/status",
   "issue/title": "io.gozala.issue/title",
   "issue/type": "io.gozala.issue/type",
-  "join-failure-view/ui": "xyz.tonk.join-failure.view/ui",
-  "join-route-view/ui": "xyz.tonk.join-route.view/ui",
-  "join-status-view/directory": "xyz.tonk.join-status.view/directory",
+  "join-failure-view/ui": "xyz.tonk.join.failure.view/ui",
+  "join-route-view/ui": "xyz.tonk.join.route.view/ui",
+  "join-status-view/directory": "xyz.tonk.join.status.view/directory",
   "join/failure": "xyz.tonk.join/failure",
   "join/kind": "xyz.tonk.join/kind",
   "join/reason": "xyz.tonk.join/reason",
@@ -2697,7 +2697,7 @@
   "language/name": "xyz.tonk.code-editor.language/name",
   "language/source": "xyz.tonk.code-editor.language/source",
   "language/word": "xyz.tonk.code-editor.language/word",
-  "library-component-view/label": "xyz.tonk.library-component.view/label",
+  "library-component-view/label": "xyz.tonk.library.component.view/label",
   "library/component": "xyz.tonk.library/component",
   "library/install": "xyz.tonk.library/install",
   "link/account": "xyz.tonk.link/account",
@@ -2736,8 +2736,8 @@
   "pick/value": "tonk.dialog.intent.pick/value",
   "portal-view/ui": "xyz.tonk.portal.view/ui",
   "portal/content": "xyz.tonk.portal/content",
-  "profile-row-view/directory": "xyz.tonk.profile-row.view/directory",
-  "profile-row-view/settings": "xyz.tonk.profile-row.view/settings",
+  "profile-row-view/directory": "xyz.tonk.profile.row.view/directory",
+  "profile-row-view/settings": "xyz.tonk.profile.row.view/settings",
   "profile/display-name": "xyz.tonk.profile/display-name",
   "profile/name": "xyz.tonk.profile/name",
   "profile/rename": "xyz.tonk.profile/rename",
@@ -2759,7 +2759,7 @@
   "reading/rank": "tonk.dialog.intent.reading/rank",
   "reading/score": "tonk.dialog.intent.reading/score",
   "reading/text": "tonk.dialog.intent.reading/text",
-  "recovery-phrase-view/directory": "xyz.tonk.recovery-phrase.view/directory",
+  "recovery-phrase-view/directory": "xyz.tonk.recovery.phrase.view/directory",
   "recovery/created-at": "xyz.tonk.recovery/created-at",
   "recovery/created-on": "xyz.tonk.recovery/created-on",
   "recovery/credential-id": "xyz.tonk.recovery/credential-id",
@@ -2807,7 +2807,7 @@
   "secret/seed": "xyz.tonk.secret/seed",
   "secret/sender": "xyz.tonk.secret/sender",
   "secret/to": "xyz.tonk.secret/to",
-  "seed-route-view/ui": "xyz.tonk.seed-route.view/ui",
+  "seed-route-view/ui": "xyz.tonk.seed.route.view/ui",
   "seed/available": "xyz.tonk.seed/available",
   "seed/install": "xyz.tonk.seed/install",
   "seed/install-version": "xyz.tonk.seed/install-version",
@@ -2821,7 +2821,7 @@
   "session/branch": "dialog.session/branch",
   "session/operator": "dialog.session/operator",
   "session/profile": "dialog.session/profile",
-  "share-blocked-view/ui": "xyz.tonk.share-blocked.view/ui",
+  "share-blocked-view/ui": "xyz.tonk.share.blocked.view/ui",
   "share/blocked": "xyz.tonk.share/blocked",
   "share/detail": "xyz.tonk.share/detail",
   "share/time": "xyz.tonk.share/time",
@@ -2852,10 +2852,10 @@
   "site/space-repo": "xyz.tonk.site/space-repo",
   "site/url": "xyz.tonk.site/url",
   "site/view": "xyz.tonk.site/view",
-  "space-chrome-view/ui": "xyz.tonk.space-chrome.view/ui",
-  "space-missing-branch-view/ui": "xyz.tonk.space-missing-branch.view/ui",
-  "space-owned-view/deletion": "xyz.tonk.space-owned.view/deletion",
-  "space-route-view/ui": "xyz.tonk.space-route.view/ui",
+  "space-chrome-view/ui": "xyz.tonk.space.chrome.view/ui",
+  "space-missing-branch-view/ui": "xyz.tonk.space.missing-branch.view/ui",
+  "space-owned-view/deletion": "xyz.tonk.space.owned.view/deletion",
+  "space-route-view/ui": "xyz.tonk.space.route.view/ui",
   "space-view/directory": "xyz.tonk.space.view/directory",
   "space-view/downloading": "xyz.tonk.space.view/downloading",
   "space-view/label": "xyz.tonk.space.view/label",
@@ -2922,7 +2922,7 @@
   "table/sheet": "xyz.tonk.table/sheet",
   "table/sheet-row": "xyz.tonk.table.view/sheet-row",
   "table/ui": "xyz.tonk.table.view/ui",
-  "tasks-console-view/ui": "xyz.tonk.tasks-console.view/ui",
+  "tasks-console-view/ui": "xyz.tonk.tasks.console.view/ui",
   "tasks/console": "xyz.tonk.tasks/console",
   "tonk-replica/subject": "xyz.tonk.replica/subject",
   "tonk/add-passkey": "xyz.tonk/add-passkey",
@@ -3071,7 +3071,7 @@
   "version-control/head": "xyz.tonk.version-control/head",
   "version-control/revision": "xyz.tonk.version-control/revision",
   "version-control/uncomment": "xyz.tonk.version-control/uncomment",
-  "workspace-shell-view/ui": "xyz.tonk.workspace-shell.view/ui",
+  "workspace-shell-view/ui": "xyz.tonk.workspace.shell.view/ui",
   "workspace/shell": "xyz.tonk.workspace/shell"
  }
 }
