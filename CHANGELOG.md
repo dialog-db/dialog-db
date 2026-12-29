@@ -1108,6 +1108,8 @@ What this changes for you:
   relation, the value and the type it is none of, and not what the rule leaves
   out. Of a `coalesce` it begins with `no-fallback`, and says the relation its
   source is read from.
+- Where a declaration decides, it is one the primary holds. A claim declared in
+  a layer alone brings no warning and takes none away.
 - Such a rule is not set aside for it. It is under none of `dialog.rule/invalid`,
   `dialog.rule/error` and `dialog.rule/quarantined`, and answers as before.
 - A subscription to `dialog.rule/dormant` follows a revocation and a new
