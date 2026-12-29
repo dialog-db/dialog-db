@@ -33,7 +33,7 @@ It also takes a rule that writes. The toggle of [Commands](./commands.md#a-rule-
   (assert (?item :grocery/weekly ?flipped)))
 ```
 
-Bob marks the oat milk as bought weekly, `(assert (item:1 :grocery/weekly true))`, and taps its new checkbox. The flag flips, and flips back. But one idea is now written down twice: *when this command arrives, flip that flag*. Only the command and the flag differ. The next checkbox will be a third copy, and a mistake in the idea will have to be found and mended in every one.
+Bob marks the oat milk as bought weekly, `(assert (item:1 :grocery/weekly true))`, and taps its new checkbox. The flag flips, and flips back. But one idea is now written down twice: *while there is this command, flip that flag*. Only the command and the flag differ. The next checkbox will be a third copy, and a mistake in the idea will have to be found and mended in every one.
 
 Bob would rather write only what differs:
 
