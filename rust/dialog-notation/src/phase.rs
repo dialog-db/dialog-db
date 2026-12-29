@@ -61,6 +61,7 @@ pub(crate) mod document;
 pub(crate) mod fold;
 pub(crate) mod negated;
 pub mod optional;
+pub(crate) mod place;
 pub(crate) mod subject;
 pub(crate) mod unranked;
 pub(crate) mod view;

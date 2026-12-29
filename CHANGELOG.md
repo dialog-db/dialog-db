@@ -66,6 +66,48 @@ What this changes for you:
 Why: a rule that reads a record whole passed on what its concept rules out, and a
 page drew it.
 
+### A deduction may read a command, and no message calls it a mistake
+
+[#2352](https://github.com/dialog-db/dialog-db/pull/2352)
+
+What a rule says holds while its conditions are met, and a command is a
+condition that is met for one turn. So `(rule (deduce (?item :grocery/tapped
+true)) (_ :grocery/tap! {:item ?item}))` holds for that turn. Dialog warned of
+it and proposed a rule that stores the fact instead.
+
+What this changes for you:
+
+- The warning is gone. The rule means what it meant, and is stored as it was.
+- Messages about rules that write no longer say that an effect fires, or that
+  it writes once. They say which conditions are missing or are met again. The
+  text of `diagnostic::REFIRES` is now "its conditions are met again by its own
+  write". No error variant changes.
+
+Why: the warning treated a rule with a meaning as a mistake, and the words
+"fires" and "once" described deductions and rules that write as two different
+mechanisms. Both hold while their conditions do.
+
+### A select that names `:channel` reads the channel alone
+
+[#2350](https://github.com/dialog-db/dialog-db/pull/2350), for [#2348](https://github.com/dialog-db/dialog-db/issues/2348).
+
+`(select (?item :grocery/name ?name :in :channel))`, and the same with `!`,
+answered with the facts of every other layer. A rule with that condition was
+right.
+
+What this changes for you:
+
+- Such a select finds nothing once the turn is over, as the guide says, at first
+  and where a subscription keeps it standing.
+- `(unless (?item :grocery/name _ :in :channel))` in a select no longer drops the
+  rows of what is stored.
+
+Compatibility and migration: nothing stored changes, and no rule means anything
+else.
+
+Why: the compiler left the channel out of a read as it does for a command that is
+written, whose concept says already where it goes.
+
 ### Breaking: a record says which of its members may be missing
 
 [#2324](https://github.com/dialog-db/dialog-db/pull/2324), part of
@@ -212,6 +254,26 @@ What this changes for you:
 Why: a rule that writes needs an `unless` for what it writes, and that can be a
 record or a list.
 
+### A whole number past 64 bits is picked by `max` and `min` as any other
+
+[#2317](https://github.com/dialog-db/dialog-db/pull/2317), for [#2246](https://github.com/dialog-db/dialog-db/issues/2246).
+
+Where several rows of a group hold values that rank alike, a fold keeps the one
+with the smaller DAG-CBOR encoding. DAG-CBOR has no integer past 64 bits, and a
+float with no fraction is held as the whole number it is. So a stored `1.0e30`
+that two rows of a group held failed the fold, and every read of the rule.
+
+What this changes for you:
+
+- `(max ?v)` and `(min ?v)`, alone and with `:by`, answer over such numbers.
+  They failed with `EvaluationError::Serialization`.
+- What a fold keeps of other values that rank alike is what it kept. Such a
+  number stands just before the decimal of it.
+- A formula whose outputs are remembered computes such an input each time, where
+  it failed. Only those that read a revision are remembered.
+
+Why: one number a peer wrote must not fail a read.
+
 ### Breaking: an effect has to end the match it acts on
 
 [#2270](https://github.com/dialog-db/dialog-db/pull/2270), #2240, #2164.
@@ -274,6 +336,25 @@ match is a mistake that showed only as an edit that did not stay.
   `unless`, and uninstall the older one. An older release still runs it.
 - A rule stored without a trigger, as 0.5 stores every one, is not subject to
   this: it runs as before.
+
+### An `unless` over many rows asks for nothing the replica holds
+
+For [#1441](https://github.com/dialog-db/dialog-db/issues/1441).
+
+From 16 rows on, an `unless` reads its relation once for all of them. It did so
+too where the replica had just fetched, with each row, the fact the `unless`
+asks for, and then waited for the relation's own blocks as well.
+
+What this changes for you:
+
+- An `unless` over 16 rows or more takes 1 to 2 round trips fewer where what it
+  asks of each row is already here. Such are most effects that a guard ends:
+  `(unless (?doc :log/seen ?kind))` beside `(?doc :doc/kind ?kind)`.
+- Where some of it is not here, or over a relation a rule derives, it reads as
+  before. What it answers is the same in every case.
+
+Why: since [#2270](https://github.com/dialog-db/dialog-db/pull/2270) an effect
+over lasting facts ends its match with an `unless`, so many commits have one.
 
 ### The definitions a database stores can be asked for by their form
 
@@ -1458,6 +1539,47 @@ What this changes for you:
 
 Why: a page that shows the tree had to be written against the engine's own form
 of a rule.
+
+### Breaking: a read under `unless` is of the type its variable has outside
+
+[#2338](https://github.com/dialog-db/dialog-db/pull/2338), for [#1851](https://github.com/dialog-db/dialog-db/issues/1851).
+The rule in full: [notes/polarity-and-negation.md](./notes/polarity-and-negation.md).
+
+A read of a relation that holds one value a subject chooses among the values of
+its type. Under `unless` it chose among the values of every type, whatever the
+premises beside it said of the variable. Say `:item/note` takes `any` value, and
+eggs had the note `"free range"` and then the newer `:organic`. With a premise
+that gives `?n` the text `"free range"`, both of these held for eggs:
+
+```clojure
+(select (?s :shelf/label* ?n) (?i :item/kind _) (?i :item/note ?n))
+(select (?s :shelf/label* ?n) (?i :item/kind _) (unless (?i :item/note ?n)))
+```
+
+The second now holds for none of what the first holds for. One premise and the
+same one under `unless` part the rows: each row is kept by one of the two. An
+`unless` of several premises keeps the rows where none of them holds, as before.
+
+What this changes for you:
+
+- A row goes from the answer of an `unless` where its relation takes more types
+  than the variable has outside, a subject holds a value of each, and the newest
+  is of another type. It was in the answer beside its opposite.
+- A type written outside reaches inside, `([:done :todo] ?v)` too. One written
+  inside still says nothing of the rows outside.
+- A relation claimed of one type answers as before, and so does a number that
+  the two read each in its own way, as a `natural` and a `float`.
+- To ask what the newest value is of any type, read it in a rule of its own and
+  put `unless` over what that rule concludes.
+
+Why: `unless` says that its premise does not hold, so the two may not both hold
+of one row.
+
+#### Compatibility and migration
+
+- Nothing stored or synced changes. A rule that is stored answers by this from
+  the upgrade on, and an older release goes on answering it as before, so two
+  replicas on different releases may differ in what such an `unless` leaves out.
 
 ### Breaking: one or every value is said where a relation is used
 
@@ -3547,6 +3669,47 @@ rest" meant whichever member the matcher tried first, and a rule about
 syntax meant every choice at once, which cost a form of forty effects two
 million tries. Parting says what each kind of member is once, costs one
 pass, and is the same on every replica.
+
+### Breaking: a rule that asks its own cycle what the rows do not keep is refused where it is saved
+
+[#1786](https://github.com/dialog-db/dialog-db/pull/1786), for
+[#1429](https://github.com/dialog-db/dialog-db/issues/1429).
+
+Where rules derive `:k/r*` round a cycle, the rows they make do not keep whether
+a fact was deduced, or what caused it, and a rule of the cycle cannot pick one of
+them by an order such as `(max ?v)`. A rule of the cycle that asked one of these
+of a relation of the cycle was saved without a word, and every read of what it
+concludes then failed.
+
+What this changes for you:
+
+- A commit is refused that writes such a rule, or that closes a cycle through a
+  stored one: `CommitError::InvalidRule` with the new `RuleError::Unkept`, and
+  nothing is written. The message names the relation, what is asked of it and the
+  cycle. Read the relation without asking, or break the cycle. Where a stored rule
+  asks, `by` lists what it is stored under: uninstall that, and the cycle is
+  accepted.
+- Where a peer sent one of them, the last written of the cycle is set aside and
+  reported in `dialog.rule/error`, as `unkept`, and reads answer without it, where
+  they failed.
+- The entries of a keyed collection count as relations here.
+- A rule outside the cycle may ask all of it, and is answered
+  ([#2043](https://github.com/dialog-db/dialog-db/pull/2043)).
+- A match over `RuleError` needs an arm for `Unkept`. So does one over
+  `QuarantineReason`, `Polarity` or `Absence` of `dialog-query`.
+- `claim/one` in a rule of a cycle never failed a read. The rule is saved and
+  set aside, as one with `unless`, `option` or a fold is
+  ([#1563](https://github.com/dialog-db/dialog-db/issues/1563)).
+
+Why: what is accepted has to run, and a rule nobody can read should be refused
+while its author can still change it.
+
+#### Compatibility and migration
+
+Nothing stored is rewritten and no rule has another identity. A replica that
+holds such a rule opens and commits as before, and its reads answer without the
+rule. An older release reads everything this one writes. There is nothing to
+run.
 
 ### Breaking: what must not hold may be an entry of a collection, at any key
 
@@ -10003,6 +10166,26 @@ kept is said by the fact, not by the kind of claim.
   gave it, so rules reading or writing it in the channel keep their
   identities. A document written with `command` no longer checks:
   rewrite each declaration as above.
+
+### A refusal of reads that disagree says the same words in every order
+
+[#1892](https://github.com/dialog-db/dialog-db/pull/1892), for [#1585](https://github.com/dialog-db/dialog-db/issues/1585).
+
+`(?p :w/n ?x) (?q :w/n ?x) (?r :w/t ?x)` is refused, since `?x` is read as a
+number and as text. Which of the two number reads the refusal named went by the
+order the premises were written in, or by what `?p` and `?q` were called. It
+goes by what the premises say now, so one body has one message.
+
+What this changes for you:
+
+- The verdicts are as before. The two reads a message names, and the order it
+  lists types and variables in, can differ from what it said until now.
+- The error's variant is one for a body too. A few bodies were `Refused` in
+  one order and `Unsupported` in another.
+- A `_` is said as you wrote it, where a select could say `?_`.
+
+Why: the order of the premises and the names of variables mean nothing, so they
+decide nothing an author reads.
 
 ### Breaking: a rule whose head says a value that may be missing is refused, whichever read it comes from
 
