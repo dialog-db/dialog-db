@@ -170,10 +170,14 @@ fn forms(read: &str, at: usize) -> (String, Vec<String>) {
          (rule (deduce (?t :out/rule{at}* true)) {read})
          (rule (deduce (?t :c/v{at} {{:g ?g}})) (?t :c/go ?g) {read})
          (rule (?t :c/go! ?g) @name :app/e{at} {read} (assert (?t :out/effect{at}* true)))
-         (induce {{:when #{{(?t :c/go ?g) {read}}} :assert #{{(?t :out/induce{at}* true)}}}})"
+         (induce {{:when #{{(?t :c/go ?g) {read}
+                             (unless (?t :out/induce{at}* true))}} :assert #{{(?t :out/induce{at}* true)}}}})"
     );
     if alone {
-        text += &format!("(rule {read} @name :app/h{at} (assert (?t :out/head{at}* true)))");
+        text += &format!(
+            "(rule {read} @name :app/h{at} (unless (?t :out/head{at}* true))
+              (assert (?t :out/head{at}* true)))"
+        );
     }
     selects.push(format!("(select (?t :c/v{at} {{:g ?g}}))"));
     (text, selects)

@@ -172,6 +172,10 @@ fn holes(
                 within(index.to_string(), item, found);
             }
         }
+        // The mark is no step: what it holds stands where it does.
+        Shape::Apply(..) if let Some(held) = super::optional(shape) => {
+            holes(held, parts, at, found);
+        }
         Shape::Apply(_, items, terms) => {
             for (index, item) in items.iter().enumerate() {
                 within((index + 1).to_string(), item, found);

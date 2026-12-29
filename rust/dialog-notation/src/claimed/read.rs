@@ -29,6 +29,18 @@ pub(crate) fn read(name: &str, this: &Entity, value: &Value) -> Result<Claim, As
     }
 }
 
+/// The claim stored as `value`, whose entity is `this`, under `relation`, the
+/// relation or the domain of a collection it claims: it is called by that, as
+/// nothing found there says a name.
+pub(crate) fn read_of(relation: &str, this: &Entity, value: &Value) -> Result<Claim, Aside> {
+    // What is taken is what a document could claim by some name.
+    let claim = read("claim/of", this, value)?;
+    if claim.the != relation {
+        return Err(Aside::Elsewhere);
+    }
+    Ok(claim.called(relation.to_string()))
+}
+
 /// The form of the claim `value` is, by the short name `name`: `None`
 /// where it is none.
 fn form(name: &str, value: &Value) -> Option<Syntax> {
@@ -37,13 +49,12 @@ fn form(name: &str, value: &Value) -> Option<Syntax> {
     };
     let the = the.as_str();
     let the = Syntax::Reference(the.strip_prefix('/').unwrap_or(the).to_string());
-    let items = vec![
-        keyword(name),
-        keyword("the"),
-        the,
-        keyword("as"),
-        kind_of(&kind)?.form(),
-    ];
+    // One around a record or a collection is no claim, which reading it says.
+    let kind = match member(&kind, "option") {
+        Some(kind) => apply("option", vec![kind_of(&kind)?.form()]),
+        None => kind_of(&kind)?.form(),
+    };
+    let items = vec![keyword(name), keyword("the"), the, keyword("as"), kind];
     Some(apply("concept", items))
 }
 
