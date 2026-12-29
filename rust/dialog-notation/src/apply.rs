@@ -604,7 +604,7 @@ async fn staged<T: Stage + Read<E>, E: Reader>(
         }
         transaction
     };
-    let mut left: Vec<Diagnostic> = Vec::new();
+    let mut left: Vec<Diagnostic> = standing.competing;
     for (step, at) in checked.steps.iter().zip(&checked.step_forms) {
         transaction = claim(transaction, *at, &mut forms);
         let mut did = Vec::new();
