@@ -23,7 +23,7 @@ use std::ops::Not;
 
 use crate::corpus::{Type as ValueType, Value};
 use crate::error::EvaluationError;
-use crate::selection::Selection;
+use crate::selection::{Match, Selection};
 use crate::type_system::Primitive;
 use crate::type_system::Type as Kind;
 use crate::types::Any;
@@ -84,38 +84,53 @@ impl TypeOf {
         params
     }
 
+    /// Whether the value `row` holds lies within the bounds the kind states,
+    /// as the kind reads it. One the kind does not read is of another type,
+    /// which a read of a concept's field that declares none may give, and
+    /// lies within none. A row holding no value lies outside none.
+    pub(crate) fn bounds(&self, row: &Match) -> bool {
+        let Ok(Binding::Present(value)) = row.lookup(&self.of) else {
+            return true;
+        };
+        self.is
+            .view(value)
+            .is_some_and(|read| within(&self.is, &read, || self.is.reads_floats()))
+    }
+
     /// Evaluate: filter rows whose value does not inhabit the kind.
     ///
     /// - `Present(v)`: yield iff `v` inhabits the kind
-    ///   ([`inhabits`]).
+    ///   ([`inhabits`]) and lies within the bounds it states.
     /// - `Absent`: yield iff the kind explicitly admits `Nothing`
     ///   (a scalar kind matches nothing against a claimed absence).
     /// - Unbound: a planner-contract violation — the schema
     ///   hard-requires the subject — surfaced as an error.
     pub fn evaluate<M: Selection>(self, selection: M) -> impl Selection {
-        let of = self.of;
-        let kind = self.is;
         try_stream! {
             for await candidate in selection {
                 let base = candidate?;
-                match base.lookup(&of) {
-                    Ok(Binding::Present(value)) => {
-                        if inhabits(&kind, &value) {
-                            yield base;
-                        }
-                    }
-                    Ok(Binding::Absent) => {
-                        if kind.is_optional() {
-                            yield base;
-                        }
-                    }
-                    Err(_) => {
-                        Err(EvaluationError::UnboundVariable {
-                            variable_name: of.name().unwrap_or("of").to_string(),
-                        })?;
-                    }
+                if self.holds(&base)? {
+                    yield base;
                 }
             }
+        }
+    }
+
+    /// Whether the value `row` binds is of the kind, and within its bounds:
+    /// what [`evaluate`](Self::evaluate) asks of each row.
+    pub(crate) fn holds(&self, row: &Match) -> Result<bool, EvaluationError> {
+        let kind = &self.is;
+        match row.lookup(&self.of) {
+            Ok(Binding::Present(value)) => {
+                let floats = || {
+                    kind.reads_floats() || self.of.kind().is_some_and(|read| read.reads_floats())
+                };
+                Ok(inhabits(kind, &value) && within(kind, &value, floats))
+            }
+            Ok(Binding::Absent) => Ok(kind.is_optional()),
+            Err(_) => Err(EvaluationError::UnboundVariable {
+                variable_name: self.of.name().unwrap_or("of").to_string(),
+            }),
         }
     }
 }
@@ -131,6 +146,15 @@ pub(crate) fn inhabits(kind: &Kind, value: &Value) -> bool {
     }
     kind.view(value.clone())
         .is_some_and(|read| read.same_number(value))
+}
+
+/// Whether `value` lies within the bounds `kind` states, if it states any.
+/// `floats` says whether the variable holding it is read as a float, asked
+/// only where there are bounds.
+fn within(kind: &Kind, value: &Value, floats: impl FnOnce() -> bool) -> bool {
+    kind.refinement()
+        .and_then(|refinement| refinement.interval.as_ref())
+        .is_none_or(|interval| interval.holds(value, floats()))
 }
 
 impl Display for TypeOf {
@@ -212,7 +236,6 @@ mod tests {
     wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
     use super::*;
-    use crate::selection::Match;
     use futures_util::TryStreamExt;
 
     /// Present values filter by kind membership.

@@ -5,6 +5,7 @@ use crate::environment::Environment;
 use crate::query::Application;
 use crate::selection::{Match, Selection};
 use crate::selective::Ranking;
+use crate::stated;
 use crate::type_system::{Primitive, Type as Kind};
 use crate::types::{Any, Typed};
 use crate::{
@@ -332,7 +333,16 @@ impl Application for OptionalAttributeQuery {
     where
         Env: crate::Scope<'a>,
     {
-        self.evaluate(env, selection)
+        // Read without the range a scan of every claim would walk: the join
+        // would find nothing in it, and say that there is none.
+        let (query, bounds) = match self.query {
+            DynamicAttributeQuery::All(query) => {
+                let (query, bounds) = query.alone(false);
+                (DynamicAttributeQuery::All(query), bounds)
+            }
+            query => query.alone(),
+        };
+        stated::holding(Self { query }.evaluate(env, selection), bounds)
     }
 
     fn realize(&self, input: Match) -> Result<Claim, EvaluationError> {

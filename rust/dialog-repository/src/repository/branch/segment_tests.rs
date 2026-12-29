@@ -996,10 +996,10 @@ async fn it_keeps_a_row_that_a_sized_kind_reads_into_a_range() -> Result<()> {
     Ok(())
 }
 
-/// An interval on a term of a query, with no comparison in a rule, is a statement of
-/// a type. It filters nothing, with or without a range path to take.
+/// An interval on a term of a query, with no comparison in a rule, is a bound its
+/// author wrote, and is held of the value read (#1255).
 #[dialog_common::test]
-async fn it_leaves_an_interval_on_a_query_term_as_a_statement_of_a_type() -> Result<()> {
+async fn it_holds_an_interval_on_a_query_term() -> Result<()> {
     let (branch, operator) = opened(0, 0).await?;
     number_claim(&branch, &operator, "message:a", Value::UnsignedInt(5)).await?;
     number_claim(&branch, &operator, "message:b", Value::UnsignedInt(160)).await?;
@@ -1015,7 +1015,9 @@ async fn it_leaves_an_interval_on_a_query_term_as_a_statement_of_a_type() -> Res
     let query = ConceptQuery { predicate, terms };
     let mut subscription = branch.subscribe(query);
     let first = first_poll(&mut subscription, &operator).await?;
-    assert_eq!(first.asserted.len(), 2);
+    let rows: Vec<String> = first.asserted.iter().map(row_text).collect();
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert!(rows[0].contains("message:b"), "{rows:?}");
     Ok(())
 }
 

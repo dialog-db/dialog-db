@@ -3,7 +3,7 @@ use crate::attribute::Cardinality;
 use crate::attribute::query::{AttributeQuery, DynamicAttributeQuery};
 use crate::concept::query::nesting::Descent;
 use crate::concept::query::{ConceptNarrowing, ConceptQuery};
-use crate::constraint::{Constraint, Equality};
+use crate::constraint::{Constraint, Equality, TypeOf};
 use crate::corpus::{Type as ValueType, Value};
 use crate::error::EvaluationError;
 use crate::formula::query::FormulaQuery;
@@ -19,6 +19,7 @@ use crate::rule::types::TypeEnv;
 use crate::schema::Requirement;
 use crate::selection::Match;
 use crate::selection::Selection;
+use crate::stated;
 use crate::try_stream;
 use crate::type_system::Type as Kind;
 use crate::type_system::{Among, Primitive};
@@ -315,6 +316,48 @@ impl Plan {
         proposition.slots().iter().filter_map(Check::of).collect()
     }
 
+    /// This step, the inner one of a negation, without the bounds its terms
+    /// state in their types, and the predicates holding them (see
+    /// [`stated`](crate::stated)).
+    fn denying(self) -> Result<(Self, Vec<TypeOf>), EvaluationError> {
+        // Asked of the terms where they are: nearly every step states none.
+        let states = match &self {
+            Plan::Concept(_, query) if !query.terms.has_shapes() => query
+                .terms
+                .iter()
+                .any(|(_, term)| stated::interval(term).is_some()),
+            Plan::Scan(_, query) => {
+                stated::interval(query.is()).is_some()
+                    || stated::interval(query.of()).is_some()
+                    || stated::interval(query.the()).is_some()
+            }
+            _ => true,
+        };
+        if !states {
+            return Ok((self, Vec::new()));
+        }
+        let (Premise::Assert(proposition) | Premise::Unless(Negation(proposition))) =
+            self.as_premise();
+        let denied = stated::denied(&proposition).map_err(|error| EvaluationError::Planning {
+            message: error.to_string(),
+        })?;
+        Ok(match denied {
+            Some((bare, bounds)) => {
+                let mut header = self.header().clone();
+                // A blank has a name only now, and a term's type now says
+                // what is read: the election is among the values of it, as
+                // where the same read is asserted.
+                if let Proposition::Concept(query) = &bare
+                    && let Some(narrowing) = query.narrowing()
+                {
+                    header.narrowing = Some(narrowing);
+                }
+                (Self::lower_proposition(bare, header), bounds)
+            }
+            None => (self, Vec::new()),
+        })
+    }
+
     /// Whether this step can answer one binding with several rows: once for
     /// each value, entity or key a blank of its meets. Each such step
     /// multiplies the rows of the others.
@@ -469,8 +512,11 @@ where
         if candidates.is_empty() {
             return;
         }
+        // A bound the premise states is asked of what it reads: a fact
+        // whose value lies outside it denies nothing.
+        let (inner, bounds) = inner.denying()?;
         let bulk = if candidates.len() >= BULK_NEGATION {
-            negate_in_bulk(&inner, &candidates, env, &descent).await?
+            negate_in_bulk(&inner, &bounds, &candidates, env, &descent).await?
         } else {
             None
         };
@@ -508,6 +554,9 @@ where
         let mut matched: HashSet<usize> = HashSet::new();
         while let Some(result) = output.try_next().await? {
             let mut result = result;
+            if !bounds.iter().all(|bound| bound.bounds(&result)) {
+                continue;
+            }
             if let Some(caller) = result.take_caller() {
                 matched.insert(Arc::as_ptr(&caller) as usize);
             }
@@ -530,6 +579,7 @@ where
 /// value, in which case the per-candidate evaluation decides.
 async fn negate_in_bulk<'a, Env>(
     inner: &Plan,
+    bounds: &[TypeOf],
     candidates: &[Match],
     env: &'a Env,
     descent: &Descent<'a>,
@@ -640,7 +690,9 @@ where
         if *read > limit {
             return Ok(None);
         }
-        if let Some(found) = key(&row) {
+        if bounds.iter().all(|bound| bound.bounds(&row))
+            && let Some(found) = key(&row)
+        {
             present.insert(found);
         }
     }
@@ -739,7 +791,7 @@ fn tied_kind(term: &Term<Any>, tied: &Kind) -> Option<Kind> {
     let kept = membership.intersect(tied.primitive_part())?;
     match tied.refinement().and_then(|refined| refined.among.as_ref()) {
         Some(among) if matches!(among.as_ref(), Among::Shapes(_)) => own.with_shapes(among),
-        _ => (kept != membership).then(|| Kind::from(kept)),
+        _ => (kept != membership).then(|| Kind::from(kept).bounded_as(&own)),
     }
 }
 
@@ -796,6 +848,12 @@ fn read_literals(constraint: Constraint, types: &TypeEnv) -> Constraint {
         Constraint::AtLeast(mut compared) => {
             sides(&mut compared.of, &mut compared.with);
             Constraint::AtLeast(compared)
+        }
+        // A bound a type states is a number written out too: the predicate
+        // takes it as its variable is read.
+        Constraint::TypeOf(mut held) if reading(&held.of) => {
+            held.of = held.of.with_kind(Kind::from(ValueType::Float));
+            Constraint::TypeOf(held)
         }
         other => other,
     }
@@ -1362,6 +1420,69 @@ mod tests {
         let lower = interval.lower.expect("lower bound");
         assert!(lower.inclusive, ">= stays inclusive at the boundary");
         assert!(interval.upper.is_none());
+    }
+
+    /// A bound the planner works out never becomes one an author wrote
+    /// (#1255). What a comparison proves reaches the term of a query it
+    /// plans as a hint, and nothing asks it of a row there: no premise
+    /// states a bound before the plan, no step of the plan is a type
+    /// predicate holding one, and a negated read of the same variable has
+    /// no hint to take for its own.
+    #[dialog_common::test]
+    fn it_keeps_a_hint_apart_from_a_written_bound() {
+        let concept = ConceptDescriptor::try_from(vec![(
+            "age",
+            AttributeDescriptor::new(the!("person/age"), "", Cardinality::One, None),
+        )])
+        .unwrap();
+        let read = |kind: Option<Kind>| {
+            let age = Term::<Any>::var("age");
+            let mut terms = Parameters::new();
+            terms.insert("this".to_string(), Term::var("person"));
+            terms.insert(
+                "age".to_string(),
+                match kind {
+                    Some(kind) => age.with_kind(kind),
+                    None => age,
+                },
+            );
+            Proposition::Concept(ConceptQuery {
+                terms,
+                predicate: concept.clone(),
+            })
+        };
+        let bounded = |proposition: &Proposition| match proposition {
+            Proposition::Concept(query) => query
+                .terms
+                .iter()
+                .any(|(_, term)| stated::interval(term).is_some()),
+            _ => false,
+        };
+
+        let premises = vec![
+            Premise::Assert(read(None)),
+            Term::<Any>::var("age").at_least(Term::constant(30u64)),
+            Premise::Unless(Negation(read(None))),
+        ];
+        assert!(!premises.iter().any(stated::states));
+        let plan = Planner::from(premises).plan(&Environment::new()).unwrap();
+        let mut hinted = 0;
+        for step in &plan.steps {
+            match step.as_premise() {
+                Premise::Assert(Proposition::Constraint(Constraint::TypeOf(asked))) => {
+                    panic!("a hint is asked of the rows: {asked:?}")
+                }
+                Premise::Assert(read) => hinted += usize::from(bounded(&read)),
+                Premise::Unless(Negation(read)) => assert!(!bounded(&read), "{read}"),
+            }
+        }
+        assert_eq!(hinted, 1, "the read is planned with the hint");
+
+        // The same bound as its author writes it is asked.
+        let kind = Kind::from(ValueType::UnsignedInt)
+            .with_interval(&Value::UnsignedInt(30), true, true)
+            .unwrap();
+        assert!(stated::states(&Premise::Assert(read(Some(kind)))));
     }
 
     /// A standalone `Maybe` premise cannot be planned at empty

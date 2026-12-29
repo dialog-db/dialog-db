@@ -28,12 +28,14 @@ use crate::the;
 use crate::type_system::{Primitive, Type as Kind};
 use crate::types::Any;
 use crate::{
-    Cardinality, Claim, ConceptDescriptor, ConceptQuery, DeductiveRule, DynamicAttributeQuery,
-    Entity, Match, Parameters, Term, TypeError, Value,
+    AttributeQuery, Cardinality, Claim, ConceptDescriptor, ConceptQuery, DeductiveRule,
+    DynamicAttributeQuery, Entity, Match, Parameters, Premise, PremiseQuery, Proposition, Term,
+    TypeError, Value,
 };
 use dialog_peer::helpers::{test_repo, test_session_with_peer};
 use dialog_repository::Branch;
 use dialog_storage::provider::storage::VolatileSpace;
+use std::collections::BTreeSet;
 
 type Operator = dialog_peer::Peer<VolatileSpace, dialog_peer::Session>;
 
@@ -2310,5 +2312,97 @@ async fn a_decimal_field_reads_a_constant_as_a_variable_bound_to_it() -> anyhow:
             held[0]
         );
     }
+    Ok(())
+}
+
+/// A comparison hints its range to the scan of the read beside it. Over the
+/// two whole number types a stored 5.5 is read as 5, so what `<= 5` keeps
+/// lies past a scan that ends at 5: asked by a query of premises, and by a
+/// rule of a read of one value and of every one.
+#[dialog_common::test]
+async fn it_compares_what_whole_number_types_read_down_to() -> anyhow::Result<()> {
+    let (operator, profile) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &profile).await;
+    let branch = repo.branch("main").open().perform(&operator).await?;
+    let mut tx = branch.transaction();
+    for (of, is) in [
+        ("w:1", Value::Float(5.5)),
+        ("w:2", Value::Float(4.9)),
+        ("w:3", Value::UnsignedInt(5)),
+        ("w:4", Value::Float(6.2)),
+        ("w:5", Value::Float(-5.5)),
+        ("w:6", Value::String("five".into())),
+    ] {
+        tx = tx.assert(AttributeStatement {
+            the: the!("win.w/at"),
+            of: of.parse()?,
+            is,
+            cardinality: Some(Cardinality::One),
+        });
+    }
+    tx.commit().publish().perform(&operator).await?;
+
+    let whole = Primitive::from(Type::UnsignedInt).union(Primitive::from(Type::SignedInt));
+    let within = vec!["w:1", "w:2", "w:3", "w:5"];
+    let mut wrong = Vec::new();
+    for kind in [Kind::from(Type::SignedInt), Kind::from(whole)] {
+        for cardinality in [Cardinality::One, Cardinality::Many] {
+            for (sign, bound, kept) in [
+                ("<=", Value::UnsignedInt(5), within.clone()),
+                ("<=", Value::Float(5.5), within.clone()),
+                ("<", Value::Float(5.5), within.clone()),
+                ("<", Value::UnsignedInt(5), vec!["w:2", "w:5"]),
+                ("<=", Value::SignedInt(-6), vec!["w:5"]),
+            ] {
+                let value = || Term::<Any>::var("value");
+                let read = Premise::Assert(Proposition::Attribute(Box::new(AttributeQuery::new(
+                    Term::from(the!("win.w/at")),
+                    Term::var("this"),
+                    value().with_kind(kind.clone()),
+                    Term::blank(),
+                    Some(cardinality),
+                ))));
+                let compared = match sign {
+                    "<" => value().less_than(Term::<Any>::Constant(bound.clone())),
+                    _ => value().at_most(Term::<Any>::Constant(bound.clone())),
+                };
+                let head: ConceptDescriptor = serde_json::from_value(serde_json::json!({
+                    "with": { "value": { "the": "win.whit/at", "cardinality": "many" } }
+                }))?;
+                let premises = vec![read, compared];
+                let mut registry = RuleRegistry::new();
+                registry.register(DeductiveRule::new(head.clone(), premises.clone())?)?;
+                let source = TestEnv::new(&branch, &operator, registry);
+
+                let asked = PremiseQuery::new(premises, ["this"])?;
+                let asked = asked.perform(&source).try_vec().await?;
+                let mut terms = Parameters::new();
+                terms.insert("this".into(), Term::var("this"));
+                terms.insert("value".into(), Term::var("value"));
+                let ruled = ConceptQuery {
+                    predicate: head,
+                    terms,
+                };
+                let ruled = ruled.perform(&source).try_vec().await?;
+                let asked: BTreeSet<String> = asked
+                    .iter()
+                    .filter_map(|row| match row.get("this") {
+                        Some(Value::Entity(entity)) => Some(entity.to_string()),
+                        _ => None,
+                    })
+                    .collect();
+                let ruled = ruled.iter().map(|row| row.entity().to_string()).collect();
+                let expected: BTreeSet<String> = kept.into_iter().map(String::from).collect();
+                for (how, found) in [("query", asked), ("rule", ruled)] {
+                    if found != expected {
+                        wrong.push(format!(
+                            "{how} {kind} {cardinality:?} {sign} {bound:?}: {found:?}"
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     Ok(())
 }

@@ -226,6 +226,9 @@ pub use sort_order::*;
 
 mod merge_join;
 pub use merge_join::*;
+
+mod stated;
+
 /// Unified schema-layer type system (`Type`, `Primitive`,
 /// `Refinement`, set-operations).
 pub mod type_system;

@@ -13,6 +13,7 @@ use crate::concept::{Concept, Conclusion};
 use crate::error::TypeError;
 use crate::query::{Application, Restriction, distinct};
 use crate::selection::{Match, Part, Scanned, Selection};
+use crate::stated;
 use crate::statement::Retraction;
 use crate::term::Term;
 use crate::type_system::{ConceptRef, Primitive, Type as Kind};
@@ -954,12 +955,20 @@ impl Application for ConceptQuery {
     type Conclusion = ConceptConclusion;
 
     /// Evaluates the application, each constant conformed to the type its
-    /// field declares.
+    /// field declares. A bound a term states in its type is asked of each row,
+    /// as a rule's body asks it ([`stated`](crate::stated)).
     fn evaluate<'a, Env, M: Selection + 'a>(self, selection: M, env: &'a Env) -> impl Selection + 'a
     where
         Env: crate::Scope<'a>,
     {
-        self.evaluate_application(selection, env)
+        let (query, bounds) = match stated::asked(&self.terms) {
+            Some((terms, bounds)) => {
+                let predicate = self.predicate;
+                (ConceptQuery { predicate, terms }, bounds)
+            }
+            None => (self, Vec::new()),
+        };
+        stated::holding(query.evaluate_application(selection, env), bounds)
     }
 
     fn restrict(&self, entity: &Entity) -> Restriction<Self> {

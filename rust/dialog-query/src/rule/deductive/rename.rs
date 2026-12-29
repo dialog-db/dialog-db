@@ -15,6 +15,7 @@ use crate::optional::OptionalAttributeQuery;
 use crate::parameters::Parameters;
 use crate::premise::Premise;
 use crate::proposition::Proposition;
+use crate::stated::Held;
 use crate::term::Term;
 use crate::types::Typed;
 
@@ -27,6 +28,8 @@ enum Renaming<'a> {
     To(&'a Rename),
     /// Make each of these a blank, in the premises that read facts.
     Blank(&'a BTreeSet<String>),
+    /// Take off each the bound its type states.
+    Unbounded(&'a Held),
 }
 
 /// Every named variable the premises mention.
@@ -106,6 +109,15 @@ fn change_premises(premises: &[Premise], map: &Renaming<'_>) -> Result<Vec<Premi
             })
         })
         .collect()
+}
+
+/// `proposition` with the bound each of its terms states taken off it, into
+/// `held`.
+pub(crate) fn change_terms(
+    proposition: &Proposition,
+    held: &Held,
+) -> Result<Proposition, TypeError> {
+    rename_proposition(proposition, &Renaming::Unbounded(held))
 }
 
 fn rename_proposition(
@@ -196,14 +208,18 @@ where
     <T as Typed>::Descriptor: Clone,
     Term<T>: Clone,
 {
-    let Term::Variable {
-        name: Some(name),
-        descriptor,
-    } = term
-    else {
+    let Term::Variable { name, descriptor } = term else {
         return term.clone();
     };
+    let Some(name) = name else {
+        // A blank has no name to change, and may state a bound.
+        return match map {
+            Renaming::Unbounded(held) => held.take(term),
+            Renaming::To(_) | Renaming::Blank(_) => term.clone(),
+        };
+    };
     match map {
+        Renaming::Unbounded(held) => held.take(term),
         Renaming::To(map) => match map.get(name.as_ref()) {
             Some(renamed) => Term::Variable {
                 name: Some(renamed.as_str().into()),

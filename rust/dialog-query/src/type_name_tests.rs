@@ -421,11 +421,10 @@ enum Infinite {
 /// An infinity bounds a type by which end of which side it is at.
 ///
 /// - At the end of its side (`<= inf`, `< inf`, `>= -inf`, `> -inf`) it
-///   bounds nothing: every number lies on that side of it, and an
-///   interval is advisory, so the type is the type without it, one rule
-///   with one body and one identity, whatever its members. The strict
-///   bound on a float type (`< inf`) is no exception: it would hold back
-///   only `inf` itself, and an interval holds back no row.
+///   bounds nothing: every number lies on that side of it, so the type is
+///   the type without it, one rule with one body and one identity, whatever
+///   its members. The strict bound on a float type (`< inf`) is no
+///   exception: it would hold back only `inf` itself, and no body spells it.
 /// - At the far end (`> inf`, `>= inf`, `< -inf`, `<= -inf`), it leaves
 ///   no number past it, and only a float equal to it, since infinities are
 ///   values. A type whose every member is a number, admitting no absence,
@@ -880,8 +879,7 @@ fn it_writes_a_bound_written_whole_or_as_a_float_in_one_spelling() {
 /// Bounds the `EmptyInterval` check does not read leave the rule as it
 /// was: the check refuses integer bounds out of order and naturals bounded
 /// below zero, nothing else, and these still compile, their `type`
-/// constraint admitting every value of its members as any bounded one
-/// does.
+/// constraint then holding of nothing.
 #[dialog_common::test]
 fn it_accepts_bounds_the_empty_interval_check_does_not_read() {
     for is in [

@@ -580,14 +580,29 @@ pub enum TypeError {
     /// far end of a side, which no number lies beyond (`> inf`), and, when
     /// no member is a float, at it (`>= inf`): no integer is infinite. An
     /// infinity at the end of its own side (`<= inf`) bounds nothing, and
-    /// is no bound. Its interval is advisory, so it would admit
-    /// every value of its members. Only those bounds are read: a natural
+    /// is no bound. Only those bounds are read: a natural
     /// more than 5 and less than 6, or float or text bounds out of order,
-    /// are not refused.
+    /// are not refused, and the type then holds of nothing.
     #[error("A type no value inhabits: no value of the type is {bounds}")]
     EmptyInterval {
         /// The bounds, as written.
         bounds: String,
+    },
+
+    /// A write states bounds in the type of a value where nothing can check
+    /// them: a retraction of a blank takes back whatever its cell holds, which
+    /// is of no match of the rule.
+    #[error(
+        "{place} bounds a value where the bound cannot be checked, {bounds}: \
+         {instead}"
+    )]
+    UncheckedBound {
+        /// The write that states them.
+        place: String,
+        /// The type with its bounds.
+        bounds: String,
+        /// What to write in its place.
+        instead: &'static str,
     },
 
     /// A premise reads facts by nothing: its relation, entity and value are

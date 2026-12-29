@@ -25,6 +25,7 @@ pub mod shape;
 pub mod unifier;
 pub mod wire;
 
+use crate::constraint::compare::ordering;
 use crate::corpus::Entity;
 use crate::corpus::Type as ValueType;
 use crate::corpus::Value;
@@ -485,11 +486,15 @@ pub struct Refinement {
     /// diagnostics.
     #[serde(default, skip_serializing_if = "Conformance::is_unconstrained")]
     pub conforms: Conformance,
-    /// An interval a comparison predicate proved about the
-    /// value. Carried as *information*, like `conforms`: enforcement
-    /// stays with the comparison premise itself (whose literal-
-    /// adaptation semantics [`Refinement::admits`] deliberately does
-    /// not reproduce), while this feeds the scan-range pushdown.
+    /// An interval the value lies within: proved by a comparison
+    /// predicate, or written in the type by its author. Carried as
+    /// *information*, like `conforms`: [`Refinement::admits`] does not
+    /// check it, since a read asks that of each value before it elects one.
+    /// The premise that states it checks the value elected, the comparison
+    /// or the type predicate ([`TypeOf`](crate::constraint::TypeOf)), and a
+    /// bound written on a variable is made a type predicate when its rule
+    /// compiles ([`stated`](crate::stated)). This feeds the scan-range
+    /// pushdown.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub interval: Option<Box<Interval>>,
     /// Shape every admitted attribute's name half must have. Unlike
@@ -753,6 +758,80 @@ pub struct IntervalBound {
     pub inclusive: bool,
 }
 
+/// An [`Interval`]'s bounds as values ([`Interval::bounds`]).
+pub(crate) struct Bounds {
+    lower: Option<BoundRead>,
+    upper: Option<BoundRead>,
+}
+
+/// One side of [`Bounds`].
+struct BoundRead {
+    /// The type the bound was written in.
+    shape: ValueType,
+    /// The bound, `None` where its encoding holds no value: nothing lies
+    /// within it.
+    bound: Option<Value>,
+    /// The bound as a float, where it is one or a whole number below 2^53:
+    /// what a float is compared with, adapted once and not for each value.
+    float: Option<f64>,
+    inclusive: bool,
+}
+
+impl BoundRead {
+    fn new(shape: ValueType, bound: Option<Value>, inclusive: bool) -> Self {
+        // Below 2^53 every whole number is a float, which this asks without
+        // the conversion of 128 bits that a wider one takes.
+        let small = |whole: i64| (whole.unsigned_abs() < 1 << 53).then_some(whole as f64);
+        let float = match &bound {
+            Some(Value::Float(float)) => Some(*float),
+            Some(Value::UnsignedInt(whole)) => i64::try_from(*whole).ok().and_then(small),
+            Some(Value::SignedInt(whole)) => i64::try_from(*whole).ok().and_then(small),
+            _ => None,
+        };
+        Self {
+            shape,
+            bound,
+            float,
+            inclusive,
+        }
+    }
+
+    /// Whether `value` lies within this side, `outside` being how a value
+    /// past it is ordered with it.
+    #[inline(always)]
+    fn holds(&self, value: &Value, outside: Ordering) -> bool {
+        let order = match (value, self.float, &self.bound) {
+            (Value::Float(value), Some(bound), _) => value.partial_cmp(&bound),
+            (value, _, Some(bound)) => ordering(value, false, bound, true),
+            (_, _, None) => None,
+        };
+        match order {
+            Some(Ordering::Equal) => self.inclusive,
+            Some(order) => order != outside,
+            // Of one shape, and no order: a NaN is within no bound.
+            None => {
+                let shape = value.data_type();
+                shape != self.shape && !(shape.is_number() && self.shape.is_number())
+            }
+        }
+    }
+}
+
+impl Bounds {
+    /// Whether `value` lies within both, a value that a side can not be
+    /// ordered with being within it.
+    #[inline(always)]
+    pub(crate) fn hold(&self, value: &Value) -> bool {
+        self.lower
+            .as_ref()
+            .is_none_or(|side| side.holds(value, Ordering::Less))
+            && self
+                .upper
+                .as_ref()
+                .is_none_or(|side| side.holds(value, Ordering::Greater))
+    }
+}
+
 /// An interval as a release before named types stored it, its two bounds
 /// under one type.
 #[derive(Deserialize)]
@@ -843,14 +922,47 @@ impl IntervalBound {
 /// Whether `literal` bounds nothing on its side: the infinity at the end
 /// of it, `inf` above or `-inf` below. Every number lies on that side of
 /// it, an infinity of that sign included under `<=`/`>=` and every other
-/// number under `<`/`>`, and the interval is advisory (enforcement is the
-/// comparison's), so such a bound is no bound.
+/// number under `<`/`>`, so such a bound is no bound. No body spells one: the
+/// strict bound of a float type, which would hold back the infinity alone, is
+/// written with a comparison.
 pub(crate) fn unbounding(literal: &Value, lower: bool) -> bool {
     matches!(literal, Value::Float(float)
         if float.is_infinite() && float.is_sign_negative() == lower)
 }
 
 impl Interval {
+    /// Whether `value`, one a type with this interval reads, lies within
+    /// it. A bound speaks of the values it can be ordered with, a number of
+    /// every number and a text of texts, and holds back no value of another
+    /// member of the type. NaN lies within no bound.
+    ///
+    /// With `floats`, the value was read as a float, so a bound is the float
+    /// nearest it, as a number written into a comparison is.
+    pub(crate) fn holds(&self, value: &Value, floats: bool) -> bool {
+        self.bounds(floats).hold(value)
+    }
+
+    /// The bounds, read once to be asked of many values: what
+    /// [`holds`](Self::holds) asks of one.
+    pub(crate) fn bounds(&self, floats: bool) -> Bounds {
+        let read = |side: &IntervalBound| {
+            let mut bound = side.value();
+            if floats
+                && let Some(near) = bound
+                    .as_ref()
+                    .and_then(|bound| bound.clone().viewed_as(ValueType::Float))
+                && matches!(near, Value::Float(float) if float.is_finite())
+            {
+                bound = Some(near);
+            }
+            BoundRead::new(side.value_type, bound, side.inclusive)
+        };
+        Bounds {
+            lower: self.lower.as_ref().map(read),
+            upper: self.upper.as_ref().map(read),
+        }
+    }
+
     /// This interval without a bound at the infinity that ends its side
     /// (see [`unbounding`]): `{int} <= inf` is `{int}`. `None` when no
     /// bound is left. An infinity at the other end, `>= inf` or `< -inf`,
@@ -1335,6 +1447,18 @@ impl Type {
         }
     }
 
+    /// The shapes whose values this type reads as they are: those it lists,
+    /// unless it reads through a sized number type.
+    pub(crate) fn read_as_is(&self) -> Primitive {
+        let viewed = self
+            .refinement()
+            .is_some_and(|refinement| !refinement.views.is_empty());
+        match viewed {
+            true => Primitive::EMPTY,
+            false => self.primitive_part(),
+        }
+    }
+
     /// `value` as this type reads it, or `None` when the type does not
     /// admit it. A number of a type this one does not list is read through
     /// the number type it does list, as [`Value::viewed_as`] reads it: a
@@ -1464,6 +1588,23 @@ impl Type {
         }
     }
 
+    /// This type with the bounds `other` states, and no other of its
+    /// refinements.
+    pub(crate) fn bounded_as(self, other: &Type) -> Self {
+        let Some(interval) = other
+            .refinement()
+            .and_then(|refinement| refinement.interval.clone())
+        else {
+            return self;
+        };
+        let (primitive, mut refinement) = match self {
+            Type::Primitive(primitive) => (primitive, Refinement::default()),
+            Type::Refined(primitive, refinement) => (primitive, refinement),
+        };
+        refinement.interval = Some(interval);
+        Type::Refined(primitive, refinement)
+    }
+
     /// Whether this type reads every number as a float, the natural
     /// 2^53 + 1 as 2^53. A number written out is compared with what such a
     /// type reads as the value the type would read of it. The literal
@@ -1533,8 +1674,8 @@ impl Type {
     /// `Nothing` bit); the interval records the LITERAL's own type,
     /// because a NUMERIC comparison adapts its literal to each row's
     /// type — an interval typed `UnsignedInt` still admits floats.
-    /// (Non-numeric literals never adapt, but the interval stays
-    /// advisory either way — see the field doc.) Returns `None` when
+    /// (Non-numeric literals never adapt.) A read is not filtered by it: see
+    /// the field doc for what checks it. Returns `None` when
     /// no member could be comparable — an empty meet. A
     /// non-comparable bound value is no constraint and returns the
     /// type unchanged (the comparison itself will filter every row).
@@ -1818,9 +1959,15 @@ impl Type {
     /// interval proves non-negative (`?n >= 0`) is a natural, since
     /// every non-negative number reads as one. A float stays a float,
     /// a type without such a bound is returned as it is.
+    ///
+    /// So is one that holds more than numbers. A read elects among the
+    /// values its type holds, and the bound says which of those are kept:
+    /// without its integers `{int, text} >= 5` passes over a newest `-5` for
+    /// the text before it, which no bound on numbers holds back.
     pub fn normalized(self) -> Type {
         let membership = self.primitive_part();
-        if !membership.contains(ValueType::SignedInt) || !self.proves_non_negative() {
+        let numbers = membership.required().without(Primitive::NUMBERS).is_empty();
+        if !numbers || !membership.contains(ValueType::SignedInt) || !self.proves_non_negative() {
             return self;
         }
         let narrowed = membership
@@ -2128,6 +2275,17 @@ mod tests {
             .with_interval(&Value::UnsignedInt(0), true, true)
             .expect("a float admits an interval");
         assert_eq!(float.clone().normalized(), float, "a float stays a float");
+        let mut mixed = float.with_primitive_part(
+            Primitive::from(ValueType::SignedInt).union(Primitive::from(ValueType::String)),
+        );
+        for _ in 0..2 {
+            assert_eq!(
+                mixed.clone().normalized(),
+                mixed,
+                "{mixed} reads a negative"
+            );
+            mixed = mixed.optional();
+        }
         let open = Type::from(Primitive::NUMERIC)
             .with_interval(&Value::UnsignedInt(0), true, true)
             .expect("a number admits an interval");
@@ -2209,6 +2367,66 @@ mod tests {
             .with_interval(&Value::Boolean(true), true, true)
             .unwrap();
         assert!(unchanged.refinement().is_none());
+    }
+
+    /// A bound is made a float once, for the floats it is asked of: each is
+    /// held as a comparison with the bound itself holds it, also where no
+    /// float is the bound.
+    #[dialog_common::test]
+    fn it_holds_a_float_as_a_comparison_with_the_bound_does() {
+        let past = (1_i128 << 53) + 1;
+        let bounds = [
+            Value::SignedInt(-3),
+            Value::SignedInt(0),
+            Value::SignedInt(past - 2),
+            Value::SignedInt(1 - past),
+            Value::SignedInt(past),
+            Value::SignedInt(i128::MAX),
+            Value::UnsignedInt(5),
+            Value::UnsignedInt(past as u128),
+            Value::UnsignedInt(u128::MAX),
+            Value::Float(-0.0),
+            Value::Float(5.5),
+            Value::Float(f64::INFINITY),
+            Value::String("5".into()),
+        ];
+        let floats = bounds
+            .iter()
+            .filter_map(|bound| match bound.clone().viewed_as(ValueType::Float) {
+                Some(Value::Float(float)) => Some(float),
+                _ => None,
+            })
+            .chain([
+                f64::NAN,
+                f64::NEG_INFINITY,
+                (past - 1) as f64,
+                (past + 1) as f64,
+                5.0f64.next_down(),
+            ]);
+        for float in floats.map(Value::Float) {
+            for bound in &bounds {
+                for inclusive in [true, false] {
+                    let order = ordering(&float, false, bound, true);
+                    let held = |outside: Ordering| match order {
+                        Some(Ordering::Equal) => inclusive,
+                        Some(order) => order != outside,
+                        None => !bound.data_type().is_number(),
+                    };
+                    for (lower, outside) in [(true, Ordering::Less), (false, Ordering::Greater)] {
+                        let side = IntervalBound {
+                            value_type: bound.data_type(),
+                            encoded: encode_value_owned(bound),
+                            inclusive,
+                        };
+                        assert_eq!(
+                            Interval::bound(side, lower).holds(&float, false),
+                            held(outside),
+                            "{float:?} {bound:?} inclusive={inclusive} lower={lower}"
+                        );
+                    }
+                }
+            }
+        }
     }
 
     /// Bounds of different number types meet by value, each kept as it was
