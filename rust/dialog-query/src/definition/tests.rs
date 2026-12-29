@@ -1117,12 +1117,12 @@ fn it_says_the_type_a_fact_gives_once() {
         let definition = Definition::read(&rule).expect("a definition");
         definition.canonical().expect("a canonical value")
     };
-    let typed = "(dialog/natural8 ?1)";
+    let typed = "(natural8 ?1)";
     assert_eq!(canonical(typed, typed), canonical(typed, "?1"));
     assert_ne!(canonical("?1", typed), canonical("?1", "?1"));
     assert_ne!(
-        canonical("(dialog/natural ?1)", typed),
-        canonical("(dialog/natural ?1)", "?1")
+        canonical("(natural ?1)", typed),
+        canonical("(natural ?1)", "?1")
     );
 }
 
@@ -2088,7 +2088,7 @@ fn it_gives_random_rules_the_names_it_gave() {
         [
             (
                 1_666,
-                "5673d56d4e6a95fb11266515b8fd8ba90e65cfe1f54eaac6c0df2bcf63e70792".into()
+                "52266d4afcfa623803dc21e07e946cc045d6cd7b417c95228119dd4a4eec10a9".into()
             ),
             (
                 872,
