@@ -28,7 +28,7 @@ use dialog_search_tree::{
     nodes,
 };
 use futures_util::future::{
-    Either, MaybeDone, join, join_all, maybe_done, poll_fn, ready, try_join, try_join_all,
+    Either, MaybeDone, join, join_all, maybe_done, poll_fn, ready, select, try_join, try_join_all,
 };
 use futures_util::{TryStreamExt as _, poll, stream};
 use tracing::warn;
@@ -57,6 +57,9 @@ use crate::{RemoteSite, ResolveEnv};
 /// tiny deltas fragment into per-key spans, and the stitch's seam work
 /// then exceeds simply walking the few entries.
 pub(crate) const SMALL_DIVERGENCE: u64 = 8;
+
+/// How many of our changes are looked up ahead of a merge.
+const LANDINGS: usize = 1024;
 
 /// How many times a pull that lost its publish is made again. See
 /// [`Pull::retry`].
@@ -1083,7 +1086,33 @@ async fn reconcile<'a, Env: ResolveEnv>(
             }
         }
 
-        let upstream_known = upstream_context().await?;
+        // A merge looks up in the upstream's tree what our head changed since
+        // the base, whichever of the two its changes are written into. Where
+        // the context has to be read from that tree, those look-ups' nodes
+        // are asked for beside it, and not after it. The merge doesn't wait
+        // for them: what is still to come is read beside its own reads.
+        let mut landing = None;
+        let upstream_known = {
+            let mut known = Box::pin(upstream_context());
+            match poll!(known.as_mut()) {
+                Poll::Ready(known) => known?,
+                Poll::Pending => {
+                    let ahead = Box::pin(open_landings(
+                        base.as_ref().map(|_| base_tree.clone()),
+                        local_revision.as_ref().map(|_| local_index.clone()),
+                        upstream_tree.clone(),
+                        store,
+                    ));
+                    match select(known, ahead).await {
+                        Either::Left((known, ahead)) => {
+                            landing = Some(ahead);
+                            known?
+                        }
+                        Either::Right(((), known)) => known.await?,
+                    }
+                }
+            }
+        };
         let Known {
             context: local_context,
             sound,
@@ -1362,12 +1391,15 @@ async fn reconcile<'a, Env: ResolveEnv>(
                     .divergent_bounds(),
                 );
                 let theirs_spans = merge::spans_from_bounds(
-                    dialog_search_tree::TreeDifference::compute_within(
-                        &base_tree,
-                        &upstream_tree,
-                        &tree_store,
-                        &tree_store,
-                        &full,
+                    beside(
+                        dialog_search_tree::TreeDifference::compute_within(
+                            &base_tree,
+                            &upstream_tree,
+                            &tree_store,
+                            &tree_store,
+                            &full,
+                        ),
+                        landing,
                     )
                     .await?
                     .divergent_bounds(),
@@ -1663,7 +1695,7 @@ async fn reconcile<'a, Env: ResolveEnv>(
                     screened_data,
                     &tree_store,
                 ));
-                let (integrated, doubts) = join(integrated, asked).await;
+                let (integrated, doubts) = beside(join(integrated, asked), landing).await;
                 if let Some(doubts) = doubts? {
                     let merge = doubting(branch, upstream, upstream_revision, doubts, env);
                     return Box::pin(merge).await;
@@ -1787,7 +1819,7 @@ async fn reconcile<'a, Env: ResolveEnv>(
             branch.archive(),
             store,
         ));
-        let (integrated, doubts) = join(integrated, asked).await;
+        let (integrated, doubts) = beside(join(integrated, asked), landing).await;
         if let Some(doubts) = doubts? {
             let merge = doubting(branch, upstream, upstream_revision, doubts, env);
             return Box::pin(merge).await;
@@ -1916,6 +1948,54 @@ async fn reconcile<'a, Env: ResolveEnv>(
     }
 }
 
+/// Runs `work` to its end, and `ahead` beside it for as long as that takes.
+async fn beside<T>(
+    work: impl Future<Output = T>,
+    ahead: Option<impl Future<Output = ()> + Unpin>,
+) -> T {
+    let Some(ahead) = ahead else {
+        return work.await;
+    };
+    futures_util::pin_mut!(work);
+    match select(work, ahead).await {
+        Either::Left((done, _)) => done,
+        Either::Right(((), work)) => work.await,
+    }
+}
+
+/// Reads the nodes of `theirs` that looking up what `ours` changed since `base`
+/// needs, the first [`LANDINGS`] changes of it. Advisory: whatever fails here is
+/// read again by the merge that needs it.
+async fn open_landings(
+    base: Option<Index>,
+    ours: Option<Index>,
+    theirs: Index,
+    store: &dyn TreeEnv,
+) {
+    let (Some(base), Some(ours)) = (base, ours) else {
+        return;
+    };
+    let mut scope: Vec<_> = merge::history_scope().into_iter().collect();
+    scope.extend(merge::data_scope());
+    let changes = base.differentiate_within_with(
+        &ours,
+        &scope,
+        &store,
+        &store,
+        dialog_search_tree::Prefetch::Eager,
+    );
+    futures_util::pin_mut!(changes);
+    let mut landings = Vec::new();
+    while landings.len() < LANDINGS
+        && let Some(Ok(change)) = stream::StreamExt::next(&mut changes).await
+    {
+        let (Change::Add(entry) | Change::Remove(entry)) = change;
+        landings.push((entry.key.clone(), entry.key));
+    }
+    let theirs = dialog_search_tree::HitchhikerTree::open(&theirs);
+    theirs.open_ahead(&landings, &store).await;
+}
+
 /// Whether `ours` has seen `theirs`, as [`head_observes`] answers it. When that
 /// reads our tree, what tells whether `theirs` has seen `ours` is read from its
 /// tree in the same round trips, and `recorded` is begun. Its answer is left to
@@ -2022,27 +2102,21 @@ where
 
 /// `stitched` without what `covered` takes out of it.
 async fn without(
-    mut stitched: TransientTree<Key, State<Datum>>,
+    stitched: TransientTree<Key, State<Datum>>,
     covered: impl IntoIterator<Item = merge::Covered>,
     store: &dyn TreeEnv,
 ) -> Result<TransientTree<Key, State<Datum>>, DialogSearchTreeError> {
+    let mut repairs = Vec::new();
     for (key, surviving) in merge::surviving(covered) {
         // A claim whose key does not parse is left as it is: its other
         // orderings cannot be read off it.
         let Some(keys) = merge::covered_keys(&key) else {
             continue;
         };
-        for key in keys {
-            stitched = match &surviving {
-                None => stitched.delete(&key, &store).await?,
-                Some(datum) => {
-                    let standing = State::Added(datum.clone());
-                    stitched.insert(key, standing, &store).await?
-                }
-            };
-        }
+        let surviving = surviving.map(State::Added);
+        repairs.extend(keys.into_iter().map(|key| (key, surviving.clone())));
     }
-    Ok(stitched)
+    stitched.buffer(repairs, &store).await
 }
 
 /// The coverage records of `tree` that name a commit `context` has not seen.

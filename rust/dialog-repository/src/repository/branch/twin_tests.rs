@@ -1464,3 +1464,41 @@ async fn it_asks_no_round_trip_of_a_merge() -> Result<()> {
     assert!(excess.is_empty(), "{excess:#?}");
     Ok(())
 }
+
+/// A merge that has to read what the upstream has seen from its tree reads
+/// what our own changes meet there beside it, and not after it. Nor does it
+/// wait for that: where the merge needs other nodes, it reads them at once.
+#[dialog_common::test]
+async fn it_reads_what_our_changes_meet_beside_the_context() -> Result<()> {
+    let _entropy: entropy::Seeded = Seed::new(7).entropy();
+    let mut taken = Vec::new();
+    for (held, changed, rounds) in [(1_200, 1, 1), (4_000, 60, 8)] {
+        let world = World::new(1).await?;
+        let one = world.replica("one", volatile().await?).await?;
+        let two = world.replica("two", volatile().await?).await?;
+        write_many(&one, "base", held).await?;
+        one.push(0).await?;
+        two.sync(0).await?;
+        let mut trips = Vec::new();
+        for round in 0..rounds {
+            write_many(&one, &format!("one{round}x"), changed).await?;
+            write_many(&two, &format!("two{round}x"), changed).await?;
+            one.sync(0).await?;
+            trips.push(cost(&two, 0).await?.1);
+            two.push(0).await?;
+            one.pull(0).await?;
+        }
+        taken.push(trips);
+    }
+
+    // Read after the context, they take the first merge of each to 2 and 3
+    // trips. A merge that waits for them takes the fourth and the last of the
+    // eight to 3.
+    let most = [vec![1], vec![2, 3, 2, 2, 2, 2, 2, 2]];
+    let excess = taken
+        .iter()
+        .zip(&most)
+        .any(|(taken, most)| taken.iter().zip(most).any(|(taken, most)| taken > most));
+    assert!(!excess, "took {taken:?}, where {most:?} are allowed");
+    Ok(())
+}
