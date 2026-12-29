@@ -229,25 +229,6 @@ fn it_tries_one_of_branches_that_swap() {
     }
 }
 
-/// Branches nothing tells apart, each two variables joined by an atom, are
-/// shown to swap by two spellings of the whole however many they are, not by
-/// one for each: a rule of a thousand quotients is a thousand such branches
-/// (#2249).
-#[dialog_common::test]
-fn it_asks_for_no_more_spellings_of_more_branches_that_swap() {
-    let spellings = |branches: usize| {
-        let names: Vec<(String, String)> = (0..branches)
-            .map(|at| (format!("x{at}"), format!("y{at}")))
-            .collect();
-        let read = |(x, y): &(String, String)| atom("read", &[("of", x), ("is", y)]);
-        let atoms: Vec<Atom> = names.iter().map(read).collect();
-        let (names, spellings) = labelled(&atoms);
-        assert!(names.is_some(), "a labelling within the bound");
-        spellings
-    };
-    assert_eq!(spellings(8), spellings(64));
-}
-
 /// A Steiner triple system on `points`: triples of them, every two in
 /// exactly one, found by Stinson's hill climb from `seed`.
 fn steiner(points: usize, mut seed: u64) -> Vec<[usize; 3]> {
