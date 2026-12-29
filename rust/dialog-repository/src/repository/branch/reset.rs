@@ -126,20 +126,13 @@ impl Reset<'_> {
 }
 
 /// Move the head of `branch` to `revision`, and read the line of the branch
-/// again beside it where it had no head: the name may have got another since
-/// this handle was opened, and the next commit mints on it.
+/// again beside it: the name may have got another since this handle was opened,
+/// and the next commit mints on it.
 async fn move_to<Env>(branch: &Branch, revision: Revision, env: &Env) -> Result<(), PublishError>
 where
     Env: Provider<Publish> + Provider<Resolve> + ConditionalSync,
 {
-    let first = branch.revision().is_none();
-    let held = branch.own_line().entity();
-    let line = async {
-        match first {
-            true => branch.own_line().stands(held.as_ref(), env).await,
-            false => Ok(true),
-        }
-    };
+    let line = branch.own_line().read(env);
     let (moved, line) = join(branch.revision.publish(revision).perform(env), line).await;
     line.map_err(|error| PublishError::Storage(error.to_string()))?;
     moved

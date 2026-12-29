@@ -76,9 +76,10 @@ impl OwnLine {
         Ok(())
     }
 
-    /// Whether the first head of the branch may still be minted under
-    /// `line`. A handle opened on a branch without a head may have
-    /// slept through one that was written and deleted.
+    /// Whether a head of the branch may still be minted under `line`. A
+    /// handle may have slept through a delete, and the branch made again may
+    /// have no head or begin at the one the handle holds, so that its head
+    /// says nothing.
     pub(crate) async fn stands<Env>(
         &self,
         line: Option<&Entity>,
@@ -93,7 +94,7 @@ impl OwnLine {
 
     /// Read the cell. One that does not decode is as good as gone, and stops
     /// no branch from opening.
-    async fn read<Env>(&self, env: &Env) -> Result<(), ResolveError>
+    pub(crate) async fn read<Env>(&self, env: &Env) -> Result<(), ResolveError>
     where
         Env: Provider<Resolve>,
     {

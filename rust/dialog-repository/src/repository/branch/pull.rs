@@ -635,7 +635,7 @@ pub(crate) async fn prepare_upstream<'a, Env: ResolveEnv>(
 /// aside, and replace it at the remote, and neither would ever read what the
 /// other writes. The head this mints is one the other can merge.
 async fn mended<Env: ResolveEnv>(branch: &Branch, env: &Env) -> Result<Option<Mended>, PullError> {
-    let head = branch.revision.checkpoint();
+    let head = Stood::of(branch);
     let Some(local) = branch.revision() else {
         return Ok(None);
     };
@@ -785,7 +785,7 @@ async fn reconcile<'a, Env: ResolveEnv>(
         // *this* version. So a commit that advances the head between now and
         // the cell write makes that publish fail rather than silently adopt the
         // new version and drop the commit (see `Cell::checkpoint`).
-        let head = branch.revision.checkpoint();
+        let head = Stood::of(branch);
         let local_revision = branch.revision();
         let local_tree = local_revision
             .as_ref()
@@ -2274,7 +2274,7 @@ pub struct Aside<'a> {
 
 /// A head minted on top of one whose context is malformed, with a sound one.
 struct Mended {
-    head: Checkpoint<Revision>,
+    head: Stood,
     revision: Revision,
     context: Arc<Context>,
 }
@@ -2298,7 +2298,7 @@ pub struct Merged<'a> {
     /// Checkpoint of the head captured at prepare time — the commit publishes
     /// through it, CAS'ing against the version the merge built on, so a write
     /// that landed in between fails rather than clobbers.
-    head: Checkpoint<Revision>,
+    head: Stood,
     /// The merged revision to publish as the new head.
     new_revision: Revision,
     /// The new head's full context, remembered only once the head lands.
@@ -2622,10 +2622,27 @@ impl PreparedPull<'_> {
     }
 }
 
-/// Move `branch` from the head `head` was taken at to `revision`.
+/// Where a branch stood when a pull of it began.
+struct Stood {
+    /// The head, for the pull to move from it alone.
+    head: Checkpoint<Revision>,
+    /// The line the branch minted on, where that was not its name's.
+    line: Option<Entity>,
+}
+
+impl Stood {
+    fn of(branch: &Branch) -> Self {
+        Self {
+            head: branch.revision.checkpoint(),
+            line: branch.own_line().entity(),
+        }
+    }
+}
+
+/// Move `branch` from where it stood at `from` to `revision`.
 async fn move_head<Env>(
     branch: &Branch,
-    head: Checkpoint<Revision>,
+    from: Stood,
     revision: &Revision,
     env: &Env,
 ) -> Result<(), PullError>
@@ -2634,12 +2651,12 @@ where
 {
     let owed = branch.owed();
     let stood = branch.revision();
-    // A first head is refused where the name got another line since this
-    // handle read it: the pull may have minted on the one it knew, which may
-    // be used up.
-    let held = branch.own_line().entity();
+    // Refused where the name got another line since the pull began: it may
+    // have minted on the one it knew, which may be used up. The head does not
+    // tell, since a branch made again may begin at the very one held here.
+    let Stood { head, line: held } = from;
     let line = async {
-        match stood.is_some() || branch.own_line().stands(held.as_ref(), env).await? {
+        match branch.own_line().stands(held.as_ref(), env).await? {
             true => Ok(()),
             false => Err(PullError::from(PublishError::VersionMismatch {
                 expected: None,

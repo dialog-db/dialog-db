@@ -1175,6 +1175,10 @@ What this changes for you:
 - The `branch` of a revision made on such a branch is that random entity, and
   not the one `branch_of` gives. A query that joins `dialog.revision/branch` with
   the branch's own entity does not find those revisions.
+- A transaction or a pull through a `Branch` opened before the branch was deleted
+  and made again fails with `PublishError::VersionMismatch`, also where the new
+  branch begins at the head that `Branch` holds. Refresh it and try again.
+  `Branch::commit` does so itself.
 - Deleting a branch also takes away what its rules still owed the layers and the
   record of its last syncs. A later branch of the same name used to start with
   them.

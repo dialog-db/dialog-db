@@ -430,11 +430,17 @@ where
         // Beside the mint: which head it builds on is known, and what is said
         // of that one holds whether or not this commit lands.
         let owed = branch.owed();
-        // And beside it, for a first head, whether the line it is minted on
-        // is still this name's.
+        // And beside it, whether the line it is minted on is still this
+        // name's. The head does not tell: a branch made again may begin at
+        // the very head a handle holds from before the delete.
         let line = branch.own_line().entity();
-        let first = built_on.is_none();
-        let stands = async { Ok(!first || branch.own_line().stands(line.as_ref(), env).await?) };
+        let stands = async {
+            branch
+                .own_line()
+                .stands(line.as_ref(), env)
+                .await
+                .map_err(CommitError::from)
+        };
         let (minted, (), stands) = try_join3(
             Mint {
                 view: View::at(Live::Branch(branch), base_revision.as_ref()),

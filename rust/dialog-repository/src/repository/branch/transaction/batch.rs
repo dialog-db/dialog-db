@@ -838,16 +838,16 @@ impl BatchPublish {
         let mark = induction.content();
         let inherited = Inherited::before(mark.as_ref(), root.as_ref());
         let standing = mark.map(|mark| mark.edition);
-        // A chain that begins the branch is refused where the name got
-        // another line meanwhile: what it was minted on may be used up.
-        let first = root.is_none();
+        // A chain is refused where the name got another line meanwhile: what
+        // it was minted on may be used up. The head does not tell, since a
+        // branch made again may begin at the one this handle holds.
         let stands = async {
-            match first && !line.stands(minted_on.as_ref(), env).await? {
-                true => Err(CommitError::from(PublishError::VersionMismatch {
+            match line.stands(minted_on.as_ref(), env).await? {
+                true => Ok(()),
+                false => Err(CommitError::from(PublishError::VersionMismatch {
                     expected: base_version.clone(),
                     current: Current::Unknown,
                 })),
-                false => Ok(()),
             }
         };
         try_join4(
