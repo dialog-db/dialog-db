@@ -164,6 +164,8 @@ mod mixed_arithmetic_tests;
 /// premises, pinned as tests.
 #[cfg(test)]
 mod premise_order_tests;
+#[cfg(test)]
+mod tie_tests;
 /// A pattern in a rule's cell, and a read of a collection by key, pinned
 /// as tests.
 #[cfg(test)]
