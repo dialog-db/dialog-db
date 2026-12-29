@@ -2346,33 +2346,6 @@ What this changes for you:
 
 Why: a live query is a read that is kept, and must hold what the read answers.
 
-### A join over a relation that rules derive looks ahead over its rows
-
-[#1842](https://github.com/dialog-db/dialog-db/pull/1842), for [#1332](https://github.com/dialog-db/dialog-db/issues/1332).
-
-A read of a relation that a rule derives answered the rows of a join one
-after another and asked for nothing ahead of the row in hand, so a replica
-that holds none of the tree waited for one leaf at a time. It now asks for
-what the next rows will read meanwhile, as a read of a stored relation does.
-
-What this changes for you:
-
-- A cold read that looks a derived relation up by entities another premise
-  finds takes fewer round trips, read on demand and where the storage fetches
-  ahead: `(select (?x :c/far ?y) (?y :m/a* ?a))` over 2,000 entities took 26
-  and takes 6 and 5. It fetches the same blocks and answers the same.
-- A cold range beside a read that looks ahead goes on past its first rows one
-  round trip sooner on demand, over a stored relation too.
-- A read that names its layer fetches ahead from that layer alone. It fetched
-  from every layer of the stack before, a read of a stored relation too.
-- A few cold reads that join a range to a derived relation in one layer of
-  several take one round trip more, such as `(select (?x :c/k ?k) (?k < 200)
-  (?x :m/a* ?a :in memory:layer-1))`, 5 for 4: a block they need used to come
-  along with what was fetched from the layers they do not name.
-
-Why: a rule between a read and what is stored should not make the read wait
-for each leaf in turn.
-
 ### An `unless` hides the same rows however many rows it is asked of
 
 [#1594](https://github.com/dialog-db/dialog-db/pull/1594), for [#1437](https://github.com/dialog-db/dialog-db/issues/1437).

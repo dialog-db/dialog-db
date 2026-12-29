@@ -138,8 +138,6 @@ mod attributes_tests;
 #[cfg(test)]
 mod cause_match_tests;
 #[cfg(test)]
-mod cold_derived_join_tests;
-#[cfg(test)]
 mod cold_join_tests;
 #[cfg(test)]
 mod cold_listing_tests;
