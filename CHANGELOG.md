@@ -50,6 +50,10 @@ What this changes for you:
 - A rule collects what another rule collected, `[... (distinct ?v)]` or
   `(count ?v)` of a list, whoever wrote either. The program that knew the first
   rule refused the second, or answered it from the first one's rows.
+- A rule of a list or a record may ask for a part of another rule's list,
+  `[?first ... _]`, for a member its value doesn't have, or in a layer it isn't in,
+  and finds nothing in the last two. The program that knew the first rule refused
+  these.
 - A value that is not a number is left out of a list or a set, as every other
   program did, and no longer empties the set where the engine reads it.
 - An `assert` under the name of such a rule, by a program that knows the rule, is

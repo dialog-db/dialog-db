@@ -1020,6 +1020,19 @@ async fn it_draws_what_a_record_holds_of_another_rule() -> Result<()> {
         for rule in [LIST, out, two] {
             notebook.submit(rule).await?;
         }
+        // A page places a member of the record, never the whole of it.
+        let whole = notebook.check(
+            "(rule (deduce (?s :shop/three {:html [:div ?h]})) (?s :shop/name _) (?s :shop/two ?h))",
+        );
+        let refused = whole.refusals().next();
+        let refused = refused.and_then(|said| said.refusal.clone());
+        assert!(
+            matches!(
+                refused,
+                Some(Error::Shape(ShapeError::WholeInMarkup { .. }))
+            ),
+            "{two}: {refused:?}"
+        );
         // It stays the program's own rule: nothing else writes its value, and
         // defined again it takes the place of the first.
         let written = notebook.submit("(assert (s:1 :shop/two {:in 1}))").await;

@@ -396,8 +396,12 @@ fn shaped(
             // A list or a record can hold another rule's value as it is read,
             // which every program does that never saw the rule: it is refused
             // for nothing that comes of putting the rule in its place. A page
-            // can where the rule it reads holds one so. The rest is put in.
+            // can where the rule it reads holds one so and it asks for a part of
+            // that. The rest is put in.
             let page = crate::view::shape::is_view(&whole);
+            if page && !matches!(refused, ShapeError::Called { .. }) {
+                return Err(refused.into());
+            }
             held = crate::view::shape::calls(&premises, shapes, |rule| !page || rule.held);
             if held.is_empty() {
                 return Err(refused.into());
