@@ -53,6 +53,8 @@ struct Facet<'a> {
     long: &'a str,
     /// Whether it shows every entity of the concept, and not one.
     directory: bool,
+    /// Whether it is a person's change of one of the library's.
+    changed: bool,
     /// The fields the markup reads.
     read: BTreeSet<String>,
     /// The collections whose key it reads.
@@ -89,9 +91,6 @@ impl<'a> Facet<'a> {
             origin: Origin::Concept(address.to_string()),
         })?;
         let of = (address.to_string(), facet.to_string());
-        if let Some(view) = names.replaced.get(&of) {
-            return Err(Kept::Replaced { view: view.clone() });
-        }
         let claim = names.views.get(&of).ok_or_else(missing)?;
         Ok(Self {
             space,
@@ -100,6 +99,7 @@ impl<'a> Facet<'a> {
             record,
             short: &claim.short,
             long: &claim.long,
+            changed: names.changed.contains(&of),
             directory: facet == "directory",
             read: BTreeSet::new(),
             keys: BTreeSet::new(),
@@ -180,6 +180,7 @@ impl<'a> Facet<'a> {
         Ok(Converted {
             text,
             replaces: Vec::new(),
+            instead_of: self.changed.then(|| self.short.to_string()),
             notes: std::mem::take(&mut self.notes),
         })
     }

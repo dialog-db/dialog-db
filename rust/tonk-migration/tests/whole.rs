@@ -25,7 +25,7 @@ use tonk_migration::{Entry, Kept, MigrationError, Origin, Report, migrate};
 const GARDEN: &[u8] = include_bytes!("stores/garden.json.zst");
 
 /// The branch as it was before the last pet, by the name tonk gave it.
-const BEFORE: &str = "restore-4-37cac9046cc325e3";
+const BEFORE: &str = "restore-5-ddd1fe30e478cb99";
 
 /// What stands for tonk's new library.
 const LIBRARY: &[&str] = &[
@@ -33,10 +33,23 @@ const LIBRARY: &[&str] = &[
      (concept :app/label :the app.garden/label :as text)",
     "(rule (?this :app/title ?title) (unless (?this :app/label _))
            (assert (?this :app/label ?title)))",
+    // The member and its view, as tonk's own declares them.
+    "(concept :membership/name :the xyz.tonk.membership/name :as text)
+     (concept :member-view/ui :the xyz.tonk.member.view/ui :as {:html any})
+     (view/html (?this :member-view/ui ?view)
+       (?this :membership/name ?name)
+       (?view = [:p ?name]))",
+    "(concept :tonk/member :the xyz.tonk/member :as {:name text})
+     (rule (deduce (?this :tonk/member {:name ?name})) (?this :membership/name ?name))",
 ];
 
 const PET: &str = "concept:5B3Ebxd3zMQ68hNk2CzuReTyTqWt7UkHWiF6AEAZtLLZ";
 const BOWL: &str = "concept:HWFCiUJWdY2wt5fpUaeJ6RqX6TxDwLmWYiTqrQQWrdTV";
+
+const FEED: &str = "concept:D8ey8dVMDcUgNfCjvVgsVrSpzRhgAHsGdzkie4ghb7Kn";
+
+/// The words that say a command.
+const WORDS: &str = "tonk.dialog.intent.action/name";
 
 fn fresh() -> Result<Analyzer> {
     Ok(Analyzer::new()?.with_policies(dialog_html::policies()))
@@ -157,7 +170,7 @@ async fn it_brings_a_whole_space_over() -> Result<()> {
     let main = garden.branch("main").await?;
     let report = garden.migrate(&main, LIBRARY).await?.context("a report")?;
 
-    assert_eq!(report.entries.len(), 11, "{:?}", report.entries);
+    assert_eq!(report.entries.len(), 15, "{:?}", report.entries);
     assert_eq!(
         kept(&report),
         [
@@ -234,6 +247,78 @@ async fn it_brings_a_whole_space_over() -> Result<()> {
     Ok(())
 }
 
+/// What names a command or a concept as a value names what it is called now:
+/// a fact, a rule, and the words that say the command.
+#[tokio::test]
+async fn it_brings_over_what_names_a_definition() -> Result<()> {
+    let garden = Garden::open().await?;
+    let main = garden.branch("main").await?;
+    let words = garden.facts(&main, WORDS).await?;
+    assert!(words.iter().any(|word| word.starts_with(FEED)), "{words:?}");
+    garden.migrate(&main, LIBRARY).await?.context("a report")?;
+    assert_eq!(
+        garden
+            .says(&main, "(select (?k :shortcut/command ?c))")
+            .await?,
+        [
+            "(k:1 :shortcut/command :xyz.pets/feed)",
+            "(k:2 :shortcut/command :xyz.pets/pet)",
+        ]
+    );
+    let feeder = garden
+        .says(&main, "(select (?k :feeder/letter ?l))")
+        .await?;
+    assert_eq!(feeder, [r#"(k:1 :feeder/letter "f")"#]);
+    // One that is made now is found by the rule as well.
+    garden
+        .says(
+            &main,
+            r#"(assert (k:3 :shortcut/key "g")) (assert (k:3 :shortcut/command :xyz.pets/feed))"#,
+        )
+        .await?;
+    let feeder = garden
+        .says(&main, "(select (k:3 :feeder/letter ?l))")
+        .await?;
+    assert_eq!(feeder, [r#"(k:3 :feeder/letter "g")"#]);
+    let words = garden.facts(&main, WORDS).await?;
+    let said = |of: &str| words.iter().filter(|word| word.starts_with(of)).count();
+    assert_eq!((said(FEED), said("xyz.pets/feed: ")), (0, 2), "{words:?}");
+    Ok(())
+}
+
+/// A person's change to one of tonk's own views is drawn and tonk's is not,
+/// and where theirs is refused tonk's is.
+#[tokio::test]
+async fn it_keeps_a_persons_change_of_a_view_of_tonk() -> Result<()> {
+    let garden = Garden::open().await?;
+    let views = "(select (?r :syntax `(view/html (_ :member-view/ui _) ... _)))";
+    let member = Origin::View("tonk:member".into(), "ui".into());
+
+    let main = garden.branch("main").await?;
+    let report = garden.migrate(&main, LIBRARY).await?.context("a report")?;
+    let changed = report.entries.iter().find(|entry| entry.of == member);
+    assert_eq!(changed.context("the view")?.became, Ok(Vec::new()));
+    let drawn = garden.says(&main, views).await?;
+    let [drawn] = &drawn[..] else {
+        anyhow::bail!("one view of a member: {drawn:?}");
+    };
+    assert!(drawn.contains("mine"), "{drawn}");
+
+    let refusing = garden.device("refusing").await?;
+    // Without the concept that their text reads.
+    let report = garden.migrate(&refusing, &LIBRARY[..3]).await?;
+    let report = report.context("a report")?;
+    let refused = kept(&report).into_iter().find(|(of, _)| **of == member);
+    let (_, refused) = refused.context("the view is kept")?;
+    assert!(matches!(refused, Kept::Refused { .. }), "{refused:?}");
+    let drawn = garden.says(&refusing, views).await?;
+    let [drawn] = &drawn[..] else {
+        anyhow::bail!("one view of a member: {drawn:?}");
+    };
+    assert!(!drawn.contains("mine"), "{drawn}");
+    Ok(())
+}
+
 #[tokio::test]
 async fn it_writes_nothing_the_second_time() -> Result<()> {
     let garden = Garden::open().await?;
@@ -265,6 +350,8 @@ async fn it_converts_alike_on_two_devices() -> Result<()> {
         "dialog.rule/derives",
         "xyz.tonk.migration/kept",
         "xyz.tonk.migration/converted",
+        "xyz.pets.shortcut/command",
+        WORDS,
         "xyz.tonk.notebook.block/source",
     ] {
         let held = garden.facts(&alone, the).await?;
@@ -306,7 +393,7 @@ async fn it_leaves_what_was_changed_since() -> Result<()> {
     garden.pull(&main, &late).await?;
     let again = garden.migrate(&main, LIBRARY).await?;
     // The cell that was converted is none of 0.5 any more.
-    assert_eq!(again.context("a report")?.entries.len(), 10);
+    assert_eq!(again.context("a report")?.entries.len(), 13);
     assert_eq!(garden.facts(&main, "dialog.rule/derives").await?, without);
     let kept = garden.facts(&main, "xyz.tonk.migration/kept").await?;
     assert_eq!(kept.len(), 2, "{kept:?}");

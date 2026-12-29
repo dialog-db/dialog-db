@@ -359,18 +359,18 @@ fn it_takes_no_name_of_the_library() {
     assert!(text.contains(":tonk/hub-own {:name ?name}"), "{text}");
 }
 
-/// A person's change to a view of the library is not stored beside the one
-/// 0.6's library brings.
+/// A person's change to a view of the library takes that one's name and place.
 #[test]
-fn it_keeps_a_changed_view_of_the_library() {
+fn it_converts_a_changed_view_of_the_library() {
     let mut space = doors("ui", "<b>{name}</b>");
     space.names = BTreeMap::from([("member".into(), "concept:door".into())]);
     space.library.insert("concept:door".into());
-    assert_eq!(
-        shown(&space),
-        Err(Kept::Replaced {
-            view: "member-view/ui".into()
-        })
+    let changed = shown(&space).expect("a text");
+    assert_eq!(changed.instead_of.as_deref(), Some("member-view/ui"));
+    let text = changed.text;
+    assert!(
+        text.starts_with("(concept :member-view/ui :the xyz.tonk.member.view/ui "),
+        "{text}"
     );
     // One the library does not have is the person's.
     let view = space.views.values_mut().next().expect("a view");

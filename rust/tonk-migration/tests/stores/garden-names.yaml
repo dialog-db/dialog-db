@@ -1,0 +1,24 @@
+concept!: &shortcut
+  with:
+    key: { description: Which key, the: xyz.pets.shortcut/key, as: text }
+    command: { description: What it does, the: xyz.pets.shortcut/command, as: entity }
+
+concept!: &feeder
+  with:
+    letter: { description: The key that feeds, the: xyz.pets.feeder/letter, as: text }
+
+rule!:
+  description: The key that feeds
+  assert: feeder
+  when:
+    - assert: shortcut
+      where: { this: ?this, key: ?letter, command: feed }
+---
+shortcut!: { this: k:1, key: "f", command: feed }
+shortcut!: { this: k:2, key: "p", command: pet }
+---
+view!:
+  this: member
+  show:
+    ui: |
+      <b class="mine">{name}</b>

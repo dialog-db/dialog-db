@@ -255,7 +255,7 @@ fn select(space: &Space, names: &Names, text: &str) -> Result<String, Kept> {
         let this = match one.fields.iter().position(|(key, _)| key == "this") {
             Some(at) => {
                 let (_, value) = one.fields.remove(at);
-                term(space, &value, None)?
+                term(space, names, &value, None)?
             }
             None if several => format!("?this-{}", at + 1),
             None => "?this".into(),
@@ -309,7 +309,7 @@ fn premise(space: &Space, names: &Names, asked: &Asked, this: &str) -> Result<Ve
             let relation = format!("{head}/{label}");
             let claim = names.claims.get(&relation);
             let claim = claim.ok_or(Kept::Missing { name: relation })?;
-            let value = term(space, value, Some(&claim.kind))?;
+            let value = term(space, names, value, Some(&claim.kind))?;
             Ok(format!("({this} :{} {value} :in _)", claim.short))
         })
         .collect()
@@ -344,7 +344,7 @@ fn concept(
         let field = record.fields.get(label).ok_or_else(|| Kept::Missing {
             name: format!("{label} of {}", record.full),
         })?;
-        let value = term(space, value, Some(&field.kind))?;
+        let value = term(space, names, value, Some(&field.kind))?;
         if plain.contains_key(label) {
             let value = match field.optional && value.starts_with('?') {
                 true => format!("(option {value})"),
@@ -399,7 +399,7 @@ fn claimed(names: &Names, field: &Field, value: &str, this: &str) -> Result<Stri
 
 /// A value as it is written there: a variable, a text in quotes, a number, a
 /// name of the space, or an address.
-fn term(space: &Space, value: &str, kind: Option<&str>) -> Result<String, Kept> {
+fn term(space: &Space, names: &Names, value: &str, kind: Option<&str>) -> Result<String, Kept> {
     let unreadable = || Kept::Unreadable {
         found: value.to_string(),
     };
@@ -450,7 +450,10 @@ fn term(space: &Space, value: &str, kind: Option<&str>) -> Result<String, Kept> 
     };
     if value.starts_with(|letter: char| letter.is_ascii_lowercase()) && value.chars().all(name) {
         return match space.names.get(value) {
-            Some(address) => Ok(address.clone()),
+            Some(address) => Ok(names
+                .moved(space)
+                .remove(address)
+                .unwrap_or(address.clone())),
             None => Err(Kept::Missing {
                 name: value.to_string(),
             }),

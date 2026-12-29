@@ -17,6 +17,7 @@ concept!: &feeling
 
 command!: &feed
   description: Fill a bowl
+  action: ["feed", "fill"]
   with:
     bowl: { description: Which, the: xyz.pets.feed/bowl, as: entity }
     food: { description: With what, the: xyz.pets.feed/food, as: text }

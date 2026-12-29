@@ -1,7 +1,7 @@
 //! What a branch that 0.5 wrote holds, read into a [`Space`].
 //!
 //! Read are the domains tonk keeps its definitions under, each in one scan,
-//! and no fact of a person's own data.
+//! and of a person's own data what names a definition by its address.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -10,12 +10,13 @@ use dialog_notation::live::Reader;
 use dialog_query::attribute::query::DynamicAttributeQuery;
 use dialog_query::{Cardinality, Term};
 use dialog_repository::Branch;
-use futures_util::TryStreamExt as _;
 use futures_util::future::try_join_all;
+use futures_util::{StreamExt as _, TryStreamExt as _, stream};
 use serde::Deserialize;
 use sha2::{Digest as _, Sha256};
 
 use crate::migrate::DOMAIN;
+use crate::names::hashed;
 use crate::{Cell, Rule, Space};
 
 /// Every domain a definition of 0.5 has a fact in.
@@ -34,6 +35,13 @@ const DOMAINS: [&str; 13] = [
     "xyz.tonk.view.font",
     "xyz.tonk.notebook.block",
 ];
+
+/// The domains whose facts define or record: Dialog's, tonk's definitions, and
+/// this migration's own.
+const DEFINING: [&str; 5] = ["db", "dialog", "xyz.tonk.event", "xyz.tonk.view", DOMAIN];
+
+/// How many reads of [`naming`] wait at once.
+const READS: usize = 32;
 
 /// What tonk's own library stored on 0.5, of each release from v0.6.16 to
 /// v0.9.5.
@@ -72,6 +80,67 @@ pub(crate) async fn facts<E: Reader>(
     let facts = Selector::new().with_domain(&domain);
     let facts = branch.claims().select(facts).to_owned().perform(env);
     Ok(facts.await?.try_collect().await?)
+}
+
+/// The facts that name a definition by its address in 0.5, as `moved` gives
+/// them, each with what it says in 0.6: those with the address as their value,
+/// and those said of it beside its definition, the words that say a command.
+pub(crate) async fn naming<E: Reader>(
+    branch: &Branch,
+    moved: &BTreeMap<String, String>,
+    env: &E,
+) -> Result<Vec<(Fact, Fact)>, ReadError> {
+    // A name, `:xyz.pets/feed`, is stored as the entity `xyz.pets/feed:`. One
+    // that is none, a peer's, names nothing.
+    let moved_to: BTreeMap<Entity, Entity> = moved
+        .iter()
+        .filter_map(|(address, now)| {
+            let now = format!("{}:", now.trim_start_matches(':'));
+            Some((address.parse().ok()?, now.parse().ok()?))
+        })
+        .collect();
+    let reads = moved_to.keys().flat_map(|address| {
+        let said = hashed(&address.to_string());
+        let said = said.then(|| Selector::new().of(address.clone()));
+        let named = Selector::new().is(Value::Entity(address.clone()));
+        [Some(named), said].into_iter().flatten()
+    });
+    let read = async |facts| -> Result<Vec<Fact>, ReadError> {
+        let facts = branch.claims().select(facts).to_owned().perform(env);
+        Ok(facts.await?.try_collect().await?)
+    };
+    let found: Vec<Vec<Fact>> = stream::iter(reads.map(read))
+        .buffered(READS)
+        .try_collect()
+        .await?;
+    let mut said = Vec::new();
+    for was in found.into_iter().flatten() {
+        // What defines a thing stands under its address still.
+        let domain = was.the.domain().to_string();
+        let defines = |of: &str| {
+            let rest = domain.strip_prefix(of);
+            rest.is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+        };
+        if DEFINING.into_iter().any(defines) {
+            continue;
+        }
+        let mut now = was.clone();
+        if hashed(&was.of.to_string())
+            && let Some(of) = moved_to.get(&was.of)
+        {
+            now.of = of.clone();
+        }
+        if let Value::Entity(is) = &was.is
+            && let Some(is) = moved_to.get(is)
+        {
+            now.is = Value::Entity(is.clone());
+        }
+        // One that names a definition and is said of one is found twice.
+        if !said.iter().any(|(held, _)| *held == was) {
+            said.push((was, now));
+        }
+    }
+    Ok(said)
 }
 
 /// What a read of `the` of `of` as one value gives.

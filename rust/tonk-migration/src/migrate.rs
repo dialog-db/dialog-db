@@ -2,14 +2,14 @@
 
 use std::collections::BTreeSet;
 
-use dialog_corpus::{Cardinality, Entity, Relation, Statement, Update, Value};
+use dialog_corpus::{Cardinality, Entity, Fact, Relation, Statement, Update, Value};
 use dialog_notation::live::Reader;
-use dialog_notation::{Analyzer, ApplyError, Checked, check, stage};
+use dialog_notation::{Analyzer, ApplyError, Checked, check, parse_document, stage};
 use dialog_repository::{Branch, CommitError, MigrateEnv, Migrated, Migration, StoredRule};
 use sha2::{Digest as _, Sha256};
 
-use crate::store::{ReadError, facts, space};
-use crate::{Kept, Note, Origin, Outcome, cell, convert};
+use crate::store::{ReadError, facts, naming, space};
+use crate::{Kept, Note, Origin, Outcome, cell, convert, moved};
 
 /// What the migration says of what it met, on the entity it met: see [`Mark`].
 pub(crate) const DOMAIN: &str = "xyz.tonk.migration";
@@ -97,6 +97,9 @@ pub async fn migrate<E: MigrateEnv + Reader>(
             Some((mark, relations.map(|field| field.id.clone()).collect()))
         })
         .collect();
+    let naming = naming(branch, &moved(&held), env)
+        .await
+        .map_err(MigrationError::Read)?;
     let mut outcomes = convert(&held);
     loop {
         let Some(begun) = branch.migration().perform(env).await? else {
@@ -104,22 +107,26 @@ pub async fn migrate<E: MigrateEnv + Reader>(
         };
         let old = &held.library;
         match attempt(
-            branch, begun, &outcomes, &marks, library, old, &named, analyzer, env,
+            branch, begun, &outcomes, &marks, library, old, &named, &naming, analyzer, env,
         )
         .await?
         {
             Attempt::Done(report) => return Ok(Some(*report)),
             // The chain went with the text that was refused. What rests on
             // that text is refused by the check, the next time round.
-            Attempt::Refused(at, said) => outcomes[at].result = Err(Kept::Refused { said }),
+            Attempt::Refused(refused) => {
+                for (at, said) in refused {
+                    outcomes[at].result = Err(Kept::Refused { said });
+                }
+            }
         }
     }
 }
 
 enum Attempt {
     Done(Box<Report>),
-    /// The outcome at this place was not staged.
-    Refused(usize, String),
+    /// The outcomes at these places are not written, each with why.
+    Refused(Vec<(usize, String)>),
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -131,6 +138,7 @@ async fn attempt<E: MigrateEnv + Reader>(
     library: &[&str],
     old: &BTreeSet<String>,
     named: &[(Mark, BTreeSet<String>)],
+    naming: &[(Fact, Fact)],
     analyzer: &Analyzer,
     env: &E,
 ) -> Result<Attempt, MigrationError> {
@@ -143,8 +151,14 @@ async fn attempt<E: MigrateEnv + Reader>(
     for rule in withdrawn {
         transaction = transaction.retract(rule);
     }
+    // A person's change of one of its views is written in that one's place.
+    let changed: BTreeSet<&str> = outcomes
+        .iter()
+        .filter_map(|outcome| outcome.result.as_ref().ok()?.instead_of.as_deref())
+        .collect();
     for text in library {
-        let checked = check(&analyzer, branch, text, env).await?;
+        let text = without(text, &changed);
+        let checked = check(&analyzer, branch, &text, env).await?;
         if let Some(said) = refusal(&checked) {
             return Err(MigrationError::Library(said));
         }
@@ -155,7 +169,15 @@ async fn attempt<E: MigrateEnv + Reader>(
         analyzer.applied(&checked);
     }
 
+    // The library says the words of its own commands again, under what they
+    // are called now.
+    for (was, now) in naming {
+        transaction = transaction.retract(Naming(was.clone()));
+        transaction = transaction.assert(Naming(now.clone()));
+    }
+
     let mut entries = Vec::new();
+    let mut unwritten = Vec::new();
     let mut said = BTreeSet::new();
     for (at, outcome) in outcomes.iter().enumerate() {
         let of = outcome.of.clone();
@@ -176,6 +198,11 @@ async fn attempt<E: MigrateEnv + Reader>(
         };
         let checked = check(&analyzer, branch, &forms, env).await?;
         if let Some(refused) = refusal(&checked) {
+            // The library's is to be drawn then, and it was left out.
+            if converted.instead_of.is_some() {
+                unwritten.push((at, refused));
+                continue;
+            }
             let kept = Kept::Refused { said: refused };
             said.extend(Mark::kept(&of, &kept));
             entries.push(Entry {
@@ -206,7 +233,7 @@ async fn attempt<E: MigrateEnv + Reader>(
                     Err(error @ (ApplyError::Evaluation(_) | ApplyError::Commit(_))) => {
                         return Err(MigrationError::Stage(error));
                     }
-                    Err(error) => return Ok(Attempt::Refused(at, error.to_string())),
+                    Err(error) => return Ok(Attempt::Refused(vec![(at, error.to_string())])),
                 };
             }
             analyzer.applied(&checked);
@@ -215,6 +242,9 @@ async fn attempt<E: MigrateEnv + Reader>(
             of,
             became: Ok(converted.notes.clone()),
         });
+    }
+    if !unwritten.is_empty() {
+        return Ok(Attempt::Refused(unwritten));
     }
     // What is left Dialog converts. It names the concept of each after.
     let moved: BTreeSet<String> = rules
@@ -236,6 +266,26 @@ async fn attempt<E: MigrateEnv + Reader>(
     let batch = transaction.commit().perform(env).await?;
     let migrated = batch.migrate().perform(env).await?;
     Ok(Attempt::Done(Box::new(Report { entries, migrated })))
+}
+
+/// The library's `text` without the rules of the views `changed` names, each
+/// by its short name. What declares them stays.
+fn without(text: &str, changed: &BTreeSet<&str>) -> String {
+    let parsed = parse_document(text);
+    let defines = |form: &str| {
+        let mut words = form.split_whitespace();
+        let defines = matches!(words.next(), Some("(view/html" | "(rule" | "(deduce"));
+        let mut names = words.take(3).filter_map(|word| word.strip_prefix(':'));
+        defines && names.any(|name| changed.contains(name))
+    };
+    let notes = parsed.written.notes.iter();
+    let forms = notes.filter(|(path, _)| path.len() == 1);
+    let forms = forms.filter_map(|(_, note)| note.span.text(text));
+    let mut left = text.to_string();
+    for form in forms.filter(|form| defines(form)) {
+        left = left.replacen(form, "", 1);
+    }
+    left
 }
 
 /// What `checked` is refused with first.
@@ -277,7 +327,7 @@ impl Says {
 }
 
 impl Mark {
-    fn read(fact: dialog_corpus::Fact) -> Option<Self> {
+    fn read(fact: Fact) -> Option<Self> {
         let name = fact.the.name().to_string();
         let says = Says::ALL.into_iter().find(|says| says.name() == name)?;
         let Value::String(said) = fact.is else {
@@ -338,6 +388,21 @@ impl Statement for Mark {
     fn retract(self, update: &mut impl Update) {
         let the = self.the();
         update.dissociate(the, self.of, Value::String(self.said));
+    }
+}
+
+/// A fact that names a definition by its address.
+struct Naming(Fact);
+
+impl Statement for Naming {
+    fn assert(self, update: &mut impl Update) {
+        let Fact { the, of, is } = self.0;
+        update.associate(the, of, is, Cardinality::Many);
+    }
+
+    fn retract(self, update: &mut impl Update) {
+        let Fact { the, of, is } = self.0;
+        update.dissociate(the, of, is);
     }
 }
 

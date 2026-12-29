@@ -10,8 +10,9 @@ use crate::{Converted, Kept, Origin, Outcome, Rule, Space};
 /// A rule by its address, and what became of it.
 type Form<'a> = (&'a String, Result<String, Kept>);
 
-/// The concepts, then the commands with their rules, each by its address.
-pub(crate) fn outcomes(space: &Space, names: &Names) -> Vec<Outcome> {
+/// The concepts, then the commands with their rules, then the rules of
+/// `naming`, which name a definition as a value, each by its address.
+pub(crate) fn outcomes(space: &Space, names: &Names, naming: &BTreeSet<String>) -> Vec<Outcome> {
     let mut out = Vec::new();
     let mut declared = BTreeSet::new();
     for (address, record) in &names.concepts {
@@ -31,6 +32,7 @@ pub(crate) fn outcomes(space: &Space, names: &Names) -> Vec<Outcome> {
         });
     }
     let mut rules: BTreeMap<String, Vec<Form>> = BTreeMap::new();
+    let mut plain = Vec::new();
     for (address, rule) in &space.rules {
         if space.library.contains(address) {
             continue;
@@ -42,6 +44,8 @@ pub(crate) fn outcomes(space: &Space, names: &Names) -> Vec<Outcome> {
                 .entry(last.clone())
                 .or_default()
                 .push((address, converted(address, rule, names)));
+        } else if naming.contains(address) {
+            plain.push((address, rule));
         }
     }
     for (address, record) in &names.commands {
@@ -67,11 +71,7 @@ pub(crate) fn outcomes(space: &Space, names: &Names) -> Vec<Outcome> {
         for (rule, form) in rules.remove(address).unwrap_or_default() {
             match form {
                 Ok(form) => {
-                    for attribute in stored(&body(&space.rules[rule].source)) {
-                        if let Ok(relation) = relation(attribute) {
-                            text += &declare(names, relation, &mut declared);
-                        }
-                    }
+                    text += &declared_by(&space.rules[rule], names, &mut declared);
                     text += &form;
                     replaces.push(rule.clone());
                 }
@@ -90,12 +90,35 @@ pub(crate) fn outcomes(space: &Space, names: &Names) -> Vec<Outcome> {
             result: Ok(Converted {
                 text,
                 replaces,
-                notes: Vec::new(),
+                ..Converted::default()
             }),
         });
         out.extend(kept);
     }
+    // Dialog moves the rest as they are stored, and would leave these naming
+    // what is no longer there.
+    for (address, rule) in plain {
+        let form = converted(address, rule, names).map(|form| Converted {
+            text: declared_by(rule, names, &mut declared) + &form,
+            replaces: vec![address.clone()],
+            ..Converted::default()
+        });
+        out.push(Outcome {
+            of: Origin::Rule(address.clone()),
+            result: form,
+        });
+    }
     out
+}
+
+/// The claims `rule` reads or writes that no text has declared yet.
+fn declared_by(rule: &Rule, names: &Names, declared: &mut BTreeSet<String>) -> String {
+    let body = body(&rule.source);
+    let relations = stored(&body).into_iter().map(relation);
+    let relations = relations.filter_map(Result::ok);
+    relations
+        .map(|relation| declare(names, relation, declared))
+        .collect()
 }
 
 fn described(description: Option<&str>) -> String {

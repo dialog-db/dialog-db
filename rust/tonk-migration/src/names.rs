@@ -94,8 +94,9 @@ pub(crate) struct Names {
     pub commands: BTreeMap<String, Result<Record, Kept>>,
     /// What a view is, by its concept's address and its facet.
     pub views: BTreeMap<(String, String), Claim>,
-    /// The views that 0.6's library has as well, and what it calls each.
-    pub replaced: BTreeMap<(String, String), String>,
+    /// Those of [`views`](Self::views) that a person changed of the library's
+    /// own.
+    pub changed: BTreeSet<(String, String)>,
 }
 
 impl Names {
@@ -201,15 +202,18 @@ impl Names {
                     false => BTreeSet::new(),
                 };
                 called.insert(long.clone());
-                if let Some((short, _)) = taken.iter().find(|(_, full)| called.contains(*full)) {
-                    let of = (address.clone(), facet.clone());
-                    names.replaced.insert(of, short.clone());
-                    continue;
-                }
+                let of = (address.clone(), facet.clone());
+                let (short, long) = match taken.iter().find(|(_, full)| called.contains(*full)) {
+                    Some((short, full)) => {
+                        names.changed.insert(of.clone());
+                        (short.clone(), full.clone())
+                    }
+                    None => (tail(&long, 2), long),
+                };
                 names.views.insert(
-                    (address.clone(), facet.clone()),
+                    of,
                     Claim {
-                        short: tail(&long, 2),
+                        short,
                         long,
                         kind: "{:html any}".into(),
                         keyed: false,
@@ -323,6 +327,26 @@ impl Names {
         }
     }
 
+    /// What a value that names a definition by its address in 0.5 says in 0.6:
+    /// `:xyz.pets/feed`, by the address of each concept, command and attribute
+    /// that has a name now.
+    pub fn moved(&self, space: &Space) -> BTreeMap<String, String> {
+        let records = self.concepts.iter().chain(&self.commands);
+        let mut moved: BTreeMap<String, String> = records
+            .filter_map(|(address, record)| Some((address, record.as_ref().ok()?)))
+            // One at an address of its own, `tonk:notebook/route`, is what the
+            // library calls it still, unless it has a name for it.
+            .filter(|(address, record)| hashed(address) || record.held.is_some())
+            .map(|(address, record)| (address.clone(), format!(":{}", record.full)))
+            .collect();
+        for (address, attribute) in &space.attributes {
+            if hashed(address) && attribute.id.contains('/') && !attribute.id.contains('[') {
+                moved.insert(address.clone(), format!(":{}", attribute.id));
+            }
+        }
+        moved
+    }
+
     fn records(&self) -> impl Iterator<Item = &Record> {
         self.concepts
             .values()
@@ -347,6 +371,33 @@ impl Names {
     /// Whether some command has `relation` and no concept does.
     pub fn sent(&self, relation: &str) -> bool {
         !self.claims.contains_key(relation) && self.command(&[relation]).is_some()
+    }
+}
+
+/// Whether an address is of what it holds, and so names a definition alone.
+pub(crate) fn hashed(address: &str) -> bool {
+    address.starts_with("concept:") || address.starts_with("the:")
+}
+
+/// `rule` with each address it names as a value changed as `moved` says, and
+/// whether there was one.
+pub(crate) fn renamed(rule: &mut Value, moved: &BTreeMap<String, String>) -> bool {
+    match rule {
+        Value::Object(entries) => {
+            if let (1, Some(Value::String(address))) = (entries.len(), entries.get_mut("entity:"))
+                && let Some(now) = moved.get(address)
+            {
+                address.clone_from(now);
+                return true;
+            }
+            let each = entries.iter_mut().map(|(_, entry)| renamed(entry, moved));
+            each.fold(false, |any, one| any | one)
+        }
+        Value::Array(items) => {
+            let each = items.iter_mut().map(|item| renamed(item, moved));
+            each.fold(false, |any, one| any | one)
+        }
+        _ => false,
     }
 }
 

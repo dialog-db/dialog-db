@@ -176,6 +176,10 @@ pub struct Converted {
     /// The addresses of the rules that this text takes the place of. They
     /// are withdrawn in the commit that writes it.
     pub replaces: Vec<String>,
+    /// The view of tonk's library this is a person's change of, by its short
+    /// name. The library's is left out where this is written: two would be
+    /// stored under one name, and which of them a page draws is chance.
+    pub instead_of: Option<String>,
     /// What the text does not carry over.
     pub notes: Vec<Note>,
 }
@@ -224,13 +228,6 @@ pub enum Kept {
         /// What was kept.
         origin: Origin,
     },
-    /// It is a view tonk's library has in 0.6, changed in this space or of a
-    /// release no list has. Two would be stored under one name, and which of
-    /// them a page draws is chance.
-    Replaced {
-        /// The library's view, by its short name.
-        view: String,
-    },
     /// Its text is no text of 0.6 beside what else the space holds.
     Refused {
         /// What the check says.
@@ -242,7 +239,6 @@ impl fmt::Display for Kept {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Kept::Missing { name } => write!(f, "it names {name}, which is not here"),
-            Kept::Replaced { view } => write!(f, "tonk's own `:{view}` is drawn in its place"),
             Kept::Unreadable { found } => write!(f, "it does not read: {found}"),
             Kept::NoCounterpart { said } => write!(f, "nothing says it now: {said}"),
             Kept::Needs { origin } => write!(f, "it needs {origin}, which is kept as it was"),
@@ -263,6 +259,12 @@ impl fmt::Display for Origin {
     }
 }
 
+/// What a fact that names a definition of `space` by its address in 0.5 says
+/// in 0.6, by that address.
+pub fn moved(space: &Space) -> BTreeMap<String, String> {
+    names::Names::of(space).moved(space)
+}
+
 /// Every concept, every command with the rules that read it, every view and
 /// every cell of `space` in 0.6's notation, in an order in which each text
 /// finds what it names.
@@ -278,10 +280,20 @@ impl fmt::Display for Origin {
 /// shows it and never runs it.
 ///
 /// A rule that reads no command is not here: Dialog's own migration moves
-/// it as it is stored.
+/// it as it is stored. One that names a definition as a value, a shortcut for
+/// a command, is: what it names has another address in 0.6, `:xyz.pets/feed`.
 pub fn convert(space: &Space) -> Vec<Outcome> {
     let names = names::Names::of(space);
-    let mut out = concept::outcomes(space, &names);
+    let moved = names.moved(space);
+    let mut space = space.clone();
+    let mut naming = BTreeSet::new();
+    for (address, rule) in &mut space.rules {
+        if names::renamed(&mut rule.source, &moved) {
+            naming.insert(address.clone());
+        }
+    }
+    let space = &space;
+    let mut out = concept::outcomes(space, &names, &naming);
     out.extend(view::outcomes(space, &names));
     out.extend(cell::outcomes(space, &names));
     // What is neither of these is a rule that does not decode.
