@@ -26,6 +26,7 @@ use thiserror::Error;
 
 use super::error::shown;
 use super::settle::{premise_of, terms_of};
+use super::word::partition;
 use super::write::{spelled_premise, spelled_shape};
 use super::{
     Comparison, Constraint, Deduce, Definition, Fact, Fold, Formula, Gathered, Induce, Items,
@@ -34,7 +35,7 @@ use super::{
 use crate::attribute::{self, AttributeDescriptor, Keyed, The as Attribute};
 use crate::concept::descriptor::{ConceptDescriptor, ConceptFieldDescriptor};
 use crate::concept::query::ConceptQuery;
-use crate::constraint::{self, Coalesce, Equality};
+use crate::constraint::{self, Coalesce, Equality, Partition};
 use crate::corpus::{Composite, Entity, Type as ValueType, Value};
 use crate::error::TypeError;
 use crate::formula::{name, query::FormulaQuery};
@@ -127,6 +128,8 @@ pub enum Place {
     Number,
     /// A cell of `coalesce`.
     Coalesced,
+    /// A cell of `collection-partition` but its pattern.
+    Parted,
     /// A cell of what reads the tree's own nodes.
     Cell,
     /// A read by a key a premise binds, or of a pattern, in an `unless`.
@@ -161,6 +164,7 @@ impl fmt::Display for Place {
             Place::Prefix => "`starts-with` takes a text or a variable after it",
             Place::Number => "a formula of numbers takes and gives terms",
             Place::Coalesced => "`coalesce` takes and gives terms",
+            Place::Parted => "`collection-partition` parts a term and gives terms",
             Place::Cell => "what reads a node takes and gives terms",
             Place::Unless => {
                 "an `unless` that reads by key or takes a value apart asks for a value that is \
@@ -308,6 +312,14 @@ pub enum LowerError {
         /// Why.
         reason: String,
     },
+    /// A variable in the pattern of a `collection-partition` that stands
+    /// elsewhere too. The pattern is asked of each member alone, so nothing it
+    /// names is what the rest of the rule binds.
+    #[error(
+        "?{0} is in the `:by` of a `collection-partition` and elsewhere in the rule: what `:by` \
+         names is its own"
+    )]
+    Shared(String),
     /// A set whose parts do not say which of them a member is in.
     #[error("{0}")]
     Set(#[from] SetPatternError),
@@ -377,6 +389,7 @@ impl Deduce {
             return of_syntax_alone(OfSyntax::Names, "the rule".into());
         }
         no_syntax(&self.when, &[&self.assert])?;
+        own_names(&self.when, &[&self.assert])?;
         let mut rule = self.clone();
         viewed(&mut rule.when, &mut [&mut rule.assert])?;
         rule.lower_viewed()
@@ -413,6 +426,7 @@ impl Deduce {
 impl Induce {
     fn lower(&self) -> Result<InductiveRule, LowerError> {
         no_syntax(&self.when, &[&self.assert, &self.retract])?;
+        own_names(&self.when, &[&self.assert, &self.retract])?;
         let mut rule = self.clone();
         viewed(&mut rule.when, &mut [&mut rule.assert, &mut rule.retract])?;
         rule.lower_viewed()
@@ -697,6 +711,65 @@ fn no_syntax(members: &[Member], writes: &[&Vec<Write>]) -> Result<(), LowerErro
         Some((what, found)) => of_syntax_alone(what, found),
         None => Ok(()),
     }
+}
+
+/// Refuses a variable that the pattern of a partition shares with the rest of
+/// the rule ([`LowerError::Shared`]).
+fn own_names(members: &[Member], writes: &[&Vec<Write>]) -> Result<(), LowerError> {
+    // How many of the parts of the rule name each variable, a pattern being
+    // one of its own.
+    let mut named: BTreeMap<String, usize> = BTreeMap::new();
+    let mut count = |names: &BTreeSet<String>| {
+        for name in names {
+            *named.entry(name.clone()).or_default() += 1;
+        }
+    };
+    let mut own = BTreeSet::new();
+    for member in members {
+        let (Member::Holds(premise) | Member::Unless(premise)) = member;
+        let mut names = BTreeSet::new();
+        match (premise, parted_by(premise)) {
+            (Premise::Formula(formula), Some((by, others))) => {
+                let mut held = BTreeSet::new();
+                by.name(&mut held);
+                count(&held);
+                own.append(&mut held);
+                others.for_each(|other| other.name(&mut names));
+                formula.output.name(&mut names);
+            }
+            (premise, _) => premise.name(&mut names),
+        }
+        count(&names);
+    }
+    if own.is_empty() {
+        return Ok(());
+    }
+    for write in writes.iter().flat_map(|writes| writes.iter()) {
+        let mut names = BTreeSet::new();
+        write.name(&mut names);
+        count(&names);
+    }
+    match own.into_iter().find(|name| named.get(name) > Some(&1)) {
+        Some(name) => Err(LowerError::Shared(name)),
+        None => Ok(()),
+    }
+}
+
+/// The pattern of a partition, and what else it is given.
+fn parted_by(premise: &Premise) -> Option<(&Shape, impl Iterator<Item = &Shape>)> {
+    let Premise::Formula(formula) = premise else {
+        return None;
+    };
+    let Shape::Record { entries, .. } = &formula.input else {
+        return None;
+    };
+    let is_by = |key: &Value| matches!(key, Value::String(key) if key == partition::BY);
+    if engine_name(formula) != Some(name::PARTITION) {
+        return None;
+    }
+    let (_, by) = entries.iter().find(|(key, _)| is_by(key))?;
+    let others = entries.iter().filter(move |(key, _)| !is_by(key));
+    Some((by, others.map(|(_, held)| held)))
 }
 
 fn of_syntax_alone<T>(what: OfSyntax, found: String) -> Result<T, LowerError> {
@@ -1050,6 +1123,7 @@ impl Body {
         };
         match name {
             COALESCE => return self.coalesce(formula),
+            name::PARTITION => return self.partition(formula),
             _ => {}
         }
         let resolver = resolver(name);
@@ -1339,6 +1413,56 @@ impl Body {
             output => self.operand(output, Place::Coalesced)?,
         };
         Ok(constraint::Constraint::Coalesce(Coalesce::new(source, fallback, is)).into())
+    }
+
+    /// `({:of ?0 :by PATTERN} dialog/collection-partition {:match ?1 :rest ?2})`.
+    /// A side of the result that is not named is not asked for.
+    fn partition(&mut self, formula: &Formula) -> Result<Proposition, LowerError> {
+        let blank = Shape::Term(Term::Blank { kind: None });
+        let (mut of, mut by, mut matched, mut rest) = (None, None, &blank, &blank);
+        for (side, given) in [(&formula.input, true), (&formula.output, false)] {
+            let Shape::Record {
+                entries,
+                each: None,
+                rest: None,
+            } = side
+            else {
+                continue;
+            };
+            for (key, held) in entries {
+                let cell = cell(key)?;
+                match (given, cell.as_str()) {
+                    (true, partition::OF) => of = Some(held),
+                    (true, partition::BY) => by = Some(held),
+                    (false, partition::MATCH) => matched = held,
+                    (false, partition::REST) => rest = held,
+                    _ => {
+                        return Err(LowerError::UnknownCell {
+                            formula: formula.name.clone(),
+                            cell,
+                            cells: [
+                                partition::OF,
+                                partition::BY,
+                                partition::MATCH,
+                                partition::REST,
+                            ]
+                            .join(", "),
+                        });
+                    }
+                }
+            }
+        }
+        let given = |cell: &str, held: Option<&Shape>| {
+            held.cloned().ok_or_else(|| LowerError::MissingCell {
+                formula: formula.name.clone(),
+                cell: cell.into(),
+            })
+        };
+        let of = self.operand(&given(partition::OF, of)?, Place::Parted)?;
+        let by = pattern(&given(partition::BY, by)?, Sets::Parted)?;
+        let matched = self.operand(matched, Place::Parted)?;
+        let rest = self.operand(rest, Place::Parted)?;
+        Ok(constraint::Constraint::Partition(Partition::new(of, by, matched, rest)).into())
     }
 
     /// `equality`, among what must hold.

@@ -24,6 +24,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::divided::Divided;
 use super::error::{BuildError, Unsayable, shown};
+use super::word::partition;
 use super::{
     Comparison, Constraint, Deduce, Definition, Fact, Fold, Formula, Induce, Items, Kind, Layer,
     Member, Names, Pick, Premise, Shape, Term, The, TypeWord, Write, Written, word, write,
@@ -35,7 +36,7 @@ use crate::concept::query::ConceptQuery;
 use crate::constraint::Constraint as EngineConstraint;
 use crate::constraint::type_of::{TypeOf, inhabits};
 use crate::corpus::{Entity, Type as ValueType, Value};
-use crate::formula::name::full_of;
+use crate::formula::name::{PARTITION, full_of};
 use crate::notation::fold::is_fold;
 use crate::pattern::Pattern;
 use crate::proposition::Proposition;
@@ -273,9 +274,16 @@ impl Body {
                     Member::Unless(_) if room => continue,
                     Member::Holds(held) | Member::Unless(held) => held,
                 };
+                // What a partition names is its own, so no premise can stand
+                // beside it for one of its parts.
+                let parts = matches!(held, Premise::Formula(Formula { name, .. })
+                    if *name == full_of(PARTITION));
                 shapes(held)
                     .into_iter()
-                    .try_for_each(|shape| self.lift(shape, room, &mut beside))
+                    .try_for_each(|shape| match parts {
+                        true => untyped_in_lists(shape, false),
+                        false => self.lift(shape, room, &mut beside),
+                    })
                     .map_err(|why| BuildError::Premise {
                         premise: premise.to_string(),
                         why,
@@ -533,7 +541,7 @@ impl Body {
                 })])
             }
             Proposition::Constraint(constraint) => {
-                let premise = constrained(constraint)?;
+                let premise = constrained(constraint, &mut |base| self.fresh(base))?;
                 Ok(premise.into_iter().collect())
             }
         }
@@ -1333,12 +1341,41 @@ fn type_said(said_of: &TypeOf) -> Said<Option<Premise>> {
 }
 
 /// The premise `constraint` is, or none where it says nothing ([`type_said`]).
-fn constrained(constraint: &EngineConstraint) -> Said<Option<Premise>> {
+/// `fresh` gives a variable nothing else in the rule names, from a name.
+fn constrained(
+    constraint: &EngineConstraint,
+    fresh: &mut dyn FnMut(&str) -> Term,
+) -> Said<Option<Premise>> {
     let compared = |left: Shape, is: Comparison, right: Shape| {
         Ok(Some(Premise::Constraint(Constraint { left, is, right })))
     };
     match constraint {
-        EngineConstraint::Partition(_) => Err(Unsayable::Pattern(constraint.to_string())),
+        EngineConstraint::Partition(held) => {
+            let cell = |name: &str, held: Shape| (Value::String(name.into()), held);
+            // What the pattern names is its own, and the engine numbers it, so
+            // that here two partitions would name the same.
+            let mut by = read_shape(held.by())?;
+            let mut own = BTreeMap::new();
+            each_term_mut(&mut by, &mut |term| {
+                if let Term::Variable { name, .. } = term {
+                    let named = own.entry(name.clone()).or_insert_with(|| fresh("part"));
+                    if let Term::Variable { name: named, .. } = named {
+                        name.clone_from(named);
+                    }
+                }
+            });
+            Ok(Some(Premise::Formula(Formula {
+                input: record(vec![
+                    cell(partition::BY, by),
+                    cell(partition::OF, value(held.of())?),
+                ]),
+                name: full_of(PARTITION),
+                output: given(vec![
+                    cell(partition::MATCH, value(held.matched())?),
+                    cell(partition::REST, value(held.rest())?),
+                ]),
+            })))
+        }
         EngineConstraint::Equality(held) => compared(
             read_shape(&held.this)?,
             Comparison::Equal,
