@@ -7,6 +7,7 @@
 //! rule is asked about, so they are kept for the query on its
 //! [`Memo`](crate::recall::Memo), and each entity looks its own up.
 
+use super::ahead::Sizes;
 use super::fixpoint::{self, Answer};
 use super::lookup::{At, Lookup};
 use super::nesting::Descent;
@@ -22,6 +23,7 @@ use crate::session::ProgramAnalysis;
 use crate::term::Term;
 use crate::type_system::Type as Kind;
 use crate::types::Any;
+use futures_util::future::try_join;
 use std::sync::{Arc, Mutex};
 
 /// How a read takes the rows of a cycle out of it.
@@ -214,10 +216,12 @@ impl Exit {
         // The rules of the entries no cycle yields are read after the cycles,
         // and what they read is asked for before.
         let beside = query.beside_cycles(rules);
-        if let Some(rest) = &beside {
-            Box::pin(query.ask_off(rest, reading.lens(), env)).await?;
-        }
-        let rows = Box::pin(query.cycles(rules, whole, env, descent)).await?;
+        let sizes = match &beside {
+            Some(rest) => Box::pin(query.ask_off(rest, reading.lens(), env)).await?,
+            None => Sizes::default(),
+        };
+        let cycles = Box::pin(query.cycles(rules, whole, env, descent));
+        let (rows, ()) = try_join(cycles, Box::pin(sizes.ask(env))).await?;
         // The cycle holds the newest stored value of a cell, whatever its
         // type, and not the one the caller's type elects.
         let rows = match &reading {

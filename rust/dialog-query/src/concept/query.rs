@@ -1574,15 +1574,15 @@ impl ConceptQuery {
         rules: &ConceptRules,
         lens: Option<&Kind>,
         env: &'a Env,
-    ) -> Result<(), EvaluationError>
+    ) -> Result<ahead::Sizes, EvaluationError>
     where
         Env: crate::Scope<'a>,
     {
         let Some(entries) = self.every_entry(lens) else {
-            return Ok(());
+            return Ok(ahead::Sizes::default());
         };
         if !fetches(env).await {
-            return Ok(());
+            return Ok(ahead::Sizes::default());
         }
         let plan = rules.plan(&entries.seeds(true), &Match::new());
         // What is stored is read by the cycles too.

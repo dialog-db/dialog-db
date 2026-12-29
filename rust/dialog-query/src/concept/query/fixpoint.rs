@@ -51,7 +51,7 @@
 //! afterwards.
 
 use super::affected::{MovedRead, moved_reads, relations_read};
-use super::ahead::ask_first;
+use super::ahead::{Sizes, ask_first};
 use super::growth::{
     Body, Counting, Finds, Growing, Limit, Made, Read, Site, Step, Weight, growing, is_outgrown,
     opened, outgrown,
@@ -92,6 +92,7 @@ use core::{iter, mem};
 use dialog_capability::Provider;
 use dialog_corpus::LayerId;
 use futures_util::TryStreamExt;
+use futures_util::future::try_join;
 use std::borrow::Cow;
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, hash_map};
@@ -3330,36 +3331,43 @@ where
             }
         }
     }
-    if seeds.len() > 1 {
-        let bodies = seeds.iter().map(|(.., plan)| plan.clone()).collect();
-        Box::pin(ask_first(bodies, env)).await?;
-    }
-    for (member, split, plan) in seeds {
-        let body = plan.evaluate_within(Match::eager().seed(), env, descent.clone());
-        let mut met = LimitsMet::new();
-        let results: Vec<Match> = match split.rule.reducer() {
-            Some(reducer) if split.stored => {
-                reducer
-                    .fold_held(body, declared(&member.descriptor), &mut met)
-                    .await?
-            }
-            Some(reducer) => reducer.fold(body, &mut met).await?,
-            None => body.try_collect().await?,
-        };
-        for limit in met {
-            env.leave_out_of(&split.maker(), limit);
+    let sizes = match seeds.len() > 1 {
+        true => {
+            let bodies = seeds.iter().map(|(.., plan)| plan.clone()).collect();
+            Box::pin(ask_first(bodies, env)).await?
         }
-        for matched in results {
-            let Some(found) = split.found(&matched) else {
-                continue;
+        false => Sizes::default(),
+    };
+    let seeded = async {
+        for (member, split, plan) in seeds {
+            let body = plan.evaluate_within(Match::eager().seed(), env, descent.clone());
+            let mut met = LimitsMet::new();
+            let results: Vec<Match> = match split.rule.reducer() {
+                Some(reducer) if split.stored => {
+                    reducer
+                        .fold_held(body, declared(&member.descriptor), &mut met)
+                        .await?
+                }
+                Some(reducer) => reducer.fold(body, &mut met).await?,
+                None => body.try_collect().await?,
             };
-            let answer = seed_answer(&member.descriptor, &member.operands, &matched);
-            if let Some(mut answer) = answer {
-                answer.found = found;
-                table.give(&ProgramAnalysis::node(&member.descriptor), answer);
+            for limit in met {
+                env.leave_out_of(&split.maker(), limit);
+            }
+            for matched in results {
+                let Some(found) = split.found(&matched) else {
+                    continue;
+                };
+                let answer = seed_answer(&member.descriptor, &member.operands, &matched);
+                if let Some(mut answer) = answer {
+                    answer.found = found;
+                    table.give(&ProgramAnalysis::node(&member.descriptor), answer);
+                }
             }
         }
-    }
+        Ok(())
+    };
+    try_join(Box::pin(seeded), Box::pin(sizes.ask(env))).await?;
 
     let entries = analysis.entries_on(on);
     settle(&root_entity, members, entries, table, env, descent).await?;
