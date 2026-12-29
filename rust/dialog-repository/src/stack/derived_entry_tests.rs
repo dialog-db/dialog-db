@@ -24,6 +24,7 @@ use dialog_query::{
 };
 use futures_util::TryStreamExt as _;
 use serde_json::{Value as Json, json};
+use std::collections::BTreeMap;
 use std::ops::Range;
 use std::result::Result as StdResult;
 #[cfg(not(target_arch = "wasm32"))]
@@ -3161,4 +3162,701 @@ async fn it_writes_a_number_through_its_type() -> Result<()> {
 async fn it_writes_a_number_through_its_type_on_the_filesystem() -> Result<()> {
     let root = tempfile::tempdir()?;
     writes_a_number_through_its_type(filesystem_session_with_peer(root.path()).await?).await
+}
+
+struct ZzRng(u64);
+impl ZzRng {
+    fn next(&mut self, n: u64) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 >> 11) % n
+    }
+}
+
+fn zz_many(the: &str, is: &str, retract: bool) -> Result<Changes> {
+    let mut changes = Changes::new();
+    let statement = AttributeStatement {
+        the: Relation::from(the.parse::<dialog_corpus::Relation>()?),
+        of: entity("doc:1"),
+        is: Value::String(is.into()),
+        cardinality: Some(Cardinality::Many),
+    };
+    match retract {
+        true => statement.retract(&mut changes),
+        false => statement.assert(&mut changes),
+    }
+    Ok(changes)
+}
+
+impl Line {
+    fn zz_branch(&self) -> &Branch {
+        match self {
+            Line::Branch(branch) => branch,
+            Line::Stack(stack) => stack.primary(),
+        }
+    }
+    async fn zz_two<S: PeerSpace>(
+        &self,
+        env: &Peer<S, Session>,
+        a: Changes,
+        b: Changes,
+    ) -> Result<()> {
+        match self {
+            Line::Branch(branch) => {
+                branch
+                    .transaction()
+                    .assert(a)
+                    .assert(b)
+                    .commit()
+                    .publish()
+                    .perform(env)
+                    .await?;
+                branch.refresh(env).await?;
+            }
+            Line::Stack(stack) => {
+                stack
+                    .transaction()
+                    .assert(a)
+                    .assert(b)
+                    .commit()
+                    .publish()
+                    .perform(env)
+                    .await?;
+            }
+        }
+        Ok(())
+    }
+}
+
+#[dialog_common::test]
+async fn zz_random_programs() -> Result<()> {
+    let peers = test_session_with_peer().await;
+    let env = &peers.0;
+    let mut wrong: Vec<String> = Vec::new();
+    let (mut writes, mut noops, mut syncs) = (0, 0, 0);
+    for seed in 1..=400u64 {
+        let mut rng = ZzRng(seed.wrapping_mul(0x9E3779B97F4A7C15) | 1);
+        for _ in 0..5 {
+            rng.next(2);
+        }
+        let cell = Cell::ALL[rng.next(4) as usize];
+        let stacked = rng.next(2) == 1;
+        let ours = line(&peers, cell, stacked).await?;
+        let the = cell.relation()?.to_string();
+        // A second branch that pulls the first: its own history.
+        let repo_line = {
+            let repo = test_repo(&peers.0, &peers.1).await;
+            let _ = repo;
+            None::<Line>
+        };
+        let _ = repo_line;
+        let mut trace = vec![format!("{cell:?} stacked {stacked}")];
+        let value = |rng: &mut ZzRng| ["a", "b", "c", "d"][rng.next(4) as usize];
+        // The model: each stored value's commit.
+        let mut model: Vec<(String, u64)> = Vec::new();
+        for step in 0..14u64 {
+            let v = value(&mut rng);
+            let before = ours.stored(env, cell).await?;
+            let head = ours.zz_branch().revision();
+            let op = rng.next(10);
+            let read_before = ours.read(env, cell).await?;
+            match op {
+                0..=4 => {
+                    let by_rule = rng.next(3) == 0;
+                    trace.push(format!("write {v} rule {by_rule}"));
+                    if by_rule {
+                        ours.dispatch(env, cell.command(v)).await?;
+                    } else {
+                        let staged = ours.staged(env, cell, one(&the, v)?).await?;
+                        if staged != text(v) {
+                            wrong.push(format!("seed {seed}: staged {staged:?} for {trace:?}"));
+                        }
+                        ours.commit(env, one(&the, v)?).await?;
+                    }
+                    writes += 1;
+                    let read = ours.read(env, cell).await?;
+                    if read != text(v) {
+                        wrong.push(format!("seed {seed}: read {read:?} after {trace:?}"));
+                        break;
+                    }
+                    let changed = ours.zz_branch().revision() != head;
+                    if read_before == text(v)
+                        && !by_rule
+                        && changed
+                        && before.contains(&Value::String(v.into()))
+                    {
+                        // A change that a read did not need: only where a rule concluded it.
+                        noops += 1;
+                    }
+                    if changed || before != ours.stored(env, cell).await? {
+                        let newest = model.iter().map(|(_, at)| *at).max();
+                        let ties: Vec<String> = model
+                            .iter()
+                            .filter(|(_, at)| Some(*at) == newest)
+                            .map(|(is, _)| is.clone())
+                            .collect();
+                        if ties.len() <= 1 {
+                            model.retain(|(is, at)| Some(*at) != newest || is == v);
+                            model.retain(|(is, _)| is != v);
+                            model.push((v.to_string(), step + 1));
+                            let mut expected: Vec<Value> = model
+                                .iter()
+                                .map(|(is, _)| Value::String(is.clone()))
+                                .collect();
+                            expected.sort_by_key(|value| format!("{value:?}"));
+                            let stored = ours.stored(env, cell).await?;
+                            if stored != expected {
+                                wrong.push(format!("seed {seed}: stored {stored:?}, not {expected:?} after {trace:?}"));
+                                break;
+                            }
+                        } else {
+                            let stored = ours.stored(env, cell).await?;
+                            model = stored
+                                .iter()
+                                .map(|is| match is {
+                                    Value::String(is) => {
+                                        let at = model
+                                            .iter()
+                                            .find(|(held, _)| held == is)
+                                            .map_or(step + 1, |(_, at)| *at);
+                                        (is.clone(), if is == v { step + 1 } else { at })
+                                    }
+                                    other => (format!("{other:?}"), 0),
+                                })
+                                .collect();
+                        }
+                    }
+                    let settled = ours.zz_branch().revision();
+                    ours.commit(env, one(&the, v)?).await?;
+                    ours.commit(env, one(&the, v)?).await?;
+                    let again = ours.zz_branch().revision();
+                    if again != settled && ours.stored(env, cell).await? != before {
+                        // One is allowed where the rule's value was the one read.
+                        let third = ours.zz_branch().revision();
+                        ours.commit(env, one(&the, v)?).await?;
+                        if ours.zz_branch().revision() != third {
+                            wrong.push(format!(
+                                "seed {seed}: repeats move the head after {trace:?}"
+                            ));
+                            break;
+                        }
+                    }
+                }
+                5..=6 => {
+                    trace.push(format!("label {v}"));
+                    ours.commit(env, one("doc/label", v)?).await?;
+                }
+                7 => {
+                    trace.push(format!("many {v}"));
+                    ours.commit(env, zz_many(&the, v, false)?).await?;
+                    model.retain(|(is, _)| is != v);
+                    model.push((v.to_string(), step + 1));
+                }
+                8 => {
+                    trace.push(format!("retract {v}"));
+                    ours.commit(env, zz_many(&the, v, true)?).await?;
+                    model.retain(|(is, _)| is != v);
+                }
+                _ => {
+                    let w = value(&mut rng);
+                    trace.push(format!("both {v} then {w}"));
+                    ours.zz_two(env, one(&the, v)?, one(&the, w)?).await?;
+                    let read = ours.read(env, cell).await?;
+                    if read != text(w) {
+                        wrong.push(format!("seed {seed}: read {read:?} after {trace:?}"));
+                        break;
+                    }
+                    let stored = ours.stored(env, cell).await?;
+                    if before.len() + 1 < stored.len() {
+                        wrong.push(format!("seed {seed}: stored grew by two after {trace:?}"));
+                    }
+                    model = stored
+                        .iter()
+                        .map(|is| match is {
+                            Value::String(is) => {
+                                let at = model
+                                    .iter()
+                                    .find(|(held, _)| held == is)
+                                    .map_or(step + 1, |(_, at)| *at);
+                                (is.clone(), if is == w { step + 1 } else { at })
+                            }
+                            other => (format!("{other:?}"), 0),
+                        })
+                        .collect();
+                }
+            }
+        }
+    }
+    // Two replicas that write at once, then sync until at rest.
+    for seed in 1..=250u64 {
+        let mut rng = ZzRng(seed.wrapping_mul(0xD1B54A32D192ED03) | 1);
+        for _ in 0..5 {
+            rng.next(2);
+        }
+        let cell = Cell::ALL[rng.next(4) as usize];
+        let repo = test_repo(&peers.0, &peers.1).await;
+        let the = cell.relation()?.to_string();
+        let a = repo.branch("ours").open().perform(env).await?;
+        let b = repo.branch("theirs").open().perform(env).await?;
+        let lines = [
+            Line::Branch(Box::new(a.clone())),
+            Line::Branch(Box::new(b.clone())),
+        ];
+        let mut rules = Changes::new();
+        cell.deriving()?.assert(&mut rules);
+        cell.writing("assert!", "memory:")?.assert(&mut rules);
+        lines[0].commit(env, rules).await?;
+        lines[0]
+            .commit(env, one("doc/key", cell.key().unwrap_or("a"))?)
+            .await?;
+        b.set_upstream(&a).perform(env).await?;
+        a.set_upstream(&b).perform(env).await?;
+        b.pull(Download::MinimalRanges).perform(env).await?;
+        let mut trace = vec![format!("{cell:?}")];
+        'program: for _ in 0..4 {
+            for _ in 0..rng.next(5) + 1 {
+                let at = rng.next(2) as usize;
+                let v = ["a", "b", "c", "d"][rng.next(4) as usize];
+                match rng.next(4) {
+                    0 => {
+                        trace.push(format!("{at} label {v}"));
+                        lines[at].commit(env, one("doc/label", v)?).await?;
+                    }
+                    by => {
+                        trace.push(format!("{at} write {v} rule {}", by == 1));
+                        match by {
+                            1 => lines[at].dispatch(env, cell.command(v)).await?,
+                            _ => lines[at].commit(env, one(&the, v)?).await?,
+                        }
+                        let read = lines[at].read(env, cell).await?;
+                        if read != text(v) {
+                            wrong.push(format!("pair {seed}: read {read:?} after {trace:?}"));
+                            break 'program;
+                        }
+                    }
+                }
+            }
+            trace.push("sync".into());
+            for _ in 0..2 {
+                a.pull(Download::MinimalRanges).perform(env).await?;
+                b.pull(Download::MinimalRanges).perform(env).await?;
+            }
+            syncs += 1;
+            let rest = (a.revision(), b.revision());
+            a.pull(Download::MinimalRanges).perform(env).await?;
+            b.pull(Download::MinimalRanges).perform(env).await?;
+            if rest != (a.revision(), b.revision()) {
+                wrong.push(format!("pair {seed}: no rest after {trace:?}"));
+            }
+            let (one, two) = (
+                lines[0].read(env, cell).await?,
+                lines[1].read(env, cell).await?,
+            );
+            let (three, four) = (
+                lines[0].stored(env, cell).await?,
+                lines[1].stored(env, cell).await?,
+            );
+            if one != two || three != four {
+                wrong.push(format!(
+                    "pair {seed}: {one:?} {two:?} {three:?} {four:?} after {trace:?}"
+                ));
+                break;
+            }
+        }
+    }
+    println!(
+        "ZZ {writes} writes, {noops} restated, {syncs} syncs, {} wrong",
+        wrong.len()
+    );
+    for each in wrong.iter().take(12) {
+        println!("ZZ {each}");
+    }
+    Ok(())
+}
+
+fn zz_in(the: &str, is: &str, layer: &str, retract: bool) -> Result<Changes> {
+    let mut changes = Changes::new();
+    let statement = AttributeStatement {
+        the: Relation::from(the.parse::<dialog_corpus::Relation>()?),
+        of: entity("doc:1"),
+        is: Value::String(is.into()),
+        cardinality: Some(match retract {
+            true => Cardinality::Many,
+            false => Cardinality::One,
+        }),
+    }
+    .at(entity(layer));
+    match retract {
+        true => statement.retract(&mut changes),
+        false => statement.assert(&mut changes),
+    }
+    Ok(changes)
+}
+
+async fn zz_read<S: PeerSpace>(
+    env: &Peer<S, Session>,
+    stack: &Stack,
+    cell: Cell,
+    layer: &str,
+    many: bool,
+) -> Result<Vec<Value>> {
+    let mut read = cell.read()?;
+    let the = match many {
+        true => cell.attribute(),
+        false => cell.concludes(),
+    };
+    let cardinality = match many {
+        true => "many",
+        false => "one",
+    };
+    read.predicate = serde_json::from_value(json!({ "with": { "tag": {
+        "the": the, "as": "Text", "cardinality": cardinality, "in": layer } } }))?;
+    if many && cell == Cell::Named {
+        read.terms
+            .insert("tag/key".into(), Term::Constant(Value::String("a".into())));
+    }
+    let mut all = tags(stack.query().select(read).perform(env).try_vec().await?);
+    all.sort_by_key(|value| format!("{value:?}"));
+    Ok(all)
+}
+
+async fn zz_three<S: PeerSpace>(
+    peers: (Peer<S, Session>, Peer<S>),
+    seeds: Range<u64>,
+) -> Result<()> {
+    let env = &peers.0;
+    let mut wrong: Vec<String> = Vec::new();
+    let (mut writes, mut moved, mut rounds) = (0, 0, 0);
+    const LAYERS: [&str; 2] = ["memory:", "memory:notes"];
+    'seeds: for seed in seeds {
+        let mut rng = ZzRng(seed.wrapping_mul(0xA24BAED4963EE407) | 1);
+        for _ in 0..5 {
+            rng.next(2);
+        }
+        let cell = Cell::ALL[rng.next(4) as usize];
+        let concluded = rng.next(4) > 0;
+        let many = 2 + rng.next(2) as usize;
+        let the = cell.relation()?.to_string();
+        let repo = test_repo(&peers.0, &peers.1).await;
+        let upstream = repo.branch("upstream").open().perform(env).await?;
+        let mut rules = Changes::new();
+        if concluded {
+            cell.deriving()?.assert(&mut rules);
+        }
+        cell.writing("assert!", "memory:")?.assert(&mut rules);
+        LayerDeclaration::new(entity("memory:notes"), LayerType::Branch).assert(&mut rules);
+        rules.merge(one("doc/key", cell.key().unwrap_or("a"))?);
+        Line::Branch(Box::new(upstream.clone()))
+            .commit(env, rules)
+            .await?;
+        let mut stacks = Vec::new();
+        for name in &["one", "two", "three"][..many] {
+            let branch = repo.branch(*name).open().perform(env).await?;
+            branch.set_upstream(&upstream).perform(env).await?;
+            branch.pull(Download::MinimalRanges).perform(env).await?;
+            branch.refresh(env).await?;
+            stacks.push(branch.stack().perform(env).await?);
+        }
+        let mut trace = format!("seed {seed} {cell:?} rule {concluded} replicas {many}");
+        for _ in 0..4 {
+            let mut last: BTreeMap<(usize, usize), String> = BTreeMap::new();
+            for _ in 0..1 + rng.next(7) {
+                let at = rng.next(many as u64) as usize;
+                let v = ["a", "b", "c"][rng.next(3) as usize];
+                let l = rng.next(3) as usize / 2;
+                let stack = &stacks[at];
+                let line = Line::Stack(stack.clone());
+                let before = stack.primary().revision();
+                let read_before = zz_read(env, stack, cell, LAYERS[l], false).await?;
+                let had = zz_stored(env, stack, cell, l).await?;
+                // It changes nothing where the value stands and is read.
+                let stands = read_before == text(v) && had.contains(&Value::String(v.into()));
+                match rng.next(10) {
+                    9 => {
+                        trace += &format!("; {at} syncs");
+                        for _ in 0..2 {
+                            stack.sync(Download::MinimalRanges).perform(env).await?;
+                        }
+                        continue;
+                    }
+                    0 | 1 => {
+                        trace += &format!("; {at} label {v}");
+                        line.commit(env, one("doc/label", v)?).await?;
+                        continue;
+                    }
+                    2 => {
+                        trace += &format!("; {at} retract {v} {l}");
+                        line.commit(env, zz_in(&the, v, LAYERS[l], true)?).await?;
+                        if had.contains(&Value::String(v.into())) {
+                            last.retain(|(_, of), is| *of != l || is != v);
+                        }
+                        if zz_stored(env, stack, cell, l)
+                            .await?
+                            .contains(&Value::String(v.into()))
+                        {
+                            wrong.push(format!("not retracted: {trace}"));
+                            continue 'seeds;
+                        }
+                        continue;
+                    }
+                    3 | 4 if l == 0 => {
+                        trace += &format!("; {at} rule {v}");
+                        line.dispatch(env, cell.command(v)).await?;
+                    }
+                    5 if l == 0 => {
+                        trace += &format!("; {at} saves {v} and label");
+                        let mut both = one(&the, v)?;
+                        both.merge(one("doc/other", v)?);
+                        line.commit(env, both).await?;
+                    }
+                    _ => {
+                        trace += &format!("; {at} saves {v} {l}");
+                        line.commit(env, zz_in(&the, v, LAYERS[l], false)?).await?;
+                    }
+                }
+                writes += 1;
+                let read = zz_read(env, stack, cell, LAYERS[l], false).await?;
+                if read != text(v) {
+                    wrong.push(format!("read {read:?}: {trace}"));
+                    continue 'seeds;
+                }
+                let has = zz_stored(env, stack, cell, l).await?;
+                if has.len() > had.len().max(1) || (had.len() == 1 && has != text(v)) {
+                    wrong.push(format!("beside {had:?} -> {has:?}: {trace}"));
+                    continue 'seeds;
+                }
+                last.retain(|(_, of), is| {
+                    let is = Value::String(is.clone());
+                    *of != l || !had.contains(&is) || has.contains(&is)
+                });
+                if stack.primary().revision() != before {
+                    moved += 1;
+                }
+                if !stands {
+                    last.insert((at, l), v.to_string());
+                }
+            }
+            trace += "; sync";
+            rounds += 1;
+            for _ in 0..3 {
+                for stack in &stacks {
+                    stack.sync(Download::MinimalRanges).perform(env).await?;
+                }
+            }
+            let heads: Vec<_> = stacks
+                .iter()
+                .map(|stack| stack.primary().revision())
+                .collect();
+            for stack in &stacks {
+                stack.sync(Download::MinimalRanges).perform(env).await?;
+            }
+            if heads
+                != stacks
+                    .iter()
+                    .map(|stack| stack.primary().revision())
+                    .collect::<Vec<_>>()
+            {
+                wrong.push(format!("no rest: {trace}"));
+                continue 'seeds;
+            }
+            for l in 0..2 {
+                let mut seen = Vec::new();
+                for stack in &stacks {
+                    seen.push((
+                        zz_read(env, stack, cell, LAYERS[l], false).await?,
+                        zz_stored(env, stack, cell, l).await?,
+                    ));
+                }
+                if seen.iter().any(|each| *each != seen[0]) {
+                    wrong.push(format!("differ in {l} {seen:?}: {trace}"));
+                    continue 'seeds;
+                }
+                let stored = &seen[0].1;
+                let mut once = stored.clone();
+                once.dedup();
+                if once != *stored {
+                    wrong.push(format!("twice {stored:?}: {trace}"));
+                    continue 'seeds;
+                }
+                for ((at, of), is) in &last {
+                    if *of == l && !stored.contains(&Value::String(is.clone())) {
+                        wrong.push(format!("LOST {is} of {at} in {l}, {stored:?}: {trace}"));
+                        continue 'seeds;
+                    }
+                }
+            }
+        }
+    }
+    println!(
+        "ZZ three: {writes} writes, {moved} moved, {rounds} rounds, {} wrong",
+        wrong.len()
+    );
+    for each in wrong.iter().take(10) {
+        println!("ZZ {each}");
+    }
+    Ok(())
+}
+
+async fn zz_stored<S: PeerSpace>(
+    env: &Peer<S, Session>,
+    stack: &Stack,
+    cell: Cell,
+    layer: usize,
+) -> Result<Vec<Value>> {
+    match layer {
+        0 => Line::Stack(stack.clone()).stored(env, cell).await,
+        _ => zz_read(env, stack, cell, "memory:notes", true).await,
+    }
+}
+
+#[dialog_common::test]
+async fn zz_three_volatile() -> Result<()> {
+    zz_three(test_session_with_peer().await, zz_seeds(1..500)).await
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn zz_three_filesystem() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    zz_three(
+        filesystem_session_with_peer(root.path()).await?,
+        zz_seeds(1000..1080),
+    )
+    .await
+}
+
+fn zz_seeds(all: Range<u64>) -> Range<u64> {
+    let few = std::env::var("ZZFEW").is_ok();
+    if few { all.start..all.start + 60 } else { all }
+}
+
+fn zz_filler(many: usize) -> Result<Changes> {
+    let mut changes = Changes::new();
+    for at in 0..many {
+        for the in ["filler/one", "doc/tag", "doc.tags/a", "zeta/last"] {
+            AttributeStatement {
+                the: Relation::from(the.parse::<dialog_corpus::Relation>()?),
+                of: entity(&format!("fill:{at}")),
+                is: Value::String(format!("filler {at}")),
+                cardinality: Some(Cardinality::One),
+            }
+            .assert(&mut changes);
+        }
+    }
+    Ok(changes)
+}
+
+#[dialog_common::test]
+async fn zz_trips() -> Result<()> {
+    for turn in 0..3 {
+        let peers = test_session_with_peer().await;
+        let env = &peers.0;
+        for cell in Cell::ALL {
+            for derives in [false, true] {
+                for effect in [false, true] {
+                    let repo = test_repo(&peers.0, &peers.1).await;
+                    let branch = repo.branch("main").open().perform(env).await?;
+                    let line = Line::Branch(Box::new(branch.clone()));
+                    let the = cell.relation()?.to_string();
+                    line.commit(env, zz_filler(1500)?).await?;
+                    let mut rules = one("doc/key", cell.key().unwrap_or("a"))?;
+                    if derives {
+                        cell.deriving()?.assert(&mut rules);
+                    }
+                    if effect {
+                        cell.writing("assert!", "memory:")?.assert(&mut rules);
+                    }
+                    rules.merge(one("doc/other", "x")?);
+                    line.commit(env, rules).await?;
+                    line.commit(env, one(&the, "held")?).await?;
+                    line.commit(env, one("doc/label", "concluded")?).await?;
+                    for over in [false, true] {
+                        if over {
+                            line.commit(env, one(&the, "top")?).await?;
+                        }
+                        let head = branch.revision().expect("a head");
+                        for seen in ["cold", "read", "wrote"] {
+                            for what in [
+                                "same",
+                                "older",
+                                "new",
+                                "concluded",
+                                "retract",
+                                "other",
+                                "unchanged",
+                            ] {
+                                let name = format!("b{over}{seen}{what}");
+                                let other = repo.branch(&*name).open().perform(env).await?;
+                                other.reset(head.clone()).perform(env).await?;
+                                HeldCaches::of(env).release(&repo.did());
+                                let other = repo.branch(&*name).load().perform(env).await?;
+                                let cold = Counting::new(env.clone()).as_remote();
+                                match seen {
+                                    "read" => {
+                                        other
+                                            .query()
+                                            .select(cell.read()?)
+                                            .perform(&cold)
+                                            .try_vec()
+                                            .await?;
+                                    }
+                                    "wrote" => {
+                                        other
+                                            .transaction()
+                                            .assert(one("doc/kind", "k")?)
+                                            .commit()
+                                            .publish()
+                                            .perform(&cold)
+                                            .await?;
+                                        other.refresh(&cold).await?;
+                                    }
+                                    _ => {}
+                                }
+                                cold.reset();
+                                let changes = match what {
+                                    "same" => one(&the, if over { "top" } else { "held" })?,
+                                    "older" => one(&the, "held")?,
+                                    "new" => one(&the, "new")?,
+                                    "concluded" => one(&the, "concluded")?,
+                                    "other" => one("doc/other", "y")?,
+                                    "unchanged" => one("doc/other", "x")?,
+                                    _ => {
+                                        let mut changes = Changes::new();
+                                        AttributeStatement {
+                                            the: Relation::from(
+                                                the.parse::<dialog_corpus::Relation>()?,
+                                            ),
+                                            of: entity("doc:1"),
+                                            is: Value::String("held".into()),
+                                            cardinality: Some(Cardinality::Many),
+                                        }
+                                        .retract(&mut changes);
+                                        changes
+                                    }
+                                };
+                                let before = other.revision();
+                                let write = other
+                                    .transaction()
+                                    .assert(changes)
+                                    .commit()
+                                    .publish()
+                                    .perform(&cold);
+                                let (landed, rounds) = cold.rounds(Order::Together, write).await;
+                                landed?;
+                                other.refresh(env).await?;
+                                println!(
+                                    "TRIP {turn} {cell:?}-derives:{derives}-effect:{effect}-over:{over}-{seen}-{what} {} {} {}",
+                                    rounds.len(),
+                                    rounds.iter().sum::<usize>(),
+                                    other.revision() != before
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
 }

@@ -67,6 +67,12 @@ use std::pin::pin;
 use std::slice::from_ref;
 use std::sync::Arc;
 
+pub(crate) fn zz_out(guard: &str) -> bool {
+    static OUT: std::sync::LazyLock<Option<String>> =
+        std::sync::LazyLock::new(|| std::env::var("ZZOUT").ok());
+    OUT.as_deref() == Some(guard)
+}
+
 /// The rules set aside in settling a write, each with why.
 pub(crate) type Aside = Vec<(Entity, String)>;
 
@@ -484,6 +490,9 @@ impl Deferred<'_> {
         &self,
         unchanged: Vec<Fact>,
     ) -> Result<(Vec<Instruction>, Aside), CommitError> {
+        if zz_out("judge") {
+            return Ok((Vec::new(), Vec::new()));
+        }
         let env = self.env;
         let line = QueryEnv::over(self.composite.clone(), self.overlay.clone(), env);
         let mut derived: HashMap<CorpusRelation, bool> = HashMap::new();
@@ -1207,7 +1216,10 @@ impl Keys {
         let relation = Reach::Relation(the.clone());
         Self {
             own: relation.on_entity(),
-            entries: relation.half().and_then(|half| half.on_entity()),
+            entries: relation
+                .half()
+                .and_then(|half| half.on_entity())
+                .filter(|_| !zz_out("entries")),
         }
     }
 }
@@ -1592,7 +1604,7 @@ impl Cell {
     /// What a read of the cell through the type `change` is written through
     /// returns, over its own claims and what `concluded` offers beside them.
     fn returned(&self, change: &Change, concluded: &Concluded) -> Returned {
-        if !concluded.raised.is_empty() {
+        if !concluded.raised.is_empty() && !zz_out("raised") {
             return Returned::Unknown;
         }
         let stratum = change.value().stratum();
@@ -1623,6 +1635,9 @@ impl Cell {
     /// return in place of the cell's own claims: another layer's, and a
     /// copy of a claim that stands higher there.
     fn beside(&self, rows: Vec<Candidate>) -> Vec<Candidate> {
+        if zz_out("beside") {
+            return Vec::new();
+        }
         let live = |value: &Value| self.live.iter().any(|claim| claim.value == *value);
         rows.into_iter()
             .filter(|row| live(&row.value) || !self.line.contains(&row.value))
@@ -1704,7 +1719,7 @@ impl Cell {
                     // read. The claim is asserted again as it is stored, so no
                     // digit of it is lost. Where the writer reads another
                     // number, the write is a change like any other.
-                    if !matches!(returned, Returned::Other) {
+                    if !matches!(returned, Returned::Other) && !zz_out("renewed") {
                         lands = held;
                         if !self.renewed.contains(held) {
                             self.renewed.push(held.clone());
@@ -1712,7 +1727,9 @@ impl Cell {
                     }
                 }
                 let mut settled = Vec::with_capacity(2);
-                if let Some(newest) = newest.filter(|newest| newest != lands) {
+                if let Some(newest) = newest.filter(|newest| {
+                    newest != lands && !(zz_out("newest") && !concluded.candidates.is_empty())
+                }) {
                     self.live.retain(|claim| claim.value != newest);
                     settled.push(Change::Retract(newest));
                 }

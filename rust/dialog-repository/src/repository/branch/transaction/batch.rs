@@ -2633,7 +2633,7 @@ where
         &mut ahead,
     )
     .await?;
-    if begun.load(Ordering::Relaxed) && !ahead.is_terminated() {
+    if begun.load(Ordering::Relaxed) && !ahead.is_terminated() && !succession::zz_out("wait") {
         select(&mut ahead, pin!(sleep(HELD_UP))).await;
     }
     drop(ahead);
@@ -3382,7 +3382,7 @@ where
             env,
         ))
         .await?;
-        if let Some(mut deferred) = deferred
+        if let Some(mut deferred) = deferred.filter(|_| !succession::zz_out("layer"))
             && let Some((cells, more)) = Box::pin(deferred.settle()).await?
         {
             succession::replace(&mut settled, cells);

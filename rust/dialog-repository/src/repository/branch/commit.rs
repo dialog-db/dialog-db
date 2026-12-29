@@ -925,16 +925,19 @@ where
             let (landing, without) = Box::pin(deferred.judge(unchanged)).await?;
             aside.extend(without);
             if !landing.is_empty() {
-                batch = Box::pin(batch.then_apply_telling(
-                    &store,
-                    stamp,
-                    stream::iter(landing),
-                    self.scope,
-                    dialog_corpus::tree::Told {
-                        recorded: Some(&mut recorded),
-                        ..Default::default()
-                    },
-                ))
+                batch = Box::pin(
+                    batch.then_apply_telling(
+                        &store,
+                        stamp,
+                        stream::iter(landing),
+                        self.scope,
+                        dialog_corpus::tree::Told {
+                            recorded: (!super::transaction::succession::zz_out("recorded"))
+                                .then_some(&mut recorded),
+                            ..Default::default()
+                        },
+                    ),
+                )
                 .await?;
             }
         }

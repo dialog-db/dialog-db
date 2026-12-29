@@ -1524,7 +1524,11 @@ where
                 // Where that takes a layer that does not read, the rule waits
                 // for it, and the writes are still the tree's to settle.
                 let settled = match unjudged.as_deref_mut() {
-                    Some(unjudged) if unjudged.is_open() => Box::pin(unjudged.settle()).await,
+                    Some(unjudged)
+                        if unjudged.is_open() && !succession::zz_out("before-firing") =>
+                    {
+                        Box::pin(unjudged.settle()).await
+                    }
                     _ => Ok(None),
                 };
                 if let Some((cells, without)) = or_later!('rounds, settled, entity, postponable) {
@@ -4395,11 +4399,12 @@ async fn emit_heads(
             // A write under one of a value the layer holds under a newer
             // one is news, and asserts the held claim again all the same:
             // no retraction in the round takes it out.
-            let elects = matches!(
-                instruction,
-                Instruction::Assert(_, dialog_corpus::Cardinality::One)
-                    | Instruction::AssertThrough(..)
-            );
+            let elects = !succession::zz_out("shared")
+                && matches!(
+                    instruction,
+                    Instruction::Assert(_, dialog_corpus::Cardinality::One)
+                        | Instruction::AssertThrough(..)
+                );
             let written = || elects.then(|| instruction.fact().is.clone());
             let said = held.clone().or_else(written);
             note_held_claim(
@@ -4439,8 +4444,7 @@ async fn emit_heads(
         for (polarity, changes) in [(Polarity::Retract, retracted), (Polarity::Assert, asserted)] {
             for instruction in changes.into_instructions() {
                 // One settled to land, though the view may hold it.
-                let again =
-                    matches!(&instruction, Instruction::Assert(fact, _) if news.contains(fact));
+                let again = matches!(&instruction, Instruction::Assert(fact, _) if news.contains(fact) && !succession::zz_out("news"));
                 let held = match again {
                     true => Some(instruction.fact().is.clone()),
                     false => held_by(view, &instruction, None).await?,
