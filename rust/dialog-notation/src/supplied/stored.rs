@@ -589,15 +589,13 @@ impl Claims {
                 .fact(fact, role, types)
                 .map(|said| Written::Fact(Box::new(said))),
             primitive: Some(fact.form()),
+            together: Vec::new(),
         };
         let premise = |premise: &Premise| match premise {
             Premise::Fact(held) => fact(held, Role::Read),
             premise => Member::plain(premise.form()),
         };
-        let unless = |held: &Premise| Member {
-            word: Some("unless"),
-            ..premise(held)
-        };
+        let unless = |held: &Vec<Premise>| Member::absent(held.iter().map(premise).collect());
         let writes = shown.kind == Kind::Induce;
         let role = if writes { Role::Write } else { Role::Conclude };
         Rule {
@@ -643,13 +641,14 @@ impl Claims {
                     kind: claim.map(|claim| claim.value.clone()),
                 }))),
                 primitive: None,
+                together: Vec::new(),
             }
         };
         let when = core.when.iter().map(|held| part(held, false));
-        let unless = core.unless.iter().map(|held| Member {
-            word: Some("unless"),
-            ..part(held, false)
-        });
+        let unless = core
+            .unless
+            .iter()
+            .map(|held| Member::absent(held.iter().map(|held| part(held, false)).collect()));
         Rule {
             writes: false,
             on: BTreeSet::new(),
@@ -811,7 +810,7 @@ pub(crate) fn tidy(mut shown: Definition) -> Definition {
     each_term(&mut shown, &mut |term| {
         *term = replaced(&spelled_out(term), &given);
     });
-    let premises = shown.when.iter_mut().chain(&mut shown.unless);
+    let premises = (shown.when.iter_mut()).chain(shown.unless.iter_mut().flatten());
     let read = premises.filter_map(|premise| match premise {
         Premise::Fact(fact) => Some(&mut **fact),
         _ => None,
@@ -835,7 +834,7 @@ fn each_term(shown: &mut Definition, each: &mut dyn FnMut(&mut Syntax)) {
         }
         fact.deduced.iter_mut().for_each(each);
     }
-    for premise in shown.when.iter_mut().chain(&mut shown.unless) {
+    for premise in (shown.when.iter_mut()).chain(shown.unless.iter_mut().flatten()) {
         match premise {
             Premise::Fact(fact) => of(fact, each),
             Premise::Formula { input, output, .. } | Premise::Resolver { input, output, .. } => {

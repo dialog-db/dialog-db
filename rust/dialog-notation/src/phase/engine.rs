@@ -101,7 +101,11 @@ pub fn premises(proposition: &Proposition) -> Result<Vec<Premise>, Error> {
                     let the = field.get("the").and_then(Json::as_str).ok_or_else(|| {
                         Error::Refused(format!("the field {label} of no attribute"))
                     })?;
-                    let mut is = cell(label)?;
+                    // A field that a stored read names nothing for is of any value.
+                    let mut is = match cells.contains_key(label) {
+                        true => cell(label)?,
+                        false => Syntax::Blank,
+                    };
                     if let (Some(kind), Syntax::Variable(_) | Syntax::Blank) =
                         (field.get("as").and_then(Json::as_str), &is)
                     {

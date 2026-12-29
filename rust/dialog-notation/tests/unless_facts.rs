@@ -47,7 +47,7 @@ const GO: &str = r#"
 "#;
 
 /// The forms that hold premises: what each is written as over `unless`, and
-/// what asks for the subjects it finds.
+/// what asks for the subjects it finds. What writes ends the match it acts on.
 fn forms(unless: &str) -> [(&'static str, String, String); 5] {
     let body = format!(r#"(?x :m/go "k") (unless {unless})"#);
     let asked = |name: &str| format!("(select (?x :out/{name}* true))");
@@ -66,13 +66,15 @@ fn forms(unless: &str) -> [(&'static str, String, String); 5] {
         (
             "effect",
             format!(
-                r#"(rule @name :app/e (?x :m/go "k") (unless {unless}) (assert (?x :out/effect* true)))"#
+                r#"(rule @name :app/e (?x :m/go "k") (unless {unless}) (assert (?x :out/effect* true)) (retract (?x :m/go "k")))"#
             ),
             asked("effect"),
         ),
         (
             "induce",
-            format!("(induce {{:when #{{{body}}} :assert #{{(?x :out/induce* true)}}}})"),
+            format!(
+                r#"(induce {{:when #{{{body}}} :assert #{{(?x :out/induce* true)}} :retract #{{(?x :m/go "k")}}}})"#
+            ),
             asked("induce"),
         ),
     ]
