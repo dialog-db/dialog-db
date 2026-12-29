@@ -13,6 +13,7 @@
 //! it goes through the same [`machinery`](super::Commit::machinery)
 //! scope, beside the delegation records that already use it.
 
+use base58::FromBase58 as _;
 use dialog_capability::{Capability, Fork, Provider, Subject};
 use dialog_common::{ConditionalSync, Holds};
 use dialog_corpus::tree::CorpusNode;
@@ -27,6 +28,7 @@ use dialog_query::{Output as _, Query, Term};
 use dialog_search_tree::nodes;
 use futures_util::stream;
 use std::sync::Arc;
+use thiserror::Error;
 
 use crate::schema::{ActiveBranch, Branch as BranchConcept, BranchPull, BranchPush, Replica};
 use crate::{
@@ -297,12 +299,21 @@ async fn relations<Env: RegistryEnv>(
 /// A machinery-scope write with no capability check of its own, as
 /// [`record`] is: whether the caller may switch the replica is decided
 /// by the `branch` capability providers that call this.
+///
+/// An entity that is no branch's identity is refused
+/// ([`SwitchError::NotABranch`]) and nothing is written. Every branch's is a
+/// key worked out from its replica and name. An earlier release reads another
+/// kind of entity otherwise, a label such as `A:`, or not at all, and then
+/// can neither tell the branch it is on nor switch (#2401).
 pub async fn switch<Env: RegistryEnv>(
     registry: &Branch,
     operator: &Capability<Operator>,
     branch: &Entity,
     env: &Env,
-) -> Result<(), CommitError> {
+) -> Result<(), SwitchError> {
+    if !identifies_a_branch(branch) {
+        return Err(SwitchError::NotABranch(branch.clone()));
+    }
     let replica = Replica::new(operator.profile().clone(), registry.of().clone());
     let active = ActiveBranch {
         this: replica.this,
@@ -312,7 +323,27 @@ pub async fn switch<Env: RegistryEnv>(
     let mut changes = Changes::new();
     active.assert(&mut changes);
 
-    apply(registry, changes, env).await
+    Ok(apply(registry, changes, env).await?)
+}
+
+/// Whether `entity` has the form every branch's identity has: `did:key:z6Mk`
+/// and the base58 of 32 bytes, the hash of what the branch is known by.
+fn identifies_a_branch(entity: &Entity) -> bool {
+    let hash = entity.as_str().strip_prefix("did:key:z6Mk");
+    let hash = hash.and_then(|hash| hash.from_base58().ok());
+    hash.is_some_and(|hash| hash.len() == 32)
+}
+
+/// Why the replica was not switched to a branch.
+#[derive(Debug, Error)]
+pub enum SwitchError {
+    /// What was to be switched to is no branch's identity.
+    #[error("{0} is not the identity of a branch")]
+    NotABranch(Entity),
+
+    /// The switch was not recorded.
+    #[error(transparent)]
+    Commit(#[from] CommitError),
 }
 
 pub(crate) fn pull(branch: &BranchConcept, upstream: &BranchConcept) -> BranchPull {
