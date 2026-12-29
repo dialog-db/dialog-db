@@ -104,6 +104,7 @@ fn rules(checked: &Checked) -> Vec<Entity> {
         Step::Deduce(rule) => Some(rule.this()),
         Step::Induce(rule) => Some(rule.this()),
         Step::Syntax(rule) => Some(rule.entity().clone()),
+        Step::Shaped(shaped) => Some(shaped.rule()?.this()),
         _ => None,
     });
     rules.collect()
