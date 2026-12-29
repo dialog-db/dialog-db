@@ -343,7 +343,7 @@ async fn it_answers_the_others_where_one_fits_in_too_many_ways() -> Result<()> {
         panic!("{:?}", checked.steps());
     };
     let mut changes = Changes::new();
-    rule.clone().assert(&mut changes);
+    rule.rule.clone().assert(&mut changes);
     helpers::arrive(desk.branch, desk.operator, changes).await?;
 
     let select = "(select (?def :found/two {:one ?x :other ?y})
