@@ -176,6 +176,26 @@ pub(super) async fn replica_in(
         &Peer<VolatileSpace, Session>,
     ) -> Result<()>,
 ) -> Result<(Env, Branch)> {
+    let (env, branch) = tracking(keys, write).await?;
+    branch
+        .pull(Download::MinimalRanges)
+        .perform(&env)
+        .await?
+        .context("the replica adopts the head")?;
+    env.reset();
+    Ok((env, branch))
+}
+
+/// As [`replica_in`], before the replica's first pull: its branch tracks the
+/// upstream and holds nothing.
+pub(super) async fn tracking(
+    keys: &Seed,
+    write: impl AsyncFnOnce(
+        &Repository<SignerCredential>,
+        &Branch,
+        &Peer<VolatileSpace, Session>,
+    ) -> Result<()>,
+) -> Result<(Env, Branch)> {
     let seed = Seed::new(1396);
     let _entropy: entropy::Seeded = seed.entropy();
     let (operator, profile) = seed.session_with_peer().await;
@@ -227,14 +247,7 @@ pub(super) async fn replica_in(
     let branch = replica.branch("main").open().perform(&session).await?;
     let tracked = origin.branch("main").open().perform(&session).await?;
     branch.set_upstream(tracked).perform(&session).await?;
-    let env = Counting::new(session);
-    branch
-        .pull(Download::MinimalRanges)
-        .perform(&env)
-        .await?
-        .context("the replica adopts the head")?;
-    env.reset();
-    Ok((env, branch))
+    Ok((Counting::new(session), branch))
 }
 
 #[dialog_common::test]
