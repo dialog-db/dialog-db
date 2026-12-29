@@ -161,17 +161,24 @@ fn bodies(number: &str, premise: &str) -> Vec<String> {
 
 /// A rule stored before any fact is, and a select, leave out exactly the
 /// subjects the premise holds of; so does a rule that concludes the tied
-/// number itself.
+/// number itself. A whole number says the same with a point (#2169).
 #[dialog_common::test]
 async fn it_asks_under_unless_for_the_number_as_written_there() -> Result<()> {
     let mut wrong = Vec::new();
+    let mut asked: Vec<(String, &str, &[&str])> = Vec::new();
     for (number, premise, held) in PREMISES {
+        asked.push((number.to_string(), premise, held));
+        if !number.contains('.') {
+            asked.push((format!("{number}.0"), premise, held));
+        }
+    }
+    for (number, premise, held) in asked {
         let expected: BTreeSet<String> = FACTS
             .iter()
             .map(|(subject, ..)| subject.to_string())
             .filter(|subject| !held.contains(&subject.as_str()))
             .collect();
-        for body in bodies(number, premise) {
+        for body in bodies(&number, premise) {
             for (word, rule) in [
                 ("select", None),
                 (

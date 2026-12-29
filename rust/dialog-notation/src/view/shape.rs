@@ -19,8 +19,11 @@
 //!
 //! A row's identity is natural, never written
 //! (`design/views/differential-subscriptions.md`, §3.1): the variables
-//! of its part that nothing above it determines, `?l` here, since a
-//! list has one name. The rows of a keyed spread, `... {?at ROW}`, stand
+//! of its part that nothing above it determines. A set, `... (distinct
+//! ROW)`, holds each row once, so its rows are told apart by what they show
+//! alone, `?ln` here: two lists of one name are one row. In a keyed spread
+//! what holds a value the row shows tells it apart too, `?l`, and the name is
+//! left out, since a list has one. The rows of a keyed spread, `... {?at ROW}`, stand
 //! in the order of the key of the keyed collection or positional
 //! relation whose entry introduces them, and a change of that key alone
 //! moves the row, which stays the row it was (`Edit::Move`); the rows of
@@ -48,6 +51,7 @@ use crate::syntax::{Parameters, Syntax};
 
 mod placed;
 mod said;
+mod seen;
 mod ways;
 pub(super) use placed::placed;
 use ways::Ways;
@@ -757,14 +761,18 @@ pub(crate) enum For {
 /// either has no value, in whatever order the premises stand and the members
 /// of a record are named.
 ///
+/// What such an element shows tells the rows of a set apart only where it is
+/// there ([`seen`]).
+///
 /// What it gives last are the variables of the reads it made required. Such a
 /// read says which elements are drawn, and nothing of the rows they stand in
 /// ([`assign`]).
 pub(crate) fn elided(
+    subject: &Syntax,
     value: &Syntax,
     mut premises: Vec<Syntax>,
     to: For,
-) -> (Syntax, Vec<Syntax>, BTreeSet<String>) {
+) -> Result<(Syntax, Vec<Syntax>, BTreeSet<String>), ShapeError> {
     // Only markup has parts that a rule can't build without a value.
     let to = match is_view(value) {
         true => to,
@@ -773,7 +781,7 @@ pub(crate) fn elided(
     let mut value = value.clone();
     let mut needed = BTreeSet::new();
     let written = premises.clone();
-    let again = read_again(&value, &written, to);
+    let again = read_again(subject, &value, &written, to);
     let none = BTreeMap::new();
     for (at, premise) in written.iter().enumerate() {
         for read in Optional::of(premise) {
@@ -806,19 +814,31 @@ pub(crate) fn elided(
             needed.insert(variable.clone());
         }
     }
-    (laid(&value, to), premises, needed)
+    let told = names(subject).into_iter().collect();
+    let optional = missing(&premises);
+    let (value, seen) = seen::told_apart(&laid(&value, to), &told, &premises, &optional)?;
+    premises.extend(seen);
+    Ok((value, premises, needed))
+}
+
+/// The variables that a read of `premises` may find nothing for.
+fn missing(premises: &[Syntax]) -> BTreeSet<String> {
+    let read = premises.iter().flat_map(Optional::of);
+    read.map(|read| read.variable).collect()
 }
 
 /// The variables of `value` whose optional read is needed as it is written:
 /// something else needs it ([`Optional::is_shared`]), it stands elsewhere in
-/// the value, or an element that shows it shows another of these too. An
-/// element is so either read again for all it may lack or for none of it
-/// ([`assign`]). A part that is no element is always read again: the row it
-/// stands in holds what it shows, missing or not.
-fn read_again(value: &Syntax, written: &[Syntax], to: For) -> BTreeSet<String> {
+/// the value, a row of a set is told apart by it ([`tells_a_row`]), or an
+/// element that shows it shows another of these too. An element is so either
+/// read again for all it may lack or for none of it ([`assign`]). A part that
+/// is no element is always read again: the row it stands in holds what it
+/// shows, missing or not.
+fn read_again(subject: &Syntax, value: &Syntax, written: &[Syntax], to: For) -> BTreeSet<String> {
     let mut elements = Vec::new();
     let mut again = BTreeSet::new();
     elements_of(value, true, !is_view(value), to, &mut elements, &mut again);
+    let bare = unmarked_of(value);
     let mut read = BTreeSet::new();
     for (at, premise) in written.iter().enumerate() {
         for optional in Optional::of(premise) {
@@ -833,6 +853,8 @@ fn read_again(value: &Syntax, written: &[Syntax], to: For) -> BTreeSet<String> {
             if optional.is_shared(at, written)
                 || sends(value, variable)
                 || orders(value, variable)
+                || (!is_each(premise, variable)
+                    && tells_a_row(&bare, variable, &BTreeSet::new(), written))
                 || held()
             {
                 again.insert(variable.clone());
@@ -840,6 +862,14 @@ fn read_again(value: &Syntax, written: &[Syntax], to: For) -> BTreeSet<String> {
             read.insert(optional.variable);
         }
     }
+    // What keeps an element out keeps what else it shows from its row.
+    let mut whole = value.clone();
+    for variable in &read {
+        let none = BTreeMap::new();
+        whole = Lift::of(variable, &none, to, value).taken(&whole, true).0;
+    }
+    let told = names(subject).into_iter().collect();
+    again.extend(seen::needed(&laid(&whole, to), &told, written, &read));
     again.retain(|name| read.contains(name));
     for shown in &mut elements {
         shown.retain(|name| read.contains(name));
@@ -854,6 +884,47 @@ fn read_again(value: &Syntax, written: &[Syntax], to: For) -> BTreeSet<String> {
         if again.len() == before {
             return again;
         }
+    }
+}
+
+/// Whether an element in a row of a set, `[:li ?t [:em ?note]]` in
+/// `... (distinct ROW)`, shows `variable`, and nothing else the row or one
+/// around it shows determines that: two rows are then two for what the element
+/// shows, so the row reads it too. `told` is what the rows around `tree` show.
+fn tells_a_row(
+    tree: &Syntax,
+    variable: &str,
+    told: &BTreeSet<String>,
+    premises: &[Syntax],
+) -> bool {
+    match tree {
+        Syntax::Tuple(items) => items
+            .iter()
+            .any(|item| tells_a_row(item, variable, told, premises)),
+        Syntax::Map(entries) => entries
+            .iter()
+            .any(|(_, entry)| tells_a_row(entry, variable, told, premises)),
+        Syntax::Application(_, operand) if is_repeat(tree) => {
+            let mut told = told.clone();
+            if let Some((row, key)) = spread::parts(tree) {
+                told.extend(names(row).into_iter().filter(|name| shows(row, name)));
+                told.extend(spread::placed(tree).iter().flat_map(names));
+                told.remove(variable);
+                if key.is_none()
+                    && spread::Gather::of(tree).is_none()
+                    && shows(row, variable)
+                    && !is_own(row, variable)
+                    && !determined(&told, premises).contains(variable)
+                {
+                    return true;
+                }
+            }
+            operand
+                .items
+                .iter()
+                .any(|item| tells_a_row(item, variable, &told, premises))
+        }
+        _ => false,
     }
 }
 
@@ -2944,6 +3015,13 @@ impl Subscription {
                 layer: layer.to_string(),
             }));
         }
+        // A set holds another rule's value whole, two equal ones once. A page
+        // draws the parts of such a value as they stand, and never has it
+        // whole; what is no page is answered by the rule it is stored as, as
+        // in every other program.
+        if !is_view(&shaped.value) && spread::places(&shaped.value) {
+            return None;
+        }
         // A quote of a form no value says stays as it is, and fits nothing.
         let mut forms = Vec::new();
         let value = apart(value, &mut forms).unwrap_or_else(|_| value.clone());
@@ -3281,6 +3359,11 @@ pub(crate) fn called(
                 .into_iter()
                 .map(|(name, held)| (name.clone(), held.clone())),
         );
+        for (name, held) in &bound {
+            if spread::lists(held) {
+                value = spread::placing(&value, name, subject);
+            }
+        }
         value = filled(&value, &bound);
         needed.extend(
             callee
@@ -3900,10 +3983,12 @@ fn assign(
     // shows nothing alone, the one it stands in. What another element shows
     // beside that is of the row too. The page is one whatever it shows.
     let mut row_of: Vec<usize> = Vec::new();
-    let mut shows: Vec<Vec<String>> = Vec::new();
+    let mut shows: Vec<Vec<(String, String)>> = Vec::new();
+    // Each beside what tells the row by it, itself or what is seen of it.
+    let plainly = |name: &String| (name.clone(), name.clone());
     for (at, part) in parts.iter().enumerate() {
         let holes: Vec<String> = part.holes.iter().map(as_written).collect();
-        shows.push(holes.clone());
+        shows.push(holes.iter().map(plainly).collect());
         let row = part.parent.map(|parent| row_of[parent]);
         let Some(row) = row.filter(|_| spread::is_element(&written[at])) else {
             row_of.push(at);
@@ -3920,7 +4005,10 @@ fn assign(
         });
         row_of.push(if own.is_empty() { row } else { at });
         if of > 0 || own.is_empty() {
-            shows[of].extend(its);
+            shows[of].extend(its.iter().map(|name| {
+                let seen = spread::seen(&written[at], name);
+                (name.clone(), seen.unwrap_or(name).to_string())
+            }));
         }
     }
     let rows: Vec<usize> = (0..parts.len()).filter(|at| row_of[*at] == *at).collect();
@@ -3932,7 +4020,7 @@ fn assign(
         if is_set
             && parts[*at].holes.is_empty()
             && !shows[*at].is_empty()
-            && shows[*at].iter().all(|name| missing.contains(name))
+            && shows[*at].iter().all(|(name, _)| missing.contains(name))
         {
             return Err(ShapeError::Unread(spread::said(&written[*at])));
         }
@@ -3942,7 +4030,8 @@ fn assign(
         shown(&parts[*at].row, &element, &mut order);
         let order: Vec<String> = order.iter().map(as_written).collect();
         let mut holes = shows[*at].clone();
-        holes.sort_by_key(|name| order.iter().position(|written| written == name));
+        holes.sort_by_key(|(name, _)| order.iter().position(|written| written == name));
+        let mut holes: Vec<String> = holes.into_iter().map(|(_, told)| told).collect();
         let mut seen = BTreeSet::new();
         holes.retain(|name| seen.insert(name.clone()));
         read.push(Part {
@@ -3997,6 +4086,10 @@ fn assign(
 /// conditions that hang on them ([`ways`]). A premise no part reads is
 /// refused as [`ShapeError::Crossed`].
 ///
+/// What a row shows tells it apart, and in a keyed spread what holds that
+/// ([`Ways`]). In a set, `... (distinct ROW)`, the holder does not: it is asked
+/// for, and two that show the same are one row.
+///
 /// A part's identity is what tells its rows apart that nothing above it and
 /// no read of one value determines ([`determined`]); the root's is its
 /// subject, and a value it shows that the subject does not determine is
@@ -4046,7 +4139,24 @@ fn told(
             writes
         })
         .collect();
-    let given = Ways::new(premises, &read, required).give(parts, &shown, &writes, &subject_names);
+    let mut given =
+        Ways::new(premises, &read, required).give(parts, &shown, &writes, &subject_names);
+    // A set, `... (distinct ROW)`, holds each row once, whatever holds what
+    // the row shows: that decides which premises the part reads, and tells
+    // no two of its rows apart. A row that another rule's value is put in with
+    // a list in it is that value, whole: what it shows outside the list does
+    // not say whose list it is, so it is one of the value's subject.
+    for at in 1..parts.len() {
+        let is_set = matches!(spread::parts(&written[at]), Some((_, None)));
+        if is_set && parts[at].gather.is_none() {
+            let of: BTreeSet<String> = spread::placed(&written[at])
+                .iter()
+                .flat_map(names)
+                .collect();
+            let tells = |name: &String| shown[at].contains(name) || of.contains(name);
+            given[at].tells.retain(tells);
+        }
+    }
     if let Some(crossed) = (0..premises.len())
         .find(|premise| !given.iter().any(|reads| reads.premises.contains(premise)))
     {
@@ -4201,7 +4311,8 @@ fn told(
         // determines it (one row a layer, its value set in place), then
         // what the row shows, in the order of its holes, then what holds
         // that, by where the premises read it ([`placed`]). An entity goes before a value it may hold.
-        let entity = |name: &String| is_entity(&line_reads, name);
+        // What is seen of an entity stands where the entity would.
+        let entity = |name: &String| is_entity(&line_reads, seen::seen_of(name));
         let mut pending: Vec<String> = Vec::new();
         let hidden = given[at]
             .tells
@@ -4836,40 +4947,39 @@ mod tests {
         .unwrap();
         let premises: Vec<usize> = laid.parts.iter().map(|part| part.premises.len()).collect();
         assert_eq!(premises, [1, 2, 2]);
-        // A row is told apart by its entity, which determines the rest of
-        // what it shows, and no entry orders it.
-        assert_eq!(identities(&laid), [vec!["b"], vec!["l"], vec!["c"]]);
+        // A row of a set is told apart by what it shows, and no entry orders
+        // it.
+        assert_eq!(identities(&laid), [vec!["b"], vec!["ln"], vec!["ct"]]);
         let [(chain, _)] = laid.chains.as_slice() else {
             panic!("one chain: {:?}", laid.chains);
         };
         assert_eq!(chain.order, [Vec::<String>::new(), vec![], vec![]]);
     }
 
-    /// A row is told apart by each variable, in the order the premises
-    /// name them, that those before it do not determine: a read of one
-    /// value of a subject told apart adds nothing, a read of many does.
+    /// A row is told apart by each variable it shows, in the order it shows
+    /// them, that those before it do not determine: a read of one value of a
+    /// subject told apart adds nothing, a read of many does. A set that shows
+    /// a title alone has a row for each title.
     #[test]
     fn it_tells_rows_apart_by_what_their_variables_do_not_determine() {
-        let laid = shaped(
-            "{:titles [... (distinct ?title)]}",
-            &[
-                "(board {:of ?b :name (:one _)})",
-                "(todo {:of ?t :board (:one ?b)})",
-                "(todo {:of ?t :title (:one ?title)})",
-            ],
-        )
-        .unwrap();
-        assert_eq!(laid.parts[1].identity, ["t"]);
-        let laid = shaped(
-            "{:titles [... (distinct ?title)]}",
-            &[
-                "(board {:of ?b :name (:one _)})",
-                "(todo {:of ?t :board (:one ?b)})",
-                "(todo {:of ?t :title (:many ?title)})",
-            ],
-        )
-        .unwrap();
-        assert_eq!(laid.parts[1].identity, ["t", "title"]);
+        for (row, title, identity) in [
+            ("?title", ":one", vec!["title"]),
+            ("?title", ":many", vec!["title"]),
+            ("[?t ?title]", ":one", vec!["t"]),
+            ("[?title ?t]", ":one", vec!["t"]),
+            ("[?t ?title]", ":many", vec!["t", "title"]),
+        ] {
+            let laid = shaped(
+                &format!("{{:titles [... (distinct {row})]}}"),
+                &[
+                    "(board {:of ?b :name (:one _)})",
+                    "(todo {:of ?t :board (:one ?b)})",
+                    &format!("(todo {{:of ?t :title ({title} ?title)}})"),
+                ],
+            )
+            .unwrap();
+            assert_eq!(laid.parts[1].identity, identity, "{row} {title}");
+        }
     }
 
     /// A formula determines its outputs once its inputs are.
@@ -4885,7 +4995,7 @@ mod tests {
             ],
         )
         .unwrap();
-        assert_eq!(shaped.parts[1].identity, ["t"]);
+        assert_eq!(shaped.parts[1].identity, ["d"]);
     }
 
     /// The rows an entry of a keyed collection introduces stand in the
@@ -4916,9 +5026,9 @@ mod tests {
         ];
         let refused = shaped("{:items [... {?k ?title}]}", &entries).unwrap_err();
         assert!(matches!(refused, ShapeError::Ordered(_)), "{refused}");
-        // A set promises no order: its rows are the entities both hold.
+        // A set promises no order: its rows are the titles of what both hold.
         let set = shaped("{:items [... (distinct ?title)]}", &entries).unwrap();
-        assert_eq!(set.parts[1].identity, ["t"]);
+        assert_eq!(set.parts[1].identity, ["title"]);
         assert!(set.parts[1].order.is_empty());
     }
 
@@ -5001,12 +5111,12 @@ mod tests {
             ]
         );
         assert_eq!(read(&shaped, 2), read(&shaped, 1));
-        assert_eq!(shaped.parts[1].identity, ["x"]);
+        assert_eq!(shaped.parts[1].identity, ["t"]);
     }
 
-    /// Example (i) of the design note: each repeat's entity is its own,
-    /// found by what it shows, and its rows are told apart by it, never
-    /// by the variables of a repeat inside it.
+    /// Example (i) of the design note: each repeat's entity is its own, found
+    /// by what it shows, and its rows, a set's, are told apart by what they
+    /// show, never by the variables of a repeat inside them.
     #[test]
     fn it_gives_out_example_i() {
         let shaped = shaped(
@@ -5033,7 +5143,13 @@ mod tests {
         assert_eq!(premises, [1, 2, 2, 3, 2]);
         assert_eq!(
             identities(&shaped),
-            [vec!["b"], vec!["l"], vec!["c"], vec!["i"], vec!["g"]]
+            [
+                vec!["b"],
+                vec!["ln"],
+                vec!["ct"],
+                vec!["it", "id"],
+                vec!["gt"]
+            ]
         );
     }
 
@@ -5076,7 +5192,7 @@ mod tests {
                 "(item {:of ?i :text (:one ?it)})"
             ]
         );
-        assert_eq!(shaped.parts[1].identity, ["i"]);
+        assert_eq!(shaped.parts[1].identity, ["it"]);
     }
 
     /// A variable as near what the root shows as what a repeat shows is
@@ -5229,7 +5345,7 @@ mod tests {
             ],
         )
         .unwrap();
-        assert_eq!(shaped.parts[1].identity, ["t"]);
+        assert_eq!(shaped.parts[1].identity, ["title"]);
         assert!(shaped.parts[1].order.is_empty());
     }
 
