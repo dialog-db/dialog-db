@@ -1912,9 +1912,23 @@ struct Reading {
     parts: Vec<Part>,
     /// Each part's row as written, its repeats in it.
     written: Vec<Syntax>,
+    /// Whether it stands in a page, `{:html …}`, whose items are elements: a
+    /// list of rows alone is none, and is refused ([`ShapeError::Unplaced`]).
+    page: bool,
 }
 
 impl Reading {
+    /// `item`, an item of a list, read as [`Self::shape`] reads it, but for a
+    /// list of rows alone, `[?name [... (distinct ?item)]]`, which stays a list
+    /// in the list.
+    fn item(&mut self, item: &Syntax, at: usize) -> Result<Shape, ShapeError> {
+        let shape = self.shape(item, at)?;
+        Ok(match (item, shape) {
+            (Syntax::Tuple(_), rows @ Shape::Repeat(_)) if !self.page => Shape::Tuple(vec![rows]),
+            (_, shape) => shape,
+        })
+    }
+
     /// `tree` read as the shape of a row of part `at`.
     fn shape(&mut self, tree: &Syntax, at: usize) -> Result<Shape, ShapeError> {
         Ok(match tree {
@@ -1957,13 +1971,19 @@ impl Reading {
             Syntax::Map(entries) => Shape::Record(
                 entries
                     .iter()
-                    .map(|(key, value)| Ok((key.clone(), self.shape(value, at)?)))
+                    .map(|(key, value)| {
+                        let around = self.page;
+                        self.page |= matches!(key, Syntax::Reference(name) if name == "html");
+                        let shape = self.shape(value, at);
+                        self.page = around;
+                        Ok((key.clone(), shape?))
+                    })
                     .collect::<Result<_, ShapeError>>()?,
             ),
             Syntax::Tuple(items) => Shape::Tuple(
                 items
                     .iter()
-                    .map(|item| self.shape(item, at))
+                    .map(|item| self.item(item, at))
                     .collect::<Result<_, _>>()?,
             ),
             Syntax::Application(operator, operand) if !names(tree).is_empty() => Shape::Apply(
@@ -2099,6 +2119,7 @@ impl Shaped {
                 gather: None,
             }],
             written: vec![value.clone()],
+            page: false,
         };
         let root = reading.shape(value, 0)?;
         reading.parts[0].row = root;
