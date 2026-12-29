@@ -4002,3 +4002,61 @@ async fn zz_concluded_in_a_layer() -> Result<()> {
     }
     Ok(())
 }
+
+/// How many commits of its own a layer needs before a value written into it
+/// is newer than one concluded there from the primary.
+#[dialog_common::test]
+async fn zz_layer_catches_up() -> Result<()> {
+    let peers = test_session_with_peer().await;
+    let env = &peers.0;
+    let layer = "memory:notes";
+    for before in [0, 3] {
+        for after in 0..9 {
+            let repo = test_repo(&peers.0, &peers.1).await;
+            let branch = repo.branch("main").open().perform(env).await?;
+            let stack = branch.stack().perform(env).await?;
+            let line = Line::Stack(stack.clone());
+            let mut setup = Changes::new();
+            crate::LayerDeclaration::new(entity(layer), crate::LayerType::Branch)
+                .assert(&mut setup);
+            line.commit(env, setup).await?;
+            let rule: dialog_query::rule::DeductiveRuleDescriptor = serde_json::from_value(
+                json!({
+                    "deduce": { "with": { "tag": { "the": "doc/tag", "as": "Text", "cardinality": "one", "in": layer } } },
+                    "when": [{
+                        "assert": { "with": { "label": { "the": "doc/label", "as": "Text", "cardinality": "one" } } },
+                        "where": { "this": var("this"), "label": var("tag") }
+                    }]
+                }),
+            )?;
+            let rule: DeductiveRule = rule.compile()?;
+            let mut setup = Changes::new();
+            rule.clone().assert(&mut setup);
+            line.commit(env, setup).await?;
+            line.commit(env, zz_in("doc/tag", "mine", layer, false)?)
+                .await?;
+            for n in 0..before {
+                line.commit(env, zz_in("doc/more", &format!("{n}"), "memory:", false)?)
+                    .await?;
+            }
+            line.commit(env, zz_in("doc/label", "concluded", "memory:", false)?)
+                .await?;
+            for n in 0..after {
+                line.commit(env, zz_in("doc/other", &format!("{n}"), layer, false)?)
+                    .await?;
+            }
+            line.commit(env, zz_in("doc/tag", "new", layer, false)?)
+                .await?;
+            let read = zz_read(env, &stack, Cell::Attribute, layer, false).await?;
+            let stored = zz_stored(env, &stack, Cell::Attribute, 1).await?;
+            let mut without = Changes::new();
+            rule.retract(&mut without);
+            line.commit(env, without).await?;
+            let alone = zz_read(env, &stack, Cell::Attribute, layer, false).await?;
+            println!(
+                "ZZN primary before {before} layer after {after}: {read:?}, stored {stored:?}, without the rule {alone:?}"
+            );
+        }
+    }
+    Ok(())
+}
