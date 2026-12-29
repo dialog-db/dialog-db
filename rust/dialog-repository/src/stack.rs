@@ -171,6 +171,7 @@
 
 pub mod arrivals;
 pub mod backup;
+pub mod chain;
 pub(crate) mod durable;
 pub mod effect;
 pub mod holdings;
@@ -180,12 +181,14 @@ pub(crate) mod registry;
 pub mod subscribe;
 pub mod sync;
 pub mod transaction;
+mod waiting;
 
 pub use arrivals::Arrivals;
 pub use backup::{Backup, LayerBackup};
 pub use subscribe::{QueryHash, Subscriber};
 pub use sync::{SyncEnv, SyncError, SyncStack};
 pub use transaction::{StackBatch, StackBatchPublish, StackCommit, StackPublish, StackTransaction};
+pub use waiting::{WaitingEffect, WaitingEffects};
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -640,6 +643,9 @@ impl Stack {
     /// made by a write or an open, and the record creates nothing. One
     /// declaring a layer under another scheme's name is listed by
     /// [`legacy_layers`](Self::legacy_layers) instead.
+    ///
+    /// The effects that wait for a layer to read are
+    /// [`waiting`](Self::waiting).
     pub fn set_aside(&self) -> Vec<crate::SetAsideLayer> {
         self.inner.layout.set_aside()
     }
@@ -956,6 +962,9 @@ impl Stack {
         })
     }
 }
+
+#[cfg(test)]
+mod chain_tests;
 
 #[cfg(test)]
 mod session_rules_tests;

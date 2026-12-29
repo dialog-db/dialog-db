@@ -14,6 +14,43 @@ says how to cut a release.
 
 ## Unreleased
 
+### A concept that may have no value says so on every device
+
+[#2329](https://github.com/dialog-db/dialog-db/pull/2329), for row 12 of [#2308](https://github.com/dialog-db/dialog-db/issues/2308).
+
+`(concept :shop/note :the app.shop/note :as (option text))` says that a shop may
+have no note. The database kept the concept without the `option`. So a program
+that knew the name from the database alone was let read it plainly,
+`(?shop :shop/note ?note)`, and shops with no note were left out in silence.
+
+What this changes for you:
+
+- A program that takes such a name from the database is refused the plain read,
+  as its author's is, and told to write `(option ?note)`: `Error::ReadUnmarked`.
+- It may also write `(option ?note)` under that name, which was refused.
+- A database may hold one name with `option` and without: from a build before
+  this one, or from a peer. The two are one concept, and `option` counts.
+  Uninstall the one that says `option` to go back to a value that is always there.
+- A document that declares the name itself is read by what it says, as before.
+  Only that document is. A program that declared the name as `text` in an
+  earlier one, and then takes a peer's `(option text)` from the database, is
+  refused its plain read from then on.
+
+#### Compatibility and migration
+
+- A concept typed `(option …)` is stored as another entity than before: its
+  `"type"` is `{"option" "text"}`, where it was `"text"`. No other concept's
+  entity changes, and no fact, rule or view does.
+- Nothing is rewritten. The author's program stores the new declaration the next
+  time its document is applied, beside the old one. Until then other programs
+  read the name as they did.
+- A build before this one sets the new declaration aside and says so. It knows
+  the name only where the old one is stored too, or where its own document
+  declares it.
+
+Why: a plain variable never leaves a row out in silence. That held in the
+author's program, and has to hold in every other.
+
 ### A pattern under `unless` in a rule is refused with what to write instead
 
 For [#2034](https://github.com/dialog-db/dialog-db/issues/2034).
@@ -947,6 +984,43 @@ What this changes for you:
   takes instead.
 
 Why: a collection with no `*` holds one value for each key.
+
+### A chain of effects that only Dialog answers ends
+
+[#2215](https://github.com/dialog-db/dialog-db/pull/2215), for [#2209](https://github.com/dialog-db/dialog-db/issues/2209).
+
+A rule may answer the answer to a command with another command. One that
+answered `dialog.node.fetched/node` with another `dialog.node.fetch/node` never
+ended: a host whose loop is `while effect.remaining()` went on for ever and sent
+a request at every step, for a rule a peer wrote. So did a rule that invokes a
+command nobody claims for each `dialog.command/unhandled`, with no request, and
+one that commits at each step and asks for the root that makes.
+
+What this changes for you:
+
+- Within one chain, a fetch of a node the chain has fetched before, found or
+  not, is not performed, and neither is a probe of one it has probed and not
+  fetched since. The command fails with the reason: it gets a
+  `dialog.command/failed` row, and `EffectReport::failed` names it. Where a
+  command of an earlier step was told that already, only the report names it.
+- Commands that ask for one node in the same step are all answered, as before,
+  now by one read, which sends the requests of one. A command invoked anew
+  begins a chain that remembers nothing.
+- A chain in which no provider of the host's claims a command is `MAX_STEPS`
+  steps at most, 1,024. Rules may invoke `MAX_COMMANDS` commands in a chain,
+  4,096, that no provider of the host's claims, the first to ask for each node
+  not counted. The commands left are in `EffectReport::failed`, and nothing is
+  written for them.
+- So a rule that goes over a tree from node to node, a step for each, is cut
+  short after 1,024 of them. Ask for all the children of a node together: that
+  takes a step for each level, whatever the tree holds. The report names the
+  command that was left and, in its reason, the relations it was invoked with:
+  look for the rule whose head writes them.
+- A host's own providers are not bounded: give a loop over `remaining` that
+  runs any a bound of its own, on the commands (`Effect::commands`), as the
+  examples do now.
+
+Why: no rule a peer can write may loop.
 
 ### An import takes back what an export wrote, and says what it leaves out
 
@@ -7262,6 +7336,91 @@ What this changes for you:
 
 Why: a view draws an entity under two keys once, so its key does not tell two
 rows apart. Where the key is the value asked for, that dropped it.
+
+### A save lands while a layer an effect reads is away, and the effect fires once it reads
+
+[#1782](https://github.com/dialog-db/dialog-db/pull/1782), for [#1598](https://github.com/dialog-db/dialog-db/issues/1598).
+
+An effect that names no layer reads all of them. While one of them did not
+read, as on a replica that is offline and has not fetched it, a save that woke
+such an effect was refused with
+`CommitError::Fact(DialogCorpusError::UnreadLayer { .. })`: one layer of a peer
+that this replica could not read stopped a person from saving.
+
+What this changes for you:
+
+- Such a save lands. The effect does not fire with it. It fires at the first
+  commit through a stack at which every durable layer reads, once, over what
+  came since it last ran. Where a layer opens and only a block or a large value
+  of it is away, see below.
+- What its rows no longer hold by then does not fire: a fact asserted and
+  retracted while the layer was away wakes nothing, nor does one whose effect
+  was retracted meanwhile, and one written twice wakes it once. Where the layer
+  reads, the effect has fired by then, so an effect that sends something may not
+  send it here.
+- An effect a peer saved, which arrives while the layer is away, waits in the
+  same way, and stops no save. Saving an effect again that is held unchanged
+  installs nothing, so it lands, and an effect that waits goes on waiting. An
+  effect that was so far saved on the branch alone has yet to run over the
+  layers: saving it again through the stack is refused like a new install.
+- An effect that what it writes would wake waits with it. So does one whose
+  match only an effect that waits may end, as its match would hold on and its
+  write be lost.
+- An effect that writes into the primary waits for every layer, whatever it
+  reads: a rule of any of them may conclude what it writes. One that reads and
+  writes layers that read alone fires as usual.
+- A save on the branch alone, without a stack, does not leave an effect waiting
+  yet. One that needs a layer to act, or another effect that needs one to end
+  its match, is set aside for it and reported, and does not act later
+  ([#2102](https://github.com/dialog-db/dialog-db/issues/2102)).
+- A save is still refused with that error, and writes nothing, where no later
+  commit could make up for it: where the effect is woken by a command or by a
+  write into a session layer, or writes into one or sends a command, and where
+  the save itself installs the effect anew or a session layer holds it. So is a
+  later commit of a batch that is the first of the batch to wake it.
+- An effect that names a layer it writes into waits for that layer too, where it
+  was refused with `CommitError::LayerUnread`.
+- A save that itself writes into the layer that does not read is refused as
+  before, with `CommitError::LayerUnread`.
+- Where nothing holds a block of the layer any more, the effects that read it
+  wait for good. `Stack::set_aside` names the layer and why it does not read.
+- A value too large for its row is stored beside the layer's tree. Where the tree
+  is here and only such a value is not, the save lands as well, and the effect
+  that asked for the value waits. It waits as a whole: a document it could read
+  that wakes it meanwhile fires with it later, once. The layer goes on being
+  read and written, and other effects over it fire.
+- No save asks a remote again for what a waiting effect lacks, a large value or a
+  block of the layer's tree. `Stack::sync` asks the remotes it pulls from beside
+  its pull, with no round trip more, and so does `Stack::replicate` where it asks
+  an upstream where it stands. It waits for their answers, so a large value
+  that comes makes that sync longer by its download; what does not come fails no
+  sync, and the next one asks again. So the effect fires with
+  the first save after a sync, or after any read, that fetched it. Pulling the
+  branch by itself does not ask for it. Where the fact that needed it is
+  retracted first, the effect fires for the other documents with that save. An
+  effect withdrawn, uninstalled or replaced while it waits, here or by a peer, is
+  not listed any more, and nothing asks for what it lacked. Written again it is a
+  new effect, and runs once over what is stored.
+  Where a peer took one of the facts an effect is found by, and the leaf that
+  tells whether it holds another is not here, the save lands and the effect waits
+  until a sync has fetched that leaf.
+- New: `Stack::waiting` lists the effects that wait, each with the layer that
+  holds it and the layers it waits for, also in a stack opened again.
+- A read of a large value that no store holds says which:
+  `spilled value missing from store: blake3#…`.
+- `UnreadLayer` now comes out by its own variant where a commit's rules met the
+  layer while probing or while settling a cell of one value, which gave
+  `CommitError::Induction` or `CommitError::Succession` with the error as text.
+
+Why: what this replica cannot read should not stop it from writing what it can.
+
+#### Compatibility and migration
+
+- What waits is kept in the local cell `owed`, which this release adds (see
+  "What a durable layer receives fires its effects"). It is not synced, nothing
+  stored is rewritten, and there is nothing to run.
+- An older release does not read the cell: what waits when a replica goes back
+  to one does not fire.
 
 ### Breaking: a concept over a claim a rule about syntax declares reads the same in either order
 
