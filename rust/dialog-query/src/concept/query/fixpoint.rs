@@ -6395,7 +6395,6 @@ mod derived_edge_tests {
         use crate::query::Application as _;
         use crate::rule::DeductiveRuleDescriptor;
         use serde_json::json;
-        use std::sync::atomic::Ordering;
 
         let (operator, profile) = test_session_with_peer().await;
         let repo = test_repo(&operator, &profile).await;
@@ -6467,7 +6466,7 @@ mod derived_edge_tests {
                 .try_collect()
                 .await?;
             assert_eq!(rows.len(), found, "{the}");
-            let compared = env.compared.load(Ordering::Relaxed);
+            let compared = env.compared();
             assert_eq!(compared == 0, recursive, "{the} compared {compared} times");
         }
         Ok(())

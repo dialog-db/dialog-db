@@ -204,7 +204,7 @@ pub(crate) mod test {
         /// it says, and after how many polls. None for never.
         narrowest: Option<Option<(usize, Option<usize>)>>,
         /// How many times it was asked that.
-        pub compared: Arc<AtomicUsize>,
+        compared: Arc<AtomicUsize>,
     }
 
     /// What evaluation keeps between queries is the operator's to hold.
@@ -265,6 +265,11 @@ pub(crate) mod test {
         /// [`reset`](Self::reset).
         pub fn selects(&self) -> usize {
             self.selects.load(Ordering::SeqCst)
+        }
+
+        /// How many times it was asked which read of several finds fewest.
+        pub fn compared(&self) -> usize {
+            self.compared.load(Ordering::Relaxed)
         }
 
         /// Start counting streamed facts and selects from zero.
