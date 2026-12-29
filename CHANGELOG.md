@@ -8283,6 +8283,36 @@ What this changes for you:
 Why: each repeat has markup of its own, so nothing of the first one's node
 is right in the second.
 
+### A sync that merges one commit of its own waits for fewer round trips
+
+[#2303](https://github.com/dialog-db/dialog-db/pull/2303), for [#2238](https://github.com/dialog-db/dialog-db/issues/2238).
+
+A sync whose tree has one commit the upstream lacks, and lacks something
+the upstream has, replays that commit onto the upstream's tree. It read the
+upstream's history first and the leaves the commit lands in after. It now
+asks for both at once.
+
+What this changes for you:
+
+- A pull takes one to three round trips less where the upstream's history is
+  not in the first block it reads: where the upstream committed often or
+  much since, or the replica's one commit is large. A pull of one small
+  commit from each side takes the trips it took, and so does a sync of a
+  replica with several commits of its own to replay.
+- No pull or sync that was counted takes a trip more, and every one ends on
+  the same tree.
+- Where the upstream holds the replica's commit already, as after a push
+  that landed and whose answer was lost, that commit is not replayed, and a
+  few of the blocks it lands in are fetched for nothing: five at most of
+  those counted, with commits of up to 4,000 facts. They are asked for
+  together with what the pull needs, and such a pull is shorter as well.
+
+Why: the two reads do not depend on each other, so one waited for nothing.
+
+#### Compatibility and migration
+
+- Nothing stored or synced changes.
+
 ### A signing key on disk is not readable by other users of the machine
 
 [#1750](https://github.com/dialog-db/dialog-db/pull/1750), for [#1747](https://github.com/dialog-db/dialog-db/issues/1747).

@@ -15,7 +15,7 @@ use dialog_corpus::ArchiveDelta;
 use dialog_corpus::history::{Context, ContextCache, Held, History as _, region_writes};
 use dialog_corpus::merge;
 use dialog_corpus::tree::{CorpusExt as _, CorpusNode};
-use dialog_corpus::{Datum, DialogCorpusError, Entity, Key, State};
+use dialog_corpus::{Datum, DialogCorpusError, Entity, Key, NUMBER_BAND, State};
 use dialog_effects::archive::prelude::ArchiveScope;
 use dialog_effects::authority::{Attest, AuthorityError, Identify, OperatorExt};
 use dialog_effects::blob::Read as BlobRead;
@@ -1029,7 +1029,18 @@ async fn reconcile<'a, Env: ResolveEnv>(
             }
         }
 
-        let upstream_known = upstream_context().await?;
+        // Where the merge most likely replays our one commit onto their tree,
+        // what it lands in there is read beside their context: neither
+        // depends on the other (see `open_replay`). It only fetches: where a
+        // tree is repaired below, the merge begins on the repaired one.
+        let ahead = async {
+            if let (Some(local), Some(settled), None) = (&local_revision, base_version, &doubts) {
+                let trees = [&base_tree, &local_index, &upstream_tree];
+                Box::pin(open_replay(&local.version(), &settled, trees, store)).await;
+            }
+        };
+        let (upstream_known, ()) = join(upstream_context(), ahead).await;
+        let upstream_known = upstream_known?;
         let Known {
             context: local_context,
             sound,
@@ -1864,6 +1875,54 @@ async fn reconcile<'a, Env: ResolveEnv>(
             doubts: None,
         })))
     }
+}
+
+/// Read what our changes since the sync base land in of the upstream's tree,
+/// where the pull most likely replays them onto it. A pull that waited for the
+/// upstream's context first would read the two one after the other.
+///
+/// It replays the smaller side, and at one revision each it replays ours. So
+/// this reads where our head is one commit on top of `settled`, the revision
+/// of the base, as its own record says: the upstream's head, which we have
+/// not seen, is one at least. Where we have more, only the upstream's context
+/// tells, and this reads nothing. A commit is no merge either, and so no rival
+/// of one, which would be dropped or kept and not merged (see
+/// [`rival_merges`]). Nor does this read where a tree is rewritten first (see
+/// [`aligned`]).
+///
+/// The guess is wrong where the upstream holds our commit already, as after a
+/// push that landed and whose answer was lost, and where it was reset to
+/// before the base. That costs blocks and no round trip: those our one commit
+/// lands in, of which the merge reads most anyway. To ask the upstream's head
+/// first whether it holds our commit takes the trip that this is to save
+/// (#2238).
+///
+/// What fails here is read again, and reported, by the merge.
+async fn open_replay(local: &Version, settled: &Version, trees: [&Index; 3], store: &dyn TreeEnv) {
+    let [base, local_tree, upstream_tree] = trees;
+    let history = TreeHistory::new(local_tree.clone(), store);
+    match history.revision_record(local).await {
+        Ok(Some(record)) if record.parents.iter().eq([settled]) => {}
+        _ => return,
+    }
+    for tree in trees {
+        match tree.manifest(&store).await {
+            Ok(manifest) if manifest.value_encoding == NUMBER_BAND => {}
+            _ => return,
+        }
+    }
+    // Both beside each other, as the merge begins on them: one after the other
+    // they would take the trips that this is to save.
+    let (history, data) = (merge::history_scope(), merge::data_scope());
+    let [history, data] = [&history, &data].map(|scope| {
+        base.differentiate_within_with(local_tree, scope, &store, &store, Prefetch::Eager)
+    });
+    let landing = upstream_tree.clone().edit();
+    join(
+        landing.open_ahead(history, &store),
+        landing.open_ahead(data, &store),
+    )
+    .await;
 }
 
 /// Whether `ours` has seen `theirs`, as [`head_observes`] answers it. When that
