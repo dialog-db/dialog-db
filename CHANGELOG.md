@@ -5680,8 +5680,10 @@ read 3 and its `max` read 5, also after 4 was written over it.
 ### Breaking: a live query follows the rules of every layer
 
 [#2173](https://github.com/dialog-db/dialog-db/pull/2173) with
-[#1708](https://github.com/dialog-db/dialog-db/pull/1708), for [#1636](https://github.com/dialog-db/dialog-db/issues/1636) and
-[#1739](https://github.com/dialog-db/dialog-db/issues/1739).
+[#1708](https://github.com/dialog-db/dialog-db/pull/1708) and
+[#2373](https://github.com/dialog-db/dialog-db/pull/2373), for [#1636](https://github.com/dialog-db/dialog-db/issues/1636),
+[#1739](https://github.com/dialog-db/dialog-db/issues/1739) and
+[#2326](https://github.com/dialog-db/dialog-db/issues/2326).
 
 A live query through a stack watched the layers it read facts in. A rule may
 lie in another layer: when one arrived there, the query missed the rows it
@@ -5700,7 +5702,8 @@ What this changes for you:
   after a pull of the primary alone one round trip more than the poll that missed
   the rule, and after `Stack::sync` none.
 - A note that a faulty peer wrote wrong, or that an older release did not
-  write, can hide a rule for a while.
+  write, can hide a rule for a while, and so can a layer's pointer that a peer
+  moved to another tree under the revision it named before.
   `Stack::settle` looks into it once it has delivered, without waiting for it,
   and schedules a poll where a rule was hidden. A host that settles only when
   something happens to it waits for that with the new `Stack::poll_due`, or it

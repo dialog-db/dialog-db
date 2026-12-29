@@ -724,3 +724,194 @@ async fn it_keeps_its_rows_while_a_layer_does_not_read_on_the_filesystem() -> Re
     }
     Ok(())
 }
+
+/// A peer moves a layer to a tree that holds a rule, and then to one that does
+/// not, and names the revision the layer stood at each time, so nothing beside
+/// the pointer says that anything moved. A poll holds what it held, the look
+/// finds it, and the poll after holds what a fresh read answers.
+async fn one_name<S: PeerSpace>((env, peer): &Site<S>) -> Result<()> {
+    let repo = test_repo(env, peer).await;
+    let donor = repo.branch("donor").open().perform(env).await?;
+    let mut rules = Changes::new();
+    rule()?.assert(&mut rules);
+    let mut trees = Vec::new();
+    for changes in [fact("doc/base")?, rules.clone(), withdrawn(&rules)] {
+        arrive(&donor, env, changes).await?;
+        donor.refresh(env).await?;
+        trees.push(donor.revision().expect("a revision"));
+    }
+    let name = trees[0].clone();
+    let named = |tree: &Revision| Revision {
+        tree: tree.tree.clone(),
+        ..name.clone()
+    };
+    let notes: Entity = "memory:notes".parse()?;
+    let other: Entity = "memory:other".parse()?;
+    let branch = repo.branch("main").open().perform(env).await?;
+    for layer in [&notes, &other] {
+        let declaration = LayerDeclaration::new(layer.clone(), LayerType::Branch);
+        let declared = branch.transaction().assert(declaration);
+        declared.commit().publish().perform(env).await?;
+    }
+    arrive(&branch, env, moved(&notes, None, &trees[0])).await?;
+    arrive(&branch, env, moved(&other, None, &trees[0])).await?;
+    branch.refresh(env).await?;
+    let stack = branch.stack().perform(env).await?;
+    let mut subscription = stack.subscription(derived(Some(&notes))?);
+    subscription.poll(env).await?;
+    assert!(subscription.results().is_empty());
+
+    for (from, to, rows) in [(0, 1, 1), (1, 2, 0)] {
+        let at = format!("{rows} rows");
+        let pointer = moved(&other, Some(&named(&trees[from])), &named(&trees[to]));
+        arrive(&branch, env, pointer).await?;
+        branch.refresh(env).await?;
+        let held = subscription.results().len();
+        subscription.poll(env).await?;
+        assert_eq!(subscription.results().len(), held, "{at}: polled");
+        assert!(subscription.check(env).await?, "{at}: found");
+        subscription.poll(env).await?;
+        assert_eq!(subscription.results().len(), rows, "{at}: polled again");
+        assert!(!subscription.check(env).await?, "{at}: looked again");
+        let asked = stack.query();
+        let read = asked.select(derived(Some(&notes))?).perform(env);
+        let read: Vec<PremiseRow> = read.try_vec().await?;
+        assert_eq!(read, subscription.results(), "{at}: read afresh");
+
+        // A fact of the primary alone: the look finds all where it was.
+        let evaluated = subscription.recomputes();
+        arrive(&branch, env, fact(&format!("doc/beside{to}"))?).await?;
+        branch.refresh(env).await?;
+        subscription.poll(env).await?;
+        assert!(!subscription.check(env).await?, "{at}: a fact beside it");
+        subscription.poll(env).await?;
+        assert_eq!(subscription.recomputes(), evaluated, "{at}: a fact");
+    }
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_finds_the_rule_of_a_layer_moved_under_one_name() -> Result<()> {
+    one_name(&test_session_with_peer().await).await
+}
+
+/// [`it_finds_the_rule_of_a_layer_moved_under_one_name`] on the filesystem
+/// provider. Native only: the filesystem provider is the native one; in the
+/// browser the volatile run pins the same.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_finds_the_rule_of_a_layer_moved_under_one_name_on_the_filesystem() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    one_name(&filesystem_session_with_peer(root.path()).await?).await
+}
+
+/// What a peer writes into a layer's pointer so that the layer stands at
+/// another tree while the name of its revision stays, but for putting that
+/// tree in place of the first ([`one_name`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Renamed {
+    /// Another tree beside it, by a later commit that says the revision
+    /// again. Which of the two the layer then stands at says the order of
+    /// their names, so of two trees put beside each other in turn at least
+    /// one moves the layer.
+    Beside,
+    /// No tree: the layer then stands nowhere, and holds no rule.
+    Dropped,
+}
+
+/// A peer points a layer the query reads no fact in at another tree, or at
+/// none, under the revision it named before, and says nothing of its rules.
+/// The poll after says what was so before, and once the subscription looked
+/// it holds what a fresh read answers.
+async fn renamed<S: PeerSpace>((env, peer): &Site<S>, how: Renamed) -> Result<()> {
+    let repo = test_repo(env, peer).await;
+    let donor = repo.branch("donor").open().perform(env).await?;
+    let mut rules = Changes::new();
+    rule()?.assert(&mut rules);
+    let mut trees = Vec::new();
+    for changes in [fact("doc/base")?, rules] {
+        arrive(&donor, env, changes).await?;
+        donor.refresh(env).await?;
+        trees.push(donor.revision().expect("a revision"));
+    }
+    let notes: Entity = "memory:notes".parse()?;
+    let other: Entity = "memory:other".parse()?;
+    let mut found = 0;
+    // The layer holds the rule before, and then it does not; and the other way
+    // around.
+    for held in [true, false] {
+        if how == Renamed::Dropped && !held {
+            continue;
+        }
+        let label = format!("{how:?}, the rule held {held}");
+        let branch = repo.branch(format!("main-{held}"));
+        let branch = branch.open().perform(env).await?;
+        for layer in [&notes, &other] {
+            let declaration = LayerDeclaration::new(layer.clone(), LayerType::Branch);
+            let declared = branch.transaction().assert(declaration);
+            declared.commit().publish().perform(env).await?;
+        }
+        arrive(&branch, env, moved(&notes, None, &trees[0])).await?;
+        let (first, second) = (&trees[usize::from(held)], &trees[usize::from(!held)]);
+        let before = usize::from(held);
+        arrive(&branch, env, moved(&other, None, first)).await?;
+        branch.refresh(env).await?;
+        let stack = branch.stack().perform(env).await?;
+        let mut subscription = stack.subscription(derived(Some(&notes))?);
+        subscription.poll(env).await?;
+        assert_eq!(subscription.results().len(), before, "{label}: first");
+
+        let mut same = first.clone();
+        same.tree = second.tree.clone();
+        let mut pointer = Changes::new();
+        match how {
+            Renamed::Beside => pointer = moved(&other, None, &same),
+            Renamed::Dropped => {
+                let tree = tree_value(&first.tree);
+                pointer.dissociate(branch_tree_attr(), other.clone(), tree);
+            }
+        }
+        arrive(&branch, env, pointer).await?;
+        branch.refresh(env).await?;
+        subscription.poll(env).await?;
+        assert_eq!(subscription.results().len(), before, "{label}: polled");
+        let asked = stack.query();
+        let read = asked.select(derived(Some(&notes))?).perform(env);
+        let read: Vec<PremiseRow> = read.try_vec().await?;
+        let moved = read.len() != before;
+        assert_eq!(subscription.check(env).await?, moved, "{label}: checked");
+        found += usize::from(moved);
+        subscription.poll(env).await?;
+        assert_eq!(read, subscription.results(), "{label}: read afresh");
+
+        // Nothing more is found where nothing more moved, and a write elsewhere
+        // evaluates nothing.
+        let evaluated = subscription.recomputes();
+        arrive(&branch, env, fact("zz/one")?).await?;
+        branch.refresh(env).await?;
+        subscription.poll(env).await?;
+        assert!(!subscription.check(env).await?, "{label}: checked again");
+        assert_eq!(subscription.recomputes(), evaluated, "{label}: stands");
+    }
+    assert!(found > 0, "{how:?}: it moved the layer");
+    Ok(())
+}
+
+async fn every_renamed<S: PeerSpace>(site: &Site<S>) -> Result<()> {
+    for how in [Renamed::Beside, Renamed::Dropped] {
+        renamed(site, how).await?;
+    }
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_finds_a_layer_whose_tree_moved_beside_its_revision() -> Result<()> {
+    every_renamed(&test_session_with_peer().await).await
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_finds_a_layer_whose_tree_moved_beside_its_revision_on_the_filesystem() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    every_renamed(&filesystem_session_with_peer(root.path()).await?).await
+}
