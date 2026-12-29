@@ -2,8 +2,13 @@
 
 use tonk_migration::{Cell, Converted, Kept, Origin, Space, convert};
 
-/// The space of `tests/views.rs`, a plant with a name and more, and a cell.
 fn cell(source: &str) -> Result<Converted, Kept> {
+    outcome(source).expect("an outcome of the cell")
+}
+
+/// What becomes of a cell in the space of `tests/views.rs`, a plant with a
+/// name and more. None where nothing in it is of 0.5.
+fn outcome(source: &str) -> Option<Result<Converted, Kept>> {
     let mut space: Space =
         serde_json::from_str(include_str!("stores/plants.json")).expect("a space");
     space.names.insert("rose".into(), "p:1".into());
@@ -16,14 +21,13 @@ fn cell(source: &str) -> Result<Converted, Kept> {
     convert(&space)
         .into_iter()
         .find(|outcome| matches!(outcome.of, Origin::Cell(..)))
-        .expect("an outcome of the cell")
-        .result
+        .map(|outcome| outcome.result)
 }
 
 fn asked(query: &str) -> Result<String, Kept> {
     let converted = cell(&format!("```dialog-yaml\n{query}\n```"))?;
     let text = converted.text;
-    let text = text.strip_prefix("```clojure\n").expect("a fence");
+    let text = text.strip_prefix("```dialog\n").expect("a fence");
     Ok(text.strip_suffix("\n```").expect("a fence").to_string())
 }
 
@@ -80,9 +84,35 @@ fn it_keeps_what_is_around_a_cell() {
     );
     assert_eq!(
         text.expect("a text").text,
-        "# Plants\n\n~~~js\nplant:\n~~~\n\n````clojure live\n(select (?this :pets/plant _)\n        (?this :plant/tag* ?tag :in _))\n````\n\n\
+        "# Plants\n\n~~~js\nplant:\n~~~\n\n````dialog live\n(select (?this :pets/plant _)\n        (?this :plant/tag* ?tag :in _))\n````\n\n\
          All of them: `dialog`.\n"
     );
+}
+
+/// A fence called `dialog` may be of either notation, and what is converted
+/// once is left alone.
+#[test]
+fn it_leaves_a_converted_cell_alone() {
+    for old in [
+        "```dialog\nplant:\n```\n",
+        "```dialog-yaml\nplant:\n  this: ?p\n  name: ?n\n```",
+        "Text.\n\n```dialog\n# all\nplant:\n```\n\n```dialog\n```\n",
+        // One block with a cell of each.
+        "```dialog\n(select (?p :pets/plant _))\n```\n\n```dialog\nplant:\n```\n",
+        "~~~dialog-yaml\n\n~~~\n",
+    ] {
+        let new = cell(old).expect("a text").text;
+        assert!(!new.contains("dialog-yaml"), "{new}");
+        assert_eq!(outcome(&new), None, "{new}");
+    }
+    for new in [
+        "```dialog\n; all plants\n(select (?p :pets/plant _))\n```",
+        "```dialog\n\n  (assert (p:1 :plant/name \"Fern\"))\n```",
+        "```dialog\n```",
+        "```clojure\nplant:\n```",
+    ] {
+        assert_eq!(outcome(new), None, "{new}");
+    }
 }
 
 #[test]
@@ -132,6 +162,6 @@ fn it_reads_anything() {
         "```dialog\nplant:\n  name: \"",
         "é```dialog",
     ] {
-        let _ = cell(text);
+        let _ = outcome(text);
     }
 }

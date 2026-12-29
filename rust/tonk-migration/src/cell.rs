@@ -4,6 +4,11 @@
 //! The notebook of 0.5 runs a cell that only asks. One that writes it shows
 //! and never runs, so such a cell is kept: converted, it could write what
 //! nobody ever wrote.
+//!
+//! A fence of either notation may be called `dialog`, so a cell is told by
+//! what it holds: a form of 0.6 opens with a parenthesis, which no query of
+//! 0.5 does. One that is converted is left as it is, however often a space
+//! is looked at.
 
 use std::collections::BTreeMap;
 
@@ -12,17 +17,28 @@ use crate::names::{Field, Names, Record};
 use crate::view::constant;
 use crate::{Converted, Kept, Origin, Outcome, Space};
 
+/// What 0.6 calls the fence of a cell that runs. One called `clojure` is an
+/// example, and does not.
+const LIVE: &str = "dialog";
+
 pub(crate) fn outcomes(space: &Space, names: &Names) -> Vec<Outcome> {
     space
         .cells
         .iter()
         .filter(|(address, _)| !space.library.contains(*address))
-        .map(|(address, cell)| Outcome {
-            of: Origin::Cell(address.clone()),
-            result: block(space, names, &cell.source).map(|text| Converted {
-                text,
-                ..Converted::default()
-            }),
+        .filter_map(|(address, cell)| {
+            let result = block(space, names, &cell.source);
+            // Nothing in it is of 0.5.
+            if result.as_ref() == Ok(&cell.source) {
+                return None;
+            }
+            Some(Outcome {
+                of: Origin::Cell(address.clone()),
+                result: result.map(|text| Converted {
+                    text,
+                    ..Converted::default()
+                }),
+            })
         })
         .collect()
 }
@@ -47,18 +63,32 @@ fn block(space: &Space, names: &Names, source: &str) -> Result<String, Kept> {
             }
             held += line;
         }
-        if !cell {
+        if !cell || converted(&held) {
             out += line;
             out += &held;
             out += end;
             continue;
         }
-        out += &line.replacen(word, "clojure", 1);
-        out += &select(space, names, &held)?;
-        out.push('\n');
+        out += &line.replacen(word, LIVE, 1);
+        match held.trim().is_empty() {
+            true => out += &held,
+            false => {
+                out += &select(space, names, &held)?;
+                out.push('\n');
+            }
+        }
         out += end;
     }
     Ok(out)
+}
+
+/// Whether a cell holds a form of 0.6. Its comments open with `;`, and those
+/// of 0.5 with `#`.
+fn converted(text: &str) -> bool {
+    text.lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty() && !line.starts_with([';', '#']))
+        .is_some_and(|line| line.starts_with('('))
 }
 
 /// The marks and the first word of a line that opens a fence.
