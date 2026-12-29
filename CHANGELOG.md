@@ -2271,6 +2271,10 @@ What this changes for you:
   `keyword` or a listing is refused, and so are `(integer -1)` into a `natural`,
   `(natural 300)` into a `natural8` and `(float 1.5)` into a `natural`. Each was
   stored. A read by the claim found nothing, or gave `1` for the `1.5`.
+- A read is held to the claim too: `(select (?e :c/v (float 1.5)))` of a
+  `natural` is refused as the bare `1.5` is, in a rule and under `unless` as
+  well. It was accepted. To find what was stored wrongly, claim the relation by
+  another name `:as any` and read it by that.
 - In the primitive form `(natural 1)` into a `float` or a `natural8`, and
   `(integer 1)` into a `natural`, are taken. So a rule that is taken is taken in
   the form it is stored in.

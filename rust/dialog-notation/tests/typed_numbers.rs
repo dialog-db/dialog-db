@@ -307,3 +307,24 @@ fn it_chooses_the_claim_that_takes_a_typed_number() -> Result<()> {
     }
     Ok(())
 }
+
+/// A refusal that says what a premise gives says the type of a typed number,
+/// tied by an `=` or a fallback, and never that it is a record.
+#[dialog_common::test]
+fn it_says_the_type_of_a_typed_number_it_refuses() -> Result<()> {
+    for (typed, word) in [("(natural 1)", "natural"), ("(float 1.5)", "float")] {
+        for body in [
+            format!("(?e :c/on true) (?x = {typed})"),
+            format!("(?e :c/v (option ?y)) ({{:source ?y :fallback {typed}}} coalesce ?x)"),
+        ] {
+            let text = format!("{} (rule (deduce (?e :c/v ?x)) {body})", claims("text"));
+            let refused = refusals(&text)?;
+            let [error] = refused.as_slice() else {
+                panic!("{body}: {refused:?}");
+            };
+            let said = error.to_string();
+            assert!(said.contains(word) && !said.contains("record"), "{said}");
+        }
+    }
+    Ok(())
+}
