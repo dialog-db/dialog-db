@@ -62,8 +62,11 @@ f8a9a608719996699b3aebf2384d43d194901cc4. In a worktree at either commit:
   synced and raced. Prints where it differs from the whole rule.
 - `review_partial`: a deduction of two relations with every part of its three
   index facts, as it arrived or as a commit here left it.
+- `review_earlier_bytes`: the bodies an earlier release stored, without the concept.
 - `review_uninstall_trips`: the round trips of an uninstall on a cold replica.
-- `2422-by-body.patch`: a trial that finds a copy by its body. Only a trial.
+- `2422-by-body.patch`: a trial that finds a copy by its body and not by the
+  relations. It misses an earlier release's body stored without the concept. Only a
+  trial.
 
 `results/2422-*` hold what they printed. Give each worktree its own target
 directory: with one between two, cargo may hand back the other's binary.

@@ -137,10 +137,10 @@ index 4a4f3c4c..081a277e 100644
 +    Ok(())
 +}
 diff --git a/rust/dialog-repository/src/repository/branch/transaction/migration.rs b/rust/dialog-repository/src/repository/branch/transaction/migration.rs
-index 5fe2ac64..0fd79f36 100644
+index 5fe2ac64..b57cc353 100644
 --- a/rust/dialog-repository/src/repository/branch/transaction/migration.rs
 +++ b/rust/dialog-repository/src/repository/branch/transaction/migration.rs
-@@ -1063,3 +1063,279 @@ async fn a_respelled_rule_shares_its_body() -> Result<()> {
+@@ -1063,3 +1063,314 @@ async fn a_respelled_rule_shares_its_body() -> Result<()> {
  }
  
  mod convergence;
@@ -417,6 +417,41 @@ index 5fe2ac64..0fd79f36 100644
 +        let first = Rule::Deductive(rule.clone()).facts(&own, &|the| the == "conclusion" || the == "derives");
 +        for (at, fact) in first.iter().enumerate() { println!("fact {}: {} {:?}", at + 1, fact.the, fact.is); }
 +        for (key, said) in table { for it in said { println!("{key} => {it}"); } }
++        Ok(())
++    }
++
++    /// The bytes an earlier release stored, without the concept: what a merge or
++    /// a retraction left of them, with the relations beside or not.
++    #[dialog_common::test]
++    async fn review_earlier_bytes() -> Result<()> {
++        let (operator, profile) = test_session_with_peer().await;
++        let repo = test_repo(&operator, &profile).await;
++        let mut run = 0;
++        for name in ["salary_from_bonus", "tagger"] {
++            let bytes = source_from_main(name);
++            let rule = if name == "tagger" { Rule::Inductive(InductiveRule::decode(&bytes).map_err(anyhow::Error::msg)?) } else { Rule::Deductive(DeductiveRule::decode(&bytes).map_err(anyhow::Error::msg)?) };
++            let (own, elsewhere) = (rule.this(), stored_by_main(name));
++            for lacks in ["", "conclusion", "induces"] {
++                for beside in [false, true] {
++                    for script in ["upgrade, uninstall", "uninstall", "retract"] {
++                        run += 1;
++                        let branch = repo.branch(format!("e{run}")).open().perform(&operator).await?;
++                        let mut facts = rule.facts(&elsewhere, &|the| the != lacks && the != "source");
++                        facts.push(statement("dialog.rule/source", &elsewhere, Value::Bytes(bytes.clone())));
++                        facts.push(statement("dialog.rule/source", &"rule:broken".parse()?, Value::Bytes(b"no rule".to_vec())));
++                        if beside { facts.extend(rule.facts(&own, &|the| the != lacks)); }
++                        install(&branch, &operator, facts).await?;
++                        let world = World { operator: operator.clone(), rule: rule.clone(), own: own.clone(), elsewhere: elsewhere.clone(), others: vec![], strays: vec![] };
++                        let mut said = world.state(&branch, 0).await?;
++                        if script == "upgrade, uninstall" { said += &format!("; {}; {}", world.moved(&branch).await?, world.state(&branch, 1).await?); }
++                        if script == "retract" { world.run(&branch, true).await?; } else { uninstall(&branch, &operator, if beside || script != "uninstall" { &own } else { &elsewhere }).await?; }
++                        said += &format!("; then {}", world.state(&branch, 2).await?);
++                        said += &format!("; {}; {}", world.moved(&branch).await?, world.state(&branch, 3).await?);
++                        println!("{name} lacks [{lacks}] {} {script} => {said}", if beside { "both" } else { "elsewhere" });
++                    }
++                }
++            }
++        }
 +        Ok(())
 +    }
 +}
