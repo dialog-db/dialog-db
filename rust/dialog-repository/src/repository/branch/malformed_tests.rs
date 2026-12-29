@@ -82,6 +82,30 @@ impl<S: PeerSpace> Replica<S> {
         Ok(())
     }
 
+    /// Make this replica's head one an earlier release minted: at format
+    /// level 0, signed again.
+    async fn as_of_an_earlier_release(&self) -> Result<()> {
+        let mut head = self.head()?;
+        head.format = Fields::at_level(0);
+        head.signature = Attest::new(head.payload()).perform(&self.session).await?;
+        let reset = self.branch.reset(head);
+        reset.perform_unchecked(&self.session).await?;
+        Ok(())
+    }
+
+    /// Push this replica's head to `remote` as an earlier release would have
+    /// minted it, and keep it here as it is.
+    async fn publish_as_an_earlier_release(&self, remote: usize) -> Result<()> {
+        self.push(remote).await?;
+        let mut head = self.head()?;
+        head.format = Fields::at_level(0);
+        head.signature = Attest::new(head.payload()).perform(&self.session).await?;
+        let remote = &self.remotes[remote];
+        remote.fetch().perform(&self.session).await?;
+        remote.publish(head).perform(&self.session).await?;
+        Ok(())
+    }
+
     /// Give this replica's head a context no head writes.
     pub(super) async fn malform(&self, how: Malformed) -> Result<()> {
         let watermark = Watermark {
@@ -711,12 +735,8 @@ async fn mended_head_awaits_migration<S: PeerSpace, F: AsyncFn() -> Result<Disk<
         other.push(1).await?;
         us.write("ours").await?;
         us.malform(how).await?;
-        let mut head = us.head()?;
-        head.format = Fields::at_level(0);
-        head.signature = Attest::new(head.payload()).perform(&us.session).await?;
-        let older = head.version();
-        let reset = us.branch.reset(head);
-        reset.perform_unchecked(&us.session).await?;
+        us.as_of_an_earlier_release().await?;
+        let older = us.head()?.version();
         assert!(us.branch.needs_migration(&us.session).await?, "{case}");
 
         us.pull(1).await?;
@@ -752,6 +772,75 @@ async fn it_waits_for_a_migration_under_a_head_that_mends_an_older_one() -> Resu
 async fn it_waits_for_a_migration_under_a_mended_head_on_a_filesystem_replica() -> Result<()> {
     let root = tempfile::tempdir()?;
     mended_head_awaits_migration(async || directory(&root).await).await
+}
+
+/// A replica that has migrated pulls what a device on an earlier release wrote
+/// since, under a head whose context is malformed. The migration is due once:
+/// after it, a pull of the same head asks for none. A head that nothing tells
+/// the context of is set aside at every pull, and brings nothing to migrate.
+async fn damaged_older_head_is_migrated_once<S: PeerSpace, F: AsyncFn() -> Result<Disk<S>>>(
+    disk: F,
+) -> Result<()> {
+    for how in EVERY {
+        for forged in [None, Some(Forged::Gone)] {
+            let case = format!("{how:?}, {forged:?}");
+            let world = World::new(1).await?;
+            let peer = world.replica("peer", disk().await?).await?;
+            let us = world.replica("us", disk().await?).await?;
+            peer.write("base").await?;
+            let base = peer.head()?.version();
+            peer.publish_as_an_earlier_release(0).await?;
+            us.pull(0).await?;
+            assert!(us.branch.needs_migration(&us.session).await?, "{case}");
+            us.branch.migrate().perform(&us.session).await?;
+            assert!(!us.branch.needs_migration(&us.session).await?, "{case}");
+            us.write("ours").await?;
+
+            peer.write("theirs").await?;
+            if let Some(forged) = forged {
+                peer.forget(base, forged).await?;
+            }
+            peer.malform(how).await?;
+            peer.publish_as_an_earlier_release(0).await?;
+            us.pull(0).await?;
+            let due = us.branch.needs_migration(&us.session).await?;
+            assert_eq!(due, forged.is_none(), "{case}: due where it brings any");
+            if due {
+                us.branch.migrate().perform(&us.session).await?;
+            }
+            let aside = usize::from(forged.is_some());
+            for _ in 0..2 {
+                us.pull(0).await?;
+                assert_eq!(us.branch.heads_set_aside().len(), aside, "{case}");
+                assert!(
+                    !us.branch.needs_migration(&us.session).await?,
+                    "{case}: due once"
+                );
+            }
+            us.write("later").await?;
+            let notes: &[&str] = match forged {
+                None => &["base", "later", "ours", "theirs"],
+                Some(_) => &["base", "later", "ours"],
+            };
+            assert_eq!(us.notes().await?, notes, "{case}");
+        }
+    }
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_migrates_once_what_a_damaged_older_head_brings() -> Result<()> {
+    damaged_older_head_is_migrated_once(volatile).await
+}
+
+/// Native only: in the browser a replica is kept in IndexedDB and OPFS, and
+/// the web run of `it_migrates_once_what_a_damaged_older_head_brings` pins the
+/// same there.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_migrates_once_what_a_damaged_older_head_brings_on_a_filesystem_replica() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    damaged_older_head_is_migrated_once(async || directory(&root).await).await
 }
 
 /// The same for the head that a commit mints which lost the race to a damaged
