@@ -950,7 +950,10 @@ fn spellings(shown: Definition) -> Vec<Definition> {
         all.extend(change(&all[all.len() - 1]));
     }
     all.reverse();
-    all.into_iter().flat_map(untagged).collect()
+    (all.into_iter().flat_map(untagged))
+        .flat_map(|shown| [phase::some::marked(&shown), Some(shown)])
+        .flatten()
+        .collect()
 }
 
 /// `shown` with each variable of a type in a form after a backtick written

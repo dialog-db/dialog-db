@@ -762,6 +762,14 @@ fn variants(rule: &Core) -> Result<Vec<Variant>, Error> {
             .iter()
             .filter_map(|(key, pattern)| Some((field_name(key)?, pattern)));
         for (key, pattern) in fields {
+            if let Some(held) = phase::some(pattern) {
+                return Err(Error::Refused(format!(
+                    "`:{key} {pattern}` in a macro's pattern: a pattern reads a form, and what the \
+                     form writes at `:{key}` is there or left out. Write `:{key} {held}`, which \
+                     takes a form that has it, or `:{key} (option {held})`, which takes one \
+                     without it too"
+                )));
+            }
             if let (true, inner) = phase::under_key(pattern)
                 && !said_whole(inner, &nothing, &shared)
             {

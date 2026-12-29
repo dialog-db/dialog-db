@@ -26,7 +26,8 @@ use std::collections::BTreeSet;
 
 use super::core::{Core, Kind, Member};
 use super::optional::{Folded, How, PAGE, plain, present_in};
-use super::{apply, fact_parts, formula_parts, is_data, member, option, some};
+use super::primitive::{Definition, Premise};
+use super::{SOME, apply, fact_parts, formula_parts, is_data, member, option, some};
 use crate::syntax::{Syntax, tagged};
 use crate::view::shape::{THERE, spread::is_rows};
 
@@ -187,6 +188,119 @@ pub(crate) fn asked(tree: &Syntax) -> Syntax {
         }
     }
     tree
+}
+
+/// `shown`, a stored rule, with the mark on each variable that may be missing
+/// where a rule has to say what is done without it, as its author writes it.
+/// `None` where nothing in it may be missing.
+pub(crate) fn marked(shown: &Definition) -> Option<Definition> {
+    let mut may = BTreeSet::new();
+    for premise in &shown.when {
+        if let Premise::Fact(fact) = premise {
+            optional_in(&fact.is, &mut may);
+        }
+    }
+    for premise in &shown.when {
+        // It keeps the rows with a value of the type alone.
+        if let Premise::Type { of, .. } = premise {
+            plain(of).map(|name| may.remove(name));
+        }
+    }
+    if may.is_empty() {
+        return None;
+    }
+    let mark = |word: &str, term: &mut Syntax| mark(term, word, &may);
+    let mut shown = shown.clone();
+    for premise in shown.when.iter_mut().chain(&mut shown.unless) {
+        match premise {
+            Premise::Fact(fact) => {
+                mark(SOME, &mut fact.of);
+                mark(SOME, &mut fact.is);
+            }
+            Premise::Formula { input, output, .. } | Premise::Resolver { input, output, .. } => {
+                mark(SOME, input);
+                mark(SOME, output);
+            }
+            Premise::Constraint { left, name, right } => {
+                let built = name == "=";
+                if let ("coalesce", Syntax::Map(entries)) = (&**name, &mut *left) {
+                    let source = entries
+                        .iter_mut()
+                        .find(|(key, _)| member(key) == Some("source"));
+                    source
+                        .into_iter()
+                        .for_each(|(_, value)| mark("option", value));
+                }
+                for side in [left, right] {
+                    match (built, &side) {
+                        (true, Syntax::Map(_) | Syntax::Tuple(_)) => held(side, &may),
+                        _ => mark(SOME, side),
+                    }
+                }
+            }
+            Premise::Type { .. } => {}
+        }
+    }
+    for fact in shown.assert.iter_mut().chain(&mut shown.retract) {
+        mark(SOME, &mut fact.of);
+        held(&mut fact.is, &may);
+    }
+    Some(shown)
+}
+
+/// The variables `read` marks `(option ?x)`.
+fn optional_in(read: &Syntax, into: &mut BTreeSet<String>) {
+    match read {
+        _ if is_data(read) => {}
+        _ if let Some(held) = option(read) => into.extend(plain(held).map(str::to_string)),
+        Syntax::Map(entries) => entries
+            .iter()
+            .for_each(|(_, value)| optional_in(value, into)),
+        Syntax::Tuple(items) => items.iter().for_each(|item| optional_in(item, into)),
+        Syntax::Application(_, operand) => {
+            let parts = operand.items.iter().chain(operand.terms.values());
+            parts.for_each(|part| optional_in(part, into));
+        }
+        _ => {}
+    }
+}
+
+/// `term` with `word` on each plain variable of `may` in it.
+fn mark(term: &mut Syntax, word: &str, may: &BTreeSet<String>) {
+    if is_data(term) || option(term).is_some() || some(term).is_some() {
+        return;
+    }
+    match term {
+        Syntax::Variable(name) if may.contains(name) => {
+            *term = apply(word, vec![term.clone()]);
+        }
+        Syntax::Map(entries) => entries.iter_mut().for_each(|(key, value)| {
+            mark(key, word, may);
+            mark(value, word, may);
+        }),
+        Syntax::Tuple(items) => items.iter_mut().for_each(|item| mark(item, word, may)),
+        Syntax::Application(_, operand) => {
+            let parts = operand.items.iter_mut().chain(operand.terms.values_mut());
+            parts.for_each(|part| mark(part, word, may));
+        }
+        _ => {}
+    }
+}
+
+/// `value`, which a rule makes, with the mark on each plain variable of `may`
+/// in it: a record is made without the member, and anything else isn't made.
+fn held(value: &mut Syntax, may: &BTreeSet<String>) {
+    if is_data(value) {
+        return;
+    }
+    match value {
+        Syntax::Map(entries) => entries.iter_mut().for_each(|(_, value)| match value {
+            Syntax::Variable(_) => mark(value, "option", may),
+            value => held(value, may),
+        }),
+        Syntax::Tuple(items) => items.iter_mut().for_each(|item| held(item, may)),
+        value => mark(value, SOME, may),
+    }
 }
 
 /// `premise` with the source of a `coalesce`, which takes one that is
