@@ -1,0 +1,5 @@
+running 1 test
+test repository::branch::made_again_tests::review_random has been running for over 60 seconds
+{"delete true": 3925, "h": 14828, "main pulls h": 3111, "make at main, h": 1230, "make at nothing, h": 1252, "make at start, h": 1232, "make at start: Branch side cannot be created: it already points at a different revision": 3, "open h": 6419, "runs": 2000, "writes refused": 6301}
+test repository::branch::made_again_tests::review_random ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 3098 filtered out; finished in 74.35s

@@ -110,3 +110,9 @@ as for the first (`build.sh`; `zz_names.rs` needs a link in each harness's `src/
 - `results/2421b-*`: the 400 random runs of both releases and `look.py` at f520225c5.
 - `results/2422d-review.txt`: `review_*` of `2422-review.patch` at e23d3ede (`2422c-review.txt` at 425662fc6).
 - On a machine of 16 GB the tests of `dialog-repository` and the suite of `dialog-notation` compile only without optimising those crates: pass `--config profile.dev.package.dialog-repository.opt-level=0 --config profile.test.package.dialog-repository.opt-level=0`, and the same two for `dialog-notation`, and the first for `dialog-query`.
+
+### For the review of #2433
+
+- `2433-review.patch`, on 2cfe0eda8: `review_sleeper_*` (one handle that slept through a delete) and `review_random` (random steps of several handles of one name; `RUNS`, `SEED`, `STEPS`, and `AWAKE=1` to refresh a handle before it writes or pulls). `cargo test -p dialog-repository --lib review_ -- --nocapture`.
+- `2433-every-commit.patch`: the trial that asks for the name's line on every commit.
+- `results/2433-random-awake.txt`, `results/2433-random.txt`, and `results/2433-random-trial.txt` with the trial.

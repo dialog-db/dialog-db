@@ -1,0 +1,61 @@
+diff --git a/rust/dialog-repository/src/repository/branch/commit.rs b/rust/dialog-repository/src/repository/branch/commit.rs
+index 20fa0b5c..ea528eda 100644
+--- a/rust/dialog-repository/src/repository/branch/commit.rs
++++ b/rust/dialog-repository/src/repository/branch/commit.rs
+@@ -433,8 +433,7 @@ where
+         // And beside it, for a first head, whether the line it is minted on
+         // is still this name's.
+         let line = branch.own_line().entity();
+-        let first = built_on.is_none();
+-        let stands = async { Ok(!first || branch.own_line().stands(line.as_ref(), env).await?) };
++        let stands = async { branch.own_line().stands(line.as_ref(), env).await.map_err(CommitError::from) };
+         let (minted, (), stands) = try_join3(
+             Mint {
+                 view: View::at(Live::Branch(branch), base_revision.as_ref()),
+diff --git a/rust/dialog-repository/src/repository/branch/pull.rs b/rust/dialog-repository/src/repository/branch/pull.rs
+index fdac2091..82fe5fcd 100644
+--- a/rust/dialog-repository/src/repository/branch/pull.rs
++++ b/rust/dialog-repository/src/repository/branch/pull.rs
+@@ -2639,7 +2639,7 @@ where
+     // be used up.
+     let held = branch.own_line().entity();
+     let line = async {
+-        match stood.is_some() || branch.own_line().stands(held.as_ref(), env).await? {
++        match branch.own_line().stands(held.as_ref(), env).await? {
+             true => Ok(()),
+             false => Err(PullError::from(PublishError::VersionMismatch {
+                 expected: None,
+diff --git a/rust/dialog-repository/src/repository/branch/reset.rs b/rust/dialog-repository/src/repository/branch/reset.rs
+index ba2e3f85..0dcf0fea 100644
+--- a/rust/dialog-repository/src/repository/branch/reset.rs
++++ b/rust/dialog-repository/src/repository/branch/reset.rs
+@@ -132,13 +132,9 @@ async fn move_to<Env>(branch: &Branch, revision: Revision, env: &Env) -> Result<
+ where
+     Env: Provider<Publish> + Provider<Resolve> + ConditionalSync,
+ {
+-    let first = branch.revision().is_none();
+     let held = branch.own_line().entity();
+     let line = async {
+-        match first {
+-            true => branch.own_line().stands(held.as_ref(), env).await,
+-            false => Ok(true),
+-        }
++        branch.own_line().stands(held.as_ref(), env).await
+     };
+     let (moved, line) = join(branch.revision.publish(revision).perform(env), line).await;
+     line.map_err(|error| PublishError::Storage(error.to_string()))?;
+diff --git a/rust/dialog-repository/src/repository/branch/transaction/batch.rs b/rust/dialog-repository/src/repository/branch/transaction/batch.rs
+index 1e144700..280cd733 100644
+--- a/rust/dialog-repository/src/repository/branch/transaction/batch.rs
++++ b/rust/dialog-repository/src/repository/branch/transaction/batch.rs
+@@ -840,9 +840,8 @@ impl BatchPublish {
+         let standing = mark.map(|mark| mark.edition);
+         // A chain that begins the branch is refused where the name got
+         // another line meanwhile: what it was minted on may be used up.
+-        let first = root.is_none();
+         let stands = async {
+-            match first && !line.stands(minted_on.as_ref(), env).await? {
++            match !line.stands(minted_on.as_ref(), env).await? {
+                 true => Err(CommitError::from(PublishError::VersionMismatch {
+                     expected: base_version.clone(),
+                     current: Current::Unknown,

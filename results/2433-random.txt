@@ -1,0 +1,14 @@
+running 1 test
+test repository::branch::made_again_tests::review_random has been running for over 60 seconds
+{"delete true": 5871, "h": 22037, "main pulls h": 4640, "make at main, h": 1815, "make at nothing, h": 1895, "make at start, h": 1880, "make at start: Branch side cannot be created: it already points at a different revision": 4, "open h": 9647, "runs": 3000, "write reuses": 51, "writes refused": 9075}
+shortest: [
+    "h0 pulls main true",
+    "open h1",
+    "h0 writes",
+    "open h2",
+    "delete true",
+    "make at start, h3",
+    "h1 writes: REUSED",
+]
+test repository::branch::made_again_tests::review_random ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 3098 filtered out; finished in 127.15s
