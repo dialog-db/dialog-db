@@ -3320,6 +3320,68 @@ replica.
 
 - Nothing stored or synced changes.
 
+### Breaking: a damaged head at a remote stops nobody, and a push replaces it
+
+[#1989](https://github.com/dialog-db/dialog-db/pull/1989), for [#1864](https://github.com/dialog-db/dialog-db/issues/1864).
+
+Anyone who may write to a remote can put any bytes where a branch's head is.
+A head that did not decode, or whose signature did not hold, made every pull
+and every push of that remote fail until somebody repaired it by hand. A head
+whose signature held, but whose tree said something impossible of what the head
+had seen, was adopted without being read, went on under the signature of whoever
+adopted it, and then made every pull that had to merge it fail, for good.
+
+A pull now sets a damaged head aside, and a push replaces it. What a head has
+seen is worked out from its signed revision records where its tree does not say
+it soundly, and the merge writes it down again.
+
+What this changes for you:
+
+- A pull that meets a damaged head answers `Ok(None)` and leaves the branch as
+  it was. It logs a warning, and `Branch::heads_set_aside()` lists the upstream,
+  the version of the bytes at the remote, whether the head itself or its context
+  is damaged (`Damage`) and what is wrong, until a pull takes a sound head from
+  there or a push replaces the damaged one.
+- Where this branch had itself adopted a head with such a context, that pull
+  mends it: it answers `Ok(Some(revision))` with a new head of its own, which
+  holds the same facts and a sound context.
+- A merge on top of such a head brings back nothing that was retracted. Where the
+  revision records do not tell all the head has seen, it reads the history of the
+  head once for that.
+- A push that meets a damaged head reads the remote a second time, and replaces
+  the head if the same bytes are still there. If the two reads differ it fails
+  and replaces nothing. Commits only the damaged head held are not at the remote
+  until their writer pushes again.
+- A head that another release wrote is never replaced. Pull and push refuse it
+  as before (`NewerFormat`, `UnknownField`), and as
+  `DialogCorpusError::OtherRelease` when it has a key or a field this release
+  does not know, or its context is malformed and a revision record it rests on
+  is another release's.
+- A revision record of a later format, or with a field this release does not
+  know, that does not verify is `DialogCorpusError::OtherRelease`. It was
+  `InvalidSignature` or `InvalidValue`. A commit on a head with such a record
+  lands without skip links, as with any record that cannot be read.
+- A branch of the same replica is never set aside. A pull from one, and a push
+  to one, goes by the records there are, as the branch itself does.
+- `fetch().perform` of a remote branch fails with `FetchRemoteBranchError::Fact`
+  for a head it cannot take, and no longer records one.
+- A context that is malformed is `DialogCorpusError::MalformedContext`, which
+  was `InvalidKey`.
+
+Why: a peer must not be able to stop a replica with what it writes.
+
+#### Compatibility and migration
+
+- Nothing a replica stores or sends changes shape, and nothing is rewritten on
+  upgrade. A head with a malformed context that a replica holds already is
+  mended by the first merge it makes.
+- An older release still stops at a damaged head, until a replica of this
+  release pushes to that remote.
+- A commit that this release makes on a head whose context is malformed keeps it
+  marked as such, with a tombstone in place of its own entry. An older release
+  cannot read that context, as it could not read the one before it, until a
+  replica of this release has merged the head.
+
 ### A set pattern parts a set
 
 A pattern may be a set of patterns (`dialog-query`, `Pattern::Set`,
@@ -7160,68 +7222,6 @@ What this changes for you:
 
 Why: the identity search is run for every rule compiled, including every
 stored rule hydrated, so its cost has to stay in proportion to the rule.
-
-### Breaking: a damaged head at a remote stops nobody, and a push replaces it
-
-[#1989](https://github.com/dialog-db/dialog-db/pull/1989), for [#1864](https://github.com/dialog-db/dialog-db/issues/1864).
-
-Anyone who may write to a remote can put any bytes where a branch's head is.
-A head that did not decode, or whose signature did not hold, made every pull
-and every push of that remote fail until somebody repaired it by hand. A head
-whose signature held, but whose tree said something impossible of what the head
-had seen, was adopted without being read, went on under the signature of whoever
-adopted it, and then made every pull that had to merge it fail, for good.
-
-A pull now sets a damaged head aside, and a push replaces it. What a head has
-seen is worked out from its signed revision records where its tree does not say
-it soundly, and the merge writes it down again.
-
-What this changes for you:
-
-- A pull that meets a damaged head answers `Ok(None)` and leaves the branch as
-  it was. It logs a warning, and `Branch::heads_set_aside()` lists the upstream,
-  the version of the bytes at the remote, whether the head itself or its context
-  is damaged (`Damage`) and what is wrong, until a pull takes a sound head from
-  there or a push replaces the damaged one.
-- Where this branch had itself adopted a head with such a context, that pull
-  mends it: it answers `Ok(Some(revision))` with a new head of its own, which
-  holds the same facts and a sound context.
-- A merge on top of such a head brings back nothing that was retracted. Where the
-  revision records do not tell all the head has seen, it reads the history of the
-  head once for that.
-- A push that meets a damaged head reads the remote a second time, and replaces
-  the head if the same bytes are still there. If the two reads differ it fails
-  and replaces nothing. Commits only the damaged head held are not at the remote
-  until their writer pushes again.
-- A head that another release wrote is never replaced. Pull and push refuse it
-  as before (`NewerFormat`, `UnknownField`), and as
-  `DialogCorpusError::OtherRelease` when it has a key or a field this release
-  does not know, or its context is malformed and a revision record it rests on
-  is another release's.
-- A revision record of a later format, or with a field this release does not
-  know, that does not verify is `DialogCorpusError::OtherRelease`. It was
-  `InvalidSignature` or `InvalidValue`. A commit on a head with such a record
-  lands without skip links, as with any record that cannot be read.
-- A branch of the same replica is never set aside. A pull from one, and a push
-  to one, goes by the records there are, as the branch itself does.
-- `fetch().perform` of a remote branch fails with `FetchRemoteBranchError::Fact`
-  for a head it cannot take, and no longer records one.
-- A context that is malformed is `DialogCorpusError::MalformedContext`, which
-  was `InvalidKey`.
-
-Why: a peer must not be able to stop a replica with what it writes.
-
-#### Compatibility and migration
-
-- Nothing a replica stores or sends changes shape, and nothing is rewritten on
-  upgrade. A head with a malformed context that a replica holds already is
-  mended by the first merge it makes.
-- An older release still stops at a damaged head, until a replica of this
-  release pushes to that remote.
-- A commit that this release makes on a head whose context is malformed keeps it
-  marked as such, with a tombstone in place of its own entry. An older release
-  cannot read that context, as it could not read the one before it, until a
-  replica of this release has merged the head.
 
 ### Breaking: which facts a read by key or pattern asks for, and the layer a conformed concept is read in, are part of a rule's identity
 
