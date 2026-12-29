@@ -1,0 +1,17 @@
+diff --git a/rust/dialog-query/src/rule/canonical.rs b/rust/dialog-query/src/rule/canonical.rs
+index 2a58b771..49ae64d8 100644
+--- a/rust/dialog-query/src/rule/canonical.rs
++++ b/rust/dialog-query/src/rule/canonical.rs
+@@ -1033,7 +1033,12 @@ fn premise_atom(
+             }
+             slots.sort();
+         } else if keyed == Keyed::Exactly {
++            let lone = slots.iter().all(|(_, name)| *name == slots[0].1);
+             for (key, _) in &mut slots {
++                if lone {
++                    *key = "side".to_string();
++                    continue;
++                }
+                 let side = if key == "this" { this } else { is };
+                 *key = format!("side {:?}", nameless(side, subject)?);
+             }

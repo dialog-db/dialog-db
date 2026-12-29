@@ -102,3 +102,5 @@ as for the first (`build.sh`; `zz_names.rs` needs a link in each harness's `src/
   `drawn` (triple systems drawn at random), `theirs` (the one of `refuse_tests`).
   `shapes.sh` runs all on both commits.
 - `2404-steps.patch`: prints what a search cost, and takes the bound from `BOUND`.
+- `2404-lone-side.patch`: a trial. A side of an equality has a key of its own only where the
+  equality holds two variables. All 496 folds keep the name integration gives them.
