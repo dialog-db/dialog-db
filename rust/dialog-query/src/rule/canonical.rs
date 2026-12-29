@@ -892,6 +892,9 @@ impl Keyed {
 /// equality with a map or a list that holds a variable on a side is left as
 /// it is given: the identities that hold one are pinned with the pattern on
 /// either side, and the notation gives it one.
+///
+/// Each entry of a collection a premise says half of is whole (see
+/// [`whole_entries`]).
 fn oriented(premises: &[Premise], subject: bool) -> Result<Cow<'_, [Premise]>, TypeError> {
     let mut turned: Option<Vec<Premise>> = None;
     for (at, premise) in premises.iter().enumerate() {
@@ -914,11 +917,50 @@ fn orient(premises: &mut [Premise], subject: bool) -> Result<(), TypeError> {
 
 /// `premise` as [`oriented`] gives it, where that is not how it is
 /// written: its constants values, and its sides exchanged where it is an
-/// equality whose second side comes first.
+/// equality whose second side comes first. An entry it reads is whole (see
+/// [`whole_entries`]).
 fn turned(premise: &Premise, subject: bool) -> Result<Option<Premise>, TypeError> {
+    if let Some(whole) = whole_entries(premise) {
+        return Ok(Some(whole));
+    }
     let valued = self::valued(premise);
     let exchanged = exchanged(valued.as_ref().unwrap_or(premise), subject)?;
     Ok(exchanged.or(valued))
+}
+
+/// `premise` with a blank for the key, or for the value, of each entry of a
+/// collection it says the other half of alone, where it has one. A value
+/// alone is read under every key, as beside a blank one, and a stored body
+/// reads the entry back with the blank, so the rule is spelled with it too:
+/// spelled without, the body read back as another rule (#2202). An entry it
+/// says nothing of stays unsaid, as a stored body leaves it out.
+fn whole_entries(premise: &Premise) -> Option<Premise> {
+    let (Premise::Assert(proposition) | Premise::Unless(Negation(proposition))) = premise;
+    let Proposition::Concept(query) = proposition else {
+        return None;
+    };
+    let said = |name: &str| query.terms.contains(name) || query.terms.shape(name).is_some();
+    let mut unsaid: Vec<String> = Vec::new();
+    for (name, _) in query.predicate.collections() {
+        let key = The::key_operand(name);
+        match (said(name), said(&key)) {
+            (true, false) => unsaid.push(key),
+            (false, true) => unsaid.push(name.to_string()),
+            _ => {}
+        }
+    }
+    if unsaid.is_empty() {
+        return None;
+    }
+    let mut whole = query.clone();
+    for half in unsaid {
+        whole.terms.insert(half, Term::blank());
+    }
+    let proposition = Proposition::Concept(whole);
+    Some(match premise {
+        Premise::Assert(_) => Premise::Assert(proposition),
+        Premise::Unless(_) => Premise::Unless(Negation(proposition)),
+    })
 }
 
 /// `premise` with each map or list of constants alone as the one value it
