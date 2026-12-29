@@ -441,6 +441,48 @@ said so. The mark says it, as it does in a condition, a record and a head.
   attribute or a handler is stored as other rules than before.
 - Facts are not touched.
 
+### Breaking: a list of rows inside a list stays a list
+
+[#2428](https://github.com/dialog-db/dialog-db/pull/2428), for [#2420](https://github.com/dialog-db/dialog-db/issues/2420).
+
+```clj
+(rule (deduce (?shop :shop/line [?name [... (distinct ?item)]]))
+  (?shop :shop/name ?name) (?i :item/shop ?shop) (?i :item/name ?item))
+
+(select (?shop :shop/line ?line))
+```
+
+answers `["Market" ["Milk" "Rye"]]`, as it is written. It answered
+`["Market" "Milk" "Rye"]`, which is `[?name ... (distinct ?item)]`.
+
+What this changes for you:
+
+- Write `... ROW` in the list itself where the rows are to be its items. That is
+  how an element of a page takes its children, and under `:html` a list of rows
+  inside an element is refused, as before. An element kept under another name is a
+  list like any other: `[:ul [... (distinct [:li ?n])]]` in a `:shop/all` is
+  `[:ul [[:li "Milk"]]]`.
+- Rows with nothing in them are an empty list. A shop with no items gives
+  `["Empty" []]`, where it gave `["Empty"]`.
+- `[?name [... (distinct ?item)] (option ?note)]` gives `["Corner" ["Eggs"]]` for
+  a shop with no note, which had no list.
+- `... PATTERN` that marks a part `(option ?x)`, as in
+  `(?b :board/lines [... [?item (option ?note)]])`, is refused in what a select or
+  a rule reads, with `CollectedError::MemberMissing`. It lost every list with an
+  item without that part, and said nothing. The error says how to read the items
+  one at a time, `(?all collection-member [?item (option ?note)])`. The item
+  itself is always there, and `[... (option ?x)]` is `[... ?x]`, as before.
+
+Why: what a rule builds is what its author wrote, and a row is not left out
+without a word.
+
+#### Compatibility and migration
+
+- Nothing is rewritten. A rule with a list of rows inside a list is stored as
+  another rule than before. The stored one runs on and gives the flat list, so
+  uninstall it when you submit its text again. An older release reads the new one.
+- A stored rule that reads by such a `... PATTERN` runs as before.
+
 ### A concept that may have no value says so on every device
 
 [#2329](https://github.com/dialog-db/dialog-db/pull/2329), for row 12 of [#2308](https://github.com/dialog-db/dialog-db/issues/2308).
@@ -6347,109 +6389,6 @@ and its answers depend on what had arrived.
   the earlier one keeps to the type it was given. Retract it by its
   identity if it is not wanted.
 
-### A host tells an analyzer every document a branch holds, whoever wrote them
-
-[#1605](https://github.com/dialog-db/dialog-db/pull/1605), for [#1385](https://github.com/dialog-db/dialog-db/issues/1385).
-
-Two replicas may each land a document that claims one name, neither knowing
-the other. A host that opened the branch again and checked the documents one
-after the other had the second refused, `Error::Supplants`, though both were
-on the branch and in force for a host that was open. `landed` reads the
-documents together:
-
-```rust
-let mut analyzer = Analyzer::new()?;
-let documents = landed(&mut analyzer, &branch, &texts, &env).await?;
-```
-
-What this changes for you:
-
-- Call `landed` where you opened a branch by checking its documents and
-  calling `applied` for each, and for documents that arrive with a pull.
-  `applied` stays for a document you commit.
-- No document is refused for what another defines, and the order of the
-  texts tells nothing, but where two authors each wrote a view of one relation
-  and the branch holds both: a page is drawn by the later in `texts`. Of a view
-  one author wrote again, the one the branch holds is in force.
-- A form of a rule about syntax means what the rules the branch holds make of
-  it, whether or not the document that defines the rule is told, as `check`
-  reads it. So a rule a peer stores of a word, one that refuses the form for
-  instance, takes out of force what the form defined, though its rules still
-  answer: the form is refused with the reason. Where the word makes something
-  else today that is in force, and a document told still has the old rule, what
-  the form defined by it is warned of at the form.
-- Nothing is said, as nothing on the branch tells of it, where no document told
-  has the old rule and the form makes a fact, or a concept that another
-  form comes to as well. Tell the documents that define a word with those that
-  use it.
-- The rules of the words in all the documents are looked up together, and
-  beside them the branch is asked of every form that writes no such word.
-  Documents of Dialog's own words look up no rule. A rule about syntax
-  uninstalled since is refused as any other, and what a form written by it
-  defined stays in force where a document tells the rule and the branch holds
-  no other of the word.
-- A form that uses a name several claims define is read by each, and is in
-  force as the one whose rule the branch holds. So a document reads as it did
-  where it was written, though its author claimed the name again later. Two
-  claims of one attribute, of different types, are told apart too, by the body
-  of the rule, each name by itself. `:x` and `:x*` are one relation,
-  whichever a document claimed. Where the branch holds the rule of none of them, or of
-  several, the form is set aside and is among the refusals of its document,
-  and the rest of the document is in force. Its rules answer as before.
-- Forms that may each have come to the same rules, as where a peer claims your
-  names crosswise, are told together: they are in force where each of the
-  rules can be of one of them. Where there are more rules than forms, one of
-  them came of a form uninstalled since, and none is guessed.
-- A document that only writes facts or asks is never set aside.
-- A rule set aside leaves the name it concludes claimed, so what reads the name
-  is in force. A form that reads a view set aside is set aside with it, and
-  names the view and why, `Error::Unfounded`, which is new.
-- A form can come to a rule the branch holds by more than one reading, where
-  several authors wrote it over definitions of their own. Any of those may be
-  taken, and nothing is reported.
-- An effect that writes a relation a concept came to derive after it was
-  committed is in force, as it is on the branch.
-- A rule is taken to stand where the branch holds it, not where a text says
-  so. A form whose rules the branch does not hold, as of one uninstalled,
-  defines nothing, `Error::Unheld`, which is new. Of a rule of several
-  conclusions each is a rule, and stands or not by itself. Rules an earlier release stored are held
-  under other identities: run `Branch::upgrade_rules` first.
-- `landed` asks the branch whether it holds the rules the documents come to,
-  and what the effects among them are called, so that `(uninstall …)` with a
-  name is refused with the entities that go by it. Where a form writes a name with several claims, up to 8 of each name,
-  it asks in the same round about the rule each claim would make of it, and
-  waits no longer where the branch holds one. Of a name with more it asks which
-  rules the form may have come to, and in one more round for those rules. A
-  round is one trip for each level of the tree not fetched yet, and one where
-  the branch's stack is open. What a word makes of a form takes no round more
-  where the branch has few rules: the blocks that hold them, eight at most, are
-  fetched beside the word's (`Branch::beside_rules`, new). Where it has more, a
-  form whose word concludes a name the form does not write takes a round more,
-  as only the word's rule says which name that is, and so does a word that makes
-  a rule where the branch has few definitions of words.
-- What a peer claims takes no form of yours out of force, however many claims
-  it writes and of however many names: a form is read by the claims that rules
-  on the branch stand on, and a claim no rule stands on is not tried. This does
-  not hold of a form that counts what it reads, or shows it in the rows of a
-  list, nor of one whose rule this release cannot decode: where the claims of
-  the names it reads come to more than 64 combinations, it is set aside and
-  reported, unless its own document claims the names.
-- A form in the primitive form names no concept, and is held to those of its
-  relation. It is in force as the rule its author stored, whether they knew none
-  of those that the documents claim, one or all.
-- Tell the documents that claim a name with those that use it. A form that uses
-  a name no document told claims is set aside with the reason, though the
-  branch holds a claim of it: `landed` does not look claims up, as `check_on`
-  does.
-- An author who writes a second claim knowing the first is refused as before.
-
-Why: a document accepted on one replica has to be usable on every one that
-holds it.
-
-#### Compatibility and migration
-
-- Nothing stored is rewritten: `landed` reads the branch and writes nothing.
-
 ### Breaking: the claim a rule writes into does not decide which numbers meet
 
 [#1944](https://github.com/dialog-db/dialog-db/pull/1944), for [#1807](https://github.com/dialog-db/dialog-db/issues/1807).
@@ -8983,8 +8922,9 @@ What this changes for you:
   `analyzer.is_current(&checked)` tells before applying.
 - `apply` holds the analyzer until it is done. To answer several selects at
   once, use `answer`, which does not take it.
-- Opening a branch that already holds documents, tell the analyzer with
-  `landed` ([#1385](https://github.com/dialog-db/dialog-db/issues/1385)).
+- Opening a branch that already holds a document, call nothing: `check_on`
+  reads what the branch holds. `applied` does not, so what it is told is there
+  must be.
 - `check`, `check_trees`, `check_forms` and `Analyzer::analyze` take the
   analyzer by shared reference. A clone made to preview a document can go.
   To define something from trees, call `check_trees` and then `applied`;
