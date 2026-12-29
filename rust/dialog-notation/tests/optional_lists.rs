@@ -5,11 +5,9 @@
 
 use anyhow::{Context as _, Result, bail};
 use dialog_corpus::{Changes, Statement as _};
-use dialog_notation::apply::Writer;
-use dialog_notation::live::{Live, Standing};
-use dialog_notation::{Analyzer, Error, Step, answer, apply, check, compiler, phase};
+
+use dialog_notation::{Analyzer, Error, Step, check, phase};
 use dialog_query::DeductiveRule;
-use dialog_repository::Branch;
 use dialog_repository::helpers::arrive;
 
 #[path = "support/optional.rs"]

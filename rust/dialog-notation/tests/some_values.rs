@@ -4,7 +4,7 @@
 //! `(option …)` part, one fact of an effect, a condition, else the match. A
 //! plain variable that may be missing is refused in all of them.
 
-use anyhow::{Context as _, Result};
+use anyhow::Result;
 use dialog_notation::Error;
 
 #[path = "support/optional.rs"]
