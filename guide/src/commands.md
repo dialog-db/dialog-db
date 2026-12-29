@@ -119,6 +119,8 @@ Which to write is one question: *should the fact go when its conditions go?* The
 
 Written with `assert`, the same rule would store that the eggs are left the first time they are not done, and the fact would still be there after Bob had ticked them. The toggle is the other case. The tap is gone after its turn, and the tick has to stay.
 
+Whoever reads a name does not have to know which verb is behind it. `:grocery/name` is stored for the items Bob wrote, and in [Joining Two Apps](./adapting.md) a rule deduces it for what a dinner needs, a case the list never planned for. Every select and every rule that reads `:grocery/name` takes both alike. That is why the verb is said in the rule that says the fact, and no reader repeats it. Only a rule that retracts the name has to know, since there is nothing stored to take back where it is deduced.
+
 The verb and the command are separate choices. A deduction may have a command among its conditions, and then its fact holds for the turn of the command and is gone with it. Bob uses one to say which taps count, those on something that is on the list:
 
 ```clj
@@ -169,7 +171,7 @@ So "while there is a toggle, flip it" writes one flip for each tap, because the 
   (assert (?item :grocery/done ?flipped)))
 ```
 
-Dialog warns of it where it is defined. Applied to a list with an item to flip, the commit fails and nothing of it is stored. Where the items come later they are stored, and the rule is left out and writes nothing.
+Dialog warns of it where it is defined. Applied to a list with an item to flip, the commit fails and nothing of it is stored. Where the items come later they are stored, and the rule is set aside for them and writes nothing for them.
 
 ## What a rule wrote
 

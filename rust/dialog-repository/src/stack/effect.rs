@@ -48,7 +48,7 @@
 //! a report leaves them out of what it names, and no provider is run
 //! for them.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::error::Error;
 use std::fmt::{Debug, Display, Formatter, Result as FmtResult};
 use std::future::Future;
@@ -60,7 +60,10 @@ use dialog_corpus::{Cardinality, Changes, Entity, Fact, Relation, Update as _, V
 use dialog_query::attribute::The;
 use dialog_query::type_system::Type as Kind;
 use dialog_query::{ConceptDescriptor, EvaluationError};
+use parking_lot::Mutex;
 
+use super::chain::{Ask, Chain, Claim, Standing, Step};
+use super::holdings::is_answer;
 use super::invoke::{Invocation, InvocationReport};
 use crate::placement::{channel_layer, session_layer};
 use crate::{CommitError, Revision, Stack, StackEnv};
@@ -167,6 +170,9 @@ type Handler = Arc<dyn Fn(Command) -> Answering + Send + Sync>;
 #[cfg(target_arch = "wasm32")]
 type Handler = Arc<dyn Fn(Command) -> Answering>;
 
+/// What the command of some rows asks one of Dialog's own providers for.
+type Asks = fn(&[Fact]) -> Option<Ask>;
+
 /// Something that performs the effect of the commands of its concepts:
 /// a handler from the rows of one landed command to the statements that
 /// answer it. Registered with [`Stack::provide`], run by
@@ -221,8 +227,16 @@ type Handler = Arc<dyn Fn(Command) -> Answering>;
 ///     .perform(&env)
 ///     .await?;
 /// let mut effect = report.effect().perform(&env).await?;
+/// // A rule may answer each answer with more commands. How many of them
+/// // this provider is to perform is the host's to say.
+/// let mut left = 1000usize;
 /// while effect.remaining() {
-///     effect = effect.effect().perform(&env).await?;
+///     let next = effect.effect();
+///     let Some(rest) = left.checked_sub(next.commands().len()) else {
+///         break;
+///     };
+///     left = rest;
+///     effect = next.perform(&env).await?;
 /// }
 /// # Ok(())
 /// # }
@@ -231,6 +245,8 @@ type Handler = Arc<dyn Fn(Command) -> Answering>;
 pub struct Provider {
     concepts: Vec<Shape>,
     handler: Handler,
+    /// What a command asks for, where the provider is Dialog's own.
+    asks: Option<Asks>,
 }
 
 /// What a command's rows must hold to satisfy one concept: a row for
@@ -301,6 +317,17 @@ impl Provider {
         Self {
             concepts: vec![Shape::of(concept)],
             handler: Arc::new(move |command| -> Answering { Box::pin(handler(command)) }),
+            asks: None,
+        }
+    }
+
+    /// This provider as one of Dialog's own, which answers what `asks` reads
+    /// of a command: a chain does not have it answer the same again (see
+    /// [`chain`](super::chain)).
+    pub(crate) fn asked(self, asks: Asks) -> Self {
+        Self {
+            asks: Some(asks),
+            ..self
         }
     }
 
@@ -348,6 +375,24 @@ impl Provider {
             .find(|shape| shape.satisfied(rows))
             .map(|shape| &shape.concept)
     }
+}
+
+/// Who of `providers` the command of `rows` is for.
+fn claim(providers: &[Provider], rows: &[Fact]) -> Claim {
+    let mut claim = Claim::Nobody {
+        answer: rows.iter().all(is_answer),
+    };
+    for provider in providers.iter().filter(|provider| provider.claims(rows)) {
+        match provider.asks {
+            None => return Claim::Host,
+            Some(asks) => {
+                if let Some(ask) = asks(rows) {
+                    claim = Claim::Asks(ask);
+                }
+            }
+        }
+    }
+    claim
 }
 
 impl Debug for Provider {
@@ -401,9 +446,20 @@ pub struct Command {
     rows: Vec<Fact>,
     tick: Arc<[Fact]>,
     stack: Stack,
+    found: Found,
 }
 
+/// What Dialog's own provider found for an ask, which the commands of one step
+/// that ask the same share.
+pub(crate) type Found = Arc<Mutex<Option<Result<bool, Failure>>>>;
+
 impl Command {
+    /// What was found for the same ask in this step, to be read and left here
+    /// by Dialog's own providers.
+    pub(crate) fn found(&self) -> &Mutex<Option<Result<bool, Failure>>> {
+        &self.found
+    }
+
     /// The command's entity: what an answer names to say which command
     /// it answers.
     pub fn entity(&self) -> &Entity {
@@ -515,24 +571,29 @@ pub struct Effect {
     revision: Revision,
     commands: Vec<(Entity, Vec<Fact>)>,
     tick: Arc<[Fact]>,
+    chain: Chain,
 }
 
 impl Effect {
     /// The effect of `landed`, the rows a dispatch that left the primary
     /// at `revision` landed on [`channel:`](crate::CHANNEL): the rows of
     /// the `channel:` entity itself are the tick's, every other entity's
-    /// rows a command's.
-    pub(crate) fn new(stack: Stack, revision: Revision, landed: Vec<Fact>) -> Self {
+    /// rows a command's. `chain` is what the steps before it asked.
+    pub(crate) fn new(stack: Stack, revision: Revision, landed: Vec<Fact>, chain: Chain) -> Self {
         let mut grouped: Vec<(Entity, Vec<Fact>)> = Vec::new();
+        let mut places: HashMap<Entity, usize> = HashMap::new();
         let mut tick = Vec::new();
         for fact in landed {
             if is_tick(&fact.of) {
                 tick.push(fact);
                 continue;
             }
-            match grouped.iter_mut().find(|(entity, _)| *entity == fact.of) {
-                Some((_, rows)) => rows.push(fact),
-                None => grouped.push((fact.of.clone(), vec![fact])),
+            match places.get(&fact.of) {
+                Some(at) => grouped[*at].1.push(fact),
+                None => {
+                    places.insert(fact.of.clone(), grouped.len());
+                    grouped.push((fact.of.clone(), vec![fact]));
+                }
             }
         }
         Self {
@@ -540,6 +601,7 @@ impl Effect {
             revision,
             commands: grouped,
             tick: tick.into(),
+            chain,
         }
     }
 
@@ -577,6 +639,28 @@ impl Effect {
     /// of the effect. Returns the [`EffectReport`]. An effect with no
     /// commands runs no dispatch, reports nothing remaining, and
     /// settles all the same.
+    ///
+    /// A chain of effects ends as far as Dialog answers it, whatever its
+    /// rules say:
+    ///
+    /// - A node command ([`holdings`](crate::holdings)) that an earlier step
+    ///   of the chain was answered for, and that could only be answered the
+    ///   same, is not performed again. It fails with the reason, as a
+    ///   provider's failure does. Where an earlier step told a command that
+    ///   already, the report alone names it.
+    /// - A chain none of whose last [`MAX_STEPS`](crate::MAX_STEPS) steps had
+    ///   a command a provider of the host's claims goes no further, and
+    ///   neither does one in which rules invoked more than
+    ///   [`MAX_COMMANDS`](crate::MAX_COMMANDS) that none of them claims: the
+    ///   commands left are reported as failed, each with the relations of its
+    ///   rows, no provider runs, and nothing is written.
+    ///
+    /// The host's own providers are not bounded. A rule can answer theirs
+    /// with the same command for as long as the host goes on, so a host that
+    /// has any wants a bound of its own beside
+    /// [`remaining`](EffectReport::remaining), on the
+    /// [`commands`](Self::commands) rather than the steps, since a rule can
+    /// answer one with two.
     pub async fn perform<Env>(self, env: &Env) -> Result<EffectReport, CommitError>
     where
         Env: StackEnv + Clone + ConditionalSend,
@@ -586,23 +670,49 @@ impl Effect {
             revision,
             commands,
             tick,
+            chain,
         } = self;
-        if commands.is_empty() {
+        let providers = stack.providers().read().clone();
+        let counted = chain.counted(
+            commands
+                .iter()
+                .map(|(entity, rows)| (entity, claim(&providers, rows))),
+        );
+        let spent = chain.spent(counted);
+        if commands.is_empty() || spent.is_some() {
             let unsettled = Box::pin(stack.settle(env)).await.err();
+            // What a rule's head writes is what tells its author which rule
+            // it is.
+            let spent = |rows: &[Fact]| {
+                let the: BTreeSet<&str> = rows.iter().map(|row| row.the.as_str()).collect();
+                let the: Vec<&str> = the.into_iter().collect();
+                format!(
+                    "not performed: {}; it was invoked with {}",
+                    spent.as_deref().unwrap_or_default(),
+                    the.join(", ")
+                )
+            };
             return Ok(EffectReport {
-                invocation: InvocationReport::unmoved(stack, revision),
+                invocation: InvocationReport::unmoved(stack, revision).in_chain(chain),
                 answered: Vec::new(),
-                failed: Vec::new(),
+                failed: commands
+                    .into_iter()
+                    .map(|(entity, rows)| (entity, spent(&rows)))
+                    .collect(),
                 unhandled: Vec::new(),
                 unsettled,
             });
         }
-        let providers = stack.providers().read().clone();
         let mut answers = Changes::new();
         let mut lifecycle = Changes::new();
         let mut answered = Vec::new();
         let mut failed = Vec::new();
         let mut unhandled = Vec::new();
+        let mut shared: BTreeMap<Ask, Found> = BTreeMap::new();
+        let mut step = Step {
+            counted,
+            ..Step::default()
+        };
         for (entity, rows) in commands {
             let mut claimed = false;
             for provider in &providers {
@@ -610,11 +720,34 @@ impl Effect {
                     continue;
                 };
                 claimed = true;
+                step.hosted |= provider.asks.is_none();
+                let mut found = Found::default();
+                if let Some(ask) = provider.asks.and_then(|asks| asks(&rows)) {
+                    let standing = chain.standing(&ask);
+                    if standing == Standing::Open {
+                        found = shared.entry(ask.clone()).or_default().clone();
+                        step.performed.push(ask);
+                    } else {
+                        let reason = ask.known();
+                        if standing == Standing::Known {
+                            lifecycle.record(
+                                failed_attr(),
+                                entity.clone(),
+                                Value::String(reason.clone()),
+                                Cardinality::Many,
+                            );
+                            step.told.push(ask);
+                        }
+                        failed.push((entity.clone(), reason));
+                        continue;
+                    }
+                }
                 let command = Command {
                     entity: entity.clone(),
                     rows: rows.clone(),
                     tick: tick.clone(),
                     stack: stack.clone(),
+                    found,
                 };
                 match (provider.handler)(command).await {
                     Ok(answer) => {
@@ -626,6 +759,9 @@ impl Effect {
                             Cardinality::Many,
                         );
                         answered.push(entity.clone());
+                        if provider.asks.is_some() {
+                            step.answered.push(entity.clone());
+                        }
                     }
                     Err(failure) => {
                         lifecycle.record(
@@ -654,7 +790,7 @@ impl Effect {
         // effects is delivered to without settling itself.
         let unsettled = Box::pin(stack.settle(env)).await.err();
         Ok(EffectReport {
-            invocation,
+            invocation: invocation.in_chain(chain.after(step)),
             answered,
             failed,
             unhandled,
@@ -702,7 +838,8 @@ impl EffectReport {
     }
 
     /// The commands a provider failed, each with its reason: one entry
-    /// per provider that failed.
+    /// per provider that failed. So are the ones the chain did not perform
+    /// ([`Effect::perform`]).
     pub fn failed(&self) -> &[(Entity, String)] {
         &self.failed
     }
