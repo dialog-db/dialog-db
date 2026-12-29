@@ -10,6 +10,8 @@
 //! renamed and its premises reordered, and every way gives one identity
 //! and one body. Two rules share an identity exactly when the oracle,
 //! which tries every naming of their variables, finds them one rule.
+//! A few rules too large for it, of many alike fields that hold two variables
+//! each, are checked beside them.
 //! Every rule that compiles has a body that decodes to the rule of its
 //! identity and its body, and runs the premises that rule runs.
 
@@ -847,4 +849,104 @@ fn it_gives_one_identity_to_a_rule_and_none_other() {
         "{} rules apart among {compiled}: none met again",
         identities.len()
     );
+}
+
+/// What each of the alike fields of [`steps`] holds two variables in.
+#[derive(Clone, Copy, Debug)]
+enum Holds {
+    /// A pair it is bound to.
+    Pair,
+    /// Its value and its entry's key.
+    Key,
+    /// Its value and the layer it is read in.
+    Layer,
+}
+
+/// A rule that reads one concept of as many alike fields as `next` has
+/// numbers: the field `at` holds the variable `at` and the one `next` gives,
+/// as `holds` says. Every variable is read once more, all alike. The names,
+/// and the order of the fields and the premises, are drawn.
+fn steps(next: &[usize], holds: Holds, random: &mut Random) -> Value {
+    let count = next.len();
+    let numbered = |letter: char, random: &mut Random| -> Vec<String> {
+        let mut names: Vec<String> = (0..count).map(|at| format!("{letter}{at:02}")).collect();
+        random.shuffle(&mut names);
+        names
+    };
+    let variables = numbered('v', random);
+    let fields = numbered('f', random);
+    let slots = numbered('s', random);
+    let mut with = serde_json::Map::new();
+    let mut bound = serde_json::Map::new();
+    bound.insert("this".into(), var("this"));
+    for (at, next) in next.iter().enumerate() {
+        let (one, other) = (var(&variables[at]), var(&variables[*next]));
+        let mut descriptor = json!({ "the": "log/to", "cardinality": "many" });
+        match holds {
+            Holds::Pair => {
+                bound.insert(
+                    fields[at].clone(),
+                    json!({ "match": { "tuple": [one, other] } }),
+                );
+            }
+            Holds::Key => {
+                descriptor = json!({ "the": { "domain": "log.to", "keyed": "dictionary" } });
+                bound.insert(fields[at].clone(), one);
+                bound.insert(format!("{}/key", fields[at]), other);
+            }
+            Holds::Layer => {
+                descriptor["as"] = "entity:".into();
+                descriptor["in"] = var(&slots[at]);
+                bound.insert(fields[at].clone(), one);
+                bound.insert(slots[at].clone(), other);
+            }
+        }
+        with.insert(fields[at].clone(), descriptor);
+    }
+    let mut when = vec![
+        json!({ "assert": { "with": with }, "where": bound }),
+        json!({
+            "assert": { "with": { "x": { "the": "log/x", "as": "entity:" } } },
+            "where": { "this": var("this"), "x": var("x") }
+        }),
+    ];
+    when.extend(variables.iter().map(|name| {
+        json!({
+            "assert": { "the": { "symbol:": "log/kept" }, "cardinality": "many" },
+            "where": { "of": {"?": {}}, "is": var(name) }
+        })
+    }));
+    random.shuffle(&mut when);
+    json!({
+        "deduce": { "with": { "x": { "the": "log/x", "as": "entity:" } } },
+        "when": when
+    })
+}
+
+/// Alike fields of one concept that hold two variables each say which two
+/// belong together: a ring of twelve is one rule however it is written, and
+/// two rings of six are another. Slot by slot the two read alike.
+#[dialog_common::test]
+fn it_tells_alike_fields_apart_by_what_each_holds_together() {
+    let mut random = Random(SEED);
+    let ring: Vec<usize> = (0..12).map(|at| (at + 1) % 12).collect();
+    let rings: Vec<usize> = (0..12).map(|at| at / 6 * 6 + (at + 1) % 6).collect();
+    for (case, holds) in [Holds::Pair, Holds::Key, Holds::Layer]
+        .into_iter()
+        .enumerate()
+    {
+        let [one, two] = [&ring, &rings].map(|next| {
+            let mut written = BTreeMap::new();
+            for _ in 0..6 {
+                let spelled = steps(next, holds, &mut random);
+                assert_stored(case, &spelled);
+                let (identity, body) =
+                    compile(&spelled).unwrap_or_else(|error| panic!("{holds:?}: {error}"));
+                written.insert(identity, body);
+            }
+            assert_eq!(written.len(), 1, "{holds:?}: one rule, several identities");
+            written
+        });
+        assert_ne!(one, two, "{holds:?}: two rules, one identity");
+    }
 }

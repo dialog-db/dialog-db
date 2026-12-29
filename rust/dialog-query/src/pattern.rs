@@ -374,6 +374,17 @@ impl From<CompositeError> for Unmade {
     }
 }
 
+/// A leaf of a pattern, as [`Pattern::placed`] gives it.
+pub(crate) struct Placed<'a> {
+    /// Its place, which leaves of alike parts of a built set share.
+    pub(crate) place: String,
+    /// The parts of built sets it is in, the outermost first: what the places
+    /// inside each begin with, which alike parts share, and a number no other
+    /// part of the pattern has.
+    pub(crate) parts: Vec<(String, usize)>,
+    pub(crate) term: &'a Term<Any>,
+}
+
 impl Pattern {
     /// The pattern of a map that holds exactly `entries`. Refuses a key
     /// given twice. Use [`MapPattern::with_rest`] to take the others.
@@ -606,60 +617,71 @@ impl Pattern {
     /// told apart by what they are with no variable named, and those that
     /// are then alike share their places.
     pub(crate) fn places(&self) -> Vec<(String, &Term<Any>)> {
+        let placed = self.placed().into_iter();
+        placed.map(|leaf| (leaf.place, leaf.term)).collect()
+    }
+
+    /// Every leaf beside its place ([`Self::places`]) and the parts of built
+    /// sets it is in, which say what leaves of one place belong together.
+    pub(crate) fn placed(&self) -> Vec<Placed<'_>> {
         let mut placed = Vec::new();
-        self.place("", &mut 0, &mut placed);
+        self.place("", &[], &mut 0, &mut placed);
         placed
     }
 
     fn place<'a>(
         &'a self,
         within: &str,
+        parts: &[(String, usize)],
         next: &mut usize,
-        placed: &mut Vec<(String, &'a Term<Any>)>,
+        placed: &mut Vec<Placed<'a>>,
     ) {
-        fn leaf<'a>(
-            term: &'a Term<Any>,
-            within: &str,
-            next: &mut usize,
-            placed: &mut Vec<(String, &'a Term<Any>)>,
-        ) {
-            placed.push((format!("{within}{next}"), term));
+        let leaf = |term: &'a Term<Any>, next: &mut usize, placed: &mut Vec<Placed<'a>>| {
+            placed.push(Placed {
+                place: format!("{within}{next}"),
+                parts: parts.to_vec(),
+                term,
+            });
             *next += 1;
-        }
+        };
         match self {
-            Pattern::Term(term) => leaf(term, within, next, placed),
+            Pattern::Term(term) => leaf(term, next, placed),
             Pattern::Map(map) => {
                 for (_, pattern) in &map.entries {
-                    pattern.place(within, next, placed);
+                    pattern.place(within, parts, next, placed);
                 }
                 if let Some(rest) = map.rest() {
-                    leaf(rest, within, next, placed);
+                    leaf(rest, next, placed);
                 }
             }
             Pattern::List(list) => {
                 for pattern in &list.items {
-                    pattern.place(within, next, placed);
+                    pattern.place(within, parts, next, placed);
                 }
                 match (list.each(), list.run()) {
-                    (Some(each), _) => each.place(within, next, placed),
-                    (None, Some(run)) => leaf(run, within, next, placed),
+                    (Some(each), _) => each.place(within, parts, next, placed),
+                    (None, Some(run)) => leaf(run, next, placed),
                     (None, None) => {}
                 }
                 for pattern in list.after() {
-                    pattern.place(within, next, placed);
+                    pattern.place(within, parts, next, placed);
                 }
             }
             Pattern::Set(set) if set.is_built() => {
                 let at = *next;
                 *next += 1;
                 for (kind, part) in set.kinds() {
-                    part.pattern()
-                        .place(&format!("{within}{at}/{kind}."), &mut 0, placed);
+                    let within = format!("{within}{at}/{kind}.");
+                    // A part is told from every other of the pattern by the
+                    // first leaf that can be in it.
+                    let mut parts = parts.to_vec();
+                    parts.push((within.clone(), placed.len()));
+                    part.pattern().place(&within, &parts, &mut 0, placed);
                 }
             }
             Pattern::Set(set) => {
                 for part in set.parts() {
-                    part.pattern().place(within, next, placed);
+                    part.pattern().place(within, parts, next, placed);
                 }
             }
         }

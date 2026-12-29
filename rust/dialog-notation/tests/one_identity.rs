@@ -18,6 +18,7 @@ const CONCEPTS: &str = "
 (concept :p/held :the xyz.p/held :as any)
 (concept :p/kept :the xyz.p/kept :as any)
 (concept :p/list :the xyz.p/list :as any)
+(concept :p/all :the xyz.p/all :as any)
 (concept :p/out :the xyz.p/out :as text)";
 
 /// A splitmix64 stream: the same writings every run.
@@ -39,11 +40,10 @@ impl Random {
     }
 }
 
-/// The identity of the rule that concludes the text of `?p` where `premises`
-/// hold.
-fn identity(analyzer: &Analyzer, premises: &[String]) -> String {
-    let body = premises.join(" ");
-    let text = format!("{CONCEPTS} (rule (deduce (?p :p/out ?v)) {body})");
+/// The identity of the rule `written`: its head, then its premises.
+fn identity(analyzer: &Analyzer, written: &[String]) -> String {
+    let body = written.join(" ");
+    let text = format!("{CONCEPTS} (rule {body})");
     let checked = check(analyzer, &text);
     let said: Vec<&str> = checked
         .diagnostics()
@@ -57,15 +57,15 @@ fn identity(analyzer: &Analyzer, premises: &[String]) -> String {
     rule.unwrap_or_else(|| panic!("{body}: {said:?}"))
 }
 
-/// `premises` in another order, their variables but the head's called
-/// otherwise.
-fn rewritten(premises: &[String], random: &mut Random) -> Vec<String> {
+/// The rule `written` with its premises in another order and its variables but
+/// `?p` and `?v` called otherwise.
+fn rewritten(written: &[String], random: &mut Random) -> Vec<String> {
     let mut names: BTreeSet<&str> = BTreeSet::new();
     let ends = |rest: &str| {
         let end = |at: char| !at.is_ascii_alphanumeric();
         rest.find(end).unwrap_or(rest.len())
     };
-    for premise in premises {
+    for premise in written {
         for rest in premise.split('?').skip(1) {
             names.insert(&rest[..ends(rest)]);
         }
@@ -77,7 +77,7 @@ fn rewritten(premises: &[String], random: &mut Random) -> Vec<String> {
     let mut called: Vec<String> = (0..names.len()).map(|at| format!("w{at}")).collect();
     random.shuffle(&mut called);
     let called: BTreeMap<&str, String> = names.into_iter().zip(called).collect();
-    let renamed = premises.iter().map(|premise| {
+    let renamed = written.iter().map(|premise| {
         let mut parts = premise.split('?');
         let mut text = parts.next().unwrap_or_default().to_string();
         for rest in parts {
@@ -89,14 +89,14 @@ fn rewritten(premises: &[String], random: &mut Random) -> Vec<String> {
         text
     });
     let mut renamed: Vec<String> = renamed.collect();
-    random.shuffle(&mut renamed);
+    random.shuffle(&mut renamed[1..]);
     renamed
 }
 
-/// The trunk every rule here has, and `premises`.
+/// The rule that concludes the text of `?p` where `premises` hold.
 fn rule(premises: impl IntoIterator<Item = String>) -> Vec<String> {
-    let trunk = "(?p :p/is ?v)".to_string();
-    [trunk].into_iter().chain(premises).collect()
+    let trunk = ["(deduce (?p :p/out ?v))", "(?p :p/is ?v)"].map(String::from);
+    trunk.into_iter().chain(premises).collect()
 }
 
 /// Each of `count` variables `?a0`, `?a1`, … to the one `next` gives.
@@ -114,15 +114,15 @@ fn branches(branch: impl Fn(usize) -> String) -> Vec<String> {
     }))
 }
 
-/// A set that holds the pairs of `count` variables, each paired with the one
-/// `next` gives, and a read of each variable.
+/// The rule that concludes the set of the pairs of `count` variables, each
+/// paired with the one `next` gives, where each is read alike.
 fn paired(count: usize, next: impl Fn(usize) -> usize) -> Vec<String> {
     let pairs: Vec<String> = (0..count)
         .map(|at| format!("[?a{at} ?a{}]", next(at)))
         .collect();
-    let set = format!("(?p :p/held* #{{{}}})", pairs.join(" "));
-    let reads = (0..count).map(|at| format!("(_ :p/kept* ?a{at})"));
-    rule([set].into_iter().chain(reads))
+    let mut written = rule((0..count).map(|at| format!("(_ :p/kept* ?a{at})")));
+    written[0] = format!("(deduce (?p :p/all* #{{{}}}))", pairs.join(" "));
+    written
 }
 
 /// Rules that differ, by what each is.

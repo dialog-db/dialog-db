@@ -77,9 +77,11 @@ use crate::{Entity, Environment};
 pub const SEARCH_BOUND: usize = 1024;
 
 mod numbering;
+mod together;
 
 use numbering::Joined;
 pub use numbering::labelling;
+use together::Together;
 
 /// The placeholder every variable is renamed to when a premise's
 /// shape is taken, so the shape says where variables occur but not
@@ -249,6 +251,8 @@ struct Rule<'a> {
     reduce: &'a [(String, ReduceSpec)],
     /// Every variable the labeling names, in name order.
     locals: Vec<String>,
+    /// What the atoms' slots don't say of which belong together.
+    together: Together,
     /// Each head field's variable, with its key operand when the
     /// field is a keyed collection.
     fields: Vec<(String, Option<String>)>,
@@ -424,6 +428,7 @@ pub(crate) fn canonicalize(
     let plain = unsaid_concept(conclusion)?;
     let conclusion = &plain;
 
+    let mut together = Together::beside(&locals);
     let mut atoms = Vec::with_capacity(premises.len() + reduce.len() + fields.len());
     let holed = rename_premises(premises, &holes)?;
     for (at, (premise, shape)) in premises.iter().zip(&holed).enumerate() {
@@ -447,6 +452,7 @@ pub(crate) fn canonicalize(
         if interchangeable(premise, true)? {
             one_side(&mut slots);
         }
+        together.premise(premise, classes, &mut slots)?;
         atoms.push(Atom { shape, slots });
     }
     for (field, spec) in reduce {
@@ -504,6 +510,7 @@ pub(crate) fn canonicalize(
         premises,
         reduce,
         locals,
+        together,
         fields,
         atoms,
         classes,
@@ -707,6 +714,7 @@ fn respell(
         Cow::Borrowed(writes)
     };
 
+    let mut together = Together::beside(&locals);
     let mut atoms = Vec::with_capacity(premises.len() + plain.len());
     let holed = rename_premises(premises, &holes)?;
     for (at, (premise, shape)) in premises.iter().zip(&holed).enumerate() {
@@ -722,13 +730,15 @@ fn respell(
         } else {
             slots(parameters.iter(), &locals)
         };
-        if let Some(classes) = classes.get(at).and_then(Option::as_ref) {
+        let classes = classes.get(at).and_then(Option::as_ref);
+        if let Some(classes) = classes {
             class_slots(&mut slots, classes);
         }
         if (keyed == Keyed::Exactly && sides(premise).is_some()) || interchangeable(premise, this)?
         {
             one_side(&mut slots);
         }
+        together.premise(premise, classes, &mut slots)?;
         atoms.push(Atom { shape, slots });
     }
     let attributes: Vec<Vec<u8>> = plain
@@ -765,10 +775,10 @@ fn respell(
         if let Some(by) = write.fold.as_ref().and_then(|fold| fold.by.as_ref()) {
             terms.push(("by".to_string(), by.clone()));
         }
-        atoms.push(Atom {
-            shape,
-            slots: slots(terms.iter().map(|(key, term)| (key, term)), &locals),
-        });
+        let mut slots = slots(terms.iter().map(|(key, term)| (key, term)), &locals);
+        together.pattern("is", &write.is, &mut slots)?;
+        slots.sort();
+        atoms.push(Atom { shape, slots });
     }
 
     let spell = |names: &Rename| -> Result<(Vec<u8>, Identity), TypeError> {
@@ -779,7 +789,8 @@ fn respell(
     // only variable structure tells apart from every other, so its name is
     // fixed: `this`, the name such a head's entity always had. The others
     // are numbered in the labelling's order.
-    let order = labelling(&locals, &atoms).ok_or(TypeError::Unlabellable {
+    let order = together.order(&locals, &atoms);
+    let order = order.ok_or(TypeError::Unlabellable {
         bound: SEARCH_BOUND,
     })?;
     let mut numbers = 0..;
@@ -1431,6 +1442,9 @@ pub(crate) struct Body {
     locals: Vec<String>,
     /// Of each of `locals`, where it occurs, as far as refining tells.
     colours: Vec<Colour>,
+    /// What says which slots of one key belong together, where a premise holds
+    /// a pattern.
+    together: Option<Together>,
 }
 
 /// Where a variable stands in a [`Body`]: 0 and its place among those
@@ -1455,6 +1469,24 @@ impl Body {
                 slots: held(premise),
             })
             .collect();
+        let mut together = None;
+        for (premise, atom) in premises.iter().zip(0..) {
+            if premise.parameters().has_shapes() {
+                let together = together.get_or_insert_with(|| {
+                    let held = atoms.iter().flat_map(|atom| &atom.slots);
+                    let held: Vec<String> = held.map(|(_, name)| name.clone()).collect();
+                    Together::beside(&held)
+                });
+                // A pattern that does not encode is told apart by its shape
+                // alone.
+                let _ = together.premise(premise, None, &mut atoms[atom].slots);
+            }
+        }
+        let made = match &together {
+            Some(together) => together.atoms().to_vec(),
+            None => Vec::new(),
+        };
+        atoms.extend(made);
         let locals: BTreeSet<String> = atoms
             .iter()
             .flat_map(|atom| &atom.slots)
@@ -1473,12 +1505,15 @@ impl Body {
             atoms,
             locals,
             colours,
+            together,
         }
     }
 
     /// The variables the premise at `index` holds, in the order of its slots.
     pub fn held(&self, index: usize) -> impl Iterator<Item = &String> {
-        self.atoms[index].slots.iter().map(|(_, name)| name)
+        let made = |name: &str| self.together.as_ref().is_some_and(|it| it.is_made(name));
+        let names = self.atoms[index].slots.iter().map(|(_, name)| name);
+        names.filter(move |name| !made(name))
     }
 
     /// What each premise is among the others, whatever the variables are
@@ -1601,7 +1636,8 @@ impl Body {
 /// The names the variables take, by the order they are numbered in. A key
 /// operand is named after its field, so its number is replaced.
 fn label(rule: &Rule<'_>) -> Result<Rename, TypeError> {
-    let order = labelling(&rule.locals, &rule.atoms).ok_or(TypeError::Unlabellable {
+    let order = rule.together.order(&rule.locals, &rule.atoms);
+    let order = order.ok_or(TypeError::Unlabellable {
         bound: SEARCH_BOUND,
     })?;
     names(&order, rule)
