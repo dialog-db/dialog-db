@@ -11,7 +11,7 @@ use serde_json::Value;
 
 use crate::concept::{own, quoted, variable};
 use crate::html::{Element, Node, Segment, parse, segments, spelled};
-use crate::names::{Field, Names, Record};
+use crate::names::{Claim, Field, Names, Record};
 use crate::{Converted, Event, Kept, Note, Origin, Outcome, Space, View};
 
 /// Where an element or a text is: its place among its parent's children,
@@ -59,6 +59,9 @@ struct Facet<'a> {
     keys: BTreeSet<String>,
     /// The types of the optional fields that no source fills.
     unsaid: BTreeSet<String>,
+    /// The fields of which an attribute says by being there that they are
+    /// true.
+    held: BTreeSet<String>,
     notes: Vec<Note>,
 }
 
@@ -101,6 +104,7 @@ impl<'a> Facet<'a> {
             read: BTreeSet::new(),
             keys: BTreeSet::new(),
             unsaid: BTreeSet::new(),
+            held: BTreeSet::new(),
             notes: Vec::new(),
         })
     }
@@ -145,6 +149,14 @@ impl<'a> Facet<'a> {
             text += &format!(
                 "(concept :unsaid/{kind} :the xyz.tonk.unsaid/{kind} :as {kind})\n",
                 kind = kind
+            );
+        }
+        for name in &self.held {
+            let claim = self.claim(name)?;
+            let (short, name) = (self.short, own(name));
+            text += &format!(
+                "(concept :{short}-{name} :the {}-{name} :as text)\n(rule (deduce (?this :{short}-{name} \"\")) (?this :{} true :in _))\n",
+                self.long, claim.short
             );
         }
         text += &format!(
@@ -199,6 +211,15 @@ impl<'a> Facet<'a> {
     fn field(&self, name: &str) -> Result<&'a Field, Kept> {
         self.record.fields.get(name).ok_or_else(|| Kept::Missing {
             name: format!("{{{name}}}"),
+        })
+    }
+
+    /// The claim that `field` is.
+    fn claim(&self, field: &str) -> Result<&'a Claim, Kept> {
+        let relation = &self.field(field)?.relation;
+        let claim = self.names.claims.get(relation);
+        claim.ok_or_else(|| Kept::Missing {
+            name: relation.clone(),
         })
     }
 
@@ -352,7 +373,8 @@ impl<'a> Facet<'a> {
             let event = self.event(&name)?;
             return self.handler(element, &name, event, value.unwrap_or_default());
         }
-        let key = key.strip_prefix("html:").unwrap_or(key);
+        let there = key.strip_prefix("html:");
+        let key = there.unwrap_or(key);
         let key = spelled(key);
         // `onclick=<command>`, the older way: the command's fields say what of
         // the event each holds.
@@ -397,6 +419,20 @@ impl<'a> Facet<'a> {
             if !self.notes.contains(&note) {
                 self.notes.push(note);
             }
+        }
+        // 0.5 takes `html:data-open={open}` off where the field is false. 0.6
+        // does so with the attributes HTML has for it, and writes `false`
+        // into these.
+        if there.is_some()
+            && (key.starts_with("data-") || key.starts_with("aria-"))
+            && let [Segment::Field(name)] = parts.as_slice()
+            && let Some(field) = self.record.fields.get(name.trim())
+            && field.kind == "boolean"
+            && !self.many(name.trim())
+        {
+            let name = name.trim();
+            self.held.insert(name.to_string());
+            return Ok((key, format!("(option ?{}-holds)", own(name))));
         }
         let mut values = Vec::new();
         for part in &parts {
@@ -657,13 +693,7 @@ impl<'a> Facet<'a> {
             }
         }
         for (label, field) in apart {
-            let claim = self
-                .names
-                .claims
-                .get(&field.relation)
-                .ok_or_else(|| Kept::Missing {
-                    name: field.relation.clone(),
-                })?;
+            let claim = self.claim(label)?;
             let read = self.read.contains(label);
             let value = match read {
                 true => format!("?{}", own(label)),
@@ -691,6 +721,10 @@ impl<'a> Facet<'a> {
                 out += &format!("\n  (?this :{}{star} {there} :in _)", claim.short);
             }
             out += &format!("\n  (?this :{}{star} {value} :in _)", claim.short);
+        }
+        for name in &self.held {
+            let name = own(name);
+            out += &format!("\n  (?this :{}-{name} (option ?{name}-holds))", self.short);
         }
         for kind in &self.unsaid {
             out += &format!("\n  (?this :unsaid/{kind} (option ?unsaid-{kind}))");

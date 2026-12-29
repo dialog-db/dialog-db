@@ -396,3 +396,20 @@ fn it_converts_a_drawing() {
     );
     assert!(text.contains(markup), "{text}");
 }
+
+/// `html:data-lit={lit}` is there where the field is true, and is not there
+/// where it is false.
+#[test]
+fn it_shows_a_flag_by_its_being_there() {
+    let mut space = doors("ui", "<b html:data-lit={name} html:hidden={name}>x</b>");
+    let attribute = space.attributes.get_mut("the:name").expect("a field");
+    attribute.kind = "boolean:".into();
+    let text = shown(&space).expect("a text").text;
+    for part in [
+        r#"(rule (deduce (?this :door-view/ui-name "")) (?this :door/name true :in _))"#,
+        "\n  (?this :door-view/ui-name (option ?name-holds))",
+        "[:b {:data-lit (option ?name-holds) :hidden ?name} \"x\"]",
+    ] {
+        assert!(text.contains(part), "{part} in {text}");
+    }
+}
