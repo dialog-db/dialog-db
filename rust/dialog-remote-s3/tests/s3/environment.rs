@@ -9,6 +9,9 @@ use dialog_remote_s3::{Address, S3Credential, helpers::S3Network};
 pub struct Environment {
     pub address: Address,
     subject: Did,
+    /// The key the network signs with, for a request no effect makes.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub credential: S3Credential,
     pub network: S3Network,
 }
 
@@ -36,6 +39,8 @@ impl Environment {
         Self {
             address,
             subject,
+            #[cfg(not(target_arch = "wasm32"))]
+            credential: credentials.clone(),
             network: S3Network::from(credentials),
         }
     }

@@ -8,6 +8,12 @@ use dialog_effects::archive::prelude::*;
 
 use super::environment::Environment;
 use dialog_effects::MethodExt as _;
+#[cfg(not(target_arch = "wasm32"))]
+use dialog_remote_s3::{BLOCK_ENCODING, S3Request};
+#[cfg(not(target_arch = "wasm32"))]
+use flate2::{Compression, write::GzEncoder};
+#[cfg(not(target_arch = "wasm32"))]
+use std::io::Write as _;
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
@@ -164,6 +170,53 @@ async fn it_handles_large_content() -> anyhow::Result<()> {
         .perform(&env.network)
         .await?;
 
+    assert_eq!(retrieved, Some(content));
+    Ok(())
+}
+
+/// A block stored gzipped, under the digest of its plain bytes, reads as the
+/// block. No release writes one yet. A bucket that packed it a second time, or
+/// left out its `Content-Encoding`, would fail here.
+///
+/// Native only, because a page may send only the headers the bucket's CORS
+/// rules name, and this one writes `Content-Encoding`. In a browser the
+/// browser unpacks the answer itself, which `it_reads_a_block_sent_packed`
+/// covers.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_reads_a_block_stored_packed() -> anyhow::Result<()> {
+    let env = Environment::open();
+    let catalog = &Environment::unique("packed");
+    let content = b"a block that repeats itself, ".repeat(400);
+    let digest = Blake3Hash::hash(&content);
+
+    let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
+    encoder.write_all(&content)?;
+    let packed = encoder.finish()?;
+
+    let block = env
+        .subject()
+        .reader()
+        .archive()
+        .catalog(catalog)
+        .get(digest.clone());
+    let mut request = S3Request::from(
+        &env.subject()
+            .writer()
+            .archive()
+            .catalog(catalog)
+            .put(Buffer::from(packed.clone())),
+    );
+    request.path = S3Request::from(&block).path;
+
+    let mut permit = env.credential.authorize(&request, &env.address).await?;
+    permit
+        .headers
+        .push(("content-encoding".into(), BLOCK_ENCODING.into()));
+    let stored = permit.upload(packed).await?;
+    assert!(stored.status().is_success(), "{}", stored.text().await?);
+
+    let retrieved = block.fork(&env.address).perform(&env.network).await?;
     assert_eq!(retrieved, Some(content));
     Ok(())
 }
