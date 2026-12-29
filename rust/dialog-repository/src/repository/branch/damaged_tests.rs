@@ -696,3 +696,50 @@ async fn it_replaces_a_damaged_head_when_told_to() -> Result<()> {
     assert_eq!(next.notes().await?, ["ours"]);
     Ok(())
 }
+
+/// A damaged head a replica cannot put right stops its sync with that remote
+/// alone: it reads and saves, and a sync with every remote it follows gets
+/// from the other one, and gives to it.
+#[dialog_common::test]
+async fn it_syncs_with_the_other_remotes_beside_a_damaged_head() -> Result<()> {
+    let world = World::new(2).await?;
+    let writer = world.replica("writer", volatile().await?).await?;
+    let fresh = world.replica("fresh", volatile().await?).await?;
+    writer.write("base").await?;
+    writer.push(0).await?;
+    writer.push(1).await?;
+    let (_, bytes) = damaged(&writer).await?.swap_remove(1);
+    writer.plant(bytes).await?;
+    let planted = writer.stored().await?;
+    for remote in &fresh.remotes {
+        let follows = fresh.branch.set_upstream(remote);
+        follows.perform(&fresh.session).await?;
+    }
+
+    let pulled = fresh.branch.pull(Download::MinimalRanges);
+    let pulled = pulled.perform(&fresh.session).await;
+    let Err(PullError::Partial { landed, unreached }) = pulled else {
+        panic!("the damaged head is told: {pulled:?}");
+    };
+    assert!(landed.is_some(), "the sound one is taken");
+    assert!(
+        matches!(&unreached[..], [(_, PullError::DamagedHead { .. })]),
+        "{unreached:?}"
+    );
+    fresh.write("ours").await?;
+    assert_eq!(fresh.notes().await?, ["base", "ours"]);
+
+    let pushed = fresh.branch.push().perform(&fresh.session).await;
+    let Err(PushError::Partial { pushed, unreached }) = pushed else {
+        panic!("the damaged head is told: {pushed:?}");
+    };
+    assert_eq!(pushed.as_deref(), fresh.branch.revision().as_ref());
+    assert!(
+        matches!(&unreached[..], [(_, PushError::DamagedHead { .. })]),
+        "{unreached:?}"
+    );
+    assert_eq!(fresh.stored().await?, planted, "nothing written there");
+    writer.pull(1).await?;
+    assert_eq!(writer.notes().await?, ["base", "ours"]);
+    Ok(())
+}

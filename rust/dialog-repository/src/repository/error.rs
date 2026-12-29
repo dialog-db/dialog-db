@@ -851,7 +851,7 @@ pub enum PullError {
     /// A replica that did sync with the upstream puts a sound head back when it
     /// next pushes.
     #[error(
-        "Branch {branch} got nothing from {upstream}: its head is damaged, and this replica never held what it led to: {reason}"
+        "Branch {branch} got nothing from {upstream}: the head there is damaged ({reason}), and this device never synced with a sound one, so it cannot put it right. To mend it, sync a device that did sync with {upstream} before. If there is none left, push with `replacing_damaged_head()`: the branch there then holds only what this device has, and what others alone had pushed is given up"
     )]
     DamagedHead {
         /// The local branch.
@@ -1000,7 +1000,7 @@ pub enum PushError {
     /// [`Push::replacing_damaged_head`](crate::Push::replacing_damaged_head)
     /// does.
     #[error(
-        "Branch {branch} is not pushed to {upstream}: the head there is damaged, and this replica never held what it led to, which a push would cut off ({reason}). Sync a replica that holds it, or push with `replacing_damaged_head`"
+        "Branch {branch} is not pushed to {upstream}: the head there is damaged ({reason}), and this device never synced with a sound one, so a push would cut off what others pushed. To mend it, sync a device that did sync with {upstream} before. If there is none left, push with `replacing_damaged_head()`: the branch there then holds only what this device has, and what others alone had pushed is given up"
     )]
     DamagedHead {
         /// The local branch whose push was refused.
