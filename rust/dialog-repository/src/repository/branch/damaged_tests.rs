@@ -44,7 +44,7 @@ impl<S: PeerSpace> Replica<S> {
     }
 
     /// Put `bytes` where the remote's head is.
-    async fn plant(&self, bytes: Vec<u8>) -> Result<()> {
+    pub(super) async fn plant(&self, bytes: Vec<u8>) -> Result<()> {
         let when = self.stored().await?.version;
         let head = self.branch.revision().context("a head")?;
         let connection = self.remotes[0].repository().connection(&self.session);
@@ -92,7 +92,9 @@ fn encoded(head: &Revision) -> Result<Vec<u8>> {
 }
 
 /// Heads no release writes, made from `peer`'s.
-async fn damaged<S: PeerSpace>(peer: &Replica<S>) -> Result<Vec<(&'static str, Vec<u8>)>> {
+pub(super) async fn damaged<S: PeerSpace>(
+    peer: &Replica<S>,
+) -> Result<Vec<(&'static str, Vec<u8>)>> {
     let whole = peer.forged(|_| {})?;
     Ok(vec![
         ("no bytes", Vec::new()),

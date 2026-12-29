@@ -116,6 +116,7 @@ use dialog_corpus::{
     EntityKey, EntityKeyPart, Fact, Index, Key, KeyViewMut as _, Relation, State, Statement as _,
     Update as _, Value, make_reference,
 };
+use dialog_corpus::{FetchBudget, Preload, PreloadQueue, PreloadRequest, Speculation};
 use dialog_effects::archive::Load as ArchiveLoad;
 use dialog_effects::archive::prelude::ArchiveScope;
 use dialog_effects::archive::{Get, Import, Put};
@@ -138,7 +139,9 @@ use crate::placement::{
 use crate::repository::branch::context::{
     Known, covering_records, full_context, held, record_covered,
 };
+use crate::repository::branch::induction::Missing;
 use crate::repository::branch::repair::repaired;
+use crate::repository::branch::session::Erased;
 use crate::repository::source::{Caches, Live, Source, Unreadable, View};
 use crate::{Branch, CommitError, RemoteSite, Revision, Snapshot, TreeReference, origin_of};
 use crate::{Integrated, aligned_in, integrate, persist, record_merge};
@@ -642,6 +645,114 @@ pub(crate) fn corrupt(error: &CommitError) -> bool {
     }
 }
 
+/// The blocks a node of a tree names.
+#[derive(Default)]
+struct Names {
+    /// The nodes it links to.
+    links: Vec<NodeHash>,
+    /// The values too large for their rows that it holds a key of.
+    values: Vec<NodeHash>,
+}
+
+/// The nodes `node` links to. What does not decode names nothing.
+fn links(node: &CorpusNode) -> Names {
+    let NodeBody::Index(index) = node.body() else {
+        return Names::default();
+    };
+    let links = index.links().unwrap_or_default();
+    Names {
+        links: links.into_iter().map(|link| link.node).collect(),
+        values: Vec::new(),
+    }
+}
+
+/// What `node` links to, and the large values it holds a key of.
+fn links_and_values(node: &CorpusNode) -> Names {
+    let mut names = links(node);
+    let mut found = |key: Vec<u8>| {
+        let key = Key::from(key);
+        let hash = key.value_spill_hash();
+        let hash = hash.and_then(|hash| <[u8; 32]>::try_from(hash).ok());
+        names.values.extend(hash.map(NodeHash::from));
+    };
+    match node.body() {
+        NodeBody::Segment(segment) => {
+            let _ = segment.for_each_entry::<Key, _>(|key, _| {
+                found(key.to_vec());
+                Ok(())
+            });
+        }
+        NodeBody::Index(index) => {
+            let buffered = index.all_novelty::<Key>().unwrap_or_default();
+            buffered.into_iter().for_each(|entry| found(entry.key));
+        }
+    }
+    names
+}
+
+/// The block of `tree`, a tree of `subject`, that `text`, the text of a failed
+/// read, says could not be read ([`Durables::missing_block`]).
+pub(crate) async fn missing_block(
+    subject: &Subject,
+    tree: &TreeReference,
+    text: &str,
+    store: &dyn TreeEnv,
+) -> Option<NodeHash> {
+    finds(subject, tree, text, store, links).await
+}
+
+/// The name `text` holds that is the root of `tree`, or one `named_in` answers
+/// for a node of it this replica holds.
+async fn finds(
+    subject: &Subject,
+    tree: &TreeReference,
+    text: &str,
+    store: &dyn TreeEnv,
+    named_in: fn(&CorpusNode) -> Names,
+) -> Option<NodeHash> {
+    let missing: Vec<&str> = text
+        .split("blake3#")
+        .skip(1)
+        .map(|rest| {
+            let end = rest
+                .find(|character: char| !character.is_ascii_alphanumeric())
+                .unwrap_or(rest.len());
+            &rest[..end]
+        })
+        .filter(|name| !name.is_empty())
+        .collect();
+    if missing.is_empty() {
+        return None;
+    }
+    let named = |hash: &NodeHash| {
+        let name = hash.to_string();
+        missing.iter().any(|missing| name.ends_with(missing))
+    };
+    let local = Local(store);
+    let root = NodeHash::from(*tree.hash());
+    if named(&root) {
+        return Some(root);
+    }
+    let mut seen = HashSet::new();
+    let mut frontier = vec![root];
+    while let Some(hash) = frontier.pop() {
+        if !seen.insert(hash.clone()) {
+            continue;
+        }
+        let read = nodes::Read::new(subject.clone(), hash);
+        let Ok(Some(node)) = Provider::<nodes::Read<CorpusNode>>::execute(&local, read).await
+        else {
+            continue;
+        };
+        let Names { links, values } = named_in(&node);
+        if let Some(found) = links.iter().chain(&values).find(|hash| named(hash)) {
+            return Some(found.clone());
+        }
+        frontier.extend(links);
+    }
+    None
+}
+
 /// A store answering from the local archive alone: every node read, block
 /// load and blob load it performs is local, so a block this replica does
 /// not hold reads as absent instead of being fetched, and nothing is
@@ -767,6 +878,89 @@ impl Provider<BlobLoad> for Local<'_> {
 }
 
 impl dialog_common::Holds for Local<'_> {
+    fn held(&self, key: &str) -> Option<dialog_common::Held> {
+        self.0.held(key)
+    }
+
+    fn hold(&self, key: String, handle: dialog_common::Held) {
+        self.0.hold(key, handle)
+    }
+
+    fn held_or(&self, key: &str, make: &dyn Fn() -> dialog_common::Held) -> dialog_common::Held {
+        self.0.held_or(key, make)
+    }
+}
+
+/// Everything a read performs, answered from the local store alone, as
+/// [`Local`] answers a tree's reads: how a rule that waits for a block no store
+/// answered is tried without asking a remote for it.
+pub(crate) struct Here<'a>(pub(crate) &'a Erased<'a>);
+
+impl Provider<nodes::Read<CorpusNode>> for Here<'_> {
+    fn execute(
+        &self,
+        read: nodes::Read<CorpusNode>,
+    ) -> Resume<'_, <nodes::Read<CorpusNode> as Command>::Output> {
+        Provider::<nodes::Read<CorpusNode>>::execute(self.0, read.locally())
+    }
+}
+
+impl Provider<ArchiveLoad> for Here<'_> {
+    fn execute(&self, load: ArchiveLoad) -> Resume<'_, <ArchiveLoad as Command>::Output> {
+        Provider::<ArchiveLoad>::execute(self.0, load.locally())
+    }
+}
+
+impl Provider<BlobLoad> for Here<'_> {
+    fn execute(&self, load: BlobLoad) -> Resume<'_, <BlobLoad as Command>::Output> {
+        Provider::<BlobLoad>::execute(self.0, load.locally())
+    }
+}
+
+impl Provider<nodes::Preload<CorpusNode>> for Here<'_> {
+    fn execute(&self, _: nodes::Preload<CorpusNode>) -> Resume<'_, ()> {
+        Resume::now(())
+    }
+}
+
+impl Provider<Preload> for Here<'_> {
+    fn execute(&self, _: PreloadRequest) -> Resume<'_, bool> {
+        Resume::now(false)
+    }
+}
+
+impl Provider<Speculation> for Here<'_> {
+    fn execute(&self, _: ()) -> Resume<'_, Arc<PreloadQueue>> {
+        Resume::now(Arc::new(PreloadQueue::new(FetchBudget::ZERO)))
+    }
+}
+
+impl Provider<Fork<RemoteSite, Resolve>> for Here<'_> {
+    fn execute(
+        &self,
+        _: <Fork<RemoteSite, Resolve> as Command>::Input,
+    ) -> Resume<'_, <Fork<RemoteSite, Resolve> as Command>::Output> {
+        Resume::now(Ok(None))
+    }
+}
+
+/// Answer each command as the store beneath does, which asks no remote for it.
+macro_rules! as_beneath {
+    ($($command:ty),* $(,)?) => {$(
+        impl Provider<$command> for Here<'_> {
+            fn execute(
+                &self,
+                input: <$command as Command>::Input,
+            ) -> Resume<'_, <$command as Command>::Output> {
+                Provider::<$command>::execute(self.0, input)
+            }
+        }
+    )*};
+}
+
+as_beneath!(Get, Put, Resolve, BlobRead, nodes::Write<CorpusNode>);
+
+impl dialog_common::Holds for Here<'_> {
     fn held(&self, key: &str) -> Option<dialog_common::Held> {
         self.0.held(key)
     }
@@ -1475,54 +1669,54 @@ impl Durables {
         text: &str,
         store: &dyn TreeEnv,
     ) -> bool {
-        let missing: Vec<&str> = text
-            .split("blake3#")
-            .skip(1)
-            .map(|rest| {
-                let end = rest
-                    .find(|character: char| !character.is_ascii_alphanumeric())
-                    .unwrap_or(rest.len());
-                &rest[..end]
-            })
-            .filter(|name| !name.is_empty())
-            .collect();
-        if missing.is_empty() {
-            return false;
+        self.finds(tree, text, store, links).await.is_some()
+    }
+
+    /// The block of `tree` that `text`, the text of a failed read, says could
+    /// not be read, as [`names`](Self::names) finds it.
+    pub(crate) async fn missing_block(
+        &self,
+        tree: &TreeReference,
+        text: &str,
+        store: &dyn TreeEnv,
+    ) -> Option<NodeHash> {
+        self.finds(tree, text, store, links).await
+    }
+
+    /// The value too large for its row that `text`, the text of a failed read,
+    /// says could not be read, where a node of `tree` this replica holds has a
+    /// key of it. The tree itself reads. Asks the local archive alone.
+    pub(crate) async fn missing_value(
+        &self,
+        tree: &TreeReference,
+        text: &str,
+        store: &dyn TreeEnv,
+    ) -> Option<NodeHash> {
+        self.finds(tree, text, store, links_and_values).await
+    }
+
+    /// The name `text` holds that is the root of `tree`, or one `named_in`
+    /// answers for a node of it this replica holds.
+    async fn finds(
+        &self,
+        tree: &TreeReference,
+        text: &str,
+        store: &dyn TreeEnv,
+        named_in: fn(&CorpusNode) -> Names,
+    ) -> Option<NodeHash> {
+        finds(&self.subject, tree, text, store, named_in).await
+    }
+
+    /// Whether the local store holds what `missing` names. A read that fails
+    /// finds nothing.
+    pub(crate) async fn holds(&self, missing: &Missing, store: &dyn TreeEnv) -> bool {
+        if missing.value {
+            let load = BlobLoad::new(self.archive(), missing.block.clone());
+            return matches!(load.locally().perform(store).await, Ok(Some(_)));
         }
-        let named = |hash: &NodeHash| {
-            let name = hash.to_string();
-            missing.iter().any(|missing| name.ends_with(missing))
-        };
-        let local = Local(store);
-        let root = NodeHash::from(*tree.hash());
-        if named(&root) {
-            return true;
-        }
-        let mut seen = HashSet::new();
-        let mut frontier = vec![root];
-        while let Some(hash) = frontier.pop() {
-            if !seen.insert(hash.clone()) {
-                continue;
-            }
-            let read = nodes::Read::new(self.subject.clone(), hash);
-            let Ok(Some(node)) = Provider::<nodes::Read<CorpusNode>>::execute(&local, read).await
-            else {
-                continue;
-            };
-            let NodeBody::Index(index) = node.body() else {
-                continue;
-            };
-            let Ok(links) = index.links() else {
-                continue;
-            };
-            for link in links {
-                if named(&link.node) {
-                    return true;
-                }
-                frontier.push(link.node);
-            }
-        }
-        false
+        let read = nodes::Read::new(self.subject.clone(), missing.block.clone());
+        let read = Provider::<nodes::Read<CorpusNode>>::execute(store, read.locally());
+        matches!(read.await, Ok(Some(_)))
     }
 
     /// `claims` as read, with every readable claim naming a tree that

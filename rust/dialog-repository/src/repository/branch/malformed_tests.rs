@@ -37,7 +37,7 @@ use crate::{
 
 /// What is wrong with the context a head keeps.
 #[derive(Clone, Copy, Debug)]
-enum Malformed {
+pub(super) enum Malformed {
     /// More revisions than the edition leaves room for.
     Count,
     /// A key that names no origin.
@@ -46,7 +46,7 @@ enum Malformed {
     Missing,
 }
 
-const EVERY: [Malformed; 3] = [Malformed::Count, Malformed::Key, Malformed::Missing];
+pub(super) const EVERY: [Malformed; 3] = [Malformed::Count, Malformed::Key, Malformed::Missing];
 
 impl<S: PeerSpace> Replica<S> {
     fn head(&self) -> Result<Revision> {
@@ -81,7 +81,7 @@ impl<S: PeerSpace> Replica<S> {
     }
 
     /// Give this replica's head a context no head writes.
-    async fn malform(&self, how: Malformed) -> Result<()> {
+    pub(super) async fn malform(&self, how: Malformed) -> Result<()> {
         let watermark = Watermark {
             edition: Edition::new(3),
             count: 9,
@@ -102,7 +102,7 @@ impl<S: PeerSpace> Replica<S> {
 
     /// Make the records of this replica's head not say what it has seen:
     /// `version` is one the head descends from.
-    async fn forget(&self, version: Version, how: Forged) -> Result<()> {
+    pub(super) async fn forget(&self, version: Version, how: Forged) -> Result<()> {
         let store = erased(&self.session);
         let tree = self.tree()?;
         let manifest = tree.manifest(&store).await?;
@@ -198,7 +198,7 @@ impl<S: PeerSpace> Replica<S> {
 
 /// What became of a record.
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Forged {
+pub(super) enum Forged {
     /// It is not there.
     Gone,
     /// One stands there that its writer did not sign.

@@ -626,6 +626,79 @@ where
     Ok(())
 }
 
+/// The same for a fact that did not arrive: both replicas had the name in the
+/// layer long before, and it is known again once butter is not hidden any more
+/// (#2262). Where this replica wrote into the layer itself, it stands at two
+/// trees after the pull.
+async fn keeps_an_edit_in_a_layer_after_an_old_fact<S: PeerSpace + 'static>(
+    operator: Peer<S, Session>,
+    repository: Repository,
+) -> Result<()>
+where
+    Peer<S, Session>: Writer,
+{
+    let within = r#"(rule (deduce (?i :g/known ?n :in memory:a)) (?i :g/name ?n :in memory:a)
+          (unless (?i :g/tag "hidden" :in memory:a)))
+        (rule (?i :g/known _ :in memory:a) (unless (?i :g/aisle _ :in memory:a))
+          (assert (?i :g/aisle "unsorted" :in memory:a)))"#;
+    let above = r#"(rule (deduce (?i :g/known ?n)) (?i :g/name ?n :in memory:a)
+          (unless (?i :g/tag "hidden" :in memory:a)))
+        (rule (?i :g/known _) (unless (?i :g/aisle _))
+          (assert (?i :g/aisle "unsorted")))"#;
+    let mut wrong = Vec::new();
+    for (rules, into) in [(within, "memory:a"), (above, "memory:")] {
+        // Nobody files it, or a person does before it is shown, or after.
+        let cases = ["never", "before", "after"];
+        let cases = cases.map(|edits| ["memory:", "memory:a"].map(|written| (edits, written)));
+        for (edits, written) in cases.into_iter().flatten() {
+            let theirs = replica(&operator, &repository, rules).await?;
+            let layer = LayerDeclaration::new("memory:a".parse()?, LayerType::Branch);
+            let stack = theirs.branch.stack().perform(&operator).await?;
+            stack.assert(layer).perform(&operator).await?;
+            theirs.branch.refresh(&operator).await?;
+            let there = |changes| stacked(&operator, &theirs.branch, changes);
+            there(layered("memory:a", "app.g/tag", "hidden")?).await?;
+            there(layered("memory:a", "app.g/name", "butter")?).await?;
+            let ours = replica(&operator, &repository, "").await?;
+            let upstream = ours.branch.set_upstream(&theirs.branch);
+            upstream.perform(&operator).await?;
+            let pull = || ours.branch.pull(Download::MinimalRanges).perform(&operator);
+            let here = |changes| stacked(&operator, &ours.branch, changes);
+            pull().await?;
+            here(layered(written, "app.g/other", "a")?).await?;
+            let stack = ours.branch.stack().perform(&operator).await?;
+            assert!(aisles(&operator, &stack).await?.is_empty(), "hidden");
+
+            if edits == "before" {
+                there(layered(into, "app.g/aisle", "dairy")?).await?;
+            }
+            let mut shown = Changes::new();
+            let (the, of) = ("app.g/tag".parse()?, "item:1".parse()?);
+            let hidden = Value::String("hidden".into());
+            shown.dissociate_in("memory:a".parse()?, the, of, hidden);
+            there(shown).await?;
+            if edits == "after" {
+                there(layered(into, "app.g/aisle", "dairy")?).await?;
+            }
+            pull().await?;
+            here(layered(written, "app.g/other", "b")?).await?;
+            let stack = ours.branch.stack().perform(&operator).await?;
+            let read = aisles(&operator, &stack).await?;
+            let expected = match edits {
+                "never" => "unsorted",
+                _ => "dairy",
+            };
+            if read != [expected] {
+                wrong.push(format!(
+                    "{into}, edited {edits}, wrote in {written}: {read:?}"
+                ));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    Ok(())
+}
+
 /// The aisles of `item:1` through `stack`.
 async fn aisles<S: PeerSpace + 'static>(
     operator: &Peer<S, Session>,
@@ -720,4 +793,7 @@ on_both_providers! {
     keeps_an_edit_in_a_layer:
         it_keeps_an_edit_in_a_layer_on_a_volatile_branch,
         it_keeps_an_edit_in_a_layer_on_a_filesystem_branch;
+    keeps_an_edit_in_a_layer_after_an_old_fact:
+        it_keeps_an_edit_in_a_layer_after_an_old_fact_on_a_volatile_branch,
+        it_keeps_an_edit_in_a_layer_after_an_old_fact_on_a_filesystem_branch;
 }
