@@ -251,12 +251,67 @@ where
     Peer<S, Session>: Writer,
 {
     let mut desk = notebook(&operator, &repository).await?;
-    let counts = r#"(induce {:when #{(?i :g/count ?n) (?n < 4) (?m = (?n + 1))}
+    let counts = r#"(induce {:when #{(?i :g/count ?n) (?n < 4) ({:of ?n :with 1} math-sum ?m)}
         :assert #{(?i :g/count ?m)}})"#;
     desk.submit(counts).await?;
     desk.submit("(assert (i:milk :g/count 0))").await?;
     let count = "(select (i:milk :g/count* ?n))";
-    assert_eq!(desk.submit(count).await?.0, ["(i:milk :g/count 4)"]);
+    assert_eq!(desk.submit(count).await?.0, ["(i:milk :g/count* 4)"]);
+    Ok(())
+}
+
+/// A rule that also reads a record that wakes no rule, such as the revision a
+/// branch stands at, writes at each commit to what it reads. An `unless` keeps
+/// an edit there.
+async fn keeps_an_edit_beside_a_record_by_an_unless<S: PeerSpace + 'static>(
+    operator: Peer<S, Session>,
+    repository: Repository,
+) -> Result<()>
+where
+    Peer<S, Session>: Writer,
+{
+    for (unless, kept) in [("", "Milk"), ("(unless (?i :g/label _))", "Oat milk")] {
+        let mut desk = notebook(&operator, &repository).await?;
+        desk.submit("(concept :g/revision :the dialog.branch/revision :as entity)")
+            .await?;
+        let reads = format!("(?i :g/title ?title) (_ :g/revision _ :in :session) {unless}");
+        desk.submit(&labels(&reads)).await?;
+        desk.submit(&item("i:milk", "Milk")).await?;
+        desk.submit(r#"(assert (i:milk :g/label "Oat milk"))"#)
+            .await?;
+        desk.submit(&item("i:eggs", "Eggs")).await?;
+
+        let eggs = label(&mut desk, "i:eggs").await?;
+        assert_eq!(eggs, [r#"(i:eggs :g/label* "Eggs")"#], "{reads}");
+        let milk = label(&mut desk, "i:milk").await?;
+        let expected = format!(r#"(i:milk :g/label* "{kept}")"#);
+        assert_eq!(milk, [expected], "{reads}");
+    }
+    Ok(())
+}
+
+/// A record that wakes no rule, such as the name of a rule, may come between
+/// two commits that run one. The rule writes at the next commit to what it
+/// reads, though all it asks for was there before that.
+async fn writes_once_a_record_came<S: PeerSpace + 'static>(
+    operator: Peer<S, Session>,
+    repository: Repository,
+) -> Result<()>
+where
+    Peer<S, Session>: Writer,
+{
+    let mut desk = notebook(&operator, &repository).await?;
+    desk.submit("(concept :g/name :the dialog.meta/name :as text)")
+        .await?;
+    desk.submit(&labels("(?i :g/title ?title) (note:on :g/name _)"))
+        .await?;
+    desk.submit(&item("i:milk", "Milk")).await?;
+    assert!(label(&mut desk, "i:milk").await?.is_empty());
+
+    desk.submit(r#"(assert (note:on :g/name "On"))"#).await?;
+    desk.submit(&item("i:milk", "Milk")).await?;
+    let written = label(&mut desk, "i:milk").await?;
+    assert_eq!(written, [r#"(i:milk :g/label* "Milk")"#]);
     Ok(())
 }
 
@@ -505,4 +560,10 @@ on_both_providers! {
     feeds_itself_and_ends:
         it_feeds_itself_and_ends_on_a_volatile_branch,
         it_feeds_itself_and_ends_on_a_filesystem_branch;
+    keeps_an_edit_beside_a_record_by_an_unless:
+        it_keeps_an_edit_beside_a_record_by_an_unless_on_a_volatile_branch,
+        it_keeps_an_edit_beside_a_record_by_an_unless_on_a_filesystem_branch;
+    writes_once_a_record_came:
+        it_writes_once_a_record_came_on_a_volatile_branch,
+        it_writes_once_a_record_came_on_a_filesystem_branch;
 }

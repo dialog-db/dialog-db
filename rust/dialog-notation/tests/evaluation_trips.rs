@@ -196,7 +196,8 @@ fn primitives() -> Vec<(&'static str, String)> {
     let read = |at: usize| {
         format!("(select (:memory claim-one {{:the :app.k{at}/v :of id:{at}-3 :is ?x}}))\n")
     };
-    let rule = "(induce {:when #{(:memory claim-one {:the :app.k7/v :of ?e :is (text ?x)})}
+    let rule = "(induce {:when #{(:memory claim-one {:the :app.k7/v :of ?e :is (text ?x)})
+                                 (unless (:memory claim-one {:the :app.k99/v :of ?e :is _}))}
                          :assert #{(:memory claim-one {:the :app.k99/v :of ?e :is (text ?x)})}})";
     vec![
         ("one relation written", write(7)),
@@ -1592,6 +1593,63 @@ async fn it_waits_no_longer_to_follow_a_view_than_to_keep_one() -> Result<()> {
         }
         assert!(waited[0][0] > 0, "{waited:?}");
         assert_eq!(waited[0], waited[1], "known: {known}");
+    }
+    Ok(())
+}
+
+/// The first select of a value a rule builds waits no longer for what it
+/// gathers, by the program that wrote the rule: it knows which rules the select
+/// goes through and what they read, and asks for all of it at once. One that
+/// never saw the rule finds them one after the other.
+#[tokio::test(start_paused = true)]
+async fn it_reads_a_built_value_in_the_trips_of_its_facts() -> Result<()> {
+    let _alone = simulation::counting().await;
+    let claim = "(concept :k400/loud :the app.k400/loud :as any)";
+    for (value, reads, held) in [
+        (
+            "{:v ?v :many (count ?x)}",
+            "(?t :k7/v ?v) (?t :k8/v ?x)",
+            "{:many 0 :v ",
+        ),
+        (
+            "{:v ?v :rows [... (distinct ?x)]}",
+            "(?t :k7/v ?v) (?t :k8/v ?x)",
+            "{:rows [] :v ",
+        ),
+        ("[... (distinct ?x)]", "(?t :k7/v _) (?t :k7/v ?x)", "["),
+    ] {
+        let text = format!("{claim}(rule (deduce (?t :k400/loud {value})) {reads})");
+        for ahead in [false, true] {
+            let Device {
+                session,
+                branch,
+                claims,
+                ..
+            } = device(Before::Evaluated, &text, 1, ahead).await?;
+            let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
+            for told in [claims.as_str(), text.as_str()] {
+                let told = compiler::check(&analyzer, told);
+                analyzer.applied(&told);
+            }
+            let select = "(select (id:7-3 :k400/loud ?x))";
+            simulation::lockstep(true);
+            let started = tokio::time::Instant::now();
+            let checked = check(&analyzer, &branch, select, &session).await?;
+            let answers = dialog_notation::answer(&branch, &checked, &session).await;
+            let trips = started.elapsed().as_millis();
+            simulation::lockstep(false);
+            let mut rows = Vec::new();
+            for form in answers.forms {
+                rows.extend(form.answered?.iter().map(ToString::to_string));
+            }
+            assert_eq!(rows.len(), 1, "{value}: {rows:?}");
+            assert!(
+                rows[0].starts_with(&format!("(id:7-3 :k400/loud {held}")),
+                "{value}: {rows:?}"
+            );
+            // The tree is three blocks deep.
+            assert!(trips <= 3, "{value}, ahead {ahead}: {trips} trips");
+        }
     }
     Ok(())
 }

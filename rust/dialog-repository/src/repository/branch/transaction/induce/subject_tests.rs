@@ -217,10 +217,6 @@ async fn fired_when_a_kind_changes(named: bool) -> Result<Vec<String>> {
     commit(&world, changes).await
 }
 
-fn alice_seen() -> String {
-    format!("cmd.seen/kind user:alice {:?}", text("click"))
-}
-
 fn bob_seen() -> String {
     format!("cmd.seen/kind user:bob {:?}", text("click"))
 }

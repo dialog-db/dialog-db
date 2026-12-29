@@ -307,6 +307,17 @@ A record that a rule writes says it too. The same goes for a command that a rule
 
 The eggs are printed without a quantity. A plain `?n` in the command is refused, because the premise says that there may be none. If `:grocery/print` needed a quantity, there would be nothing to send for the eggs. The rule would then ask for the items that have one, with the premise `(natural ?n)`, and write `?n` plainly.
 
+A list says it of its last part, and ends before it where there is nothing:
+
+```clj
+(concept :grocery/line :the demo.grocery/line :as any)
+
+(rule (deduce (?item :grocery/line [?name (option ?n)]))
+  (?item :grocery/name ?name :grocery/quantity (option ?n)))
+```
+
+The oat milk gives `["Oat milk" 2]` and the eggs give `["Eggs"]`. Only the last part can be left out, since anything behind it would move into its place. `[(option ?n) ?name]` is refused, and a record says it instead: `{:quantity (option ?n) :name ?name}`.
+
 A variable is only missing where `(option …)` is the one thing that reads it. The `?name` above is always there, since an item without a name does not match.
 
 The mark also works on a concept that is not optional: `(option ?name)` keeps the items with no name. A plain `?name` there skips them, as it always has. A rule that was stored before a concept became optional keeps running and answers as it did. It has to say `(option …)` only when it is written again.
@@ -361,7 +372,6 @@ This is the state of the branch `feat/notation-integration` at the end of Decemb
 | Dialog's own words, such as `rule`, are rules about syntax too | They are written in Rust. An app's own rules run as described, stored and synced | [#1234](https://github.com/dialog-db/dialog-db/issues/1234) |
 | The identity is `induce:1:…`, the hash of the canonical form | It is `rule:…`, the hash of an older form. A rule about syntax has the new one already | [#1613](https://github.com/dialog-db/dialog-db/issues/1613), [#1630](https://github.com/dialog-db/dialog-db/issues/1630) |
 | `( )` is a list and `[ ]` a tuple | They are two values, and `[ ]` writes a tuple. A list cannot be written as a value yet | [#1573](https://github.com/dialog-db/dialog-db/issues/1573) |
-| `1` and `1.0` are one rule where the type is `integer` | They are one in a premise, and still two in what a rule concludes | [#1592](https://github.com/dialog-db/dialog-db/issues/1592) |
 | A replica fetches only the rules it uses | It fetches something of every rule on its first read or commit | [#1305](https://github.com/dialog-db/dialog-db/issues/1305) |
 
 <div class="aside">

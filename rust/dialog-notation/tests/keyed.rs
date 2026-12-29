@@ -317,8 +317,8 @@ async fn it_spreads_entries_in_the_order_of_their_keys() -> Result<()> {
     assert_eq!(
         report(&mut notebook, "(select (?n :nb/outline ?o))").await?,
         vec![
-            r#"(nb:1 :nb/outline {:title "Field notes" :blocks [{:key "N1" :block block:a} {:key "N2" :block block:b}]})"#,
-            r#"(nb:2 :nb/outline {:title "Untitled" :blocks []})"#,
+            r#"(nb:1 :nb/outline {:blocks [{:block block:a :key "N1"} {:block block:b :key "N2"}] :title "Field notes"})"#,
+            r#"(nb:2 :nb/outline {:blocks [] :title "Untitled"})"#,
         ]
     );
     Ok(())
@@ -741,7 +741,7 @@ async fn it_refuses_an_entry_at_a_key_that_is_no_text_whatever_its_value() -> Re
         // it would write nothing else either.
         let retracting = |from: &str| {
             format!(
-                "(induce {{:when #{{(?p {from} ?b)}} :assert #{{(?p :o/t 5)}} :retract #{{(?p {listing} {{?b 9}})}}}})"
+                "(induce {{:when #{{(?p {from} ?b) (unless (?p :o/t 5))}} :assert #{{(?p :o/t 5)}} :retract #{{(?p {listing} {{?b 9}})}}}})"
             )
         };
         let error = refused(&mut notebook, &retracting(":k/kw")).await;

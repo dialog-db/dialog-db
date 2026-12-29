@@ -275,7 +275,8 @@ async fn it_reads_and_writes_the_entries_of_a_collection() -> Result<()> {
                (concept :block/placed :the xyz.block/placed :as {:at text})
                (rule (deduce (?x :block/placed* {:at ?p})) (?b :notebook/entry* {?p ?x}))
                (induce {:when   #{(?x :move/to ?b)
-                                  (?x :move/at ?p)}
+                                  (?x :move/at ?p)
+                                  (unless (?b :notebook/entry* {?p ?x}))}
                         :assert #{(?b :notebook/entry* {?p ?x})}})
                (assert (block:c :move/to notebook:1))
                (assert (block:c :move/at "N3"))"#,
@@ -632,7 +633,8 @@ async fn command_subject<E: dialog_notation::apply::Writer>(
         .submit(
             r#"(concept :todo/request :the xyz.todo/request :as entity)
                        (induce {:when   #{(?t :todo/request ?l)}
-                                :assert #{(?t :todo/add! {:list ?l :text "fourth"})}})
+                                :assert #{(?t :todo/add! {:list ?l :text "fourth"})}
+                                :retract #{(?t :todo/request ?l)}})
                        (assert (todo:9 :todo/request list:home))"#,
         )
         .await?;
@@ -680,7 +682,8 @@ async fn channel_alias<E: dialog_notation::apply::Writer>(mut notebook: Notebook
         ),
         (
             r#"(induce {:when   #{(?t :todo/list ?l)}
-                        :assert #{(?t :todo/request {:list ?l :text "rule"} :in :channel)}})
+                        :assert #{(?t :todo/request {:list ?l :text "rule"} :in :channel)}
+                        :retract #{(?t :todo/list ?l)}})
              (assert (todo:9 :todo/list list:work))"#,
             "rule",
         ),
@@ -815,7 +818,8 @@ async fn it_refuses_a_deduction_concluding_into_a_channel_and_takes_an_induction
     let (_, diagnostics) = notebook
         .submit(
             "(induce {:when   #{(?d :doc/title ?t)}
-                          :assert #{(?d :mail/body ?t :in channel:outbox)}})",
+                          :assert #{(?d :mail/body ?t :in channel:outbox)}
+                          :retract #{(?d :doc/title ?t)}})",
         )
         .await?;
     assert!(
@@ -896,7 +900,8 @@ async fn it_refuses_an_unlisted_case_through_an_equality_a_formula_or_a_deductio
     notebook
         .submit(
             "(induce {:when   #{(?t :k/raw ?r)
-                                    (?l = :mid)}
+                                    (?l = :mid)
+                                    (unless (?t :k/lvl ?l))}
                           :assert #{(?t :k/lvl ?l)}})",
         )
         .await?;
@@ -2823,7 +2828,8 @@ async fn it_keeps_a_struct_and_takes_it_apart_by_a_pattern() -> Result<()> {
     notebook
         .submit(
             "(concept :signed/by :the xyz.signed/by :as text)
-             (induce {:when   #{(?n :note/about {:author ?who})}
+             (induce {:when   #{(?n :note/about {:author ?who})
+                                 (unless (?n :signed/by _))}
                       :assert #{(?n :signed/by ?who)}})",
         )
         .await?;

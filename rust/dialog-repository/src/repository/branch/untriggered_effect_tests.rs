@@ -25,7 +25,7 @@ use serde_json::json;
 
 #[cfg(not(target_arch = "wasm32"))]
 use crate::helpers::filesystem_session_with_peer;
-use crate::helpers::{Counting, Order, connect};
+use crate::helpers::{Counting, Order, connect, test_repo};
 use crate::{Branch, Download, RepositoryExt as _, SiteAddress};
 
 #[cfg(target_arch = "wasm32")]
@@ -412,7 +412,7 @@ async fn it_follows_a_fact_written_beside_one_said_again() -> Result<()> {
         "when": [read("plain/name", "name", "text"), read("plain/count", "count", "int")]
     }))?;
     let (session, peer) = test_session_with_peer().await;
-    let repository = crate::helpers::test_repo(&session, &peer).await;
+    let repository = test_repo(&session, &peer).await;
     let branch = repository.branch("main").open().perform(&session).await?;
     branch
         .transaction()

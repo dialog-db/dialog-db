@@ -371,7 +371,7 @@ async fn it_stages_a_document_into_a_stacks_transaction() -> Result<()> {
     let checked = check(
         &document.analyzer,
         r#"(assert (x:7 :n/v 1))
-           (induce {:when   #{(?t :n/v 1)}
+           (induce {:when   #{(?t :n/v 1) (unless (?t :m/tag* "stacked"))}
                     :assert #{(?t :m/tag* "stacked")}})"#,
     );
     let (transaction, report) = stage(
