@@ -803,7 +803,6 @@ where
             };
             changes.undo(take(&mut folded));
             firings.clear();
-            late.clear();
             every = start.every.clone();
             behind = start.behind.clone();
             previous = None;
@@ -1444,6 +1443,11 @@ where
                 // derivedly through the deductive closure, and a touched
                 // relation a premise reads directly, which a seed binds
                 // into no premise.
+                let PremiseReach {
+                    positive,
+                    unless,
+                    direct,
+                } = premise_reach(&rule);
                 // An effect is seeded by its trigger's rows, and evaluated in
                 // full where its trigger changed derivedly or is read
                 // directly; no other premise decides it. In full, only the
