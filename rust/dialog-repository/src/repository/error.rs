@@ -563,7 +563,8 @@ pub enum FetchError {
 }
 
 /// A commit whose rules did not settle, by the rule it installs that keeps them
-/// firing.
+/// firing. Its text names none of them: whoever wrote the rule wrote no
+/// identity.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Divergence {
     /// How many rounds ran.
@@ -582,18 +583,20 @@ impl fmt::Display for Divergence {
             "Inductive rules did not settle within {} rounds",
             self.rounds
         )?;
-        if let Some(rule) = &self.rule {
-            write!(f, ": {rule}, which this commit installs, ")?;
-            if !self.beside.is_empty() {
-                let beside: Vec<&str> = self.beside.iter().map(Entity::as_str).collect();
-                return write!(f, "and {} keep firing one another", beside.join(", "));
+        f.write_str(match (&self.rule, self.beside.len()) {
+            (Some(_), 1) => {
+                ": a rule this commit installs and another keep firing one another. One of them \
+                 has to let what the other wrote stand"
             }
-            f.write_str("keeps firing itself")?;
-        }
-        f.write_str(
-            ". An effect that writes a new value over one it reads, as one that counts by adding \
-             one, has to read a command, or be a rule that counts",
-        )
+            (Some(_), 2..) => {
+                ": a rule this commit installs and others keep firing one another. One of them has \
+                 to let what the others wrote stand"
+            }
+            _ => {
+                ". A rule that writes a new value over one it reads, as one that counts by adding \
+                 one, has to read a command, or be a rule that counts"
+            }
+        })
     }
 }
 

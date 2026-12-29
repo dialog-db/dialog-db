@@ -131,7 +131,7 @@ use dormancy::Dormancy;
 use held::HeldClaims;
 use lag::{Arrivals, Install, Turn, arrivals, upgraded};
 pub(crate) use ring::Withdrawn;
-use ring::{Broken, Firings, Link, broken, concluded};
+use ring::{Broken, Firings, Link, Moves, broken};
 use std::fmt::Display;
 use std::iter::once;
 use std::mem::take;
@@ -818,7 +818,7 @@ where
         if round > firings.bound() || rerun {
             // What a rule derives never fails the commit that fires it
             // (the rule may be one a peer wrote): a run that does not
-            // settle sets aside one rule of each cycle that kept firing
+            // settle sets aside one rule of each cycle that kept firing by
             // itself, whole, and starts again without them, so what the
             // other rules derive lands and nothing the set-aside rules
             // derived in any round does. Each start again sets aside at
@@ -2823,9 +2823,9 @@ impl<'a> Dispatch<'a> {
         let Some(body) = self.load(rule, named, overlay, env).await? else {
             return Ok(None);
         };
-        let mut moves = concluded(&body);
-        let mut derived = BTreeSet::new();
-        self.expand_through_deduction(&mut moves, &mut derived, overlay, env)
+        let mut moves = Moves::of(&body);
+        let mut reached = moves.concluded();
+        self.expand_through_deduction(&mut reached, &mut moves.derived, overlay, env)
             .await?;
         let installed = self.installed(rule, named, env).await?;
         Ok(Some(Link::new(rule.clone(), installed, &body, moves)))

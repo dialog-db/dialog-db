@@ -8,6 +8,7 @@
 //! and `derived_errors_tests`' rule installed beside a peer's.
 
 use dialog_corpus::selector::Constrained;
+use dialog_query::rule::canonical::Label;
 use dialog_query::{Any, Statement};
 use futures_util::TryStreamExt as _;
 use serde_json::{Value as Json, json};
@@ -21,6 +22,7 @@ use crate::rules::{
 
 const TAG: &str = "doc/tag";
 const COPY: &str = "doc/copy";
+const KIND: &str = "doc/kind";
 
 /// How two rules reach the replicas.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -65,6 +67,43 @@ fn copies(from: &str, to: &str) -> Result<InductiveRule> {
     }))?)
 }
 
+/// `rule`, an effect that fires on `on`.
+fn effect(on: &str, rule: Json) -> Result<InductiveRule> {
+    let rule: InductiveRule = serde_json::from_value(rule)?;
+    Ok(rule.labeled(Label {
+        trigger: Some(on.into()),
+    })?)
+}
+
+/// An effect that tags what has a kind `tag`, where it is not tagged so. It
+/// fires again when the tag is another: of two, each lifts the guard of the
+/// other, and neither writes what the other fires on.
+fn tags(tag: &str) -> Result<InductiveRule> {
+    effect(
+        KIND,
+        json!({
+            "assert!": field(TAG),
+            "when": [
+                { "assert": field(KIND), "where": { "this": var("this"), "it": var("kind") } },
+                { "assert": "==", "where": { "this": var("it"), "is": tag } }
+            ],
+            "unless": [{ "assert": field(TAG), "where": { "this": var("this"), "it": tag } }]
+        }),
+    )
+}
+
+/// [`copies`], as an effect that ends: where `to` does not hold it.
+fn puts(from: &str, to: &str) -> Result<InductiveRule> {
+    effect(
+        from,
+        json!({
+            "assert!": field(to),
+            "when": [{ "assert": field(from), "where": { "this": var("this"), "it": var("it") } }],
+            "unless": [{ "assert": field(to), "where": { "this": var("this"), "it": var("it") } }]
+        }),
+    )
+}
+
 fn rules(rules: &[InductiveRule]) -> Changes {
     let mut changes = Changes::new();
     for rule in rules {
@@ -75,12 +114,14 @@ fn rules(rules: &[InductiveRule]) -> Changes {
 
 fn value(is: &str) -> Changes {
     let mut changes = Changes::new();
-    changes.associate(
-        TAG.parse().unwrap(),
-        "doc:1".parse().unwrap(),
-        Value::String(is.into()),
-        Cardinality::One,
-    );
+    for (the, is) in [(TAG, is), (KIND, "page")] {
+        changes.associate(
+            the.parse().unwrap(),
+            "doc:1".parse().unwrap(),
+            Value::String(is.into()),
+            Cardinality::One,
+        );
+    }
     changes
 }
 
@@ -229,6 +270,11 @@ enum Ring {
     Reopened,
     /// The same, beside a rule that only copies the tag, which stays.
     Copied,
+    /// The same, beside an effect that copies the tag where the copy is
+    /// another, which reads what it writes, and stays.
+    Put,
+    /// Two effects that tag what has a kind, each where the tag is not its own.
+    Guarded,
     /// "w" turns "v", "v" turns "x" and "x" turns "w": every value written
     /// turns.
     Three,
@@ -244,9 +290,10 @@ impl Ring {
     /// second does.
     fn rules(self) -> Result<(Vec<InductiveRule>, Vec<InductiveRule>)> {
         Ok(match self {
-            Ring::Two | Ring::Reopened | Ring::Copied => {
+            Ring::Two | Ring::Reopened | Ring::Copied | Ring::Put => {
                 (vec![turns("w", "v")?], vec![turns("v", "w")?])
             }
+            Ring::Guarded => (vec![tags("w")?], vec![tags("v")?]),
             Ring::Three => (
                 vec![turns("w", "v")?, turns("v", "x")?],
                 vec![turns("x", "w")?],
@@ -269,8 +316,10 @@ async fn settles<S: PeerSpace>(
     let case = format!("{ring:?} {way:?} {values:?} other first {other_first}");
     let (mut one, two) = ring.rules()?;
     let turning = [one.clone(), two.clone()].concat();
-    if ring == Ring::Copied {
-        one.push(copies(TAG, COPY)?);
+    match ring {
+        Ring::Copied => one.push(copies(TAG, COPY)?),
+        Ring::Put => one.push(puts(TAG, COPY)?),
+        _ => {}
     }
     let reopened = ring == Ring::Reopened;
     arrive_by((&mut a, &mut b), way, (&one, &two), values, reopened).await?;
@@ -279,7 +328,7 @@ async fn settles<S: PeerSpace>(
         false => rests(&a, &b, &case).await?,
     }
     agree(&a, &b, way, &turning.iter().collect::<Vec<_>>(), &case);
-    if matches!(ring, Ring::Copied | Ring::Mirrored) {
+    if matches!(ring, Ring::Copied | Ring::Put | Ring::Mirrored) {
         // What the ring left is not compared with its copy: a retraction that
         // uncovers a value a merge did not elect fires no rule for it, ring
         // or none (#2111). The copying goes on for what is written next.
@@ -422,6 +471,22 @@ async fn it_rests_where_replicas_that_held_the_ring_are_opened_afresh() -> Resul
 async fn it_keeps_a_rule_that_copies_what_a_ring_writes() -> Result<()> {
     on_volatile(Ring::Copied, 1380..1383).await?;
     on_filesystem(Ring::Copied, 1385).await
+}
+
+/// An effect that says in its `unless` when it is done reads what it writes. It
+/// is not taken for the ring whose value it follows.
+#[dialog_common::test]
+async fn it_keeps_an_effect_that_puts_back_what_a_ring_writes() -> Result<()> {
+    on_volatile(Ring::Put, 1410..1413).await?;
+    on_filesystem(Ring::Put, 1415).await
+}
+
+/// Two effects that lift the guards of one another are a ring, though neither
+/// writes what the other fires on.
+#[dialog_common::test]
+async fn it_sets_aside_one_of_two_effects_that_lift_each_others_guard() -> Result<()> {
+    on_volatile(Ring::Guarded, 1430..1433).await?;
+    on_filesystem(Ring::Guarded, 1435).await
 }
 
 #[dialog_common::test]

@@ -2605,6 +2605,9 @@ What this changes for you:
 - Replicas that hold such rules come to rest once they have synced, and read
   the same value. Before, each could set aside the other's rule, and every sync
   rewrote the value, for ever.
+- Two effects that lift each other's `unless`, one tagging what is not tagged
+  "w" and one what is not tagged "v", are such a cycle too, though neither
+  writes what the other fires on.
 - Only a rule of the cycle is set aside, one of each cycle. A rule that only
   reads what a cycle writes, such as one that copies it elsewhere, runs. Before,
   it could be set aside with them, or both rules of a cycle could.
@@ -2614,7 +2617,7 @@ What this changes for you:
   rule was set aside for that commit alone.
 - In Rust, `CommitError::InductionDivergence` holds a `Divergence`: the rounds
   that ran, the rule the commit installs, and those it fires that fire it. It
-  held the rounds alone, and its text names the rules now.
+  held the rounds alone.
 - A commit may run more than 16 rounds where more than eight rules derive: twice
   as many as there are rules. A long chain of rules that ends is no longer taken
   for one that does not.

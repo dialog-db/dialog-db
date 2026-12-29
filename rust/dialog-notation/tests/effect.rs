@@ -628,7 +628,7 @@ where
     );
 
     let (did, _) = desk.apply(round).await?;
-    let effects: BTreeSet<String> = did
+    let effects: Vec<String> = did
         .iter()
         .filter_map(|did| match did {
             Did::Installed(Installation::Induction, Some(rule)) => Some(rule.to_string()),
@@ -650,19 +650,27 @@ where
     let aside = desk
         .rows("(select (?r :rule/aside* ?why :in :session))")
         .await?;
-    // Without one of two that feed each other, the other never ends its match
-    // and is set aside for that.
     let (said, others): (Vec<&String>, Vec<_>) = aside
         .iter()
         .partition(|said| said.contains("did not settle"));
     let [said] = said.as_slice() else {
         anyhow::bail!("one effect does not settle: {aside:?}");
     };
-    assert!(effects.iter().any(|effect| said.contains(effect)), "{said}");
-    assert_eq!(others.len(), effects.len() - 1, "{others:?}");
-    for said in others {
+    // One commit installed them, so of two the one that goes is the one of the
+    // greater identity.
+    let gone = effects.iter().max().expect("an effect");
+    assert!(said.starts_with(&format!("({gone} ")), "{said}");
+    // Without the second of two that feed each other, the first never ends its
+    // match and is set aside for that. Without the first, nothing writes what
+    // the second reads.
+    let holds: Vec<&String> = match effects.as_slice() {
+        [first, second] if second == gone => vec![first],
+        _ => vec![],
+    };
+    assert_eq!(others.len(), holds.len(), "{others:?}");
+    for (said, effect) in others.iter().zip(holds) {
         assert!(said.contains("holds as before"), "{said}");
-        assert!(effects.iter().any(|effect| said.contains(effect)), "{said}");
+        assert!(said.starts_with(&format!("({effect} ")), "{said}");
     }
 
     desk.apply("(assert (todo:2 :todo/title \"b\"))").await?;

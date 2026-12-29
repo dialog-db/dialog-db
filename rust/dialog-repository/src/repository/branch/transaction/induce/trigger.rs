@@ -560,6 +560,24 @@ impl Trigger {
         derived.iter().any(|reach| self.is_of(reach))
     }
 
+    /// Whether a rule that retracts what is `retracted` and asserts what is
+    /// `asserted`, by which what is `derived` changes, can lift a guard of the
+    /// effect: [`is_lifted`](Self::is_lifted), of what a rule may write.
+    pub(super) fn may_lift(
+        &self,
+        retracted: &BTreeSet<Reach>,
+        asserted: &BTreeSet<Reach>,
+        derived: &BTreeSet<Reach>,
+    ) -> bool {
+        self.guards.iter().any(|guard| {
+            let holds = |moved: &BTreeSet<Reach>| {
+                let mut reads = guard.reaches.iter();
+                reads.any(|read| moved.iter().any(|reach| read.overlaps(reach)))
+            };
+            holds(retracted) || guard.asserted && holds(asserted) || holds(derived)
+        })
+    }
+
     /// Whether the effect is evaluated in full: no row seeds a trigger
     /// that changed derivedly, or that a premise reads directly. Nor does
     /// one seed a trigger read in one layer here and another there, as a

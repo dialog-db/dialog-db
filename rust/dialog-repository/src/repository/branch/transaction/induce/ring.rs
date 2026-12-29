@@ -10,7 +10,11 @@
 //! identity. It is the order a cycle of deductive rules that types a relation
 //! twice is broken in.
 //!
-//! A rule that only reads what a cycle writes is on no cycle, and stays.
+//! A rule that only reads what a cycle writes is on no cycle, and stays. So,
+//! at first, does each cycle that another one feeds: an effect that puts back
+//! what its `unless` looks for reads what it writes, and looks like a cycle by
+//! itself where a value it follows turns. The rounds run again without the
+//! rule set aside, and a cycle that goes on by itself is found then.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -18,6 +22,7 @@ use dialog_corpus::{Entity, Instruction};
 use dialog_query::InductiveRule;
 use dialog_query::concept::query::Installed;
 use dialog_query::rule::statement::Reach;
+use dialog_query::rule::write::Write;
 
 use super::trigger::Trigger;
 use super::{MAX_ROUNDS, Named, PremiseReach, SOURCE, premise_reach};
@@ -75,18 +80,45 @@ impl Firings {
     }
 }
 
+/// What a rule can move.
+pub(super) struct Moves {
+    retracted: BTreeSet<Reach>,
+    asserted: BTreeSet<Reach>,
+    /// What deductive rules conclude from those.
+    pub(super) derived: BTreeSet<Reach>,
+}
+
+impl Moves {
+    /// What `rule` writes, with nothing derived from it yet.
+    pub(super) fn of(rule: &InductiveRule) -> Self {
+        let writes = rule.writes();
+        let reaches = |writes: &[Write]| -> BTreeSet<Reach> {
+            writes.iter().map(|write| Reach::of(write.the())).collect()
+        };
+        Self {
+            retracted: reaches(&writes.retract),
+            asserted: reaches(&writes.assert),
+            derived: BTreeSet::new(),
+        }
+    }
+
+    /// What the rule itself writes.
+    pub(super) fn concluded(&self) -> BTreeSet<Reach> {
+        self.retracted.union(&self.asserted).cloned().collect()
+    }
+}
+
 /// A rule that derived, by what of it can wake another.
 pub(super) struct Link {
     pub(super) rule: Entity,
     pub(super) installed: Installed,
-    /// What it concludes, and what deductive rules conclude from that.
-    pub(super) moves: BTreeSet<Reach>,
+    moves: Moves,
     wakes: Wakes,
 }
 
 /// What fires a rule.
 enum Wakes {
-    /// An effect: its trigger alone.
+    /// An effect: its trigger, and what lifts a guard of it.
     Trigger(Trigger),
     /// Any of its premises.
     Premises(PremiseReach),
@@ -97,7 +129,7 @@ impl Link {
         rule: Entity,
         installed: Installed,
         body: &InductiveRule,
-        moves: BTreeSet<Reach>,
+        moves: Moves,
     ) -> Self {
         let wakes = match Trigger::of(body) {
             Some(trigger) => Wakes::Trigger(trigger),
@@ -113,25 +145,28 @@ impl Link {
 
     /// Whether what this rule derives can fire `other`.
     fn fires(&self, other: &Link) -> bool {
+        let Moves {
+            retracted,
+            asserted,
+            derived,
+        } = &self.moves;
+        let all = [retracted, asserted, derived];
         match &other.wakes {
-            Wakes::Trigger(trigger) => trigger.derived(&self.moves),
+            Wakes::Trigger(trigger) => {
+                all.iter().any(|moved| trigger.derived(moved))
+                    || trigger.may_lift(retracted, asserted, derived)
+            }
             Wakes::Premises(PremiseReach {
                 positive,
                 unless,
                 direct,
             }) => {
                 let mut reads = positive.iter().chain(unless).chain(direct);
-                reads.any(|read| self.moves.iter().any(|moved| read.overlaps(moved)))
+                let moved = all.into_iter().flatten();
+                reads.any(|read| moved.clone().any(|moved| read.overlaps(moved)))
             }
         }
     }
-}
-
-/// What a rule concludes.
-pub(super) fn concluded(rule: &InductiveRule) -> BTreeSet<Reach> {
-    let fields = rule.conclusion().with();
-    let relations = fields.iter().map(|(_, field)| field.descriptor().the());
-    relations.map(Reach::of).collect()
 }
 
 /// A rule to set aside, and the others of its cycle.
@@ -142,7 +177,7 @@ pub(super) struct Broken {
     pub(super) beside: Vec<Entity>,
 }
 
-/// Of each cycle among `links`, the rule installed last.
+/// Of each cycle among `links` that no other feeds, the rule installed last.
 pub(super) fn broken(links: Vec<Link>) -> Vec<Broken> {
     let fired: Vec<Vec<usize>> = links
         .iter()
@@ -172,7 +207,7 @@ pub(super) fn broken(links: Vec<Link>) -> Vec<Broken> {
 }
 
 /// The nodes that lead back to themselves over `edges`, those that lead to
-/// each other together.
+/// each other together, but for those another such cycle leads to.
 fn cycles(edges: &[Vec<usize>]) -> Vec<Vec<usize>> {
     let mut reversed: Vec<Vec<usize>> = vec![Vec::new(); edges.len()];
     for (from, targets) in edges.iter().enumerate() {
@@ -206,6 +241,9 @@ fn cycles(edges: &[Vec<usize>]) -> Vec<Vec<usize>> {
         }
     }
     let mut taken = vec![false; edges.len()];
+    // The nodes of a cycle and those one leads to: what leads to a node is
+    // looked at before it.
+    let mut below = vec![false; edges.len()];
     let mut cycles = Vec::new();
     for start in listed.into_iter().rev() {
         if taken[start] {
@@ -223,7 +261,13 @@ fn cycles(edges: &[Vec<usize>]) -> Vec<Vec<usize>> {
                 }
             }
         }
-        if cycle.len() > 1 || edges[start].contains(&start) {
+        let mut from = cycle.iter().flat_map(|node| &reversed[*node]);
+        let fed = from.any(|from| below[*from]);
+        let turns = cycle.len() > 1 || edges[start].contains(&start);
+        for node in &cycle {
+            below[*node] = fed || turns;
+        }
+        if turns && !fed {
             cycles.push(cycle);
         }
     }
@@ -303,14 +347,14 @@ mod tests {
     }
 
     /// The nodes of a cycle are found together, one that feeds itself
-    /// alone, and one that only leads into a cycle or out of it not at all.
+    /// alone, and one that only leads into a cycle or out of it not at all. Nor
+    /// is a cycle that another leads to, through a node of neither too.
     #[dialog_common::test]
     fn it_finds_each_cycle_and_nothing_beside_it() {
         assert_eq!(rings(&[&[1], &[0, 2], &[]]), vec![vec![0, 1]]);
-        assert_eq!(
-            rings(&[&[1], &[2], &[1, 3], &[3]]),
-            vec![vec![1, 2], vec![3]]
-        );
+        assert_eq!(rings(&[&[1], &[2], &[1], &[3]]), vec![vec![1, 2], vec![3]]);
+        assert_eq!(rings(&[&[1], &[2], &[1, 3], &[3]]), vec![vec![1, 2]]);
+        assert_eq!(rings(&[&[0], &[2], &[1, 3], &[0]]), vec![vec![1, 2]]);
         assert_eq!(rings(&[&[1], &[2], &[]]), Vec::<Vec<usize>>::new());
         assert_eq!(rings(&[&[1], &[2], &[0]]), vec![vec![0, 1, 2]]);
     }
