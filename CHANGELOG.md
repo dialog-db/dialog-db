@@ -1334,6 +1334,42 @@ What this changes for you:
 Why: the colon is how the notation writes a keyword and no part of its name, and a
 page needs one text to match.
 
+### A rule that runs and cannot do what it says is told by `dialog.rule/warning`
+
+[#2333](https://github.com/dialog-db/dialog-db/pull/2333), for [#1228](https://github.com/dialog-db/dialog-db/issues/1228).
+
+The check refuses an `unless` asking for a value its relation's type does not
+have, `(unless (?n :n/int ?k)) (?k = 3.5)`. A peer's rule arrives already
+written, and a claim can be declared again under another type below a rule that
+stands. Such a rule runs, and nothing said so. Nor did anything of a rule whose `coalesce` falls
+back to its own source or to a blank, `({:source ?a :fallback ?a} coalesce ?b)`,
+which leaves out each row whose source has no value.
+
+What this changes for you:
+
+- New: `dialog.rule/warning`, one text for each such `unless` and `coalesce`, on
+  the rule's entity. Of an `unless` it begins with `mistyped`, and says the
+  relation, the value and the type it is none of, and not what the rule leaves
+  out. Of a `coalesce` it begins with `no-fallback`, and says the relation its
+  source is read from.
+- Where a declaration decides, it is one the primary holds. A claim declared in
+  a layer alone brings no warning and takes none away.
+- Such a rule is not set aside for it. It is under none of `dialog.rule/invalid`,
+  `dialog.rule/error` and `dialog.rule/quarantined`, and answers as before.
+- A subscription to `dialog.rule/dormant` follows a revocation and a new
+  declaration. It kept what it held until a rule changed, while a read asked
+  anew was right.
+- New in Rust: `AnalyzedRule::negated_constants`, `AnalyzedRule::empty_fallbacks` and
+  `rule::warning`.
+
+Why: a rule that runs and does not do what its author meant is worth a word, and
+no reason to stop anything.
+
+#### Compatibility and migration
+
+- Nothing is rewritten or stored. The rows are answered from the rules and the
+  declarations a branch holds, a peer's too.
+
 ### Breaking: a page lists the hyphenated attributes its custom elements take
 
 [#2117](https://github.com/dialog-db/dialog-db/pull/2117), for [#2101](https://github.com/dialog-db/dialog-db/issues/2101).
@@ -2029,6 +2065,45 @@ KiB before and takes 88.
 #### Compatibility and migration
 
 Nothing stored or synced changes, and an embedder runs nothing.
+
+### An `uninstall` takes out the rule it names, whatever is stored beside it, and no other
+
+[#2351](https://github.com/dialog-db/dialog-db/pull/2351), for [#2281](https://github.com/dialog-db/dialog-db/issues/2281).
+
+A peer can store under a rule's entity a body that is no rule of it: one that
+does not decode, say. It answers nothing and is reported under
+`dialog.rule/error`. `(uninstall rule:…)` took out the index a rule is found by
+and left such a body, so the report stayed, and it took a second `uninstall`.
+
+What this changes for you:
+
+- One `(uninstall rule:…)` takes such a body out, whatever index stands beside
+  it, and nothing is said of it after.
+- Where a sound rule is stored under the same entity, it is uninstalled with it,
+  and its own body stays. A body beside it that did not read, or that was
+  another rule's, used to keep it in force although the `uninstall` succeeded.
+- Where that body is a copy of another rule's, the other rule stays installed.
+  It used to lose its body and its index, so a peer's copy could take a rule out
+  that nobody uninstalled.
+- `Branch::upgrade_rules` installs no uninstalled rule again from a body the
+  `uninstall` could not find. 0.5.0 leaves such a body where it stored two rules
+  that differ only in a layer and one of them was retracted. It is withdrawn, and
+  listed in the new `RulesUpgraded::uninstalled`.
+- A rule stored under two entities that earlier releases gave it is taken out at
+  the one named, and stays at the other. It went from both, as did any rule whose
+  body stood there. Upgraded first, it has one entity.
+- The refusal of a rule that types a relation on a cycle a second way says to
+  `uninstall` the rule in its way. It said to retract it, which is refused.
+
+Why: what a report says to do has to end the report, and an `uninstall` has to
+end the rule it names and no other.
+
+#### Compatibility and migration
+
+- Nothing stored or synced changes. A rule taken out by `Transaction::retract`
+  of the rule leaves no body to say so, so `upgrade_rules` installs it again from
+  a body 0.5.0 left without an index, as before. One taken out by `uninstall`
+  stays out.
 
 ### Breaking: a form with a backtick is a value, and a form is kept as a list
 
@@ -3788,6 +3863,71 @@ leaves its meaning open.
   refused when it is submitted again: write it with numbers, and retract the
   stored one. Nothing reports such a rule yet, one a peer wrote included.
 
+### Breaking: a row left out because its value would be too large or too deep is reported
+
+[#1994](https://github.com/dialog-db/dialog-db/pull/1994), for
+[#1746](https://github.com/dialog-db/dialog-db/issues/1746).
+
+A text or a composite that a rule or a query makes is of no more than 32 MiB,
+and nests no more than 128 composites deep. The row that would hold a larger or
+deeper one is left out. Nothing said so, and a missing row looked like one that
+nothing derives. Now the report of the read says it: which rule would have made
+the value, or that the query itself would have, and which of the two limits it
+met.
+
+What this changes for you:
+
+- `Report::entries` has `Entry::RowsLeftOut { rule, limit }`, once for each rule
+  and limit however many rows are missing. `rule` is `None` where the query's
+  own premises or fold would have made the value. It names neither the value
+  nor the thing it is of. A standing fold says it in the new
+  `FoldSubscription::leaves_out`.
+- Saying so costs a read nothing it waits for. Whether every other premise takes
+  the row is asked of what the replica holds, once the last row is given, and
+  what it does not hold is not reported.
+- A subscription says it too, and no poll evaluates anything whole for it. A
+  rule is reported until each thing it left a row out of has been derived again
+  without it. Where a poll cannot tell which thing that is (a rule read through
+  another thing, a group, a cycle, a rule that writes about several things, or
+  more than 256 of them), it is reported until the query is next evaluated
+  whole. **Do not take the report for live as the rows are**: a fact of a
+  premise that the query never came to ask, since it left the row out first,
+  wakes no poll, and the line comes, or goes, once the thing is derived again.
+- The notation warns of it beside the answer, as it does of a rule left out.
+- No read fails for it, a select no more than a subscription: the value may be a
+  peer's, and the other rows are answered. A rule or a query that gathers values
+  with `list` or `distinct` did fail, with `EvaluationError::Reduce`, where one
+  of them already nested 128 deep. Now the group that holds it is left out and
+  reported.
+- A commit does not fail for it either. A rule that fires in the commit, or a
+  rule it reads, and that would make such a value is reported under
+  `dialog.rule/set-aside` in `session:`, and in the report the commit is given
+  (`Transaction::reporting`). What else it derives lands.
+- A map, a list or a set that is past a limit as it is written, whatever its
+  variables are bound to, is refused where the rule or the query is made, with
+  `TypeError::Outgrown`. It was accepted, and answered nothing.
+- A program can ask what a read left out for a limit. A query cannot:
+  `dialog.rule/error` says what holds of a rule whatever is read, and this
+  depends on the facts a read meets.
+- `Reduce::fold` takes a `&mut LimitsMet`, which says which limits the groups
+  left out met, and so do `Fold::fold_groups` and `Fold::realize_group`. The
+  last gives `None` for a group left out. `Reduce::fold_rows` is called as
+  before and leaves such a group out without a word: `Reduce::fold_rows_met`
+  says which limits.
+  `Reduce::evaluate` is removed: use `fold`. An environment of your own that
+  evaluates queries implements `unmade::LeavesOut`.
+
+Why: a row that is missing without a word cannot be told from one that was never
+derived, and which peer's fact did it could not be found out.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten, and every rule keeps its identity.
+- A stored rule that writes a value past a limit whatever its variables are
+  bound to answered nothing. It no longer compiles, so it is quarantined and
+  reported under `dialog.rule/invalid`.
+- A replica on an older release reads what this one writes as before.
+
 ### A record whose only member is `:of` is stored as that record
 
 [#1916](https://github.com/dialog-db/dialog-db/pull/1916), for [#1865](https://github.com/dialog-db/dialog-db/issues/1865).
@@ -4907,7 +5047,8 @@ not in the next.
 #### Compatibility and migration
 
 - Nothing is rewritten. A rule already stored, or a peer's, is kept and runs as
-  before. Nothing reports it yet
+  before. `dialog.rule/warning` names one whose `unless` asks for a value
+  of another type
   ([#1228](https://github.com/dialog-db/dialog-db/issues/1228)).
 
 ### A write reads the nodes its buffered writes go to together
@@ -10753,8 +10894,8 @@ What this changes for you:
   `text/upper-case` or `text/lower-case`, out of more than 32 MiB, on a cycle or
   not. What is written or read is not made, and may be larger.
 - If a rule of yours outside any cycle makes such a value, or a query does, the
-  row that would hold it is missing from the answer: there is no error, and
-  `dialog.rule/error` does not name the rule yet
+  row that would hold it is missing from the answer. There is no error, and the
+  report of the read names the rule
   ([#1746](https://github.com/dialog-db/dialog-db/issues/1746)). The rule's other
   rows answer. A photo that a rule puts into a map counts, so store what is that
   large as a fact and join it where it is read.
