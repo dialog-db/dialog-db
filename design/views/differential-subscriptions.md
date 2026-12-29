@@ -144,11 +144,11 @@ a keyed collection of its own, and beside them its tags.
   (?g :tag/card ?c)   (?g :tag/text ?gt))
 ```
 
-`[... (distinct V)]` and `[... {?k V}]` are repeats: `V` is the row. Its rows
-are told apart by their entity, `?l`, `?c`, `?i`, `?g`, which determines
-what each shows, and the items, a keyed spread, stand in the order of
-their key `?k` in the card's collection; the others, sets, in the order
-of their entities (§3.1, §3.11). This one has four
+`[... (distinct V)]` and `[... {?k V}]` are repeats: `V` is the row. The rows
+of a set are told apart by what they show, `?ln`, `?ct`, `?gt`, and stand
+in the order of that. The items, a keyed spread, are told apart by their
+entity `?i`, which determines what each shows, and stand in the order of
+their key `?k` in the card's collection (§3.1, §3.11). This one has four
 levels under the board: lists, cards, and under each card two sibling
 repeats, items and tags. A repeat's row is a value: written as a
 record, `{?k {:text ?it :done ?id}}`, it keeps its fields in the order
@@ -162,21 +162,42 @@ the rows above it to what it shows (#1362, #1393). Neither the order of the
 premises nor how far one thing is from another plays a part. Four sentences
 say which rows there are:
 
-1. **What tells rows apart is what they show.** A set has one row for each
-   thing it shows, and a list inside the row holds everything that belongs to
-   that thing within the page and the rows around it. Over `(?p :p/has* ?s)
+1. **What tells rows apart is what they show.** A set, `... (distinct ROW)`,
+   has each row once, as `(distinct ?x)` has each value once: two that show
+   the same are one (the maintainer, 2026-12-28, #2306: "it must be a set not
+   list", and in pages too). What a row shows is what it writes outside the
+   lists inside it, what a handler sends and what an element shows that may be
+   left out with it. An element that is left out shows nothing, and tells
+   nothing: in `[:li ?n (option [:em ?o ?p])]` a `?p` with no `?o` is not seen,
+   so the row is told by `?p` as it is seen, which is nothing without `?o`
+   (`view/shape/seen.rs`). A list inside the row holds everything that belongs to
+   what the row shows, within the page and the rows around it. Over `(?p :p/has* ?s)
    (?s :s/has* ?m) (?m :m/by ?w) (?w :w/name ?n)`, in `... (distinct [:li ?n ...
    (distinct [:p ?m])])`, an author stands once, with their messages of every
    section.
    The subject's variables are the root's. What a row shows that a row above
-   it shows is the one above's. A text or a number stands for what holds it,
-   `?m` for the `?x` of `(?m :m/text ?x)`, and an entry's key for whose entry
-   it is; so two things of one name are two rows. What a formula or `=`
-   gives stands for what holds that which it is given. Where a list inside
-   the row shows the holder, the row is one of the text: `... (distinct [:p ?t ...
-   (distinct [:li ?a])])` over `(?a :a/tag ?t)` groups the things under each tag. A
-   keyed spread's rows are told apart by its key too, whether or not the row
-   writes it.
+   it shows is the one above's. So over `(?m :m/text ?x)` the row `[:li ?x]`
+   stands once for each text, however many messages have it, and it goes with
+   the last of them. A row that shows the message too, or sends it from a
+   button, is one of the message, whose text changes in place. A row with a
+   list inside is a group: `... (distinct [:p ?t ... (distinct [:li ?a])])` over
+   `(?a :a/tag ?t)` has the things under each tag, and two shops of one name
+   are one row with what either sells.
+   A row that places **another rule's value** with a list or a count in it,
+   `... (distinct ?r)`, shows that value whole: two shops of one name that
+   sell other things are two rows, each with its own. What is no page is
+   answered so by the rule it is stored as, in every program. A page puts the
+   other view's text in place and never has the value whole, so there the row
+   is one of what that view is drawn for. Two that are alike to the last item
+   are then drawn twice, which is a limit of pages, not the rule
+   (#2332).
+   A **keyed** spread, `... {?k ROW}`, is no set. There a text or a number
+   stands for what holds it, `?m` for the `?x`, an entry's key for whose entry
+   it is, and what a formula or `=` gives for what holds that which it is
+   given, so two things of one name are two rows. Its rows are told apart by
+   its key too, whether or not the row writes it.
+   What holds a value decides in both which premises a row reads (2 to 4):
+   that it tells no two rows of a set apart changes nothing there.
 2. **A list's rows follow from the premises, the page and the lists around
    it, and what is written inside its own row.** A row reads every premise on
    a way between two things it shows, or from one of them to the rows above,
@@ -304,9 +325,9 @@ Examples, each a test:
 
 - Example (i) is kept: `?ln` brings `?l`, which holds it, and `?ct` brings
   `?c`; `(?c :card/items {?k ?i})` is on the way from a card to its items,
-  and is read by them. The lists' rows are told apart by `?l` and the items' by
-  `?i`, and two items and two tags of one card are two rows each, never
-  their product (`tests/conformance.rs`,
+  and is read by them. The lists' rows are told apart by their name and those
+  of the items, a keyed spread, by `?i`, and two items and two tags of one
+  card are two rows each, never their product (`tests/conformance.rs`,
   `it_keeps_a_structure_four_levels_deep_as_its_rule_means_it` and
   `it_keeps_a_structure_of_records_as_its_rule_means_it`).
 - A repeat joined on a variable the root reads and does not show is
@@ -516,7 +537,8 @@ their own order uses a keyed collection"). Built: a repeat written
 `ShapeError::Malformed`, and the no-key warning is gone with `key:`.
 
 The smallest example is `... (distinct [:li ?title])` over `(?t :todo/title
-?title)`. The row variables are `?t` and `?title`.
+?title)`. The row variable is `?title`. In `... {?title [:li ?title]}` and in
+`... (distinct [:li {:id ?t} ?title])` they are `?t` and `?title`.
 
 **Identity is natural, never written.** A part's own variables are those
 `assign` gives it (never a variable of a part above it, which is fixed by
@@ -539,22 +561,22 @@ Toggling a grocery item is then a `set` of its row's `done`, since the
 grocery list declares `:grocery/item` one a subject.
 
 A row's **identity is its own variables that are not determined**, in
-the order the row shows them, entities first, then what only holds what it
-shows. So over `(?t :todo/title
-?title)` the identity is `?t`, and a rename is a `set` in place; over
-`(?c :card/tag* ?tag)` it is `?c ?tag`, one row per value; over a join
+the order the row shows them, entities first, then, in a keyed spread, what
+only holds what it shows. So over `(?t :todo/title ?title)` the identity of a
+row that shows `?t` is `?t`, and a rename is a `set` in place. The identity of
+a set's row that shows the title alone is `?title`, and a rename takes that row
+away, if no other thing has the title, and puts another in its place. Over
+`(?c :card/tag* ?tag)` a row that shows both is one of `?c ?tag`; over a join
 `(?m :membership/user ?u) (?m :membership/group ?g)` read from `?g`
 fixed, it is `?m` (the user is fixed by the membership). Nothing is
 annotated.
 
-**A set draws each item once** (#1362). A variable that only led to the item
-is no part of its identity: over `(?p :p/tag* ?t) (?i :i/tag* ?t) (?i
-:i/name ?x)`, a row that shows `?x` is one of `?i`, however many tags `?i`
-shares with `?p`. The entity decides, and not the text: two entities of one
-name are two rows. A value that is no entity has no identity of its own, and
-is told apart by what holds it: over `(?c :card/tag* ?tag)` the row that
-shows `?tag` stays `?c ?tag`. The count of a set, `(count ?i)`, is of those
-rows.
+**A set draws each row once** (#1362, #2306). A variable that only led to what
+the row shows is no part of its identity: over `(?p :p/tag* ?t) (?i :i/tag*
+?t) (?i :i/name ?x)`, a row that shows `?i` stands once, however many tags `?i`
+shares with `?p`, and one that shows only `?x` stands once for each name,
+however many things have it. `(count ?x)` beside such a list is how many rows it
+has, and `(count ?i)` how many things.
 
 The root is one per subject: its identity is the subject. A root hole
 that is not determined by the subject, a cardinality-many value shown
@@ -584,8 +606,12 @@ the row's first identity variable, decides:
   and a write of it alone is a `move` (a reorderable set,
   `design/notation-integration.md` §3, "Lists and reorderable sets",
   the maintainer, 2026-12-13);
-- anything else: rows stand in the order of their identity's values,
-  deterministically.
+- anything else, a set's rows with it: rows stand in the order of their
+  identity's values, which for a set is of what they show: names from A to Z
+  by their letters' codes, numbers by how great they are, and a row that shows
+  its entity by the entity. It is the order `(distinct ?x)` keeps its values
+  in, and depends on nothing else, neither who wrote first nor on which
+  device (#2306). A row that lacks a value stands before one that has it.
 
 Where a level's rows are introduced through two keyed or positional
 collections (each a candidate for the row's order), the shape is refused
@@ -867,14 +893,14 @@ rows.
 | Spelling | Rows | Order | A key or position change alone |
 |---|---|---|---|
 | `[:ul ... {?at [:li ?name]}]` | one per match of the row's part | the key `?at` of the entry of the keyed collection or positional relation that introduces the row, or a value the row reads (§3.1), then identity | a `move` of the same row |
-| `[:ul ... (distinct [:li ?name])]` | one per match, a set | the rows' identity: a set has no order its author gives | nothing: the key is no part of the row |
+| `[:ul ... (distinct [:li ?name])]` | one for each thing the row shows, a set: two equal rows are one | what the rows show (§3.1): a set has no order its author gives | nothing: the key is no part of the row |
 | `{:items [... {?k {:text ?t}}]}`, `{:items [... (distinct {:text ?t})]}` | a field whose value is a spread alone holds its rows as a vector | as above | as above |
 
 The semantics every spelling holds:
 
 - **Identity is natural**, as §3.1 says: a row is told apart by the
-  variables of its part that nothing above it determines, never by its
-  key. The entry's key is left out of identity for a set too, so a
+  variables of its part that nothing above it determines, in a set by those it
+  shows, never by its key. The entry's key is left out of identity for a set too, so a
   member under two keys is one row.
 - **An ordered bag.** For a position key, several rows at one position
   all stand, in the order of their identity; none overrides another. A

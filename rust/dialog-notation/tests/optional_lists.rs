@@ -296,9 +296,9 @@ const LISTS: &[Case] = &[
         rule: "(rule (deduce (?l :list/all [... (distinct [?name %note])])) ROWS)",
         select: LIST,
         answers: [
-            &[r#"(l:1 :list/all [["Milk" "oat"] ["Eggs"]])"#],
-            &[r#"(l:1 :list/all [["Milk" "oat"] ["Eggs" "free range"]])"#],
-            &[r#"(l:1 :list/all [["Milk"] ["Eggs"]])"#],
+            &[r#"(l:1 :list/all [["Eggs"] ["Milk" "oat"]])"#],
+            &[r#"(l:1 :list/all [["Eggs" "free range"] ["Milk" "oat"]])"#],
+            &[r#"(l:1 :list/all [["Eggs"] ["Milk"]])"#],
         ],
     },
     Case {
@@ -314,9 +314,9 @@ const LISTS: &[Case] = &[
         rule: "(rule (deduce (?l :list/all {:all [... (distinct [?name %note])] :name ?t})) ROWS)",
         select: LIST,
         answers: [
-            &[r#"(l:1 :list/all {:all [["Milk" "oat"] ["Eggs"]] :name "Groceries"})"#],
-            &[r#"(l:1 :list/all {:all [["Milk" "oat"] ["Eggs" "free range"]] :name "Groceries"})"#],
-            &[r#"(l:1 :list/all {:all [["Milk"] ["Eggs"]] :name "Groceries"})"#],
+            &[r#"(l:1 :list/all {:all [["Eggs"] ["Milk" "oat"]] :name "Groceries"})"#],
+            &[r#"(l:1 :list/all {:all [["Eggs" "free range"] ["Milk" "oat"]] :name "Groceries"})"#],
+            &[r#"(l:1 :list/all {:all [["Eggs"] ["Milk"]] :name "Groceries"})"#],
         ],
     },
     // What holds the list that ends stands.
@@ -324,18 +324,18 @@ const LISTS: &[Case] = &[
         rule: "(rule (deduce (?l :list/all [... (distinct [?name [%note]])])) ROWS)",
         select: LIST,
         answers: [
-            &[r#"(l:1 :list/all [["Milk" ["oat"]] ["Eggs" []]])"#],
-            &[r#"(l:1 :list/all [["Milk" ["oat"]] ["Eggs" ["free range"]]])"#],
-            &[r#"(l:1 :list/all [["Milk" []] ["Eggs" []]])"#],
+            &[r#"(l:1 :list/all [["Eggs" []] ["Milk" ["oat"]]])"#],
+            &[r#"(l:1 :list/all [["Eggs" ["free range"]] ["Milk" ["oat"]]])"#],
+            &[r#"(l:1 :list/all [["Eggs" []] ["Milk" []]])"#],
         ],
     },
     Case {
         rule: "(rule (deduce (?l :list/all [... (distinct [?name {:note %note}])])) ROWS)",
         select: LIST,
         answers: [
-            &[r#"(l:1 :list/all [["Milk" {:note "oat"}] ["Eggs" {}]])"#],
-            &[r#"(l:1 :list/all [["Milk" {:note "oat"}] ["Eggs" {:note "free range"}]])"#],
-            &[r#"(l:1 :list/all [["Milk" {}] ["Eggs" {}]])"#],
+            &[r#"(l:1 :list/all [["Eggs" {}] ["Milk" {:note "oat"}]])"#],
+            &[r#"(l:1 :list/all [["Eggs" {:note "free range"}] ["Milk" {:note "oat"}]])"#],
+            &[r#"(l:1 :list/all [["Eggs" {}] ["Milk" {}]])"#],
         ],
     },
     // A list of rows inside a list is one part of it.
