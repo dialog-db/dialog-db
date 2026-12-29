@@ -249,7 +249,12 @@ async fn costs_together(
         // A query that has ended is counted no more, or the next recursion of
         // the session would read as if it were beside one.
         let queue = Provider::<dialog_corpus::Speculation>::execute(&session, ()).await;
-        assert!(queue.evaluate().is_alone(), "{texts:?} is still under way");
+        assert!(
+            queue
+                .evaluate(&dialog_repository::Asker::default())
+                .is_alone(),
+            "{texts:?} is still under way"
+        );
         let trips = told.iter().map(|(trips, _)| *trips).collect();
         let forms = || told.iter().flat_map(|(_, answers)| &answers.forms);
         let failed = forms().filter(|form| form.answered.is_err());

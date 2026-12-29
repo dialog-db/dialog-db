@@ -938,6 +938,10 @@ impl<'a, Q: Application> SelectQuery<'a, Q> {
                 // Held until the body ends, by its last row or an error:
                 // then the report is done.
                 let _finishing = finishing;
+                // Under way from here on, though its rows are driven later: a
+                // recursion that begins meanwhile is not alone.
+                let queue = Provider::<Speculation>::execute(env, ()).await;
+                let evaluating = queue.evaluate(&asker);
                 let operator = Identify
                     .perform(env)
                     .await
@@ -970,9 +974,8 @@ impl<'a, Q: Application> SelectQuery<'a, Q> {
                 // execute while this stream is polled, borrowing this same
                 // env and ending with the stream. See
                 // `crate::repository::fetch`.
-                let queue = Provider::<Speculation>::execute(env, ()).await;
                 let ahead = query_env.ahead();
-                ahead.asked_by(asker);
+                ahead.evaluate(evaluating);
                 let driven = Driven::new(results, sources, env, queue, ahead);
                 for await result in driven {
                     yield result?;
@@ -1133,12 +1136,9 @@ pub(crate) struct Ahead {
     /// The env's own queue, once the query's rows are driven: nothing is
     /// taken before, as nobody would fetch it.
     ambient: OnceLock<Arc<PreloadQueue>>,
-    /// The query, counted among those under way in the env from when its rows
-    /// are driven until it ends.
+    /// The query, counted among those under way in the env from when it begins,
+    /// or its rows are driven where nothing said so before, until it ends.
     evaluating: OnceLock<Evaluating>,
-    /// Who asks the query: one of its own unless it was told
-    /// ([`SelectQuery::asked_by`]).
-    asker: OnceLock<Asker>,
     /// How many blocks the env had fetched when the query began.
     began: OnceLock<u64>,
     /// The lookups of rows the query holds, and of the blocks its rules lie
@@ -1166,14 +1166,14 @@ impl Ahead {
     /// Say that the query's rows are driven, beside the hints of `ambient`.
     pub(crate) fn drive(&self, ambient: Arc<PreloadQueue>) {
         self.began.get_or_init(|| ambient.fetched());
-        let asker = self.asker.get_or_init(Asker::default);
-        self.evaluating.get_or_init(|| ambient.evaluate(asker));
+        self.evaluating
+            .get_or_init(|| ambient.evaluate(&Asker::default()));
         let _ = self.ambient.set(ambient);
     }
 
-    /// Say, before the query's rows are driven, who asks for them.
-    fn asked_by(&self, asker: Asker) {
-        let _ = self.asker.set(asker);
+    /// Say, before the query's rows are driven, that it is under way already.
+    fn evaluate(&self, evaluating: Evaluating) {
+        let _ = self.evaluating.set(evaluating);
     }
 
     /// Whether the query's rows are driven and no query of another asker, commit,
