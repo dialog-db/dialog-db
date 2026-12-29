@@ -265,15 +265,11 @@ where
                     false => 0,
                 };
                 let others = others.saturating_sub(self.held.rows);
-                let hold = match self.guesses {
+                self.says(self.window.len()).await;
+                match self.guesses {
                     true => self.rows.unwrap_or(PROBE_LOOKAHEAD),
                     false => held_ahead(self.taken, others, self.rows),
-                };
-                if self.counted {
-                    let reached = self.window.len() + 1;
-                    self.held.hold(hold.min(reached.max(FIRST))).await;
                 }
-                hold
             }
             Some(_) => PROBE_LOOKAHEAD - 1,
         };
@@ -307,6 +303,13 @@ where
         })
     }
 
+    /// Say that `rows` are held, where those of this premise count.
+    async fn says(&mut self, rows: usize) {
+        if self.counted {
+            self.held.hold(rows).await;
+        }
+    }
+
     /// Whether another row is to be buffered.
     fn looks_ahead(&self) -> bool {
         self.offered.is_some() && self.ended.is_none() && self.window.len() < self.hold
@@ -326,21 +329,17 @@ where
         while let Some(likelihood) = self.offered
             && self.looks_ahead()
         {
-            // Said before the row is taken, and no sooner: a premise that is
-            // to hold many and finds few at hand would else keep the ones it
-            // takes them from from looking further ahead (see [`held_ahead`]).
-            let reached = self.window.len() + 1;
-            if self.counted && likelihood == Likelihood::Needed && reached > self.held.rows {
-                self.held.hold(reached).await;
+            // Said before the row is taken, since the premise it is taken from
+            // goes by it, and no sooner: one that says it holds rows it has
+            // not found keeps the others from looking further ahead.
+            if likelihood == Likelihood::Needed {
+                self.says(self.window.len() + 1).await;
             }
             let candidate = match self.selection.next().await {
                 Some(Ok(candidate)) => candidate,
-                Some(Err(error)) => {
-                    self.ended = Some(Err(error));
-                    return;
-                }
-                None => {
-                    self.ended = Some(Ok(()));
+                ended => {
+                    self.ended = Some(ended.map_or(Ok(()), |row| row.map(|_| ())));
+                    self.says(self.window.len()).await;
                     return;
                 }
             };

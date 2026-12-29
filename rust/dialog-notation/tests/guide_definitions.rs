@@ -16,10 +16,10 @@ mod session;
 use session::Notebook;
 
 const CLAIMS: &str = "\
-(claim (:grocery/name text) :demo.grocery/name)
-(claim (:grocery/quantity (option natural)) :demo.grocery/quantity)
-(claim (:grocery/note text) :demo.grocery/note)
-(claim (:grocery/order {:item entity :note (option text)}) :demo.grocery/order)";
+(concept :grocery/name :the demo.grocery/name :as text)
+(concept :grocery/quantity :the demo.grocery/quantity :as (option natural))
+(concept :grocery/note :the demo.grocery/note :as text)
+(concept :grocery/order :the demo.grocery/order :as {:item entity :note (option text)})";
 
 /// Oat milk has a quantity and eggs have none.
 const LIST: &str = r#"
@@ -100,10 +100,42 @@ async fn it_refuses_what_the_section_says_is_refused() -> Result<()> {
     let alone = "(select (?item :grocery/quantity (option ?n)))";
     let error = refusal(&mut notebook, alone).await?;
     assert!(matches!(error, Error::OnlyOptional(..)), "{error:?}");
-    let written = "(effect (_ :grocery/order! {:item ?item :note (option ?note)}) @name :demo/note \
+    let written = "(rule (_ :grocery/order! {:item ?item :note (option ?note)}) @name :demo/note \
                    (assert (?item :grocery/note (option ?note))))";
     let error = refusal(&mut notebook, written).await?;
     assert!(matches!(error, Error::WritesOptional(..)), "{error:?}");
+    Ok(())
+}
+
+/// The rule of the section sends its command for the eggs too, which have no
+/// quantity, and is refused with a plain `?n` in it.
+#[dialog_common::test]
+async fn it_sends_a_command_that_says_what_may_be_missing() -> Result<()> {
+    let mut notebook = grocery().await?;
+    notebook
+        .submit(
+            "(concept :grocery/print :the demo.grocery/print \
+             :as {:name text :quantity (option natural)})
+             (concept :grocery/printed :the demo.grocery/printed :as text)
+             (rule (_ :grocery/print! {:name ?name :quantity (option ?n)})
+               (?item :grocery/name ?name) (assert (?item :grocery/printed ?name)))",
+        )
+        .await?;
+    let rule = "(rule (_ :grocery/order! {:item ?item})
+  (?item :grocery/name ?name :grocery/quantity (option ?n))
+  (assert (:grocery/print! {:name ?name :quantity (option ?n)})))";
+    let plain = rule.replace(":quantity (option ?n)}", ":quantity ?n}");
+    let error = refusal(&mut notebook, &plain).await?;
+    assert!(matches!(error, Error::WritesUnmarked(_)), "{error:?}");
+    notebook.submit(rule).await?;
+    notebook.submit("(:grocery/order! {:item item:2})").await?;
+    assert_eq!(
+        notebook
+            .submit("(select (?item :grocery/printed ?name))")
+            .await?
+            .0,
+        [r#"(item:2 :grocery/printed "Eggs")"#]
+    );
     Ok(())
 }
 
@@ -112,12 +144,12 @@ async fn it_refuses_what_the_section_says_is_refused() -> Result<()> {
 #[dialog_common::test]
 async fn it_keeps_both_rules_for_one_form_and_warns() -> Result<()> {
     let greeting = r#"
-(claim (:app/greeting text) :demo.app/greeting)
-(concept (?form :syntax-expansion* `(assert (?who :app/greeting ?text)))
+(concept :app/greeting :the demo.app/greeting :as text)
+(rule (deduce (?form :syntax-expansion* `(assert (?who :app/greeting ?text))))
   (?form :syntax-form `(app/greet ?who ?text)))"#;
     let greeted = r#"
-(claim (:app/greeted text) :demo.app/greeted)
-(concept (?form :syntax-expansion* `(assert (?who :app/greeted ?text)))
+(concept :app/greeted :the demo.app/greeted :as text)
+(rule (deduce (?form :syntax-expansion* `(assert (?who :app/greeted ?text))))
   (?form :syntax-form `(app/greet ?who ?text)))"#;
     let form = r#"(app/greet person:ada "Hello")"#;
     let expanded = driven::expanded(&[greeting, greeted], form).await??;

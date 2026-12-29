@@ -158,13 +158,6 @@ where
             return (way, found);
         }
     }
-    let (within, whole) = match &relation {
-        Some(relation) => join(measure(&range, 0), measure(relation, NODES)).await,
-        None => (measure(&range, 0).await, None),
-    };
-    let Some(within) = within else {
-        return (Way::LOCAL, found);
-    };
     let ahead = async |selector: &Selector<Constrained>| {
         let request = PreloadRequest {
             selector: selector.clone(),
@@ -172,9 +165,52 @@ where
         };
         Provider::<Preload>::execute(env, request).await;
     };
+    let (within, whole) = match &relation {
+        Some(relation) => {
+            let within = async {
+                let within = measure(&range, 0).await;
+                // It is read whichever way is chosen, and may show in this
+                // round trip that there is nothing to choose for.
+                if within.is_some_and(|within| within.within == 0) {
+                    ahead(&range).await;
+                }
+                within
+            };
+            join(within, measure(relation, NODES)).await
+        }
+        None => (measure(&range, 0).await, None),
+    };
+    let Some(within) = within else {
+        return (Way::LOCAL, found);
+    };
+    let held = match &relation {
+        Some(relation) if whole.is_some() => {
+            Provider::<AtHand>::execute(env, relation.clone()).await
+        }
+        _ => false,
+    };
+    let mut at_hand = false;
+    // Rows that came with the index, fewer than the relation has leaves, are
+    // one round trip from their cells, as the relation is from here, and touch
+    // fewer leaves than it. With no row there is nothing left to read.
+    if let Some(whole) = whole
+        && !held
+        && within.within == 0
+        && let Some(rows) = rows.take()
+    {
+        let (few, first, rows) = few(rows(), whole.leaves).await;
+        if few.is_some() {
+            let way = Way::Range {
+                rows: few,
+                beside: true,
+                rest: false,
+            };
+            return (way, Some(rows));
+        }
+        (at_hand, found) = (first, Some(rows));
+    }
     if let (Some(whole), Some(relation)) = (whole, relation)
-        && (whole.leaves <= within.leaves.saturating_mul(SHARE).max(FEW)
-            || Provider::<AtHand>::execute(env, relation.clone()).await)
+        && (whole.leaves <= within.leaves.saturating_mul(SHARE).max(FEW) || held)
     {
         // Every leaf of it is read, and the index over them is held: they
         // are asked for together, and not each once the one before it is
@@ -184,11 +220,8 @@ where
             ahead(&relation).await;
         }
         // A few rows are not worth the relation once it is held. Their own
-        // leaves come beside its own, in the same round trip, and the next
-        // read finds the rows by them.
-        if within.within == 0 {
-            ahead(&range).await;
-        }
+        // leaves were asked for with the index, and the next read finds the
+        // rows by them.
         return (Way::Whole { rest }, None);
     }
     let rest = within.leaves > FEW;
@@ -196,7 +229,6 @@ where
     // range hold more than are asked for at once. Where the first rows are at
     // hand they are not kept waiting for the others to be counted: their cells
     // are looked up while the other leaves are fetched.
-    let mut at_hand = false;
     if !rest && within.leaves > 1 {
         ahead(&range).await;
         if let Some(rows) = rows.take() {
@@ -217,6 +249,25 @@ where
         rest,
     };
     (way, found)
+}
+
+/// How many `rows` there are, where all are there without waiting for one and
+/// they are fewer than `most`, whether the first is, and the rows whole.
+async fn few(mut rows: Rows<'_>, most: u64) -> (Option<usize>, bool, Rows<'_>) {
+    let mut read = Vec::new();
+    let mut few = None;
+    while (read.len() as u64) < most {
+        match poll_fn(|context| Poll::Ready(rows.poll_next_unpin(context))).await {
+            Poll::Pending => break,
+            Poll::Ready(None) => {
+                few = Some(read.len());
+                break;
+            }
+            Poll::Ready(Some(row)) => read.push(row),
+        }
+    }
+    let first = few.is_some() || !read.is_empty();
+    (few, first, Box::pin(stream::iter(read).chain(rows)))
 }
 
 /// Whether the first of `rows` is there without waiting for it, and the rows

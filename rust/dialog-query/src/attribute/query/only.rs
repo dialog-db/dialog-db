@@ -774,6 +774,14 @@ impl AttributeQueryOnly {
         self.query.is_ranged()
     }
 
+    /// This query with `is` for the value it reads.
+    pub(crate) fn with_value(self, is: Term<Any>) -> Self {
+        Self {
+            query: self.query.with_value(is),
+            ranking: self.ranking,
+        }
+    }
+
     /// Return a copy with the `is` term's type narrowed to `kind`.
     /// See [`AttributeQueryAll::with_type`].
     pub(crate) fn with_type(self, kind: Kind) -> Self {
@@ -1178,6 +1186,10 @@ impl Application for AttributeQueryOnly {
 
     fn bindings(&self, claim: &Claim) -> Option<Match> {
         self.query.bindings(claim)
+    }
+
+    fn binds(&self) -> Option<Vec<&str>> {
+        self.query.binds()
     }
 }
 

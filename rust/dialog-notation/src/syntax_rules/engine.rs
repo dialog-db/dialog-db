@@ -36,7 +36,7 @@ use crate::pattern::{Binding, Bindings, Order, bounded, fill_in, optional, rest_
 use crate::phase;
 use crate::phase::claim::APPROVED;
 use crate::phase::expand::{DEEPEST, FORM_WORK, GROWTH, SPARE, STEPS, several};
-use crate::primitive::{FOLDS, LIST, QUASIQUOTE, QUOTE};
+use crate::primitive::{FOLDS, QUASIQUOTE, QUOTE, listed};
 use crate::store::LeftOut;
 use crate::syntax::{Parameters, Syntax, numbered, tagged};
 use crate::{Analyzer, Error, Path, Segment, Step, data, select};
@@ -47,7 +47,7 @@ const SEGMENT: usize = 6;
 
 /// What to do about two rules that conclude different things of a form,
 /// where one of them is to stand.
-const ADVICE: &str = "retract one of the rules, rename the operator one of them takes, or \
+const ADVICE: &str = "uninstall one of the rules, rename the operator one of them takes, or \
                       have one leave this shape to the other with an `unless`";
 
 /// The most rules one written form may come to by premises that mean either
@@ -68,7 +68,7 @@ pub struct Rules {
     eval: Eval,
     /// The attributes a form is kept under where the engine evaluates
     /// the rules whole ([`Eval::Engine`]): the word it applies, the
-    /// value it is, and each name of its named parts.
+    /// value it is, and each name of its fields.
     form: [AttributeDescriptor; 7],
     /// Whether a rule reads the keyword pairs of a form one at a time, and
     /// whether one reads the keys of its maps: neither is kept where none
@@ -182,8 +182,6 @@ struct Written {
 struct Laid {
     /// The words a lowered rule needs.
     needed: HashMap<usize, Vec<String>>,
-    /// A lowered rule as its core form.
-    cores: HashMap<usize, String>,
     /// The rule about syntax a lowered rule is of, by its place among
     /// the rules read.
     owners: HashMap<usize, usize>,
@@ -213,12 +211,11 @@ impl Laid {
         &mut self,
         index: usize,
         rule: &Lowered,
-        prelude: &phase::Words,
         (eval, said, later): (Eval, &str, bool),
         submitted: &mut Vec<(String, Cow<'a, str>)>,
     ) -> Result<(), Error> {
         for (form, needs) in rule.rules.iter().zip(&rule.needs) {
-            let text = form.to_string();
+            let text = written(form);
             let what = match &rule.name {
                 Some(name) => format!("the rule {name}, which is the rule `{text}`,"),
                 None => format!(
@@ -246,19 +243,24 @@ impl Laid {
                     self.later.insert(at);
                 }
             }
-            let (form, text) = match &copy {
-                Some(copy) => (copy, copy.to_string()),
-                None => (form, text),
-            };
-            if let Ok(steps) = prelude.steps(form)
-                && let Some(last) = steps.last()
-            {
-                self.cores.insert(at, last.form.to_string());
-            }
+            let text = copy.as_ref().map_or(text, written);
             submitted.push((text, what.into()));
         }
         Ok(())
     }
+}
+
+/// `rule`, a lowered rule, which is held head first, as the text of the
+/// `deduce` of a map it is.
+fn written(rule: &Syntax) -> String {
+    match rule
+        .operand()
+        .and_then(|operand| operand.items.split_first())
+    {
+        Some((head, premises)) => phase::expand::word::deduce::concluding(head, premises),
+        None => rule.clone(),
+    }
+    .to_string()
 }
 
 /// `submitted` checked and compiled as any rule is, each text with what
@@ -281,7 +283,6 @@ fn compile(
     submitted: &[(String, Cow<'_, str>)],
     laid: &Laid,
 ) -> Result<Vec<(usize, DeductiveRule)>, Error> {
-    let cores = &laid.cores;
     // Each compiled rule with the text it was compiled of, by its place
     // in `submitted`.
     let mut rules: Vec<(usize, DeductiveRule)> = Vec::new();
@@ -294,15 +295,7 @@ fn compile(
             _ => 1,
         };
         origins.extend(std::iter::repeat_n(at, forms));
-        // A lowered rule is written head first, and the notation's own
-        // rule for `deduce` brings it to its core form each time a pass
-        // of the check asks what the form stands for. The document holds
-        // the core form that rule gives, which every pass takes as it
-        // is.
-        match cores.get(&at) {
-            Some(core) => whole.push_str(core),
-            None => whole.push_str(text),
-        }
+        whole.push_str(text);
         whole.push('\n');
     }
     let checked = check(analyzer, &whole);
@@ -466,6 +459,21 @@ fn together(
                 format!(
                     "they read what they conclude in a circle, and give the values of \
                      :{relation} different types there"
+                ),
+            )
+        }
+        // No rule about syntax asks this of a relation today: it takes no
+        // `:deduced`, and it gathers where an ordinary rule picks.
+        QuarantineReason::Unkept {
+            relation, asked, ..
+        } => {
+            let relation = relation.as_str();
+            let relation = relation.strip_prefix("on:").unwrap_or(relation);
+            (
+                vec![relation],
+                format!(
+                    "they conclude :{relation} in a circle, and one of them asks {asked}, which \
+                     no fact concluded in a circle keeps"
                 ),
             )
         }
@@ -954,7 +962,12 @@ impl Rules {
         let mut read = Vec::new();
         // The place of each rule among `forms`.
         let mut places = Vec::new();
-        for (place, tree) in forms.iter().enumerate() {
+        let each = |(place, tree)| {
+            let rules = crate::rule::each(tree).into_iter();
+            rules.map(move |rule| (place, rule))
+        };
+        for (place, tree) in forms.iter().enumerate().flat_map(each) {
+            let tree = &*tree;
             // The driver's own relations are the driver's to write and
             // to read: what it reads of them it trusts, the rule a copy
             // says among it.
@@ -962,14 +975,14 @@ impl Rules {
                 return Err(Error::Reserved(name));
             }
             match tree.applies() {
-                Some("claim") => claims.push(tree.to_string()),
+                Some("concept") => claims.push(tree.to_string()),
                 _ if lower::written_as_rule(tree) => {
                     read.push(lower::read(tree, &prelude)?);
                     places.push(place);
                 }
                 _ => {
                     return Err(Error::Refused(format!(
-                        "{tree} is neither a rule about syntax nor a claim of a relation one \
+                        "{tree} is neither a rule about syntax nor a concept of a relation one \
                          reads"
                     )));
                 }
@@ -1055,7 +1068,7 @@ impl Rules {
         // refusal of it calls it: the claims of the notation's relations,
         // the claims of what is kept of the forms that fit each pattern,
         // the claims the text writes, then the lowered rules.
-        const CLAIM: &str = "a claim of the rules about syntax";
+        const CLAIM: &str = "a concept of the rules about syntax";
         // The relation the rows of the origin are read by and the one
         // the later copies conclude are claimed only where a rule reads
         // the origin: a text with no such rule pays for neither.
@@ -1151,13 +1164,7 @@ impl Rules {
                 .reference()
                 .as_bytes()
                 .to_base58();
-            laid.submit(
-                index,
-                rule,
-                &prelude,
-                (eval, &name, later[index]),
-                &mut submitted,
-            )?;
+            laid.submit(index, rule, (eval, &name, later[index]), &mut submitted)?;
             said.entry(name).or_insert(index);
         }
 
@@ -1526,7 +1533,7 @@ impl Rules {
                 .map_err(|error| refused("a fact of a form", error))
         };
         if !fit::valid(form) {
-            form.value()?;
+            form.node()?;
         }
         let word = form.applies().unwrap_or_default();
         let mut with = self
@@ -1540,26 +1547,22 @@ impl Rules {
             let [operator, value, key, named, after, pairs, map_key] = &self.form;
             let (keywords, map_keys) = self.reads;
             with.push(resolved(operator, Value::String(word.to_string()))?);
-            with.push(resolved(value, form.value()?)?);
+            with.push(resolved(value, form.node()?)?);
             // The keyword pairs among its parts, read out once.
             if let Some((form, last, each)) = keyed(form) {
-                with.push(resolved(named, form.value()?)?);
-                with.push(resolved(after, last.value()?)?);
+                with.push(resolved(named, keywords_apart(&form)?)?);
+                with.push(resolved(after, last.node()?)?);
                 if keywords {
-                    with.push(resolved(pairs, each.value()?)?);
+                    with.push(resolved(pairs, each.node()?)?);
                 }
             }
             if map_keys {
                 for pair in lower::whole::map_keys(form) {
-                    with.push(resolved(map_key, pair.value()?)?);
+                    with.push(resolved(map_key, pair.node()?)?);
                 }
             }
-            for name in form
-                .operand()
-                .into_iter()
-                .flat_map(|operand| operand.terms.keys())
-            {
-                with.push(resolved(key, Value::String(name.clone()))?);
+            for name in lower::whole::fields(form) {
+                with.push(resolved(key, Value::String(name))?);
             }
             held.facts.push(ConceptStatement { this, with });
             if self.words.contains(word) && !held.forms.words.contains(word) {
@@ -1630,7 +1633,7 @@ impl Rules {
                                 way.get(name)
                             {
                                 for member in members {
-                                    parts.push(resolved(attribute, member.value()?)?);
+                                    parts.push(resolved(attribute, member.node()?)?);
                                 }
                             }
                             continue;
@@ -1688,7 +1691,7 @@ impl Rules {
                 }
                 let value = match value {
                     Some(value) => value,
-                    empty => empty.insert(part.value()?),
+                    empty => empty.insert(part.node()?),
                 };
                 with.push((attribute, value.clone()));
             }
@@ -1816,7 +1819,7 @@ impl Rules {
                 // A conclusion that cannot be read back is no row.
                 let concluded = match self.said_of(form, (*first, held), *kind, value) {
                     Ok(Said::Text(text) | Said::Coded(_, text)) => Value::String(text),
-                    Ok(Said::Form(made)) => match made.value() {
+                    Ok(Said::Form(made)) => match made.node() {
                         Ok(value) => value,
                         Err(_) => continue,
                     },
@@ -2295,6 +2298,14 @@ impl Rules {
                 false => (Cow::Borrowed(*form), Marked::default()),
             })
             .unzip();
+        // The matcher reads a struct as the one part it is.
+        let plain: Vec<Cow<'_, Syntax>> = match self.eval {
+            Eval::Engine => plain,
+            Eval::Inverted => plain
+                .into_iter()
+                .map(|form| Cow::Owned(form.structured()))
+                .collect(),
+        };
         let plain: Vec<&Syntax> = plain.iter().map(AsRef::as_ref).collect();
         let forms = plain.as_slice();
         let (memory, held) = self.stored(self.held(forms)?)?;
@@ -2561,6 +2572,8 @@ impl Rules {
     /// those and fits otherwise.
     fn unfit(&self, form: &Syntax) -> Error {
         let patterns = self.written.read.iter().flat_map(lower::Read::patterns);
+        let written = form;
+        let form = &written.structured();
         for pattern in patterns.filter(|pattern| pattern.applies() == form.applies()) {
             let mut keys = Vec::new();
             let without = lacking(form, pattern, &mut keys);
@@ -2569,10 +2582,10 @@ impl Rules {
             }
             let (fits, _) = bounded(FORM_WORK, || every(form, &without, Order::Written));
             if fits.is_ok_and(|ways| !ways.is_empty()) {
-                return Error::Lacking(form.to_string(), keys.join(" and "));
+                return Error::Lacking(written.to_string(), keys.join(" and "));
             }
         }
-        Error::Unknown(form.to_string())
+        Error::Unknown(written.to_string())
     }
 
     /// Take what the rules concluded about the whole form `chain` of
@@ -2685,7 +2698,7 @@ impl Rules {
             Outcome::Refused(error) => return Err(error),
             Outcome::Made { results, .. } if !results.is_empty() => {
                 return Err(Error::Refused(format!(
-                    "{node} is written inside {written}, and its rules conclude {}: a claim, \
+                    "{node} is written inside {written}, and its rules conclude {}: a concept, \
                      an induction or a deduction is what a form written on its own stands \
                      for. A form inside another is given the one form compiled in its place, \
                      by `:syntax-expansion*`",
@@ -3090,7 +3103,7 @@ impl Rules {
         // The value of the form of the row at a place, or why it has none:
         // it nests too deep, say.
         let value_at = |at: usize, made: &Syntax| -> Result<Value, Error> {
-            made.value().map_err(|error| match error {
+            made.node().map_err(|error| match error {
                 Error::Refused(why) => Error::Refused(format!(
                     "{form}: what {} concludes of it is no form: {why}",
                     self.said_as(rows[at].rule)
@@ -3230,13 +3243,15 @@ impl Rules {
             let made = tree(concluded)?;
             // What the form left out is left out of what is made of it.
             let mut named = Vec::new();
-            made.variables(&mut named);
+            made.mentioned(&mut named);
             let left_out = tagged(lower::LEFT_OUT, "");
             return Ok(match named.contains(&left_out) {
                 false => made,
-                true => crate::pattern::optional::settled(&made, &|name| {
+                // A struct is one part while a field of it is left out.
+                true => crate::pattern::optional::settled(&made.structured(), &|name| {
                     (name == left_out).then_some(false)
-                }),
+                })
+                .folded(),
             });
         }
         let unread = |what: &str| Error::Read(format!("what a rule concluded has no {what}"));
@@ -3304,7 +3319,7 @@ impl Rules {
             };
             let row = |value: &Value| -> Result<BTreeMap<String, Cow<'_, Syntax>>, Error> {
                 data::entries(value)?
-                    .ok_or_else(|| unread("named parts"))?
+                    .ok_or_else(|| unread("fields"))?
                     .iter()
                     .map(|(label, term)| Ok((label.to_string(), tree(term)?)))
                     .collect()
@@ -3321,14 +3336,6 @@ impl Rules {
                 }
                 Reads::Part(Takes::Row) => {
                     bindings.insert(row_key(name), Binding::Row(row(value)?));
-                }
-                Reads::Part(Takes::ManyRow) => {
-                    let both = data::entries(value)?.ok_or_else(|| unread("parts of a call"))?;
-                    let (Some(items), Some(terms)) = (both.get(ITEMS), both.get(TERMS)) else {
-                        return Err(unread("parts of a call"));
-                    };
-                    bindings.insert(name.clone(), Binding::Many(trees(items, "list of parts")?));
-                    bindings.insert(row_key(name), Binding::Row(row(terms)?));
                 }
                 Reads::Gathered => {
                     let mut members = trees(value, "set of members")?;
@@ -3379,37 +3386,30 @@ impl Rules {
             fill_in(template, &bindings, "", Order::Written)
         });
         match (filled, ran_out) {
-            (Ok(filled), _) => Ok(filled),
+            (Ok(filled), _) => Ok(filled.folded()),
             (Err(_), true) => Err(spent(form, &[])),
             (Err(error), false) => Err(error),
         }
     }
 }
 
-/// The field a call's parts with no name are kept under, where a
-/// variable took them and its named parts ([`Takes::ManyRow`]).
-const ITEMS: &str = "items";
-
-/// The field a call's named parts are kept under beside [`ITEMS`].
-const TERMS: &str = "terms";
-
 /// The value the part `name` took in `way` is kept as, by what it
-/// `takes`: a form the value of its tree ([`Syntax::value`]), several a
-/// list of theirs, and named parts a record of theirs. `None` where the
+/// `takes`: a form the value of its tree ([`Syntax::node`]), several a
+/// list of theirs, and fields a record of theirs. `None` where the
 /// way bound nothing for it.
 fn kept(way: &Bindings<'_>, name: &str, takes: Takes) -> Result<Option<Value>, Error> {
     let list = |trees: &[Cow<'_, Syntax>]| -> Result<Value, Error> {
         data::tuple(
             trees
                 .iter()
-                .map(|tree| tree.value())
+                .map(|tree| tree.node())
                 .collect::<Result<Vec<_>, _>>()?,
         )
     };
     let record = |row: &BTreeMap<String, Cow<'_, Syntax>>| -> Result<Value, Error> {
         data::map(
             row.iter()
-                .map(|(label, term)| Ok((label.clone(), term.value()?)))
+                .map(|(label, term)| Ok((label.clone(), term.node()?)))
                 .collect::<Result<Vec<_>, Error>>()?,
         )
     };
@@ -3423,7 +3423,7 @@ fn kept(way: &Bindings<'_>, name: &str, takes: Takes) -> Result<Option<Value>, E
     };
     Ok(match takes {
         Takes::One => match way.get(name) {
-            Some(Binding::One(tree)) => Some(tree.value()?),
+            Some(Binding::One(tree)) => Some(tree.node()?),
             _ => None,
         },
         Takes::Many => many.map(|trees| list(trees)).transpose()?,
@@ -3431,20 +3431,30 @@ fn kept(way: &Bindings<'_>, name: &str, takes: Takes) -> Result<Option<Value>, E
             Some(Binding::Set(members)) => {
                 let members = members
                     .iter()
-                    .map(|member| member.value())
+                    .map(|member| member.node())
                     .collect::<Result<Vec<_>, _>>()?;
                 Some(data::set(members)?)
             }
             _ => None,
         },
         Takes::Row => row.map(record).transpose()?,
-        Takes::ManyRow => match (many, row) {
-            (Some(trees), Some(row)) => {
-                Some(data::map([(ITEMS, list(trees)?), (TERMS, record(row)?)])?)
-            }
-            _ => None,
-        },
     })
+}
+
+/// The value the parts of a form before its keyword pairs and the pairs are
+/// kept as ([`keyed`]).
+fn keywords_apart(form: &Syntax) -> Result<Value, Error> {
+    let no_parts = Parameters::default();
+    let Parameters { items, terms } = form.operand().unwrap_or(&no_parts);
+    let items = items
+        .iter()
+        .map(Syntax::node)
+        .collect::<Result<Vec<_>, _>>()?;
+    let terms = terms
+        .iter()
+        .map(|(label, term)| Ok((label.clone(), term.node()?)))
+        .collect::<Result<Vec<_>, Error>>()?;
+    data::map([("items", data::tuple(items)?), ("terms", data::map(terms)?)])
 }
 
 /// Whether `part` stands anywhere in `form`.
@@ -3455,11 +3465,10 @@ fn mentions(form: &Syntax, part: &Syntax) -> bool {
 /// Whether `form`, what a rule concludes, gathers or picks among the rows
 /// of the premises.
 fn gathered(form: &Syntax) -> bool {
-    let folds = form.applies().is_some_and(|word| {
-        FOLDS.contains(&word)
-            || word == "distinct"
-            || (word == LIST && form.operand().is_some_and(|of| of.terms.contains_key("by")))
-    });
+    let folds = form
+        .applies()
+        .is_some_and(|word| FOLDS.contains(&word) || word == "distinct")
+        || listed(form).is_some();
     folds || parts_of(form).any(gathered)
 }
 
@@ -3495,18 +3504,7 @@ fn lacking(form: &Syntax, pattern: &Syntax, keys: &mut Vec<String>) -> Syntax {
                     _ => item.clone(),
                 });
             }
-            let mut terms = BTreeMap::new();
-            for (label, term) in &asked.terms {
-                let term = match given.terms.get(label) {
-                    Some(part) => lacking(part, term, keys),
-                    None if phase::option(term).is_none() => {
-                        keys.push(format!("`:{label}`"));
-                        continue;
-                    }
-                    None => term.clone(),
-                };
-                terms.insert(label.clone(), term);
-            }
+            let terms = BTreeMap::new();
             Syntax::Application(operator.clone(), Parameters { items, terms })
         }
         (Syntax::Map(given), Syntax::Map(asked)) if !select::is_set(pattern) => {
@@ -3646,7 +3644,7 @@ fn in_place(
 /// the premise names.
 fn read_of(premise: &Syntax, count: usize) -> Syntax {
     let mut named = Vec::new();
-    premise.variables(&mut named);
+    premise.mentioned(&mut named);
     let mut said: Vec<String> = Vec::new();
     for name in named {
         if !said.contains(&name) {
@@ -3681,7 +3679,7 @@ fn candidate(rows: &[Row]) -> Option<Candidate> {
     }
     let concluded: Candidate = compiled()
         .filter_map(|row| match &row.said {
-            Ok(Said::Form(made)) => Some((row.kind, made.value().ok()?, row.rule)),
+            Ok(Said::Form(made)) => Some((row.kind, made.node().ok()?, row.rule)),
             _ => None,
         })
         .collect();
@@ -3834,7 +3832,8 @@ impl Walk {
     /// `written` takes as step `count` of its chain.
     ///
     /// It is the first six bytes, in hexadecimal, of the reference of
-    /// the text that says the three: the reference of the written form,
+    /// the text that says the three: the reference of the written form
+    /// ([`Syntax::node`], which tells `:a` from `"a"`),
     /// the place, and the step. So it is the same wherever and whenever
     /// the written form is expanded by the same rules, whatever other
     /// forms stand beside it and whatever order they are asked about
@@ -3850,7 +3849,7 @@ impl Walk {
         let top = match &self.reference {
             Some(reference) => reference.clone(),
             None => {
-                let reference = written.reference()?.as_bytes().to_base58();
+                let reference = written.node()?.reference().as_bytes().to_base58();
                 self.reference.insert(reference).clone()
             }
         };
@@ -3892,7 +3891,7 @@ fn named_apart(
     tag: impl FnOnce() -> Result<String, Error>,
 ) -> Result<(), Error> {
     let mut named = Vec::new();
-    form.variables(&mut named);
+    form.mentioned(&mut named);
     if !named.iter().any(|name| name.ends_with("[]")) {
         return Ok(());
     }
@@ -3968,7 +3967,7 @@ fn way(node: &Syntax, path: &[Segment]) -> Result<String, Error> {
             }
             (Syntax::Map(entries), Segment::Value(index)) => match entries.get(*index) {
                 Some((_, member)) if crate::select::is_set(at) => (
-                    format!("/#{}", member.reference()?.as_bytes().to_base58()),
+                    format!("/#{}", member.node()?.reference().as_bytes().to_base58()),
                     Some(member),
                 ),
                 Some((key, value)) => (format!("/{key}"), Some(value)),
@@ -4115,7 +4114,7 @@ fn stand_beside(node: &mut Syntax, forms: &[Syntax]) {
 
 /// The tree a value a rule built keeps.
 ///
-/// It is the tree [`Syntax::value`] keeps, read leniently in one way:
+/// It is the tree [`Syntax::node`] keeps, read leniently in one way:
 /// where a collection of forms stands and the value is the engine's own
 /// set or tuple of them, which is what a premise that gathers binds, it
 /// is read as that collection. So a set node's entries may be the forms
@@ -4146,21 +4145,14 @@ fn tree(value: &Value) -> Result<Syntax, Error> {
             };
             Ok(match kind.trim_end_matches(':') {
                 "application" => {
-                    let operand =
-                        data::entries(part("operand")?)?.ok_or_else(|| unread("operand"))?;
-                    let items = members(operand.get("items").ok_or_else(|| unread("items"))?)?;
-                    let mut terms = BTreeMap::new();
-                    let named =
-                        data::entries(operand.get("terms").ok_or_else(|| unread("terms"))?)?
-                            .ok_or_else(|| unread("terms"))?;
-                    for (label, term) in named.iter() {
-                        terms.insert(label.to_string(), tree(term)?);
-                    }
-                    // A call of one struct is the call of its fields, as
-                    // the reader makes of one a text writes.
+                    // The struct a call is applied to alone is held by its
+                    // fields, as the reader holds one a text writes.
                     crate::pattern::called(Syntax::Application(
                         Box::new(tree(part("operator")?)?),
-                        Parameters { items, terms },
+                        Parameters {
+                            items: members(part("operand")?)?,
+                            terms: BTreeMap::new(),
+                        },
                     ))
                 }
                 // A variable that is the expansion's own is named with
@@ -4229,7 +4221,7 @@ fn tree(value: &Value) -> Result<Syntax, Error> {
                             }
                         }
                     }
-                    // The named parts of a call a template spreads in it.
+                    // The fields of a call a template spreads in it.
                     if let Some(terms) = node.get("terms") {
                         for (label, term) in
                             data::entries(terms)?.ok_or_else(|| unread("terms"))?.iter()
@@ -4270,8 +4262,8 @@ fn tree(value: &Value) -> Result<Syntax, Error> {
 fn as_read_back(template: &Syntax) -> Syntax {
     if lower::fixed(template, true) {
         return template
-            .value()
-            .and_then(|value| tree(&value))
+            .node()
+            .and_then(|value| Ok(tree(&value)?.structured()))
             .unwrap_or_else(|_| template.clone());
     }
     match template {
@@ -4329,11 +4321,9 @@ mod tests {
             tests: BTreeMap::new(),
             marks: Vec::new(),
         };
-        let prelude = phase::Words::new();
         for eval in [Eval::Inverted, Eval::Engine] {
             let mut submitted = Vec::new();
-            let refused =
-                Laid::default().submit(0, &rule, &prelude, (eval, "marker", false), &mut submitted);
+            let refused = Laid::default().submit(0, &rule, (eval, "marker", false), &mut submitted);
             assert!(
                 matches!(&refused, Err(Error::Read(why))
                     if why.contains("app/odd") && why.contains("was given no copy")),
@@ -4351,9 +4341,9 @@ mod tests {
     /// of the rule that has none, of that rule alone.
     #[dialog_common::test]
     async fn a_compile_tells_its_rules_apart_only_where_that_is_read() -> anyhow::Result<()> {
-        let text = "(deduce (?f :syntax-expansion* `(assert (?t :app/x 1)))
+        let text = "(rule (deduce (?f :syntax-expansion* `(assert (?t :app/x 1))))
                (?f :syntax-form `(app/one ?t)))
-             (deduce (?f :syntax-expansion* `(assert (?t :app/y 1))) :name :app/other
+             (rule (deduce (?f :syntax-expansion* `(assert (?t :app/y 1)))) @name :app/other
                (?f :syntax-form `(app/one ?t))
                (unless (?f :syntax-expansion* _)))";
         for eval in [Eval::Inverted, Eval::Engine] {
@@ -4388,17 +4378,17 @@ mod tests {
     /// `unless`, or a rule that gathers.
     #[dialog_common::test]
     async fn no_rule_reads_the_facts_of_a_form_that_are_committed() -> anyhow::Result<()> {
-        let text = "(claim (:app/part* any) :demo.app/part)
-             (deduce (?f :syntax-expansion* `(assert (?t :app/x 1)))
+        let text = "(concept :app/part :the demo.app/part :as any)
+             (rule (deduce (?f :syntax-expansion* `(assert (?t :app/x 1))))
                (?f :syntax-form `(app/one ?t)))
-             (deduce (?f :syntax-expansion* `(assert (?t :app/y 1)))
+             (rule (deduce (?f :syntax-expansion* `(assert (?t :app/y 1))))
                (?f :syntax-form `(app/one ?t))
                (unless (?f :syntax-form `(app/one 7))))
-             (deduce (?f :app/part* ?t) (?f :syntax-form `(app/one ?t)))
-             (deduce (?f :syntax-expansion* `(assert (?t :app/z ?n)))
+             (rule (deduce (?f :app/part* ?t)) (?f :syntax-form `(app/one ?t)))
+             (rule (deduce (?f :syntax-expansion* `(assert (?t :app/z ?n))))
                (?f :syntax-form `(app/one ?t))
                (?f :app/part* (count ?n)))
-             (deduce (?f :syntax-warning* \"it is expanded\")
+             (rule (deduce (?f :syntax-warning* \"it is expanded\"))
                (?f :syntax-expansion* _))";
         let none: Vec<Entity> = Vec::new();
         for eval in [Eval::Inverted, Eval::Engine] {
@@ -4470,11 +4460,11 @@ mod tests {
             }
             operand.items.iter().for_each(|part| unplaced(part, found));
         }
-        let text = "(deduce (?f :syntax-warning* \"it is expanded\")
+        let text = "(rule (deduce (?f :syntax-warning* \"it is expanded\"))
                (?f :syntax-expansion* ?made)
                (?f :syntax-origin* {:concluded ?made :rule ?rule})
-               (unless (?f :syntax-claim* _)))
-             (deduce (?f :syntax-error* \"it is expanded twice\")
+               (unless (?f :syntax-concept* _)))
+             (rule (deduce (?f :syntax-error* \"it is expanded twice\"))
                (?f :syntax-expansion* (count ?n))
                (?n > 1))";
         let mut found = Vec::new();

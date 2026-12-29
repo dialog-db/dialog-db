@@ -130,6 +130,22 @@ impl Command for Unsettled {
     type Output = ();
 }
 
+/// Command telling the environment of a stored definition that a search of
+/// the definitions passed over, so that it can report it: the others are
+/// answered without it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PassedOver {
+    /// The definition's entity.
+    pub of: crate::Entity,
+    /// Why it is not among the answers.
+    pub why: String,
+}
+
+impl Command for PassedOver {
+    type Input = PassedOver;
+    type Output = ();
+}
+
 /// Command asking the environment for the epoch of the rules it has set
 /// aside over cycles its analysis did not see ([`SetAside`]): a count
 /// that moves whenever that set changes, and stands while it does not.
@@ -182,6 +198,7 @@ pub(crate) mod test {
         streamed: Arc<AtomicUsize>,
         /// How often it was asked what a range holds or whether it is held.
         measured: AtomicUsize,
+        selects: Arc<AtomicUsize>,
         /// Whether what it reads is held locally, as it says it is.
         at_hand: bool,
         /// What it was asked to fetch ahead of the reads of it.
@@ -216,6 +233,7 @@ pub(crate) mod test {
                 memo: Memo::default(),
                 streamed: Arc::default(),
                 measured: AtomicUsize::new(0),
+                selects: Arc::default(),
                 at_hand: true,
                 asked: Mutex::new(Vec::new()),
             }
@@ -246,8 +264,15 @@ pub(crate) mod test {
             self.streamed.load(Ordering::SeqCst)
         }
 
-        /// Start counting streamed facts from zero.
+        /// How many selects were made through this env since it was made or
+        /// [`reset`](Self::reset).
+        pub fn selects(&self) -> usize {
+            self.selects.load(Ordering::SeqCst)
+        }
+
+        /// Start counting streamed facts and selects from zero.
         pub fn reset(&self) {
+            self.selects.store(0, Ordering::SeqCst);
             self.streamed.store(0, Ordering::SeqCst);
         }
     }
@@ -267,6 +292,7 @@ pub(crate) mod test {
             &self,
             input: Selector<Constrained>,
         ) -> Result<FactStream<'a>, DialogCorpusError> {
+            self.selects.fetch_add(1, Ordering::SeqCst);
             if input.layer().is_some_and(|layer| *layer != memory_layer()) {
                 let empty: FactStream<'a> = Box::pin(futures_util::stream::empty());
                 return Ok(empty);
@@ -332,6 +358,11 @@ pub(crate) mod test {
         async fn execute(&self, _: Unsettled) {}
     }
 
+    #[dialog_capability::provider]
+    impl Provider<PassedOver> for TestEnv<'_> {
+        async fn execute(&self, _: PassedOver) {}
+    }
+
     impl Provider<AsideEpoch> for TestEnv<'_> {
         fn execute(&self, _: ()) -> Resume<'_, u64> {
             Resume::now(0)
@@ -385,6 +416,13 @@ pub(crate) mod test {
     impl Provider<dialog_corpus::Fetches> for TestEnv<'_> {
         async fn execute(&self, _: ()) -> bool {
             !self.at_hand
+        }
+    }
+
+    #[dialog_capability::provider]
+    impl Provider<dialog_corpus::EachAtHand> for TestEnv<'_> {
+        async fn execute(&self, _: Vec<Selector<Constrained>>) -> bool {
+            self.at_hand
         }
     }
 

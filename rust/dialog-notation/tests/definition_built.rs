@@ -14,6 +14,7 @@ use dialog_notation::compiler::check;
 use dialog_notation::{Analyzer, Step, Syntax, parse};
 use dialog_query::constraint::{Coalesce, TypeOf};
 use dialog_query::definition::{BuildError, Definition, Unsayable};
+use dialog_query::error::TypeError;
 use dialog_query::proposition::shaped::{Read, Selected, Shaped};
 use dialog_query::resolver::{ResolverQuery, TreeEntryQuery};
 use dialog_query::rule::canonical::Label;
@@ -463,10 +464,11 @@ fn it_builds_every_constraint() {
         vec![text("out").starts_with("a")],
         "(?out dialog/starts-with \"a\")",
     );
-    beside(
-        Pattern::from(var("made")).is(text("out")),
-        "(?made dialog/= ?out)",
-    );
+    // The notation stores a rule of two variables tied as the rule of one.
+    let tied = "(?made dialog/= ?out)";
+    beside_form(vec![Pattern::from(var("made")).is(text("out"))], tied);
+    let tied = format!("(deduce {{:when #{{{NAMED} {tied}}} :assert {OUT}}})");
+    agree(deduced(out(), vec![named()]), &[written(&tied)]);
 }
 
 #[dialog_common::test]
@@ -1100,7 +1102,7 @@ fn it_builds_a_resolver() {
 fn it_refuses_a_rule_the_grammar_does_not_have() {
     let layered = Write::new(
         attribute(the!("demo.probe/out"), Cardinality::One, Some(Type::String))
-            .in_layer(Term::Constant(Value::Entity("memory:".parse().unwrap()))),
+            .in_layer(Term::Constant(Value::Entity("channel:".parse().unwrap()))),
         var("this"),
         var("out"),
     );
@@ -1109,7 +1111,7 @@ fn it_refuses_a_rule_the_grammar_does_not_have() {
         Definition::try_from(&rule),
         Err(BuildError::Write {
             the: "demo.probe/out".into(),
-            why: Unsayable::LayeredConclusion,
+            why: Unsayable::ChannelConclusion,
         })
     );
     let rule = DeductiveRule::new(out(), vec![named()])
@@ -1292,7 +1294,9 @@ fn it_names_a_number_as_the_variable_tied_to_it() {
 }
 
 /// A constant its relation's type does not have is refused in a read, under
-/// `unless` and in a write, by an error that names both.
+/// `unless` and in a write, by an error that names both. A deduction that
+/// concludes a number its relation does not hold is refused as it compiles,
+/// since no read of that relation could be made of it.
 #[dialog_common::test]
 fn it_refuses_a_constant_its_relation_does_not_have() {
     let four = || Value::from("four".to_string());
@@ -1316,9 +1320,26 @@ fn it_refuses_a_constant_its_relation_does_not_have() {
         assert_eq!(refused(held.not()), wants);
         assert_eq!(refused(read), wants);
         let field = attribute(the!("demo.probe/amount"), Cardinality::One, Some(kind));
-        let write = Write::new(field, var("this"), Term::Constant(constant));
-        let rule = DeductiveRule::deduce(vec![write], vec![named()]).expect("a rule");
-        match Definition::try_from(&rule) {
+        let write = Write::new(field, var("this"), Term::Constant(constant.clone()));
+        let deduced = DeductiveRule::deduce(vec![write.clone()], vec![named()]);
+        let built = if constant.data_type().is_number() && kind.is_number() {
+            assert!(
+                matches!(
+                    &deduced,
+                    Err(TypeError::TypeInference { reason })
+                        if reason.contains(&format!("which holds no {shown}"))
+                ),
+                "{shown} for a {word}: {deduced:?}"
+            );
+            let writes = Writes {
+                assert: vec![write],
+                retract: Vec::new(),
+            };
+            Definition::try_from(&InductiveRule::induce(writes, vec![named()]).expect("a rule"))
+        } else {
+            Definition::try_from(&deduced.expect("a rule"))
+        };
+        match built {
             Err(BuildError::Write { why, .. }) => assert_eq!(why, wants),
             other => panic!("a refusal: {other:?}"),
         }

@@ -273,6 +273,14 @@ where
                 .map_err(|e| resource_load_error::<B>(e))?,
         })
     }
+
+    /// Whether anything stands where the space's identity is kept, which is
+    /// where every part of it is.
+    async fn occupied(location: &Location) -> Result<bool, StorageError> {
+        C::occupied(location)
+            .await
+            .map_err(|e| StorageError::Storage(e.to_string()))
+    }
 }
 
 fn resource_load_error<R>(error: R::Error) -> StorageError

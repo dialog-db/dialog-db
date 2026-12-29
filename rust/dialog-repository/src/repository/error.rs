@@ -3,7 +3,7 @@ use crate::{Fetched, Revision, Target, TreeReference};
 use dialog_capability::access::{AuthorizationFailure, AuthorizeError};
 use dialog_capability::identity::IdentityError;
 use dialog_common::Blake3Hash;
-use dialog_corpus::{DialogCorpusError, Entity};
+use dialog_corpus::{DialogCorpusError, Entity, Fact, Value};
 use dialog_credentials::Ed25519SignerError;
 use dialog_effects::Rejection;
 use dialog_effects::archive::ArchiveError;
@@ -82,7 +82,7 @@ pub enum WatchRemoteBranchError {
     Observe(#[from] ObserveRemoteBranchError),
 }
 
-/// What went wrong while replicating a branch. None of these end the
+/// What went wrong while replicating a branch or a stack. None of these end the
 /// replication: it goes on, and tries again on what comes next.
 #[derive(Error, Debug)]
 pub enum ReplicateError {
@@ -98,6 +98,13 @@ pub enum ReplicateError {
     /// Pulling from the upstreams failed.
     #[error(transparent)]
     Pull(#[from] PullError),
+
+    /// Merging a durable layer of the stack two replicas wrote, or recording
+    /// where its layers stand, failed. What the pull before it brought stays,
+    /// and the layer is read on its newer side alone until it is merged: the
+    /// replication tries again on what comes next, a tick included.
+    #[error(transparent)]
+    Commit(#[from] CommitError),
 
     /// Pushing to the upstreams failed.
     #[error(transparent)]
@@ -604,8 +611,29 @@ pub enum CommitError {
     /// itself. A rule an earlier commit installed, this replica's or a
     /// peer's, is set aside instead and reported under
     /// `dialog.rule/set-aside`, and the commit lands.
-    #[error("Inductive rules did not settle within {0} rounds")]
+    #[error(
+        "Inductive rules did not settle within {0} rounds. A rule that writes a new value \
+         over one it reads, as one that counts by adding one, has to read a command, or be a \
+         rule that counts"
+    )]
     InductionDivergence(u32),
+
+    /// An effect the commit installs acted on facts that meet it still, with
+    /// the same values, once the commit has settled: it would act on them
+    /// again for good. An effect an earlier commit installed, this replica's
+    /// or a peer's, is set aside for that match alone and reported under
+    /// `dialog.rule/set-aside`, and the commit lands.
+    #[error(
+        "the rule {effect} acted on {}, and what it reads holds as before. A rule that writes has to \
+         end what it acts on: retract a fact it reads, or say in an `unless` when nothing is \
+         left to do. A fact that should hold only while others do is deduced, not asserted", said(.held)
+    )]
+    EffectHolds {
+        /// The effect.
+        effect: Entity,
+        /// The facts it fires on, of one match.
+        held: Vec<Fact>,
+    },
 
     /// Evaluating or loading an inductive rule during commit failed.
     #[error("Commit-time induction failed: {0}")]
@@ -876,28 +904,30 @@ pub enum PullError {
     #[error("Download after pull failed: {0}")]
     Download(#[from] DownloadError),
 
-    /// The upstream's head is another revision under the version of this
-    /// branch's own head (#705): a replica writing with this branch's key
-    /// built on the same head as this one and minted the same version over
-    /// another tree. Every context that holds one of the two claims the
-    /// other, so neither can be merged into the other without dropping a
-    /// write; the pull is refused and writes nothing (see
+    /// The upstream's head and this branch's hold different commits under one
+    /// version. Two replicas wrote with one key on one branch, a backup
+    /// restored on a second machine and its original, say, and each minted
+    /// the same versions for commits of its own: at the two heads (#705), or
+    /// below them (#1832), and then the upstream's head can be another
+    /// writer's that merged them. Every context that holds one of two such
+    /// commits claims the other, so neither head can be merged into the other
+    /// without dropping a write; the pull is refused and writes nothing (see
     /// [`PushError::WriterRacedItself`]). One key's writers must write
     /// one at a time; concurrent writers each need a key of their own.
     /// To recover, drop this head's write: pull the upstream into a
     /// replica that has not written, and write again there.
     #[error(
-        "Branch {branch}'s head {}@{} has a rival on the upstream: another replica writing as \
-         this one minted the same version over another tree (ours {:?}, theirs {:?}). One key \
-         must not write concurrently from two replicas; give each writer its own key",
-        .ours.edition, .ours.origin(), .ours.tree, .theirs.tree
+        "Branch {branch}'s head {}@{} and the upstream's {}@{} hold different commits under one \
+         version, so two replicas wrote with one key (ours {:?}, theirs {:?}). One key must not \
+         write concurrently from two replicas; give each writer its own key",
+        .ours.edition, .ours.origin(), .theirs.edition, .theirs.origin(), .ours.tree, .theirs.tree
     )]
     WriterRacedItself {
         /// The local branch whose pull was refused.
         branch: String,
         /// This branch's head.
         ours: Box<Revision>,
-        /// The upstream's head, of the same version over another tree.
+        /// The upstream's head.
         theirs: Box<Revision>,
     },
 
@@ -1346,6 +1376,29 @@ mod tests {
 
     use super::*;
 
+    /// Only a block a remote did not serve is one to fetch later: bytes that
+    /// do not verify, a storage that fails here and an access refused are not.
+    #[dialog_common::test]
+    fn it_tells_a_block_not_fetched_from_other_failures() {
+        let silent = || Rejection::unavailable("no network");
+        let through = |error: ArchiveError| DialogSearchTreeError::Storage(error.into());
+        let fetched = through(ArchiveError::Rejected(silent()));
+        assert!(CommitError::Tree(fetched).unfetched());
+        let fetched = through(ArchiveError::Rejected(silent()));
+        assert!(CommitError::probing("committed", fetched).unfetched());
+
+        for other in [
+            DialogStorageError::Storage("the disk".into()),
+            DialogStorageError::Verification("other bytes".into()),
+            DialogStorageError::Rejected(Rejection::Unclassified {
+                detail: "no".into(),
+            }),
+        ] {
+            let error = CommitError::probing("committed", DialogSearchTreeError::Storage(other));
+            assert!(!error.unfetched(), "{error}");
+        }
+    }
+
     fn revoked() -> AuthorizeError {
         AuthorizeError::Revoked {
             subject: dialog_capability::did!(
@@ -1532,8 +1585,54 @@ pub enum SnapshotError {
     Storage(#[from] DialogStorageError),
 }
 
+impl CommitError {
+    /// `error`, met by the probe `what` that finds the rules a commit fires.
+    /// A block no remote served stays told apart ([`unfetched`](Self::unfetched)),
+    /// and so does a layer that does not read.
+    ///
+    /// Out of line: written into the read of a probe, it is paid for by each
+    /// commit that meets no error.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn probing(what: &str, error: impl Into<DialogCorpusError>) -> Self {
+        match error.into() {
+            error @ (DialogCorpusError::Rejected(_) | DialogCorpusError::UnreadLayer { .. }) => {
+                Self::Fact(error)
+            }
+            error => Self::Induction(format!("{what} probe: {error}")),
+        }
+    }
+
+    /// Whether the commit failed because it reads a block this replica does
+    /// not hold and the remote it would come from did not answer, as where
+    /// there is no network. Nothing was written, and the same commit may
+    /// succeed once the remote answers.
+    pub fn unfetched(&self) -> bool {
+        let rejection = match self {
+            Self::Fact(DialogCorpusError::Rejected(rejection)) => Some(rejection),
+            Self::Tree(error) => error.rejection(),
+            _ => None,
+        };
+        rejection.is_some_and(Rejection::is_transient)
+    }
+}
+
 impl From<IdentityError> for CommitError {
     fn from(error: IdentityError) -> Self {
         Self::Fact(error.into())
     }
+}
+
+/// `facts` as an error says them: the entity, the relation and the value.
+fn said(facts: &[Fact]) -> String {
+    let facts = facts.iter().map(|fact| match &fact.is {
+        Value::Entity(is) => format!("({} {} {is})", fact.of, fact.the),
+        Value::String(is) => format!("({} {} {is:?})", fact.of, fact.the),
+        Value::Boolean(is) => format!("({} {} {is})", fact.of, fact.the),
+        Value::UnsignedInt(is) => format!("({} {} {is})", fact.of, fact.the),
+        Value::SignedInt(is) => format!("({} {} {is})", fact.of, fact.the),
+        Value::Float(is) => format!("({} {} {is})", fact.of, fact.the),
+        is => format!("({} {} {is:?})", fact.of, fact.the),
+    });
+    facts.collect::<Vec<_>>().join(" and ")
 }

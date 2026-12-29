@@ -73,6 +73,9 @@ impl From<S3Error> for ArchiveError {
         match error {
             S3Error::Authorization(error) => ArchiveError::Authorization(error),
             S3Error::Rejected(error) => ArchiveError::Rejected(error),
+            // A block is named by its content, so a request that may have
+            // been sent and was not answered can be made again as it is.
+            S3Error::Transport(reason) => ArchiveError::Rejected(Rejection::unavailable(reason)),
             error => ArchiveError::Storage(error.to_string()),
         }
     }
@@ -93,6 +96,8 @@ impl From<S3Error> for BlobError {
         match error {
             S3Error::Authorization(error) => BlobError::Authorization(error),
             S3Error::Rejected(error) => BlobError::Rejected(error),
+            // As for a block.
+            S3Error::Transport(reason) => BlobError::Rejected(Rejection::unavailable(reason)),
             error => BlobError::Storage(error.to_string()),
         }
     }

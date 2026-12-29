@@ -84,3 +84,18 @@ impl Command for Fetches {
     type Input = ();
     type Output = bool;
 }
+
+/// Command for asking whether all that each of several selectors reads is
+/// held locally, without fetching anything: `false` where a scan of one of
+/// them would have to ask a remote for a block first.
+///
+/// The selectors' ranges are looked at in one walk, which reads a node once
+/// however many of them it serves: many lookups that lie in few leaves cost
+/// few reads. The whole of each range is looked at, so it is for selectors
+/// that select little each, as the facts of one entity.
+pub struct EachAtHand;
+
+impl Command for EachAtHand {
+    type Input = Vec<Selector<Constrained>>;
+    type Output = bool;
+}

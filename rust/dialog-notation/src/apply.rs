@@ -45,7 +45,7 @@ use dialog_effects::blob::Size as BlobSize;
 use dialog_effects::memory::Publish;
 use futures_util::future::join_all;
 use futures_util::stream::{self, StreamExt as _};
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Mutex, PoisonError};
 
 use dialog_corpus::{Entity, Relation, Statement, Value, ValueDataType, memory_layer};
@@ -54,17 +54,20 @@ use dialog_query::concept::descriptor::ConceptStatement;
 use dialog_query::error::EvaluationError;
 use dialog_query::{Cardinality, ConceptConclusion};
 use dialog_repository::{
-    Branch, CommitError, Retraction, Retractions, Revision, SESSION, StackTransaction, Transaction,
-    Transient,
+    Branch, CommitError, Retraction, RetractionOutcome, Retractions, Revision, SESSION,
+    StackTransaction, Transaction, Transient,
 };
 
+use crate::claimed::Owed;
 use crate::live::gather;
 use crate::live::{Live, LiveError, Reader};
+use futures_util::future::try_join;
+
 use crate::store::{LeftOut, Read, Rows};
 use crate::view::leveled::{CHAINS_AT_ONCE, Leveled};
 use crate::view::shape::Subscription;
 use crate::written::Segment;
-use crate::{Analyzer, Checked, Diagnostic, Error, Step, Syntax};
+use crate::{Analyzer, Checked, Declaration, Diagnostic, Error, Step, StoredClaim, Syntax};
 
 /// What a document is applied through: what a [`Reader`] reads through,
 /// and what a commit publishes through.
@@ -108,6 +111,14 @@ pub struct Applied {
     /// the document is on the branch all the same, and `revision` and
     /// `answers` are of the branch as its commit left it.
     pub refreshed: Result<(), CommitError>,
+    /// Whether what the document writes is on the branch. An error says it
+    /// is not, and why: the document writes claims and nothing else, and its
+    /// commit reads a block this replica does not hold, of a remote that did
+    /// not answer ([`CommitError::unfetched`]). Its claims are in force in
+    /// the analyzer, and the next document applied that writes anything
+    /// saves them with its own. An analyzer dropped before that takes them
+    /// with it: evaluate the document again. A warning says so too.
+    pub saved: Result<(), CommitError>,
 }
 
 /// Why a document was not applied, or was applied and not answered.
@@ -144,7 +155,7 @@ pub enum ApplyError {
     /// answer without it. Nothing of the document was applied.
     #[error(
         "{0} is a rule the notation stores for a fold a definition reads, `(?s :rel (count \
-         ?n))`: it is not retracted by itself; retract the definitions that read the fold"
+         ?n))`: it is not uninstalled by itself; uninstall the definitions that read the fold"
     )]
     Generated(Entity),
 }
@@ -168,6 +179,8 @@ pub trait Stage: sealed::Sealed + Sized {
     fn retract<S: Statement>(self, statement: S) -> Self;
     /// `statement`, a command, issued: it holds for the commit.
     fn dispatch<S: Statement>(self, statement: S) -> Self;
+    /// Whether nothing is staged yet.
+    fn is_empty(&self) -> bool;
 }
 
 impl Stage for Transaction<&Branch> {
@@ -179,6 +192,9 @@ impl Stage for Transaction<&Branch> {
     }
     fn dispatch<S: Statement>(self, statement: S) -> Self {
         Transaction::dispatch(self, statement)
+    }
+    fn is_empty(&self) -> bool {
+        Transaction::is_empty(self)
     }
 }
 
@@ -192,6 +208,9 @@ impl Stage for StackTransaction<&Branch> {
     fn dispatch<S: Statement>(self, statement: S) -> Self {
         StackTransaction::dispatch(self, statement)
     }
+    fn is_empty(&self) -> bool {
+        StackTransaction::is_empty(self)
+    }
 }
 
 /// What [`stage`] staged of a document, form by form.
@@ -202,6 +221,10 @@ pub struct DocumentReport {
     /// What is to be said of what the reads left out, a warning at each
     /// form whose write read less than the store holds.
     pub diagnostics: Vec<Diagnostic>,
+    /// The claims of earlier documents that no commit has stored
+    /// ([`Analyzer::applied_unsaved`]), staged with this one: once it has
+    /// committed, tell the analyzer ([`Analyzer::saved`]).
+    pub saved: Vec<StoredClaim>,
 }
 
 impl DocumentReport {
@@ -218,13 +241,16 @@ impl DocumentReport {
     /// transaction [tell](Transaction::tell), and calls this once it has
     /// committed.
     pub fn told(&mut self, retractions: Vec<Retraction>) {
-        let found: HashMap<(Cell, Value), bool> = retractions
+        let found: HashMap<(Cell, Value), Retraction> = retractions
             .into_iter()
             .map(|told| {
-                let cell = (told.layer, told.fact.the, told.fact.of);
-                ((cell, told.fact.is), told.held)
+                let fact = told.fact.clone();
+                let cell = (told.layer.clone(), fact.the, fact.of);
+                ((cell, fact.is), told)
             })
             .collect();
+        // How many retractions of each fact the forms before made.
+        let mut made: HashMap<(Cell, Value), usize> = HashMap::new();
         let mut written = Written::default();
         let layer = |fact: &Attribution| fact.layer.clone().unwrap_or_else(memory_layer);
         for form in &mut self.forms {
@@ -239,14 +265,24 @@ impl DocumentReport {
                     }
                     Did::Retracted(facts) => {
                         let this = facts.this;
-                        let (stored, absent): (Vec<_>, Vec<_>) =
-                            facts.with.into_iter().partition(|fact| {
-                                let layer = layer(fact);
-                                let left = written.retract(&layer, &this, fact);
-                                let cell = (layer, fact.the.clone(), this.clone());
-                                left.or_else(|| found.get(&(cell, fact.is.clone())).copied())
-                                    .unwrap_or(true)
-                            });
+                        let (mut stored, mut absent, mut passed) = (vec![], vec![], vec![]);
+                        for fact in facts.with {
+                            let layer = layer(&fact);
+                            let cell = (layer.clone(), fact.the.clone(), this.clone());
+                            let at = (cell, fact.is.clone());
+                            let told = found.get(&at);
+                            let made = made.entry(at).or_default();
+                            let said = told.and_then(|told| *told.each.get(*made)?);
+                            *made += 1;
+                            let took = said.map(|said| said == RetractionOutcome::Taken);
+                            let left = written.retract(&layer, &this, &fact, took);
+                            let took = left.or_else(|| told.map(|told| told.held));
+                            match (took.unwrap_or(true), said) {
+                                (true, _) => stored.push(fact),
+                                (false, Some(RetractionOutcome::NotLast)) => passed.push(fact),
+                                (false, _) => absent.push(fact),
+                            }
+                        }
                         let facts = |with| ConceptStatement {
                             this: this.clone(),
                             with,
@@ -256,6 +292,9 @@ impl DocumentReport {
                         }
                         if !absent.is_empty() {
                             did.push(Did::NotStored(facts(absent)));
+                        }
+                        if !passed.is_empty() {
+                            did.push(Did::NotLast(facts(passed)));
                         }
                     }
                     other => did.push(other),
@@ -278,15 +317,22 @@ struct Written(HashMap<Cell, Left>);
 struct Left {
     /// Whether each value a form wrote is there.
     values: HashMap<Value, bool>,
-    /// The strata a form gave one value, so that no other of them is there.
-    replaced: HashSet<ValueDataType>,
+    /// The last value a form asserted of each stratum, which a read of one
+    /// value returns and the next assertion of one takes the place of.
+    last: HashMap<ValueDataType, Value>,
 }
 
 impl Left {
-    /// Whether `value` is there, `None` where no form says.
-    fn holds(&self, value: &Value) -> Option<bool> {
-        let replaced = || self.replaced.contains(&value.stratum()).then_some(false);
-        self.values.get(value).copied().or_else(replaced)
+    /// Whether a retraction of `fact` finds what it names, `None` where no
+    /// form says. Of one value that is the last alone.
+    fn holds(&self, fact: &Attribution) -> Option<bool> {
+        let written = |value: &Value| self.values.get(value).copied();
+        match self.last.get(&fact.is.stratum()) {
+            Some(last) if fact.cardinality == Cardinality::One => {
+                Some(last.reads_through(&fact.is, fact.lens) && written(last) == Some(true))
+            }
+            _ => written(&fact.is),
+        }
     }
 }
 
@@ -295,27 +341,39 @@ impl Written {
     fn assert(&mut self, layer: &Entity, this: &Entity, fact: &Attribution) {
         let cell = (layer.clone(), fact.the.clone(), this.clone());
         let left = self.0.entry(cell).or_default();
-        if fact.cardinality == Cardinality::One {
-            // It takes the place of any other of its stratum.
-            let stratum = fact.is.stratum();
-            left.values.retain(|value, _| value.stratum() != stratum);
-            left.replaced.insert(stratum);
+        let last = left.last.insert(fact.is.stratum(), fact.is.clone());
+        if fact.cardinality == Cardinality::One
+            && let Some(last) = last
+        {
+            left.values.insert(last, false);
         }
         left.values.insert(fact.is.clone(), true);
     }
 
     /// `fact` of `this` retracted from `layer`: whether it was there, `None`
-    /// where only the commit knows.
-    fn retract(&mut self, layer: &Entity, this: &Entity, fact: &Attribution) -> Option<bool> {
+    /// where only the commit knows. `said` is what the commit says of this
+    /// very retraction, which goes before what the forms do.
+    fn retract(
+        &mut self,
+        layer: &Entity,
+        this: &Entity,
+        fact: &Attribution,
+        said: Option<bool>,
+    ) -> Option<bool> {
         let cell = (layer.clone(), fact.the.clone(), this.clone());
         let left = self.0.entry(cell).or_default();
-        let held = left.holds(&fact.is);
-        left.values.insert(fact.is.clone(), false);
+        let held = said.or_else(|| left.holds(fact));
+        if held != Some(false) {
+            let last = left.last.get(&fact.is.stratum());
+            let last = last.filter(|_| fact.cardinality == Cardinality::One);
+            let taken = last.unwrap_or(&fact.is).clone();
+            left.values.insert(taken, false);
+        }
         let session = |layer: &Entity| layer.as_str().starts_with(SESSION);
         // One from a session layer hides the fact in the layers beneath.
         let beneath = || {
             let there = self.0.iter().any(|((at, the, of), left)| {
-                !session(at) && *the == fact.the && of == this && left.holds(&fact.is) == Some(true)
+                !session(at) && *the == fact.the && of == this && left.holds(fact) == Some(true)
             });
             there.then_some(true)
         };
@@ -348,6 +406,8 @@ pub enum Did {
     /// A fact written about a definition of the form, said on it with a
     /// key of no namespace, `@name :todo/card`.
     Related(crate::Meta),
+    /// A claim stored, under its short name.
+    Claimed(StoredClaim),
     /// Facts retracted: what [`stage`] says of every retraction, and once
     /// the commit has told what it found ([`DocumentReport::told`]), as
     /// [`apply`] has it do, those that were stored in the layer the
@@ -362,6 +422,12 @@ pub enum Did {
     /// one no rule derives, and today goes on hiding the fact when it is
     /// written beneath later.
     NotStored(ConceptStatement),
+    /// Facts a plain retraction names that are stored where it retracts
+    /// them, and are not the last of their relation: another value is, the
+    /// one a plain read returns. Nothing was taken for them, which is no
+    /// error. A retraction with `*` on the relation, `(retract (?p :post/tag*
+    /// "draft"))`, takes a value whether it is the last or not.
+    NotLast(ConceptStatement),
     /// A command issued.
     Issued(ConceptStatement),
     /// What was installed, and the entity it is stored under. Always
@@ -370,8 +436,8 @@ pub enum Did {
     /// on it does not change.
     Installed(Installation, Option<Entity>),
     /// A write's premises read. Each match follows as the
-    /// [`Asserted`](Did::Asserted), [`Retracted`](Did::Retracted) or
-    /// [`NotStored`](Did::NotStored) it made, so nothing follows when nothing matched.
+    /// [`Asserted`](Did::Asserted), [`Retracted`](Did::Retracted),
+    /// [`NotStored`](Did::NotStored) or [`NotLast`](Did::NotLast) it made, so nothing follows when nothing matched.
     Read,
     /// What the write's read left out: the write was applied with the
     /// rows the read gave, which may be fewer than the store holds.
@@ -382,51 +448,12 @@ pub enum Did {
     /// A rule, a concept or a query written again: it is the same as the
     /// one the form named here came to, installed once, at that form.
     Repeats(usize),
-    /// A stored rule retracted, by its entity: every fact it was stored
-    /// as, as stored.
+    /// A stored definition uninstalled, by its entity: the facts it was found
+    /// by, or every fact of a claim.
     Uninstalled(Entity),
-    /// A rule's retraction that took nothing: no rule is stored under the
-    /// entity it names, one of other facts, or of a rule another replica
-    /// or an earlier form retracted. Nothing is written, which is no
-    /// error.
-    NoRule(Entity),
     /// A rule whose value is structured, kept as the shape its selects
     /// and subscriptions are kept by: nothing of it is written.
     Shaped,
-    /// A revoke, `(retract (effect :todo/toggle! @name :app.todo/flip))`:
-    /// the attribute it fires on, the name, `None` for `@name _`, the
-    /// effects it took, each retracted as [`Uninstalled`](Did::Uninstalled)
-    /// says, and those it took the name of alone. Both are empty where none
-    /// matched, which is no error.
-    Revoked {
-        /// The attribute the effects fire on.
-        trigger: String,
-        /// The name revoked, or `None` for every name.
-        name: Option<String>,
-        /// The effects taken: they had no other name.
-        rules: Vec<Entity>,
-        /// The effects that go by another name still, and stand.
-        kept: Vec<Entity>,
-    },
-    /// What a revoke found under the `dialog.rule/trigger` index that the
-    /// rule's body does not bear out, the rule and what: a peer's, or one a
-    /// release wrote that this one does not read. The revoke tells what an
-    /// effect fires on by its body alone and took no part of this into what
-    /// it matched; the rule stays as it is (`dialog.rule/invalid` reports a
-    /// body set aside). Said so that what is set aside is seen.
-    Strayed(Entity, Stray),
-}
-
-/// What a revoke found beside a rule that its body does not bear out
-/// ([`Did::Strayed`]).
-#[derive(Debug, Clone, PartialEq)]
-pub enum Stray {
-    /// The rule is found under the trigger revoked, and its body fires on
-    /// another, the one given, or on none.
-    Trigger(Option<String>),
-    /// The rule is found under the trigger revoked, and holds no body this
-    /// release decodes as an inductive rule: one set aside, or none.
-    Undecodable,
 }
 
 /// What a form installed.
@@ -440,6 +467,37 @@ pub enum Installation {
     Syntax,
     /// A concept marked as a command's: its facts hold for one round.
     Transient,
+}
+
+/// A commit refused for `effect`, which acted on the facts `held` and did not
+/// end that, as a refusal of the form of `checked` it was written in.
+fn unending(
+    analyzer: &Analyzer,
+    checked: &Checked,
+    effect: Entity,
+    held: Vec<dialog_corpus::Fact>,
+) -> ApplyError {
+    let mut steps = checked.steps.iter().zip(&checked.step_forms);
+    let form = steps.find_map(|(step, form)| match step {
+        Step::Induce(rule) if rule.this() == effect => Some(*form),
+        _ => None,
+    });
+    let Some(form) = form else {
+        return ApplyError::Commit(CommitError::EffectHolds { effect, held });
+    };
+    let facts = held.iter().map(|fact| {
+        let the = fact.the.to_string();
+        let claims = analyzer.relations().kept_under(&the);
+        let names = claims.iter().map(|claim| claim.name.trim_end_matches('*'));
+        let name = names.min().unwrap_or(&the);
+        let is = crate::compile::written(&fact.is);
+        format!("`({} :{name} {is})`", fact.of)
+    });
+    let facts = facts.collect::<Vec<_>>().join(" and ");
+    let path = vec![crate::Segment::Item(form)];
+    let mut refused = Diagnostic::refused(None, path, Error::Unending(facts));
+    refused.span = refused.place(&checked.written);
+    ApplyError::Refused(Box::new(refused))
 }
 
 /// Stage `checked`, what [`check`](crate::check) or
@@ -473,15 +531,18 @@ pub async fn stage<T: Stage + Read<E>, E: Reader>(
     if !analyzer.is_current(checked) {
         return Err(ApplyError::Stale);
     }
-    staged(transaction, checked, env).await
+    staged(transaction, analyzer.owed(), checked, env).await
 }
 
 /// [`stage`], of a document known to be current.
 async fn staged<T: Stage + Read<E>, E: Reader>(
     mut transaction: T,
+    owed: &Owed,
     checked: &Checked,
     env: &E,
 ) -> Result<(T, DocumentReport), ApplyError> {
+    // The views the document's own took the place of.
+    let mut replaced = BTreeSet::new();
     let mut forms: Vec<FormReport> = (0..read(checked))
         .map(|form| FormReport {
             form,
@@ -511,8 +572,41 @@ async fn staged<T: Stage + Read<E>, E: Reader>(
             report.did.push(Did::Repeats(*earlier));
         }
     }
+    let mut claims: Vec<(usize, &StoredClaim)> = checked
+        .declarations
+        .iter()
+        .zip(&checked.declaration_forms)
+        .filter_map(|(declaration, at)| match declaration {
+            Declaration::Claim(claim) => Some((*at, &*claim.stored)),
+            _ => None,
+        })
+        .collect();
+    claims.sort_by_key(|(at, _)| *at);
+    let standing = crate::names::standing(checked, &transaction, env).await;
+    let mut claims = claims.into_iter().peekable();
+    // The claims up to a form are stored before what the form comes to, so
+    // one retracted and then claimed again stands.
+    let mut claim = |mut transaction: T, until: usize, forms: &mut Vec<FormReport>| {
+        while let Some((at, stored)) = claims.next_if(|(at, _)| *at <= until) {
+            if let Some(report) = forms.get_mut(at)
+                && report.refused.is_none()
+            {
+                report.did.push(Did::Claimed(stored.clone()));
+                // One the store holds is not written again, so a document
+                // of claims that are there and reads makes no revision.
+                if !standing
+                    .claims
+                    .contains(&(stored.this.clone(), stored.name.clone()))
+                {
+                    transaction = transaction.assert(stored.clone());
+                }
+            }
+        }
+        transaction
+    };
     let mut left: Vec<Diagnostic> = Vec::new();
     for (step, at) in checked.steps.iter().zip(&checked.step_forms) {
+        transaction = claim(transaction, *at, &mut forms);
         let mut did = Vec::new();
         transaction = match step {
             Step::Write(write) => {
@@ -552,7 +646,10 @@ async fn staged<T: Stage + Read<E>, E: Reader>(
             }
             Step::Relate(meta) => {
                 did.push(Did::Related(meta.clone()));
-                transaction.assert(meta.clone())
+                match standing.said.contains(meta) {
+                    true => transaction,
+                    false => transaction.assert(meta.clone()),
+                }
             }
             Step::Retract(statement) => {
                 did.push(Did::Retracted(statement.clone()));
@@ -587,28 +684,100 @@ async fn staged<T: Stage + Read<E>, E: Reader>(
                 did.push(Did::Asked);
                 transaction
             }
-            Step::Shaped(_) => {
+            // The rules a shape is stored as, kept as any other rule is.
+            Step::Shaped(shaped) => {
                 did.push(Did::Shaped);
+                if let Some(superseded) = &shaped.replaced {
+                    // With what was said of it: its form and its names are
+                    // of the rule that takes its place.
+                    let rule = superseded.this();
+                    let stored = transaction.read(rule_facts(&rule), &[], env).await?;
+                    let facts = stored.rows.iter();
+                    for claim in facts.filter(|claim| goes_with_rule(&claim.the().to_string())) {
+                        transaction = withdraw(transaction, claim);
+                    }
+                    replaced.insert(rule.clone());
+                    did.push(Did::Uninstalled(rule));
+                }
+                for rule in &shaped.stored {
+                    did.push(Did::Installed(Installation::Deduction, Some(rule.this())));
+                    transaction = transaction.assert(rule.clone());
+                }
+                if let (Some(rule), Some(source)) = (shaped.rule(), &shaped.source) {
+                    transaction = transaction.assert(crate::view::synced::beside(rule, source));
+                }
                 transaction
             }
             // Read through the transaction, so a rule installed by a form
             // before it in the document is found too.
             Step::Unrule(rule) => 'step: {
-                let stored = transaction.read(rule_facts(rule), &[], env).await?;
+                // What a claim is stored as is under its names, which the
+                // claim does not say, so every one is read, beside the rest.
+                let claims = async {
+                    match crate::claimed::is_claim(rule) {
+                        true => transaction.read(stored_claims(), &[], env).await,
+                        false => Ok(Rows {
+                            rows: Vec::new(),
+                            left_out: Vec::new(),
+                        }),
+                    }
+                };
+                let (stored, claims) =
+                    try_join(transaction.read(rule_facts(rule), &[], env), claims).await?;
                 let facts: Vec<_> = stored
                     .rows
                     .into_iter()
                     .filter(|claim| goes_with_rule(&claim.the().to_string()))
                     .collect();
-                if !facts.iter().any(|claim| {
-                        *claim.the()
-                            == dialog_query::Relation::from(
-                                dialog_query::rule::statement::source_attr(),
-                            )
-                    }) {
-                        did.push(Did::NoRule(rule.clone()));
-                        break 'step transaction;
+                // A claim goes whole: under every name it is stored under,
+                // with what was said of it. It is one by what is stored of it:
+                // a concept declared in Rust is an entity of the same scheme.
+                let claimed = claims.rows.into_iter().filter(|claim| {
+                    crate::claimed::entity(&claim.is).is_ok_and(|this| this == *rule)
+                });
+                let claimed: Vec<_> = claimed.collect();
+                // One that no commit has stored yet is in force as well.
+                let owes = owed.claims.iter().any(|claim| claim.this == *rule);
+                if !claimed.is_empty() || owes {
+                    for claim in claimed.into_iter().chain(facts) {
+                        transaction = withdraw(transaction, &claim);
                     }
+                    did.push(Did::Uninstalled(rule.clone()));
+                    break 'step transaction;
+                }
+                let indexes = dialog_query::rule::statement::index_attrs();
+                let indexes = indexes.map(dialog_query::Relation::from);
+                let found = facts.iter().filter(|claim| indexes.contains(claim.the()));
+                let mut found: Vec<_> = found.collect();
+                // An index of no body, which only a peer writes, names no
+                // definition unless a read would come to it.
+                let finding = dialog_query::rule::statement::finding_attrs();
+                let finding = finding.map(dialog_query::Relation::from);
+                let body = dialog_query::rule::statement::source_attr();
+                let body = dialog_query::Relation::from(body);
+                let bodied = facts.iter().any(|claim| *claim.the() == body);
+                if !bodied && !found.iter().any(|claim| finding.contains(claim.the())) {
+                    found.clear();
+                }
+                // A body that is no rule of the entity, a peer's, is found by
+                // nothing and reported. It goes whole. One of a newer release
+                // is a definition this one cannot read, out of force already.
+                let known = |claim| is_rule(rule, claim) || is_newer(claim);
+                if bodied && found.is_empty() && !facts.iter().any(known) {
+                    let stored = |claim: &&dialog_query::Claim| {
+                        claim.the().to_string().starts_with(RULE_FACTS)
+                    };
+                    found.extend(facts.iter().filter(stored));
+                }
+                // A view the document writes anew took its place, and what it
+                // was stored as went with it.
+                if found.is_empty() && replaced.contains(rule) {
+                    did.push(Did::Uninstalled(rule.clone()));
+                    break 'step transaction;
+                }
+                if found.is_empty() {
+                    return Err(refused(checked, *at, Error::NotInstalled(rule.to_string())));
+                }
                 // A rule the notation derives a fold by is named after
                 // the fold's relation, under its own domain. One stored
                 // there that is not that fold answers nothing, and is
@@ -628,52 +797,85 @@ async fn staged<T: Stage + Read<E>, E: Reader>(
                 }) {
                     return Err(ApplyError::Generated(rule.clone()));
                 }
-                for claim in facts {
-                    transaction = withdraw(transaction, &claim);
+                for claim in found {
+                    transaction = withdraw(transaction, claim);
                 }
                 did.push(Did::Uninstalled(rule.clone()));
                 transaction
-            }
-            // Read through the transaction, so an effect installed by a
-            // form before it in the document is found too.
-            Step::Revoke { trigger, name } => {
-                let (staged, taken) = revoke(transaction, trigger, name.as_deref(), env).await?;
-                did.extend(
-                    taken
-                        .strayed
-                        .into_iter()
-                        .map(|(rule, stray)| Did::Strayed(rule, stray)),
-                );
-                did.push(Did::Revoked {
-                    trigger: trigger.clone(),
-                    name: name.clone(),
-                    rules: taken.revoked,
-                    kept: taken.kept,
-                });
-                staged
             }
         };
         if let Some(report) = forms.get_mut(*at) {
             report.did.extend(did);
         }
     }
+    transaction = claim(transaction, usize::MAX, &mut forms);
+    // What earlier documents left unsaved goes with a commit there is
+    // anyway: a document that writes nothing is not made to wait for one.
+    let mut saved = Vec::new();
+    if !transaction.is_empty() {
+        let mut owed = owed.clone();
+        owed.settle(checked);
+        owed.forget(|claim| {
+            let taken = |step: &Step| matches!(step, Step::Unrule(of) if of == claim);
+            checked.steps.iter().any(taken)
+        });
+        for said in owed.said {
+            transaction = transaction.assert(said);
+        }
+        for claim in &owed.claims {
+            transaction = transaction.assert(claim.clone());
+        }
+        saved = owed.claims;
+    }
     Ok((
         transaction,
         DocumentReport {
             forms,
             diagnostics: left,
+            saved,
         },
     ))
+}
+
+/// The refusal of the form at `at` for what the store holds, `error`.
+fn refused(checked: &Checked, at: usize, error: Error) -> ApplyError {
+    let mut refused = Diagnostic::refused(None, vec![Segment::Item(at)], error);
+    refused.span = refused.place(&checked.written);
+    ApplyError::Refused(Box::new(refused))
 }
 
 /// The namespace of the facts a rule is stored as.
 const RULE_FACTS: &str = "dialog.rule/";
 
-/// Whether a fact of `the` about a rule goes when the rule is retracted:
-/// what it is stored as, and what its form said of it under
-/// `dialog.meta/`, which no document can retract on its own.
+/// Whether a fact of `the` about a rule or a claim goes when it is
+/// retracted: what a rule is stored as, what the engine reported of it, and
+/// what its form said of it under `dialog.meta/`, which no document can retract on its own.
+///
+/// A fact under a `dialog.rule/` name this release does not write is a
+/// peer's, of a later release say. It stays: a commit writes no such name,
+/// so taking it would refuse the retraction of the rule, and what it means
+/// is not known here.
 fn goes_with_rule(the: &str) -> bool {
-    the.starts_with(RULE_FACTS) || the.starts_with(dialog_corpus::tree::META)
+    (the.starts_with(RULE_FACTS) && dialog_corpus::tree::is_engine_written(the))
+        || the.starts_with(dialog_corpus::tree::META)
+}
+
+/// Whether `claim` is a body of a format a newer release writes.
+fn is_newer(claim: &dialog_query::Claim) -> bool {
+    use dialog_query::rule::body::{FORMAT, format_of};
+    matches!(&claim.is, Value::Bytes(body) if format_of(body).is_some_and(|of| of > FORMAT))
+}
+
+/// Whether `claim` is the body of the rule `entity`.
+fn is_rule(entity: &Entity, claim: &dialog_query::Claim) -> bool {
+    match &claim.is {
+        Value::Bytes(body) => {
+            dialog_query::DeductiveRule::decode(body).is_ok_and(|rule| rule.this() == *entity)
+                || dialog_query::InductiveRule::decode(body)
+                    .is_ok_and(|rule| rule.this() == *entity)
+        }
+        body => dialog_query::definition::syntax::SyntaxRule::read(entity, body).is_ok(),
+    }
 }
 
 /// `transaction` with the fact `claim` of a rule withdrawn, as the
@@ -686,126 +888,15 @@ fn withdraw<T: Stage>(transaction: T, claim: &dialog_query::Claim) -> T {
     }
 }
 
-/// What a revoke came to ([`revoke`]).
-#[derive(Default)]
-struct Taken {
-    /// The effects retracted.
-    revoked: Vec<Entity>,
-    /// Those the name alone was taken of.
-    kept: Vec<Entity>,
-    /// The candidates whose body does not bear out the index ([`Stray`]): a
-    /// body firing on another trigger, or no body that decodes.
-    strayed: Vec<(Entity, Stray)>,
-}
-
-/// `transaction` with `name` taken of each effect stored firing on
-/// `trigger` that goes by it, and what that came to.
-///
-/// An effect that goes by another name stands, by that one: a name is a
-/// reference to it, and it goes with the last (R67). One with none left,
-/// and every effect on the trigger where `name` is `None`, is retracted as
-/// a rule's retraction retracts one: every `dialog.rule/*` fact stored
-/// under it, as stored, and what was said of it.
-///
-/// The candidates are the rules the `dialog.rule/trigger` index holds
-/// under `trigger`; what each fires on is told by its body, decoded, never
-/// by the index, which a peer may have written beside a rule whose body
-/// says otherwise. What it is called is told by the `dialog.meta/name`
-/// facts beside it, whoever wrote them, any one of several; and by the
-/// `dialog.rule/name` an effect was stored with while its name was part of
-/// its body, until an upgrade moves it. A body that does not decode here is a rule
-/// set aside (`dialog.rule/invalid`), taken by no revoke and reported.
-/// Finding none is no error: a revoke takes what is there.
-async fn revoke<T: Stage + Read<E>, E: Reader>(
-    mut transaction: T,
-    trigger: &str,
-    name: Option<&str>,
-    env: &E,
-) -> Result<(T, Taken), ApplyError> {
-    use dialog_corpus::Value;
+/// Every claim, under every name.
+fn stored_claims() -> dialog_query::attribute::query::all::AttributeQueryAll {
     use dialog_query::Term;
-    use dialog_query::rule::statement::{name_attr, source_attr, trigger_attr};
-    let symbol = trigger
-        .parse::<dialog_corpus::Relation>()
-        .map_err(|error| Error::Refused(format!("{trigger} is no attribute: {error}")))?;
-    let index = dialog_query::attribute::query::all::AttributeQueryAll::new(
-        Term::from(dialog_query::Relation::from(trigger_attr())),
-        Term::var("rule"),
-        Term::Constant(Value::Symbol(symbol)),
+    dialog_query::attribute::query::all::AttributeQueryAll::new(
+        Term::from(dialog_query::the!("dialog.concept/value")),
+        Term::var("of"),
+        Term::var("is"),
         Term::var("cause"),
-    );
-    let mut candidates: Vec<Entity> = Vec::new();
-    for claim in transaction.read(index, &[], env).await?.rows {
-        if !candidates.contains(&claim.of) {
-            candidates.push(claim.of.clone());
-        }
-    }
-    let source = dialog_query::Relation::from(source_attr());
-    let names = [
-        dialog_corpus::tree::META_NAME.to_string(),
-        name_attr().to_string(),
-    ];
-    let mut taken = Taken::default();
-    for rule in candidates {
-        let stored = transaction.read(rule_facts(&rule), &[], env).await?;
-        let facts: Vec<_> = stored
-            .rows
-            .into_iter()
-            .filter(|claim| goes_with_rule(&claim.the().to_string()))
-            .collect();
-        // The label of the entity's own body: a peer may have stored
-        // another beside it, which says nothing of this effect.
-        let bodies: Vec<_> = facts
-            .iter()
-            .filter_map(|claim| match &claim.is {
-                Value::Bytes(body) if *claim.the() == source => {
-                    dialog_query::InductiveRule::decode(body).ok()
-                }
-                _ => None,
-            })
-            .collect();
-        let own = bodies.iter().find(|body| body.stored_as(&rule));
-        let label = own.or(bodies.first()).map(|body| body.label().clone());
-        let Some(label) = label else {
-            taken.strayed.push((rule, Stray::Undecodable));
-            continue;
-        };
-        if label.trigger.as_deref() != Some(trigger) {
-            taken
-                .strayed
-                .push((rule, Stray::Trigger(label.trigger.clone())));
-            continue;
-        }
-        // What a peer wrote as a name that is none keeps no effect: no
-        // revoke could take it.
-        let called = |claim: &dialog_query::Claim| {
-            names
-                .contains(&claim.the().to_string())
-                .then(|| crate::relate::called(&claim.is))
-                .flatten()
-        };
-        if let Some(name) = name {
-            let of_name = |claim: &dialog_query::Claim| called(claim).as_deref() == Some(name);
-            if !facts.iter().any(of_name) {
-                continue;
-            }
-            if facts
-                .iter()
-                .any(|claim| called(claim).is_some() && !of_name(claim))
-            {
-                for claim in facts.iter().filter(|claim| of_name(claim)) {
-                    transaction = withdraw(transaction, claim);
-                }
-                taken.kept.push(rule);
-                continue;
-            }
-        }
-        for claim in facts {
-            transaction = withdraw(transaction, &claim);
-        }
-        taken.revoked.push(rule);
-    }
-    Ok((transaction, taken))
+    )
 }
 
 /// Every fact stored under `rule`, whatever its attribute.
@@ -839,9 +930,11 @@ fn read(checked: &Checked) -> usize {
                 _ => None,
             });
     let repeated = checked.repeats.iter().map(|(at, _)| *at);
+    let declared = checked.declaration_forms.iter().copied();
     noted
         .chain(refused)
         .chain(repeated)
+        .chain(declared)
         .chain(checked.step_forms.iter().copied())
         .max()
         .map_or(0, |last| last + 1)
@@ -1019,7 +1112,8 @@ where
             .enumerate()
             .filter(|(_, step)| matches!(step, Step::Query(_) | Step::Subscribed(_)))
     };
-    let mut read = ask_together(store, &live, asks(), env).await;
+    let asked = ask_together(store, &live, asks(), env);
+    let mut read = crate::names::begun(checked, store, env, asked).await;
     // Steps read together share the request for a block, and so its failure.
     // Those it failed are read once more, together, so that one request
     // dropped fails none of them. Once: a link that is down stays down.
@@ -1091,14 +1185,11 @@ async fn rows<S: Read<E>, E: Reader>(
     env: &E,
 ) -> Result<Rows<Syntax>, LiveError> {
     if let Some(asked) = &query.asked {
+        crate::supplied::supply_stored(env);
         let found: Rows<dialog_query::query::PremiseRow> =
             store.read(asked.query.clone(), &[], env).await?;
         return Ok(Rows {
-            rows: found
-                .rows
-                .iter()
-                .map(|row| query.asked_row(row))
-                .collect::<Result<_, Error>>()?,
+            rows: query.asked_rows(&found.rows)?,
             left_out: found.left_out,
         });
     }
@@ -1123,6 +1214,11 @@ async fn rows<S: Read<E>, E: Reader>(
 /// has committed it errs no more, so an error always means nothing of the
 /// document was applied, and a form that cannot be answered says so in
 /// [`Applied::answers`]. See the [module docs](self).
+///
+/// One document is applied though its commit failed: one that writes claims
+/// and nothing else, where the commit reads a block of a remote that does
+/// not answer. It is in force for `analyzer`, and saved with the next
+/// document that writes ([`Applied::saved`]).
 ///
 /// `analyzer` is the one that checked the document. Where a document that
 /// defines or retracts something has landed since that check, this one is
@@ -1154,11 +1250,12 @@ pub async fn apply<E: Writer>(
         _ => false,
     });
     let retractions = Retractions::new();
-    branch
+    let owed = analyzer.owed();
+    let committed = branch
         .transact(|transaction| {
             let (report, retractions) = (&report, &retractions);
             async move {
-                let (transaction, made) = staged(transaction, checked, env).await?;
+                let (transaction, made) = staged(transaction, owed, checked, env).await?;
                 *report.lock().unwrap_or_else(PoisonError::into_inner) = made;
                 Ok::<_, ApplyError>(match retracts {
                     true => transaction.tell(retractions),
@@ -1167,14 +1264,29 @@ pub async fn apply<E: Writer>(
             }
         })
         .perform(env)
-        .await?;
-    analyzer.applied(checked);
+        .await;
+    let mut report = report.into_inner().unwrap_or_else(PoisonError::into_inner);
+    let saved = match committed {
+        Ok(_) => {
+            analyzer.applied(checked);
+            analyzer.saved(&report);
+            Ok(())
+        }
+        Err(ApplyError::Commit(error)) if error.unfetched() && checked.only_claims() => {
+            analyzer.applied_unsaved(checked);
+            report.saved.clear();
+            Err(error)
+        }
+        Err(ApplyError::Commit(CommitError::EffectHolds { effect, held })) => {
+            return Err(unending(analyzer, checked, effect, held));
+        }
+        Err(error) => return Err(error),
+    };
     // The document is on the branch from here on: an error now is not of
     // applying it, and a caller told of one would take it for not landed.
     let refreshed = branch.refresh(env).await.map_err(CommitError::from);
     let revision = branch.revision();
     let answers = answer(branch, checked, env).await;
-    let mut report = report.into_inner().unwrap_or_else(PoisonError::into_inner);
     if retracts {
         report.told(retractions.take());
     }
@@ -1192,12 +1304,24 @@ pub async fn apply<E: Writer>(
         }
         diagnostics.push(diagnostic.clone());
     }
+    if let Err(error) = &saved {
+        diagnostics.push(Diagnostic::warned(
+            None,
+            Vec::new(),
+            format!(
+                "the concepts of this text hold for this session and are not saved yet: {error}. \
+                 They are saved with the next text that writes something. If the session ends \
+                 before that, evaluate this text again"
+            ),
+        ));
+    }
     Ok(Applied {
         revision,
         answers,
         diagnostics,
         report,
         refreshed,
+        saved,
     })
 }
 

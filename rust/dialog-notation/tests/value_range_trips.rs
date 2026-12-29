@@ -38,15 +38,15 @@ const SIZE: usize = 6_000;
 /// and `:v/state` holds one of two texts. The others are there where a site
 /// is made with them.
 const CLAIMS: &str = "
-(claim (:v/near natural) :eg.v/near)
-(claim (:v/far natural) :eg.v/far)
-(claim (:v/state text) :eg.v/state)
-(claim (:v/a natural) :eg.v/a)
-(claim (:v/b natural) :eg.v/b)
-(claim (:v/c natural) :eg.v/c)
-(claim (:v/d natural) :eg.v/d)
-(claim (:v/e natural) :eg.v/e)
-(claim (:v/f natural) :eg.v/f)
+(concept :v/near :the eg.v/near :as natural)
+(concept :v/far :the eg.v/far :as natural)
+(concept :v/state :the eg.v/state :as text)
+(concept :v/a :the eg.v/a :as natural)
+(concept :v/b :the eg.v/b :as natural)
+(concept :v/c :the eg.v/c :as natural)
+(concept :v/d :the eg.v/d :as natural)
+(concept :v/e :the eg.v/e :as natural)
+(concept :v/f :the eg.v/f :as natural)
 ";
 
 /// The relations a site may have beside the three.
@@ -587,10 +587,10 @@ async fn a_range_read_with_an_absence_costs_what_the_presence_does() -> Result<(
 /// `:m/size` numbers three hundred entities, and a rule derives `:m/made*` of
 /// what is written as `:m/told*`.
 const DERIVED: &str = "
-(claim (:m/size natural) :eg.m/size)
-(claim (:m/told* natural) :eg.m/told)
-(claim (:m/made* natural) :eg.m/made)
-(deduce (?x :m/made* ?a) (?x :m/told* ?a))
+(concept :m/size :the eg.m/size :as natural)
+(concept :m/told :the eg.m/told :as natural)
+(concept :m/made :the eg.m/made :as natural)
+(rule (deduce (?x :m/made* ?a)) (?x :m/told* ?a))
 ";
 
 /// Which leaves of an index a new replica holds, and where a range is cut into

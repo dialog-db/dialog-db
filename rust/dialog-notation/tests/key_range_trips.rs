@@ -39,14 +39,14 @@ const LOGS: usize = 2;
 const WINDOW: usize = 50;
 
 const CLAIMS: &str = "
-(claim (:l/log {text entity}) :eg.l.log)
-(claim (:l/name text) :eg.l/name)
-(claim (:p/log entity) :eg.p/log)
-(claim (:q/log entity) :eg.q/log)
-(claim (:p/from text) :eg.p/from)
-(claim (:p/to text) :eg.p/to)
-(claim (:p/at natural) :eg.p/at)
-(claim (:m/text text) :eg.m/text)
+(concept :l/log :the eg.l.log :as {text entity})
+(concept :l/name :the eg.l/name :as text)
+(concept :p/log :the eg.p/log :as entity)
+(concept :q/log :the eg.q/log :as entity)
+(concept :p/from :the eg.p/from :as text)
+(concept :p/to :the eg.p/to :as text)
+(concept :p/at :the eg.p/at :as natural)
+(concept :m/text :the eg.m/text :as text)
 ";
 
 /// A window of a log written out, and by the same bounds held as facts and
@@ -126,9 +126,10 @@ fn layer(at: usize) -> Result<Entity> {
     })
 }
 
-/// The rule of the window `at`, its premises as listed or from the last.
-/// Each layer holds a part of a window, so each read is of every layer.
-fn rule(at: usize, reversed: bool) -> String {
+/// The claim of the window `at` and its rule, its premises as listed or from
+/// the last. Each layer holds a part of a window, so each read is of every
+/// layer.
+fn rule(at: usize, reversed: bool) -> [String; 2] {
     let (name, premises) = WINDOWS[at];
     let reads = [" :l/", " :p/", " :q/", " :m/"];
     let mut premises: Vec<String> = premises
@@ -141,17 +142,26 @@ fn rule(at: usize, reversed: bool) -> String {
     if reversed {
         premises.reverse();
     }
-    format!(
-        "(concept (?m :q/{name}{}* {{:k ?k :x ?x}}) {})\n",
-        if reversed { "-reversed" } else { "" },
-        premises.join(" ")
-    )
+    let turned = if reversed { "-reversed" } else { "" };
+    // In the domain a concept no claim declared had, which the trees the
+    // limits are of were built with. A claim in another domain puts what is
+    // stored of it in another leaf, one block more to read.
+    [
+        format!(
+            "(concept :q/{name}{turned} :the concept.q/{name}{turned} :as {{:k text :x text}})\n"
+        ),
+        format!(
+            "(rule (deduce (?m :q/{name}{turned}* {{:k ?k :x ?x}})) {})\n",
+            premises.join(" ")
+        ),
+    ]
 }
 
-fn rules() -> String {
-    (0..WINDOWS.len())
-        .flat_map(|at| [rule(at, false), rule(at, true)])
-        .collect()
+/// The claims of every window, and the rules.
+fn rules() -> [String; 2] {
+    let all = (0..WINDOWS.len()).flat_map(|at| [rule(at, false), rule(at, true)]);
+    let (claims, rules): (Vec<_>, Vec<_>) = all.map(<(String, String)>::from).unzip();
+    [claims.concat(), rules.concat()]
 }
 
 /// The entries of the logs that the layer `at` of `layers` holds: every
@@ -227,8 +237,13 @@ async fn site(layers: usize, pages: usize, content: &str) -> Result<Site> {
     let served = remote.branch("main").open().perform(&operator).await?;
     upstream.set_upstream(served).perform(&operator).await?;
 
+    // The author knows the claims, and the document does not store them: the
+    // limits of `most` are those of the trees this content splits into, and
+    // other content splits elsewhere and takes a trip more or less.
     let mut author = Analyzer::new()?;
-    let mut document = CLAIMS.to_string() + &rules();
+    let [claims, mut document] = rules();
+    let told = dialog_notation::compiler::check(&author, &(CLAIMS.to_string() + &claims));
+    author.applied(&told);
     for log in 0..LOGS {
         document.push_str(&format!(
             "(assert (log:{log} :l/name \"log {log}\"))
@@ -348,7 +363,7 @@ async fn cost(
     let mut analyzer = Analyzer::new()?;
     // The document writes no rule about syntax, and a look for one would read
     // blocks the select is to be counted for.
-    let document = CLAIMS.to_string() + &rules();
+    let document = CLAIMS.to_string() + &rules().concat();
     let told = check(&analyzer, StoredRules::None, &document, &session).await?;
     analyzer.applied(&told);
     let (name, _) = WINDOWS[at];

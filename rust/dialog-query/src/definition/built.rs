@@ -45,7 +45,7 @@ use crate::rule::write::{Polarity, Write as EngineWrite, Writes};
 use crate::rule::{DeductiveRule, InductiveRule};
 use crate::schema::Schema;
 use crate::selective::{Ranking, Selective};
-use crate::type_system::{Primitive, Type as EngineType};
+use crate::type_system::{Among, Primitive, Type as EngineType};
 use crate::types::{Any, Typed};
 use crate::{Cardinality, Parameters, Premise as EnginePremise, Term as EngineTerm};
 use dialog_corpus::Relation;
@@ -81,8 +81,12 @@ impl TryFrom<&DeductiveRule> for Definition {
         let mut when = body.members(premises)?;
         needing(rule.needs(), &when)?;
         let assert = body.writes(&mut when, &writes.assert, folds, |layer| match layer {
-            Layer::Unsaid => Ok(layer),
-            _ => Err(Unsayable::LayeredConclusion),
+            // Where a conclusion that says no layer is.
+            Layer::Named(layer) if layer == dialog_corpus::memory_layer() => Ok(Layer::Unsaid),
+            Layer::Named(layer) if dialog_corpus::is_channel(&layer) => {
+                Err(Unsayable::ChannelConclusion)
+            }
+            layer => Ok(layer),
         })?;
         Ok(Definition::Deduce(Deduce {
             when,
@@ -119,13 +123,14 @@ impl TryFrom<&InductiveRule> for Definition {
         let on = rule
             .label()
             .trigger
-            .as_deref()
+            .iter()
+            .flat_map(|trigger| trigger.relations())
             .map(|trigger| {
                 trigger
                     .parse::<Relation>()
                     .map_err(|_| BuildError::Rule(Unsayable::Trigger(trigger.to_string())))
             })
-            .transpose()?;
+            .collect::<Result<_, _>>()?;
         Ok(Definition::Induce(Induce {
             when,
             assert,
@@ -616,10 +621,11 @@ impl Body {
                 let Pattern::Term(of) = &write.is else {
                     return Err(Unsayable::Fold(fold.apply.to_string()));
                 };
-                Written::Fold(self.fold(fold.apply, of, fold.by.as_ref())?)
+                Written::Fold(self.fold(fold.apply, of, fold.by.as_ref(), fold.fits.as_ref())?)
             }
             (None, Some(entry)) => {
-                Written::Fold(self.fold(entry.aggregator, &entry.input, entry.by.as_ref())?)
+                let (by, fits) = (entry.by.as_ref(), entry.fits.as_ref());
+                Written::Fold(self.fold(entry.aggregator, &entry.input, by, fits)?)
             }
             (None, None) => {
                 let mut is = shape(&write.is)?;
@@ -652,6 +658,7 @@ impl Body {
         with: Aggregator,
         of: &EngineTerm<Any>,
         by: Option<&EngineTerm<Any>>,
+        fits: Option<&Pattern>,
     ) -> Said<Fold> {
         let refused = || Unsayable::Fold(with.to_string());
         let named = |term| match bare(term)? {
@@ -663,6 +670,12 @@ impl Body {
             (Aggregator::Count, _) => Fold::Count(of),
             (Aggregator::Distinct, _) => Fold::Distinct(of),
             (Aggregator::List, Some(by)) => Fold::List { of, by: named(by)? },
+            (Aggregator::Max | Aggregator::Min, by) => Fold::Pick {
+                greatest: with == Aggregator::Max,
+                of,
+                by: by.map(named).transpose()?,
+                fits: fits.map(shape).transpose()?,
+            },
             _ => return Err(refused()),
         })
     }
@@ -844,9 +857,11 @@ fn said(kind: Option<&EngineType>) -> Said<(Option<Kind>, bool)> {
         let word = one.and_then(TypeWord::new).ok_or_else(unsaid)?;
         return Ok((Some(Kind::Type(word)), absent));
     };
-    if let Some(cases) = &refined.among {
-        let cases = Kind::Cases(cases.as_ref().clone());
-        return Ok((Some(cases), absent));
+    match refined.among.as_deref() {
+        Some(Among::Entities(cases)) => return Ok((Some(Kind::Cases(cases.clone())), absent)),
+        // No term is written with a shape: a plan's own.
+        Some(Among::Shapes(_)) => return Err(unsaid()),
+        None => {}
     }
     // A sized number type is every number, seen through it.
     let mut views = refined.views.iter();

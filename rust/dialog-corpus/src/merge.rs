@@ -25,8 +25,8 @@
 //!   local live set: for each covered version still live locally, a
 //!   guarded remove is emitted. This is how a deletion reaches a replica
 //!   whose sync base never covered the fact (e.g. an empty-base pull),
-//!   with no tombstone anywhere. A retraction takes out the value it
-//!   retracts and no other that the same commit wrote ([`taken`]).
+//!   with no tombstone anywhere. A record takes out the value it retracts
+//!   or replaced and no other that the same commit wrote ([`taken`]).
 //!
 //! # Two passes, in this order
 //!
@@ -61,7 +61,9 @@ use dialog_search_tree::{
 use futures_util::future::try_join_all;
 
 use crate::Value;
-use crate::history::{Context, REVISION_ATTRIBUTE, RevisionRecord, VERSION_LENGTH, Version};
+use crate::history::{
+    Context, Edition, Origin, REVISION_ATTRIBUTE, RevisionRecord, VERSION_LENGTH, Version,
+};
 use crate::key::value_reference;
 use crate::key::varkey::{ValueRef, build_key, parse_key, parse_key_ref, record_cell, unparsed};
 use crate::model::decode_value;
@@ -111,6 +113,27 @@ fn top_key() -> Key {
 /// coverage work.
 pub fn history_scope() -> [RangeInclusive<Key>; 2] {
     [tag_span(HISTORY_KEY_TAG), tag_span(COVERAGE_KEY_TAG)]
+}
+
+/// The key range of the history records that `origin` wrote after its edition
+/// `after`, or from its first one, up to its edition `last` inclusive.
+///
+/// Two trees that both hold these revisions of one writer hold the same
+/// records in it.
+pub fn written_scope(
+    origin: &Origin,
+    after: Option<Edition>,
+    last: Edition,
+) -> RangeInclusive<Key> {
+    let bound = |edition| {
+        let mut key = vec![HISTORY_KEY_TAG];
+        key.extend(version_prefix(&Version::new(*origin, edition)));
+        key
+    };
+    let lo = bound(after.map_or(Edition::GENESIS, |after| after.successor()));
+    let mut hi = bound(last);
+    hi.extend(repeat_n(u8::MAX, KEY_SPAN_FILLER));
+    Key::from(lo)..=Key::from(hi)
 }
 
 /// The entire key space as one range, for computing an unscoped tree
@@ -287,8 +310,11 @@ pub fn surviving(covered: impl IntoIterator<Item = Covered>) -> Vec<(Key, Option
 /// for the entry. When the version did write the retracted value, the record
 /// names it for that value, and the entry stays.
 ///
-/// A replacement does not say which value it succeeded, so it takes out
-/// every entry standing at a version it names (#1419).
+/// The record of an assertion holds another value than the one it replaced,
+/// so it says which it takes out ([`Named`](crate::history::named::Named)),
+/// and so does the folded record of a retraction above.
+/// One of a release that did not say it takes out every entry standing at a
+/// version it names (#1419).
 ///
 /// `named` is every entry of the record's cell ([`coverage_range`]) the
 /// receiver holds that stands at a version the record names
@@ -335,9 +361,10 @@ impl Settled {
         // The versions known to have written the retracted value.
         let wrote: Vec<Version> = named
             .iter()
-            .filter(|(key, _)| record.retraction && is_retracted(record_key, key))
+            .filter(|(key, _)| record.retraction && is_of_record(record_key, key))
             .flat_map(|(_, held)| held.versions().copied())
             .collect();
+        let named_by = record.named();
         let mut settled = Self {
             covered: Vec::with_capacity(named.len()),
             unsettled: Vec::new(),
@@ -348,7 +375,12 @@ impl Settled {
                 .filter(|version| record.supersedes.contains(version))
                 .copied()
                 .collect();
-            if record.retraction && !is_retracted(record_key, &key) {
+            if let Some(named) = named_by {
+                let own = is_of_record(record_key, &key);
+                if !(if own { named.own } else { named.takes(&key) }) {
+                    continue;
+                }
+            } else if record.retraction && !is_of_record(record_key, &key) {
                 taken.retain(|version| !wrote.contains(version));
                 for version in &taken {
                     if !settled.unsettled.contains(version) {
@@ -384,7 +416,7 @@ impl Settled {
             let wrote = wrote_retracted(record_key, self.unsettled, tree, storage).await?;
             let mut covered = self.covered;
             covered.retain_mut(|Covered { key, taken, .. }| {
-                if !is_retracted(record_key, key) {
+                if !is_of_record(record_key, key) {
                     taken.retain(|version| !wrote.contains(version));
                 }
                 !taken.is_empty()
@@ -398,9 +430,9 @@ impl Settled {
 type ByHistory<'a> =
     Pin<Box<dyn ConditionalSendFuture<Output = Result<Vec<Covered>, DialogSearchTreeError>> + 'a>>;
 
-/// Whether the entry at `key` holds the value the retraction at `record_key`
-/// retracts, for an entry of the cell the record is of.
-fn is_retracted(record_key: &Key, key: &Key) -> bool {
+/// Whether the entry at `key` holds the value of the record at `record_key`,
+/// the one a retraction retracts, for an entry of the cell the record is of.
+fn is_of_record(record_key: &Key, key: &Key) -> bool {
     if record_key.as_ref().first() == Some(&HISTORY_KEY_TAG) {
         key.as_ref().get(1..) == record_key.as_ref().get(RECORDED_CLAIM..)
     } else {
@@ -530,26 +562,29 @@ where
     use futures_util::future::{Either, ready};
     use futures_util::{StreamExt as _, TryStreamExt as _, stream};
 
-    changes
-        .map(move |change| match change {
-            Ok(Change::Add(entry)) if covers(&entry) => {
-                let local = local.clone();
-                let storage = storage.clone();
-                Either::Right(Box::pin(async move {
-                    screen_record(entry, &local, &storage).await
-                }))
-            }
-            // A history key vanishing from the upstream would mean history
-            // was rewritten; the guarded remove makes it a no-op unless our
-            // copy matches theirs byte for byte.
-            change => Either::Left(ready(change.map(Screened::plain))),
-        })
-        .buffered(SCREEN_LOOKAHEAD)
-        .map_ok({
-            let mut retired = Retired::default();
-            move |screened| stream::iter(retired.settle(screened).into_iter().map(Ok))
-        })
-        .try_flatten()
+    // Boxed, as what it reads is (`PersistentTree::compare_within`).
+    Box::pin(
+        changes
+            .map(move |change| match change {
+                Ok(Change::Add(entry)) if covers(&entry) => {
+                    let local = local.clone();
+                    let storage = storage.clone();
+                    Either::Right(Box::pin(async move {
+                        screen_record(entry, &local, &storage).await
+                    }))
+                }
+                // A history key vanishing from the upstream would mean history
+                // was rewritten; the guarded remove makes it a no-op unless our
+                // copy matches theirs byte for byte.
+                change => Either::Left(ready(change.map(Screened::plain))),
+            })
+            .buffered(SCREEN_LOOKAHEAD)
+            .map_ok({
+                let mut retired = Retired::default();
+                move |screened| stream::iter(retired.settle(screened).into_iter().map(Ok))
+            })
+            .try_flatten(),
+    )
 }
 
 /// Whether `entry` is a record that covers claims: one of the history
@@ -737,7 +772,8 @@ where
     C: Differential<Key, State<Datum>> + 'a,
 {
     let context: Arc<Context> = context.into();
-    async_stream::try_stream! {
+    // Boxed, as what it reads is (`PersistentTree::compare_within`).
+    Box::pin(async_stream::try_stream! {
         futures_util::pin_mut!(changes);
         // The remove just read, until the change after it says whether the
         // upstream dropped the entry or changed it.
@@ -781,7 +817,7 @@ where
         if let Some(removed) = held {
             yield Change::Remove(removed);
         }
-    }
+    })
 }
 
 /// What of an entry the upstream holds is news to the receiver.
@@ -870,7 +906,8 @@ where
     C: Differential<Key, State<Datum>> + 'a,
     S: Provider<blob::Load> + ConditionalSync + 'a,
 {
-    async_stream::try_stream! {
+    // Boxed, as what it reads is (`PersistentTree::compare_within`).
+    Box::pin(async_stream::try_stream! {
         futures_util::pin_mut!(changes);
         while let Some(change) = futures_util::StreamExt::next(&mut changes).await {
             let change = change?;
@@ -928,7 +965,7 @@ where
             }
             yield change;
         }
-    }
+    })
 }
 
 /// Which source a key span of a three-way merge is taken from.
@@ -1493,5 +1530,7 @@ mod screen_tests {
 mod changed_entry_tests;
 #[cfg(test)]
 mod model_tests;
+#[cfg(test)]
+mod replacement_tests;
 #[cfg(test)]
 mod shared_coverage_tests;

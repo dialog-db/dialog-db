@@ -240,7 +240,61 @@ async fn it_asks_for_the_leaves_of_few_rows_beside_the_whole_relation() -> anyho
         let rows = || -> Rows<'_> { Box::pin(stream::pending()) };
         let (way, _) = choose(&cold, range.clone(), Some(whole.clone()), rows, |_| None).await;
         assert_eq!(way, Way::Whole { rest: false }, "{from}..{to}");
-        assert_eq!(cold.asked(), [whole.clone(), range], "{from}..{to}");
+        assert_eq!(cold.asked(), [range, whole.clone()], "{from}..{to}");
+    }
+    Ok(())
+}
+
+/// Rows that are there once the index over the relation is, fewer than the
+/// relation has leaves, are read by their own cells, and the relation is not
+/// asked for. Where there is no row, as of a value nothing holds, that ends
+/// the read. As many rows as leaves are no reason to leave the relation.
+#[dialog_common::test]
+async fn it_leaves_the_relation_where_few_rows_came_with_its_index() -> anyhow::Result<()> {
+    let (operator, profile) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &profile).await;
+    let branch = repo.branch("main").open().perform(&operator).await?;
+    let size = the!("item/size");
+    let mut claims = branch.transaction();
+    for at in 0..1_000u64 {
+        let entity: Entity = format!("item:{}", at * 7_919 % 1_000).parse()?;
+        claims = claims.assert(size.clone().of(entity).is(at));
+    }
+    claims.commit().publish().perform(&operator).await?;
+
+    let whole = Selector::new().the(size.into());
+    let range = whole.clone().is_at_least(number(500));
+    let range = range.is_less_than(number(510));
+    let measuring = Measuring {
+        selector: whole.clone(),
+        nodes: 8,
+    };
+    let env = TestEnv::new(&branch, &operator, RuleRegistry::new()).holding_nothing();
+    let extent = Provider::<Measure>::execute(&env, measuring).await?;
+    let leaves = extent.expect("the index is there to measure by").leaves as usize;
+    assert!((2..=FEW as usize).contains(&leaves), "{leaves}");
+    for held in [0, 1, leaves - 1, leaves] {
+        let env = TestEnv::new(&branch, &operator, RuleRegistry::new()).holding_nothing();
+        let mut row = Match::new();
+        row.bind(&Term::<Any>::var("item"), Value::Entity("item:0".parse()?))?;
+        let ready = vec![row; held];
+        let rows = || -> Rows<'_> { Box::pin(stream::iter(ready.clone().into_iter().map(Ok))) };
+        let chosen = choose(&env, range.clone(), Some(whole.clone()), rows, |_| None).await;
+        let (way, found) = chosen;
+        if held == leaves {
+            assert_eq!(way, Way::Whole { rest: false });
+            assert_eq!(env.asked(), [range.clone(), whole.clone()]);
+            continue;
+        }
+        let few = Way::Range {
+            rows: Some(held),
+            beside: true,
+            rest: false,
+        };
+        assert_eq!(way, few);
+        let found = found.expect("the rows that were read to tell");
+        assert_eq!(Selection::try_vec(found).await?, ready, "handed on whole");
+        assert_eq!(env.asked(), [range.clone()], "{held} rows");
     }
     Ok(())
 }

@@ -78,7 +78,7 @@ where
 {
     let mut lost = lost;
     for _ in 0..RETRY_LIMIT {
-        super::resolve_readable(&branch.revision, env).await?;
+        super::resolve_readable(&branch.revision, branch.shown(), env).await?;
         let head = branch.revision.checkpoint();
         let Some(theirs) = branch.revision() else {
             // The head was emptied under the commit; there is nothing to
@@ -117,7 +117,8 @@ where
 
         let (merged, merged_context) =
             merged(branch, base.as_ref(), &mine, &theirs, context, env).await?;
-        match head.publish(merged.clone(), env).await {
+        let moved = |landed: &mut dyn FnMut()| branch.shown().moved(&merged, landed);
+        match head.publish_as(merged.clone(), env, moved).await {
             Ok(()) => {
                 branch.owed().pass(&merged);
                 branch.contexts().insert(merged.version(), merged_context);
@@ -211,13 +212,9 @@ where
         context.clone(),
     );
     let mut delta = ArchiveDelta::zero();
-    merged = Box::pin(
-        merged
-            .edit()
-            .integrate(futures_util::StreamExt::chain(history, data), &tree_store),
-    )
-    .await?
-    .persist(delta.nodes())?;
+    merged = Box::pin(merged.edit().integrate_in_turn(history, data, &tree_store))
+        .await?
+        .persist(delta.nodes())?;
 
     // The merged tree started as theirs, so its context region is what
     // theirs held.

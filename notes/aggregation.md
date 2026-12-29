@@ -46,8 +46,9 @@ Here, roles attach to **fields, not variables**:
 - A *variable* carries no role. It may feed a grouping field, a fold, or both.
   Feeding both is well-defined, not ambiguous: grouping happens first, so
   within a group both reads of the column agree (group by `?salary` and
-  `sum(?salary)` yields `salary × group-size`, exactly Datomic's legal
-  `[:find ?salary (sum ?salary)]`). The classic contradiction was a statement
+  `sum(?salary)` yields the salary, as Datomic's legal
+  `[:find ?salary (sum ?salary)]` does, whose head names nothing that tells
+  two people apart). The classic contradiction was a statement
   about variables in a variable-defined grouping set; that sentence cannot be
   formed when the grouping set is made of fields.
 
@@ -62,9 +63,18 @@ authored confusion, so it is a **hard error**, sibling of
 
 ## Settled semantics
 
+- **A fold is over the distinct combinations of what the head names**, as in
+  Datomic (#1716, the maintainer, 2026-12-27): the head's variables, those
+  inside its folds included. What else the body reads repeats nothing, by a
+  blank or by a name, so a value a peer writes into such a relation moves no
+  count. `count` alone in a head is `count-distinct`. A
+  `query::Fold` built in Rust is over what its two queries select: one that
+  selects the person sums the salaries of two people paid the same, one that
+  selects the salary alone sums it once. `Reduce` by itself folds the rows it
+  is given, unless `Reduce::over` names what tells them apart. A word of the
+  notation for that, `:with`, is #1986.
 - **Absent rows are skipped**, SQL-NULL-style: folds consume only `Present`
-  bindings; `count` counts present bindings. Coalesce first for other
-  behavior.
+  bindings. Coalesce first for other behavior.
 - **Empty groups do not exist** (groups arise from rows), but a group's fold
   inputs may all be Absent. The algebra decides the output type:
   - `count`, `sum` have identities (0) → output always present; reduced field
@@ -110,10 +120,12 @@ each input was bound from, `min` and `max` by value, then by standing.
 A cell is one group among many: `last` in a head is a cardinality-one
 read over any group a body can name.
 
-A chosen value stands as the fact it was chosen from, so under `last`
-it competes with a stored claim of the head's relation as any derived
-value does. A computed value cites no fact and stands below every
-stored claim.
+Under `last` a folded value competes with a stored claim of the head's
+relation as any derived value does. A chosen value stands as the newest
+fact of the row it was chosen from, and a computed one as the newest fact
+of the rows it was computed from, so a claim stored before a later input
+gives way to the fold (#1852). An input taken back leaves no fact to stand
+as: the fold of what is left is no newer for it.
 
 A fold reads every row of a group, so a caller's bindings never
 restrict the rows within one: they join against the folded rows. A
