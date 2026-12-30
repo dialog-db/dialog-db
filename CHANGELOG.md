@@ -2871,9 +2871,12 @@ What this changes for you:
 - `1` and `1.0` under one claim are one rule. They were two.
 - A number the claim's type does not have is refused for that, "`1.5` is no
   integer", and not for want of a claim of `float`.
-- A stored rule that concludes an integer is shown as `(integer 1)`. A bare `1`
-  there is a natural.
-- Under a claim of `any` a number keeps the type it is spelled in.
+- A stored rule is shown with the type its number is concluded in,
+  `(integer 1)` or `(natural 1)`.
+- Under a claim of `any` a number is of no type, as in a read of one: `1` and
+  `1.0`, written in the conclusion or tied to its variable, are one rule, and it
+  is stored and shown as `1` (#1045). On a circle of rules it stands beside a
+  text, where the two were refused for being of different types.
 - A whole number past 64 bits that the claim's type has, `1e30` under `integer`,
   is taken in an effect, an assert and a retraction too, which refused it.
 
@@ -2888,7 +2891,10 @@ into, and the claim does.
   the one stored before. Both conclude the same number, so no answer read
   through the claim changes; read through another claim of the relation, of
   `any`, a `1.0` may read `1`. Nothing is rewritten, and the new rule is stored
-  in the form `(integer 1)` written there already was. To leave one,
+  in the form `(integer 1)` written there already was. A number concluded into
+  `any` moves the same way: a build of 0.6 before this named `1` and `1.0` there
+  as two rules. A rule 0.5 stored with no type for what it concludes gets the
+  name of the rule written anew. To leave one,
   uninstall the older by its entity, `(uninstall rule:…)`.
 
 ### A scan costs less for the rows whose value is in their entry

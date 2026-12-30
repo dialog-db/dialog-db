@@ -640,12 +640,13 @@ fn rules(
         .iter()
         .map(absent)
         .collect::<Result<Vec<_>, _>>()?;
-    // How a number is spelled types no write: one a claim of a number type
-    // writes or retracts stands typed by it, and any other is as it is,
-    // compared with nothing but itself (#1510).
+    // How a number is spelled types no conclusion and no write: one a claim of
+    // a number type types stands typed by it, and any other is as it is,
+    // compared with nothing but itself (#1510). A conclusion typed by its
+    // spelling would name `1` and `1.0` as two rules (#1045).
     let write = |fact: &Fact| -> Result<_, Error> {
         let mut read = head(fact)?;
-        if definition.kind != Kind::Deduce && bare_number(&fact.is) {
+        if bare_number(&fact.is) {
             for field in &mut read.fields {
                 field.kind = None;
             }
