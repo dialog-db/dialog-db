@@ -897,7 +897,7 @@ impl OwedCell {
     {
         match self.0.alone.resolve().perform(env).await {
             Ok(_) => Ok(Some(self.0.alone.content().unwrap_or_default())),
-            Err(ResolveError::Decode(reason)) => {
+            Err(ResolveError::Damaged { reason, .. }) => {
                 tracing::warn!(reason, "the effects that met no layer do not decode");
                 Ok(None)
             }
@@ -927,7 +927,7 @@ impl OwedCell {
                 Err(PublishError::VersionMismatch { .. }) => {
                     match self.0.alone.resolve().perform(env).await {
                         Ok(_) => {}
-                        Err(ResolveError::Decode(_)) => return Ok(()),
+                        Err(ResolveError::Damaged { .. }) => return Ok(()),
                         Err(error) => return Err(error.into()),
                     }
                 }
@@ -1086,7 +1086,7 @@ impl OwedCell {
     {
         match self.0.cell.resolve().perform(env).await {
             Ok(_) => Ok(true),
-            Err(ResolveError::Decode(reason)) => {
+            Err(ResolveError::Damaged { reason, .. }) => {
                 tracing::warn!(
                     reason,
                     "what the rules owe the durable layers does not decode"
