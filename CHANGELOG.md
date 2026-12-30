@@ -14,6 +14,34 @@ says how to cut a release.
 
 ## Unreleased
 
+### Who a person is across their devices is called a persona
+
+[#2078](https://github.com/dialog-db/dialog-db/pull/2078), for [#2035](https://github.com/dialog-db/dialog-db/issues/2035).
+
+The code called it an account, which reads as something a server keeps. It
+is a key: a top-level vault, which a peer on each device acts for.
+
+What this changes for you:
+
+- `dialog_repository::secrets::PERSONA` is the name of the vault a peer acts
+  for: `state().vault(PERSONA)` where an application said
+  `state().vault("account")`. Its value is still `account`, so the old call
+  goes on working. A vault opened as `"persona"` is another one, which no peer
+  acts for.
+- `Profile::account` is `Profile::persona`, `OperatorExt::account` is
+  `OperatorExt::persona`, and `Authority::with_account` and `account_did`
+  are `with_persona` and `persona_did`.
+
+Why: "Person across devices should be called Persona" (the maintainer,
+2026-12-27).
+
+#### Compatibility and migration
+
+- Nothing stored changes, and there is nothing to run. A peer that 0.5 set up
+  acts for the same persona. Renaming the vault would have been a commit to the
+  peer's state, and 0.5.1 opens no space of a peer whose state 0.6 has written
+  to: run with both on one store.
+
 ### Two revisions of a layer that each claim the other no longer stop a sync
 
 [#2485](https://github.com/dialog-db/dialog-db/pull/2485), for [#2408](https://github.com/dialog-db/dialog-db/issues/2408).

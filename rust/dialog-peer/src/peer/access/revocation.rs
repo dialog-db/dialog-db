@@ -297,10 +297,10 @@ mod tests {
         // revocation must carry a witness of the revoker's authority, and
         // this one carries none.
         let space = signer().await;
-        let account = signer().await;
+        let persona = signer().await;
         let device = signer().await;
         let link = DelegationBuilder::new()
-            .issuer(account.clone())
+            .issuer(persona.clone())
             .audience(&device.did())
             .subject(Subject::Specific(space.did()))
             .command(vec!["storage".to_string()])
@@ -316,7 +316,7 @@ mod tests {
         .expect("decodes");
         assert!(matches!(
             claimed
-                .verify(&HashSet::from([space.did(), account.did(), middle.did()]))
+                .verify(&HashSet::from([space.did(), persona.did(), middle.did()]))
                 .await,
             Err(Unverified::Invalid(_))
         ));
