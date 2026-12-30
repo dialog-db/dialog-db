@@ -852,9 +852,7 @@ async fn a_body_in_an_earlier_format_is_rewritten() -> Result<()> {
     let rule = DeductiveRule::decode(&source_from_main("salary_from_bonus"))
         .map_err(anyhow::Error::msg)?;
     let identity = rule.this();
-    let before = rule
-        .earlier_identity()
-        .expect("an earlier release names it");
+    let before = rule.earlier_identity();
     // Format 2 wrote the authored descriptor in the dag-cbor envelope.
     let format2 = serde_ipld_dagcbor::to_vec(&json!({
         "format": 2,
