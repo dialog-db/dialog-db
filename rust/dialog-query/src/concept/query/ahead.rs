@@ -102,7 +102,7 @@ where
             continue;
         };
         let request = PreloadRequest {
-            selector,
+            selector: selector.fetched_from_its_layer(),
             likelihood,
         };
         in_turn |= !Provider::<Preload>::execute(env, request).await;

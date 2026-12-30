@@ -193,8 +193,11 @@ where
             let selector = Arc::new(selector);
             let walked = selector.clone();
             let future = async move {
-                // A read of the primary alone reads no other line.
-                let primary = walked.layer() == Some(&memory_layer());
+                // A range read whole of the primary alone is read from no other
+                // line. The lookup of one entity still walks them all: a step
+                // after it often reads that entity there.
+                let whole = walked.spans_one_attribute() || walked.is_fetched_from_its_layer();
+                let primary = whole && walked.layer() == Some(&memory_layer());
                 let lines = if primary { 1 } else { sources.len() };
                 let sources = sources.into_iter().take(lines);
                 // A range asked for whole, just before it is read: from each
