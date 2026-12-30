@@ -25,3 +25,13 @@ The form of the finding is the `form` step of `device.rs`:
     any a p/x
     form a p/x e:1 ta u3
     any a p/x" bin/dev-again play_natively --nocapture --exact
+
+## Three devices, at 2563c1ba
+
+`three.py`: three devices hold one form, each edits one field, saves again
+and syncs in a random order. Every edit has to be read on every device.
+Put the device program at `$TOOLS/bin/<name>` and run
+
+    TOOLS=<dir> python3 three.py <name> on 300
+
+`again2.py` is the same by hand, with two devices.
