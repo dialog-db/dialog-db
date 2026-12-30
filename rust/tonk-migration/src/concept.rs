@@ -38,13 +38,22 @@ pub(crate) fn outcomes(space: &Space, names: &Names, naming: &BTreeSet<String>) 
         if space.library.contains(address) {
             continue;
         }
-        let reads = commands(rule, names);
+        let reads = commands(rule, names, None);
         // Text of the last of its commands, so that each is declared by then.
         if let Some(last) = reads.last() {
             rules
                 .entry(last.clone())
                 .or_default()
-                .push((address, converted(address, rule, names)));
+                .push((address, converted(address, rule, names, None)));
+            // Another command that has what the rule asks for is one it
+            // answers as well.
+            for other in alike(rule, names).difference(&reads) {
+                let reads = commands(rule, names, Some(other));
+                let last = reads.last().unwrap_or(other).clone();
+                if let Ok(form) = converted(address, rule, names, Some(other)) {
+                    rules.entry(last).or_default().push((address, Ok(form)));
+                }
+            }
         } else if naming.contains(address) {
             plain.push((address, rule));
         }
@@ -109,7 +118,7 @@ pub(crate) fn outcomes(space: &Space, names: &Names, naming: &BTreeSet<String>) 
     // Dialog moves the rest as they are stored, and would leave these naming
     // what is no longer there.
     for (address, rule) in plain {
-        let form = converted(address, rule, names).map(|form| Converted {
+        let form = converted(address, rule, names, None).map(|form| Converted {
             text: declared_by(rule, names, &mut declared) + &form,
             replaces: vec![address.clone()],
             ..Converted::default()
@@ -328,7 +337,7 @@ fn asked(attribute: &Value) -> Result<(&str, Option<String>), Kept> {
 /// `body` without each optional field it reads of a command that has it no
 /// more, since a person changed the command. 0.5 answers that one all the same.
 /// Where something else in the rule reads the field's variable, it stays.
-fn present(mut body: Value, names: &Names) -> Value {
+fn present(mut body: Value, names: &Names, wanted: Option<&String>) -> Value {
     let mut absent = Vec::new();
     for under in ["when", "unless"] {
         for (at, premise) in premises(&body, under).enumerate() {
@@ -343,7 +352,7 @@ fn present(mut body: Value, names: &Names) -> Value {
             if optional.is_empty() || !asks.iter().any(|(relation, _)| names.sent(relation)) {
                 continue;
             }
-            let Some((_, command)) = names.command(&asks) else {
+            let Some((_, command)) = chosen(names, &asks, wanted) else {
                 continue;
             };
             for (_, (key, attribute)) in optional {
@@ -390,9 +399,35 @@ fn mentions(body: &Value, name: &str) -> usize {
     written + terms(&body["when"], name) + terms(&body["unless"], name)
 }
 
-/// The commands `rule` reads, by their address.
-fn commands(rule: &Rule, names: &Names) -> BTreeSet<String> {
-    let body = present(body(&rule.source), names);
+/// Of the commands that have what a rule asks for, the one at `wanted` if it is
+/// among them, or [`Names::command`]'s.
+fn chosen<'a>(
+    names: &'a Names,
+    asked: &[(&str, Option<String>)],
+    wanted: Option<&String>,
+) -> Option<(&'a String, &'a Record)> {
+    let mut having = names.commands(asked);
+    let wanted = having.find(|address| Some(*address) == wanted);
+    let wanted = wanted.and_then(|address| Some((address, names.commands[address].as_ref().ok()?)));
+    wanted.or_else(|| names.command(asked))
+}
+
+/// Every command with a name that `rule` answers in 0.5, by their address.
+fn alike(rule: &Rule, names: &Names) -> BTreeSet<String> {
+    let body = present(body(&rule.source), names, None);
+    let read = premises(&body, "when").map(|premise| {
+        let asked = attributes(&premise["assert"]).filter_map(|(_, held)| asked(held).ok());
+        asked.collect::<Vec<_>>()
+    });
+    let sent = read.filter(|read| read.iter().any(|(relation, _)| names.sent(relation)));
+    sent.flat_map(|read| names.commands(&read).cloned().collect::<Vec<_>>())
+        .collect()
+}
+
+/// The commands `rule` reads, by their address, `wanted` among them where it
+/// may be.
+fn commands(rule: &Rule, names: &Names, wanted: Option<&String>) -> BTreeSet<String> {
+    let body = present(body(&rule.source), names, wanted);
     premises(&body, "when")
         .chain(premises(&body, "unless"))
         .filter_map(|premise| {
@@ -400,15 +435,17 @@ fn commands(rule: &Rule, names: &Names) -> BTreeSet<String> {
                 .filter_map(|(_, attribute)| asked(attribute).ok())
                 .collect();
             let sent = read.iter().any(|(relation, _)| names.sent(relation));
-            names.command(&read).filter(|_| sent)
+            chosen(names, &read, wanted).filter(|_| sent)
         })
         .map(|(address, _)| address.clone())
         .collect()
 }
 
-/// The words a rule's variables go by: a stored one says `~0`.
+/// The words a rule's variables go by: a stored one says `~0`. And the command
+/// that this form of the rule is to read.
 #[derive(Default)]
 struct Variables {
+    wanted: Option<String>,
     held: BTreeMap<String, String>,
     taken: BTreeSet<String>,
 }
@@ -516,9 +553,14 @@ fn claimed<'a>(names: &'a Names, relation: &str) -> Result<&'a Claim, Kept> {
     })
 }
 
-/// `rule`, which reads a command, as forms of 0.6.
-fn converted(address: &str, rule: &Rule, names: &Names) -> Result<String, Kept> {
-    let body = present(body(&rule.source), names);
+/// `rule`, which reads a command, `wanted` where it may be, as forms of 0.6.
+fn converted(
+    address: &str,
+    rule: &Rule,
+    names: &Names,
+    wanted: Option<&String>,
+) -> Result<String, Kept> {
+    let body = present(body(&rule.source), names, wanted);
     let known = [
         "when",
         "unless",
@@ -540,7 +582,10 @@ fn converted(address: &str, rule: &Rule, names: &Names) -> Result<String, Kept> 
             found: format!("a rule with {unknown}"),
         });
     }
-    let mut variables = Variables::default();
+    let mut variables = Variables {
+        wanted: wanted.cloned(),
+        ..Variables::default()
+    };
     // What the rule writes gives the variables their names, then what it
     // reads. A field that is written and never read is one that need not be
     // given, and is not.
@@ -659,7 +704,8 @@ fn read(premise: &Value, names: &Names, variables: &mut Variables) -> Result<Vec
         _ => this,
     };
     if read.iter().any(|(relation, _)| names.sent(relation)) {
-        let (_, command) = names.command(&read).ok_or_else(unreadable)?;
+        let (_, command) =
+            chosen(names, &read, variables.wanted.as_ref()).ok_or_else(unreadable)?;
         let mut fields = Vec::new();
         let mut there = Vec::new();
         for (key, attribute) in attributes(concept) {

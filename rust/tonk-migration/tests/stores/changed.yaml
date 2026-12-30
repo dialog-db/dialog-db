@@ -99,6 +99,13 @@ rule!:
     - assert: math/sum
       where: { of: ?old, with: ?by, is: ?count }
 
+command!: &cmd-h
+  description: Command h, with what the rule of a asks for
+  with:
+    box: { description: "Field b", the: xyz.changed.cmd-a/box, as: entity }
+    by: { description: "Field n", the: xyz.changed.cmd-a/by, as: natural }
+    why: { description: "Field w", the: xyz.changed.cmd-h/why, as: text }
+
 command!: &cmd-g
   description: Command g
   with:

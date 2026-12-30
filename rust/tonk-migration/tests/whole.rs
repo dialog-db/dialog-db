@@ -59,7 +59,7 @@ const UPLOAD: &[u8] = include_bytes!("stores/upload.json.zst");
 const CHANGED: &[u8] = include_bytes!("stores/changed.json.zst");
 
 /// The branch of `CHANGED` as it was before the change.
-const FIRST: &str = "restore-2-377be9034cf15471";
+const FIRST: &str = "restore-2-6890493702971001";
 
 /// The first notebook as tonk's new library seeds it.
 const NOTEBOOK: &str = r##"
@@ -2350,6 +2350,8 @@ async fn answers(garden: &Garden, device: &Branch, by_label: bool) -> Result<()>
         ("f", ":box id:box/1 :by 1", by_label),
         // Its rule reads a field that may be missing, and is no more.
         ("g", ":box id:box/1 :by 1", true),
+        // It has what the rule of `cmd-a` asks for, which answers both.
+        ("h", ":box id:box/1 :by 1 :why \"x\"", true),
     ];
     let count = "(select (id:box/1 :box/count ?count))";
     let mut held = 0;

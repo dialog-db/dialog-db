@@ -627,6 +627,20 @@ impl Names {
     /// them. Of several that do, it is one that has a name, and of those the
     /// one with the fewest fields.
     pub fn command(&self, relations: &[(&str, Option<String>)]) -> Option<(&String, &Record)> {
+        self.having(relations)
+            .min_by_key(|(address, record)| (!self.named.contains(*address), record.fields.len()))
+    }
+
+    /// The commands with a name that such a rule reads: in 0.5 each of them.
+    pub fn commands(&self, relations: &[(&str, Option<String>)]) -> impl Iterator<Item = &String> {
+        let having = self.having(relations).map(|(address, _)| address);
+        having.filter(|address| self.named.contains(*address))
+    }
+
+    fn having(
+        &self,
+        relations: &[(&str, Option<String>)],
+    ) -> impl Iterator<Item = (&String, &Record)> {
         self.commands
             .iter()
             .filter_map(|(address, record)| Some((address, record.as_ref().ok()?)))
@@ -636,7 +650,6 @@ impl Names {
                     fields.any(|field| field.relation == *relation && field.takes(kind.as_deref()))
                 })
             })
-            .min_by_key(|(address, record)| (!self.named.contains(*address), record.fields.len()))
     }
 
     /// What the command at `address` is called now, where it was changed: the
