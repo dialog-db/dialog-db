@@ -438,17 +438,17 @@ impl Decoded {
     /// The rule `bytes` hold that a definition says.
     fn defined_by(bytes: &[u8]) -> Read {
         let stamp = Stamp::of(bytes);
+        // Of the kind the body is, the reason it is no rule here: one that
+        // deduces is of the other kind too, but for its head.
         let deductive = match DeductiveRule::read_stamped(stamp) {
             Ok(rule) => return Read::Rule(Decoded::Deductive(rule)),
-            Err(error) => error,
+            Err(BodyError::IllTyped(why)) => return Read::Undecodable(why),
+            Err(BodyError::Undecodable(why)) => why,
         };
         match InductiveRule::read_stamped(stamp) {
             Ok(rule) => Read::Rule(Decoded::Inductive(rule)),
-            // Of the kind the body is, the reason it is no rule here.
             Err(BodyError::IllTyped(why)) => Read::Undecodable(why),
-            Err(BodyError::Undecodable(_)) => Read::Undecodable(match deductive {
-                BodyError::IllTyped(why) | BodyError::Undecodable(why) => why,
-            }),
+            Err(BodyError::Undecodable(_)) => Read::Undecodable(deductive),
         }
     }
 

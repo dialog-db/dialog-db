@@ -219,11 +219,8 @@ mod from_branch {
     fn body(entity: &Entity, bodies: &[Read]) -> Option<DeductiveRule> {
         bodies
             .iter()
-            .filter_map(|body| match &body.is {
-                Value::Bytes(bytes) => DeductiveRule::decode(bytes).ok(),
-                _ => None,
-            })
-            .find(|rule| rule.stored_as(entity))
+            .filter_map(|body| DeductiveRule::restore(&body.is).ok())
+            .find(|rule| rule.this() == *entity)
     }
 
     /// The rules that a read of each of `relations` runs without, though the

@@ -143,7 +143,8 @@ async fn it_says_to_write_a_rule_again_that_the_upgrade_leaves() -> Result<()> {
         assert_eq!(upgraded.revision, None, "{head}: {upgraded:?}");
         let unknown = upgraded.unknown_layers.iter().map(|(rule, _)| rule);
         let unmapped = upgraded.unmapped.iter().map(|(rule, _)| rule);
-        let left: Vec<_> = unknown.chain(unmapped).collect();
+        let refused = &upgraded.undecodable;
+        let left: Vec<_> = unknown.chain(unmapped).chain(refused).collect();
         assert_eq!(left, [&rule], "{head}: {upgraded:?}");
         let after = read(&branch, &operator, "dialog.rule/error").await?;
         assert_eq!(after, [(rule, before)], "{head}");

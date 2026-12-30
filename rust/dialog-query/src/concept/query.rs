@@ -1649,7 +1649,11 @@ impl ConceptQuery {
             return None;
         };
         let row = extract_parameters(row, &seeds).ok()?;
-        Some(scan.as_ref().clone().scan(env, stream::iter([Ok(row)]), partial))
+        Some(
+            scan.as_ref()
+                .clone()
+                .scan(env, stream::iter([Ok(row)]), partial),
+        )
     }
 
     /// The one range of stored facts that answers this read of an attribute

@@ -1467,7 +1467,18 @@ impl Body {
                     });
                 }
             };
-            *place = Some(self.operand(held, Place::Coalesced)?);
+            *place = Some(match held {
+                // The engine's cell holds a term. An equality beside it builds
+                // what holds a set; anything else is written as that equality,
+                // which gives a rule one spelling.
+                held if !self.negated && holds_set(held) => {
+                    let built = EngineTerm::<Any>::var(self.fresh());
+                    let pattern = pattern(held, Sets::Built)?;
+                    self.holds(Equality::between(Pattern::from(built.clone()), pattern));
+                    built
+                }
+                held => self.operand(held, Place::Coalesced)?,
+            });
         }
         let given = |cell: &str, held: Option<EngineTerm<Any>>| {
             held.ok_or_else(|| LowerError::MissingCell {
@@ -2284,6 +2295,17 @@ fn pattern_in(shape: &Shape, sets: Sets, quoted: bool) -> Result<Pattern, LowerE
             other => return misplaced(Place::Optional, other),
         },
     })
+}
+
+/// Whether `shape` is or holds a set.
+fn holds_set(shape: &Shape) -> bool {
+    match shape {
+        Shape::Term(_) => false,
+        Shape::Set(_) => true,
+        Shape::Optional(held) | Shape::Spread(held) => holds_set(held),
+        Shape::Record { entries, .. } => entries.iter().any(|(_, held)| holds_set(held)),
+        Shape::Tuple(items) | Shape::List(items) => items.first.iter().any(holds_set),
+    }
 }
 
 /// The variable or the blank of `items` where they are `(option ?0)`.

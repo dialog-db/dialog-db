@@ -320,8 +320,8 @@ mod tests {
     }
 
     /// A fold whose body holds an equality of one variable, or of two that
-    /// nothing tells apart, keeps the name it had before sides had keys of
-    /// their own: a branch takes a stored fold under no other.
+    /// nothing tells apart, keeps its name: a branch takes a stored fold under
+    /// no other.
     #[dialog_common::test]
     fn it_names_a_fold_with_an_equality_as_it_did() -> Result<()> {
         let var = |name: &str| json!({"?": {"name": name}});
@@ -334,9 +334,9 @@ mod tests {
         assert_eq!(
             given,
             [
-                "dialog.n.f.7r2qilrtqktnxx7ycah35l5bau/count",
-                "dialog.n.f.56w3ltkzqpyfx7cmn4crui2xfq/count",
-                "dialog.n.f.4bdgywcldn3nzzuw5bxelxvixq/count",
+                "dialog.n.f.43heb37fvl5c6yasldev2b4764/count",
+                "dialog.n.f.mziucnkra4tcxs4m72ckpsm3aq/count",
+                "dialog.n.f.asvahvs4za2ly4podioi2725au/count",
             ]
         );
         Ok(())

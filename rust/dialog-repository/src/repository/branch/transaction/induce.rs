@@ -1587,10 +1587,14 @@ where
                 // full where its trigger changed derivedly or is read
                 // directly; no other premise decides it. In full, only the
                 // matches of a trigger row the round touched are written.
+                // A record that every commit writes has moved for each of the
+                // rule's matches, and no row of the round says so.
+                let records = trigger.is_none() && reads_records(&rule);
                 let full = match &trigger {
                     Some(trigger) => wakes && trigger.in_full(&direct, &expanded),
                     None => {
                         installed.contains(&entity)
+                            || records
                             || expanded.iter().any(|a| {
                                 positive.iter().chain(unless.iter()).any(|p| p.overlaps(a))
                             })
@@ -1645,8 +1649,7 @@ where
                 // then, and what was written since stands.
                 // What it reads of the records every commit writes, such as the
                 // revision a branch stands at, moves with no round to run it.
-                let comes_to_hold =
-                    trigger.is_none() && !installed.contains(&entity) && !reads_records(&rule);
+                let comes_to_hold = trigger.is_none() && !installed.contains(&entity) && !records;
                 if comes_to_hold && stood.is_none() {
                     // Boxed, so a commit with no such rule does not carry it.
                     stood = Some(Box::new(match &previous {

@@ -995,6 +995,7 @@ fn judge_earlier(entity: &Entity, bytes: &[u8]) -> RuleError {
     let deductive = DeductiveRule::read_stamped(stamp).map(|rule| rule.earlier_identity());
     let read = match deductive {
         Ok(identity) => Ok(identity),
+        Err(ill @ BodyError::IllTyped(_)) => Err(ill),
         Err(deductive) => match InductiveRule::read_stamped(stamp) {
             Ok(rule) => Ok(rule.earlier_identity()),
             Err(ill @ BodyError::IllTyped(_)) => Err(ill),
