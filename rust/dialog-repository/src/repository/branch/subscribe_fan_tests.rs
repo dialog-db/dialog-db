@@ -1,12 +1,12 @@
 //! A live query of a relation that a rule derives by reading other entities
-//! takes a few round trips to follow a change, however many entities the
-//! change reaches, pinned as tests.
+//! takes a few round trips to follow a change that reaches many of them, and
+//! not one for each block it reads, pinned as tests.
 //!
 //! The label of a document is the title of the one it links to. A changed
 //! title is looked up from the other side: who links to it, and what each of
 //! those documents links to now. What is read of one document waits for
 //! nothing that is read of another, so on a replica that holds none of it the
-//! reads go out together.
+//! reads go out together, as many at once as any query looks ahead.
 
 use anyhow::{Context as _, Result};
 use dialog_common::helpers::entropy;

@@ -26,17 +26,17 @@ to, a changed title left the label as it was, at that poll and at every later on
 
 What this changes for you:
 
-- Such a subscription now reports the rows that moved. A new subscription over
-  the same branch always answered right, and so did one to a concept or to a
-  `PremiseQuery`, which is what a notation `select` runs.
+- A live concept query and a live `select` follow a change into other entities in
+  fewer round trips. On a replica that holds none of what they read, a changed
+  title that 200 of 2,000 documents link to took ten, and now takes three, for
+  the same blocks: what 256 of the entities hold is asked for at once. In 0.5.1
+  the concept query took ten as well.
+- A subscription to an attribute query now reports the rows that moved. A new
+  subscription over the same branch always answered right, and so did one to a
+  concept or to a `PremiseQuery`, which is what a notation `select` runs.
 - `Application` has a new method, `alone`, with a default. A query type of your
   own that implements `restrict` and gives neither `concept` nor `body` should
   give it: otherwise a rule that reads other entities is not followed for it.
-
-- Following a change into other entities takes a few round trips on a replica
-  that holds none of what it reads, however many entities the change reaches. A
-  live concept query and a live `select` took one for nearly every block: ten for
-  a title that 200 documents link to, and now three, for the same blocks.
 
 Why: a live query must answer what the same query asked anew does, and reads that
 do not wait for one another are asked for together.
