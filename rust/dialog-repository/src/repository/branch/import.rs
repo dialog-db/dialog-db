@@ -13,6 +13,9 @@
 //! - A declaration of an attribute, its revocation and the mark of a command go
 //!   in where they read as one, and so does what the author of a definition said
 //!   of it, such as its name: no reader trusts it for more.
+//! - A claim, what a `concept` of the notation is stored as, goes in where it
+//!   says a relation and a type. What the type is, the reader judges, and sets
+//!   one aside that it does not read, as it does a peer's.
 //! - Every other fact under `dialog.` stays out: the revisions of the space
 //!   the file came from, since the copy has a history of its own, the
 //!   delegations it held, where its layers stood, the assets it had.
@@ -32,7 +35,9 @@ use std::mem::take;
 
 use dialog_capability::{Fork, Provider};
 use dialog_common::{ConditionalSend, ConditionalSync};
-use dialog_corpus::tree::{CorpusNode, META, is_attribute_storage, is_reserved, is_rule_storage};
+use dialog_corpus::tree::{
+    CLAIM_VALUE, CorpusNode, META, is_attribute_storage, is_reserved, is_rule_storage,
+};
 use dialog_corpus::{Cardinality, DialogCorpusError, Entity, Fact, Importer, Instruction, Value};
 use dialog_effects::archive::Load as ArchiveLoad;
 use dialog_effects::archive::{Get, Import as ArchiveImport, Put};
@@ -116,6 +121,16 @@ impl Display for LeftOut {
     }
 }
 
+/// Whether `value` has the parts of a claim: the relation it is of, and the
+/// type of a value.
+fn is_claim(value: &Value) -> bool {
+    let Value::Composite(claim) = value else {
+        return false;
+    };
+    let part = |name: &str| claim.first(&Value::String(name.into()));
+    !claim.is_set() && matches!(part("the"), Some(Value::Symbol(_))) && part("type").is_some()
+}
+
 /// A file's facts, sorted by what each is to a branch.
 #[derive(Default)]
 struct Sorted {
@@ -166,7 +181,9 @@ impl Sorted {
             (self.attributes.entry(fact.of.clone()).or_default()).push(fact);
         } else if the.starts_with(META) {
             self.meta.push(fact);
-        } else if fact.the == transient_attr() && fact.is == Value::Boolean(true) {
+        } else if (fact.the == transient_attr() && fact.is == Value::Boolean(true))
+            || (the == CLAIM_VALUE && is_claim(&fact.is))
+        {
             self.take(fact);
         } else if fact.the == revoked_attr() {
             match revocation(&fact.is) {
