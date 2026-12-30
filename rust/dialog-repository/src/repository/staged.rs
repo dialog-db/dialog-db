@@ -42,7 +42,7 @@ use dialog_search_tree::Manifest;
 use super::ephemeral::{EphemeralRevision, Facts, Window};
 use crate::repository::branch::ReadSettlement;
 use crate::repository::branch::attributes::Declarations;
-use crate::rules::{conclusion_attr, is_rule_attribute};
+use crate::rules::{conclusion_attr, is_rule_attribute, on_attr};
 use crate::{Report, Revision};
 
 mod electing;
@@ -148,6 +148,9 @@ pub(crate) struct CellSettlement {
     /// wrote back: the staged row replaces the line's, so only the
     /// line's is hidden.
     pub(crate) replaced: Vec<Fact>,
+    /// The line's claims a write asserts again in place of what it wrote:
+    /// rows the staged store does not hold, which stand as its rows do.
+    pub(crate) renewed: Vec<Fact>,
 }
 
 /// What a read settlement observed: the lines it settled against and
@@ -607,6 +610,11 @@ impl Staged {
         !self
             .scan(&Selector::new().the(conclusion_attr()))
             .is_empty()
+    }
+
+    /// Whether this store files an effect under a trigger.
+    pub(crate) fn holds_effects(&self) -> bool {
+        !self.scan(&Selector::new().the(on_attr())).is_empty()
     }
 }
 

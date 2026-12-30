@@ -430,6 +430,10 @@ impl Error {
             }
             Error::Shape(refused) => Error::Shape(refused.said(say)),
             Error::BlankInput(premise, part) => Error::BlankInput(say(&premise), part),
+            Error::OwnFallback(premise, source) => Error::OwnFallback(say(&premise), source),
+            Error::BuiltOfOptional(premise, cell, missing) => {
+                Error::BuiltOfOptional(say(&premise), cell, missing)
+            }
             Error::NegatedPattern(premise, instead) => {
                 Error::NegatedPattern(say(&premise), instead)
             }
@@ -1686,6 +1690,26 @@ pub enum Error {
          there, or a variable that a premise binds"
     )]
     BlankInput(String, String),
+    /// A `coalesce` whose fallback is its own source, by the same variable or
+    /// by one an `=` makes equal: the premise as written, and its source. The
+    /// fallback has a value where the source has one and none where it has
+    /// none, so it never stands in for it.
+    #[error(
+        "{0} has its own source as its fallback, by the same variable or one an `=` makes equal \
+         to it: `?{1}` can never stand in for `?{1}`; write a value as the `:fallback`, or a \
+         variable that another premise binds, or leave the `coalesce` out and use `?{1}`"
+    )]
+    OwnFallback(String, String),
+    /// A `coalesce` whose source or fallback is a list, a map or a set of a
+    /// variable that may have no value: the premise as written, the cell, and
+    /// the variable. Where it has none the list is not there to be given.
+    #[error(
+        "{0} builds its `:{1}` of `?{2}`, which may have no value, and there is no such value \
+         then: give it one first, by a `coalesce` whose `:source` is `?{2}` alone, and build of \
+         what that gives; or keep only the rows that have one, by a premise of its type, as in \
+         `(text ?{2})`; under a key of a map, `(option ?{2})` leaves the entry out"
+    )]
+    BuiltOfOptional(String, String, String),
     /// A premise under `unless` that takes a value apart, `(unless (?i
     /// :grocery/shop {:name "Corner"}))`, in a rule: the premise as written,
     /// and how to say it.
