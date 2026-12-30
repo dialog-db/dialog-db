@@ -222,6 +222,8 @@ mod head_constants;
 mod head_fold_names;
 #[path = "imported_library.rs"]
 mod imported_library;
+#[path = "induce_kept_edits.rs"]
+mod induce_kept_edits;
 #[path = "inert_rule.rs"]
 mod inert_rule;
 #[path = "inferred.rs"]
