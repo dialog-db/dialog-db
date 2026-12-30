@@ -1286,6 +1286,53 @@ fn it_keeps_what_was_typed_after_an_event_its_answer_would_overwrite() -> Result
     Ok(())
 }
 
+/// Someone types on while an event waits behind the one before it. The
+/// answer to the first is not the answer to the second: it leaves what was
+/// typed, and the second's puts back what the data says.
+#[wasm_bindgen_test]
+async fn it_takes_an_answer_for_the_first_of_two_waiting_events() -> Result<(), JsValue> {
+    let (_, root) = mount_root()?;
+    let set = |value: &str| serde_json::json!([{ "Set": { "id": 0, "node": title_of(value) } }]);
+    let replies = serde_json::json!([
+        { "status": 200, "json": { "nonce": "7", "from": 0, "ops": two_controls() } },
+        { "status": 200, "json": { "nonce": "7", "from": 5, "ops": set("a") } },
+        { "status": 409, "json": { "refused": "it changed", "since":
+            { "nonce": "7", "from": 6, "ops": set("a") } } },
+    ]);
+    let host = scripted(&js_sys::JSON::parse(&replies.to_string())?);
+    let held = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let heard = held.clone();
+    let title = root.clone();
+    // The page says "" as each request starts, so once the first's answer
+    // was applied: what the input holds then.
+    let say = wasm_bindgen::closure::Closure::<dyn FnMut(JsValue)>::new(move |_| {
+        if let Ok(Some(input)) = title.query_selector("input:not([type])") {
+            let input: HtmlInputElement = input.unchecked_into();
+            heard.borrow_mut().push(input.value());
+        }
+    });
+    let page = connect_page(&root, &host.transport(), say.as_ref().unchecked_ref());
+    wasm_bindgen_futures::JsFuture::from(page.poll()).await?;
+    let input: HtmlInputElement = root
+        .query_selector("input:not([type])")?
+        .ok_or("the title")?
+        .dyn_into()?;
+    input.focus()?;
+    for typed in ["a", "ab"] {
+        input.set_value(typed);
+        input.dispatch_event(&plain("change"))?;
+    }
+    wasm_bindgen_futures::JsFuture::from(page.settled()).await?;
+    assert_eq!(*held.borrow(), ["ab", "ab", "ab"], "what was typed stays");
+    assert_eq!(
+        input.value(),
+        "a",
+        "the second was refused: as the data says"
+    );
+    root.remove();
+    Ok(())
+}
+
 /// A person types into a text input, selects part of it and commits it
 /// (`change`) while still in it, and the host's answer sets the input to
 /// what they typed, as a rename does (milestone 1's demo, step 5): the
