@@ -1116,18 +1116,28 @@ impl ConceptQuery {
             let first = first?;
             let partial = descent.is_partial();
             // The rules may be a round trip away, and what is stored is read
-            // whichever they are: it is set out on meanwhile.
-            let rules = async {
-                if let Some(mut asked) = asked {
-                    asked.as_mut().await;
-                    if let Some(rules) = asked.as_mut().take_output() {
-                        return rules;
+            // whichever they are: it is set out on meanwhile. That wait is
+            // boxed, so a read that finds them at hand does not hold it.
+            let stored = || query.stored(&first, ranges.as_deref(), narrowing.as_deref(), partial, env);
+            let (rules, under_way) = match asked {
+                None => {
+                    let mut answer = rules();
+                    match (&mut answer).now_or_never() {
+                        Some(rules) => (rules, None),
+                        None => Box::pin(setting_out(answer, stored)).await,
                     }
                 }
-                rules().await
+                Some(mut asked) => {
+                    let answer = async {
+                        asked.as_mut().await;
+                        match asked.as_mut().take_output() {
+                            Some(rules) => rules,
+                            None => rules().await,
+                        }
+                    };
+                    Box::pin(setting_out(answer, stored)).await
+                }
             };
-            let stored = || query.stored(&first, ranges.as_deref(), narrowing.as_deref(), partial, env);
-            let (rules, under_way) = setting_out(rules, stored).await;
             let mut rules = rules?;
             let Some(query) = app.as_ref() else {
                 return;
@@ -1170,10 +1180,10 @@ impl ConceptQuery {
             let alone = !descent.rooted() && !derived;
             // Where nothing derives what is read and the first row is the
             // only one, the read that set out is the same one.
-            let (same, selection) = match under_way.is_some() && !derived {
-                true => Box::pin(at_end(selection)).await,
-                false => (false, selection),
-            };
+            let mut same = false;
+            if under_way.is_some() && !derived {
+                (same, selection) = at_end(selection);
+            }
             let (identity, descent, input): (_, _, Pin<Box<dyn Selection + 'a>>) = if alone {
                 (
                     None,
