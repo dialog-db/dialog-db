@@ -16,9 +16,9 @@ export const VERSION = 5;
 // The namespace of an element a stream says is SVG's.
 const SVG = "http://www.w3.org/2000/svg";
 
-// Set on a control that holds text whose event may not have been saved, for a
-// page to style: until the host says the control holds that text, or the
-// person sends it again.
+// Set on a control that holds text that was refused, or may not have been
+// saved, for a page to style: until the host says the control holds that text,
+// or the person sends it again.
 const UNSAVED = "data-unsaved";
 
 /**
@@ -77,13 +77,15 @@ function focused(element) {
  * then: a `fire` that sends it later says which stream that was, as `connect`
  * does. A host of another stream knows it by `command`, what it posts. It is
  * also told whether the event says anything the person entered, a text or a
- * tick: one that doesn't may do another thing the second time.
+ * tick: one that doesn't may do another thing the second time. Last it is given
+ * the event itself, for a page that shows on the page what becomes of it.
  *
  * `fire` gives back what settles once the event's answer was applied. Until
  * then its control keeps what it holds, over a stream that starts again too:
- * the event may still be sent. Where it settles with `false`, the event may
- * not have been done: a tick or a choice is put back, and typed text stays,
- * its control marked `data-unsaved`.
+ * the event may still be sent. Where it settles with `false`, the event was
+ * refused or may not have been done: a tick or a choice is put back, and typed
+ * text stays, its control marked `data-unsaved`. So does the text of each field
+ * of a form that its event read.
  *
  * A stream that starts over, as a host's does once it was restarted, keeps
  * each node its first ops draw again, in the same row and posting the same:
@@ -109,7 +111,9 @@ export function mount(root, fire) {
   // fired before the one before it was answered waits behind it: a Set is
   // then the answer to the first, and what the control holds is of the
   // last. Each goes once its answer has been applied, whatever it held,
-  // so it never makes a later Set clobber typing.
+  // so it never makes a later Set clobber typing. A Set of text waits until
+  // the event is settled: it may be another's change, that the event is then
+  // refused for.
   const answering = new Map();
 
   // What a control held when an event of it, or of what it stands in, was
@@ -144,14 +148,19 @@ export function mount(root, fire) {
         // A binding that posts nothing only prevents or stops the event.
         if (!binding.posts) return;
         const { target } = event;
-        for (const control of [target, element]) mark(control, false);
-        const entry = { sent: held(element), target, had: held(target), stream };
+        const fields = binding.reads.filter((each) => each.Control !== undefined)
+          .map((each) => element.elements && element.elements[each.Control])
+          .filter((control) => control && typed(control));
+        const texts = new Map([...new Set([target, element, ...fields])].filter(typed)
+          .map((control) => [control, control.value]));
+        for (const control of texts.keys()) mark(control, false);
+        const entry = { sent: held(element), target, had: held(target), stream, texts, late: new Set() };
         answering.set(element, [...(answering.get(element) || []), entry]);
         const answered = fire({
           binding: binding.binding,
           data: binding.reads.map((each) => datum(read(event, each))),
           command: binding.command,
-        }, binding.reads.some((each) => typeof each === "object"));
+        }, binding.reads.some((each) => typeof each === "object"), event);
         entry.waits = !!answered && typeof answered.then === "function";
         // The page's `fire` gives back what settles once the event's
         // answer was applied; one that gives back nothing is answered at
@@ -161,8 +170,15 @@ export function mount(root, fire) {
           if (!forget(element, entry)) return;
           const controls = [[target, entry.had], [element, entry.sent]];
           if (known === false) {
-            refuse(controls, true);
-          } else if (entry.stream === stream) {
+            const read = [...texts].map(([control, value]) => [control, { ...held(control), value }]);
+            refuse([...controls, ...read], true);
+            return;
+          }
+          for (const control of entry.late) {
+            const theirs = control.value !== texts.get(control) || awaited(control);
+            if (!theirs && control.value !== says(control)) control.value = says(control);
+          }
+          if (entry.stream === stream) {
             // A Set was the answer, and said what the control holds.
             if (entry.applied) return;
             for (const [control, then] of controls) unseen.set(control, then);
@@ -204,7 +220,8 @@ export function mount(root, fire) {
   function awaited(control) {
     const held = control.tagName === "OPTION" ? control.closest("select") : control;
     if (answering.has(held)) return true;
-    return [...answering.values()].some((sent) => sent.some(({ target }) => target === held));
+    return [...answering.values()].some((sent) =>
+      sent.some(({ target, texts }) => target === held || texts.has(held)));
   }
 
   /**
@@ -232,6 +249,8 @@ export function mount(root, fire) {
       else element.setAttribute(name, value);
     }
     if (kept) return;
+    const reading = [...answering.values()].flat()
+      .filter(({ waits, texts }) => waits && texts.has(element));
     const [entry, ...later] = answering.get(element) || [];
     const last = !!entry && !entry.applied && later.length === 0;
     if (entry) {
@@ -240,6 +259,11 @@ export function mount(root, fire) {
     }
     const unchanged =
       last && entry.sent.value === element.value && entry.sent.checked === element.checked;
+    // Text that waits for its answer is judged once that is known.
+    if (reading.length > 0) {
+      for (const each of reading) each.late.add(element);
+      return;
+    }
     // Text being typed, or that may not have been saved, is the person's.
     if (!unchanged && (focused(element) || element.hasAttribute(UNSAVED))) return;
     const tag = element.tagName;
@@ -408,7 +432,8 @@ export function mount(root, fire) {
    * Give each control of `sent` what the host says it holds, so no tick or
    * text looks saved that is not. What was typed since, so that the control no
    * longer holds what it did `then`, is the person's, and stays; so does what
-   * waits to be sent. Text that `may` not have been saved stays, marked.
+   * waits to be sent. Text that was refused, or `may` not have been saved,
+   * stays, marked.
    */
   function refuse(sent, may = false) {
     for (const [control, then] of sent) {
@@ -623,15 +648,17 @@ export function connect(root, transport, said) {
     lost.clear();
   }
 
+  /** Take what the host answers: `false` where it refused. */
   function answer(response) {
-    if (response.status === 204) return;
+    if (response.status === 204) return true;
     if (response.status === 409) {
       said(response.json.refused);
       take(response.json.since);
-      return;
+      return false;
     }
     if (response.status < 200 || response.status >= 300) throw new Error(String(response.json));
     take(response.json);
+    return true;
   }
 
   /** `task` once every request before it is answered. */
@@ -645,7 +672,8 @@ export function connect(root, transport, said) {
   const waiting = new Set();
 
   /**
-   * Settles with `false` where what was sent may not have been done.
+   * Settles with `false` where what was sent was refused, or may not have been
+   * done.
    *
    * `again` is what an event posts that says nothing the person entered, as
    * `move up` does: done twice, it is another thing. Where its answer was lost
@@ -682,7 +710,7 @@ export function connect(root, transport, said) {
     waiting.add(request);
     return serial(async () => {
       try {
-        answer(await request.send());
+        return answer(await request.send());
       } catch (error) {
         said(`This may not have been saved. ${error.message || error}`);
         return false;
