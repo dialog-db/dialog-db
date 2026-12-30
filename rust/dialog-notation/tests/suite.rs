@@ -130,6 +130,8 @@ mod display;
 mod display_macro;
 #[path = "distinct_spread.rs"]
 mod distinct_spread;
+#[path = "each_conclusion.rs"]
+mod each_conclusion;
 #[path = "effect.rs"]
 mod effect;
 #[path = "effect_after_pull.rs"]
@@ -138,6 +140,8 @@ mod effect_after_pull;
 mod effect_ends;
 #[path = "effect_trigger.rs"]
 mod effect_trigger;
+#[path = "elected_fields.rs"]
+mod elected_fields;
 #[path = "elected_shapes.rs"]
 mod elected_shapes;
 #[path = "election.rs"]

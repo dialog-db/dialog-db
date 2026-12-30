@@ -1246,6 +1246,44 @@ What this changes for you:
 
 Why: what a rule answers does not depend on which program wrote it.
 
+### A page has an address: the crate `dialog-router`
+
+[#2566](https://github.com/dialog-db/dialog-db/pull/2566), for
+[#2501](https://github.com/dialog-db/dialog-db/issues/2501).
+
+`dialog-router` says which page of a space an address opens. A page and its
+path are one form:
+
+```clj
+(view/route (?tab :notes/page ?view)
+  (?tab :route/path [:notes (entity ?note)])
+  (?note :note/title ?title)
+  (?view = [:h1 ?title]))
+```
+
+What this changes for you:
+
+- An embedder that wants addresses adds the crate, applies its `DOCUMENT` to the
+  space once, and asks `Paths::of(branch, env)` and `Paths::open(address)`. One
+  that doesn't sees no change.
+- A path is one flat list of what stands between the slashes. `?day` takes one
+  part, a variable with a type a whole value of it, slashes included,
+  `(entity ?note)` or `(text ?name)`, `... ?rest` takes the parts that are left,
+  and a text stands beside its neighbours with no slash,
+  `[?item "@" ?model]`. The most literal path wins, then the one stored later.
+- A route without a path, with two, or with one that no address would open, is
+  refused where it is written. `Paths::unread` names a stored path that is none.
+
+Why: each embedder wrote its own patterns as text, apart from the page they led
+to, and matched them with code of its own.
+
+#### Compatibility and migration
+
+Nothing stored is rewritten. A space whose pages use the form holds three new
+relations, `router.dialog/path`, `router.dialog/route` and, in the
+session alone, `router.dialog/at`. A release without the crate syncs them
+as any other facts.
+
 ### A fact about a keyword is accepted in a later document
 
 [#2528](https://github.com/dialog-db/dialog-db/pull/2528), for [#2526](https://github.com/dialog-db/dialog-db/issues/2526).
@@ -1264,6 +1302,36 @@ Why: a form headed by a keyword was taken for a command alone, and the names
 after the keyword were not looked up.
 
 Compatibility and migration: nothing stored changes.
+
+### Breaking: a macro may make one element, and one with a typed part in it is refused
+
+[#2568](https://github.com/dialog-db/dialog-db/pull/2568), for [#2540](https://github.com/dialog-db/dialog-db/issues/2540).
+
+A macro whose expansion is an element, a map or a value alone was checked and
+then refused when it was saved:
+
+```clj
+(rule (deduce (?f :syntax-expansion* `[:span {:class "badge"} ?text]))
+  (?f :syntax-form `(app/badge ?text)))
+```
+
+Written with no backtick it was saved, and where a map stood in it each use was
+refused: "a form a rule concluded has no type".
+
+What this changes for you:
+
+- Such a macro is saved, and used from any document and device. With the
+  backtick and without it is one macro, unless a part of the element has a quote.
+- An element with a part after its rest, `` `[:ul ... ?items [:li "end"]] ``, and
+  a map with a variable for a key are still not stored. The save says so.
+- With no backtick, an element with a type inside, `[:p (text ?x)]`, is refused by
+  the check, and so is `[... ?x]` where `?x` is one form. They were accepted, and
+  no use of them was expanded.
+
+Why: what the check takes has to work afterwards.
+
+Compatibility and migration: nothing stored changes. A macro saved with no
+backtick keeps its identity, and works now.
 
 ### Breaking: a view with no concept of its own is asked for by its name on every device
 
@@ -1421,6 +1489,103 @@ Why: a push must not cut off data that the device pushing has never seen.
 #### Compatibility and migration
 
 - Nothing stored or synced changes. An older release still replaces such a head.
+
+### Breaking: an `induce` with no `:on` keeps what was written since
+
+[#2375](https://github.com/dialog-db/dialog-db/pull/2375), for
+[#2128](https://github.com/dialog-db/dialog-db/issues/2128).
+
+```clj
+(induce {:when #{(?who :user/name ?name)} :assert #{(?who :user/label ?name)}})
+```
+
+This rule labels a person by their name. It wrote the label of everybody again
+each time anybody was named, over labels that people had edited. It now writes
+the label of those whose conditions came to hold in the commit. 0.5.0 did so too,
+except where the rule read a deduced fact.
+
+What this changes for you:
+
+- An edited or removed value stands when the commit changes other facts of the
+  relations the rule reads, asserts again a fact that held, or takes back a
+  fact that an `unless` looks for elsewhere.
+- The commit that installs such a rule is refused where the rule matches
+  something and never stops matching it, as it is for a `(rule …)`:
+  `CommitError::EffectHolds`, and `Error::Unending` in the notation. Before, it
+  overwrote every edited value. Give the rule an `unless`, such as
+  `(unless (?who :user/label _))`.
+- A rule that was installed before there was anything to match is accepted, and
+  keeps edits on the device where they are made. Without an `unless` it still
+  runs for all that a pull brings, and writes over an edit that came with it.
+- On a device that has committed nothing yet, what the first pull brought counts
+  as what the rule ran for already, as it does for a rule with an `:on`. The
+  first commit there writes the label of those it names, and of nobody else.
+- A rule that also reads what Dialog records itself, such as the revision a
+  branch stands at or the name of a rule, still writes over an edit at the next
+  commit to what it reads, as those records change without running it. It needs
+  an `unless` to keep the edit.
+
+Why: a commit that names one person has no business with the label of another,
+and what it overwrote was lost on every device after the next sync.
+
+#### Compatibility and migration
+
+- Nothing stored or synced changes, nor any identity.
+- A rule that is stored already is not refused, and nor is one that an upgrade
+  converts or a peer brings. Only a new install is. A rule that an earlier
+  release stored without an entry for each relation it reads counts as new when
+  it is asserted again.
+- An older release goes on overwriting the edits, and syncs what it wrote.
+
+### A whole number written again stays in sight of the transaction that writes it
+
+[#2375](https://github.com/dialog-db/dialog-db/pull/2375).
+
+The notation writes `1` as a signed number, and the store reads it back as the
+natural 1. A transaction took the two for different values: writing the 1 that
+an item already had hid it from every read made inside that transaction.
+
+What this changes for you:
+
+- A rule that reads a number runs in a commit that writes the same number
+  again. Before, it found nothing there, and wrote nothing for the other facts
+  that the commit changed.
+- A query over a transaction answers a number that the transaction writes
+  again.
+- A number that one transaction takes back and writes again is kept.
+
+Why: 1 is one value, whichever type it was written in.
+
+### Two facts of named entities are joined on a number whatever type holds it
+
+[#2375](https://github.com/dialog-db/dialog-db/pull/2375).
+
+`(x:1 :a/float ?n) (x:1 :a/integer ?n)`, with 3.0 and 3 stored, can be answered
+by reading both facts side by side and comparing what they hold. That compared
+the numbers together with the type each is stored as.
+
+What this changes for you:
+
+- A query or a rule that names its entities finds such a pair, as it does where
+  the entity is a variable.
+
+Why: what a join answers doesn't depend on how it is run.
+
+### A rule that writes nothing for a match is not refused for it
+
+[#2375](https://github.com/dialog-db/dialog-db/pull/2375).
+
+A match whose number doesn't fit the field it is written to, 300 for a
+`natural8`, writes nothing. Nor does one that writes into a layer or a channel
+that isn't there, which is set aside with a report. The check that each match of
+a writing rule comes to an end counted both, so the rule was refused with a
+message about an end that it could not reach.
+
+What this changes for you:
+
+- The rule is taken, and writes for its other matches.
+
+Why: what writes nothing doesn't act again.
 
 ### Breaking: a relation is a `concept`, every rule is a `rule`, and the older words are gone
 
@@ -2015,6 +2180,46 @@ What this changes for you:
 
 Why: the star says how many values a use means, and no longer belongs to a
 claim, so it cannot make a name one a claim may have.
+
+### Breaking: a `deduce` with several conclusions gives each its own rows
+
+[#2565](https://github.com/dialog-db/dialog-db/pull/2565), for [#2365](https://github.com/dialog-db/dialog-db/issues/2365).
+
+`(deduce {:when #{(?p :n/any* ?n)} :assert #{(?p :w/small* ?n) (?p :w/whole* ?n)}})`
+reads a relation of `any` and concludes it as a `natural8` and as a `natural`.
+Both conclusions were left with what the narrower type holds, so `:w/whole` had
+4 and not 300, and nothing said so.
+
+What this changes for you:
+
+- Each conclusion answers what a rule of it alone does, in either order and
+  whatever the body does with the value: compares it, joins by it or excludes it.
+  So does one beside a conclusion that writes a constant or another variable, or
+  that takes the value as one of the cases its concept lists.
+- Such a `deduce` is stored as a rule for each group of conclusions that are of
+  one body, as a `rule` with several `deduce`s is one for each. What is applied is
+  told as all of them, the comment above goes with each, and each is uninstalled
+  by its own entity.
+- Conclusions that take the value as an `integer` and as a `float`, or as a text
+  and as a number, are taken. They were refused. A conclusion that is refused
+  alone is refused beside others too, for the same reason.
+- A rule with one conclusion, one whose conclusions agree on the body, and a
+  rule that writes are as before.
+
+Why: a conclusion says what is true of a match. Another conclusion beside it is
+no reason for it to be true of fewer.
+
+#### Compatibility and migration
+
+- A `deduce` whose conclusions do not agree has other names than it had. The
+  others keep theirs. No new kind of rule is stored: each is the rule its
+  conclusions would be written alone.
+- One stored before stays in force under its own name and answers what it did.
+  Applied again from the same text, the new ones stand beside it, and together
+  they answer each conclusion's rows. Uninstall the old one to be rid of it.
+- `Branch::upgrade_rules` moves a rule stored by 0.5 as the one rule it is,
+  under the same entity on every replica. It does not read the notation, so it
+  makes no two of one.
 
 ### A page keeps what someone is typing when its host starts over
 
@@ -3020,6 +3225,22 @@ decided it for all of them had to be made twice to have both.
   relation it reads and writes, as before, and an older release runs what this
   one stores.
 - An older release refuses text that uses `:x*` of a claim with no star.
+
+### Checking a large document takes about half the work
+
+[#2576](https://github.com/dialog-db/dialog-db/pull/2576)
+
+A form of a document is walked once while the document is read, and compiled
+again only where a view or a list it draws changed after it.
+
+What this changes for you:
+
+- Checking a library of 820 forms takes half the instructions, and in a
+  browser about a third less time the first time. No name, message or refusal
+  differs.
+
+Why: every form was compiled three times as soon as a document held one view,
+and a page that installs its library waits for the check before it draws.
 
 ### The short `deduce` is refused, and `concept` is warned of
 

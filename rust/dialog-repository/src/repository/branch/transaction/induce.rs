@@ -4405,13 +4405,6 @@ async fn emit_matches<'a>(
         }
     }
     let heads = written_heads(rule, &matches);
-    // Whether each match acts, and has to end: one that writes nothing, its
-    // number past the field's range say, has nothing to end.
-    let ends = emits.ends || !rule.fires_on().is_empty();
-    let mut acts: Vec<bool> = heads
-        .iter()
-        .map(|head| ends && head.as_ref().is_ok_and(|cells| !cells.is_empty()))
-        .collect();
     if let Some(turned) = &mut emits.turned {
         let written = matches.iter().zip(&heads);
         turned.extend(written.filter_map(|(matched, head)| {
@@ -4433,6 +4426,13 @@ async fn emit_matches<'a>(
             })
         }));
     }
+    // Whether each match acts, and has to end: one that writes nothing, its
+    // number past the field's range say, has nothing to end.
+    let ends = emits.ends || !rule.fires_on().is_empty();
+    let mut acts: Vec<bool> = heads
+        .iter()
+        .map(|head| ends && head.as_ref().is_ok_and(|cells| !cells.is_empty()))
+        .collect();
 
     // A seeded rule is evaluated once per stimulus row a premise names,
     // so an event that carries several of a premise's fields finds the
