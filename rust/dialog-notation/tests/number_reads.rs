@@ -62,13 +62,22 @@ fn entities(rows: &[String]) -> BTreeSet<String> {
 }
 
 /// Every form that reads the number written out under a claim of `word`
-/// and does not answer the entities [`met`] names.
-async fn asked(word: &str, many: &str) -> Result<Vec<String>> {
+/// and does not answer the entities [`met`] names. With `derived` a rule gives
+/// the numbers, of others stored, where they are stored themselves without.
+async fn asked(word: &str, many: &str, derived: bool) -> Result<Vec<String>> {
     let mut document = format!(
         "(concept :x/typed :the nb.x/n :as {word}) (concept :x/all :the nb.x/n :as any)\n\
          (concept :x/member :the nb.x/record :as {{:n {word}}}) (concept :x/record :the nb.x/record :as {{:n any}})\n\
          (concept :x/go :the nb.x/go :as boolean)\n"
     );
+    let written = match derived {
+        true => {
+            document += "(concept :x/source :the nb.x/source :as any)\n\
+                 (rule (deduce (?p :x/all ?v)) (?p :x/source* ?v))\n";
+            ":x/source"
+        }
+        false => ":x/all",
+    };
     let every: BTreeSet<String> = (0..STORED.len()).map(|at| format!("p:{at}")).collect();
     let mut questions = Vec::new();
     for (at, (spelled, number)) in ASKED.iter().enumerate() {
@@ -148,7 +157,7 @@ async fn asked(word: &str, many: &str) -> Result<Vec<String>> {
     }
     for (at, (number, _)) in STORED.iter().enumerate() {
         for write in [
-            format!("(assert (p:{at} :x/all{many} {number}))"),
+            format!("(assert (p:{at} {written}{many} {number}))"),
             format!("(assert (p:{at} :x/record {{:n {number}}}))"),
             format!("(assert (p:{at} :x/go true))"),
             format!("(assert (p:{at} :x/go! true))"),
@@ -162,13 +171,15 @@ async fn asked(word: &str, many: &str) -> Result<Vec<String>> {
     for (select, expected, mut held, _standing) in live {
         let found = entities(&notebook.submit(select).await?.0);
         if found != *expected {
-            wrong.push(format!("{word}: {select}: {found:?}, not {expected:?}"));
+            wrong.push(format!(
+                "{word}, derived {derived}: {select}: {found:?}, not {expected:?}"
+            ));
         }
         held.poll(&notebook.operator).await?;
         if held.results().len() != expected.len() {
             let rows = held.results().len();
             wrong.push(format!(
-                "{word}: {select}: live {rows} rows, not {expected:?}"
+                "{word}, derived {derived}: {select}: live {rows} rows, not {expected:?}"
             ));
         }
     }
@@ -180,7 +191,9 @@ async fn it_reads_a_written_number_through_the_claims_type() -> Result<()> {
     let mut wrong = Vec::new();
     for word in ["natural", "integer", "float", "any"] {
         for many in ["*", ""] {
-            wrong.extend(asked(word, many).await?);
+            for derived in [false, true] {
+                wrong.extend(asked(word, many, derived).await?);
+            }
         }
     }
     assert!(
