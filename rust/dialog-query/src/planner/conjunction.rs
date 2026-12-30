@@ -2,6 +2,7 @@ use super::Plan;
 use super::conclusion::{Conclusion, concluding};
 use super::fit::{PlanChecks, fitting};
 use super::segments::{SEGMENT, Segments};
+use crate::Premise;
 use crate::attribute::The;
 use crate::attribute::query::DynamicAttributeQuery;
 use crate::attribute::query::all::pushes_interval;
@@ -535,6 +536,34 @@ impl Conjunction {
             }
         }
         false
+    }
+
+    /// Whether each step but the one for `first` reads a relation that no rule
+    /// derives, so that what it reads for no row in particular is of the facts
+    /// alone.
+    pub(crate) async fn is_stored<'a, Env>(&self, first: &Premise, env: &'a Env) -> bool
+    where
+        Env: crate::Scope<'a>,
+    {
+        let row = Match::new();
+        for step in &self.steps {
+            if step.as_premise() == *first {
+                continue;
+            }
+            let range = match step {
+                Plan::Scan(_, query) => query.stored_range(&row, env).await,
+                Plan::Concept(header, query) => {
+                    let narrowing = header.narrowing.as_deref();
+                    let ranges = header.ranges.as_deref();
+                    query.stored_range(&row, ranges, narrowing, env).await
+                }
+                _ => None,
+            };
+            if range.is_none() {
+                return false;
+            }
+        }
+        true
     }
 
     /// What the first read of this plan reads of what is stored for `row`,

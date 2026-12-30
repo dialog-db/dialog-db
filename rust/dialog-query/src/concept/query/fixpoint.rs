@@ -99,7 +99,9 @@ use std::slice;
 use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 
 mod carried;
+mod reused;
 use carried::Carried;
+use reused::{Reused, Room};
 
 /// One derived conclusion: operand name to value. Operands resolved
 /// to `Absent` (optional fields) are omitted.
@@ -2162,7 +2164,7 @@ where
             Some(plan) => plan,
             None => settled
                 .plan
-                .insert(plan_stage(split, vec![premise], &scope)?),
+                .insert(plan_stage(split, vec![premise], &scope, false)?),
         };
         partials = evaluate_stage(plan, partials, env, descent).await?;
         scope.absorb(&plan.binds);
@@ -2197,13 +2199,18 @@ fn plan_stage(
     split: &SplitRule,
     premises: Vec<Premise>,
     scope: &Environment,
+    by_row: bool,
 ) -> Result<Conjunction, EvaluationError> {
     // The concept's own rule reads each value as it is stored.
     let types = match split.stored {
         true => Arc::new(TypeEnv::default()),
         false => split.rule.analysis().types.clone(),
     };
-    let plan = Planner::with_types(premises, types)
+    let planner = match by_row {
+        true => Planner::with_types(premises, types).for_each_row(),
+        false => Planner::with_types(premises, types),
+    };
+    let plan = planner
         .plan_about(scope, Given::Fitting, false)
         .map_err(|error| EvaluationError::Planning {
             message: error.to_string(),
@@ -2290,7 +2297,11 @@ where
     if !stages.settled.is_empty() {
         for stage in &mut stages.settled {
             partials = match stage {
-                Stage::Plan(plan) => evaluate_stage(plan, partials, env, descent).await?,
+                Stage::Plan(plan, None) => evaluate_stage(plan, partials, env, descent).await?,
+                Stage::Plan(plan, Some(reused)) => {
+                    let room = &stages.room;
+                    (reused.join(split, plan, partials, room, env, descent)).await?
+                }
                 Stage::Lookup(plan, of, rows) => {
                     look_up(plan, of, rows, partials, env, descent).await?
                 }
@@ -2361,10 +2372,22 @@ where
             scope.absorb(&plan.binds);
             stages.settled.push(Stage::Lookup(plan, of, rows));
         } else if !ready.is_empty() {
-            let plan = plan_stage(split, ready, &scope)?;
-            partials = evaluate_stage(&plan, partials, env, descent).await?;
+            let plan = plan_stage(split, ready, &scope, false)?;
+            // What a rule that makes values joins is counted, and it is
+            // refused by the count: that is of its plan alone.
+            let mut reused = match stages.makes {
+                true => None,
+                false => Reused::of(&plan, &scope),
+            };
+            partials = match &mut reused {
+                None => evaluate_stage(&plan, partials, env, descent).await?,
+                Some(reused) => {
+                    let room = &stages.room;
+                    (reused.join(split, &plan, partials, room, env, descent)).await?
+                }
+            };
             scope.absorb(&plan.binds);
-            stages.settled.push(Stage::Plan(plan));
+            stages.settled.push(Stage::Plan(plan, reused));
         } else if !siblings.is_empty() {
             let connected = siblings
                 .iter()
@@ -2390,7 +2413,8 @@ where
 /// over the premises that had become feasible, or a join with a sibling
 /// occurrence's rows (an index into the split's occurrences).
 enum Stage {
-    Plan(Conjunction),
+    /// A plan, and what of it is the same for each row, if any of it is.
+    Plan(Conjunction, Option<Reused>),
     /// Lookups of what is stored of the entity a variable holds, kept with
     /// their rows by the entity.
     Lookup(Conjunction, Term<Any>, HashMap<Entity, Vec<Match>>),
@@ -2428,8 +2452,12 @@ impl Sourced {
         let mut known = self.0.iter();
         let known = known.position(|((at, bound), _)| *at == source && bound == scope);
         let at = known.unwrap_or_else(|| {
-            self.0
-                .push(((source, scope.clone()), FromSource::default()));
+            let stages = Stages {
+                room: room_of(self.0.iter().map(|(_, from)| &from.stages)),
+                ..Stages::default()
+            };
+            let from = FromSource { plan: None, stages };
+            self.0.push(((source, scope.clone()), from));
             self.0.len() - 1
         });
         &mut self.0[at].1
@@ -2446,6 +2474,14 @@ struct Stages {
     keeping: bool,
     /// Whether the rule makes values, which are then bounded.
     makes: bool,
+    /// What the stages may keep, with those of the rules beside it.
+    room: Room,
+}
+
+/// The room the stages of `beside` share, or a new one where there are none.
+fn room_of<'s>(beside: impl IntoIterator<Item = &'s Stages>) -> Room {
+    let mut beside = beside.into_iter();
+    beside.next().map(|it| it.room.clone()).unwrap_or_default()
 }
 
 /// The variable whose entity `premise` looks up what is stored of, about it or
@@ -2980,6 +3016,7 @@ where
     let mut rounds = 0;
     let mut turn = Turn::default();
     let mut stages: HashMap<(Entity, usize, usize), Stages> = HashMap::new();
+    let room = Room::default();
     loop {
         let more = table.advance();
         rounds += 1;
@@ -3072,6 +3109,7 @@ where
                                     settled: Vec::new(),
                                     keeping: !making.is_empty(),
                                     makes: making.contains(&split.rule.compiled_identity()),
+                                    room: room.clone(),
                                 }),
                             &mut turn,
                             env,
@@ -3165,6 +3203,7 @@ where
                     settled: Vec::new(),
                     keeping: !making.is_empty(),
                     makes,
+                    room: Room::default(),
                 },
                 turn,
                 env,
@@ -3556,6 +3595,7 @@ where
                 settled: Vec::new(),
                 keeping: true,
                 makes: true,
+                room: Room::default(),
             },
             &mut turn,
             env,
@@ -4422,6 +4462,7 @@ where
     // reading pre-removal totals.
     let mut turn = Turn::default();
     let mut stages: HashMap<(&Entity, usize, usize), Stages> = HashMap::new();
+    let room = Room::default();
     let makers = makers(members);
     let mut frontier = suspects.clone();
     while !frontier.values().all(BTreeMap::is_empty) {
@@ -4454,6 +4495,7 @@ where
                             .entry((node, at, delta_index))
                             .or_insert_with(|| Stages {
                                 makes: makers.contains(&split.rule.compiled_identity()),
+                                room: room.clone(),
                                 ..Stages::default()
                             }),
                         &mut turn,
@@ -4622,7 +4664,11 @@ where
         if partials.is_empty() {
             continue;
         }
-        let stages = asked.entry((at, bound, first)).or_default();
+        let room = room_of(asked.values());
+        let stages = asked.entry((at, bound, first)).or_insert_with(|| Stages {
+            room,
+            ..Stages::default()
+        });
         let complete = join_rest(
             member,
             split,
