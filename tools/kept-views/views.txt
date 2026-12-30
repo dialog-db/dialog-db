@@ -1,0 +1,75 @@
+(concept :board/name :the app.board/name :as text)
+    (concept :board/note :the app.board/note :as text)
+    (concept :board/hidden :the app.board/hidden :as boolean)
+    (concept :list/board :the app.list/board :as entity)
+    (concept :list/name :the app.list/name :as text)
+    (concept :list/card :the app.list.card :as {text entity})
+    (concept :card/list :the app.card/list :as entity)
+    (concept :card/title :the app.card/title :as text)
+    (concept :card/size :the app.card/size :as integer)
+    (concept :card/tag :the app.card/tag :as text)
+    (concept :board/page :the app.board/page :as any)
+    (concept :list/view :the app.list/view :as any)
+    (concept :card/view :the app.card/view :as any)
+    (concept :tag/view :the app.tag/view :as any)
+    (concept :list/entry :the app.list/entry :as any)
+    (concept :lcard/entry :the app.list.card/entry :as any)
+    (concept :board/of :the app.board/of :as any)
+    (concept :other/view :the app.other/view :as any)
+====
+(rule (deduce (?c :card/view {:html [:li ?t]})) (?c :card/title ?t))
+(rule (deduce (?c :card/view {:html [:li [:b ?t]]})) (?c :card/title ?t))
+(rule (deduce (?c :card/view {:html [:li ?x]})) (?c :card/title ?x))
+(rule (deduce (?c :card/view {:html [:li ?t] :size ?s})) (?c :card/title ?t) (?c :card/size ?s))
+(rule (deduce (?c :card/view {:html [:li ?t (option ?s)]})) (?c :card/title ?t) (?c :card/size (option ?s)))
+(rule (deduce (?c :card/view {:html [:li ?t ... (distinct [:i ?g])]})) (?c :card/title ?t) (?c :card/tag* ?g))
+(rule (deduce (?c :card/view {:html [:li ?t ?h]})) (?c :card/title ?t) (?c :tag/view {:html ?h}))
+(rule (deduce (?c :card/view {:html [:li 1]})) (?c :card/title ?t))
+(rule (deduce (?c :card/view {:html [:li 1.0]})) (?c :card/title ?t))
+(rule (deduce (?c :card/view {:html [:li ?t]})) (?c :card/title ?t) (?c :card/size 1))
+(rule (deduce (?c :card/view {:html [:li ?t]})) (?c :card/title ?t))
+(rule (deduce (?c :card/view {:rows [... (distinct ?g)] :html [:li ?t]})) (?c :card/title ?t) (?c :card/tag* ?g))
+(rule (deduce (?c :card/view {:html [:li ?t] :count (count ?g)})) (?c :card/title ?t) (?c :card/tag* ?g))
+(rule (deduce (c:1 :card/view {:html [:li ?t]})) (c:1 :card/title ?t))
+(rule (deduce (?c :card/view {:html [:li ?t ?u]})) (?c :card/title ?t) (?c :other/view {:html ?u}))
+-
+====
+(rule (deduce (?c :tag/view {:html [:em ?t]})) (?c :card/title ?t))
+(rule (deduce (?c :tag/view {:html [:em [:u ?t]]})) (?c :card/title ?t))
+(rule (deduce (?c :tag/view {:html [:em ... (distinct [:s ?t])]})) (?c :card/tag* ?t))
+-
+====
+(rule (deduce (?l :list/view {:html [:ul ... (distinct ?h)]})) (?c :card/list ?l) (?c :card/view {:html ?h}))
+(rule (deduce (?l :list/view {:html [:ul ... (distinct ?h)] :name ?n})) (?l :list/name ?n) (?c :card/list ?l) (?c :card/view {:html ?h}))
+(rule (deduce (?l :list/view {:html [:ul ... {?k ?h}]})) (?l :list/card* {?k ?c}) (?c :card/view {:html ?h}))
+(rule (deduce (?l :list/view {:html [:ul ... {?k [:li ?c]}]})) (?l :list/card* {?k ?c}))
+(rule (deduce (?l :list/view {:html [:ul ... (distinct [:li ?t])]})) (?c :card/list ?l) (?c :card/title ?t) (unless (?c :card/view {:size 1})))
+-
+====
+(rule (deduce (?b :board/page {:html [:main ?n ... (distinct ?h)]})) (?b :board/name ?n) (?l :list/board ?b) (?l :list/view {:html ?h}))
+(rule (deduce (?b :board/page {:html [:main ?n ... (distinct ?h)]})) (?b :board/name ?n) (?l :list/board ?b) (?l :list/view {:html ?h :name "x"}))
+(rule (deduce (?b :board/page {:html [:main ?n]})) (?b :board/name ?n) (?b :list/view {:html ?h}))
+(rule (deduce (?b :board/page {:html [:main ?n]})) (?b :board/name ?n) (unless (?b :list/view {:html ?h})))
+(rule (deduce (?b :board/page {:html [:main ?n ?h]})) (?b :board/name ?n) (?b :card/view {:html ?h}))
+(rule (deduce (?b :board/page {:rows [... (distinct ?w)]})) (?l :list/board ?b) (?l :list/view ?w))
+(rule (deduce (?b :board/page {:html [:main ?n ?s]})) (?b :board/name ?n) (?b :card/view {:size ?s}))
+(rule (deduce (?b :board/page {:html [:main ?n ?s]})) (?b :board/name ?n) (?b :card/view {:size ?s}) (?s > 1))
+(rule (deduce (?b :board/page {:html [:main ?n ?h]})) (?b :board/name ?n) (c:1 :card/view {:html ?h}))
+(rule (deduce (?b :board/page {:html [:main ?n ?h]})) (?b :board/name ?n) (?b :card/view {:html ?h :size (option ?s)}) (unless (?b :board/hidden true)))
+(rule (deduce (?b :board/page {:html [:main ?n ... {?k [:li ?h ?m]}]})) (?b :board/name ?n) (?b :list/card {?k ?c}) (?c :card/view {:html ?h}) (?c :card/title ?m))
+(rule (deduce (?b :board/page {:html [:main ?n ?h]})) (?b :board/name ?n) (?b :list/view {:html ?h}) (?b :board/note ?h2) (?h2 != "x"))
+(rule (deduce (?b :board/page {:html [:main ?n ?s]})) (?b :board/name ?n) (?b :card/view {:size ?s}) (?b :card/size ?s))
+(rule (deduce (?b :board/page {:rows [... {?k ?c}]})) (?b :board/name ?n) (?b :list/card {?k ?c}))
+(rule (deduce (?b :board/page {:html [:main ... {?k [:li ?c]}]})) (?b :board/name ?n) (?b :list/card {?k ?c}))
+====
+-
+(rule (deduce (?b :board/of {:html [:p ?n]})) (?b :board/note ?n))
+====
+-
+(rule (deduce (?b :list/entry {:html [:p ?n]})) (?b :board/note ?n))
+====
+-
+(rule (deduce (?b :lcard/entry {:html [:p ?n]})) (?b :board/note ?n))
+====
+-
+(rule (deduce (?b :other/view {:html [:p ?n]})) (?b :board/note ?n))
