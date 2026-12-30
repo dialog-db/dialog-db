@@ -52,6 +52,7 @@ pub(super) const DEVICES: &[u8] = include_bytes!("transaction/fixtures/v0.5.0-de
 const LAYERED: &[u8] = include_bytes!("transaction/fixtures/v0.5.0-layered.json.zst");
 const COUNTED: &[u8] = include_bytes!("transaction/fixtures/v0.5.0-counted.json.zst");
 const RETURNED: &[u8] = include_bytes!("transaction/fixtures/v0.5.0-returned.json.zst");
+const REPLACED: &[u8] = include_bytes!("transaction/fixtures/v0.5.1-replaced.json.zst");
 
 /// A replica 0.5.0 wrote, open here.
 pub(super) struct Store {

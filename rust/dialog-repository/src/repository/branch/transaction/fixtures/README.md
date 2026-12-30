@@ -569,6 +569,25 @@ One branch for each device of a space. Each step is a commit or a pull.
 
 `../../migrate_once_tests/passed_on.rs` migrates it.
 
+## `v0.5.1-replaced.json.zst`
+
+A replica on disk as those are, by an unmodified `v0.5.1` (`fae15ac10`). Two
+pairs of devices, each device a branch: `main` and `other`, `alone` and
+`third`. In each pair:
+
+1. The first names `user:ann` `Ann`, installs `labels` and writes a note. The
+   second pulls it and writes a note.
+2. The first names `user:bob` `Bob`, takes back the label `labels` wrote for
+   it, and writes a title, `Dr`, of `user:ivy`, who has no name.
+3. The second drops `labels`. `other` installs `titled`, which labels by title,
+   and `both`, which writes the label and `later` by name. `third` installs
+   `again`, which writes what `labels` does by another body.
+4. The first pulls that, and commits nothing.
+
+At the next commit of `main` 0.5.1 labels `user:bob` `Bob` and `user:ivy` `Dr`,
+and writes `later` of `user:ann` and `user:bob`. At the next of `alone` it
+labels `user:bob` `Bob` again.
+
 ## `v0.5.0-returned.json.zst`
 
 The one store that `v0.5.0` wrote, this release migrated, and `v0.5.0` opened and

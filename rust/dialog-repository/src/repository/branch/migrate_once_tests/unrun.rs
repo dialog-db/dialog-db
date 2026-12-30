@@ -95,7 +95,7 @@ async fn it_runs_no_effect_over_all_that_took_the_place_of_one() -> Result<()> {
 
 /// An effect that writes each of `writes` of whoever has a value of `reads`, and
 /// leaves who holds the last of them.
-fn writer(reads: &str, writes: &[&str]) -> Result<InductiveRule> {
+pub(super) fn writer(reads: &str, writes: &[&str]) -> Result<InductiveRule> {
     let mut with = serde_json::Map::new();
     let mut when = Vec::new();
     for (at, the) in writes.iter().enumerate() {
@@ -154,6 +154,44 @@ async fn it_writes_what_the_effect_it_took_the_place_of_never_did() -> Result<()
         store.holds(&main, &cells, "migrated").await?;
         store.writes(&main, "plain/note", "id:m", "after").await?;
         store.holds(&main, &cells, "saved").await?;
+    }
+    Ok(())
+}
+
+/// The same on what 0.5.1 wrote, each device's last act on it a pull: whether the
+/// device that replaced the effect has moved too or this one moves alone, it has
+/// what 0.5.1 writes at its next commit, but for a value a person took back that
+/// nothing new stands beside.
+#[dialog_common::test]
+async fn it_writes_what_0_5_1_would_where_an_effect_was_replaced() -> Result<()> {
+    let (label, later) = ("app.out/label", "app.out/later");
+    let main: [(&str, &str, &[&str]); 6] = [
+        (label, "user:ann", &["Ann"]),
+        (label, "user:bob", &["Bob"]),
+        (label, "user:ivy", &["Dr"]),
+        (later, "user:ann", &["Ann"]),
+        (later, "user:bob", &["Bob"]),
+        (later, "user:ivy", &[]),
+    ];
+    let alone: [(&str, &str, &[&str]); 3] = [
+        (label, "user:ann", &["Ann"]),
+        (label, "user:bob", &[]),
+        (label, "user:ivy", &[]),
+    ];
+    for (device, from, held) in [("main", "other", &main[..]), ("alone", "third", &alone)] {
+        for both in [false, true] {
+            let store = Store::open(REPLACED).await?;
+            let (here, there) = (store.branch(device).await?, store.branch(from).await?);
+            if both {
+                store.migrate(&there).await?;
+                store.pull(&here, &there).await?;
+            }
+            let migrated = store.migrate(&here).await?;
+            assert!(migrated.set_aside.is_empty(), "{:?}", migrated.set_aside);
+            store.holds(&here, held, "migrated").await?;
+            store.writes(&here, "plain/note", "id:a", "y").await?;
+            store.holds(&here, held, "saved").await?;
+        }
     }
     Ok(())
 }
