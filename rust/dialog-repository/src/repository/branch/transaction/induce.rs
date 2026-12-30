@@ -128,7 +128,9 @@ use crate::placement::{
 };
 use crate::repository::archive::TreeEnv;
 use crate::repository::branch::attributes::Declarations;
-use crate::repository::branch::induction::{Asleep, Lack, Missed, Missing, Outstanding, Stand};
+use crate::repository::branch::induction::{
+    Asleep, Lack, Missed, Missing, Outstanding, Stand, Withdrew,
+};
 use crate::repository::branch::session::{Composite, QueryEnv, shared_metadata};
 use crate::repository::source::View;
 use crate::rules::error::{Derived, Held, set_aside_cell};
@@ -146,6 +148,7 @@ use crate::{CommitError, Entry, RemoteSite, Report, Revision, Staged};
 use commanded::Commanded;
 use dormancy::Dormancy;
 use held::HeldClaims;
+pub(super) use lag::withdrew;
 use lag::{Arrivals, Install, Turn};
 pub(crate) use lag::{arrivals, awaits_migration, unmigrated};
 pub(crate) use ring::Withdrawn;
@@ -215,6 +218,8 @@ pub(crate) struct Reads<'a> {
     pub(crate) state: Option<&'a Durables>,
     /// The layers whose rules an earlier link of the chain left behind.
     pub(crate) asleep: &'a [Asleep],
+    /// The rules this replica took back while others waited.
+    pub(crate) withdrew: &'a [Withdrew],
     /// What the commit declares, withdraws and revokes.
     pub(crate) declarations: &'a Declarations,
     /// The commands the commit's author sends, and what they write into other
@@ -558,9 +563,16 @@ where
             own,
             stand,
             rows,
+            own_rows,
             dated,
         } = turn;
         let mut stimulus = stimulus.clone();
+        // Before what arrived, as this commit's own writes are: a rule that
+        // left here changes what derives for none.
+        for (layer, rows) in own_rows {
+            stimulus.land_in(layer, rows);
+        }
+        let arrived = stimulus.rows.len();
         for (layer, rows) in rows {
             stimulus.land_in(layer, rows);
         }
@@ -8235,6 +8247,7 @@ mod tests {
                 state: None,
                 asleep: &[],
                 sent: &Changes::new(),
+                withdrew: &[],
                 restates: false,
                 report: None,
                 firing: super::Firing::Lag,
