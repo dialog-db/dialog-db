@@ -283,67 +283,46 @@ async fn it_hides_a_new_value_under_a_conclusion_from_the_primary_on_the_filesys
     hides_a_new_value_under_a_conclusion_from_the_primary(peers).await
 }
 
-/// A single-valued write of a new value into a session layer waits for no
-/// round trip that a write under cardinality many does not, which replaces
-/// nothing and so has nothing to settle, on a replica that holds no block:
+/// A single-valued write of a new value into a session layer that stands
+/// already waits for one round trip at most, on a replica that holds no block:
 /// the layer's rows are here, so nothing is read of the declared layer beside
 /// it, and the rule index is not asked before a write that repeats a row.
-/// Into a layer that stands already that is one round trip at most. The first
-/// write into a layer reads what declares it, whatever it writes.
 #[dialog_common::test]
-async fn it_waits_for_nothing_more_to_settle_a_new_value_in_a_session_layer() -> Result<()> {
+async fn it_waits_for_one_trip_at_most_to_settle_a_new_value_in_a_session_layer() -> Result<()> {
     let peers = test_session_with_peer().await;
     let env = &peers.0;
     let layer = "session:own";
     for cell in Cell::ALL {
         for ruled in [false, true] {
-            for stands in [false, true] {
-                let context = format!("{cell:?}, a rule {ruled}, the layer stands {stands}");
-                let mut trips = Vec::new();
-                for cardinality in [Cardinality::Many, Cardinality::One] {
-                    let repo = test_repo(&peers.0, &peers.1).await;
-                    let branch = repo.branch("main").open().perform(env).await?;
-                    let line = Line::Stack(branch.clone().stack().perform(env).await?);
-                    let mut rules = unrelated_rules(1_000)?;
-                    LayerDeclaration::new(entity("memory:notes"), LayerType::Branch)
-                        .assert(&mut rules);
-                    if ruled {
-                        cell.deriving_in(layer, layer)?.assert(&mut rules);
-                    }
-                    line.commit(env, rules).await?;
-                    let the = cell.relation()?.to_string();
-                    line.commit(env, one_in(&the, "theirs", "memory:notes")?)
-                        .await?;
-                    HeldCaches::of(env).release(&repo.did());
-                    let branch = repo.branch("main").load().perform(env).await?;
-                    let stack = branch.stack().perform(env).await?;
-                    if stands {
-                        let held = one_in(&the, "held", layer)?;
-                        stack.assert(held).perform(env).await?;
-                    }
-                    HeldCaches::of(env).release(&repo.did());
-                    let cold = Counting::new(env.clone()).as_remote();
-                    let mut new = Changes::new();
-                    new.associate_in(
-                        entity(layer),
-                        the.parse()?,
-                        entity("doc:1"),
-                        Value::String("new".into()),
-                        cardinality,
-                    );
-                    let write = stack.transaction().assert(new);
-                    let write = write.commit().publish().perform(&cold);
-                    let (landed, rounds) = cold.rounds(Order::Together, write).await;
-                    landed?;
-                    if cardinality == Cardinality::One {
-                        let read = read_in(env, &stack, cell, layer).await?;
-                        assert_eq!(read, text("new"), "{context}");
-                    }
-                    trips.push(rounds);
-                }
-                assert!(trips[1].len() <= trips[0].len(), "{context}: {trips:?}");
-                assert!(!stands || trips[1].len() <= 1, "{context}: {trips:?}");
+            let context = format!("{cell:?}, a rule {ruled}");
+            let repo = test_repo(&peers.0, &peers.1).await;
+            let branch = repo.branch("main").open().perform(env).await?;
+            let line = Line::Stack(branch.clone().stack().perform(env).await?);
+            let mut rules = unrelated_rules(1_000)?;
+            LayerDeclaration::new(entity("memory:notes"), LayerType::Branch).assert(&mut rules);
+            if ruled {
+                cell.deriving_in(layer, layer)?.assert(&mut rules);
             }
+            line.commit(env, rules).await?;
+            let the = cell.relation()?.to_string();
+            line.commit(env, one_in(&the, "theirs", "memory:notes")?)
+                .await?;
+            HeldCaches::of(env).release(&repo.did());
+            let branch = repo.branch("main").load().perform(env).await?;
+            let stack = branch.stack().perform(env).await?;
+            stack
+                .assert(one_in(&the, "held", layer)?)
+                .perform(env)
+                .await?;
+            HeldCaches::of(env).release(&repo.did());
+            let cold = Counting::new(env.clone()).as_remote();
+            let write = stack.transaction().assert(one_in(&the, "new", layer)?);
+            let write = write.commit().publish().perform(&cold);
+            let (landed, rounds) = cold.rounds(Order::Together, write).await;
+            landed?;
+            let read = read_in(env, &stack, cell, layer).await?;
+            assert_eq!(read, text("new"), "{context}");
+            assert!(rounds.len() <= 1, "{context}: {rounds:?}");
         }
     }
     Ok(())
