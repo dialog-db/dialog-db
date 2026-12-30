@@ -123,7 +123,11 @@ impl Making {
                     "=" => super::handler::encoded(right)?,
                     _ => right.clone(),
                 };
-                let sides = [self.shape(left)?, self.shape(&right)?];
+                let left = match left {
+                    Syntax::Map(cells) if name == "coalesce" => self.coalesced(cells)?,
+                    left => self.shape(left)?,
+                };
+                let sides = [left, self.shape(&right)?];
                 self.between(sides, name).map(Some)
             }
             Premise::Formula {
@@ -149,6 +153,28 @@ impl Making {
                 self.between(sides, name).map(Some)
             }
         }
+    }
+
+    /// What a `coalesce` takes. A cell holds a term, so a list or a record is
+    /// said beside it, and a set, which a premise takes apart, in the cell.
+    fn coalesced(&mut self, cells: &[(Syntax, Syntax)]) -> Result<Value, Error> {
+        let mut held = Vec::with_capacity(cells.len());
+        for (key, cell) in cells {
+            let made = self.shape(cell)?;
+            let composite = matches!(cell, Syntax::Map(_) | Syntax::Tuple(_))
+                || cell.applies() == Some(QUASIQUOTE);
+            let beside = composite && says_more(cell) && !holds_set(cell);
+            held.push((
+                crate::syntax::key(key)?,
+                match beside {
+                    true => self.beside(made)?,
+                    false => made,
+                },
+            ));
+        }
+        Composite::map(held)
+            .map(Value::Composite)
+            .map_err(|error| Error::Refused(error.to_string()))
     }
 
     fn between(&self, [left, right]: [Value; 2], name: &str) -> Result<Value, Error> {
@@ -250,6 +276,10 @@ impl Making {
             }
             let held = held.into_iter().map(Value::Entity);
             return list([data::tuple(held)?, self.shape(of)?]);
+        }
+        if let Some((said, of)) = super::recorded(node) {
+            let said = super::claim::Type::read(said).map_err(|_| unsaid(node))?;
+            return list([record_type(&said.form())?, self.shape(of)?]);
         }
         if let Some((kind, of)) = super::typed(node) {
             return list([word(kind)?, self.shape(of)?]);
@@ -393,7 +423,7 @@ impl Making {
             Syntax::Map(entries)
                 if entries.iter().any(|(_, held)| {
                     super::option(held)
-                        .is_some_and(|held| super::typed(held).is_some() && says_more(held))
+                        .is_some_and(|held| of_type(held).is_some() && says_more(held))
                 }) =>
             {
                 let record = self.quoted(node)?;
@@ -406,8 +436,8 @@ impl Making {
                 let [typed] = operand.items.as_slice() else {
                     return Err(unsaid(node));
                 };
-                match super::typed(typed) {
-                    Some((_, of @ Syntax::Variable(_))) => {
+                match of_type(typed) {
+                    Some(of @ Syntax::Variable(_)) => {
                         let beside = self.shape(typed)?;
                         self.beside.push(beside);
                         self.data(of)
@@ -425,6 +455,49 @@ impl Making {
             other => Err(unsaid(other)),
         }
     }
+}
+
+/// Whether `node` is or holds a set that says more than a value.
+fn holds_set(node: &Syntax) -> bool {
+    (crate::select::is_set(node) && says_more(node))
+        || super::expand::children(node)
+            .into_iter()
+            .any(|(_, part)| holds_set(part))
+}
+
+/// The term of one typed by a word, by its cases or by a record.
+fn of_type(node: &Syntax) -> Option<&Syntax> {
+    let recorded = super::recorded(node).map(|(_, of)| of);
+    recorded.or_else(|| super::typed(node).map(|(_, of)| of))
+}
+
+/// The type of a record, `{:x text :y (option natural)}`, as a definition says
+/// it: a keyword is the entity it names, as where a term is typed by the word.
+fn record_type(said: &Syntax) -> Result<Value, Error> {
+    let kind = |said: &Syntax| match said {
+        Syntax::Reference(name) if name == "keyword" => word("entity"),
+        Syntax::Reference(name) => word(name),
+        Syntax::Tuple(cases) => {
+            let cases: Vec<Value> = cases.iter().map(constant).collect::<Result<_, _>>()?;
+            data::tuple(cases)
+        }
+        Syntax::Map(_) => record_type(said),
+        _ => Err(unsaid(said)),
+    };
+    let Syntax::Map(members) = said else {
+        return Err(unsaid(said));
+    };
+    let mut held = Vec::with_capacity(members.len());
+    for (key, member) in members {
+        let member = match super::option(member) {
+            Some(member) => list([word("option")?, kind(member)?])?,
+            None => kind(member)?,
+        };
+        held.push((crate::syntax::key(key)?, member));
+    }
+    Composite::map(held)
+        .map(Value::Composite)
+        .map_err(|error| Error::Refused(error.to_string()))
 }
 
 /// The value a fact is read by, each record of it with `... _` where it says no

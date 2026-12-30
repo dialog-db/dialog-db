@@ -1648,7 +1648,7 @@ impl ConceptQuery {
         Some(
             scan.as_ref()
                 .clone()
-                .scan(env, stream::iter([Ok(row)]), false),
+                .scan(env, stream::iter([Ok(row)]), partial),
         )
     }
 

@@ -1828,6 +1828,45 @@ async fn it_writes_the_set_of_what_its_parts_are() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// A `coalesce` takes the set of what its parts are, alone or in a list, which
+/// no premise beside it says. A list of terms is said beside it, so it is
+/// refused in the cell.
+#[dialog_common::test]
+async fn it_falls_back_on_the_set_of_what_its_parts_are() -> anyhow::Result<()> {
+    let facts = "(_ dialog/claim-one {:the :a/n :of ?0 :is ?1})
+                 (_ dialog/claim-one {:the :a/b :of ?0 :is (option ?2)})";
+    let made = |fallback: &str| {
+        let taken = format!("({{:source ?2 :fallback {fallback}}} dialog/coalesce ?3)");
+        concluding(&format!("{facts} {taken}"), "?3")
+    };
+    for (fallback, is) in [("`#{1 ?1}", "#{1 2}"), ("[`#{?1} 3]", "[#{2} 3]")] {
+        let text = made(fallback);
+        assert_eq!(
+            answers(&text, &[Value::UnsignedInt(2)]).await?,
+            [value(is)],
+            "{fallback}"
+        );
+        let back = Definition::try_from(&deduced(&text))?;
+        assert_eq!(
+            back.canonical(),
+            definition(&text).canonical(),
+            "{fallback}"
+        );
+    }
+    let error = refused(&made("[?1 3]"));
+    assert!(
+        matches!(
+            error,
+            LowerError::Misplaced {
+                place: Place::Coalesced,
+                ..
+            }
+        ),
+        "{error}"
+    );
+    Ok(())
+}
+
 /// Under `unless` a blank equals a record or a list of values, which holds
 /// wherever each is there.
 #[dialog_common::test]

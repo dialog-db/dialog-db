@@ -21,6 +21,7 @@ use crate::parameters::Parameters;
 use crate::premise::Premise;
 use crate::proposition::Proposition;
 use crate::reduce::ReduceSpec;
+use crate::rule::write::{Polarity, Write, Writes};
 use crate::term::Term;
 use crate::types::Any;
 
@@ -103,7 +104,9 @@ impl Together<'_> {
     /// where none of the other premises has to be free to be read between them.
     fn premise(&self, premises: &[Premise]) -> Option<Premise> {
         let one_row = match &self.source {
-            Source::Written => self.is_of_one_value() && !self.is_joined(premises),
+            Source::Written => {
+                self.is_of_one_value() && !self.is_joined(premises) && !self.is_filtered(premises)
+            }
             Source::Rule(rule) => rule.single_valued(),
         };
         if self.facts.len() < 2 || !one_row {
@@ -132,6 +135,24 @@ impl Together<'_> {
     /// binding.
     fn is_of_one_value(&self) -> bool {
         (self.facts.iter()).all(|(_, fact)| fact.field.cardinality() == Cardinality::One)
+    }
+
+    /// Whether one of `premises` compares the values of some of these and not of
+    /// all. It can leave few of those facts: the others are looked up for these
+    /// alone, where a read of them together reads them for every entity.
+    fn is_filtered(&self, premises: &[Premise]) -> bool {
+        premises.iter().any(|premise| {
+            let Premise::Assert(Proposition::Constraint(_)) = premise else {
+                return false;
+            };
+            let compared = variables(slice::from_ref(premise));
+            let is_compared = |(_, fact): &(usize, Fact<'_>)| {
+                (fact.query.terms.get(fact.name).and_then(Term::name))
+                    .is_some_and(|name| compared.contains(name))
+            };
+            let one = self.facts.iter().any(is_compared);
+            one && !self.facts.iter().all(is_compared)
+        })
     }
 
     /// Whether another of `premises` reads facts by a value of one of these, or
@@ -190,8 +211,10 @@ impl DeductiveRule {
         source: &dyn Fn(&ConceptFieldDescriptor) -> Option<Source>,
     ) -> Option<Self> {
         if let Some(origin) = self.origin() {
-            let heads = origin.rule.reading_together(source)?.heads().ok()?;
-            let is_it = |head: &DeductiveRule| head.origin().is_some_and(|it| it.at == origin.at);
+            let read = origin.rule.reading_together(source)?;
+            let at = same_write(&origin.rule, origin.at, &read)?;
+            let is_it = |head: &DeductiveRule| head.origin().is_some_and(|it| it.at == at);
+            let heads = read.heads().ok()?;
             return heads.into_iter().map(|head| head.rule).find(is_it);
         }
         let mut groups: Vec<Together<'_>> = Vec::new();
@@ -247,6 +270,34 @@ impl DeductiveRule {
     }
 }
 
+/// Where `read`, which is `rule` with its premises read together, lists the
+/// write that `rule` lists at `at`.
+///
+/// Both list their writes in the order of their variables' numbers, and other
+/// premises number them otherwise. So a write is found by what it concludes:
+/// of several that conclude the same, whichever each is taken for, a read of
+/// it asks them all. `None` where the two do not list as many.
+fn same_write(rule: &DeductiveRule, at: usize, read: &DeductiveRule) -> Option<usize> {
+    let listed = |rule: &DeductiveRule| match rule.writes() {
+        Some(writes) => writes.assert.clone(),
+        None => Writes::of_concept(rule.conclusion(), Polarity::Assert).assert,
+    };
+    let concludes = |write: &Write| {
+        let key = write.key.as_ref().and_then(Term::as_constant).cloned();
+        (write.attribute.clone().plain(), write.optional, key)
+    };
+    let (before, after) = (listed(rule), listed(read));
+    let sought = concludes(before.get(at)?);
+    let alike = |writes: &[Write]| -> Vec<usize> {
+        let writes = writes.iter().enumerate();
+        let alike = writes.filter(|(_, write)| concludes(write) == sought);
+        alike.map(|(at, _)| at).collect()
+    };
+    let (before, after) = (alike(&before), alike(&after));
+    let place = before.iter().position(|held| *held == at)?;
+    (before.len() == after.len()).then(|| after[place])
+}
+
 /// What the way a rule reads together depends on: the source of each fact it
 /// asks one of, then the rule it is a head of and its own name.
 pub(crate) type Sources = Vec<Option<SourceKey>>;
@@ -277,6 +328,64 @@ mod tests {
 
     fn read(the: &str, of: &str, is: &str) -> String {
         format!("(_ dialog/claim-one {{:the :{the} :of {of} :is {is}}})")
+    }
+
+    /// Each head of a rule concludes, reading together, the value it concluded
+    /// before: what is read together numbers the variables otherwise.
+    #[dialog_common::test]
+    fn it_concludes_each_value_from_the_fact_it_was_read_from() {
+        for turn in 0..3 {
+            let from = |at: usize| ["a", "b", "c"][(at + turn) % 3];
+            let read =
+                |at: usize| read(&format!("in/{}", from(at)), "?0", &format!("(text ?{at})"));
+            let text = format!(
+                "(deduce {{:when #{{{} {} {}}}
+                           :assert #{{(_ dialog/claim-many {{:the :out/v :of ?0 :is (text ?1)}})
+                                     (_ dialog/claim-many {{:the :out/v :of ?0 :is (text ?2)}})
+                                     (_ dialog/claim-one {{:the :out/c :of ?0 :is (text ?3)}})}}}})",
+                read(1),
+                read(2),
+                read(3),
+            );
+            let rule = DeductiveRule::restore(named(&text).value()).expect("a rule");
+            // The relation the value of a head is read from, by the head's own.
+            let concluded = |rules: Vec<DeductiveRule>| {
+                let found = rules.iter().map(|rule| {
+                    let (_, head) = rule.conclusion().attribute_field().expect("a head");
+                    let source = rule.analysis().premises().find_map(|premise| {
+                        let Premise::Assert(Proposition::Concept(query)) = premise else {
+                            return None;
+                        };
+                        let mut fields = query.predicate.with().iter();
+                        fields.find_map(|(name, field)| {
+                            let is = query.terms.get(name)?.name()?;
+                            (is == ConceptDescriptor::VALUE).then(|| field.the().to_string())
+                        })
+                    });
+                    (
+                        head.the().to_string(),
+                        source.expect("a value that is read"),
+                    )
+                });
+                found.collect::<BTreeSet<_>>()
+            };
+            let heads: Vec<_> = rule
+                .heads()
+                .expect("heads")
+                .into_iter()
+                .map(|it| it.rule)
+                .collect();
+            let written = |_: &ConceptFieldDescriptor| Some(Source::Written);
+            let together = heads.iter().map(|head| {
+                let head = head
+                    .reading_together(&written)
+                    .expect("facts read together");
+                assert_eq!(head.beside().len(), 0, "they are one read");
+                head
+            });
+            let together = together.collect();
+            assert_eq!(concluded(together), concluded(heads), "{text}");
+        }
     }
 
     /// The relations each premise of `rule` reads, where `item/a` and `item/b`
@@ -371,7 +480,15 @@ mod tests {
         let two = [read("s/a", "?0", "(text ?1)"), read("s/b", "?0", "?2")].join(" ");
         let both = vec!["s/a".to_string(), "s/b".into()];
         assert_eq!(together(&rule(&two)), Some(vec![both.clone()]));
+        // What a comparison of one leaves is all the other is read for, and a
+        // comparison of the two needs both.
         let compared = format!("{two} (?1 dialog/> \"a\")");
+        assert_eq!(together(&rule(&compared)), None);
+        let texts = [
+            read("s/a", "?0", "(text ?1)"),
+            read("s/b", "?0", "(text ?2)"),
+        ];
+        let compared = format!("{} (?1 dialog/> ?2)", texts.join(" "));
         assert_eq!(together(&rule(&compared)), Some(vec![both.clone()]));
         for joined in [read("s/c", "?2", "_"), read("s/c", "?3", "?0")] {
             assert_eq!(together(&rule(&format!("{two} {joined}"))), None);

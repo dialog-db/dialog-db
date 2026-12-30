@@ -963,27 +963,27 @@ impl Alike {
         session: &Peer<S, Session>,
     ) -> Result<bool> {
         let (this, x) = named(branch, session).await?;
-        let is = Value::Entity(x.clone());
-        let fires = match self {
-            Alike::Deductive(rule) => derived(repo, session, rule)
-                .await?
-                .contains(&(this.clone(), is)),
-            Alike::Inductive(_) => written(repo, session, &this).await?.contains(&is),
-        };
-        branch.refresh(session).await?;
-        branch
-            .transaction()
-            .retract(AttributeStatement {
-                the: relation("p/c")?,
-                of: this,
-                is: Value::Entity(x),
-                cardinality: Some(Cardinality::Many),
-            })
-            .commit()
-            .publish()
-            .perform(session)
-            .await?;
-        Ok(fires)
+        let x = Value::Entity(x);
+        Ok(match self {
+            Alike::Deductive(rule) => derived(repo, session, rule).await?.contains(&(this, x)),
+            Alike::Inductive(_) => {
+                let fired = written(repo, session, &this).await?.contains(&x);
+                if !fired {
+                    // A rule installed later would act on it, and it goes on
+                    // holding: the commit refuses such a rule.
+                    let held = AttributeStatement {
+                        the: relation("p/c")?,
+                        of: this,
+                        is: x,
+                        cardinality: Some(Cardinality::Many),
+                    };
+                    let branch = repo.branch("main").load().perform(session).await?;
+                    let transaction = branch.transaction().retract(held);
+                    transaction.commit().publish().perform(session).await?;
+                }
+                fired
+            }
+        })
     }
 }
 

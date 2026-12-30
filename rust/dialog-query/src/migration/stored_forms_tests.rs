@@ -32,13 +32,20 @@ struct Rule {
 }
 
 impl Rule {
-    /// The rule `body` holds, whose head read as `reads` says.
+    /// The rule `body` holds, whose head read as `reads` says. One that no
+    /// definition says is read as well, which an upgrade reports by its name.
     fn decode(effect: bool, body: &[u8], reads: &EarlierReads) -> Result<Rule, String> {
         let (this, body, conclusion) = if effect {
-            let rule = InductiveRule::decode(body)?;
+            let rule = match InductiveRule::read_unstored(body) {
+                Some(rule) => rule,
+                None => InductiveRule::decode(body)?,
+            };
             (rule.this(), rule.encode(), rule.conclusion().clone())
         } else {
-            let rule = DeductiveRule::decode(body)?;
+            let rule = match DeductiveRule::read_unstored(body) {
+                Some(rule) => rule,
+                None => DeductiveRule::decode(body)?,
+            };
             (rule.this(), rule.encode(), rule.conclusion().clone())
         };
         Ok(Rule {
@@ -91,10 +98,10 @@ impl Stored {
     fn today(&self) -> Result<Rule> {
         let body = if self.effect() {
             let rule: InductiveRuleDescriptor = serde_json::from_value(self.rule.clone())?;
-            rule.compile()?.encode()
+            rule.compile_undefined()?.encode()
         } else {
             let rule: DeductiveRuleDescriptor = serde_json::from_value(self.rule.clone())?;
-            rule.compile()?.encode()
+            rule.compile_unstored()?.encode()
         };
         let reads = EarlierReads::of_head(&self.bytes()?);
         Rule::decode(self.effect(), &body, &reads).map_err(anyhow::Error::msg)

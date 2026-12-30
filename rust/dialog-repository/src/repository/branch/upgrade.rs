@@ -421,19 +421,19 @@ impl Decoded {
 
     /// The rule `bytes` hold that a definition says.
     fn defined_by(bytes: &[u8]) -> Read {
-        let deductive = match DeductiveRule::read(bytes) {
+        let stamp = Stamp::of(bytes);
+        // Of the kind the body is, the reason it is no rule here: one that
+        // deduces is of the other kind too, but for its head.
+        let deductive = match DeductiveRule::read_stamped(stamp) {
             Ok(rule) => return Read::Rule(Decoded::Deductive(rule)),
-            Err(error) => error,
+            Err(BodyError::IllTyped(why)) => return Read::Undecodable(why),
+            Err(BodyError::Undecodable(why)) => why,
         };
-        let inductive = match InductiveRule::read(bytes) {
-            Ok(rule) => return Read::Rule(Decoded::Inductive(rule)),
-            Err(error) => error,
-        };
-        // The kind that decodes and does not compile is the one it is.
-        Read::Undecodable(match (deductive, inductive) {
-            (BodyError::IllTyped(why), _) | (_, BodyError::IllTyped(why)) => why,
-            (BodyError::Undecodable(why), _) => why,
-        })
+        match InductiveRule::read_stamped(stamp) {
+            Ok(rule) => Read::Rule(Decoded::Inductive(rule)),
+            Err(BodyError::IllTyped(why)) => Read::Undecodable(why),
+            Err(BodyError::Undecodable(_)) => Read::Undecodable(deductive),
+        }
     }
 
     /// The rule `body` is: of this release, a definition, or of an earlier

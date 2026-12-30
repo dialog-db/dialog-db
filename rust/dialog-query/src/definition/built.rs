@@ -179,6 +179,9 @@ struct Body {
     /// The patterns the compile took out of a premise over a concept, each by
     /// the variable it put there ([`parted`]).
     parted: BTreeMap<String, Pattern>,
+    /// What holds a set that is built for a `coalesce`, each by the variable
+    /// that stands for it there ([`collected`]).
+    collected: BTreeMap<String, Pattern>,
     /// What stands beside the quotients for the engine alone.
     divided: Divided,
     /// The variables that stand in lists for data ([`Body::named`]).
@@ -207,6 +210,7 @@ impl Body {
             taken,
             given: BTreeMap::new(),
             parted: parted(premises),
+            collected: collected(premises, &said),
             divided: Divided::of(premises, &said)?,
             data: Vec::new(),
             lists: false,
@@ -235,6 +239,7 @@ impl Body {
         for (at, premise) in premises.iter().enumerate() {
             if self.divided.leaves_out(at)
                 || whole(premise).is_some_and(|(name, _)| self.parted.contains_key(name))
+                || building(premise).is_some_and(|(name, _)| self.collected.contains_key(name))
             {
                 continue;
             }
@@ -578,7 +583,7 @@ impl Body {
                 })])
             }
             Proposition::Constraint(constraint) => {
-                let premise = constrained(constraint)?;
+                let premise = constrained(constraint, &self.collected)?;
                 Ok(premise.into_iter().collect())
             }
         }
@@ -843,6 +848,45 @@ fn whole(premise: &EnginePremise) -> Option<(&str, &Pattern)> {
     let written = held.is.is_composite().then(|| held.is.to_string())?;
     let rest = name.strip_prefix(&written)?;
     (rest.is_empty() || rest.starts_with('#')).then_some((name, &held.is))
+}
+
+/// The variable that `premise` sets equal to what holds a set that is built,
+/// and that.
+fn building(premise: &EnginePremise) -> Option<(&str, &Pattern)> {
+    let EnginePremise::Assert(Proposition::Constraint(EngineConstraint::Equality(held))) = premise
+    else {
+        return None;
+    };
+    let name = held.this.as_term()?.name()?;
+    builds(&held.is).then_some((name, &held.is))
+}
+
+/// What the `coalesce`s of `premises` take that holds a set that is built: the
+/// engine's cells hold a term, so it is an equality beside them there, which no
+/// premise says. A variable that stands anywhere else, `said` in a write among
+/// them, is not one of these.
+fn collected(premises: &[EnginePremise], said: &BTreeSet<String>) -> BTreeMap<String, Pattern> {
+    let mut found: BTreeMap<String, Pattern> = BTreeMap::new();
+    let mut again = said.clone();
+    for (name, pattern) in premises.iter().filter_map(building) {
+        if found.insert(name.into(), pattern.clone()).is_some() {
+            again.insert(name.into());
+        }
+        again.extend(pattern.variables().into_iter().map(String::from));
+    }
+    if found.is_empty() {
+        return found;
+    }
+    for premise in premises.iter().filter(|held| building(held).is_none()) {
+        match premise {
+            EnginePremise::Assert(Proposition::Constraint(EngineConstraint::Coalesce(held))) => {
+                again.extend(held.is.name().map(String::from));
+            }
+            other => again.extend(rename::variables(std::slice::from_ref(other))),
+        }
+    }
+    found.retain(|name, _| !again.contains(name));
+    found
 }
 
 /// The patterns taken out of the premises over a concept among `premises`.
@@ -1244,22 +1288,24 @@ fn untyped_in_lists(shape: &Shape, inside: bool) -> Said<()> {
     }
 }
 
+/// Whether `pattern` is or holds a set that is built.
+fn builds(pattern: &Pattern) -> bool {
+    match pattern {
+        Pattern::Term(_) => false,
+        Pattern::Map(map) => map.entries().iter().any(|(_, held)| builds(held)),
+        Pattern::List(list) => {
+            let held = list.items().iter().chain(list.each()).chain(list.after());
+            held.into_iter().any(builds)
+        }
+        Pattern::Set(set) => {
+            set.is_built() || set.parts().iter().any(|part| builds(part.pattern()))
+        }
+    }
+}
+
 /// `shape` of a premise, where a set is one that is read. One that is built
 /// there parts nothing, which no premise says.
 fn read_shape(pattern: &Pattern) -> Said<Shape> {
-    fn builds(pattern: &Pattern) -> bool {
-        match pattern {
-            Pattern::Term(_) => false,
-            Pattern::Map(map) => map.entries().iter().any(|(_, held)| builds(held)),
-            Pattern::List(list) => {
-                let held = list.items().iter().chain(list.each()).chain(list.after());
-                held.into_iter().any(builds)
-            }
-            Pattern::Set(set) => {
-                set.is_built() || set.parts().iter().any(|part| builds(part.pattern()))
-            }
-        }
-    }
     match builds(pattern) {
         true => Err(Unsayable::Pattern(pattern.to_string())),
         false => shape(pattern),
@@ -1549,7 +1595,11 @@ fn type_said(said_of: &TypeOf) -> Said<Option<Premise>> {
 }
 
 /// The premise `constraint` is, or none where it says nothing ([`type_said`]).
-fn constrained(constraint: &EngineConstraint) -> Said<Option<Premise>> {
+/// What stands for a variable of `collected` in a `coalesce` is said there.
+fn constrained(
+    constraint: &EngineConstraint,
+    collected: &BTreeMap<String, Pattern>,
+) -> Said<Option<Premise>> {
     let compared = |left: Shape, is: Comparison, right: Shape| {
         Ok(Some(Premise::Constraint(Constraint { left, is, right })))
     };
@@ -1587,8 +1637,14 @@ fn constrained(constraint: &EngineConstraint) -> Said<Option<Premise>> {
             compared(value(&held.of)?, Comparison::StartsWith, prefix)
         }
         EngineConstraint::Coalesce(held) => {
-            let cell =
-                |name: &str, term| Ok((Value::String(name.to_string()), Shape::Term(bare(term)?)));
+            let cell = |name: &str, term: &EngineTerm<Any>| {
+                let built = term.name().and_then(|name| collected.get(name));
+                let held = match built {
+                    Some(pattern) => shape(pattern)?,
+                    None => Shape::Term(bare(term)?),
+                };
+                Ok((Value::String(name.to_string()), held))
+            };
             Ok(Some(Premise::Formula(Formula {
                 input: record(vec![
                     cell("source", &held.source)?,
