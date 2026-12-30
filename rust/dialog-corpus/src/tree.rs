@@ -2112,10 +2112,11 @@ where
     }
 
     /// Whether the cell of `cell`, a fact asserted under cardinality one
-    /// through `lens`, holds already what the batch writes there, it and those
-    /// after it
-    /// ([`Cardinality::stands`]), and whether there are any after it. A batch
-    /// names a cell's writes one after the other.
+    /// through `lens`, holds already what the batch writes there, and whether
+    /// that is the answer for the writes after it too: where those are of
+    /// several kinds of value they are weighed together
+    /// ([`Written::several`]). A batch names a cell's writes one after the
+    /// other.
     ///
     /// The first instruction of the next cell is taken in hand to see where
     /// this one ends.
@@ -2140,9 +2141,12 @@ where
             cardinality: Some(Cardinality::One),
             lens,
         };
-        let writes = once(next).chain(after.clone().map(Written::from));
-        let stands = Cardinality::stands(claims.iter().copied(), writes).is_some();
-        (stands, after.count() > 0)
+        let writes = once(next).chain(after.map(Written::from));
+        let claims = claims.iter().copied();
+        match Written::several(writes.clone()) {
+            true => (Cardinality::stands(claims, writes).is_some(), true),
+            false => (Cardinality::stands(claims, [next]).is_some(), false),
+        }
     }
 
     /// Reads `cell` and the cells of the instructions that are ready after
@@ -2363,7 +2367,7 @@ where
     };
     // The last fact asserted under cardinality many, and whether the cell the
     // last write under one is of held already all the batch writes there,
-    // where it makes others.
+    // where those are of several kinds of value.
     let mut landed: Option<Fact> = None;
     let mut judged: Option<(crate::Relation, crate::Entity, bool)> = None;
     while let Some(instruction) = ahead.next().await {
@@ -2538,7 +2542,8 @@ where
                 // priors, the written value's own claim among them when the
                 // cell holds it.
                 // Whether it is held is asked of all the batch writes into the
-                // cell at once, before the first of them lands.
+                // cell at once, before the first of them lands, where those
+                // are of several kinds of value.
                 let claims: Vec<Contender<'_>> = priors
                     .iter()
                     .map(|(_, _, value, standing)| (value, Some(standing)))
@@ -2547,12 +2552,14 @@ where
                 let stands = match &judged {
                     Some((the, of, stands)) if *the == fact.the && *of == fact.of => *stands,
                     _ => {
-                        let (stands, more) = ahead.stands(&fact, lens, &claims).await;
-                        let beside = landed
-                            .as_ref()
-                            .is_some_and(|landed| landed.the == fact.the && landed.of == fact.of);
+                        let (stands, all) = ahead.stands(&fact, lens, &claims).await;
+                        let beside = landed.as_ref().is_some_and(|landed| {
+                            landed.the == fact.the
+                                && landed.of == fact.of
+                                && landed.is.stratum() != fact.is.stratum()
+                        });
                         let stands = stands && !beside;
-                        if more {
+                        if all {
                             judged = Some((fact.the.clone(), fact.of.clone(), stands));
                         }
                         stands
