@@ -38,7 +38,7 @@ pub(super) struct Commanded {
     rows: BTreeSet<(Entity, Relation)>,
     /// What deductive rules conclude of what the rows write.
     derived: BTreeSet<Reach>,
-    /// The values and entities of the rows.
+    /// The values and entities of the rows, those inside a composite too.
     values: HashSet<Value>,
     /// Those of them that a rule handing the rows on took from stored facts.
     stored: HashSet<Value>,
@@ -70,8 +70,8 @@ impl Commanded {
                 && !is_lifecycle(the)
                 && !is_tick(of)
             {
-                values.insert(value.clone());
                 values.insert(Value::Entity(of.clone()));
+                hold(&mut values, value.clone());
                 rows.insert((of.clone(), the.clone()));
                 rows.insert((of.clone(), invoked_attr()));
             }
@@ -130,12 +130,20 @@ impl Commanded {
     pub(super) fn kept(&self, rule: &InductiveRule, matched: &Match) -> BTreeSet<String> {
         let mut given = BTreeSet::new();
         let mut kept = BTreeSet::new();
+        // Of those, what a premise over a conclusion binds: a record it
+        // concludes may hold the command's value beside a stored one.
+        let mut concluded = BTreeSet::new();
         let mut made = Vec::new();
         for premise in asserted(rule) {
             let read = premise.parameters();
-            let variables = read
-                .iter()
-                .filter_map(|(slot, term)| Some((slot, term.name()?.to_string())));
+            let terms = read.iter().map(|(slot, term)| (slot, term.name()));
+            let inside = read.shapes().flat_map(|(slot, shape)| {
+                let names = shape.variables().into_iter();
+                names.map(move |name| (slot, Some(name)))
+            });
+            let variables = terms
+                .chain(inside)
+                .filter_map(|(slot, name)| Some((slot, name?.to_string())));
             if matches!(
                 premise,
                 Proposition::Formula(_) | Proposition::Constraint(_)
@@ -149,34 +157,55 @@ impl Commanded {
                     Proposition::Concept(query) => self.read_at(query, slot, matched, whole),
                     _ => whole,
                 };
-                let sent = match (reading, value(matched, &name)) {
-                    (Reading::Not, _) => false,
-                    (Reading::Rows, value) => {
-                        value.is_none_or(|value| !self.stored.contains(&value))
-                    }
-                    (Reading::Derived, value) => value.is_some_and(|value| {
-                        self.values.contains(&value) && !self.stored.contains(&value)
-                    }),
+                let value = value(matched, &name);
+                let sent = match reading {
+                    Reading::Not => false,
+                    Reading::Rows => value.is_none_or(|value| !self.stored.contains(&value)),
+                    Reading::Derived => value.is_some_and(|value| self.carries(&value)),
                 };
-                match sent {
-                    true => given.insert(name),
-                    false => kept.insert(name),
-                };
+                if sent {
+                    given.insert(name);
+                    continue;
+                }
+                if reading == Reading::Derived {
+                    concluded.insert(name.clone());
+                }
+                kept.insert(name);
             }
         }
         kept.retain(|name| !given.contains(name));
         let bound: BTreeSet<String> = given.union(&kept).cloned().collect();
+        // What a rule before put in a command from a stored fact is stored
+        // still, taken out of a record of it as well.
+        for name in made.iter().flatten().filter(|name| !bound.contains(*name)) {
+            if value(matched, name).is_some_and(|value| self.stored.contains(&value)) {
+                kept.insert(name.clone());
+            }
+        }
         loop {
             let before = kept.len();
             for names in &made {
-                if names.iter().any(|name| kept.contains(name)) {
-                    kept.extend(names.iter().filter(|name| !bound.contains(*name)).cloned());
+                let of: Vec<_> = names.iter().filter(|name| kept.contains(*name)).collect();
+                if of.is_empty() {
+                    continue;
+                }
+                let concluded = of.iter().all(|name| concluded.contains(*name));
+                for name in names.iter().filter(|name| !bound.contains(*name)) {
+                    let carried = || value(matched, name).is_some_and(|value| self.carries(&value));
+                    if !(concluded && carried()) {
+                        kept.insert(name.clone());
+                    }
                 }
             }
             if kept.len() == before {
                 return kept;
             }
         }
+    }
+
+    /// Whether the author's command itself holds `value`.
+    fn carries(&self, value: &Value) -> bool {
+        self.values.contains(value) && !self.stored.contains(value)
     }
 
     /// How `premise` reads the rows in `matched`: the nearest of its fields.
@@ -253,6 +282,20 @@ impl Commanded {
         } else {
             Reading::Not
         }
+    }
+}
+
+/// Adds `value` to `values`, and each value a composite holds.
+fn hold(values: &mut HashSet<Value>, value: Value) {
+    let mut parts = vec![value];
+    while let Some(part) = parts.pop() {
+        if let Value::Composite(composite) = &part {
+            match composite.is_map() {
+                true => parts.extend(composite.entries().map(|(_, value)| value)),
+                false => parts.extend(composite.items()),
+            }
+        }
+        values.insert(part);
     }
 }
 

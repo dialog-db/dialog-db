@@ -818,6 +818,68 @@ async fn it_files_the_other_notes_beside_a_pulled_key_no_list_holds() -> Result<
     Ok(())
 }
 
+/// Where a key came from is followed through a record, and through a command
+/// that a rule makes: a stored key stays one that refuses nothing, and the
+/// command's own stays one that does.
+#[dialog_common::test]
+async fn it_tells_a_commands_key_from_a_stored_one_through_a_record() -> Result<()> {
+    let claims = "(concept :r/keyed :the xyz.r/keyed :as {:k any})
+        (concept :e/file :the xyz.e/file :as {:item entity :key text})
+        (concept :e/box :the xyz.e/box :as any)";
+    let puts = "(assert (l:1 :l/at* {?k ?t}))";
+    for (name, rules, stored, own) in [
+        (
+            "handed on",
+            format!(
+                "(rule (?e :e/place! {{:item ?t :key ?k}}) (assert (?e :e/file! {{:item ?t :key ?k}})))
+                 (rule (?e :e/add! {{:item ?t}}) (?t :r/key ?k)
+                       (assert (?e :e/file! {{:item ?t :key ?k}})))
+                 (rule (_ :e/file! {{:item ?t :key ?k}}) {puts})"
+            ),
+            "(assert (e:1 :e/add! {:item t:1}))",
+            "(assert (e:2 :e/place! {:item t:2 :key \"zz\"}))",
+        ),
+        (
+            "in a record",
+            format!(
+                "(rule (?e :e/place! {{:item ?t :key ?k}}) (assert (?e :e/box! {{:to {{:at ?k}} :item ?t}})))
+                 (rule (?e :e/add! {{:item ?t}}) (?t :r/key ?k)
+                       (assert (?e :e/box! {{:to {{:at ?k}} :item ?t}})))
+                 (rule (_ :e/box! {{:to {{:at ?k}} :item ?t}}) {puts})"
+            ),
+            "(assert (e:1 :e/add! {:item t:1}))",
+            "(assert (e:2 :e/place! {:item t:2 :key \"zz\"}))",
+        ),
+        (
+            "concluded",
+            format!(
+                "(rule (deduce (?t :r/keyed {{:k ?k}})) (_ :e/place! {{:item ?t :key ?k}}))
+                 (rule (deduce (?t :r/keyed {{:k ?k}})) (_ :e/add! {{:item ?t}}) (?t :r/key ?k))
+                 (rule (?t :r/keyed {{:k ?k}}) {puts})"
+            ),
+            "(assert (e:1 :e/add! {:item t:1}))",
+            "(assert (e:2 :e/place! {:item t:2 :key \"zz\"}))",
+        ),
+    ] {
+        let mut notebook = Notebook::open().await?;
+        notebook.submit(&format!("{LISTS} {NOTES} {claims}")).await?;
+        notebook.submit(&rules).await?;
+        notebook.submit("(assert (t:1 :r/key \"zz\"))").await?;
+        notebook.submit(stored).await?;
+        let aside = report(&mut notebook, ASIDE).await?;
+        assert!(
+            aside.iter().any(|why| why.contains("zz")),
+            "{name}: {aside:?}"
+        );
+        let error = notebook.submit(own).await.expect_err(name);
+        assert!(
+            matches!(error.downcast_ref(), Some(ApplyError::Unanswered { .. })),
+            "{name}: {error:?}"
+        );
+    }
+    Ok(())
+}
+
 /// One rule that takes a note out of one place and puts it in another does
 /// both or neither: where a stored fact gives a key the list cannot hold, or a
 /// layer nobody declared or that is none, the note stays where it was.
@@ -851,8 +913,9 @@ async fn it_takes_nothing_out_for_a_match_it_sets_aside() -> Result<()> {
                 "{woken} {bad}"
             );
             let aside = report(&mut notebook, ASIDE).await?;
+            let bad = bad.trim_matches('"');
             assert!(
-                matches!(&aside[..], [why] if why.contains(bad.trim_matches('"'))),
+                aside.iter().any(|why| why.contains(bad)),
                 "{woken} {bad}: {aside:?}"
             );
         }
