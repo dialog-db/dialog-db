@@ -298,14 +298,16 @@ fn identities(checked: &dialog_notation::Checked) -> Vec<String> {
 /// the rule it is with the type written on what it reads.
 #[dialog_common::test]
 async fn it_narrows_a_whole_record_to_the_claim_it_is_written_into() -> Result<()> {
-    const FACTS: &str = "(concept :in/w :the xyz.in/w :as any)
+    const CONCEPTS: &str = "(concept :in/w :the xyz.in/w :as any)
          (concept :out/k :the xyz.out/k :as {:a keyword})
          (concept :out/every :the xyz.out/r :as any)
          (concept :out/every-l :the xyz.out/l :as any)
          (concept :out/every-k :the xyz.out/k :as any)
          (concept :out/every-may :the xyz.out/may :as any)
-         (concept :do/go :the xyz.do/go :as {:on entity})
-         (assert (c:1 :in/t \"here\"))
+         (concept :do/go :the xyz.do/go :as {:on entity})";
+    // Stored once the rule is there: an `induce` over facts that match it
+    // already is refused, as it never ends.
+    const FACTS: &str = "(assert (c:1 :in/t \"here\"))
          (assert (c:1 :in/any* {:a 1})) (assert (c:1 :in/any* {:a \"t\"}))
          (assert (c:1 :in/any* {:a :x})) (assert (c:1 :in/any* {:a :zz}))
          (assert (c:1 :in/w* 5)) (assert (c:1 :in/w* {:b 1})) (assert (c:1 :in/w* {:a 7}))
@@ -361,7 +363,7 @@ async fn it_narrows_a_whole_record_to_the_claim_it_is_written_into() -> Result<(
                 let rule = written(&read);
                 let mut notebook = Notebook::open().await?;
                 notebook.submit(CLAIMS).await?;
-                notebook.submit(FACTS).await?;
+                notebook.submit(CONCEPTS).await?;
                 let checked = notebook.check(&rule);
                 let refused: Vec<String> = checked
                     .refusals()
@@ -387,6 +389,7 @@ async fn it_narrows_a_whole_record_to_the_claim_it_is_written_into() -> Result<(
                     }
                 }
                 notebook.submit(&rule).await.with_context(|| rule.clone())?;
+                notebook.submit(FACTS).await?;
                 if kind != "deduce" {
                     notebook.submit("(assert (d:1 :do/go! {:on c:1}))").await?;
                 }
