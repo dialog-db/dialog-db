@@ -1094,6 +1094,11 @@ pub enum PushError {
     #[error("Failed to fetch upstream during push: {0}")]
     FetchRemoteBranch(#[from] FetchRemoteBranchError),
 
+    /// What was written with the remote away could not be settled, which comes
+    /// before anything leaves the device. Nothing is pushed.
+    #[error("Failed to settle what was written with the remote away: {0}")]
+    Unsettled(#[source] Box<PullError>),
+
     /// Publishing the revision to the remote upstream failed.
     #[error("Failed to publish to remote upstream: {0}")]
     PublishRemoteBranch(#[from] PublishRemoteBranchError),

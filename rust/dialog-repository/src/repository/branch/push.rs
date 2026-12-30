@@ -30,6 +30,7 @@ use std::ops::RangeInclusive;
 
 use super::context::{full_context, head_observes, rival};
 use super::resolve::resolve;
+use super::unlooked::settling::settle;
 use super::upstream::{Damage, Target};
 use crate::RemoteFallback;
 use crate::ResolveEnv;
@@ -220,6 +221,9 @@ impl Push<'_> {
         let (carrying, replacing) = (self.carrying, self.replacing);
         let served = self.served;
         resolve(branch, env).await?;
+        settle(branch, env)
+            .await
+            .map_err(|error| PushError::Unsettled(Box::new(error)))?;
 
         // Push to the given target -- the tracked entry for it, or, for
         // one not tracked yet, a fresh entry whose empty sync base only

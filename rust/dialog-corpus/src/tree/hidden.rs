@@ -29,11 +29,23 @@ pub struct Unseen {
     pub version: Version,
 }
 
+/// What became of a write made without a look.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Outcome {
+    /// The head has no record of it: its commit never landed there.
+    Absent,
+    /// Nothing stood where it landed, so it hid nothing.
+    Bare,
+    /// Something stood there, which is settled with the entries returned.
+    Hid,
+}
+
 /// What a tree holds of one such write.
 struct Look<'a> {
     write: &'a Unseen,
     /// The versions that stood where it landed.
     hidden: Vec<Version>,
+    outcome: Outcome,
     /// What stands there now.
     stands: Option<Datum>,
 }
@@ -46,7 +58,7 @@ fn added(entry: Option<State<Datum>>) -> Option<Datum> {
 }
 
 /// The entries that settle `writes` in `head`, for a revision `version` that
-/// stands on it: none where they hid nothing.
+/// stands on it, none where they hid nothing, with what became of each write.
 ///
 /// Where the write itself stands, the versions it hid are put back beside it.
 /// Where it was taken out since, a record of `version` covers them with it, as
@@ -61,7 +73,7 @@ pub async fn settled<S>(
     writes: &[Unseen],
     version: &Version,
     store: &S,
-) -> Result<Vec<(Key, State<Datum>)>, DialogCorpusError>
+) -> Result<(Vec<(Key, State<Datum>)>, Vec<Outcome>), DialogCorpusError>
 where
     S: Provider<nodes::Read<CorpusNode>> + Provider<nodes::Preload<CorpusNode>> + ConditionalSync,
 {
@@ -74,15 +86,23 @@ where
             head.get(&record, store),
         )
         .await?;
-        let hidden = added(before).filter(|_| added(record).is_some());
+        let hidden = added(before);
+        let outcome = match (added(record), &hidden) {
+            (None, _) => Outcome::Absent,
+            (Some(_), None) => Outcome::Bare,
+            (Some(_), Some(_)) => Outcome::Hid,
+        };
+        let hidden = hidden.filter(|_| outcome == Outcome::Hid);
         Ok::<_, DialogCorpusError>(Look {
             write,
             hidden: hidden.map_or_else(Vec::new, |datum| datum.versions().copied().collect()),
+            outcome,
             stands: added(stands),
         })
     }))
     .await?;
 
+    let outcomes = looks.iter().map(|look| look.outcome).collect();
     let mut standing: BTreeMap<&Key, Option<Datum>> = BTreeMap::new();
     let mut back: BTreeSet<&Key> = BTreeSet::new();
     let mut gone: BTreeMap<&Key, BTreeSet<Version>> = BTreeMap::new();
@@ -133,5 +153,5 @@ where
         entries.push((covers, State::Added(record.clone())));
         entries.push((history_key_of(key, version), State::Added(record)));
     }
-    Ok(entries)
+    Ok((entries, outcomes))
 }

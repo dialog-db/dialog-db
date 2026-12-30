@@ -109,7 +109,7 @@ mod tests {
     use crate::history::{Edition, Origin, Version};
     use crate::key::history_key_of;
     use crate::merge::covered_keys;
-    use crate::tree::hidden::{Unseen, settled};
+    use crate::tree::hidden::{Outcome, Unseen, settled};
     use crate::tree::{Corpus, CorpusExt as _, CorpusNode, Replaced, Stamp, Told, WriteScope};
     use crate::{
         ArchiveDelta, BufferedBatch, Cardinality, DialogCorpusError, EntityKey, Fact, Instruction,
@@ -407,7 +407,7 @@ mod tests {
                 version: *version,
             })
             .collect();
-        let entries = settled(tree, &writes, &version(2, 9), whole).await?;
+        let (entries, _) = settled(tree, &writes, &version(2, 9), whole).await?;
         let count = entries.len();
         let (mut tree, mut delta) = (tree.clone(), ArchiveDelta::zero());
         tree.record(whole, &mut delta, entries.into()).await?;
@@ -513,7 +513,8 @@ mod tests {
             version,
         };
         let writes = [unseen(&tree, version(2, 2)), unseen(&first, last)];
-        let entries = settled(&hiding, &writes, &version(2, 9), &whole).await?;
+        let (entries, outcomes) = settled(&hiding, &writes, &version(2, 9), &whole).await?;
+        assert_eq!(outcomes, [Outcome::Hid; 2]);
         let mut delta = ArchiveDelta::zero();
         hiding.record(&whole, &mut delta, entries.into()).await?;
         delta.flush_into(&whole);

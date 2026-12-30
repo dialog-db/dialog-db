@@ -1,0 +1,161 @@
+//! Settling the notes that are open for a branch's head, before anything
+//! leaves the device and before another line is merged into it.
+
+use std::sync::Arc;
+
+use dialog_common::Blake3Hash as NodeHash;
+use dialog_corpus::history::{Context, Version};
+use dialog_corpus::tree::CorpusExt as _;
+use dialog_corpus::tree::hidden::{Outcome, Unseen, settled};
+use dialog_corpus::{ArchiveDelta, DialogCorpusError};
+use dialog_effects::authority::{Identify, OperatorExt as _};
+
+use super::{Noted, Unlooked};
+use crate::repository::archive::{erased, persist};
+use crate::repository::branch::context::{full_context, head_observes, held, recalled};
+use crate::repository::branch::pull::{move_head, record_merge};
+use crate::repository::branch::repair::repaired;
+use crate::repository::branch::resolve::ResolveEnv;
+use crate::{Branch, Index, PublishError, PullError, Revision, TreeReference};
+
+/// Settle every write of `branch`'s head that was made without a look: what it
+/// hid is put back beside it, or covered where it was taken out since, in a
+/// head minted on top of the one there is. Where nothing was hidden, no head
+/// is minted.
+///
+/// It is decided before anything is merged into the head: once the head has
+/// taken another line in, a key that somebody took out there looks like one
+/// this device took out.
+///
+/// The trees are read without the write lock, so that no save waits for them.
+/// The head moves only from the one that was judged. If it moved meanwhile, it
+/// is judged again.
+///
+/// With no note open this reads the cell that says so, and nothing else.
+pub(crate) async fn settle<Env: ResolveEnv>(branch: &Branch, env: &Env) -> Result<(), PullError> {
+    let unlooked = branch.unlooked();
+    loop {
+        let head = branch.revision.checkpoint();
+        let Some(local) = branch.revision() else {
+            return Ok(());
+        };
+        let standing = unlooked.standing(env).await?;
+        let mut notes: Vec<Unlooked> = Vec::new();
+        let mut writes: Vec<Unseen> = Vec::new();
+        // Whether the head says for certain that it has seen the write.
+        let mut seen: Vec<bool> = Vec::new();
+        for noted in &standing.notes {
+            let Some(certain) = is_open(branch, &local, noted, env).await? else {
+                continue;
+            };
+            if let Some(write) = noted.note.unseen(&branch.reference) {
+                notes.push(noted.note.clone());
+                writes.push(write);
+                seen.push(certain);
+            }
+        }
+        if notes.is_empty() {
+            unlooked.passed(&standing);
+            return Ok(());
+        }
+
+        let store = erased(env);
+        let subject = branch.subject();
+        let tree = Index::at(subject.clone(), NodeHash::from(*local.tree.hash()));
+        let authority = Identify.perform(env).await?;
+        let line = crate::branch_of(branch.of(), authority.profile(), branch.name());
+        let revision = local
+            .advance(local.tree.clone(), line, authority.did())
+            .map_err(DialogCorpusError::from)?;
+        let (entries, outcomes) = settled(&tree, &writes, &revision.version(), &store).await?;
+        let (mut hid, mut void) = (Vec::new(), Vec::new());
+        for ((note, outcome), certain) in notes.into_iter().zip(outcomes).zip(seen) {
+            match outcome {
+                Outcome::Hid => hid.push(note),
+                Outcome::Bare => void.push(note),
+                // The head has seen the version and has no such write under
+                // it: it is another commit's, and this one never landed.
+                Outcome::Absent if certain => void.push(note),
+                Outcome::Absent => {}
+            }
+        }
+        if entries.is_empty() {
+            let by = local.version();
+            unlooked.settle(&hid, &void, by, env).await?;
+            unlooked.passed(&standing);
+            return Ok(());
+        }
+
+        let (contexts, history) = (branch.contexts(), branch.history(env));
+        let known = full_context(&local, &contexts, &subject, &store, &history).await?;
+        let known = recalled(known, &local, &subject, store).await?;
+        let mut tree = if known.sound {
+            tree
+        } else {
+            repaired(&subject, tree, &local, &known.context, store, env).await?
+        };
+        let mut delta = ArchiveDelta::zero();
+        tree.record(&store, &mut delta, entries.into()).await?;
+        let mut revision = revision;
+        revision.tree = TreeReference::from(*tree.root().as_bytes());
+        let mut context = Context::clone(&known.context);
+        let carried = branch.dropped().advance(&mut context, revision.version());
+        let revision = record_merge::<_, PullError>(
+            revision,
+            (authority.profile(), vec![local.version()], &carried),
+            &context,
+            &[held(&local, &known.context)],
+            (&mut tree, &mut delta),
+            store,
+            env,
+        )
+        .await?;
+        persist(&subject, &mut delta, env).await?;
+
+        let writer = branch.writer();
+        let moved = {
+            let _landing = writer.lock().await;
+            move_head(branch, head, &revision, env).await
+        };
+        match moved {
+            Err(PullError::Publish(PublishError::VersionMismatch { .. })) => continue,
+            moved => moved?,
+        }
+        branch
+            .contexts()
+            .insert(revision.version(), Arc::new(context));
+        unlooked
+            .settle(&hid, &void, revision.version(), env)
+            .await?;
+        unlooked.passed(&standing);
+        return Ok(());
+    }
+}
+
+/// Whether `noted` is open for `head`, which has seen the write and none of the
+/// commits that settled it: `None` where it is not, and otherwise whether the
+/// head says for certain that it has seen the write.
+async fn is_open<Env: ResolveEnv>(
+    branch: &Branch,
+    head: &Revision,
+    noted: &Noted,
+    env: &Env,
+) -> Result<Option<bool>, DialogCorpusError> {
+    let (contexts, store, subject) = (branch.contexts(), erased(env), branch.subject());
+    let sees = async |version: Version| {
+        let records = branch.records();
+        head_observes(head, &version, &contexts, &records, &subject, &store).await
+    };
+    // A head that cannot tell is taken to hold it: the write is asked for in
+    // its history next.
+    let seen = sees(noted.note.version()).await?;
+    if seen == Some(false) {
+        return Ok(None);
+    }
+    for by in &noted.by {
+        if sees(*by).await? == Some(true) {
+            return Ok(None);
+        }
+    }
+    Ok(Some(seen.is_some()))
+}

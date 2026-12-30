@@ -39,6 +39,7 @@ use super::migrate::aligned;
 use super::repair::repaired;
 use super::resolve::resolve;
 use super::twin::{self, Doubted, Doubts, Side, Twins};
+use super::unlooked::settling::settle;
 use super::upstream::{Damage, HeadSetAside, Target};
 use crate::repository::archive::persist;
 use crate::repository::archive::routes;
@@ -340,6 +341,7 @@ impl<'a> Pull<'a> {
     {
         if self.from.is_some() {
             let upstream = self.upstream(env).await?;
+            settle(self.branch, env).await?;
             let confirm = self.confirm_upstream;
             let preparing = prepare_downloaded(
                 self.branch,
@@ -365,6 +367,7 @@ impl<'a> Pull<'a> {
                 branch: branch.name().to_string(),
             });
         }
+        settle(branch, env).await?;
 
         // The network half runs for every upstream at once: each fetches
         // its head and hydrates what its merge reads. The merges then land
@@ -437,6 +440,7 @@ impl<'a> Pull<'a> {
     {
         let branch = self.branch;
         let upstream = self.upstream(env).await?;
+        settle(branch, env).await?;
         let preparing = prepare_downloaded(
             branch,
             upstream.clone(),
@@ -2846,7 +2850,7 @@ impl PreparedPull<'_> {
 }
 
 /// Move `branch` from the head `head` was taken at to `revision`.
-async fn move_head<Env>(
+pub(super) async fn move_head<Env>(
     branch: &Branch,
     head: Checkpoint<Revision>,
     revision: &Revision,

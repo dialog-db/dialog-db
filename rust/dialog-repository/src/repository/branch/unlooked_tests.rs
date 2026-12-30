@@ -34,6 +34,13 @@ fn text(at: usize) -> Value {
 /// the env it is used through. It does not hold the root either, so it takes a
 /// read or a save with the remote there before it can save without.
 async fn part() -> Result<(Branch, Env)> {
+    let (_, replica) = devices().await?;
+    Ok(replica)
+}
+
+/// The device that wrote what upstream holds and so has all of it, and one that
+/// is as [`part`] says.
+async fn devices() -> Result<((Branch, Env), (Branch, Env))> {
     let (session, peer) = test_session_with_peer().await;
     let seed = Seed::new(2322);
     let _entropy: entropy::Seeded = seed.entropy();
@@ -85,7 +92,7 @@ async fn part() -> Result<(Branch, Env)> {
     let env = Failing::new(session);
     let pull = branch.pull(Download::MinimalRanges);
     pull.perform(&env).await?.context("the head is adopted")?;
-    Ok((branch, env))
+    Ok(((upstream, Failing::new(operator)), (branch, env)))
 }
 
 fn says(of: &str, is: Value, cardinality: Cardinality) -> Result<Changes> {
@@ -155,5 +162,73 @@ async fn it_notes_a_key_before_the_head_moves() -> Result<()> {
         }
     }
     assert!(landed, "no save got as far as its head");
+    Ok(())
+}
+
+async fn take_out(branch: &Branch, env: &Env, of: &str, is: Value) -> Result<()> {
+    let mut changes = Changes::new();
+    changes.dissociate("note/text".parse()?, of.parse()?, is);
+    save(branch, env, changes).await?;
+    Ok(())
+}
+
+/// Both devices sync until neither has anything for the other.
+async fn sync(devices: [(&Branch, &Env); 2]) -> Result<()> {
+    for _ in 0..2 {
+        for (branch, env) in devices {
+            branch.refresh(env).await?;
+            branch.pull(Download::MinimalRanges).perform(env).await?;
+            branch.push().perform(env).await?;
+            branch.refresh(env).await?;
+        }
+    }
+    Ok(())
+}
+
+/// What a device writes without having looked, and then does to it, comes to the
+/// same on both devices, and to what the person did last: a value that was
+/// there already and is written again stays, one that is written again and
+/// taken out is gone, whoever wrote it first.
+///
+/// Without the settling the last is wrong: the retraction covers the one
+/// version its writer saw, and the value the other device wrote comes back.
+#[dialog_common::test]
+async fn it_comes_to_the_same_on_both_devices() -> Result<()> {
+    for cardinality in [Cardinality::Many, Cardinality::One] {
+        let ((other, there), (branch, env)) = devices().await?;
+        save(&branch, &env, says("id:7", text(1), cardinality)?).await?;
+
+        env.offline(true);
+        for at in [1200, 1300, 1400] {
+            let of = format!("id:{at}");
+            save(&branch, &env, says(&of, text(at), cardinality)?).await?;
+        }
+        take_out(&branch, &env, "id:1300", text(1300)).await?;
+        for value in ["first", "second", "third"] {
+            let value = Value::String(value.to_string());
+            save(&branch, &env, says("aa:new", value, Cardinality::One)?).await?;
+        }
+        let mine = Value::String("mine".to_string());
+        save(&branch, &env, says("aa:gone", mine.clone(), cardinality)?).await?;
+        take_out(&branch, &env, "aa:gone", mine).await?;
+        assert_ne!(branch.unlooked().noted(&env).await?.len(), 0);
+        env.offline(false);
+
+        sync([(&branch, &env), (&other, &there)]).await?;
+        assert_eq!(branch.unlooked().noted(&env).await?.len(), 0, "all settled");
+        take_out(&other, &there, "id:1400", text(1400)).await?;
+        sync([(&other, &there), (&branch, &env)]).await?;
+
+        for (device, env) in [(&branch, &env), (&other, &there)] {
+            let third = Value::String("third".to_string());
+            assert_eq!(held(device, env, "id:1200").await?, [text(1200)]);
+            assert_eq!(held(device, env, "id:1300").await?, [], "taken out here");
+            assert_eq!(held(device, env, "id:1400").await?, [], "taken out there");
+            assert_eq!(held(device, env, "aa:new").await?, [third]);
+            assert_eq!(held(device, env, "aa:gone").await?, []);
+        }
+        let tree = |branch: &Branch| branch.revision().map(|head| head.tree);
+        assert_eq!(tree(&branch), tree(&other));
+    }
     Ok(())
 }

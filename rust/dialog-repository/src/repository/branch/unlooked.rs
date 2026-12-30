@@ -9,23 +9,35 @@
 //! read once the remote answers, and is settled before anything leaves the
 //! device.
 //!
-//! The note is in a cell of the branch's own, which no sync sends. It is
-//! written before the head moves, so there is no head that lacks one: a note
-//! of a write that never landed names a key where nothing is missing, and
-//! does no harm. It stays until its key has been read, wherever the head is
-//! by then.
+//! The notes are in cells of the space, which no sync sends, and not of one
+//! branch: a branch started from an older revision finds those of the writes
+//! that revision holds. A note is written before the head moves, so there is no
+//! head that lacks one. It names the commits that settled it, and is open for a
+//! head that has seen the write and none of them.
+//!
+//! The open notes are kept apart from the settled ones, so that a sync reads no
+//! more than what is open. The settled ones are looked through by a branch only
+//! when their number has changed since it last did.
 
 use std::collections::BTreeSet;
+use std::fmt::Debug;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use dialog_capability::Provider;
+use dialog_common::{Blake3Hash as NodeHash, ConditionalSend, ConditionalSync};
 use dialog_corpus::Key;
 use dialog_corpus::history::Version;
+use dialog_corpus::tree::hidden::Unseen;
+use dialog_effects::memory::prelude::SpaceScope;
 use dialog_effects::memory::{Publish, Resolve};
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use super::reference::BranchReference;
-use crate::{Cell, CommitError, PublishError, ResolveError, TreeReference};
+use crate::{Cell, CommitError, Index, PublishError, PullError, ResolveError, TreeReference};
+
+pub(crate) mod settling;
 
 /// One key written without a look.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -52,16 +64,107 @@ impl Unlooked {
             version,
         }
     }
+
+    /// The version the write was made under.
+    pub(crate) fn version(&self) -> Version {
+        self.version
+    }
+
+    /// The write, to look for: `None` where the note is no key or root this
+    /// release reads.
+    fn unseen(&self, branch: &BranchReference) -> Option<Unseen> {
+        let root: [u8; 32] = self.tree.as_slice().try_into().ok()?;
+        Some(Unseen {
+            before: Index::at(branch.subject(), NodeHash::from(root)),
+            key: Key::from(self.key.clone()),
+            version: self.version,
+        })
+    }
 }
 
-/// The notes of a branch, as one handle of it reads and writes them. Clones
-/// share it.
+/// The notes that no branch has settled yet, and how many were settled.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+struct Open {
+    notes: BTreeSet<Unlooked>,
+    settled: u64,
+}
+
+/// A settled note, and the commits that settled it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct SettledNote {
+    note: Unlooked,
+    by: BTreeSet<Version>,
+}
+
+/// The notes of a space, as one handle of a branch reads and writes them.
+/// Clones share it.
 #[derive(Debug, Clone)]
-pub(crate) struct UnlookedCell(Arc<Cell<BTreeSet<Unlooked>>>);
+pub(crate) struct UnlookedCell(Arc<Cells>);
+
+#[derive(Debug)]
+struct Cells {
+    open: Cell<Open>,
+    settled: Cell<Vec<SettledNote>>,
+    /// How many settled notes there were when this handle last looked through
+    /// them and had none left open.
+    seen: AtomicU64,
+}
+
+/// A note that may be open for a head, with the commits that settled it.
+#[derive(Debug, Clone)]
+pub(crate) struct Noted {
+    pub(crate) note: Unlooked,
+    pub(crate) by: BTreeSet<Version>,
+}
+
+/// What a handle read of the notes.
+pub(crate) struct Standing {
+    pub(crate) notes: Vec<Noted>,
+    /// How many were settled at the time.
+    settled: u64,
+}
+
+/// Publish into `cell` what `change` makes of what it holds, as often as
+/// another writer comes between. `change` says whether there is anything to
+/// write.
+async fn rewrite<T, Env, E>(
+    cell: &Cell<T>,
+    env: &Env,
+    mut change: impl FnMut(&mut T) -> bool,
+) -> Result<(), E>
+where
+    E: From<PublishError> + From<ResolveError>,
+    T: Default
+        + Clone
+        + Debug
+        + Serialize
+        + DeserializeOwned
+        + ConditionalSend
+        + ConditionalSync
+        + 'static,
+    Env: Provider<Publish> + Provider<Resolve>,
+{
+    loop {
+        cell.resolve().perform(env).await?;
+        let mut held = cell.content().unwrap_or_default();
+        if !change(&mut held) {
+            return Ok(());
+        }
+        match cell.publish(held).perform(env).await {
+            Err(PublishError::VersionMismatch { .. }) => {}
+            written => return Ok(written?),
+        }
+    }
+}
 
 impl UnlookedCell {
     pub(crate) fn of(branch: &BranchReference) -> Self {
-        Self(Arc::new(branch.cell("unlooked")))
+        let space = || SpaceScope::new(branch.subject(), "unlooked");
+        Self(Arc::new(Cells {
+            open: space().cell("open").into(),
+            settled: space().cell("settled").into(),
+            seen: AtomicU64::new(0),
+        }))
     }
 
     /// Adds `notes` to those that stand. A commit that looked everywhere has
@@ -81,27 +184,113 @@ impl UnlookedCell {
         if notes.is_empty() {
             return Ok(());
         }
-        loop {
-            self.0.resolve().perform(env).await?;
-            let mut standing = self.0.content().unwrap_or_default();
-            let before = standing.len();
-            standing.extend(notes.iter().cloned());
-            if standing.len() == before {
-                return Ok(());
-            }
-            match self.0.publish(standing).perform(env).await {
-                Err(PublishError::VersionMismatch { .. }) => {}
-                written => return Ok(written?),
-            }
-        }
+        let add = |open: &mut Open| {
+            let before = open.notes.len();
+            open.notes.extend(notes.iter().cloned());
+            open.notes.len() != before
+        };
+        rewrite(&self.0.open, env, add).await
     }
 
-    /// The notes that stand, read from the store.
+    /// The notes that may be open for the head of this handle's branch: those
+    /// nobody settled, and the settled ones where some were settled since the
+    /// handle last [`passed`](Self::passed) them.
+    pub(crate) async fn standing<Env>(&self, env: &Env) -> Result<Standing, ResolveError>
+    where
+        Env: Provider<Resolve>,
+    {
+        self.0.open.resolve().perform(env).await?;
+        let open = self.0.open.content().unwrap_or_default();
+        let mut notes = Vec::new();
+        if open.settled != self.0.seen.load(Ordering::Acquire) || !open.notes.is_empty() {
+            self.0.settled.resolve().perform(env).await?;
+            let settled = self.0.settled.content().unwrap_or_default();
+            notes.extend(
+                settled
+                    .into_iter()
+                    .map(|SettledNote { note, by }| Noted { note, by }),
+            );
+        }
+        for note in open.notes {
+            if notes.iter().all(|noted| noted.note != note) {
+                let by = BTreeSet::new();
+                notes.push(Noted { note, by });
+            }
+        }
+        Ok(Standing {
+            notes,
+            settled: open.settled,
+        })
+    }
+
+    /// None of what `standing` read is open for the branch any more.
+    pub(crate) fn passed(&self, standing: &Standing) {
+        self.0.seen.store(standing.settled, Ordering::Release);
+    }
+
+    /// The branch takes another line, whose head may be older than the last
+    /// look through the settled notes: they are looked through again.
+    pub(crate) fn takes_a_line(&self) {
+        self.0.seen.store(u64::MAX, Ordering::Release);
+    }
+
+    /// `notes` were settled by the commit `by`, which a head holds already: a
+    /// commit that never lands leaves its version to another. `void` never hid
+    /// anything, and is forgotten.
+    ///
+    /// They are written down as settled before they leave the open ones: one
+    /// that stops in between leaves notes that are in both, and settled.
+    pub(crate) async fn settle<Env>(
+        &self,
+        notes: &[Unlooked],
+        void: &[Unlooked],
+        by: Version,
+        env: &Env,
+    ) -> Result<(), PullError>
+    where
+        Env: Provider<Publish> + Provider<Resolve>,
+    {
+        let mut count = 0;
+        if !notes.is_empty() {
+            let settle = |settled: &mut Vec<SettledNote>| {
+                let mut changed = false;
+                for note in notes {
+                    changed |= match settled.iter_mut().find(|settled| settled.note == *note) {
+                        Some(settled) => settled.by.insert(by),
+                        None => {
+                            settled.push(SettledNote {
+                                note: note.clone(),
+                                by: BTreeSet::from([by]),
+                            });
+                            true
+                        }
+                    };
+                }
+                count = settled.len() as u64;
+                changed
+            };
+            rewrite::<_, _, PullError>(&self.0.settled, env, settle).await?;
+        }
+        if notes.is_empty() && void.is_empty() {
+            return Ok(());
+        }
+        let close = |open: &mut Open| {
+            let before = (open.notes.len(), open.settled);
+            let done = |note: &Unlooked| notes.contains(note) || void.contains(note);
+            open.notes.retain(|note| !done(note));
+            open.settled = open.settled.max(count);
+            before != (open.notes.len(), open.settled)
+        };
+        rewrite(&self.0.open, env, close).await
+    }
+
+    /// The notes nobody settled, read from the store.
+    #[cfg(test)]
     pub(crate) async fn noted<Env>(&self, env: &Env) -> Result<BTreeSet<Unlooked>, ResolveError>
     where
         Env: Provider<Resolve>,
     {
-        self.0.resolve().perform(env).await?;
-        Ok(self.0.content().unwrap_or_default())
+        self.0.open.resolve().perform(env).await?;
+        Ok(self.0.open.content().unwrap_or_default().notes)
     }
 }
