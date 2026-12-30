@@ -156,6 +156,18 @@ impl Gate {
             let ((make, made), (give, given)) = (oneshot::channel(), oneshot::channel());
             let (began, here) = (Arc::default(), Arc::default());
             state.moves += 1;
+            if std::env::var("ZB").is_ok() {
+                let trace = std::backtrace::Backtrace::force_capture().to_string();
+                let mut names: Vec<String> = Vec::new();
+                for line in trace.lines() {
+                    let Some((_, name)) = line.trim().split_once(": ") else { continue };
+                    if !name.contains("dialog_repository") || name.contains("helpers") || name.contains("Provider") { continue; }
+                    let name = name.replace("{{closure}}", "").replace("::::", "::");
+                    let name = name.trim_end_matches(':').to_string();
+                    if names.last() != Some(&name) { names.push(name); }
+                }
+                println!("ZB|{}|{}", state.rounds.len() + 1, names.join(" < "));
+            }
             state.held.push(Held {
                 block,
                 make: Some(make),

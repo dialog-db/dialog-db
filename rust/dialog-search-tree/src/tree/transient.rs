@@ -1053,6 +1053,25 @@ where
         Ok(self)
     }
 
+    /// Read the nodes the first window of `changes` lands in, for an
+    /// integration of the same changes that is not ready to begin: one that
+    /// waits for what they are screened by, say. It finds them here then.
+    ///
+    /// Advisory, as [`open_pending`](Self::open_pending) is: it changes
+    /// nothing, and what fails is read again, and reported, by the
+    /// integration.
+    pub async fn open_ahead<Env, Changes>(&self, changes: Changes, storage: &Env)
+    where
+        Env: Provider<Read<PersistentNode<Key, Value>>>
+            + Provider<Preload<PersistentNode<Key, Value>>>
+            + ConditionalSync,
+        Changes: Differential<Key, Value>,
+    {
+        futures_util::pin_mut!(changes);
+        let (mut window, mut late) = (Window::default(), VecDeque::new());
+        let _ = (self.open_window(&mut window, &mut late, changes, storage)).await;
+    }
+
     /// Fill `window`, which is empty, from `changes`, and open it ahead of
     /// applying it: the nodes its descents are about to read go out together,
     /// rather than one round trip at a time as each change reaches its own.

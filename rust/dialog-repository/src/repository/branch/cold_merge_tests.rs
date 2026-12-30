@@ -111,6 +111,7 @@ async fn merge_over<S: PeerSpace>(
     write: Write,
     (session, peer): (Peer<S, Session>, Peer<S>),
 ) -> Result<(usize, usize)> {
+    let reader: Option<u64> = READER.get();
     let seed = Seed::new(1313);
     let _entropy: entropy::Seeded = seed.entropy();
     let (operator, profile) = seed.session_with_peer().await;
@@ -159,11 +160,14 @@ async fn merge_over<S: PeerSpace>(
         )
         .perform(&session)
         .await?;
-    let replica = peer
-        .space(unique_name("replica"))
-        .open()
-        .perform(&session)
-        .await?;
+    let replica = match reader {
+        Some(reader) => {
+            let seed = Seed::new(reader);
+            peer.space(seed.name("replica")).create().with_credential(seed.signer("replica").await?).perform(&session).await?;
+            peer.space(Seed::new(reader).name("replica")).open().perform(&session).await?
+        }
+        None => peer.space(unique_name("replica")).open().perform(&session).await?,
+    };
     let origin = connect("origin", address, repository.did(), &session).await?;
     let branch = replica.branch("main").open().perform(&session).await?;
     let tracked = origin.branch("main").open().perform(&session).await?;
@@ -189,6 +193,13 @@ async fn merge_over<S: PeerSpace>(
         .publish()
         .perform(&operator)
         .await?;
+    let more = |name: &str| std::env::var(name).ok().and_then(|it| it.parse::<usize>().ok()).unwrap_or(0);
+    for at in 0..more("ZOURS") {
+        branch.transaction().integrate(Changes::from_iter([text(&format!("{}-ours", id(at * 97 % size)), "new")?])).commit().publish().perform(&env).await?;
+    }
+    for at in 0..more("ZTHEIRS") {
+        upstream.transaction().integrate(Changes::from_iter([text(&format!("{}-theirs", id(at * 61 % size)), "new")?])).commit().publish().perform(&operator).await?;
+    }
     upstream.push().perform(&operator).await?.context("push")?;
 
     env.reset();
@@ -196,6 +207,7 @@ async fn merge_over<S: PeerSpace>(
     let (merged, trips) = env.rounds(Order::Together, pull).await;
     let merged = merged?.context("the pull merges")?;
     let took = (env.fetched().len(), trips.len());
+    println!("ZT|{trips:?}|{}", env.fetched().iter().map(|it| it.len()).sum::<usize>());
 
     assert_ne!(
         Some(merged),
@@ -215,7 +227,7 @@ async fn merge_over<S: PeerSpace>(
         Write::Overwritten => size,
         Write::Deleted => size - 2,
         Write::Scattered => size + 2 * SCATTERED,
-    };
+    } + more("ZOURS") + more("ZTHEIRS");
     assert_eq!(
         found.len(),
         expected,
@@ -262,4 +274,21 @@ async fn it_merges_by_few_blocks_and_round_trips_on_a_volatile_replica() -> Resu
 async fn it_merges_by_few_blocks_and_round_trips_on_a_filesystem_replica() -> Result<()> {
     let root = tempfile::tempdir()?;
     assert_merges_take_little(|| filesystem_session_with_peer(root.path())).await
+}
+
+std::thread_local! { static READER: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) }; }
+
+#[tokio::test]
+async fn zz_merge() -> Result<()> {
+    let get = |name: &str, or: u64| std::env::var(name).ok().and_then(|it| it.parse().ok()).unwrap_or(or);
+    for at in get("ZF", 0)..get("ZT", 10) {
+        for write in Write::ALL {
+            for size in SIZES {
+                READER.set(Some(20_000 + at));
+                let took = merge_over(size, write, Seed::new(20_000 + at).session_with_peer().await).await?;
+                println!("ZM|{at}|{write:?}|{size}|{took:?}");
+            }
+        }
+    }
+    Ok(())
 }
