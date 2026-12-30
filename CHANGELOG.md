@@ -1961,6 +1961,8 @@ hash of the value's bytes, and not its type.
 - A record of 0.5, or of an earlier build of 0.6, is still read. It holds the hash
   alone, which this release tells from its own, so it takes out by the hash alone,
   as before.
+- The list of a space's branches keeps the hash alone, as 0.5.1 writes and reads
+  it, for as long as 0.5.1 can open that space.
 - An earlier build of 0.6 does not know the new hash, and may keep a value that a
   record of this one takes out. Do not mix the two.
 - 0.5 refuses the heads of this release already, so it never merges such a record.

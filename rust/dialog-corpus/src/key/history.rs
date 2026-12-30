@@ -111,6 +111,28 @@ pub fn coverage_key(
     value: &crate::Value,
     manifest: &Manifest,
 ) -> Key {
+    coverage_key_by(version, of, the, value, manifest, CoverageNames::Typed)
+}
+
+/// What a coverage key names its value by.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum CoverageNames {
+    /// The hash, marked with the type of the value.
+    Typed,
+    /// The hash alone, as 0.5 writes and reads it: for a tree that a release
+    /// that reads format level 0 alone goes on reading.
+    HashAlone,
+}
+
+/// The [`coverage_key`] that names its value by `names`.
+pub(crate) fn coverage_key_by(
+    version: &Version,
+    of: &Entity,
+    the: &Relation,
+    value: &crate::Value,
+    manifest: &Manifest,
+    names: CoverageNames,
+) -> Key {
     let value_type = value.data_type().band(manifest.value_encoding);
     let reference = if value_type == ValueDataType::Number {
         // As a reader finds the number in the key of a claim.
@@ -129,7 +151,7 @@ pub fn coverage_key(
         of,
         the,
         ValueDataType::Bytes,
-        reference.payload(),
+        reference.payload(names),
     );
     Key::from(build_key(&parts))
 }
@@ -211,12 +233,16 @@ impl ValueReference {
     /// ends itself in the encodings that have a terminator, and under the type
     /// of an integer or a float the parser would take a slot of fixed width,
     /// and eat into the hash.
-    fn payload(&self) -> ValuePayload {
+    fn payload(&self, names: CoverageNames) -> ValuePayload {
         let mut prefix = Vec::new();
         encode_bytes(&[], &mut prefix);
+        let name = match names {
+            CoverageNames::Typed => self.name(),
+            CoverageNames::HashAlone => self.hash,
+        };
         ValuePayload::Spilled {
             prefix,
-            hash: self.name().to_vec(),
+            hash: name.to_vec(),
         }
     }
 }
@@ -240,13 +266,13 @@ pub(crate) fn claim_of_record(key: &Key) -> Option<Key> {
 
 /// The [`coverage_key`] at `version` of the claim whose entity-ordered key is
 /// `claim`, read off that key: `None` when it does not parse.
-pub(crate) fn coverage_key_of(claim: &Key, version: &Version) -> Option<Key> {
+pub(crate) fn coverage_key_of(claim: &Key, version: &Version, names: CoverageNames) -> Option<Key> {
     let reference = ValueReference::of(claim)?;
     let mut parts = parse_key(claim.as_ref())?;
     parts.tag = COVERAGE_KEY_TAG;
     parts.version = Some(version_prefix(version));
     parts.value_type = ValueDataType::Bytes;
-    parts.value = reference.payload();
+    parts.value = reference.payload(names);
     Some(Key::from(build_key(&parts)))
 }
 
@@ -524,10 +550,16 @@ mod tests {
                 crate::Value::Symbol(the.clone()),
                 crate::Value::Record(vec![9, 9]),
             ] {
-                let made = coverage_key(&at, &of, &the, &value, &manifest);
                 let record = history_key(&at, &of, &the, &value, &manifest);
                 let claim = claim_of_record(&record).expect("the record is of a claim");
-                assert_eq!(coverage_key_of(&claim, &at), Some(made), "{value:?}");
+                for names in [CoverageNames::Typed, CoverageNames::HashAlone] {
+                    let made = coverage_key_by(&at, &of, &the, &value, &manifest, names);
+                    let read = coverage_key_of(&claim, &at, names);
+                    assert_eq!(read, Some(made.clone()), "{value:?}");
+                    let reference = ValueReference::of(&claim).expect("it parses");
+                    assert!(reference.is_covered_by(&made), "{value:?}");
+                    assert_eq!(reference.is_named_by(&made), names == CoverageNames::Typed);
+                }
             }
         }
         Ok(())
