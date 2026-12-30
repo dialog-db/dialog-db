@@ -234,7 +234,7 @@ async fn leaves_one<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) ->
             anyhow::bail!("{name}: {before:?}");
         };
         if let Some(why) = why {
-            let leaves = "older: the body is in format 3, and `upgrade_rules` leaves it as it is (";
+            let leaves = "older: the body is in format 3, and `migrate` leaves it as it is (";
             assert!(said.starts_with(leaves), "{name}: {said}");
             assert!(said.contains(why), "{name}: {said}");
             assert!(
@@ -244,10 +244,11 @@ async fn leaves_one<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) ->
         }
 
         let upgraded = branch
-            .upgrade_rules()
+            .migrate()
             .perform(session)
             .await
-            .map_err(|error| anyhow::anyhow!("{name}: {error}"))?;
+            .map_err(|error| anyhow::anyhow!("{name}: {error}"))?
+            .rules;
         branch.refresh(session).await?;
         let moved: Vec<_> = upgraded.reinstalled.iter().map(|(old, _)| old).collect();
         assert_eq!(moved, [&sound], "{name}: {upgraded:?}");
@@ -329,7 +330,7 @@ async fn it_moves_a_rule_beside_one_of_this_release_no_commit_takes() -> Result<
         &[(named("sound")?, older(&relay("x/v"))?)],
     )
     .await?;
-    let upgraded = branch.upgrade_rules().perform(&session).await?;
+    let upgraded = branch.migrate().perform(&session).await?.rules;
     assert_eq!(upgraded.reinstalled.len(), 1, "{upgraded:?}");
     assert!(upgraded.undecodable.is_empty(), "{upgraded:?}");
     Ok(())
@@ -457,8 +458,8 @@ async fn it_says_what_the_upgrade_does_with_a_body_beside_a_rule() -> Result<()>
                   rule answers by its own (older: the body is in format 3, ";
     assert!(said.iter().all(|said| said.starts_with(beside)), "{said:?}");
     let has = |part: &str| said.iter().filter(|said| said.contains(part)).count();
-    assert_eq!(has("which `upgrade_rules` rewrites to 6"), 1, "{said:?}");
-    assert_eq!(has("`upgrade_rules` leaves it as it is"), 1, "{said:?}");
+    assert_eq!(has("which `migrate` rewrites to 6"), 1, "{said:?}");
+    assert_eq!(has("`migrate` leaves it as it is"), 1, "{said:?}");
     Ok(())
 }
 
@@ -482,7 +483,7 @@ async fn it_moves_a_rule_of_which_a_value_no_commit_writes_is_said() -> Result<(
     arrive(&branch, &session, changes).await?;
     land(&branch, &session, &[(sound, older(&relay("x/v"))?)]).await?;
 
-    let upgraded = branch.upgrade_rules().perform(&session).await?;
+    let upgraded = branch.migrate().perform(&session).await?.rules;
     let [(_, moved)] = &upgraded.reinstalled[..] else {
         anyhow::bail!("{upgraded:?}");
     };

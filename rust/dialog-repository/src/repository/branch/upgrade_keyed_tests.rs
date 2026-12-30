@@ -1,4 +1,4 @@
-//! `Branch::upgrade_rules` carries the rules and effects 0.5.0 stored over a
+//! `Branch::migrate` carries the rules and effects 0.5.0 stored over a
 //! whole keyed collection (#2453). Before, one that held several values to
 //! an entry was left as no rule, and what it derived was gone. Each branch is
 //! compared with one where the same rules were written by this release.
@@ -173,7 +173,7 @@ async fn upgrade<S: PeerSpace>(
     session: &Peer<S, Session>,
 ) -> Result<RulesUpgraded> {
     branch.refresh(session).await?;
-    let upgraded = branch.upgrade_rules().perform(session).await?;
+    let upgraded = branch.migrate().perform(session).await?.rules;
     branch.refresh(session).await?;
     Ok(upgraded)
 }
@@ -212,6 +212,11 @@ async fn carried<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Re
         let new = repo.branch("new").open().perform(session).await?;
         commit(&old, session, &held).await?;
         commit(&new, session, &held).await?;
+        if bodies == [COPIES] {
+            // What the effect wrote as 0.5.0 ran it: the migration runs no
+            // rule for what was there before.
+            commit(&old, session, &[("x/to", "id:alice", "held")]).await?;
+        }
         arrive(&old, session, stored(&bodies)?).await?;
         arrive(&new, session, written(rules)?).await?;
         new.refresh(session).await?;
@@ -219,8 +224,8 @@ async fn carried<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Re
         let upgraded = upgrade(&old, session).await?;
         ensure!(upgraded.reinstalled.len() == bodies.len(), "{upgraded:?}");
         ensure!(upgraded.undecodable.is_empty(), "{upgraded:?}");
-        // An effect that had met none of what stands fires for it, at the
-        // upgrade or at the next commit.
+        // On the new branch the effect fires for what stands, at the next
+        // commit. On both it fires for what comes.
         let note = [("plain/note", "id:note", "read by no rule")];
         for (at, facts) in [&note[..], &later[..]].into_iter().enumerate() {
             commit(&old, session, facts).await?;

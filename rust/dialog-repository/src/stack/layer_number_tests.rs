@@ -228,8 +228,9 @@ fn cells() -> Vec<Vec<(Value, &'static str)>> {
 
 /// The rows a read of `value` gives of `claims`, oldest first, by the
 /// definition alone: of those that `natural` reads, the newest under `one`,
-/// each its number as read, or met as stored where `value` is a constant.
-/// Every claim takes part in a read that is not `typed`.
+/// each its number as read, or met by it where `value` is a constant
+/// (#1592). Every claim takes part in a read that is not `typed`, as it is
+/// stored.
 fn answered(
     claims: &[&(Value, &str)],
     one: bool,
@@ -249,7 +250,13 @@ fn answered(
     standing
         .into_iter()
         .filter_map(|stored| match value {
-            Term::Constant(asked) => stored.same_number(asked).then_some(None),
+            Term::Constant(asked) => {
+                let met = match typed {
+                    true => read(stored).is_some_and(|read| read.same_number(asked)),
+                    false => stored.same_number(asked),
+                };
+                met.then_some(None)
+            }
             _ => Some(read(stored)),
         })
         .map(|value| format!("{value:?} in {layer}"))

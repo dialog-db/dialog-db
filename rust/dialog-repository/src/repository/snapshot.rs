@@ -208,6 +208,10 @@ pub struct Snapshot {
     /// chain publishes. `None`
     /// for every other snapshot (see [`stage_on`](Self::stage_on)).
     staged_on: Option<Arc<Branch>>,
+    /// Whether a head minted on this view awaits no migration, whatever it is
+    /// minted over: this is the view a migration stages, or a layer, whose
+    /// rules are migrated with the branch that points at it.
+    migrates: bool,
 }
 
 /// What a snapshot's commits move: the revision, and the line they are
@@ -282,6 +286,7 @@ impl Branch {
             caches: self.caches(),
             overlay: Ephemeral::default(),
             staged_on: None,
+            migrates: false,
         })
     }
 
@@ -301,6 +306,7 @@ impl Branch {
             caches: self.caches(),
             overlay,
             staged_on: None,
+            migrates: false,
         }
     }
 }
@@ -324,6 +330,7 @@ impl Snapshot {
             caches: Caches::sized(CacheBudget::default()),
             overlay: Ephemeral::default(),
             staged_on: None,
+            migrates: false,
         })
     }
 
@@ -345,6 +352,7 @@ impl Snapshot {
             }),
             overlay: Ephemeral::default(),
             staged_on: None,
+            migrates: false,
         })
     }
 
@@ -370,7 +378,20 @@ impl Snapshot {
             caches,
             overlay: Ephemeral::default(),
             staged_on: None,
+            migrates: false,
         }
+    }
+
+    /// This view as the one a migration stages: the heads minted on it await
+    /// none.
+    pub(crate) fn migrating(mut self) -> Self {
+        self.migrates = true;
+        self
+    }
+
+    /// Whether the heads minted on this view await no migration.
+    pub(crate) fn migrates(&self) -> bool {
+        self.migrates
     }
 
     /// Read `branch`'s schema metadata, at this view's revision, as its
@@ -412,6 +433,7 @@ impl Snapshot {
             caches,
             overlay: Ephemeral::default(),
             staged_on: None,
+            migrates: true,
         }
     }
 
@@ -595,6 +617,7 @@ impl Clone for Snapshot {
             caches: self.caches.clone(),
             overlay: self.overlay.clone(),
             staged_on: self.staged_on.clone(),
+            migrates: self.migrates,
         }
     }
 }

@@ -1,5 +1,5 @@
 //! Rules a release before writes stored, in body format 4, are moved by
-//! `Branch::upgrade_rules` to the format of a set of writes and to the
+//! `Branch::migrate` to the format of a set of writes and to the
 //! identities it gives them, and then fire and derive as they did.
 //!
 //! Three bodies were captured as bytes on the branch before this change
@@ -399,7 +399,7 @@ async fn upgraded_scenario<S: PeerSpace>(
         "no earlier rule derives or fires before the upgrade"
     );
 
-    let upgraded = branch.upgrade_rules().perform(session).await?;
+    let upgraded = branch.migrate().perform(session).await?.rules;
     let mut reinstalled = upgraded.reinstalled.clone();
     reinstalled.sort();
     let mut expected: Vec<(Entity, Entity)> = fixtures
@@ -461,7 +461,7 @@ async fn upgraded_scenario<S: PeerSpace>(
         }
     }
 
-    let again = branch.upgrade_rules().perform(session).await?;
+    let again = branch.migrate().perform(session).await?.rules;
     assert!(again.reinstalled.is_empty(), "{again:?}");
     assert!(again.rewritten.is_empty(), "{again:?}");
     Ok(())
@@ -626,7 +626,7 @@ fn layered_employee(
 
 /// The seven rules, in the order of the constants above, naming the
 /// loopback `loopback`: `control:`, as the earlier release named it, or
-/// `channel:`, which `upgrade_rules` renames it to.
+/// `channel:`, which `migrate` renames it to.
 fn constant_layer_rules(loopback: &str) -> Result<Vec<Rule>> {
     Ok(vec![
         Rule::from(layered_toggle(None)?),
@@ -800,7 +800,7 @@ async fn constant_layers_scenario<S: PeerSpace>(
     arrive(&branch, session, changes).await?;
     branch.refresh(session).await?;
 
-    let upgraded = branch.upgrade_rules().perform(session).await?;
+    let upgraded = branch.migrate().perform(session).await?.rules;
     let mut reinstalled = upgraded.reinstalled.clone();
     reinstalled.sort();
     let mut expected: Vec<(Entity, Entity)> = CONSTANT_LAYERS_BEFORE
@@ -864,7 +864,7 @@ async fn constant_layers_scenario<S: PeerSpace>(
     );
     assert!(!upgraded_behaviour.0.is_empty(), "{upgraded_behaviour:?}");
 
-    let again = branch.upgrade_rules().perform(session).await?;
+    let again = branch.migrate().perform(session).await?.rules;
     assert!(again.reinstalled.is_empty(), "{again:?}");
     assert!(again.rewritten.is_empty(), "{again:?}");
     Ok(())

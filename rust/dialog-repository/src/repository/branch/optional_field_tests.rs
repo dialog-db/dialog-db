@@ -331,7 +331,7 @@ async fn upgraded_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer
     arrive(&branch, session, changes).await?;
     branch.refresh(session).await?;
 
-    let upgraded = branch.upgrade_rules().perform(session).await?;
+    let upgraded = branch.migrate().perform(session).await?.rules;
     let expected = [
         (
             "optional_bound_once",
@@ -377,7 +377,7 @@ async fn upgraded_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer
     );
 
     let branch = repo.branch("main").load().perform(session).await?;
-    let again = branch.upgrade_rules().perform(session).await?;
+    let again = branch.migrate().perform(session).await?.rules;
     assert!(again.reinstalled.is_empty(), "{again:?}");
     assert!(again.rewritten.is_empty(), "{again:?}");
     Ok(())
@@ -428,7 +428,7 @@ async fn beside_another_body_scenario<S: PeerSpace>(
             }
         }
 
-        let upgraded = branch.upgrade_rules().perform(session).await?;
+        let upgraded = branch.migrate().perform(session).await?.rules;
         assert_eq!(
             upgraded.undecodable.len(),
             usize::from(other.is_some()),
@@ -503,7 +503,7 @@ async fn since_893_scenario<S: PeerSpace>(
         "before the upgrade the body is no rule here, and derives nothing"
     );
 
-    let upgraded = branch.upgrade_rules().perform(session).await?;
+    let upgraded = branch.migrate().perform(session).await?.rules;
     for (name, stored, body, written) in bodies {
         let read = match name {
             "optional_bound_once" => DeductiveRule::decode(&body).map(|rule| rule.this()),
@@ -541,7 +541,7 @@ async fn since_893_scenario<S: PeerSpace>(
     );
 
     let branch = repo.branch("main").load().perform(session).await?;
-    let again = branch.upgrade_rules().perform(session).await?;
+    let again = branch.migrate().perform(session).await?.rules;
     assert!(again.reinstalled.is_empty(), "{again:?}");
     assert!(again.rewritten.is_empty(), "{again:?}");
     Ok(())
@@ -569,7 +569,7 @@ async fn release_blank_scenario<S: PeerSpace>(
     arrive(&branch, session, changes).await?;
     branch.refresh(session).await?;
 
-    let upgraded = branch.upgrade_rules().perform(session).await?;
+    let upgraded = branch.migrate().perform(session).await?.rules;
     let expected = [
         (
             "optional_left_blank",
@@ -602,7 +602,7 @@ async fn release_blank_scenario<S: PeerSpace>(
         "the upgraded rule derives for every account"
     );
     let branch = repo.branch("main").load().perform(session).await?;
-    let again = branch.upgrade_rules().perform(session).await?;
+    let again = branch.migrate().perform(session).await?.rules;
     assert!(again.reinstalled.is_empty(), "{again:?}");
     assert!(again.rewritten.is_empty(), "{again:?}");
     Ok(())
@@ -647,7 +647,7 @@ async fn it_upgrades_a_rule_a_build_since_893_stored_on_a_filesystem_branch() ->
 /// The identities this release gives the rules 0.5.0 stored. None is the
 /// entity 0.5.0 stored it under, the rule that reads its variable again
 /// included, which this defect never touched: each rule is reinstalled by
-/// `upgrade_rules`, whatever field it binds.
+/// `migrate`, whatever field it binds.
 #[dialog_common::test]
 fn it_identifies_a_release_rule_binding_an_optional_field_as_this_release_does() -> Result<()> {
     let identities = [
@@ -753,7 +753,7 @@ fn interim_blank_body(format: u64) -> Result<Vec<u8>> {
 /// as unreleased builds between 0.5.0 and #932 wrote for a premise that
 /// left an optional field blank, is read strictly and is no rule here:
 /// it is judged undecodable, the binding named, derives nothing, and
-/// `upgrade_rules` reports it undecodable and leaves it. Its rule has to
+/// `migrate` reports it undecodable and leaves it. Its rule has to
 /// be installed again. Only the earlier formats, which 0.5.0 wrote, are
 /// read with such a binding taken as absent.
 async fn interim_blank_scenario<S: PeerSpace>(
@@ -790,7 +790,7 @@ async fn interim_blank_scenario<S: PeerSpace>(
             Vec::<Value>::new(),
             "format {format}: the body derives nothing"
         );
-        let upgraded = branch.upgrade_rules().perform(session).await?;
+        let upgraded = branch.migrate().perform(session).await?.rules;
         assert_eq!(
             upgraded.undecodable,
             vec![entity.clone()],
