@@ -2235,6 +2235,33 @@ What this changes for you:
 Why: the colon is how the notation writes a keyword and no part of its name, and a
 page needs one text to match.
 
+### A page holds after a poll that was dropped
+
+[#2451](https://github.com/dialog-db/dialog-db/pull/2451), for [#1723](https://github.com/dialog-db/dialog-db/issues/1723).
+
+A page is polled as several lists and given as one frame. A host that stopped
+waiting for a poll, one with a deadline for example, lost what some lists had
+said in it. The next frame did not have it, so the page went without those rows.
+
+What this changes for you:
+
+- After a `Leveled::poll` that was dropped before it ended, the next frame holds
+  every list whole, where any of them had said something. A host applies it as
+  any other frame and has nothing else to ask for.
+- A `Followed::poll` dropped where another view had synced in draws that view at
+  the next poll. It went on with the older one.
+- `LevelSubscription::poll` gives a whole snapshot after a poll that was dropped,
+  as it does after one that failed.
+- `Mount::apply` leaves the rows that the broadcasts of a frame leave one after
+  another. A row that came and went while one poll was on its way had its frame
+  refused ([#2464](https://github.com/dialog-db/dialog-db/issues/2464)), and the
+  page stood still. A row that a batch brought and the snapshot after it does not
+  hold stayed on the page.
+
+Why: a request given up on must not leave a page wrong until it is loaded again.
+A poll that fails is cured since
+[#2280](https://github.com/dialog-db/dialog-db/pull/2280).
+
 ### A rule that runs and cannot do what it says is told by `dialog.rule/warning`
 
 [#2333](https://github.com/dialog-db/dialog-db/pull/2333), for [#1228](https://github.com/dialog-db/dialog-db/issues/1228).
