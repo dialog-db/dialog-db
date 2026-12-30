@@ -165,9 +165,25 @@ async fn it_reads_a_pattern_and_an_entry_beside_another_relation() -> Result<()>
 }
 
 /// A page's select kept standing answers what it answers asked anew, as the
-/// second relation comes and goes.
+/// relations come and go: with the `unless` in a rule it reads and in the
+/// select itself, for few subjects and for as many as are read at once.
 #[dialog_common::test]
 async fn it_keeps_the_answer_current_as_a_relation_comes_and_goes() -> Result<()> {
+    for others in [0, 40] {
+        for ask in [
+            "(select (?x :out/found {:go ?g}))",
+            "(select (?x :m/go ?g) (unless (?x :m/a* 5 :m/c* 3)))",
+            "(select (?x :m/go ?g) (unless (?x :d/c* 3 :d/a* 5)))",
+        ] {
+            keeps_current(others, ask).await?;
+        }
+    }
+    Ok(())
+}
+
+/// `ask`, kept standing and asked anew after each write, beside `others`
+/// subjects of which every sixth holds both relations.
+async fn keeps_current(others: usize, ask: &str) -> Result<()> {
     let mut notebook = Notebook::open().await?;
     notebook.submit(CLAIMS).await?;
     notebook
@@ -175,7 +191,23 @@ async fn it_keeps_the_answer_current_as_a_relation_comes_and_goes() -> Result<()
         .await?;
     notebook.submit(FACTS).await?;
     notebook.submit(GO).await?;
-    let ask = "(select (?x :out/found {:go ?g}))";
+    let mut facts = String::new();
+    for at in 0..others {
+        facts += &format!(r#"(assert (u:{at} :m/go "k"))"#);
+        if at % 2 == 0 {
+            facts += &format!("(assert (u:{at} :m/a* 5))");
+        }
+        if at % 3 == 0 {
+            facts += &format!("(assert (u:{at} :m/c* 3))");
+        }
+    }
+    if !facts.is_empty() {
+        notebook.submit(&facts).await?;
+    }
+    let beside: Vec<String> = (0..others)
+        .filter(|at| at % 6 != 0)
+        .map(|at| format!("u:{at}"))
+        .collect();
     let (query, _standing, mut subscription) = notebook.counted(ask)?;
     let mut kept: Vec<String> = Vec::new();
     for (write, expected) in [
@@ -183,6 +215,15 @@ async fn it_keeps_the_answer_current_as_a_relation_comes_and_goes() -> Result<()
         ("(retract (t:3 :m/c* 3))", vec!["t:1", "t:2", "t:3"]),
         ("(assert (t:1 :m/c* 3))", vec!["t:2", "t:3"]),
         ("(retract (t:1 :m/a* 5))", vec!["t:1", "t:2", "t:3"]),
+        // Both relations of one subject in one write, and a new subject.
+        (
+            r#"(assert (t:2 :m/a* 5)) (assert (t:4 :m/go "k"))"#,
+            vec!["t:1", "t:3", "t:4"],
+        ),
+        (
+            "(assert (t:4 :m/c* 3)) (assert (t:4 :m/a* 5)) (retract (t:2 :m/c* 3))",
+            vec!["t:1", "t:2", "t:3"],
+        ),
     ] {
         if !write.is_empty() {
             notebook.submit(write).await?;
@@ -197,10 +238,16 @@ async fn it_keeps_the_answer_current_as_a_relation_comes_and_goes() -> Result<()
                 kept.push(query.row(row)?.to_string());
             }
         }
-        let expected: BTreeSet<String> = expected.into_iter().map(str::to_string).collect();
-        assert_eq!(subjects(&kept), expected, "kept, after {write}");
+        let expected: BTreeSet<String> = expected
+            .into_iter()
+            .map(str::to_string)
+            .chain(beside.iter().cloned())
+            .collect();
+        let said = format!("{ask}, {others} others, after {write}");
+        assert_eq!(kept.len(), expected.len(), "each once, {said}: {kept:?}");
+        assert_eq!(subjects(&kept), expected, "kept, {said}");
         let (report, _) = notebook.submitted(ask).await?;
-        assert_eq!(subjects(&report), expected, "asked, after {write}");
+        assert_eq!(subjects(&report), expected, "asked, {said}");
     }
     Ok(())
 }
