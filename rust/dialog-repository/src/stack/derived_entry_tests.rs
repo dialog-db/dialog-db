@@ -1849,7 +1849,7 @@ async fn commits_beside_a_held_ring<S: PeerSpace>(
         );
         assert_eq!(after, before, "holding {held:?}");
         line.dispatch(env, command("w")).await?;
-        assert_eq!(line.read(env, Cell::Attribute).await?, text("w"));
+        assert_eq!(line.read(env, Cell::Attribute).await?, left_by(&rules).1);
         line.commit(env, one("doc/tag", "v")?).await?;
         line.commit(env, one("doc/tag", "w")?).await?;
     }

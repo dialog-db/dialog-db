@@ -764,7 +764,7 @@ async fn turns_offline<S: PeerSpace>(replicas: Vec<Apart<S>>) -> Result<()> {
     let ring = [turns("w", "v")?, turns("v", "w")?];
     a.commit(rules(&ring)).await?;
     // Enough of others that the bodies stand in blocks of their own.
-    let others: Vec<InductiveRule> = (0..600)
+    let others: Vec<InductiveRule> = (0..2400)
         .map(|at| copies(&format!("doc.many/n{at}"), &format!("doc.copied/n{at}")))
         .collect::<Result<_>>()?;
     let mut layered = rules(&ring);

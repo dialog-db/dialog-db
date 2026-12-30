@@ -444,7 +444,10 @@ async fn deduced_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<
             .perform(session)
             .await?;
         if beside {
-            stored_under(&repo, &branch, session, &both, &before).await?;
+            let mut own = Changes::new();
+            both.clone().assert(&mut own);
+            arrive(&branch, session, own).await?;
+            branch.refresh(session).await?;
         }
         stored_under(&repo, &branch, session, &written, &before).await?;
 
@@ -950,7 +953,9 @@ impl Alike {
     }
 
     /// Whether the rule fires for a thing committed now: the deducing
-    /// rule concludes its `x`, the asserting rule writes it.
+    /// rule concludes its `x`, the asserting rule writes it. The thing goes
+    /// again: a rule that writes and names no end is refused where one stands
+    /// that it has not acted on.
     async fn fires<S: PeerSpace>(
         &self,
         repo: &Repository<dialog_credentials::Credential>,
@@ -958,11 +963,27 @@ impl Alike {
         session: &Peer<S, Session>,
     ) -> Result<bool> {
         let (this, x) = named(branch, session).await?;
-        let x = Value::Entity(x);
-        Ok(match self {
-            Alike::Deductive(rule) => derived(repo, session, rule).await?.contains(&(this, x)),
-            Alike::Inductive(_) => written(repo, session, &this).await?.contains(&x),
-        })
+        let is = Value::Entity(x.clone());
+        let fires = match self {
+            Alike::Deductive(rule) => derived(repo, session, rule)
+                .await?
+                .contains(&(this.clone(), is)),
+            Alike::Inductive(_) => written(repo, session, &this).await?.contains(&is),
+        };
+        branch.refresh(session).await?;
+        branch
+            .transaction()
+            .retract(AttributeStatement {
+                the: relation("p/c")?,
+                of: this,
+                is: Value::Entity(x),
+                cardinality: Some(Cardinality::Many),
+            })
+            .commit()
+            .publish()
+            .perform(session)
+            .await?;
+        Ok(fires)
     }
 }
 
