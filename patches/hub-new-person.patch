@@ -1,0 +1,80 @@
+diff --git a/rust/tonk-core/assets/library/profile-views.clj b/rust/tonk-core/assets/library/profile-views.clj
+index bf88eac1..62311744 100644
+--- a/rust/tonk-core/assets/library/profile-views.clj
++++ b/rust/tonk-core/assets/library/profile-views.clj
+@@ -23,7 +23,13 @@
+ ; YAML 359, `directory`.
+ (concept :space-view/directory :the xyz.tonk.space.view/directory :as {:html any})
+ 
++; Without a space there is no view, and `hub-discover` shows the display's own
++; "No spaces yet.".
++(concept :space-view/some :the xyz.tonk.space.view/some :as boolean)
++(rule (deduce (tonk:space :space-view/some true)) (_ :tonk/space _))
++
+ (view/html (tonk:space :space-view/directory ?view)
++  (tonk:space :space-view/some true)
+   (?this :tonk/space {:subject ?subject :opened (option ?opened) :owner (option ?owner) :presence (option ?presence) :name (option ?name) :sync (option ?sync) :provider (option ?provider) :founded-at (option ?founded-at)})
+   (?this :space-view/pinned (option ?pinned))
+   (?view = [:hub-collection {:class "hub-rows"
+@@ -431,7 +437,7 @@
+                  [:path {:d "M17.5255 1.03747L14.2306 1.0414C8.87533 1.05188 5.55428 3.49042 3.70984 5.42841C1.35094 7.90495 0 11.3262 0 14.8118C0 21.3818 4.4429 28.4524 15.0566 28.4524V23.0865C7.61079 23.0865 5.36054 18.6288 5.36054 14.8118C5.36054 11.3616 7.42883 6.30241 14.338 6.30241L17.5255 6.3011V47.1116C14.6914 47.1116 13.1232 44.2773 13.1232 41.8047L8.62399 41.8074C8.62399 48.4442 14.3288 52.3202 17.4823 52.3936H23.4895C29.2572 52.3936 33.6228 46.7185 33.6228 32.4581V12.1059H36.0917V23.0865H47.0471V1.03747H17.5255Z"}]
+                  [:path {:d "M195.242 32.633L188.118 32.5806C190.005 31.59 191.522 30.4172 192.686 29.3126C198.678 23.6297 201.716 14.1166 201.716 1.04073H198.03C198.03 13.0644 195.379 21.6759 190.152 26.6356C187.771 28.8933 183.605 31.5035 177.24 31.2362V1.04073H161.239V35.8053C161.239 43.3083 156.125 44.4889 156.125 44.4889V52.3955H177.24V36.9755C177.24 35.8145 179.356 35.8184 179.356 36.9755C179.356 38.9567 179.351 42.1959 179.351 44.2793C179.351 50.4117 184.599 53.5355 190.909 53.5355C196.451 53.5355 201.763 50.0985 201.915 44.2793C202.014 40.4662 202.94 32.633 195.242 32.633Z"}]]
+                [:a {:class "hub-me account-trigger"
+-                    :href "/settings"
++                    :href "/account"
+                     :data-account-trigger ""
+                     :role "button"
+                     :aria-expanded "false"
+diff --git a/rust/tonk-core/assets/library/profile/account-settings/focus-name.js b/rust/tonk-core/assets/library/profile/account-settings/focus-name.js
+index c5e80424..bb30ea39 100644
+--- a/rust/tonk-core/assets/library/profile/account-settings/focus-name.js
++++ b/rust/tonk-core/assets/library/profile/account-settings/focus-name.js
+@@ -6,7 +6,12 @@
+   let tries = 0;
+   const attempt = () => {
+     const name = self.querySelector('[data-account-sheet] [data-settings-name]');
+-    if (name) { name.focus(); return; }
++    if (name) {
++      // What is typed goes on where the name ends.
++      name.focus();
++      name.setSelectionRange(name.value.length, name.value.length);
++      return;
++    }
+     if (++tries < 20 && self._sheetOpen) setTimeout(attempt, 100);
+   };
+   requestAnimationFrame(attempt);
+diff --git a/rust/tonk-document/src/tests/views.rs b/rust/tonk-document/src/tests/views.rs
+index 864bb1a9..7e35f5cd 100644
+--- a/rust/tonk-document/src/tests/views.rs
++++ b/rust/tonk-document/src/tests/views.rs
+@@ -587,6 +587,30 @@ async fn it_draws_each_view_of_the_library() {
+     assert!(undrawn.is_empty(), "{}", undrawn.join("\n"));
+ }
+ 
++/// With no space there is nothing where the list of them stands, so that the
++/// page says there are none, and the first one brings the list.
++#[dialog_common::test]
++async fn it_draws_no_list_of_spaces_where_there_is_none() {
++    use tonk_library::{PROFILE, document};
++    let texts = PROFILE.iter().filter_map(|path| document(path));
++    let (stack, env) = holding(&texts.collect::<Vec<_>>().join("\n")).await;
++    let ask = Ask {
++        view: None,
++        ..of("xyz.tonk/space", None)
++    };
++    let mut view = View::new(stack.clone(), ask);
++    let drawn = ops(view.step(false, &env).await.expect("it steps"));
++    assert_eq!(drawn.ops.len(), 1, "nothing but the beginning: {drawn:?}");
++
++    let first = "(assert (space:1 :space/subject space:1))";
++    run(&stack, first, &env).await.expect("it lands");
++    let drawn = ops(view.step(false, &env).await.expect("it steps"));
++    let lists = drawn.ops.iter().filter(|op| {
++        matches!(op, WireOp::Create { node: HtmlNode::Element { tag, .. }, .. } if *tag == "hub-collection")
++    });
++    assert_eq!(lists.count(), 1);
++}
++
+ /// A list that others write to is often ahead of the page. A click counts
+ /// unless what it sends is what changed, and then nothing on the page needs
+ /// to have changed for it to be refused.
