@@ -41,3 +41,5 @@ migrates. Put it in `rust/dialog-remote-fs/tests/`, beside
 `zz_owed_when_moved` (R16), a branch of 0.5.0 whose effects had yet to run,
 moved before and after a save is tried, and `zz_two_first_saves` (R17), two
 handles that make the first save of one branch at once.
+
+All of it ran again at 5b58d8da (batch 11 joined), with the same patch.
