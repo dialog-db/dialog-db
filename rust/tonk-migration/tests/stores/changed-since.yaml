@@ -36,6 +36,25 @@ command!: &cmd-f
     box: { description: "Field b", the: xyz.changed.cmd-f/box, as: entity }
     by: { description: "Field n", the: xyz.changed.cmd-f/amount, as: natural }
 
+command!: &cmd-g
+  description: Command g
+  with:
+    box: { description: "Field b", the: xyz.changed.cmd-g/box, as: entity }
+    by: { description: "Field n", the: xyz.changed.cmd-g/by, as: natural }
+
+element!: &tally-box
+  description: "Counts"
+  method:
+    connected: |
+      (self) => { self.textContent = 'two'; }
+
+element!: &tally-row
+  this: id:changed/tally-row
+  description: "Counts"
+  method:
+    connected: |
+      (self) => { self.textContent = 'two'; }
+
 concept!: &part
   with:
     name: { description: "Field n", the: xyz.changed.part/name, as: text }

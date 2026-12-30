@@ -59,7 +59,7 @@ const UPLOAD: &[u8] = include_bytes!("stores/upload.json.zst");
 const CHANGED: &[u8] = include_bytes!("stores/changed.json.zst");
 
 /// The branch of `CHANGED` as it was before the change.
-const FIRST: &str = "restore-2-bf30512b9ea24e8f";
+const FIRST: &str = "restore-2-377be9034cf15471";
 
 /// The first notebook as tonk's new library seeds it.
 const NOTEBOOK: &str = r##"
@@ -2348,6 +2348,8 @@ async fn answers(garden: &Garden, device: &Branch, by_label: bool) -> Result<()>
         ("d", ":box id:box/1 :by \"1\"", false),
         ("e", ":box id:box/1", false),
         ("f", ":box id:box/1 :by 1", by_label),
+        // Its rule reads a field that may be missing, and is no more.
+        ("g", ":box id:box/1 :by 1", true),
     ];
     let count = "(select (id:box/1 :box/count ?count))";
     let mut held = 0;
@@ -2375,6 +2377,29 @@ async fn answers(garden: &Garden, device: &Branch, by_label: bool) -> Result<()>
         let rows = rows.iter().filter_map(|row| row.split(' ').next());
         let rows: Vec<&str> = rows.map(|row| row.trim_start_matches('(')).collect();
         assert_eq!(rows, of, "{} {concept}", device.name());
+    }
+    // An element is what its tag names, and a page runs that one's methods:
+    // `tally-row` has an address of its own, and was changed in place.
+    for tag in ["tally-box", "tally-row"] {
+        let named = garden.facts(device, "db.name/referent").await?;
+        let of = format!("id:{tag} ");
+        let named: Vec<_> = named.iter().filter(|name| name.starts_with(&of)).collect();
+        assert_eq!(named.len(), 1, "{} {named:?}", device.name());
+        let the = "db.name/referent";
+        let element = garden.read(device, the, &format!("id:{tag}")).await?;
+        let Some(Value::Entity(element)) = element else {
+            anyhow::bail!("{tag} names nothing");
+        };
+        let the = "xyz.tonk.element.method/connected";
+        let methods = garden.facts(device, the).await?;
+        let of = format!("{element} ");
+        let methods: Vec<_> = methods.iter().filter(|it| it.starts_with(&of)).collect();
+        assert_eq!(methods.len(), 1, "{} {methods:?}", device.name());
+        assert!(
+            methods[0].contains("'two'"),
+            "{} {methods:?}",
+            device.name()
+        );
     }
     Ok(())
 }

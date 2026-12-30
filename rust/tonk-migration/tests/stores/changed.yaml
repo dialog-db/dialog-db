@@ -99,6 +99,41 @@ rule!:
     - assert: math/sum
       where: { of: ?old, with: ?by, is: ?count }
 
+command!: &cmd-g
+  description: Command g
+  with:
+    box: { description: "Field b", the: xyz.changed.cmd-g/box, as: entity }
+    by: { description: "Field n", the: xyz.changed.cmd-g/by, as: natural }
+  maybe:
+    note: { description: "Field w", the: xyz.changed.cmd-g/note, as: text }
+
+rule!:
+  assert!: box
+  when:
+    - assert: cmd-g
+      where: { box: ?this, by: ?by, note: ?note }
+    - assert: box
+      where: { this: ?this, owner: ?owner, count: ?old }
+    - assert: math/sum
+      where: { of: ?old, with: ?by, is: ?count }
+
+element!: &tally-box
+  description: "Counts"
+  method:
+    connected: |
+      (self) => { self.textContent = 'one'; }
+    count: |
+      (self) => 1
+
+element!: &tally-row
+  this: id:changed/tally-row
+  description: "Counts"
+  method:
+    connected: |
+      (self) => { self.textContent = 'one'; }
+    count: |
+      (self) => 1
+
 concept!: &full
   with:
     word: { description: "Field w", the: xyz.changed.full/word, as: text }

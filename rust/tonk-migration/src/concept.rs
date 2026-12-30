@@ -295,10 +295,14 @@ fn premises<'a>(rule: &'a Value, under: &str) -> impl Iterator<Item = &'a Value>
 
 /// The attributes a premise or a head names, with the key of each.
 fn attributes(concept: &Value) -> impl Iterator<Item = (&String, &Value)> {
-    ["with", "maybe"]
-        .into_iter()
-        .filter_map(|under| concept[under].as_object())
-        .flatten()
+    attributes_of(concept, "with").chain(attributes_of(concept, "maybe"))
+}
+
+fn attributes_of<'a>(
+    concept: &'a Value,
+    under: &str,
+) -> impl Iterator<Item = (&'a String, &'a Value)> + use<'a> {
+    concept[under].as_object().into_iter().flatten()
 }
 
 /// The relation of a stored attribute, a collection by its domain.
@@ -321,9 +325,74 @@ fn asked(attribute: &Value) -> Result<(&str, Option<String>), Kept> {
     Ok((relation(attribute)?, kind))
 }
 
+/// `body` without each optional field it reads of a command that has it no
+/// more, since a person changed the command. 0.5 answers that one all the same.
+/// Where something else in the rule reads the field's variable, it stays.
+fn present(mut body: Value, names: &Names) -> Value {
+    let mut absent = Vec::new();
+    for under in ["when", "unless"] {
+        for (at, premise) in premises(&body, under).enumerate() {
+            let of = |held: &str| attributes_of(&premise["assert"], held);
+            let (optional, asks): (Vec<_>, Vec<_>) = (of("with").map(|it| (false, it)))
+                .chain(of("maybe").map(|it| (true, it)))
+                .partition(|(maybe, (_, attribute))| *maybe || attribute["optional"] == true);
+            let asks: Vec<_> = asks
+                .iter()
+                .filter_map(|(_, (_, attribute))| asked(attribute).ok())
+                .collect();
+            if optional.is_empty() || !asks.iter().any(|(relation, _)| names.sent(relation)) {
+                continue;
+            }
+            let Some((_, command)) = names.command(&asks) else {
+                continue;
+            };
+            for (_, (key, attribute)) in optional {
+                let has = relation(attribute).is_ok_and(|the| command.label(the).is_some());
+                let term = &premise["where"][key];
+                let alone = match term["?"]["name"].as_str() {
+                    Some(name) => mentions(&body, name) == 1,
+                    None => term.is_null() || term.get("?").is_some(),
+                };
+                if !has && alone {
+                    absent.push((under, at, key.clone()));
+                }
+            }
+        }
+    }
+    for (under, at, key) in absent {
+        let premise = &mut body[under][at];
+        for held in ["with", "maybe"] {
+            if let Some(held) = premise["assert"][held].as_object_mut() {
+                held.remove(&key);
+            }
+        }
+        if let Some(terms) = premise["where"].as_object_mut() {
+            terms.remove(&key);
+        }
+    }
+    body
+}
+
+/// How often `body` names the variable `name`, as a term or as a field of what
+/// it writes.
+fn mentions(body: &Value, name: &str) -> usize {
+    let written = ["deduce", "assert!", "retract!"].into_iter();
+    let written = written.flat_map(|head| attributes(&body[head]));
+    let written = written.filter(|(key, _)| *key == name).count();
+    fn terms(held: &Value, name: &str) -> usize {
+        let own = usize::from(held["?"]["name"] == name);
+        own + match held {
+            Value::Object(held) => held.values().map(|held| terms(held, name)).sum(),
+            Value::Array(held) => held.iter().map(|held| terms(held, name)).sum(),
+            _ => 0,
+        }
+    }
+    written + terms(&body["when"], name) + terms(&body["unless"], name)
+}
+
 /// The commands `rule` reads, by their address.
 fn commands(rule: &Rule, names: &Names) -> BTreeSet<String> {
-    let body = body(&rule.source);
+    let body = present(body(&rule.source), names);
     premises(&body, "when")
         .chain(premises(&body, "unless"))
         .filter_map(|premise| {
@@ -449,7 +518,7 @@ fn claimed<'a>(names: &'a Names, relation: &str) -> Result<&'a Claim, Kept> {
 
 /// `rule`, which reads a command, as forms of 0.6.
 fn converted(address: &str, rule: &Rule, names: &Names) -> Result<String, Kept> {
-    let body = body(&rule.source);
+    let body = present(body(&rule.source), names);
     let known = [
         "when",
         "unless",
