@@ -703,7 +703,7 @@ nothing, and the difference itself is not cured (#2149).
 
 ### A store can hold a blob in part, and serve ranges that verify on their own
 
-[#PRNUM](https://github.com/dialog-db/dialog-db/pull/PRNUM), from the
+[#2671](https://github.com/dialog-db/dialog-db/pull/2671), from the
 `sapling` branch, by Chris Joel.
 
 The hash of a blob is the root of its Bao tree, a tree of BLAKE3 hashes over
@@ -1774,7 +1774,7 @@ come to hold. Its parts stand in any order.
 
 What this changes for you:
 
-- **Blobs held in part** (#PRNUM). Nothing that syncs changes, and nothing stored
+- **Blobs held in part** (#2671). Nothing that syncs changes, and nothing stored
   is rewritten. A store writes `{digest}.outboard` beside each new blob over
   16 KiB (64 bytes for each 16 KiB), and `{digest}.partial`,
   `{digest}.partial.outboard` and `{digest}.held` for one it holds in part. A blob
