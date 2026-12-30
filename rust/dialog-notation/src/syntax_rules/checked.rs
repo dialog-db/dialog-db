@@ -385,6 +385,41 @@ async fn check_taken<E: Reader>(
     Ok(checked)
 }
 
+/// A tag is a call, but where no rule knows it the author needs the
+/// spelling they used. Quoted forms are data. A surrounding macro takes
+/// its arguments as written and can give a nested tag its own meaning.
+fn unknown_tags(parsed: &Parsed, rules: &Rules) -> Vec<Diagnostic> {
+    let mut diagnostics = Vec::new();
+    for (path, note) in &parsed.written.notes {
+        let Some(tag) = note.spelling.as_deref().and_then(|s| s.strip_prefix('#')) else {
+            continue;
+        };
+        let Some((Segment::Item(at), rest)) = path.split_first() else {
+            continue;
+        };
+        let Some(root) = parsed.trees.get(*at) else {
+            continue;
+        };
+        if rules.takes(tag)
+            || (0..rest.len()).any(|n| {
+                phase::node_at(root, &rest[..n])
+                    .and_then(Syntax::applies)
+                    .is_some_and(|word| matches!(word, "quote" | "quasiquote") || rules.takes(word))
+            })
+        {
+            continue;
+        }
+        if phase::node_at(root, rest).and_then(Syntax::applies) == Some(tag) {
+            diagnostics.push(Diagnostic::refused(
+                Some(root.clone()),
+                path.clone(),
+                Error::Refused(format!("no syntax rule defines the tag `#{tag}`")),
+            ));
+        }
+    }
+    diagnostics
+}
+
 async fn check_whole<E: Reader>(
     analyzer: &Analyzer,
     from_branch: StoredRules<'_>,
@@ -416,6 +451,10 @@ async fn check_whole<E: Reader>(
         env,
     )
     .await?;
+    let unknown = unknown_tags(&parsed, &expanded.by.0);
+    if !unknown.is_empty() {
+        return Ok(refused(analyzer, unknown, parsed.written));
+    }
     // Where no rule takes part the text is what the compiler says it is.
     if !written_any && expanded.by.0.lowered().is_empty() {
         let written = parsed.written.clone();
@@ -497,9 +536,12 @@ async fn check_by_form<E: Reader>(
         env,
     )
     .await?;
+    let unknown = unknown_tags(&parsed, &expanded.by.0);
+    gone.extend(unknown.iter().filter_map(refused_at));
+    said.extend(unknown);
     said.extend(expanded.said);
     if !written_any && expanded.by.0.lowered().is_empty() {
-        let mut checked = check_forms_parsed(analyzer, &parsed, &BTreeSet::new());
+        let mut checked = check_forms_parsed(analyzer, &parsed, &gone);
         said.append(&mut checked.diagnostics);
         checked.diagnostics = said;
         placed(&mut checked, parsed.written);

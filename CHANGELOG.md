@@ -14,6 +14,23 @@ says how to cut a release.
 
 ## Unreleased
 
+### A tag calls a rule about syntax
+
+[Tagged literals](https://github.com/dialog-db/dialog-db/issues/2555)
+
+A document can write `#shop/cents 315` for `(shop/cents 315)`. Where
+several forms touch after a tag, the call takes one quoted list of them.
+
+**What this changes for you:**
+
+- Applications can give a tag a meaning by defining the corresponding
+  syntax rule. Quotes keep the call as data.
+- Older readers still need the call spelling in a document. The stored
+  rule is the same for either spelling.
+
+**Why:** A library can give its users a short spelling for a value or a
+template without installing a reader on every device.
+
 ### Two revisions of a layer that each claim the other no longer stop a sync
 
 [#2485](https://github.com/dialog-db/dialog-db/pull/2485), for [#2408](https://github.com/dialog-db/dialog-db/issues/2408).

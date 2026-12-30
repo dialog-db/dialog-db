@@ -374,3 +374,34 @@ A rule may also conclude a relation of its author's, and other rules about synta
 **Implementations.** Rules about syntax are run in [`dialog-notation/src/syntax_rules/`](https://github.com/dialog-db/dialog-db/tree/feat/notation-integration/rust/dialog-notation/src/syntax_rules). The line the chapter follows, with every rule name, warning and refusal printed on the way, is run by [`tests/guide_macros.rs`](https://github.com/dialog-db/dialog-db/blob/feat/notation-integration/rust/dialog-notation/tests/guide_macros.rs). Storing and finding a rule by its word is pinned by [`tests/syntax_rules_synced.rs`](https://github.com/dialog-db/dialog-db/blob/feat/notation-integration/rust/dialog-notation/tests/syntax_rules_synced.rs), and approval by [`tests/syntax_approval.rs`](https://github.com/dialog-db/dialog-db/blob/feat/notation-integration/rust/dialog-notation/tests/syntax_approval.rs).
 
 </div>
+
+## A tag before a form
+
+Bob wants a short way to write the price of an item in cents. He gives
+`shop/cents` a rule that puts the number in place of the call.
+
+```clj
+(concept :grocery/price :the demo.grocery/price :as natural)
+
+(rule (deduce (?form :syntax-expansion* ?amount))
+  (?form :syntax-form `(shop/cents ?amount)))
+
+(assert (item:milk :grocery/price #shop/cents 315))
+```
+
+`#shop/cents 315` and `(shop/cents 315)` give the rule the same form.
+A tag takes a record, a list, a set, a call or another tag the same way.
+A quote keeps the call as data. The printer keeps the tag where Bob wrote
+it. A replica that reads the stored rule sees the call.
+
+When several forms touch after a tag, the tag takes them together as a
+quoted list. These two spellings give a rule the same parts.
+
+```clj
+#shop/path "/items/"(entity ?item)"/edit"
+(shop/path '["/items/" (entity ?item) "/edit"])
+```
+
+A space between parts ends the template. Inside a string every character
+keeps its ordinary meaning. The author of the rule chooses what to do
+with each part.

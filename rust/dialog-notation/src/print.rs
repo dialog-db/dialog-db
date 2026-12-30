@@ -144,6 +144,23 @@ impl Printer<'_> {
         };
         let mut told = 0;
         match tree {
+            // The quote and tuple of a tagged template have no delimiters
+            // in the text. Each part keeps its own spelling and position.
+            Syntax::Application(_, operand)
+                if note.is_some_and(|note| note.spelling.as_deref() == Some("")) =>
+            {
+                let [Syntax::Tuple(parts)] = operand.items.as_slice() else {
+                    return;
+                };
+                path.extend([Segment::Item(0), Segment::Item(0)]);
+                for (index, part) in parts.iter().enumerate() {
+                    path.push(Segment::Item(index));
+                    self.node(part, path, false);
+                    path.pop();
+                }
+                path.pop();
+                path.pop();
+            }
             // `'x`, where it was written so: the reader's sugar for
             // `(quote x)`. A backtick before a form likewise, its sugar
             // for `(quasiquote form)`.
@@ -178,10 +195,17 @@ impl Printer<'_> {
                 path.pop();
             }
             Syntax::Application(operator, operand) => {
-                self.token(start, "(");
-                path.push(Segment::Operator);
-                self.node(operator, path, false);
-                path.pop();
+                let tag = note
+                    .and_then(|note| note.spelling.as_deref())
+                    .filter(|word| word.starts_with('#'));
+                if let Some(tag) = tag {
+                    self.token(start, tag);
+                } else {
+                    self.token(start, "(");
+                    path.push(Segment::Operator);
+                    self.node(operator, path, false);
+                    path.pop();
+                }
                 // The parts in the order written, and then any the
                 // mapping does not know, the way a printer orders them.
                 let record = note
@@ -280,7 +304,9 @@ impl Printer<'_> {
                 }
                 self.said(said, note, &mut told, None, path);
                 self.closing(closing, &mut next, None);
-                self.token(end, ")");
+                if tag.is_none() {
+                    self.token(end, ")");
+                }
             }
             Syntax::Tuple(items) => {
                 self.token(start, "[");

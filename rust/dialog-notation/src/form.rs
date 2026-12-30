@@ -344,7 +344,8 @@ pub(crate) fn read_marked(text: &str) -> (Vec<(Form, Mark)>, Tail, Vec<Misread>)
                 for (index, token) in tokens.iter().enumerate().skip(start) {
                     match token.text.as_str() {
                         // What it quotes is the rest of the form.
-                        "'" => continue,
+                        "'" | "`" => continue,
+                        word if tag_name(word).is_some() => continue,
                         "(" | "[" | "{" | "#{" => depth += 1,
                         ")" | "]" | "}" => depth -= 1,
                         _ => {}
@@ -452,7 +453,8 @@ fn tokens(text: &str) -> (Vec<Token>, Tail, Option<Misread>) {
                     }) if span.end.line == start.line
                         && after.is_none()
                         && !matches!(text.as_str(), "(" | "[" | "{" | "#{")
-                        && !text.starts_with('@') =>
+                        && !text.starts_with('@')
+                        && tag_name(text).is_none() =>
                     {
                         *after = Some(comment);
                     }
@@ -465,7 +467,7 @@ fn tokens(text: &str) -> (Vec<Token>, Tail, Option<Misread>) {
                 next.to_string()
             }
             // `#{` opens a set, as edn writes one. Any other `#` is read
-            // as the start of a word, which the reader refuses.
+            // as the start of a tag name.
             '#' => {
                 take(&mut chars, &mut here);
                 if chars.peek() == Some(&'{') {
@@ -647,6 +649,157 @@ pub(crate) fn said_key(key: &str) -> Result<String, Error> {
     dialog_query::Relation::validate(&relation)
         .map_err(|invalid| Error::InvalidRelation(invalid.to_string()))?;
     Ok(relation)
+}
+
+fn record_argument(head: &Form, parts: &mut Vec<Part>, mark: &mut Mark) {
+    // The struct a call is applied to alone, `(todo {:of ?t :state
+    // :done})`, is held by field, for the forms of the notation
+    // to read: each value keeps where it was written, and so
+    // does each field name. It stays the one part it is. A type word
+    // written bare as a key, `{text entity}`, is a keyed collection's
+    // key type and no field name: `(:list/item {text entity})`, the
+    // head of a claim, stays the collection it says. What `distinct`
+    // is given is a member of the set and no list of its parts, so a
+    // struct, `(distinct {:of ?t :key ?k})`, stays one.
+    let member = matches!(head, Form::Symbol(word) if word == "distinct");
+    if !member
+        && let [Part::Bare(Form::Map(entries))] = parts.as_slice()
+        && !entries.is_empty()
+        && entries.iter().all(|(key, _)| {
+            (matches!(key, Form::Symbol(name)
+                        if !name.is_empty() && name != "..." && !is_type_word(name))
+                && key.field_name().is_some())
+                || matches!(key, Form::Label(name) if is_type_word(name))
+        })
+    {
+        let entries = entries.clone();
+        let written = mark.parts.pop().unwrap_or_default();
+        mark.labels.pop();
+        mark.commas.extend(written.commas);
+        mark.record = Some(Box::new(RecordArgument {
+            span: written.span,
+            comments: written.comments,
+            closing: written.closing,
+            after: written.after,
+        }));
+        let mut inside = written.parts.into_iter();
+        parts.clear();
+        for (key, value) in entries {
+            let key_mark = inside.next().unwrap_or_default();
+            let mut value_mark = inside.next().unwrap_or_default();
+            if let Some(comment) = key_mark.after {
+                value_mark.comments.insert(0, comment);
+            }
+            let name = match &key {
+                Form::Label(name) => name.clone(),
+                key => key.field_name().unwrap_or_default().to_string(),
+            };
+            mark.parts.push(value_mark);
+            mark.labels
+                .push(Some((key_mark.span.start, key_mark.comments)));
+            parts.push(Part::Field(name, value));
+        }
+    }
+}
+
+fn tag_name(token: &str) -> Option<&str> {
+    let name = token.strip_prefix('#')?;
+    if matches!(name, "route" | "text") {
+        return Some(name);
+    }
+    let (domain, local) = name.split_once('/')?;
+    (domain != "dialog"
+        && !domain.is_empty()
+        && !local.is_empty()
+        && !local.contains('/')
+        && !name.contains([':', '#', '?', '@', '\'', '`'])
+        && domain.chars().next()?.is_alphabetic())
+    .then_some(name)
+}
+
+/// A tag takes one form. Adjacent forms constitute a single quoted tuple.
+/// All positions belong to the original parts, including the end of the last.
+fn tagged(
+    token: &Token,
+    tokens: &[Token],
+    at: &mut usize,
+    depth: usize,
+    mark: &mut Mark,
+) -> Result<Form, Misread> {
+    let Some(name) = tag_name(&token.text) else {
+        return Err((
+            Error::Read(format!(
+                "`{}`: expected a tag such as #shop/price or a set #{{…}}",
+                token.text
+            )),
+            token.span,
+        ));
+    };
+    let Some(first) = tokens
+        .get(*at)
+        .filter(|next| !matches!(next.text.as_str(), ")" | "]" | "}"))
+    else {
+        return Err((
+            Error::Read(format!("{} needs a form after it", token.text)),
+            token.span,
+        ));
+    };
+    no_comma(first)?;
+    let (mut value, mut inside) = form(tokens, at, depth + 1, false)?;
+    let adjacent = |at: usize| {
+        tokens.get(at).is_some_and(|next| {
+            next.span.start == tokens[at - 1].span.end
+                && !matches!(next.text.as_str(), ")" | "]" | "}")
+        })
+    };
+    if adjacent(*at) {
+        let mut values = vec![value];
+        let mut marks = vec![inside];
+        while adjacent(*at) {
+            let (part, place) = form(tokens, at, depth + 1, false)?;
+            values.push(part);
+            marks.push(place);
+        }
+        let span = Span {
+            start: first.span.start,
+            end: tokens[*at - 1].span.end,
+        };
+        value = Form::application(
+            Form::symbol("quote"),
+            vec![Part::Bare(Form::Vector(values))],
+        );
+        inside = Mark {
+            span,
+            implied: true,
+            labels: vec![None],
+            parts: vec![
+                Mark {
+                    span: first.span,
+                    ..Mark::default()
+                },
+                Mark {
+                    span,
+                    implied: true,
+                    parts: marks,
+                    ..Mark::default()
+                },
+            ],
+            ..Mark::default()
+        };
+    }
+    mark.raw = token.raw.clone();
+    mark.span.end = inside.span.end;
+    mark.after = inside.after.take();
+    mark.parts.push(Mark {
+        span: token.span,
+        ..Mark::default()
+    });
+    mark.parts.push(inside);
+    mark.labels.push(None);
+    let head = Form::symbol(name);
+    let mut parts = vec![Part::Bare(value)];
+    record_argument(&head, &mut parts, mark);
+    Ok(Form::application(head, parts))
 }
 
 /// The form at `at`. `word` says it stands where a name is written, a
@@ -903,54 +1056,7 @@ fn form(
                 parts.push(Part::Bare(part));
             }
             close(&mut mark, at);
-            // The struct a call is applied to alone, `(todo {:of ?t :state
-            // :done})`, is held by field, for the forms of the notation
-            // to read: each value keeps where it was written, and so
-            // does each field name. It stays the one part it is. A type word
-            // written bare as a key, `{text entity}`, is a keyed collection's
-            // key type and no field name: `(:list/item {text entity})`, the
-            // head of a claim, stays the collection it says. What `distinct`
-            // is given is a member of the set and no list of its parts, so a
-            // struct, `(distinct {:of ?t :key ?k})`, stays one.
-            let member = matches!(&head, Form::Symbol(word) if word == "distinct");
-            if !member
-                && let [Part::Bare(Form::Map(entries))] = parts.as_slice()
-                && !entries.is_empty()
-                && entries.iter().all(|(key, _)| {
-                    (matches!(key, Form::Symbol(name)
-                        if !name.is_empty() && name != "..." && !is_type_word(name))
-                        && key.field_name().is_some())
-                        || matches!(key, Form::Label(name) if is_type_word(name))
-                })
-            {
-                let entries = entries.clone();
-                let written = mark.parts.pop().unwrap_or_default();
-                mark.labels.pop();
-                mark.commas.extend(written.commas);
-                mark.record = Some(Box::new(RecordArgument {
-                    span: written.span,
-                    comments: written.comments,
-                    closing: written.closing,
-                    after: written.after,
-                }));
-                let mut inside = written.parts.into_iter();
-                parts = Vec::new();
-                for (key, value) in entries {
-                    let key_mark = inside.next().unwrap_or_default();
-                    let mut value_mark = inside.next().unwrap_or_default();
-                    if let Some(comment) = key_mark.after {
-                        value_mark.comments.insert(0, comment);
-                    }
-                    let name = match &key {
-                        Form::Label(name) => name.clone(),
-                        key => key.field_name().unwrap_or_default().to_string(),
-                    };
-                    mark.parts.push(value_mark);
-                    mark.labels
-                        .push(Some((key_mark.span.start, key_mark.comments)));
-                    parts.push(Part::Field(name, value));
-                }
-            }
+            record_argument(&head, &mut parts, &mut mark);
             for (part, inside, label) in said {
                 parts.push(part);
                 mark.parts.push(inside);
@@ -1009,15 +1115,7 @@ fn form(
             close(&mut mark, at);
             Form::Map(entries)
         }
-        other if other.starts_with('#') => {
-            return Err((
-                Error::Read(format!(
-                    "`{other}`: a `#` is read only where it opens a set, `#{{1 2}}`; edn's other \
-                     dispatches, a discard `#_` or a tagged element, are not read"
-                )),
-                token.span,
-            ));
-        }
+        other if other.starts_with('#') => tagged(token, tokens, at, depth, &mut mark)?,
         other if other.starts_with('@') => {
             return Err((Error::MisplacedSaid(other.to_string()), token.span));
         }
@@ -1400,14 +1498,39 @@ mod tests {
         }
     }
 
-    /// `#{` opens a set and nothing else does with a `#`: edn's other
-    /// dispatches, `#_` discard, a tagged element `#inst`, `#(`, `#"`
-    /// and `#[`, a `#` apart from its brace, and a word beginning with
-    /// `#` are each refused, saying only `#{…}` is read.
     #[test]
-    fn it_refuses_every_hash_but_a_set() {
+    fn it_reads_tagged_templates() {
+        for (source, call) in [
+            (
+                r#"#route "/notes/"(entity ?note)"/edit""#,
+                r#"(route '["/notes/" (entity ?note) "/edit"])"#,
+            ),
+            ("#shop/price 3", "(shop/price 3)"),
+            (
+                "#shop/item{:of ?x :price 2}",
+                "(shop/item {:of ?x :price 2})",
+            ),
+            ("#shop/tag #shop/tag :a", "(shop/tag (shop/tag :a))"),
+            ("#shop/tag #{1 2}", "(shop/tag #{1 2})"),
+            ("#shop/tag '[x]", "(shop/tag '[x])"),
+            ("[#shop/tag (f ?x) [3]]", "[(shop/tag (f ?x)) [3]]"),
+            ("#shop/tag (f ?x)[3] ; end", "(shop/tag '[(f ?x) [3]])"),
+            ("#shop/tag ; x\n  3", "(shop/tag 3)"),
+        ] {
+            assert_eq!(read(source).unwrap(), read(call).unwrap(), "{source}");
+            let (trees, written) = crate::parse_written(source).unwrap();
+            assert_eq!(trees, crate::parse(call).unwrap());
+            assert_eq!(crate::print(&trees, &written), source);
+        }
+    }
+
+    #[test]
+    fn it_refuses_invalid_dispatches() {
         for text in [
             "#_ x",
+            "#1 x",
+            "#dialog/claim x",
+            "#rule x",
             "#inst \"2026\"",
             "#(a)",
             "#\"x\"",

@@ -3219,3 +3219,53 @@ async fn it_keeps_a_definition_uninstalled_that_a_replica_applied_again_before_i
     }
     Ok(())
 }
+
+#[dialog_common::test]
+async fn a_tag_uses_the_synced_rule_and_loses_it_on_uninstall() -> Result<()> {
+    let origin = Origin::new().await?;
+    let mut author = Analyzer::new()?;
+    let rule = "(rule (deduce (?form :syntax-expansion* ?amount))
+        (?form :syntax-form `(shop/price ?amount)))";
+    let (_, applied) = run(&mut author, &origin.branch, rule, &origin.writer).await?;
+    let installed = applied
+        .report
+        .forms
+        .iter()
+        .flat_map(|form| &form.did)
+        .find_map(|did| match did {
+            Did::Installed(Installation::Syntax, Some(entity)) => Some(entity.clone()),
+            _ => None,
+        })
+        .context("the rule was installed")?;
+    let (reader, branch) = origin.replica().await?;
+    let mut user = Analyzer::new()?;
+    let claim = "(concept :grocery/price :the demo.grocery/price :as natural)";
+    let text = format!("{claim} (assert (item:milk :grocery/price #shop/price 7))");
+    let alone = check(&user, StoredRules::None, &text, &reader).await?;
+    assert!(alone.refusals().next().is_some());
+    run(&mut user, &branch, &text, &reader).await?;
+    assert_eq!(held(&branch, "demo.grocery/price", &reader).await?.len(), 1);
+    run(
+        &mut user,
+        &branch,
+        &format!("(uninstall {installed})"),
+        &reader,
+    )
+    .await?;
+    let unknown = check(
+        &user,
+        &branch,
+        "(assert (item:milk :grocery/price #shop/price 8))",
+        &reader,
+    )
+    .await?;
+    assert!(
+        unknown
+            .diagnostics()
+            .iter()
+            .any(|d| d.message.contains("#shop/price")),
+        "{:?}",
+        unknown.diagnostics()
+    );
+    Ok(())
+}
