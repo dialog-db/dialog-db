@@ -82,6 +82,7 @@ wasm-bindgen-futures = { workspace = true }
 anyhow = { workspace = true }
 dialog-common = { workspace = true, features = ["helpers"] }
 dialog-credentials = { workspace = true }
+dialog-storage = { workspace = true }
 dialog-ucan = { workspace = true }
 wasm-bindgen-test = { workspace = true }
 

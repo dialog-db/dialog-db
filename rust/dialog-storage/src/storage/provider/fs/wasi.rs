@@ -85,6 +85,33 @@ pub(super) async fn size(_handle: &FileSystemHandle) -> Result<Option<u64>, File
     Err(unsupported())
 }
 
+pub(super) async fn read_at(
+    _handle: &FileSystemHandle,
+    _offset: u64,
+    _len: usize,
+) -> Result<Vec<u8>, FileSystemError> {
+    Err(unsupported())
+}
+
+pub(super) async fn write_at(
+    _handle: &FileSystemHandle,
+    _offset: u64,
+    _bytes: &[u8],
+) -> Result<(), FileSystemError> {
+    Err(unsupported())
+}
+
+pub(super) async fn sync(_handle: &FileSystemHandle) -> Result<(), FileSystemError> {
+    Err(unsupported())
+}
+
+/// The lock of a file, which no store here can take.
+pub(crate) struct LockGuard;
+
+pub(super) async fn lock(_handle: &FileSystemHandle) -> Result<LockGuard, FileSystemError> {
+    Err(unsupported())
+}
+
 pub(super) async fn exists(_handle: &FileSystemHandle) -> bool {
     false
 }

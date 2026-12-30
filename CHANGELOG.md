@@ -701,6 +701,41 @@ did not define. With one view the page and a read agree, and the warning says
 how to get there. A program that defines one of the views is still told
 nothing, and the difference itself is not cured (#2149).
 
+### A store can hold a blob in part, and serve ranges that verify on their own
+
+[#PRNUM](https://github.com/dialog-db/dialog-db/pull/PRNUM), from the
+`sapling` branch, by Chris Joel.
+
+The hash of a blob is the root of its Bao tree, a tree of BLAKE3 hashes over
+groups of 16 KiB. A filesystem or volatile blob store now keeps that tree
+beside each blob over one group (its outboard). With it, the store takes in,
+holds and answers parts of a blob, each checked against the digest alone.
+
+What this changes for you:
+
+- New blob effects: `ImportRange` takes the Bao encoding of a range and keeps
+  each group that verifies. `Held` says which groups a store holds
+  (`Holding`), `Proof` gives the hashes that tie a range to the digest, and
+  `Usage` counts the bytes a subject's blob store keeps. `Space`,
+  `FileSystem` and `Volatile` serve them. `Storage`, a peer and the remotes
+  don't route them.
+- `Read` has a new `encoding` field, so code that builds it by literal adds
+  `encoding: None`. `Read::verified` asks for a verified range, which says
+  itself how much of the range it covers. S3 refuses one with
+  `BlobError::Storage`.
+- A raw `Read` of a blob held in part answers a range the store holds each
+  byte of. Any other is `BlobError::NotFound`, so a branch fetches the blob
+  from its upstream. `Size` answers only for a blob held whole.
+- `BlobError::Unverified` is new: a group did not verify, and nothing of it
+  was kept.
+- A verified group replaces the bytes of a whole blob that went bad on disk.
+- `dialog_storage::bao` is new, as are `FileSystemHandle::read_at`,
+  `write_at` and `sync`. In a browser each `write_at` copies the whole file.
+- A native `FileWriter` dropped before `finish` removes its temporary file.
+
+Why: a replica can fetch, keep and serve a part of a large file, and check each
+part as it arrives, instead of trusting a stream until its last byte is hashed.
+
 ### Breaking: a list or a record a rule builds reads alike on every device
 
 For [#2314](https://github.com/dialog-db/dialog-db/issues/2314),
@@ -1739,6 +1774,14 @@ come to hold. Its parts stand in any order.
 
 What this changes for you:
 
+- **Blobs held in part** (#PRNUM). Nothing that syncs changes, and nothing stored
+  is rewritten. A store writes `{digest}.outboard` beside each new blob over
+  16 KiB (64 bytes for each 16 KiB), and `{digest}.partial`,
+  `{digest}.partial.outboard` and `{digest}.held` for one it holds in part. A blob
+  stored before gets its outboard at its first verified read. An older release
+  ignores these files: it reads every whole blob, and doesn't find one held in
+  part. An older server ignores `encoding` and answers raw bytes, which do not
+  verify. There is nothing to run.
 - **Refused**, as any word that is none: `(claim …)`, `(effect …)`, and
   `(concept (?t :a/b ?x) premise…)`.
 - **Refused**, showing the rule it was: `(assert HEAD premise…)`, which is
