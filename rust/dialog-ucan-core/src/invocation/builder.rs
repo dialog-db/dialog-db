@@ -343,6 +343,19 @@ pub enum BuildError {
     SigningError(#[from] signature::Error),
 }
 
+impl<S: Signature, I: Issuer<S>> InvocationBuilder<S, I, Unset, Did, Command, Vec<Cid>> {
+    /// Builds the complete, signed [`Invocation`], addressed to its subject:
+    /// that is what an invocation that names no audience is.
+    ///
+    /// # Errors
+    ///
+    /// As with an audience set, [`BuildError`] if encoding or signing fails.
+    pub async fn try_build(self) -> Result<super::Invocation<S>, BuildError> {
+        let subject = self.subject.clone();
+        self.audience(&subject).try_build().await
+    }
+}
+
 impl<S: Signature, I: Issuer<S>> InvocationBuilder<S, I, Did, Did, Command, Vec<Cid>> {
     /// Builds the complete, signed [`Invocation`].
     ///

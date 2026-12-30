@@ -514,7 +514,8 @@ impl InvocationPayload {
 
     /// Check that this payload's proof chain authorizes it.
     ///
-    /// This is the structural pass only: principal alignment, subject
+    /// This is the structural pass only: that the invocation is addressed to
+    /// its subject, principal alignment, subject
     /// consistency, command attenuation, policy predicates, and time bounds
     /// judged against the context's sampled instant. It performs no key
     /// resolution, no signature verification, and no revocation lookup — the
@@ -569,6 +570,15 @@ impl InvocationPayload {
         proofs: I,
         now: Option<Timestamp>,
     ) -> Result<TimeRange, CheckFailed> {
+        // An invocation leads back to its subject: the chain runs from the
+        // subject to the issuer, and the issuer addresses the subject.
+        if self.audience() != self.subject() {
+            return Err(CheckFailed::InvocationAudienceMismatch {
+                claimed: self.audience().clone(),
+                subject: self.subject().clone(),
+            });
+        }
+
         let args: Ipld = self
             .arguments()
             .iter()
@@ -878,6 +888,16 @@ pub enum CheckFailed {
         claimed: Did,
         /// The DID that was actually authorized as the audience.
         authorized: Did,
+    },
+
+    /// The invocation is addressed to someone other than its subject. One
+    /// that names no audience is addressed to its subject.
+    #[error("Invocation is addressed to '{claimed}', not to its subject '{subject}'")]
+    InvocationAudienceMismatch {
+        /// The audience the invocation names.
+        claimed: Did,
+        /// The invocation's subject, which its audience has to be.
+        subject: Did,
     },
 
     /// The subject does not match the invocation subject.
@@ -2235,9 +2255,10 @@ mod tests {
 
     #[cfg_attr(not(all(target_arch = "wasm32", target_os = "unknown")), tokio::test)]
     #[cfg_attr(all(target_arch = "wasm32", target_os = "unknown"), wasm_bindgen_test)]
-    async fn chain_check_valid_audience_differs_from_subject() -> TestResult {
-        // Per spec, invocation audience is for routing and MAY differ from subject.
-        // subject delegates to invoker, invocation targets a different audience (gateway).
+    async fn chain_check_refuses_an_audience_other_than_the_subject() -> TestResult {
+        // The UCAN specification lets the audience differ. Here it may not:
+        // the subject delegates to the invoker, whose authority holds, and
+        // the invocation names a gateway instead of leading back to the subject.
         let subject = test_signer(3).await;
         let invoker = test_signer(4).await;
         let gateway = test_signer(5).await;
@@ -2250,8 +2271,7 @@ mod tests {
             .try_build()
             .await?;
 
-        let delegation_store = new_store();
-        let cid = store_delegation(&delegation_store, delegation).await;
+        let cid = delegation.to_cid();
 
         // Invocation audience is the gateway, NOT the subject
         let invocation = InvocationBuilder::new()
@@ -2263,20 +2283,24 @@ mod tests {
             .try_build()
             .await?;
 
-        check(&invocation, &delegation_store).await?;
+        let refused = invocation.payload().syntactic_checks([&delegation], None);
+        assert!(
+            matches!(
+                &refused,
+                Err(CheckFailed::InvocationAudienceMismatch { claimed, subject: named }) if *claimed == gateway.did() && *named == subject.did()
+            ),
+            "{refused:?}"
+        );
 
         Ok(())
     }
 
     #[cfg_attr(not(all(target_arch = "wasm32", target_os = "unknown")), tokio::test)]
     #[cfg_attr(all(target_arch = "wasm32", target_os = "unknown"), wasm_bindgen_test)]
-    async fn chain_check_valid_self_issued_audience_differs_from_subject() -> TestResult {
-        // Self-issued invocation where audience differs from subject.
-        // Per spec, audience is for routing. issuer == subject should be sufficient.
+    async fn chain_check_refuses_a_self_issued_audience_other_than_the_subject() -> TestResult {
+        // The subject itself may not address its invocation elsewhere either.
         let subject = test_signer(6).await;
         let gateway = test_signer(7).await;
-
-        let delegation_store = new_store();
 
         let invocation = InvocationBuilder::new()
             .issuer(subject.clone())
@@ -2287,7 +2311,34 @@ mod tests {
             .try_build()
             .await?;
 
-        check(&invocation, &delegation_store).await?;
+        let none: [&Delegation<dialog_varsig::eddsa::Ed25519Signature>; 0] = [];
+        let refused = invocation.payload().syntactic_checks(none, None);
+        assert!(
+            matches!(
+                &refused,
+                Err(CheckFailed::InvocationAudienceMismatch { claimed, subject: named }) if *claimed == gateway.did() && *named == subject.did()
+            ),
+            "{refused:?}"
+        );
+
+        Ok(())
+    }
+
+    #[cfg_attr(not(all(target_arch = "wasm32", target_os = "unknown")), tokio::test)]
+    #[cfg_attr(all(target_arch = "wasm32", target_os = "unknown"), wasm_bindgen_test)]
+    async fn chain_check_takes_an_omitted_audience_as_the_subject() -> TestResult {
+        let subject = test_signer(6).await;
+
+        let invocation = InvocationBuilder::new()
+            .issuer(subject.clone())
+            .subject(&subject)
+            .command(vec!["test".to_string()])
+            .proofs(vec![])
+            .try_build()
+            .await?;
+
+        assert_eq!(invocation.audience(), &subject.did());
+        check(&invocation, &new_store()).await?;
 
         Ok(())
     }

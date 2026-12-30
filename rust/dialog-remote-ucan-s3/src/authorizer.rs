@@ -319,6 +319,12 @@ pub fn check_failed_to_authorize_error(reason: CheckFailed) -> AuthorizeError {
             claimed,
             authorized,
         },
+        CheckFailed::InvocationAudienceMismatch { claimed, subject } => {
+            AuthorizeError::InvalidAudience {
+                claimed,
+                authorized: subject,
+            }
+        }
         CheckFailed::UnprovenSubject { subject, issuer } => AuthorizeError::UnprovenSubject {
             claimed: issuer,
             authorized: subject,
@@ -416,12 +422,6 @@ where
     let chain = InvocationChain::try_from(container).map_err(|e| AuthorizeError::Malformed {
         detail: e.to_string(),
     })?;
-    if chain.invocation.audience() != chain.subject() {
-        return Err(AuthorizeError::InvalidAudience {
-            claimed: chain.invocation.audience().clone(),
-            authorized: chain.subject().clone(),
-        });
-    }
     let resolver = PerformingResolver::new(resolver);
     let environment = Environment::new(chain.proof_store(), resolver, revocations);
     let context = VerificationContext::at(&environment, Some(at));
