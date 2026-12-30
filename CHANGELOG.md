@@ -1525,6 +1525,34 @@ after the keyword were not looked up.
 
 Compatibility and migration: nothing stored changes.
 
+### An import takes the rules of a file that 0.5 wrote
+
+[#2651](https://github.com/dialog-db/dialog-db/pull/2651), for [#2623](https://github.com/dialog-db/dialog-db/issues/2623).
+
+An import left out every rule an earlier release wrote. It takes them now, each
+as the rule `Branch::migrate` makes of it.
+
+What this changes for you:
+
+- A file of a space that 0.5 wrote makes the space a migration of the original
+  makes, but for what the migration's run of the rules writes: an import still
+  runs none.
+- A rule goes in under the entity it has now. What the file says of the rule, its
+  name say, goes with it, and a fact that names the rule or the concept it
+  concludes names it as it is now. So does the mark of a command.
+- A rule the migration would leave, or make no rule, stays out and is the new
+  `LeftOut::Unmoved`, with why. It has to be written again. A `match` on `LeftOut`
+  needs an arm for it.
+- `LeftOut::Rule` holds `RuleError::Older` no more.
+
+Why: an export is a backup, and one made before the upgrade lost every rule.
+
+#### Compatibility and migration
+
+- Nothing stored changes, nor what an export writes, and there is nothing to run.
+- A space that already took such a file has its data without its rules. Import the
+  file into a new space.
+
 ### Breaking: a macro may make one element, and one with a typed part in it is refused
 
 [#2568](https://github.com/dialog-db/dialog-db/pull/2568), for [#2540](https://github.com/dialog-db/dialog-db/issues/2540).
@@ -2819,7 +2847,7 @@ peer could have written it, and the caller learns of the rest.
 
 - Nothing stored changes, nor does what an export writes.
 - A file written by 0.5 goes in with its data, and with its rules since
-  [#PRNUM](https://github.com/dialog-db/dialog-db/pull/PRNUM).
+  [#2651](https://github.com/dialog-db/dialog-db/pull/2651).
 
 ### An edit made while a view's host was stopped is saved by the next one
 
