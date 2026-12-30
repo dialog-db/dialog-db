@@ -14,6 +14,23 @@ says how to cut a release.
 
 ## Unreleased
 
+### An optimized build of the notation opens no file
+
+[#2677](https://github.com/dialog-db/dialog-db/pull/2677).
+
+What the tests of syntax rules write down for the differential test was in
+every build: a program with the variable `SYNTAX_RECORD` set wrote each form
+it expanded into the file that the variable names.
+
+What this changes for you:
+
+- An optimized build reads no such variable and opens no file, and nor does
+  a build for WebAssembly.
+- A component for WASI with `dialog-notation` in it no longer opens files
+  through `wasi:filesystem`. A host that offers no files, as Sapling, takes it.
+
+Why: it is a tool of our own tests. Sapling refused a guest kernel for it.
+
 ### Who a person is across their devices is called a persona
 
 [#2078](https://github.com/dialog-db/dialog-db/pull/2078), for [#2035](https://github.com/dialog-db/dialog-db/issues/2035).
