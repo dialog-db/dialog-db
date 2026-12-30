@@ -73,7 +73,7 @@ use crate::{
     origin_of,
 };
 use dialog_capability::history::Origin;
-use dialog_capability::{Capability, Did, Fork, Provider};
+use dialog_capability::{Did, Fork, Provider};
 use dialog_common::time::{Duration, sleep};
 use dialog_common::{ConditionalSync, Holds};
 use dialog_corpus::Instruction;
@@ -88,7 +88,7 @@ use dialog_corpus::{
 };
 use dialog_effects::archive::Load as ArchiveLoad;
 use dialog_effects::archive::{Get, Import, Put};
-use dialog_effects::authority::{Attest, Identify, Operator, OperatorExt as _};
+use dialog_effects::authority::{Attest, Identify, OperatorExt as _};
 use dialog_effects::blob::Import as BlobImport;
 use dialog_effects::blob::Load as BlobLoad;
 use dialog_effects::blob::Read as BlobRead;
@@ -100,7 +100,7 @@ use dialog_query::rule::statement::operator_attr;
 use dialog_query::{AttributeQuery, Cardinality, DeductiveRule, Relation, Term};
 use dialog_search_tree::Cache;
 use dialog_search_tree::nodes;
-use futures_util::future::{Either, FusedFuture, OptionFuture, select, try_join3};
+use futures_util::future::{Either, FusedFuture, OptionFuture, join_all, join3, select, try_join3};
 use futures_util::{FutureExt as _, StreamExt as _, TryFutureExt as _, stream};
 use std::collections::BTreeSet;
 use std::iter::once;
@@ -2553,7 +2553,7 @@ where
     // Only a link retracting something into a layer has a retraction
     // to check; every other commit goes on as it did, building no view
     // and boxing no future for it.
-    let shares = if retracts_into_layers(&shares) {
+    let mut shares = if retracts_into_layers(&shares) {
         Box::pin(without_deduced_retractions(
             reads,
             shared_metadata(from_ref(&view), &operator),
@@ -2613,16 +2613,30 @@ where
     let retracts = log.any(|(_, _, change)| change.asserted().is_none());
     let reads_ahead =
         deferred.is_some() || retracts || written.holds_rules() || written.holds_effects();
+    // The writes into layers, each with the look ahead of what it needs. One
+    // into a memory layer may ask for rules before the first round is run, so
+    // what the round reads first is asked for beside them.
+    let layered: Vec<Staged> = shares
+        .iter()
+        .map(|(layer, share)| Staged::from(share.clone()).in_layer(layer.clone()))
+        .filter(Staged::has_successions)
+        .collect();
     let begun = AtomicBool::new(false);
-    let mut ahead = OptionFuture::from(reads_ahead.then(|| {
+    let mut ahead = OptionFuture::from((reads_ahead || !layered.is_empty()).then(|| {
         let overlay = shared_metadata(from_ref(&view), &operator);
         let composite = composite.clone();
         let fetching = Routes::of(env).asked();
-        let (written, begun) = (&written, &begun);
+        let triggers = (!layered.is_empty()).then(|| read_triggers(view.clone(), env));
+        let (written, layered, begun) = (&written, &layered, &begun);
         Box::pin(async move {
             fetching.await;
             begun.store(true, Ordering::Relaxed);
-            succession::look_ahead(composite, overlay, written, parent, env).await;
+            let look = |staged, parent| {
+                succession::look_ahead(composite.clone(), overlay.clone(), staged, parent, env)
+            };
+            let own = OptionFuture::from(reads_ahead.then(|| look(written, parent)));
+            let theirs = join_all(layered.iter().map(|share| look(share, None)));
+            join3(own, theirs, OptionFuture::from(triggers)).await;
         })
     }))
     .fuse();
@@ -2651,6 +2665,17 @@ where
             env,
         ))
         .await?;
+    }
+    // A write into a memory layer that repeats what it holds is settled
+    // before a rule reads the layer. The tree of a durable layer settles
+    // its own as it lands them.
+    for (layer, share) in &mut shares {
+        if durable.contains(layer) {
+            continue;
+        }
+        let overlay = shared_metadata(from_ref(&view), &operator);
+        let settled = succession::settle_repeated(reads, &overlay, layer, share, env);
+        aside.extend(beside(pin!(settled), &mut ahead).await?);
     }
     // The link's own writes into layers are its first tick: the rounds
     // read each layer as that tick leaves it, and they are stimulus of
@@ -2838,6 +2863,8 @@ where
     let mut durables = match stack {
         Some(stack) => beside(
             Box::pin(mint_durables(
+                reads,
+                &shared_metadata(from_ref(&view), &operator),
                 &stack.state,
                 &stack.durables,
                 &mut ticks,
@@ -2845,7 +2872,6 @@ where
                 &mut aside,
                 staged,
                 asked.as_mut(),
-                &operator,
                 env,
             )),
             &mut ahead,
@@ -3373,6 +3399,8 @@ struct Landed {
 /// and keeps every write of each.
 #[allow(clippy::too_many_arguments)]
 async fn mint_durables<Env>(
+    composite: &Composite,
+    overlay: &Ephemeral,
     state: &Durables,
     durables: &[DurableLayer],
     ticks: &mut Vec<Vec<(Entity, Changes)>>,
@@ -3380,7 +3408,6 @@ async fn mint_durables<Env>(
     aside: &mut Vec<(Entity, String)>,
     mut staged: Vec<Stood>,
     mut asked: Option<&mut Asked>,
-    operator: &Capability<Operator>,
     env: &Env,
 ) -> Result<Vec<Stood>, CommitError>
 where
@@ -3444,12 +3471,13 @@ where
             loop {
                 told.clear();
                 let minting = mint_durable(
+                    composite,
+                    overlay,
                     finds,
                     durable,
                     &share,
                     earlier.clone(),
                     pointed,
-                    operator,
                     tells.then_some(&mut told),
                     &mut answered,
                     env,
@@ -3537,12 +3565,13 @@ fn writes_rules(share: &Changes) -> bool {
 /// beside another holds no retraction of what that one holds.
 #[allow(clippy::too_many_arguments)]
 async fn mint_durable<Env>(
+    composite: &Composite,
+    overlay: &Ephemeral,
     state: &Finds<'_>,
     durable: &DurableLayer,
     share: &Changes,
     earlier: Option<Stood>,
     pointed: bool,
-    operator: &Capability<Operator>,
     told: Option<&mut Vec<(Fact, bool)>>,
     answered: &mut bool,
     env: &Env,
@@ -3707,23 +3736,16 @@ where
         .await?;
     }
     let minting = async {
-        let view = durable.view_at(base.as_ref());
-        let share = Staged::from(share.clone());
-        let (mut settled, mut without, deferred) = Box::pin(succession::settle(
-            Composite::of(view.to_source()),
-            shared_metadata(from_ref(&view), operator),
-            &share,
-            env,
-        ))
-        .await?;
-        if let Some(mut deferred) = deferred
-            && let Some((cells, more)) = Box::pin(deferred.settle()).await?
-        {
-            succession::replace(&mut settled, cells);
-            without.extend(more);
-        }
-        drop(view);
-        let minted = Box::pin(durable.mint(base.as_ref(), settled, lineage, told, env)).await?;
+        // The rules of the whole stack conclude into the layer, which stands
+        // where the write builds on it.
+        let mut composite = composite.clone();
+        composite.stand(&layer, durable.view_at(base.as_ref()).to_source());
+        let share = Staged::from(share.clone()).in_layer(layer.clone());
+        let (settled, mut without, deferred) =
+            Box::pin(succession::settle(composite, overlay.clone(), &share, env)).await?;
+        let deferred = deferred.as_ref().map(|deferred| (deferred, &mut without));
+        let minted = durable.mint(base.as_ref(), settled, lineage, told, deferred, env);
+        let minted = Box::pin(minted).await?;
         Ok((minted, without))
     };
     let (minted, without) = match minting.await {

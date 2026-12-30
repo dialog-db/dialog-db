@@ -409,16 +409,18 @@ impl<L: Line> Transaction<L> {
         }
         // Each other share is read as the layer it is written into; one
         // into a name that is no layer reads as nothing, as it lands
-        // nowhere.
+        // nowhere. One the read has to settle first is applied by the read
+        // (see `query::settled`).
         for (layer, share) in self.changes.shares() {
             if !is_layer(layer) {
                 continue;
             }
-            // One whose retractions are not named is applied once the
-            // read has named the facts they take.
-            let named = share.cells_retracted_through().is_empty();
-            if !named || !composite.absorb(layer, share, Moment::PENDING) {
-                layers.push(Staged::from(share.clone()).in_layer(layer.clone()));
+            let share = Staged::from(share.clone()).in_layer(layer.clone());
+            if share.has_successions()
+                || !share.cells_retracted_through().is_empty()
+                || !composite.absorb(layer, &share.export(), Moment::PENDING)
+            {
+                layers.push(share);
             }
         }
         layers

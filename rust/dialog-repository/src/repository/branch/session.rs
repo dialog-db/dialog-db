@@ -10,6 +10,7 @@ use std::fmt;
 use std::iter::once;
 
 use super::context::successor;
+use super::transaction::succession::Pending;
 use dialog_capability::{Capability, Fork, Provider, Resume, Subject};
 use dialog_common::{Blake3Hash, Buffer, ConditionalSend, ConditionalSync, Held, Holds};
 use dialog_corpus::history::{Edition, History as _, Origin, Version};
@@ -322,6 +323,30 @@ impl Composite {
             if !name.as_ref().is_some_and(|name| layers.contains(name)) {
                 self.sources.push(source);
                 self.names.push(name);
+            }
+        }
+    }
+
+    /// The rows of the memory layer `layer`: over no stack those of
+    /// [`session:`](crate::SESSION) are the first line's overlay.
+    pub(crate) fn memory(&self, layer: &Entity) -> Option<&Ephemeral> {
+        let held = self.memories.iter().find(|(held, _)| held == layer);
+        let overlay = || {
+            let line = self.sources.first().filter(|_| *layer == session_layer())?;
+            Some(self.session.as_ref().unwrap_or(line.overlay()))
+        };
+        held.map(|(_, held)| held).or_else(overlay)
+    }
+
+    /// Read the durable layer `layer` at `source`, wherever it stood.
+    pub(crate) fn stand(&mut self, layer: &Entity, source: Source) {
+        let mut names = self.names.iter();
+        match names.position(|name| name.as_ref() == Some(layer)) {
+            Some(line) => self.sources[line] = source,
+            None => {
+                self.names.resize(self.sources.len(), None);
+                self.names.push(Some(layer.clone()));
+                self.sources.push(source);
             }
         }
     }
@@ -1715,13 +1740,6 @@ impl<'a> QueryEnv<'a> {
         &self.layers
     }
 
-    /// The staged layers holding writes bound for the primary: the
-    /// transaction's own writes, its earlier rounds of induction among
-    /// them, as opposed to a layer's share or the loopback.
-    pub(crate) fn primary_writes(&self) -> impl Iterator<Item = &Staged> {
-        self.layers.iter().filter(|layer| layer.layer().is_none())
-    }
-
     /// What a read settlement observes of this environment: the lines'
     /// heads, then the revision of every overlay read with them (see
     /// [`overlays`](Self::overlays)).
@@ -1829,6 +1847,34 @@ impl<'a> QueryEnv<'a> {
             .and_then(|source| source.revision())
             .map(|revision| revision.edition.successor())
             .unwrap_or(Edition::GENESIS)
+    }
+
+    /// What a write into `layer` that is not committed yet stands at, by the
+    /// layer's own count: `edition` in the primary.
+    pub(crate) fn pending_in(&self, layer: &Entity, edition: Edition) -> Pending {
+        if is_session(layer) || self.memories().iter().any(|(held, _)| held == layer) {
+            return Pending::Newest(Ephemeral::pending());
+        }
+        let line = (1..self.sources.len()).find(|index| self.line_layer(*index) == *layer);
+        match line {
+            Some(line) => Pending::At(
+                self.sources[line]
+                    .revision()
+                    .map_or(Edition::GENESIS, |revision| revision.edition.successor()),
+            ),
+            None => Pending::At(edition),
+        }
+    }
+
+    /// The staged writes bound for `layer`, or for the primary where none is
+    /// named.
+    pub(crate) fn writes_into<'l>(
+        &'l self,
+        layer: Option<&'l Entity>,
+    ) -> impl Iterator<Item = &'l Staged> {
+        let primary = memory_layer();
+        let named = layer.filter(|layer| **layer != primary);
+        self.layers.iter().filter(move |held| held.layer() == named)
     }
 
     /// Record every selector this environment executes into

@@ -9510,6 +9510,44 @@ came back once the value over it was retracted.
   only. To clear a cell, retract it whole, `(retract (n:1 :n/q _))`, and write
   its value again.
 
+### Breaking: a single-valued write is weighed in the layer it goes into, whichever that is
+
+[#2575](https://github.com/dialog-db/dialog-db/pull/2575) (fixes #1382, #1579).
+
+A write under cardinality one changes something where a read of the layer it
+goes into does not answer the value already. That holds in the primary, in
+`session:`, in a named session layer and in a declared layer such as
+`memory:notes` alike, for a commit and for an inductive rule. No other layer
+counts. Before, each decided it another way.
+
+What this changes for you:
+
+- A value saved again into a layer other than the primary, where a rule
+  concludes a newer one there, is stored again and is what a read of the layer
+  answers. Before, nothing was written, and the save was lost without an error
+  (#1382).
+- A value the primary stores last already is not written again because the
+  session or another layer holds a newer one. Before it was, where a rule could
+  conclude the relation or the session held the cell, and not elsewhere
+  (#1579). To make the primary's value the one that a read of every layer
+  answers, retract the newer one from its layer.
+- An inductive rule's write into a layer is weighed against what rules conclude
+  there too, as a commit's is.
+- A save that repeats what a session layer holds, where the rules cannot be read
+  because another layer is away, lands.
+- Not changed: a new value saved into `memory:notes` can stay under one that a
+  rule concludes there from another layer, as each layer counts its own commits
+  (#2497).
+
+Why: the same save was kept in one layer and lost in another.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten and there is nothing to run. The stored form of
+  a fact is the same, so an older release reads what this one writes, and this
+  one what an older release wrote.
+- A save an older release dropped is not in the store, and does not come back.
+
 ### Breaking: a value saved again is read back where one of another type was written since
 
 [#2572](https://github.com/dialog-db/dialog-db/pull/2572) (fixes #1542).
@@ -9571,10 +9609,8 @@ newer one, could be dropped without an error in three cases:
 
 What this changes for you:
 
-- The value written is what a read answers next, staged and landed. Not yet
-  where the write is into another layer than the primary, repeats the value
-  that layer stores last, and a rule concludes a newer one there: it still
-  changes nothing, as before (#1382).
+- The value written into the primary is what a read answers next, staged and
+  landed.
 - A rule deriving what is written stops no write. Rules are asked only where
   the value written is the newest its layer stores already, since a rule may
   conclude a newer one over it. A rule that never settles is left out of that
@@ -9613,6 +9649,8 @@ What this changes for you:
   does not answer this. A read ahead that fails ends the wait at once. Before, a
   commit waited for the rules that conclude what it writes however long the
   remote took, and failed where it could not read them.
+- A document whose live query competes with a count waits for 4 to 7 round
+  trips where it waited for 7 to 9, as its commits wait for fewer.
 - A commit that saves a rule or an effect reads its rows ahead as well. On a
   replica that holds none of a branch of 300 effects, saving one again
   unchanged takes 3 round trips where it took 6, and saving a new one 4 where
