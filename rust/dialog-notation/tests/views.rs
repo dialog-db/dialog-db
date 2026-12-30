@@ -359,6 +359,7 @@ async fn it_toggles_an_item_through_the_event_dialog_html_posts_for_its_row() ->
     let command = page.html.fired(&Fired {
         binding: 0,
         data: Vec::new(),
+        command: None,
     })?;
     let sent = command.text()?;
     assert_eq!(sent, "(:grocery/toggle! {:item item:1})");
@@ -756,6 +757,7 @@ async fn it_sends_a_handler_field_an_optional_read_leaves_empty_only_where_its_c
         let command = page.html.fired(&dialog_html::Fired {
             binding: 0,
             data: Vec::new(),
+            command: None,
         })?;
         assert_eq!(command.text()?, sent);
     }
