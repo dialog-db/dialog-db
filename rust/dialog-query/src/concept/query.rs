@@ -1142,7 +1142,7 @@ impl ConceptQuery {
             // in their rules' order, so the read is buffered and sorted
             // whenever something derives the attribute.
             let sort = query.predicate.attribute_field().is_some()
-                && !rules.installed().is_empty()
+                && (!rules.installed().is_empty() || rules.reads_an_entry())
                 && this
                     .as_ref()
                     .is_some_and(|term| term.name().is_some() && !first.contains(term));
