@@ -2491,16 +2491,12 @@ how a claim comes to hold.
     the number it had.
 - An effect that came to a device with its last sync before it migrated, and ran
   over nothing there, runs in the migration over all the device holds, once, as
-  0.5.0 would have run it at the next commit. One case is left out: **where the
-  device that installed the effect migrated first, the effect comes to the next
-  device converted, and doesn't run there over what that device alone knew.**
-  Say your laptop installs an effect that writes a label for each name and
-  migrates, and your phone, which added Bob while it was offline, then syncs
-  and migrates: Bob gets no label on the phone. He gets it at the laptop's next
-  commit after it has synced Bob; if the laptop never comes back, or saves
-  nothing again, he gets it once his name is written again. Where the phone
-  migrates before it pulls, the effect is new to it and labels Bob at its next
-  commit.
+  0.5.0 would have run it at the next commit. That is so whether the device that
+  installed it has migrated or not. **An effect that writes what an older one
+  wrote, which went in the same sync, counts as that one written anew**, and runs
+  only over what no rule had run over. Say your application replaces the effect
+  that labels each name, on your laptop: your phone, which had run the old one,
+  labels the names that came since, and a label you took back stays gone.
 - An effect your application writes anew in the migration says in an `unless`
   what ends it, as every effect does:
 

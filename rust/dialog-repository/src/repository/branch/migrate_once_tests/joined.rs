@@ -42,6 +42,7 @@ async fn owner() -> Result<Repository<SignerCredential>> {
 /// A device of this release that has joined a space and read none of it, and
 /// the directory the space is shared in.
 struct Joined {
+    replica: Repository<SignerCredential>,
     branch: Branch,
     env: Env,
     shared: TempDir,
@@ -82,6 +83,7 @@ impl Joined {
         assert!(pulled.is_some(), "the device adopts the head");
         env.reset();
         Ok(Self {
+            replica,
             branch,
             env,
             shared,
@@ -284,6 +286,46 @@ async fn it_runs_what_never_ran_here_at_no_wait_of_its_own() -> Result<()> {
             device.branch.refresh(&device.env).await?;
             device.holds("app.out/r1", &["Edited"]).await?;
         }
+    }
+    Ok(())
+}
+
+/// A device that had run a library of hundreds of effects runs none of them
+/// again where another device migrated them all: what a person emptied stays
+/// empty, and nothing is set aside.
+#[dialog_common::test]
+async fn it_runs_no_library_again_that_another_device_migrated() -> Result<()> {
+    for (rules, packed) in SHARED {
+        let device = Joined::open(packed).await?;
+        let (branch, env) = (&device.branch, &device.env);
+        let head = branch.revision().expect("a head");
+        let cell = branch.induction_cell();
+        cell.resolve().perform(env).await?;
+        cell.publish(head).perform(env).await?;
+
+        let other = device.replica.branch("other").open().perform(env).await?;
+        let pull = other.pull(Download::Everything).from(branch);
+        pull.perform(env).await?;
+        other.refresh(env).await?;
+        let migrated = other.migrate().perform(env).await?;
+        assert_eq!(migrated.rules.reinstalled.len(), rules);
+        other.refresh(env).await?;
+        let mut takes = Changes::new();
+        let of: Entity = "id:one".parse()?;
+        takes.dissociate("app.out/r1".parse()?, of, text("Edited"));
+        let taken = other.transaction().assert(takes).commit().publish();
+        taken.perform(env).await?;
+        other.refresh(env).await?;
+
+        let pull = branch.pull(Download::MinimalRanges).from(&other);
+        pull.perform(env).await?;
+        branch.refresh(env).await?;
+        let migrated = branch.migrate().perform(env).await?;
+        assert!(migrated.set_aside.is_empty(), "{:?}", migrated.set_aside);
+        branch.refresh(env).await?;
+        device.holds("app.out/r1", &[]).await?;
+        device.writes("plain/note", "after").await?;
+        device.holds("app.out/r1", &[]).await?;
     }
     Ok(())
 }

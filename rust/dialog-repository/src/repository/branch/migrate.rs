@@ -100,7 +100,7 @@ use crate::repository::branch::commit::Commit;
 use crate::repository::branch::context::begin_successor;
 use crate::repository::branch::induction::MarkError;
 use crate::repository::branch::transaction::awaits_migration;
-use crate::repository::branch::upgrade::{Decoded, Read, convert, moved_to};
+use crate::repository::branch::upgrade::{Decoded, Read, convert, moved};
 use crate::repository::secrets::{LEGACY_PERSONA, PERSONA, SecretError, renamed_root};
 use crate::repository::snapshot::Snapshot;
 use crate::rules::{is_rule_attribute, on_attr, source_attr};
@@ -620,7 +620,8 @@ impl BeginMigration<'_> {
                 begin_successor(head, &origin, &branch.contexts(), &branch.subject(), &store).await;
             }
         };
-        let came = batch.migrating.iter().flat_map(|held| &held.arrived);
+        let came = batch.migrating.iter().filter(|held| held.needed);
+        let came = came.flat_map(|held| &held.arrived);
         let came: Vec<Instruction> = came
             .filter(|row| row.fact().the == source_attr())
             .cloned()
@@ -668,14 +669,14 @@ async fn persona<Env: MigrateEnv>(
     }
 }
 
-/// The rules, as this release names them, that an earlier release stored and
-/// that never ran on this device: a body of each is among what `came` since its
-/// rules last ran, and none that stood then says the same rule. `bodies` are
-/// all the tree holds now, each by the entity it is under.
+/// The rules, as this release names them, that never ran on this device: a body
+/// of each is among what `came` since its rules last ran, and none that stood
+/// then says the same rule. `bodies` are all the tree holds now, each by the
+/// entity it is under.
 ///
-/// A rule that came in the form of this release is not among them: another
-/// device migrated it, or an application there installed it in place of one that
-/// did run.
+/// One that writes what a rule writes that went meanwhile, and that no body says
+/// now, is not among them. An application replaced its rules on another device,
+/// and the one that went ran here.
 fn unrun(bodies: &[(Entity, Value)], came: &[Instruction]) -> BTreeSet<Entity> {
     let (mut entered, mut left) = (BTreeSet::new(), Vec::new());
     for row in came {
@@ -689,26 +690,30 @@ fn unrun(bodies: &[(Entity, Value)], came: &[Instruction]) -> BTreeSet<Entity> {
             }
         }
     }
-    let older = entered
-        .iter()
-        .filter_map(|(of, body)| match Decoded::read(body) {
-            Read::Rule(rule) if rule.identity() == **of && rule.encode() == **body => None,
-            _ => moved_to(body),
-        });
-    let mut unrun: BTreeSet<Entity> = older.collect();
+    let rules = entered.iter().filter_map(|(_, body)| moved(body));
+    let mut unrun: BTreeMap<Entity, Decoded> = rules.map(|rule| (rule.identity(), rule)).collect();
     if unrun.is_empty() {
-        return unrun;
+        return BTreeSet::new();
     }
-    let stood = bodies.iter().filter_map(|(of, body)| match body {
-        Value::Bytes(body) if !entered.contains(&(of, body)) => Some(body),
-        _ => None,
-    });
-    for body in stood.chain(left) {
-        if let Some(ran) = moved_to(body) {
-            unrun.remove(&ran);
+    let mut now: BTreeSet<Entity> = unrun.keys().cloned().collect();
+    for (of, body) in bodies {
+        if let Value::Bytes(body) = body
+            && !entered.contains(&(of, body))
+            && let Some(ran) = moved(body)
+        {
+            unrun.remove(&ran.identity());
+            now.insert(ran.identity());
         }
     }
-    unrun
+    for ran in left.into_iter().filter_map(|body| moved(body)) {
+        if now.contains(&ran.identity()) {
+            unrun.remove(&ran.identity());
+            continue;
+        }
+        let wrote = ran.concludes();
+        unrun.retain(|_, rule| !rule.concludes().iter().any(|the| wrote.contains(the)));
+    }
+    unrun.into_keys().collect()
 }
 
 /// The rules among `bodies`, which the tree at `root` stores, that are inert

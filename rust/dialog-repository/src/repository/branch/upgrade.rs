@@ -653,8 +653,13 @@ fn carry(entity: &Entity, read: Decoded, bytes: &[u8]) -> Result<Carried, Left> 
 /// application that withdraws its own rules by address finds with this which
 /// of the stored bodies are one of them.
 pub fn moved_to(body: &[u8]) -> Option<Entity> {
+    Some(moved(body)?.identity())
+}
+
+/// The rule [`Branch::migrate`] makes of the one `body` holds.
+pub(crate) fn moved(body: &[u8]) -> Option<Decoded> {
     match Decoded::read(body) {
-        Read::Rule(rule) => Some(rule.renamed().unwrap_or(rule).identity()),
+        Read::Rule(rule) => Some(rule.renamed().unwrap_or(rule)),
         Read::Unmapped(_) | Read::Undecodable(_) => None,
     }
 }

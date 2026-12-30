@@ -232,7 +232,7 @@ pub struct TransactionBatch {
     /// [`layout`](crate::stack::layout)).
     declared: Vec<Written>,
     /// What a migration this chain is holds until it runs its rules.
-    pub(crate) migrating: Option<Migrating>,
+    pub(crate) migrating: Option<Box<Migrating>>,
 }
 
 /// What the links of a migration leave for its last one.
@@ -337,7 +337,7 @@ impl TransactionBatch {
             dispatched: Changes::new(),
             ticks: 0,
             declared: Vec::new(),
-            migrating: Some(Migrating {
+            migrating: Some(Box::new(Migrating {
                 needed,
                 arrived: arrived
                     .rows
@@ -346,7 +346,7 @@ impl TransactionBatch {
                     .flat_map(|(_, rows)| rows)
                     .collect(),
                 ..Migrating::default()
-            }),
+            })),
         }))
     }
 
