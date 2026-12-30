@@ -606,6 +606,10 @@ fn keyed_cost(premise: &Premise, bound: &Environment) -> Option<usize> {
 /// read, as nothing is better planned before them then, not even what a
 /// comparison of its own narrows. Where no premise can bind the values, they
 /// cost what they do: one planned after them is read again for each bound.
+///
+/// What narrows a premise that is waited for costs less than it does then: the
+/// lists of an owner named by a value are found by that value first, where the
+/// lists of every owner would be read.
 struct Waits {
     /// The premises that wait.
     reads: Vec<Waiting>,
@@ -619,6 +623,8 @@ struct Waiting {
     reader: usize,
     /// Those that lead to what it waits for.
     suppliers: Vec<usize>,
+    /// Those that narrow what the suppliers read ([`narrowing`]).
+    narrowing: Vec<usize>,
     /// The most one of those costs, where another premise can come to bind
     /// the values this one reads ([`rivalled`]).
     most: Option<usize>,
@@ -702,9 +708,14 @@ impl Waits {
                     true => RANGE_SCAN_COST - 1,
                     false => RANGE_SCAN_COST,
                 };
+                let narrowing = match rivalled {
+                    true => narrowing(index, &values, &suppliers, premises, needs, open, bound),
+                    false => Vec::new(),
+                };
                 reads.push(Waiting {
                     reader: index,
                     suppliers,
+                    narrowing,
                     most: rivalled.then_some(most),
                 });
             }
@@ -736,8 +747,10 @@ impl Waits {
         }
         self.reads
             .iter()
-            .filter(|read| read.suppliers.contains(&index))
-            .filter_map(|read| read.most)
+            .filter_map(|read| match read.narrowing.contains(&index) {
+                true => read.most.map(|most| most - 1),
+                false => read.most.filter(|_| read.suppliers.contains(&index)),
+            })
             .fold(cost, usize::min)
     }
 }
@@ -808,6 +821,62 @@ fn supplying(
         }
     }
     supplying
+}
+
+/// Whether `premise` reads facts of an entity, or for a value, that is written
+/// out or in `bound`.
+fn is_narrowed(premise: &Premise, bound: &Environment) -> bool {
+    of_one_entity(premise)
+        || members(premise).is_some_and(|(entity, values)| {
+            entity
+                .iter()
+                .chain(&values)
+                .any(|name| bound.contains(name))
+        })
+}
+
+/// The reads that narrow what `suppliers` read, as each is itself of something
+/// known and shares a variable with one of them, or with a read between the
+/// two. None that reads one of `values`, those the premise at `reader` reads,
+/// and none beside a supplier that is of something known already.
+fn narrowing(
+    reader: usize,
+    values: &[String],
+    suppliers: &[usize],
+    premises: &[Premise],
+    needs: &[Needs],
+    open: &[usize],
+    bound: &Environment,
+) -> Vec<usize> {
+    if (suppliers.iter()).any(|at| is_narrowed(&premises[*at], bound)) {
+        return Vec::new();
+    }
+    let mut reached = suppliers.to_vec();
+    let mut narrowing = Vec::new();
+    let mut next = 0;
+    while let Some(from) = reached.get(next).copied() {
+        next += 1;
+        for index in open.iter().copied() {
+            if index == reader
+                || reached.contains(&index)
+                || narrowing.contains(&index)
+                || members(&premises[index]).is_none()
+                || needs[index]
+                    .names()
+                    .any(|name| values.iter().any(|value| value == name))
+                || !needs[index].joins().any(|name| {
+                    !bound.contains(name) && needs[from].joins().any(|other| other == name)
+                })
+            {
+                continue;
+            }
+            match is_narrowed(&premises[index], bound) {
+                true => narrowing.push(index),
+                false => reached.push(index),
+            }
+        }
+    }
+    narrowing
 }
 
 /// Whether a read of facts that is none of `suppliers` can come to bind one of
@@ -2589,6 +2658,65 @@ mod plan_ordering {
         for order in permutations(&premises) {
             let plan = Planner::from(order).plan(&Environment::new()).unwrap();
             assert_eq!(plan, first);
+        }
+    }
+
+    /// A window of the lists that one name leads to starts from that name and
+    /// follows it to the list, each read as a concept: every list has an owner,
+    /// so the read that the window waits for is read whole where it comes
+    /// before what narrows it.
+    #[dialog_common::test]
+    fn it_narrows_what_a_window_waits_for_first() {
+        let read = |field: &str, kind: &str, this: &str, is: serde_json::Value| {
+            serde_json::json!({
+                "assert": { "with": {
+                    field: { "the": format!("test.window/{field}"), "as": kind }
+                }},
+                "where": { "this": { "?": { "name": this } }, field: is }
+            })
+        };
+        let var = |name: &str| serde_json::json!({ "?": { "name": name } });
+        let compare = |by: &str, with: &str| {
+            serde_json::json!({
+                "assert": by, "where": { "of": { "?": { "name": "key" } }, "with": with }
+            })
+        };
+        let rule: DeductiveRuleDescriptor = serde_json::from_value(serde_json::json!({
+            "deduce": { "with": {
+                "key": { "the": "test.page/key", "as": "text:" },
+                "body": { "the": "test.page/body", "as": "text:" }
+            }},
+            "when": [
+                read("name", "text:", "team", serde_json::json!("a")),
+                read("team", "entity:", "owner", var("team")),
+                read("owner", "entity:", "list", var("owner")),
+                {
+                    "assert": { "with": { "log": {
+                        "the": { "domain": "test.window.log", "keyed": "dictionary" },
+                        "as": "entity:",
+                        "pick": "all"
+                    } } },
+                    "where": {
+                        "this": var("list"),
+                        "log": { "the": var("key"), "is": var("message") }
+                    }
+                },
+                compare(">=", "b"),
+                compare("<", "c"),
+                read("body", "text:", "message", var("body"))
+            ]
+        }))
+        .expect("the window rule reads");
+        let rule = rule.compile().expect("the window rule compiles");
+        let premises: Vec<Premise> = rule.analysis().premises().cloned().collect();
+        for order in permutations(&premises) {
+            let plan = Planner::with_types(order, rule.analysis().types.clone())
+                .plan(&Environment::new())
+                .unwrap();
+            assert_eq!(
+                concept_order(&plan),
+                ["name", "team", "owner", "log", "body"]
+            );
         }
     }
 

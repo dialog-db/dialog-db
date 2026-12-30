@@ -31,6 +31,7 @@ use std::iter;
 
 use crate::attribute::layer::{HeadLayer, layer_slot};
 use crate::attribute::query::all::{pushes_interval, read_kind};
+use crate::attribute::query::beside::{Beside, asking, setting_out};
 use crate::attribute::{LayersRead, The};
 use crate::concept::descriptor::{ConceptDescriptor, ConceptFieldDescriptor};
 use crate::corpus::{CorpusRelation, Type, Value};
@@ -1066,15 +1067,30 @@ impl ConceptQuery {
                     Picked::Declined(rows) => selection = rows.into_rows(),
                 }
             }
-            let Some(first) = selection.next().await else {
-                return;
-            };
-            let first = first?;
-
             let Some(query) = app.as_ref() else {
                 return;
             };
-            let mut rules = Provider::<SelectRules>::execute(env, query.predicate.clone()).await?;
+            // Its rules are the same whatever the first row is.
+            let rules = || Provider::<SelectRules>::execute(env, query.predicate.clone());
+            let (first, asked) = asking(selection.next(), rules).await;
+            let Some(first) = first else {
+                return;
+            };
+            let first = first?;
+            // The rules may be a round trip away, and what is stored is read
+            // whichever they are: it is set out on meanwhile.
+            let rules = async {
+                if let Some(mut asked) = asked {
+                    asked.as_mut().await;
+                    if let Some(rules) = asked.as_mut().take_output() {
+                        return rules;
+                    }
+                }
+                rules().await
+            };
+            let stored = || query.stored(&first, ranges.as_deref(), narrowing.as_deref(), env);
+            let (rules, under_way) = setting_out(rules, stored).await;
+            let mut rules = rules?;
             let Some(query) = app.as_ref() else {
                 return;
             };
@@ -1140,10 +1156,11 @@ impl ConceptQuery {
                 narrowing,
                 descent.clone(),
             ));
-            let mut unsorted = match identity {
+            let unsorted = match identity {
                 None => Rows::Alone(rows),
                 Some(identity) => Rows::Nested(Nested::within(descent, identity, rows).admitted()),
             };
+            let mut unsorted = Beside::new(unsorted, under_way);
             if sort {
                 let mut rows: Vec<(Vec<u8>, Match)> = Vec::new();
                 let key = |row: &Match| {
@@ -1511,6 +1528,34 @@ impl ConceptQuery {
             rules.plan_ranged(seeds, row, &ranged).bounded(bounds),
             narrowing,
         ))
+    }
+
+    /// The stored facts that this read of one relation reads for `row`,
+    /// whatever rules there are beside them. `None` for a read of more than one
+    /// relation, and for one that picks.
+    fn stored<'a, Env>(
+        &self,
+        row: &Match,
+        ranges: Option<&Ranges>,
+        narrowing: Option<&ConceptNarrowing>,
+        env: &'a Env,
+    ) -> Option<Pin<Box<dyn Selection + 'a>>>
+    where
+        Env: crate::Scope<'a>,
+    {
+        self.predicate.attribute_field()?;
+        let rules = ConceptRules::new(&self.predicate);
+        let seeds = self.seeds(false);
+        let bounds = self.proved_bounds(row, ranges, true);
+        let plan = self.ranged_plan(&rules, &seeds, row, &bounds, narrowing);
+        let [only] = plan.conjunctions()[..] else {
+            return None;
+        };
+        let Some(Plan::Scan(_, scan)) = only.steps.first() else {
+            return None;
+        };
+        let row = extract_parameters(row, &seeds).ok()?;
+        Some(scan.as_ref().clone().scan(env, stream::iter([Ok(row)])))
     }
 
     /// The one range of stored facts that answers this read of an attribute

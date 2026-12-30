@@ -672,7 +672,7 @@ impl DynamicAttributeQuery {
 
     /// The scan of the facts written under the relation, dispatching to
     /// the cardinality variant.
-    fn scan<'a, Env, M: Selection + 'a>(
+    pub(crate) fn scan<'a, Env, M: Selection + 'a>(
         self,
         env: &'a Env,
         selection: M,
