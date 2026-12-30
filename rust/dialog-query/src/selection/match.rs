@@ -679,6 +679,12 @@ impl Match {
         self
     }
 
+    /// The row this one was evaluated on behalf of (see
+    /// [`Self::within`]).
+    pub(crate) fn caller(&self) -> Option<&Arc<Match>> {
+        self.caller.as_ref()
+    }
+
     /// Take the row this one was evaluated on behalf of (see
     /// [`Self::within`]).
     pub(crate) fn take_caller(&mut self) -> Option<Arc<Match>> {
