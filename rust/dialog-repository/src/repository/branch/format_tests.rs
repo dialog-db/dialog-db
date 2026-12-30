@@ -326,7 +326,7 @@ async fn it_raises_the_level_where_it_writes_and_not_where_it_pulls() -> Result<
 /// Two branches 0.5 wrote, each with a commit the other lacks: a pull of
 /// this release merges them, and its head is at the level this release mints.
 /// 0.5 reads level 0 alone, so it opens the branch no longer, though nobody
-/// wrote to it here. The upstream stays as it was.
+/// wrote to it here. The upstream stays as it was, until it takes that head.
 #[dialog_common::test]
 async fn it_raises_the_level_where_a_pull_merges_two_branches_of_level_0() -> Result<()> {
     let (operator, profile) = test_session_with_peer().await;
@@ -356,6 +356,14 @@ async fn it_raises_the_level_where_a_pull_merges_two_branches_of_level_0() -> Re
     assert_eq!(merged.format.level()?, MINTS);
     let theirs = repo.branch("theirs").open().perform(&operator).await?;
     assert_eq!(theirs.revision(), Some(upstream), "the upstream stays");
+
+    // And a branch at level 0 that merges nothing takes that head as it is.
+    theirs
+        .pull(Download::MinimalRanges)
+        .from(&ours)
+        .perform(&operator)
+        .await?;
+    assert_eq!(theirs.revision(), Some(merged));
     Ok(())
 }
 
