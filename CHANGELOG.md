@@ -441,11 +441,11 @@ What this changes for you:
 - `:in …` and `:deduced false` on such a fact are refused, `Error::Modified`,
   as each says something of one relation. The error says to conclude the fact
   in a rule of its own and to read that under `unless`.
-- Each relation of such a fact is asked for by itself, all at once, so it takes
-  no more round trips than an `unless` for each. A named concept of several
-  required fields under `unless` is read so too: it answers what it did, in a
-  few round trips where it took one for each subject and more.
-- From 16 subjects on such a fact is read in more than one way at a time, and
+- In the `unless` of a select, each relation of such a fact is asked for by
+  itself, all at once. A named concept of several required fields is read so
+  there too: it answers what it did, in fewer round trips. In a rule both are
+  read as a concept under `unless` was.
+- From 16 subjects on a select reads such a fact in more than one way at a time, and
   the first to end answers: up to 128 rows of each relation for each subject
   beside looking the subjects up, and, where the storage is waited for, the
   relations joined as before.

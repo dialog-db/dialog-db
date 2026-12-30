@@ -326,7 +326,7 @@ pub(crate) fn apart(core: &Core, relations: &Relations, judged: Judged) -> Vec<C
 /// What a conclusion is concluded of: its premises, those under `unless`, and
 /// each number they meet in that it sees as a type of its own
 /// ([`typed_head`]), of which a row that is not one concludes nothing.
-type Body = (Vec<Premise>, Vec<Premise>, Vec<Syntax>);
+type Body = (Vec<Premise>, Vec<Vec<Premise>>, Vec<Syntax>);
 
 /// The parts of `is`, what a fact holds, that see a variable as a number of a
 /// type, `(natural8 ?n)`.
@@ -1938,7 +1938,7 @@ fn demands(core: &Core, relations: &Relations) -> Demands {
 fn met(core: &Core, relations: &Relations) -> Met {
     let root = super::view::tied_classes(core.when.iter().map(|member| &member.form));
     let mut given: std::collections::BTreeMap<String, (usize, Vec<String>)> = Default::default();
-    for member in core.when.iter().chain(&core.unless) {
+    for member in core.when.iter().chain(core.unless.iter().flatten()) {
         let mut names = Vec::new();
         match (taken_apart(&member.form), formula_parts(&member.form)) {
             (Some((_, pattern)), _) => pattern.variables(&mut names),

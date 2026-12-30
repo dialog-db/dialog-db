@@ -12,6 +12,7 @@ use dialog_effects::storage::{Directory, Location};
 use dialog_peer::helpers::{Seed, test_session_with_peer, unique_name};
 use dialog_peer::{Peer, Session};
 use dialog_query::query::{Output as _, PremiseQuery};
+use dialog_query::rule::DeduceDescriptor;
 use dialog_query::{Negation, Premise, Proposition};
 use dialog_remote_fs::FsAddress;
 use dialog_storage::provider::FileSystem;
@@ -335,4 +336,85 @@ async fn it_reads_one_negated_fact_of_a_stack_in_no_more_trips_than_its_relation
         [[4, 32, 34, 6], [3, 7, 15, 5]],
     ];
     no_dearer(&["memory:one", "memory:two"], before).await
+}
+
+/// A relation whose rule leaves out by one fact of two relations, joined with
+/// itself, takes no more round trips than such a rule took when the fact was
+/// read as any concept (`before`, on demand and ahead). Were the relations of
+/// the fact asked each by itself in a rule too, the join would take more.
+#[dialog_common::test]
+async fn it_joins_a_rule_with_a_negated_fact_in_no_more_trips_than_before() -> Result<()> {
+    const THINGS: u64 = 2_400;
+    let var = |name: &str| json!({ "?": { "name": name } });
+    let reading = |the: &str, is: &str| {
+        json!({
+            "assert": { "the": { "symbol:": the }, "cardinality": "many" },
+            "where": { "of": var("x"), "is": var(is) }
+        })
+    };
+    let head = |the: &str| {
+        json!([{
+            "attribute": { "the": the, "cardinality": "many" },
+            "of": var("x"),
+            "is": var("a")
+        }])
+    };
+    // What each thing holds, spread so that no two relations go together.
+    let mixed = |at: u64, salt: u64| (at * 40 + salt).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 40;
+    let mut kept = 0;
+    let mut written = Vec::new();
+    for at in 0..THINGS {
+        let value = |salt: u64| (mixed(at, salt) % 8 < 6).then(|| mixed(at, salt + 1) % 4);
+        let (first, some) = (value(1), value(3));
+        let most: Vec<u64> = (5..8).filter_map(|salt| value(salt * 2)).collect();
+        kept += usize::from(first.is_some() && (most.is_empty() || first != some));
+        let facts = [("p/first", first), ("p/some", some)]
+            .into_iter()
+            .filter_map(|(the, value)| Some((the, value?)))
+            .chain(most.into_iter().map(|value| ("p/most", value)));
+        for (the, value) in facts {
+            let fact = Fact {
+                the: the.parse()?,
+                of: format!("id:{at:05}").parse()?,
+                is: Value::UnsignedInt(value.into()),
+            };
+            written.push(Instruction::Assert(fact, Cardinality::Many));
+        }
+    }
+    let mut held = Changes::from_iter(written);
+    for rule in [
+        json!({
+            "deduce": head("kept/one"),
+            "when": [reading("p/first", "a")],
+            "unless": [{
+                "assert": { "with": {
+                    "any": { "the": "p/most", "cardinality": "many" },
+                    "same": { "the": "p/some", "cardinality": "many" }
+                } },
+                "where": { "this": var("x"), "any": { "?": {} }, "same": var("a") }
+            }]
+        }),
+        json!({
+            "deduce": head("kept/twice"),
+            "when": [reading("kept/one", "a"), reading("kept/one", "b")]
+        }),
+    ] {
+        serde_json::from_value::<DeduceDescriptor>(rule)?
+            .compile()?
+            .assert(&mut held);
+    }
+    let upstream = Upstream::new(vec![held], &[]).await?;
+    for (ahead, before) in [(false, 0), (true, 0)] {
+        let (branch, env) = upstream.replica(ahead).await?;
+        let asked = Premise::Assert(serde_json::from_value(reading("kept/twice", "a"))?);
+        let session = branch.query();
+        let query = PremiseQuery::new(vec![asked], ["x"])?;
+        let rows = session.select(query).perform(&env).try_vec();
+        let (rows, rounds) = env.rounds(Order::Together, rows).await;
+        assert_eq!(rows?.len(), kept, "ahead: {ahead}");
+        let trips = rounds.len();
+        println!("KEPT ahead {ahead} {trips}");
+        assert!(trips <= before, "ahead: {ahead}: {trips} for {before}");
+    }
+    Ok(())
 }

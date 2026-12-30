@@ -39,7 +39,7 @@ const READ: &str = "(concept :n/any :the z.n/any :as any)
     (assert (q:1 :k/any* 4)) (assert (q:2 :k/any* \"x\")) (assert (q:3 :k/any* 300))";
 
 /// The bodies a value is concluded of, that use it as well as read it.
-const BODIES: [&str; 17] = [
+const BODIES: [&str; 19] = [
     "(?p :n/any* ?n)",
     "(?p :n/any* ?m) (?m = ?n)",
     "(?m = ?n) (?p :n/any* ?m)",
@@ -50,6 +50,8 @@ const BODIES: [&str; 17] = [
     "(?p :n/any* ?n) (unless (?n = 4))",
     "(?p :n/any* ?n) (unless (?n > 4))",
     "(?p :n/any* ?n) (unless (_ :k/any* ?n))",
+    "(?p :n/any* ?n) (unless (?p :n/any* ?n :n/nat* 7))",
+    "(?p :n/any* ?n) (unless (?p :n/float* ?n :n/nat* _))",
     "(?p :n/any* {:x ?n})",
     "(?p :n/any* ?n) (?p :n/any* ?m) (?m > 4)",
     "(?p :n/nat* ?n)",
