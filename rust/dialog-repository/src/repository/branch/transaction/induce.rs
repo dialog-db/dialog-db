@@ -28,8 +28,10 @@
 //!    that leaves the view unchanged contributes nothing) and folds into
 //!    the commit.
 //! 4. The loop ends when a round produces no novelty and no
-//!    transients, or errors after [`MAX_ROUNDS`] rounds — the runaway
-//!    guard for self-feeding cascades.
+//!    transients. After [`MAX_ROUNDS`] rounds the rules that wake one
+//!    another round and round are set aside ([`loops`]): the runaway
+//!    guard for self-feeding cascades. A run without such rules goes on
+//!    to its end.
 //!
 //! A candidate is evaluated *seeded* (the round's rows bound into the
 //! premises that read them) or *in full*. A seed finds the matches a
@@ -141,6 +143,7 @@ use crate::{CommitError, Entry, RemoteSite, Report, Revision, Staged};
 use dormancy::Dormancy;
 use held::HeldClaims;
 use lag::{Arrivals, Install, Turn, arrivals, upgraded};
+use loops::{Late, Loops};
 use std::fmt::Display;
 use std::iter::{once, zip};
 use std::mem::take;
@@ -179,12 +182,12 @@ pub(crate) enum Induction {
     Settled(Changes, Vec<(Entity, String)>),
 }
 
-/// Round bound for the induction loop: a cascade still emitting
-/// transients or novelty after this many rounds does not diverge. The
-/// rules still deriving are set aside and the rounds run again without
-/// them; a rule the commit installs itself fails the commit instead (the
-/// posture SQL databases take with recursive trigger depth, for the
-/// writer who can act on it).
+/// How many rounds a run takes before it is looked into for a loop: rules that
+/// wake one another round and round, and so never settle ([`loops`]). They are
+/// set aside and the rounds run again without them; where the commit installs
+/// them itself it fails instead (the posture SQL databases take with recursive
+/// trigger depth, for the writer who can act on it). A run without a loop goes
+/// on past this, to its end.
 pub(crate) const MAX_ROUNDS: u32 = 16;
 
 /// What an induction reads beside the writes it reacts to.
@@ -640,7 +643,7 @@ where
     // copied up front.
     let mut first: Option<FirstRound> = None;
     let mut folded = Undo::default();
-    // Rules whose firings did not settle within `MAX_ROUNDS`: they fire
+    // Rules of a loop that did not settle within `MAX_ROUNDS`: they fire
     // no more in this commit, and each is reported once.
     let mut unsettled: BTreeSet<Entity> = BTreeSet::new();
     let mut unsettled_reasons: Vec<(Entity, String)> = Vec::new();
@@ -685,13 +688,11 @@ where
     let mut transient_overlay = transients;
 
     let mut round: u32 = 0;
-    // The rules whose firing derived something in the round that ran
-    // last: what the next round's stimulus came from.
-    let mut contributed: BTreeSet<Entity> = BTreeSet::new();
-    // The rules whose firing derived something in a round of the last
-    // half of the bound: what a cycle that does not settle is made of,
-    // whatever its period. Noted only once a run is that long.
-    let mut late: BTreeSet<Entity> = BTreeSet::new();
+    // The rounds after which the run is looked into for a loop.
+    let mut bound = MAX_ROUNDS;
+    // What each rule wrote in the rounds past half of `MAX_ROUNDS`, which
+    // tells the loops. Noted only once a run is that long.
+    let mut late = Late::default();
     // What the round before this one read, and how many of its staged
     // layers after the first two are writes that land: the state before
     // this round is it without that round's transients. `None` in the
@@ -873,7 +874,8 @@ where
                 break;
             };
             changes.undo(take(&mut folded));
-            late.clear();
+            late = Late::default();
+            bound = MAX_ROUNDS;
             every = start.every.clone();
             behind = start.behind.clone();
             previous = None;
@@ -887,17 +889,29 @@ where
             continue;
         }
         round += 1;
-        if round > MAX_ROUNDS || rerun {
+        // The rules that keep a long run going. One that has no loop in it, or
+        // none that goes on, ends by itself: it is looked into again once it
+        // is twice as long, by when a loop that begins late has gone round.
+        // Boxed, as few runs get that long.
+        let mut loops = Loops::default();
+        if round > bound && !rerun {
+            let overlay = OverlayTriggers::scan(changes);
+            loops = Box::pin(late.loops(&dispatch, &overlay, env)).await?;
+            if loops.writing.is_empty() {
+                bound *= 2;
+            }
+        }
+        if round > bound || rerun {
             // What a rule derives never fails the commit that fires it
             // (the rule may be one a peer wrote): a run that does not
-            // settle sets aside the rules that still derived in the last
-            // round, whole, and starts again without them, so what the
+            // settle sets aside the rules of its loop that still derived in
+            // the last round, whole, and starts again without them, so what the
             // other rules derive lands and nothing the set-aside rules
             // derived in any round does. Each start again sets aside at
             // least one more rule, so it ends. A rule this commit installs
             // itself is its writer's, and is refused instead.
             let Some(start) = &first else {
-                return Err(CommitError::InductionDivergence(MAX_ROUNDS));
+                return Err(CommitError::InductionDivergence(bound));
             };
             changes.undo(take(&mut folded));
             if !take(&mut rerun) {
@@ -905,10 +919,9 @@ where
                 // them that does not settle by itself is refused, where its
                 // author can act. One that still derives beside rules it does
                 // not install (a rule a peer wrote, ping-ponging with it) does
-                // not fail the commit for them: the others that derived in the
-                // last half of the rounds, the cycle's whatever its period, are
-                // set aside first, and the rounds run again. Only rules this
-                // commit installs left deriving fail it.
+                // not fail the commit for them: the others of the loop, whatever
+                // its period, are set aside first, and the rounds run again.
+                // Only rules this commit installs left deriving fail it.
                 //
                 // An upgrade's commit installs none in that sense: a rule it
                 // moves was the line's before it, whoever wrote it, and is set
@@ -918,28 +931,28 @@ where
                     true => BTreeSet::new(),
                     false => installed_rules(changes),
                 };
-                let mut unsettling: BTreeSet<Entity> = take(&mut contributed);
+                let mut unsettling = loops.writing;
                 if unsettling.iter().any(|rule| installing.contains(rule)) {
-                    unsettling.extend(take(&mut late));
+                    unsettling.extend(loops.all);
                     unsettling.retain(|rule| !installing.contains(rule));
                 }
-                late.clear();
                 if unsettling.is_empty() {
-                    return Err(CommitError::InductionDivergence(MAX_ROUNDS));
+                    return Err(CommitError::InductionDivergence(bound));
                 }
                 for rule in unsettling {
                     unsettled_reasons.push((
                         rule.clone(),
                         format!(
-                            "rule {rule}'s firings did not settle within {MAX_ROUNDS} rounds of \
-                         induction, and were set aside: it still derived in the last round"
+                            "rule {rule}'s firings did not settle within {bound} rounds of \
+                         induction, and were set aside: it is on a loop of rules, and still \
+                         derived in the last round"
                         ),
                     ));
                     unsettled.insert(rule);
                 }
             }
-            contributed.clear();
-            late.clear();
+            late = Late::default();
+            bound = MAX_ROUNDS;
             every = start.every.clone();
             behind = start.behind.clone();
             previous = None;
@@ -953,7 +966,7 @@ where
             round = 0;
             continue;
         }
-        contributed.clear();
+        late.turn();
 
         // The overlay's trigger slice: rules, markers, and support
         // edges staged in this transaction (including novelty from
@@ -1708,8 +1721,9 @@ where
                     acted.matches.extend(met);
                 }
                 aside.extend(reasons.into_iter().map(|reason| (entity.clone(), reason)));
-                if !derived.is_empty() || !emitted.is_empty() {
-                    contributed.insert(entity.clone());
+                let wrote = !derived.is_empty() || !emitted.is_empty();
+                if round > MAX_ROUNDS / 2 && wrote {
+                    late.note(&entity, &derived, &emitted, marks.then_some(round + 1));
                 }
                 if let Some(held) = layers
                     && !held.durable.is_empty()
@@ -1758,10 +1772,6 @@ where
                 aside.push((rule.clone(), reason));
                 outgrown.push(entry);
             }
-        }
-
-        if round > MAX_ROUNDS / 2 {
-            late.extend(contributed.iter().cloned());
         }
 
         // A round is one instant: its rules fire in no order the outcome
@@ -5067,6 +5077,9 @@ mod oracle {
 mod dormancy;
 pub(crate) mod held;
 mod lag;
+#[cfg(test)]
+mod loop_tests;
+mod loops;
 mod trigger;
 
 #[cfg(test)]
