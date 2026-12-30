@@ -2204,6 +2204,7 @@ fn plan_stage(
         false => split.rule.analysis().types.clone(),
     };
     let plan = Planner::with_types(premises, types)
+        .for_each_row()
         .plan_about(scope, Given::Fitting, false)
         .map_err(|error| EvaluationError::Planning {
             message: error.to_string(),
@@ -2295,6 +2296,7 @@ where
                     look_up(plan, of, rows, partials, env, descent).await?
                 }
                 Stage::Sibling(index) => light(held.join(partials, split, *index))?,
+                Stage::Held(by, rows) => join_held(by, rows, partials),
             };
             if partials.is_empty() {
                 break;
@@ -2360,6 +2362,20 @@ where
             partials = look_up(&plan, &of, &mut rows, partials, env, descent).await?;
             scope.absorb(&plan.binds);
             stages.settled.push(Stage::Lookup(plan, of, rows));
+        } else if let Some((lead, link, by)) = apart_and_link(split, &ready, &scope) {
+            let mut lead = vec![ready[lead].clone(), ready[link].clone()];
+            ready.retain(|it| !lead.contains(it));
+            base.extend(ready);
+            let plan = plan_stage(split, mem::take(&mut lead), &Environment::new())?;
+            let mut rows: HashMap<Entity, Vec<Match>> = HashMap::new();
+            for row in evaluate_stage(&plan, vec![Match::eager()], env, descent).await? {
+                if let Ok(Binding::Present(Value::Entity(entity))) = row.lookup(&by) {
+                    rows.entry(entity).or_default().push(row);
+                }
+            }
+            partials = join_held(&by, &rows, partials);
+            scope.absorb(&plan.binds);
+            stages.settled.push(Stage::Held(by, rows));
         } else if !ready.is_empty() {
             let plan = plan_stage(split, ready, &scope)?;
             partials = evaluate_stage(&plan, partials, env, descent).await?;
@@ -2395,6 +2411,66 @@ enum Stage {
     /// their rows by the entity.
     Lookup(Conjunction, Term<Any>, HashMap<Entity, Vec<Match>>),
     Sibling(usize),
+    /// What a read that holds nothing of the row finds, joined once with the
+    /// premise that ties it to the row, by the entity that ties them.
+    Held(Term<Any>, HashMap<Entity, Vec<Match>>),
+}
+
+/// The rows of `held` that go with each of `partials`.
+fn join_held(by: &Term<Any>, held: &HashMap<Entity, Vec<Match>>, partials: Vec<Match>) -> Vec<Match> {
+    let mut next = Vec::new();
+    for partial in partials {
+        let Ok(Binding::Present(Value::Entity(entity))) = partial.lookup(by) else {
+            continue;
+        };
+        let rows = held.get(&entity).into_iter().flatten();
+        next.extend(rows.filter_map(|row| partial.clone().combine(row)));
+    }
+    next
+}
+
+/// A read by a value written out that holds nothing of `scope`, the premise
+/// that ties it to `scope`, and the variable it is tied by.
+fn apart_and_link(split: &SplitRule, ready: &[Premise], scope: &Environment) -> Option<(usize, usize, Term<Any>)> {
+    if std::env::var("ZHELD").is_err() || crate::concept::query::ZB_OFF.load(std::sync::atomic::Ordering::SeqCst) {
+        return None;
+    }
+    let read = |premise: &Premise| matches!(premise, Premise::Assert(Proposition::Attribute(_) | Proposition::Concept(_)));
+    let named = |premise: &Premise| -> Vec<Term<Any>> {
+        let terms: Vec<Term<Any>> = match premise {
+            Premise::Assert(Proposition::Attribute(query)) => vec![query.of().clone().into(), query.is().clone()],
+            Premise::Assert(Proposition::Concept(query)) => query.terms.iter().map(|(_, term)| term.clone()).collect(),
+            _ => Vec::new(),
+        };
+        terms
+    };
+    let written = |premise: &Premise| named(premise).iter().any(|it| matches!(it, Term::Constant(_)));
+    let bound = |term: &Term<Any>| term.name().is_some_and(|name| scope.contains(name));
+    let same = |one: &Premise, other: &Premise| {
+        let relation = |it: &Premise| match it {
+            Premise::Assert(Proposition::Attribute(query)) => format!("{:?}", query.the().as_constant()),
+            Premise::Assert(Proposition::Concept(query)) => query.predicate.this().to_string(),
+            _ => String::new(),
+        };
+        let slots = |it: &Premise| -> Vec<String> {
+            named(it).iter().map(|term| match term {
+                Term::Constant(value) => format!("={value:?}"),
+                term => format!("{:?}", term.name()),
+            }).collect()
+        };
+        relation(one) == relation(other) && slots(one) == slots(other)
+    };
+    let plan = plan_stage(split, ready.to_vec(), scope).ok()?;
+    let first = plan.steps.first()?.as_premise();
+    let lead = ready.iter().position(|it| read(it) && same(it, &first))?;
+    if !written(&ready[lead]) || named(&ready[lead]).iter().any(bound) {
+        return None;
+    }
+    let holds = named(&ready[lead]);
+    let shares = |term: &Term<Any>| term.name().is_some_and(|name| holds.iter().any(|it| it.name() == Some(name)));
+    let link = ready.iter().enumerate().position(|(at, it)| at != lead && read(it) && named(it).iter().any(bound) && named(it).iter().any(shares))?;
+    let by = named(&ready[link]).into_iter().find(bound)?;
+    Some((lead, link, by))
 }
 
 /// The premises of `split` left to order once `stages` are settled: none,
@@ -2565,6 +2641,10 @@ async fn evaluate_counted<'a, Env>(
 where
     Env: crate::Scope<'a>,
 {
+    if std::env::var("ZPLAN").is_ok() {
+        println!("ZP stage of {} rows, off={}", partials.len(), crate::concept::query::ZB_OFF.load(std::sync::atomic::Ordering::SeqCst));
+        for step in &plan.steps { println!("ZP    {}", step.as_premise()); }
+    }
     let mut next = Vec::new();
     for partial in partials {
         let held = partial.is_bounded().then(|| partial.weight());
@@ -5006,6 +5086,80 @@ mod tests {
         );
         let premises = vec![pair("this", "p"), link, pair("q", "ancestor")];
         DeductiveRule::new(concept.clone(), premises).expect("the rule compiles")
+    }
+
+    /// What a recursion reads grows with the things there are and not with
+    /// their square, where its rule names a value that many of them have, and
+    /// whichever end of the link the value is of. That value says nothing of
+    /// the row a round is at, so begun with it each row went through all
+    /// that have it (#2630).
+    #[dialog_common::test]
+    async fn it_reads_no_relation_whole_for_each_row_of_a_round() -> anyhow::Result<()> {
+        for known in ["this", "p"] {
+            let mut read = Vec::new();
+            for families in [16, 32] {
+                let (operator, profile) = test_session_with_peer().await;
+                let repo = test_repo(&operator, &profile).await;
+                let branch = repo.branch("main").open().perform(&operator).await?;
+                let person = |family: usize, at: usize| -> Entity {
+                    format!("id:{family}-{at}").parse().expect("an entity")
+                };
+                let mut seed = branch.transaction();
+                for family in 0..families {
+                    for at in 0..3 {
+                        let kind = "known".to_string();
+                        seed = seed.assert(the!("family/kind").of(person(family, at)).is(kind));
+                    }
+                    for at in 1..3 {
+                        let parent = person(family, at - 1);
+                        seed = seed.assert(the!("family/parent").of(person(family, at)).is(parent));
+                    }
+                }
+                seed.commit().publish().perform(&operator).await?;
+
+                let concept = ancestor_concept();
+                let mut registry = RuleRegistry::new();
+                let mut rules = ancestor_rules(&concept);
+                rules.pop().expect("the step, written here with the kind");
+                let mut terms = Parameters::new();
+                terms.insert("this".to_string(), Term::<Any>::var("p"));
+                terms.insert("ancestor".to_string(), Term::<Any>::var("ancestor"));
+                let premises = vec![
+                    reading(
+                        the!("family/parent"),
+                        Term::<Entity>::var("this"),
+                        Term::var("p"),
+                        Some(Cardinality::Many),
+                    ),
+                    reading(
+                        the!("family/kind"),
+                        Term::<Entity>::var(known),
+                        Term::constant("known".to_string()),
+                        Some(Cardinality::Many),
+                    ),
+                    Premise::Assert(Proposition::Concept(ConceptQuery {
+                        terms,
+                        predicate: concept.clone(),
+                    })),
+                ];
+                rules.push(DeductiveRule::new(concept.clone(), premises)?);
+                for rule in rules {
+                    registry.register(rule)?;
+                }
+                let source = TestEnv::new(&branch, &operator, registry);
+                let pairs = ancestor_pairs(&source, query_terms()).await?;
+                assert_eq!(pairs.len(), families * 3, "each pair of a chain of three");
+                read.push((source.selects(), source.streamed()));
+            }
+            let [few, twice] = read[..] else {
+                anyhow::bail!("two sizes: {read:?}");
+            };
+            assert!(
+                twice.0 <= 2 * few.0 && twice.1 <= 2 * few.1,
+                "selects and facts by {known}: {read:?}"
+            );
+        }
+        Ok(())
     }
 
     /// How many held rows one link more and one link fewer read, and how many
