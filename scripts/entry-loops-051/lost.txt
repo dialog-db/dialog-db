@@ -1,0 +1,30 @@
+# a row that a rule derived on 0.5.1 is gone on 0.6, and is there when written today (the programs of #2618)
+304
+458
+604
+653
+899
+1316
+1465
+1535
+1706
+1741
+1861
+1984
+2035
+2164
+2282
+# gone however they are written
+103
+398
+592
+853
+949
+1160
+1198
+1562
+1790
+1909
+2183
+2239
+2677
