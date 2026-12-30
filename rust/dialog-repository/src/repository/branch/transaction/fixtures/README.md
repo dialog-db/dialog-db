@@ -645,6 +645,18 @@ of each (`answers`). It was captured on a checkout of `v0.5.0`, by a test
 that installs each case's rules on a branch, commits its facts and reads
 both back.
 
+# Fixtures of rules over the entries of a collection
+
+`v0.5.1-collections.json` is what 0.5.1 (`fae15ac10`) stores for rules that
+read or write the entries of a collection, and what it answered from them. For
+a dictionary and a sequence, each of one value and of many, there are five
+cases, by where the rule names the collection: a premise, the head of a
+deduction, an `unless`, the trigger of an effect, and what an effect writes. A
+case holds the rule as it was written (`rule`), its `dialog.rule/` facts
+(`installed`), the facts committed after it, one a commit (`facts`), what the
+rule writes (`writes`) and the rows of that (`answers`). It was captured on a
+checkout of `v0.5.1`, by a test that commits both and reads the rows back.
+
 # Fixtures of rules whose head names a layer
 
 `v0.5.0-layer-heads.json` is what 0.5.0 (`875cc7f15`) stores for eight

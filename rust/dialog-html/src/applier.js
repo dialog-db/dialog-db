@@ -16,6 +16,11 @@ export const VERSION = 5;
 // The namespace of an element a stream says is SVG's.
 const SVG = "http://www.w3.org/2000/svg";
 
+// Set on a control that holds text whose event may not have been saved, for a
+// page to style: until the host says the control holds that text, or the
+// person sends it again.
+const UNSAVED = "data-unsaved";
+
 /**
  * What one read takes off an event, as a `Datum`. A number that is not
  * finite (`NaN`, `Infinity`) is `Unreadable`: JSON has no spelling of it,
@@ -67,16 +72,25 @@ function focused(element) {
 }
 
 /**
- * An applier of ops to `root`, calling `fire` with `{binding, data}` when
- * a bound event fires. The binding's number is of the stream applied then:
- * a `fire` that sends it later says which stream that was, as `connect` does.
+ * An applier of ops to `root`, calling `fire` with `{binding, data, command}`
+ * when a bound event fires. The binding's number is of the stream applied
+ * then: a `fire` that sends it later says which stream that was, as `connect`
+ * does. A host of another stream knows it by `command`, what it posts. It is
+ * also told whether the event says anything the person entered, a text or a
+ * tick: one that doesn't may do another thing the second time.
+ *
+ * `fire` gives back what settles once the event's answer was applied. Until
+ * then its control keeps what it holds, over a stream that starts again too:
+ * the event may still be sent. Where it settles with `false`, the event may
+ * not have been done: a tick or a choice is put back, and typed text stays,
+ * its control marked `data-unsaved`.
  *
  * A stream that starts over, as a host's does once it was restarted, keeps
- * the page where its first ops draw what already stands there, of the same
- * rows: what someone is typing, their selection and focus, and what an element
- * holds of its own. Where anything differs the page is drawn anew. Two rows
- * may be drawn alike, so the markup alone never tells: what was typed for one
- * would end up in another.
+ * each node its first ops draw again, in the same row and posting the same:
+ * what someone is typing, their selection and focus, and what an element holds
+ * of its own. What differs in it is set, as a `Set` would, and only what has
+ * no node there is made. Two rows may be drawn alike, so the markup alone never
+ * tells: what was typed for one would end up in another.
  */
 export function mount(root, fire) {
   // What stands on the page, each node with what the host last said it is.
@@ -103,6 +117,8 @@ export function mount(root, fire) {
   // answered and still not be known to have done anything: the request
   // failed, or the host stopped before it kept what it did.
   const unseen = new Map();
+  // Which stream it is applying, counted: an event is of the one it fired in.
+  let stream = 0;
 
   /** What a control holds now, as an answering Set compares it. */
   function held(element) {
@@ -128,23 +144,35 @@ export function mount(root, fire) {
         // A binding that posts nothing only prevents or stops the event.
         if (!binding.posts) return;
         const { target } = event;
-        const entry = { sent: held(element), target, had: held(target) };
+        for (const control of [target, element]) mark(control, false);
+        const entry = { sent: held(element), target, had: held(target), stream };
         answering.set(element, [...(answering.get(element) || []), entry]);
         const answered = fire({
           binding: binding.binding,
           data: binding.reads.map((each) => datum(read(event, each))),
-        });
+          command: binding.command,
+        }, binding.reads.some((each) => typeof each === "object"));
         entry.waits = !!answered && typeof answered.then === "function";
         // The page's `fire` gives back what settles once the event's
         // answer was applied; one that gives back nothing is answered at
         // once, by the ops that follow in this turn or none.
-        const done = () => {
+        const done = (known) => {
           // Told anew since, it is what the host says by now.
           if (!forget(element, entry)) return;
-          unseen.set(target, entry.had);
-          unseen.set(element, entry.sent);
+          const controls = [[target, entry.had], [element, entry.sent]];
+          if (known === false) {
+            refuse(controls, true);
+          } else if (entry.stream === stream) {
+            // A Set was the answer, and said what the control holds.
+            if (entry.applied) return;
+            for (const [control, then] of controls) unseen.set(control, then);
+          } else {
+            // The answer came with another stream, which may have drawn what
+            // the control holds and not known of the event.
+            refuse(controls);
+          }
         };
-        Promise.resolve(answered).then(done, done);
+        Promise.resolve(answered).then(done, () => done(false));
       };
       element.addEventListener(binding.kind, listener);
       return [binding.kind, listener];
@@ -152,11 +180,45 @@ export function mount(root, fire) {
     listeners.set(id, bound);
   }
 
-  function attributes(element, given) {
+  /** What the host last said a text control holds. */
+  function says(control) {
+    return control.hasAttribute("value") ? control.getAttribute("value") : control.defaultValue;
+  }
+
+  /** Whether a person types text into `control`. */
+  function typed(control) {
+    if (control.tagName === "TEXTAREA") return true;
+    return control.tagName === "INPUT" && !["checkbox", "radio"].includes(control.type);
+  }
+
+  /** Mark `control` as holding text that may not have been saved, or not. */
+  function mark(control, unsaved) {
+    if (unsaved) control.setAttribute(UNSAVED, "");
+    else if (control.hasAttribute && control.hasAttribute(UNSAVED)) control.removeAttribute(UNSAVED);
+  }
+
+  /**
+   * Whether an event of `control`, or fired on it, waits for its answer: until
+   * then it keeps what it holds. An option is part of its select.
+   */
+  function awaited(control) {
+    const held = control.tagName === "OPTION" ? control.closest("select") : control;
+    if (answering.has(held)) return true;
+    return [...answering.values()].some((sent) => sent.some(({ target }) => target === held));
+  }
+
+  /** Give `element` its attributes, and what it holds with them unless `kept`. */
+  function attributes(element, given, kept = false) {
+    write(element, given, kept);
+    if (element.hasAttribute(UNSAVED) && element.value === says(element)) mark(element, false);
+  }
+
+  function write(element, given, kept) {
     for (const [name, value] of given) {
       if (value === null) element.removeAttribute(name);
       else element.setAttribute(name, value);
     }
+    if (kept) return;
     const [entry, ...later] = answering.get(element) || [];
     const last = !!entry && !entry.applied && later.length === 0;
     if (entry) {
@@ -165,11 +227,12 @@ export function mount(root, fire) {
     }
     const unchanged =
       last && entry.sent.value === element.value && entry.sent.checked === element.checked;
-    if (!unchanged && focused(element)) return;
+    // Text being typed, or that may not have been saved, is the person's.
+    if (!unchanged && (focused(element) || element.hasAttribute(UNSAVED))) return;
     const tag = element.tagName;
     const has = (name) => given.some(([held, value]) => held === name && value !== null);
     const value = given.find(([held]) => held === "value");
-    if ((tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") && value) {
+    if ((typed(element) || tag === "SELECT") && value) {
       element.value = value[1] === null ? "" : value[1];
     }
     if (tag === "INPUT" && given.some(([held]) => held === "checked")) {
@@ -186,31 +249,117 @@ export function mount(root, fire) {
   }
 
   /**
-   * The node standing for each new one, where what `staged` holds is what
-   * the page already shows, of the same rows, and none where anything
-   * differs. A page holds more than the host said (what was typed, what an
-   * element drew inside itself), so what was said is compared, and with it
-   * what each event posts: a view written again may draw the same for another
-   * command. What stands directly under the root is a row's: one that doesn't
-   * say which is told from no other, as is an event that doesn't say what it
-   * posts.
+   * Put what `staged` drew on the page: for each node the one that stands there,
+   * where it is of the same row, makes the same element and its events post the
+   * same, and the new one otherwise. The markup alone doesn't tell, since a view
+   * written again may draw the same for another command. What stands directly
+   * under the root is a row's: one that doesn't say which is told from no other,
+   * as is an event that doesn't say what it posts.
    */
-  function standing(before) {
+  function merge(before) {
     const ids = (map) => new Map([...map].map(([id, node]) => [node, id]));
     const [old, now] = [ids(before.nodes), ids(nodes)];
-    const pairs = new Map();
-    const same = (left, right) => {
-      const [olds, news] = [children(left, old), children(right, now)];
-      return olds.length === news.length && olds.every((node, at) => {
-        const [was, is] = [old.get(node), now.get(news[at])];
-        pairs.set(is, node);
-        const [said, says] = [before.told.get(was), told.get(is)];
-        if (said.row !== says.row || (left === root && !says.row)) return false;
-        if (says.events.some(({ posts, command }) => posts && !command)) return false;
-        return said.said === says.said && same(node, news[at]);
-      });
+    const ours = (node) => old.has(node) || now.has(node);
+    const kept = (was, is) => {
+      const [said, says] = [before.told.get(old.get(was)), told.get(now.get(is))];
+      const unsaid = says.events.some(({ posts, command }) => posts && !command);
+      return !unsaid && said.kind === says.kind;
     };
-    return same(root, staged) ? pairs : undefined;
+    const under = (left, right) => {
+      const [olds, news] = [children(left, old), children(right, now)];
+      const row = (map, all, node) => all.get(map.get(node)).row;
+      const rows = new Map();
+      for (const node of olds) {
+        const of = row(old, before.told, node);
+        if (of) rows.set(of, node);
+      }
+      // A row's own nodes stand as its markup writes them: by their place,
+      // where there are as many.
+      const own = olds.filter((node) => !row(old, before.told, node));
+      const drawn = news.filter((node) => !row(now, told, node));
+      const alike = left !== root && own.length === drawn.length;
+      const stands = news.map((node) => {
+        const of = row(now, told, node);
+        const was = of ? rows.get(of) : alike ? own[drawn.indexOf(node)] : undefined;
+        if (!was || !kept(was, node)) return node;
+        const id = now.get(node);
+        const [said, says] = [before.told.get(old.get(was)), told.get(id)];
+        nodes.set(id, was);
+        if (said.said !== says.said) {
+          if (says.given) attributes(was, says.given, awaited(was));
+          else was.textContent = says.text;
+        }
+        bind(id, was, says.events);
+        if (says.given && was.tagName === "SELECT") options(was, () => under(was, node));
+        else if (says.given) under(was, node);
+        return was;
+      });
+      for (const node of olds) if (!stands.includes(node)) node.remove();
+      order(left, stands, new Set(olds), ours);
+    };
+    under(root, staged);
+  }
+
+  /**
+   * `stands` under `parent` in this order, among nodes that aren't `ours`. A
+   * node that is moved loses its focus, so the one that has it stays, and the
+   * others go around it. Those of `there` are under `parent` already: that isn't
+   * asked of `parentNode`, since a page may mount on something that stands for
+   * its root.
+   */
+  function order(parent, stands, there, ours) {
+    const beside = (node, step) => {
+      let at = node[step];
+      while (at && !ours(at)) at = at[step];
+      return at;
+    };
+    const focus = stands.findIndex((node) => there.has(node) && focused(node));
+    const pivot = focus < 0 ? stands.length - 1 : focus;
+    if (stands.length > 0 && !there.has(stands[pivot])) parent.insertBefore(stands[pivot], null);
+    for (let at = pivot - 1; at >= 0; at -= 1) {
+      const [node, next] = [stands[at], stands[at + 1]];
+      if (!there.has(node) || beside(node, "nextSibling") !== next) parent.insertBefore(node, next);
+    }
+    for (let at = pivot + 1; at < stands.length; at += 1) {
+      const [node, last] = [stands[at], stands[at - 1]];
+      if (!there.has(node) || beside(node, "previousSibling") !== last) {
+        parent.insertBefore(node, last.nextSibling);
+      }
+    }
+  }
+
+  /**
+   * Have `drawn` draw the options of `select`. Its choice is of an option that
+   * may be made anew, or say another thing in its place, so it is made again of
+   * the one that says the same, where the person is making it, its event waits,
+   * or the host says none. Otherwise, or where no option says that any more, the
+   * select shows what the host says.
+   */
+  function options(select, drawn) {
+    const before = [...select.options].map((option) => [option, option.value]);
+    const chose = [...select.selectedOptions].map((option) => option.value);
+    drawn();
+    const all = [...select.options];
+    const same = ([was, value], at) => all[at] === was && all[at].value === value;
+    if (all.length === before.length && before.every(same)) return;
+    const said = select.hasAttribute("value") || all.some((option) => option.defaultSelected);
+    const theirs = focused(select) || awaited(select) || !said;
+    if (theirs && chose.every((value) => all.some((option) => option.value === value))) {
+      for (const option of all) option.selected = chose.includes(option.value);
+    } else {
+      unchosen(select);
+    }
+  }
+
+  /** Have `select` show what the host says. */
+  function unchosen(select) {
+    for (const option of select.options) option.selected = option.defaultSelected;
+    if (select.hasAttribute("value")) select.value = select.getAttribute("value");
+  }
+
+  /** Give a select its value again, once its options are there to take it. */
+  function chosen(select) {
+    if (select.hasAttribute("value") && !focused(select) && !awaited(select)) select.value = select.getAttribute("value");
   }
 
   /** Take off every listener of the stream `before`. */
@@ -223,72 +372,73 @@ export function mount(root, fire) {
 
   /** Show what a stream that started over drew. */
   function show(before) {
-    const kept = standing(before);
     // Numbers start again with the stream: an element of the one before that
     // still hears an event would send another binding's.
     hush(before);
-    if (kept) {
-      const drawn = new Map([...kept].map(([id, node]) => [node, nodes.get(id)]));
-      for (const [id, node] of kept) {
-        nodes.set(id, node);
-        bind(id, node, told.get(id).events);
-      }
-      refuse(drawn);
-    } else {
-      root.replaceChildren();
-      for (const node of [...staged.childNodes]) root.insertBefore(node, null);
-    }
-    answering.clear();
-    unseen.clear();
+    merge(before);
     staged = null;
+    stream += 1;
+    // What nobody waits for any more is as this stream says. An event still
+    // waited for is judged once it is answered.
+    const past = [...unseen];
+    for (const [element, entries] of [...answering]) {
+      for (const entry of entries.filter(({ waits }) => !waits)) {
+        forget(element, entry);
+        past.push([entry.target, entry.had], [element, entry.sent]);
+      }
+    }
+    unseen.clear();
+    refuse(past);
   }
 
   /**
-   * An event of the stream before that wasn't answered never will be: the
-   * host refuses it. One that was answered may have come to nothing. Where the
-   * page is kept, the control of each is given what the one just `drawn` for
-   * it holds, so no tick or text looks saved that is not. What was typed after
-   * the event is the person's, and stays.
+   * Give each control of `sent` what the host says it holds, so no tick or
+   * text looks saved that is not. What was typed since, so that the control no
+   * longer holds what it did `then`, is the person's, and stays; so does what
+   * waits to be sent. Text that `may` not have been saved stays, marked.
    */
-  function refuse(drawn) {
-    const entries = [...answering.values()].flat();
-    const fired = [...answering].flatMap(([element, sent]) => sent.map((each) => [element, each.sent]));
-    const within = entries.map(({ target, had }) => [target, had]);
-    for (const [control, then] of [...unseen, ...within, ...fired]) {
+  function refuse(sent, may = false) {
+    for (const [control, then] of sent) {
       const now = held(control);
       if (then.value !== now.value || then.checked !== now.checked) continue;
-      for (const [each, fresh] of group(control, drawn)) {
+      if (awaited(control)) continue;
+      if (typed(control) && (may || control.hasAttribute(UNSAVED))) {
+        mark(control, control.value !== says(control));
+        continue;
+      }
+      for (const each of group(control)) {
         if (each.tagName === "SELECT") {
-          [...each.options].forEach((option, at) => {
-            const is = fresh.options[at];
-            if (is) option.selected = is.selected;
-          });
+          unchosen(each);
         } else if (each.tagName === "INPUT" || each.tagName === "TEXTAREA") {
-          each.value = fresh.value;
-          if (each.tagName === "INPUT") each.checked = fresh.checked;
+          if (typed(each)) each.value = says(each);
+          if (each.tagName === "INPUT") each.checked = each.defaultChecked;
         }
       }
     }
   }
 
   /**
-   * `control` with the one `drawn` for it, and of a radio each of its group: a
-   * choice of one took back another's.
+   * `control`, and of a radio each of its group: a choice of one took back
+   * another's.
    */
-  function group(control, drawn) {
-    const alike = (each) => each === control || (
-      control.type === "radio" && control.name !== "" && each.type === "radio" &&
-      each.name === control.name && each.form === control.form
-    );
-    return [...drawn].filter(([each]) => alike(each));
+  function group(control) {
+    if (control.type !== "radio" || control.name === "") return [control];
+    return [...nodes.values()].filter((each) => (
+      each.type === "radio" && each.name === control.name && each.form === control.form
+    ));
   }
 
   /** What the host says `node` is, apart from the numbers of its events. */
   function saying(node) {
-    if ("Text" in node) return { said: JSON.stringify(node.Text), events: [] };
+    if ("Text" in node) return { said: node.Text, kind: "", text: node.Text, events: [] };
     const { tag, namespace, attributes: given, events } = node.Element;
     const heard = events.map((event) => ({ ...event, binding: null }));
-    return { said: JSON.stringify([tag, namespace, given, heard]), events };
+    // What a field is, beside what it holds: of another one it is another
+    // field, and nothing typed in the first is the second's.
+    const names = given.map(([name, value]) =>
+      ["id", "name", "type"].includes(name) ? [name, value] : [name]);
+    const kind = JSON.stringify([tag, namespace, names, heard]);
+    return { said: JSON.stringify(given), kind, given, events };
   }
 
   function create(id, node, row) {
@@ -336,9 +486,7 @@ export function mount(root, fire) {
     // there to take it: each option placed under it, or under one of its
     // groups, takes it again.
     const select = under.tagName === "SELECT" ? under : under.closest && under.closest("select");
-    if (select && select.hasAttribute("value") && !focused(select)) {
-      select.value = select.getAttribute("value");
-    }
+    if (select) chosen(select);
   }
 
   function remove(id, dropped) {
@@ -429,6 +577,8 @@ export function connect(root, transport, said) {
   let nonce = "0";
   let after = 0;
   let queue = Promise.resolve();
+  // What each event posts whose answer was lost, until the page hears again.
+  const lost = new Set();
 
   function take(since) {
     // Ops that start the stream again put the page back; others only where
@@ -456,6 +606,7 @@ export function connect(root, transport, said) {
       throw error;
     }
     after += since.ops.length;
+    lost.clear();
   }
 
   function answer(response) {
@@ -465,24 +616,72 @@ export function connect(root, transport, said) {
       take(response.json.since);
       return;
     }
-    if (response.status < 200 || response.status >= 300) {
-      said(String(response.json));
-      return;
-    }
+    if (response.status < 200 || response.status >= 300) throw new Error(String(response.json));
     take(response.json);
   }
 
   /** `task` once every request before it is answered. */
   function serial(task) {
-    const run = queue.then(task);
-    queue = run.catch((error) => said(String(error)));
-    return queue;
+    const run = queue.then(task).catch((error) => said(error.message || String(error)));
+    queue = run.then(() => {});
+    return run;
   }
 
-  function post(path, body) {
+  // What waits for the requests before it, each with what sends it.
+  const waiting = new Set();
+
+  /**
+   * Settles with `false` where what was sent may not have been done.
+   *
+   * `again` is what an event posts that says nothing the person entered, as
+   * `move up` does: done twice, it is another thing. Where its answer was lost
+   * it may have been done, and the page doesn't show it, so whoever does it
+   * again hasn't seen it. That one is sent without what it posts: another
+   * stream refuses it, and the page is told how things are.
+   */
+  function post(path, body, again) {
+    // What was said of an earlier request stands until someone does
+    // something more, not until one that already waited is sent.
+    said("");
+    const sending = async (leaving) => {
+      let sent = { ...body, ...leaving };
+      if (again && lost.has(again)) {
+        const { command, ...fired } = body.fired;
+        sent = { ...sent, fired };
+      }
+      let response;
+      try {
+        response = await transport(path, { nonce, after, ...sent });
+      } finally {
+        const heard = response && (response.status < 300 || response.status === 409);
+        if (again && !heard) lost.add(again);
+      }
+      return response;
+    };
+    const request = {
+      send(leaving) {
+        waiting.delete(request);
+        request.sent = request.sent || sending(leaving);
+        return request.sent;
+      },
+    };
+    waiting.add(request);
     return serial(async () => {
-      said("");
-      answer(await transport(path, { nonce, after, ...body }));
+      try {
+        answer(await request.send());
+      } catch (error) {
+        said(`This may not have been saved. ${error.message || error}`);
+        return false;
+      }
+    });
+  }
+
+  // A page that goes can't wait for an answer: what waits is sent now, and
+  // says so, since the page may be behind by what it sent before.
+  const view = root.ownerDocument && root.ownerDocument.defaultView;
+  if (view) {
+    view.addEventListener("pagehide", () => {
+      for (const request of [...waiting]) request.send({ leaving: true }).catch(() => {});
     });
   }
 
@@ -493,6 +692,7 @@ export function connect(root, transport, said) {
   // An event is of the stream it was fired under, and may wait here while
   // another one starts, in which its binding's number is another binding's.
   // It is sent under its own nonce, so the host refuses it then.
-  const page = mount(root, (fired) => post("/fired", { nonce, fired }));
+  const page = mount(root, (fired, entered) =>
+    post("/fired", { nonce, fired }, entered ? undefined : fired.command));
   return { post, poll, settled: () => queue, at: () => ({ nonce, after }) };
 }

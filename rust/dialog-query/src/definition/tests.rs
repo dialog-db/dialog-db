@@ -862,6 +862,57 @@ fn it_shows_what_it_refused_and_no_more_than_a_line_of_it() {
     assert!(refused.len() < 1_000, "{} bytes", refused.len());
 }
 
+/// The type of a record says its members, each of a type or of any, one that
+/// may be missing in an `option`, and reads back as it is written.
+#[dialog_common::test]
+fn it_reads_and_writes_the_type_of_a_record() {
+    let text = || TypeWord::new(ValueType::String).map(Kind::Type);
+    let member = |key: &str, kind, optional| RecordMember {
+        key: Value::String(key.into()),
+        kind,
+        optional,
+    };
+    let inner = Kind::Record(vec![member("a", None, false)]);
+    let members = vec![
+        member("x", text(), false),
+        member("y", text(), true),
+        member("z", Some(inner), false),
+    ];
+    let types = "{:z {:a any} :y (option text) :x text}";
+    for (is, term) in [
+        (
+            format!("({types} ?1)"),
+            Term::Variable {
+                name: "1".into(),
+                kind: Some(Kind::Record(members.clone())),
+            },
+        ),
+        (
+            format!("({types} _)"),
+            Term::Blank {
+                kind: Some(Kind::Record(members.clone())),
+            },
+        ),
+    ] {
+        let written = reading(&is);
+        assert_eq!(read_back(&written), Shape::Term(term), "{is}");
+        let definition = Definition::read(&written).expect("a definition");
+        assert_eq!(definition.write(), Ok(written), "{is}");
+    }
+    for is in [
+        "({} ?1)",
+        "({:x 1} ?1)",
+        "({:x ?2} ?1)",
+        "({:x text ... _} ?1)",
+    ] {
+        let refused = Definition::read(&reading(is));
+        assert!(
+            matches!(&refused, Err(ReadError::Expected { .. })),
+            "{is}: {refused:?}"
+        );
+    }
+}
+
 /// One definition has one value: what says it in another way is refused where
 /// it stands.
 #[dialog_common::test]

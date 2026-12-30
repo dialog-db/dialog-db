@@ -1711,15 +1711,11 @@ async fn it_withdraws_the_indexes_a_sibling_body_kept_once_a_commit_retracts_it_
     Ok(())
 }
 
-/// A known limit, pinned as it is. `main` stored the rule reading `c` in
-/// `channel:` under another entity than its identity here, and only its
-/// body arrived, without the indexes stored beside it (a sync cut short).
-/// Retracting the rule on this release before `migrate` runs finds
-/// no body: a retraction looks for an earlier body under the rule's
-/// entity and under each entity indexed as concluding what it concludes,
-/// and this one is indexed nowhere. The body stays, and the upgrade
-/// installs the retracted rule again under its identity, with every
-/// index. Running `migrate` before retracting avoids it.
+/// `main` stored the rule reading `c` in `channel:` under another entity than
+/// its identity here, and only its body arrived, without the indexes stored
+/// beside it (a sync cut short). Retracting the rule on this release before
+/// `migrate` runs finds the body by what it is, and nothing is left for
+/// the upgrade to install again.
 async fn body_without_indexes_scenario<S: PeerSpace>(
     session: &Peer<S, Session>,
     peer: &Peer<S>,
@@ -1744,26 +1740,24 @@ async fn body_without_indexes_scenario<S: PeerSpace>(
     let branch = repo.branch("main").load().perform(session).await?;
     assert_eq!(
         sources(&repo, session, &elsewhere).await?,
-        vec![Value::Bytes(rule.encode())],
-        "the body indexed nowhere is not found, and stays"
+        Vec::<Value>::new(),
+        "the body indexed nowhere is found, and goes"
     );
     let upgraded = branch.migrate().perform(session).await?.rules;
-    assert_eq!(
-        upgraded.reinstalled,
-        vec![(elsewhere.clone(), rule.this())],
-        "the upgrade installs the retracted rule again: {upgraded:?}"
+    assert!(
+        upgraded.reinstalled.is_empty(),
+        "the upgrade leaves the retracted rule out: {upgraded:?}"
     );
     let branch = repo.branch("main").load().perform(session).await?;
-    assert_eq!(
-        rule_facts(&branch, session, &rule.this()).await?,
-        rule.installed(&repo, session).await?,
-        "installed as an install writes it, with every index"
+    assert!(
+        rule_facts(&branch, session, &rule.this()).await?.is_empty(),
+        "nothing of the rule is left"
     );
     Ok(())
 }
 
 #[dialog_common::test]
-async fn it_installs_again_a_moved_rule_retracted_before_its_indexes_arrive_on_a_volatile_branch()
+async fn it_withdraws_a_moved_rule_retracted_before_its_indexes_arrive_on_a_volatile_branch()
 -> Result<()> {
     for inductive in [false, true] {
         let (session, peer) = test_session_with_peer().await;
@@ -1773,11 +1767,11 @@ async fn it_installs_again_a_moved_rule_retracted_before_its_indexes_arrive_on_a
 }
 
 /// Native only: the filesystem provider is the native one. The web run
-/// of `it_installs_again_a_moved_rule_retracted_before_its_indexes_arrive_on_a_volatile_branch`
+/// of `it_withdraws_a_moved_rule_retracted_before_its_indexes_arrive_on_a_volatile_branch`
 /// pins the same scenario there.
 #[cfg(not(target_arch = "wasm32"))]
 #[dialog_common::test]
-async fn it_installs_again_a_moved_rule_retracted_before_its_indexes_arrive_on_a_filesystem_branch()
+async fn it_withdraws_a_moved_rule_retracted_before_its_indexes_arrive_on_a_filesystem_branch()
 -> Result<()> {
     for inductive in [false, true] {
         let root = tempfile::tempdir()?;
