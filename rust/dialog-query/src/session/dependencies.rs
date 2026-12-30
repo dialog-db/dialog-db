@@ -4204,6 +4204,8 @@ mod tests {
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn it_analyses_a_long_rule_of_equated_keys_in_little_time() {
+        use dialog_common::time::Instant;
+
         let list = serde_json::json!({
             "with": { "is": { "the": { "domain": "app.list", "keyed": "dictionary" }, "as": "text:" } }
         });
@@ -4225,7 +4227,7 @@ mod tests {
                 .map(|_| {
                     let mut registry = RuleRegistry::new();
                     registry.register(rule.clone()).expect("registered");
-                    let start = dialog_common::time::Instant::now();
+                    let start = Instant::now();
                     registry.analysis().expect("analysed");
                     start.elapsed()
                 })
