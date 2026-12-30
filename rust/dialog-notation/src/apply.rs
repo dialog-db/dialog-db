@@ -607,7 +607,7 @@ async fn staged<T: Stage + Read<E>, E: Reader>(
         })
         .collect();
     claims.sort_by_key(|(at, _)| *at);
-    let standing = crate::names::standing(checked, &transaction, env).await;
+    let standing = crate::names::standing(checked, owed, &transaction, env).await;
     let mut claims = claims.into_iter().peekable();
     // The claims up to a form are stored before what the form comes to, so
     // one retracted and then claimed again stands.
@@ -933,10 +933,12 @@ fn is_newer(entity: &Entity, claim: &dialog_query::Claim) -> bool {
 fn is_rule(entity: &Entity, claim: &dialog_query::Claim) -> bool {
     match &claim.is {
         Value::Bytes(body) => {
+            // One of an earlier release, under the name it had there or the one
+            // it has now.
             let deduces = dialog_query::DeductiveRule::decode(body);
             let writes = dialog_query::InductiveRule::decode(body);
-            deduces.is_ok_and(|rule| rule.earlier_identity() == *entity)
-                || writes.is_ok_and(|rule| rule.earlier_identity() == *entity)
+            deduces.is_ok_and(|rule| [rule.this(), rule.earlier_identity()].contains(entity))
+                || writes.is_ok_and(|rule| [rule.this(), rule.earlier_identity()].contains(entity))
         }
         body => {
             dialog_query::DeductiveRule::restore(body).is_ok_and(|rule| rule.this() == *entity)

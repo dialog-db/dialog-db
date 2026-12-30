@@ -121,10 +121,12 @@ fn another(other: Other, n: u8) -> Result<Value> {
                 FORMAT + 1,
             )]))?)
         }
-        // A later version says what this one does not, and is read after a
-        // definition of this one, which has `:when` where it has `:later`.
+        // A later version says more parts than this one has, so it is read
+        // after a definition of this one.
         Other::Newer => {
-            let value = format!("(induce {{:version \"2\" :later {n}}} :later/v{n})");
+            let more = ('a'..='z').take(n.into());
+            let more: String = more.map(|at| format!(" :later-part-{at} {n}")).collect();
+            let value = format!("(induce {{:version \"2\" :later-version {n}{more}}} :later/v{n})");
             definition::text::value(&value)
         }
     })

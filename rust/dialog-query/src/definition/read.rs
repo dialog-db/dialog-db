@@ -1,5 +1,6 @@
 //! A value to a [`Definition`].
 
+use super::named::KEY as VERSION_KEY;
 use super::settle::names_a_variable;
 use super::word::{self, word};
 use super::{
@@ -76,18 +77,33 @@ impl Definition {
     /// anyone. What is read has `value` as its [`Definition::write`]: a value
     /// that says the same in another way is refused.
     pub fn read(value: &Value) -> Result<Definition, ReadError> {
+        Self::read_as(value, false)
+    }
+
+    /// [`read`](Self::read), of a value that holds its version too where it is
+    /// `stored`: the version is for the caller to judge.
+    pub(super) fn read_as(value: &Value, stored: bool) -> Result<Definition, ReadError> {
+        let unversioned = |form, version: Option<Value>| match version {
+            Some(_) if !stored => Err(ReadError::UnknownKey {
+                form,
+                key: super::error::shown(&Value::String(VERSION_KEY.into())),
+            }),
+            _ => Ok(()),
+        };
         let parts = list(value);
         let Some([opens, body]) = parts.as_deref() else {
             return expected(Part::Definition, value);
         };
         match word(opens) {
             Some(DEDUCE) => {
-                let [when, assert, names] = fields(
-                    "a `deduce`",
+                let form = "a `deduce`";
+                let [when, assert, names, version] = fields(
+                    form,
                     Part::Definition,
                     body,
-                    ["when", "assert", "names"],
+                    ["when", "assert", "names", VERSION_KEY],
                 )?;
+                unversioned(form, version)?;
                 let when = present("a `deduce`", "when", when)?;
                 let assert = present("a `deduce`", "assert", assert)?;
                 Ok(Definition::Deduce(Deduce {
@@ -101,12 +117,13 @@ impl Definition {
             }
             Some(INDUCE) => {
                 let form = "an `induce`";
-                let [when, assert, retract, on] = fields(
+                let [when, assert, retract, on, version] = fields(
                     form,
                     Part::Definition,
                     body,
-                    ["when", "assert", "retract", "on"],
+                    ["when", "assert", "retract", "on", VERSION_KEY],
                 )?;
+                unversioned(form, version)?;
                 let when = present(form, "when", when)?;
                 if assert.is_none() && retract.is_none() {
                     return Err(ReadError::Missing {

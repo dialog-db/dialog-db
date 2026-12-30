@@ -1710,23 +1710,23 @@ fn refuse_body(
     Ok(hydrated)
 }
 
-/// Why the rule `body` spells in bytes has no definition, if it has none. One
-/// just written is stored so where no definition says it, and that is what its
-/// author can act on. No release before this one wrote it.
-fn undefined(body: &Value) -> Option<RuleError> {
+/// Why the rule `body` spells in bytes is not one a branch stores, if it is
+/// not. One just written is stored so where no definition says it, and that is
+/// what its author can act on. No release before this one wrote it.
+fn unstorable(body: &Value) -> Option<RuleError> {
     let Value::Bytes(bytes) = body else {
         return None;
     };
-    // A deduction reads as a rule that writes nothing, so the second reader is asked
-    // only of what is none.
-    let read = match DeductiveRule::read(bytes) {
-        Err(BodyError::Undecodable(_)) => InductiveRule::read(bytes).map(drop),
-        read => read.map(drop),
-    };
-    match read {
-        Err(BodyError::IllTyped(reason)) => Some(RuleError::IllTyped { reason }),
-        Ok(()) | Err(BodyError::Undecodable(_)) => None,
-    }
+    let deductive = DeductiveRule::read(bytes).err()?;
+    let inductive = InductiveRule::read(bytes).err()?;
+    Some(match (deductive, inductive) {
+        (BodyError::IllTyped(reason), _) | (_, BodyError::IllTyped(reason)) => {
+            RuleError::IllTyped { reason }
+        }
+        (BodyError::Undecodable(reason), _) => RuleError::IllTyped {
+            reason: format!("no definition says it: {reason}"),
+        },
+    })
 }
 
 /// The rule `body` is under `rule`, or why a commit storing it there is
@@ -1745,7 +1745,7 @@ fn read_body(rule: &Entity, body: &Value, cache: &RuleCache) -> Result<Hydrated,
     let hydrated = (cache.stored(rule, body)).map_err(|reason| CommitError::InvalidRule {
         rule: rule.clone(),
         reason: match reason {
-            RuleError::Older { .. } => undefined(body).unwrap_or(reason),
+            RuleError::Older { .. } => unstorable(body).unwrap_or(reason),
             reason => reason,
         },
     })?;

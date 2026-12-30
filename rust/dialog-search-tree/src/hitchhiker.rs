@@ -2400,6 +2400,61 @@ mod tests {
         Ok(())
     }
 
+    /// The writes a settle carries to the leaves read those leaves together:
+    /// over a remote each would be a round trip of its own. The tree is the
+    /// one the same writes make a leaf at a time.
+    #[dialog_common::test]
+    async fn it_reads_the_leaves_its_writes_land_in_together() -> Result<()> {
+        let blocks = ObservingBlocks::new();
+        let mut edit = TransientTree::<[u8; 4], Vec<u8>>::empty_with_manifest(
+            crate::helpers::test_subject(),
+            Manifest {
+                max_segment: 2_000,
+                frame_ceiling_factor: 0,
+                ..Manifest::default()
+            },
+        );
+        for key in 0..8000u32 {
+            edit = edit.insert(key.to_be_bytes(), vec![1; 4], &blocks).await?;
+        }
+        let mut delta = Delta::zero();
+        let tree = edit.persist(&mut delta)?;
+        blocks.flush(&mut delta);
+
+        // Far apart, so that each lands in a leaf of its own.
+        let writes: Vec<[u8; 4]> = (0..8u32).map(|at| (at * 1000).to_be_bytes()).collect();
+        let (mut roots, mut peaks) = (Vec::new(), Vec::new());
+        for together in [false, true] {
+            let storage = Holding::new(&blocks);
+            let mut live = HitchhikerTree::open(&tree).with_flush_policy(FlushPolicy::Immediate);
+            blocks.reset();
+            if together {
+                let ops = writes.iter().map(|key| NoveltyEntry {
+                    key: key.to_vec(),
+                    op: NoveltyOp::Assert(vec![2; 4]),
+                });
+                live = live.write(ops.collect(), &storage).await?;
+            } else {
+                for key in &writes {
+                    live = live.insert(*key, vec![2; 4], &storage).await?;
+                }
+            }
+            let mut log = blocks.read_log();
+            log.sort();
+            let mut delta = Delta::zero();
+            let written = live.canonicalize(&storage, &mut delta).await?;
+            roots.push((written.root().clone(), log));
+            peaks.push(blocks.peak_reads_in_flight());
+        }
+        assert_eq!(roots[0], roots[1], "the same tree, from the same nodes");
+        assert_eq!(peaks[0], 1, "one at a time, each waits for the one before");
+        assert!(
+            peaks[1] >= writes.len(),
+            "the leaves go together: {peaks:?}"
+        );
+        Ok(())
+    }
+
     /// Opening ranges ahead reads each node their look-ups need once, a whole
     /// level of them at a time, and leaves the look-ups nothing to read. It
     /// reads nothing else: not the path of a key whose write is buffered, in

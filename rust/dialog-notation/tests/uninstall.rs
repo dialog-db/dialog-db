@@ -764,10 +764,8 @@ async fn retracts_beside_a_body_a_peer_stored<E: Writer>(desk: Desk<'_, E>) -> R
     let held = desk.facts(&other).await?;
     for stray in [Value::Bytes(b"no rule".to_vec()), desk.body(&other).await?] {
         let sound = desk.install(RULE).await?.remove(0);
-        let Value::Bytes(body) = desk.body(&sound).await? else {
-            return Err(anyhow!("{sound} is stored as bytes"));
-        };
-        let rule = dialog_query::DeductiveRule::decode(&body).map_err(anyhow::Error::msg)?;
+        let body = desk.body(&sound).await?;
+        let rule = dialog_query::DeductiveRule::restore(&body)?;
         arrive(&desk, &sound, vec![("source", stray.clone())]).await?;
         desk.branch
             .transact(|transaction| {

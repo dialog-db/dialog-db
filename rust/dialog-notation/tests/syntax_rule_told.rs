@@ -595,10 +595,7 @@ fn a_rule_told_as_written_is_told_by_its_attributes() -> Result<()> {
         Ok(rules.told().first().context("a rule")?.clone())
     };
     let one = told(&text)?;
-    assert!(
-        one.to_string().starts_with("deduce:1:"),
-        "it is stored: {one}"
-    );
+    assert!(one.to_string().starts_with("rule:"), "it is stored: {one}");
     assert_ne!(told(&rule("app/m", "demo.app/two", set))?, one);
     assert_eq!(told(&rule("app/n", "demo.app/one", set))?, one);
     let turned = "#{... (assert ?x) ... {:b (option _) :the ?t}}";

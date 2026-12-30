@@ -654,7 +654,9 @@ fn it_knows_no_formula_that_parts_a_collection() -> Result<()> {
         "collection/partition",
     ] {
         let found = format!("{:?}", told(name)?);
-        assert_eq!(found, unknown.replace("no-such-formula", name), "{name}");
+        // A refusal says a name of the language as an author writes it.
+        let said = name.strip_prefix("dialog/").unwrap_or(name);
+        assert_eq!(found, unknown.replace("no-such-formula", said), "{name}");
     }
     Ok(())
 }

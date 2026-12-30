@@ -218,15 +218,20 @@ async fn it_finds_a_concept_by_a_number_its_rule_reads_down() -> Result<()> {
             {
                 let relation = format!("{sources}{at}x{to}");
                 let every = rows(&branch, &env, (&relation, read), None).await?;
+                let concluded = rows(&branch, &env, (&relation, None), None).await?;
                 for size in numbers() {
                     asked += 1;
                     let found = rows(&branch, &env, (&relation, read), Some(&size)).await?;
                     // A number written out is met by what the read makes of
-                    // the number concluded.
-                    let expected: Vec<_> = every
+                    // the number concluded, and one written to its places by
+                    // the number itself.
+                    let by_places = matches!(size.lens(), ValueDataType::DecimalPlaces(_));
+                    let met = if by_places { &concluded } else { &every };
+                    let expected: Vec<_> = met
                         .iter()
-                        .filter(|(_, read)| read.reads_as(&size))
+                        .filter(|(_, met)| met.reads_as(&size))
                         .map(|(this, _)| this)
+                        .filter(|this| every.iter().any(|(other, _)| other == *this))
                         .collect();
                     let found: Vec<_> = found.iter().map(|(this, _)| this).collect();
                     if found != expected {

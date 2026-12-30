@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::task::{Context, Poll};
 
 use dialog_common::ConditionalSend;
-use futures_util::future::{Either, select};
+use futures_util::future::{Either, MaybeDone, maybe_done, select};
 use futures_util::stream::Fuse;
 use futures_util::{Stream, StreamExt as _, stream};
 
@@ -21,7 +21,7 @@ use crate::EvaluationError;
 use crate::selection::{Match, Selection};
 
 type Row = Result<Match, EvaluationError>;
-type Rows<'a> = Pin<Box<dyn Selection + 'a>>;
+pub(crate) type Rows<'a> = Pin<Box<dyn Selection + 'a>>;
 
 /// How a read goes on once its question is answered.
 pub(super) enum Answered<'a, M> {
@@ -42,22 +42,25 @@ pub(super) enum Answered<'a, M> {
 /// Dropped at once, the read would let go of the block it waits for, and the
 /// one that takes its place would ask for that block again, a round trip
 /// later.
-pub(super) struct Beside<'a> {
-    rows: Rows<'a>,
+pub(crate) struct Beside<'a, R = Rows<'a>> {
+    rows: R,
     under_way: Option<Rows<'a>>,
 }
 
-impl<'a> Beside<'a> {
-    pub(super) fn new(rows: Rows<'a>, under_way: Option<Rows<'a>>) -> Self {
+impl<'a, R> Beside<'a, R> {
+    pub(crate) fn new(rows: R, under_way: Option<Rows<'a>>) -> Self {
         Self { rows, under_way }
     }
 }
 
-impl Stream for Beside<'_> {
+impl<R> Stream for Beside<'_, R>
+where
+    R: Stream<Item = Row> + Unpin,
+{
     type Item = Row;
 
     fn poll_next(mut self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Option<Row>> {
-        let next = self.rows.as_mut().poll_next(context);
+        let next = self.rows.poll_next_unpin(context);
         if next.is_pending()
             && let Some(read) = &mut self.under_way
             && read.as_mut().poll_next(context).is_ready()
@@ -114,6 +117,57 @@ impl Stream for Ahead<'_> {
             Some(row) => Poll::Ready(row),
             None => self.rows.poll_next_unpin(context),
         }
+    }
+}
+
+/// What `next` gives, and the work of `ask`, begun where that has to be waited
+/// for: what is asked needs nothing of it, and over a tree this replica holds
+/// in part each may be a round trip. Where `next` is there at once, as it is
+/// from memory, nothing is asked.
+pub(crate) async fn asking<N, W>(
+    next: N,
+    ask: impl FnOnce() -> W,
+) -> (N::Output, Option<Pin<Box<MaybeDone<W>>>>)
+where
+    N: Future + ConditionalSend,
+    W: Future + ConditionalSend,
+{
+    let mut next = pin!(next);
+    if let Poll::Ready(done) = poll_fn(|context| Poll::Ready(next.as_mut().poll(context))).await {
+        return (done, None);
+    }
+    let mut asked = Box::pin(maybe_done(ask()));
+    let given = poll_fn(|context| {
+        let _ = asked.as_mut().poll(context);
+        next.as_mut().poll(context)
+    });
+    (given.await, Some(asked))
+}
+
+/// What `work` answers, and the read that set out meanwhile where it still
+/// waits for its first row, to be driven on beside the one that goes by the
+/// answer ([`Beside`]).
+///
+/// `read` makes a read of what that one reads too, whatever the answer. Where
+/// `work` is done at once, as it is from memory, none is made. Of a read no
+/// more than the first row is taken, and it is dropped.
+pub(crate) async fn setting_out<'a, W>(
+    work: W,
+    read: impl FnOnce() -> Option<Rows<'a>>,
+) -> (W::Output, Option<Rows<'a>>)
+where
+    W: Future + ConditionalSend,
+{
+    let mut work = pin!(work);
+    if let Poll::Ready(done) = poll_fn(|context| Poll::Ready(work.as_mut().poll(context))).await {
+        return (done, None);
+    }
+    let Some(mut rows) = read() else {
+        return (work.await, None);
+    };
+    match select(work, rows.next()).await {
+        Either::Left((done, _)) => (done, Some(rows)),
+        Either::Right((_, work)) => (work.await, None),
     }
 }
 
@@ -217,6 +271,7 @@ mod tests {
     use anyhow::Result;
     use futures_util::TryStreamExt as _;
     use futures_util::future::join;
+    use std::future::Ready;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use tokio::sync::oneshot;
     use tokio::task::yield_now;
@@ -285,6 +340,69 @@ mod tests {
             }
         }
         Ok(())
+    }
+
+    /// No work is begun beside a row that is there at once, and no read beside
+    /// work that is done at once.
+    #[dialog_common::test]
+    async fn it_begins_nothing_beside_what_is_there_at_once() {
+        let ask = || -> Ready<()> { panic!("nothing is asked") };
+        let (given, asked) = asking(async { 1 }, ask).await;
+        assert_eq!(given, 1);
+        assert!(asked.is_none());
+
+        let read = || -> Option<Rows<'static>> { panic!("no read sets out") };
+        let (done, under_way) = setting_out(async { 2 }, read).await;
+        assert_eq!(done, 2);
+        assert!(under_way.is_none());
+    }
+
+    /// What is asked while a row is waited for is under way before the row is
+    /// there, and is waited for by whoever wants it.
+    #[dialog_common::test]
+    async fn it_asks_while_it_waits_for_the_next_row() {
+        let begun = AtomicUsize::new(0);
+        let (give, row) = oneshot::channel();
+        let ask = || async {
+            begun.fetch_add(1, Ordering::SeqCst);
+            yield_now().await;
+            "rules"
+        };
+        let ((row, asked), ()) = join(asking(row, ask), async {
+            yield_now().await;
+            assert_eq!(begun.load(Ordering::SeqCst), 1);
+            give.send(3).expect("the row is waited for");
+        })
+        .await;
+        assert_eq!(row, Ok(3));
+        let mut asked = asked.expect("the row was waited for");
+        asked.as_mut().await;
+        assert_eq!(asked.as_mut().take_output(), Some("rules"));
+        assert_eq!(begun.load(Ordering::SeqCst), 1);
+    }
+
+    /// A read that sets out beside pending work takes its first row and no
+    /// more, and is handed on where it still waits for that one.
+    #[dialog_common::test]
+    async fn it_reads_the_first_row_while_the_work_is_pending() {
+        for waiting in [false, true] {
+            let taken = Arc::new(AtomicUsize::new(0));
+            let (finish, work) = oneshot::channel();
+            let read = || -> Option<Rows<'_>> {
+                match waiting {
+                    true => Some(Box::pin(stream::pending())),
+                    false => Some(Box::pin(rows(5, &taken))),
+                }
+            };
+            let ((done, under_way), ()) = join(setting_out(work, read), async {
+                yield_now().await;
+                finish.send(()).expect("the work is waited for");
+            })
+            .await;
+            assert_eq!(done, Ok(()));
+            assert_eq!(under_way.is_some(), waiting);
+            assert_eq!(taken.load(Ordering::SeqCst), usize::from(!waiting));
+        }
     }
 
     /// `answer`, once a read beside it has been polled: the question is polled

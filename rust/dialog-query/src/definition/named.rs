@@ -12,9 +12,10 @@
 //! that `y` is passed: `1`, …, `y`, `z0`, …, `zy`, `zz0`. No spelling begins
 //! another, so entities sort by their versions.
 
-use super::word::{symbol, word};
+use super::known;
+use super::word::word;
 use super::{CanonicalError, Definition, ReadError};
-use crate::corpus::{Composite, CompositeError, Entity, Value};
+use crate::corpus::{Draft, Entity, Value};
 use base58::ToBase58 as _;
 use thiserror::Error;
 
@@ -28,7 +29,7 @@ pub const VERSION: u64 = 1;
 pub const SIZE: usize = 1 << 16;
 
 /// The key a definition holds its version under.
-const KEY: &str = "version";
+pub(super) const KEY: &str = "version";
 
 const DIGITS: &[u8] = b"0123456789abcdefghijklmnopqrstuvwxy";
 
@@ -126,15 +127,30 @@ impl Definition {
 
     /// The definition as it is stored.
     pub fn named(&self) -> Result<NamedDefinition, CanonicalError> {
-        let canonical = self.canonical()?;
-        let value = stamped(&canonical, self.version())?;
+        // One that has no value is refused below, with why.
+        let Ok(written) = self.write().map(|value| value.to_bytes()) else {
+            return self.name();
+        };
+        if let Some(known) = known::written_as(&written) {
+            return Ok(known.as_ref().clone());
+        }
+        let named = self.name()?;
+        known::hold(written, &named);
+        Ok(named)
+    }
+
+    /// [`named`](Self::named), worked out.
+    fn name(&self) -> Result<NamedDefinition, CanonicalError> {
+        let mut parts = self.canonical_parts()?;
+        stamp(&mut parts, self.version());
+        let value = parts.value()?;
         let kind = match self {
             Definition::Deduce(_) => "deduce",
             Definition::Induce(_) => "induce",
         };
         let entity = entity(kind, self.version(), &value)?;
         // What is held is what a reader of the value has.
-        let definition = Definition::read(&canonical)
+        let definition = Definition::read_as(&value, true)
             .map_err(|error| CanonicalError::Unread(Box::new(error)))?;
         Ok(NamedDefinition {
             entity,
@@ -147,10 +163,10 @@ impl Definition {
 /// The definition stored as `value`, whatever entity it stands under. `None`
 /// where it is none this release reads.
 pub(crate) fn definition_of(value: &Value) -> Option<Definition> {
-    let (_, version, canonical) = unstamped(value)?;
+    let (_, version) = stamp_of(value)?;
     (1..=VERSION)
         .contains(&version)
-        .then(|| Definition::read(&canonical).ok())?
+        .then(|| Definition::read_as(value, true).ok())?
 }
 
 impl NamedDefinition {
@@ -162,10 +178,13 @@ impl NamedDefinition {
     /// premise more would be. Whoever writes a rule with
     /// [`named`](Definition::named) writes the one spelling.
     pub fn read(entity: &Entity, value: &Value) -> Result<NamedDefinition, NamedError> {
+        if let Some(known) = known::stored_as(entity, value) {
+            return Ok(known.as_ref().clone());
+        }
         let forged = || NamedError::Forged {
             entity: entity.clone(),
         };
-        let (kind, version, canonical) = unstamped(value).ok_or(NamedError::Unversioned)?;
+        let (kind, version) = stamp_of(value).ok_or(NamedError::Unversioned)?;
         if self::entity(&kind, version, value).ok().as_ref() != Some(entity) {
             return Err(forged());
         }
@@ -178,14 +197,14 @@ impl NamedDefinition {
         Ok(NamedDefinition {
             entity: entity.clone(),
             value: value.clone(),
-            definition: Definition::read(&canonical)?,
+            definition: Definition::read_as(value, true)?,
         })
     }
 
     /// [`read`](Self::read) of a value whatever it stands under, with the
     /// entity it is the definition of.
     pub fn of(value: &Value) -> Result<NamedDefinition, NamedError> {
-        let (kind, version, _) = unstamped(value).ok_or(NamedError::Unversioned)?;
+        let (kind, version) = stamp_of(value).ok_or(NamedError::Unversioned)?;
         let entity = self::entity(&kind, version, value).map_err(|_| NamedError::Unversioned)?;
         Self::read(&entity, value)
     }
@@ -240,48 +259,42 @@ fn entity(kind: &str, version: u64, value: &Value) -> Result<Entity, CanonicalEr
         .map_err(|_| CanonicalError::Write(super::WriteError::Name(name)))
 }
 
-/// `value`, a definition, with `version` in its struct.
-fn stamped(value: &Value, version: u64) -> Result<Value, CompositeError> {
-    let Value::Composite(form) = value else {
-        return Ok(value.clone());
+/// Puts `version` in the struct of `parts`, a definition.
+fn stamp(parts: &mut Draft, version: u64) {
+    let Draft::List(items) = parts else {
+        return;
     };
-    let parts = form.items().map(|part| match &part {
-        Value::Composite(body) if body.is_map() => {
-            let stamp = (Value::String(KEY.into()), Value::String(spelled(version)));
-            Composite::map(body.entries().chain([stamp])).map(Value::Composite)
+    for item in items {
+        if let Draft::Map(body) = item {
+            let version = Value::String(spelled(version));
+            body.push((Value::String(KEY.into()), Draft::Value(version)));
         }
-        _ => Ok(part),
-    });
-    Composite::list(parts.collect::<Result<Vec<_>, _>>()?).map(Value::Composite)
+    }
 }
 
-/// The word `value` opens with, the version it holds, and the value without
-/// it. `None` where it is no `(word {:version "…"})`.
-fn unstamped(value: &Value) -> Option<(String, u64, Value)> {
+/// The word `value` opens with and the version it holds. `None` where it is no
+/// `(word {:version "…"})`.
+fn stamp_of(value: &Value) -> Option<(String, u64)> {
     let Value::Composite(form) = value else {
         return None;
     };
-    let parts: Vec<Value> = form.items().collect();
-    let (true, [opens, Value::Composite(body)]) = (form.is_list(), parts.as_slice()) else {
+    let mut parts = form.items();
+    let (true, Some(opens), Some(Value::Composite(body)), None) =
+        (form.is_list(), parts.next(), parts.next(), parts.next())
+    else {
         return None;
     };
     if !body.is_map() {
         return None;
     }
     let mut held = None;
-    let mut left = Vec::new();
     for (key, value) in body.entries() {
-        match (&key, &value) {
-            (Value::String(name), Value::String(spelled)) if name == KEY => {
-                if held.replace(self::version(spelled)?).is_some() {
-                    return None;
-                }
-            }
-            _ => left.push((key, value)),
+        if let (Value::String(name), Value::String(spelled)) = (&key, &value)
+            && name == KEY
+            && held.replace(self::version(spelled)?).is_some()
+        {
+            return None;
         }
     }
-    let kind = word(opens)?;
-    let form = [symbol(kind)?, Value::Composite(Composite::map(left).ok()?)];
-    let canonical = Value::Composite(Composite::list(form).ok()?);
-    Some((kind.to_string(), held?, canonical))
+    Some((word(&opens)?.to_string(), held?))
 }

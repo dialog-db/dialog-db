@@ -146,8 +146,8 @@ The same record always gives the same entity, so the need of `dinner:1` for flou
 Written beside the first two rules, these would give the list a second line for each food, because a rule written again in other words is another rule, and the first two are still in force. A rule is changed by taking the old one back. Every definition has a name, a hash of what it means, which Dialog gives when the text is applied, and `uninstall` takes a rule out by it:
 
 ```clj
-(uninstall rule:D8QfmJSVCF8Jquw3rHzWCFS6WQPJLM8yyHQSHe1FBeSe)
-(uninstall rule:2uNnz7RecNkXgYELXci4NbYyaeWPaet4keJf4FQ6GD5J)
+(uninstall deduce:1:7U3mRX3PAhhhxHHcT4g5QGiQgGW5CCAs27U9shic7BNv)
+(uninstall deduce:1:82YqQiEFAfvT6v8vEwY1HNYsuTyuGVfGWU6nXYhYGptG)
 ```
 
 `retract` is for facts, and `uninstall` is for definitions. An `uninstall` that finds nothing to take out is refused, with everything applied beside it. A rule taken out answers nothing from then on. What it said stays in the space to be read, and writing the rule again puts it back in force. A rule that writes starts over when it is written again: one that reads what is stored writes for all of it that meets its conditions, as a new rule does. A concept is a single fact, so nothing of it is left once it is uninstalled.
@@ -171,7 +171,7 @@ What it means to clear a need is for the join to say, like everything else about
   (?item :grocery/shop ?shop :grocery/done true)
   (assert (?item :grocery/got true)))
 
-(uninstall rule:AVLVG1EciS8q2BDWAjBpF6e31D5aLsRDn6LHXWHjGjtE)
+(uninstall deduce:1:C4SVRGNbCDE4wDjndBQuqLPeW7VyAQSkejbaVxQmH25N)
 
 ; One dinner's need of one food, until it is got.
 (rule (deduce (?item :grocery/need {:dinner ?dinner :food ?food}))

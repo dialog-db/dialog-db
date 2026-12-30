@@ -108,7 +108,7 @@ use futures_util::future::{self, Either, join, join_all, try_join, try_join_all,
 use futures_util::{FutureExt as _, StreamExt as _, TryStreamExt};
 use parking_lot::Mutex;
 
-use super::batch::beside;
+use super::batch::{self, beside};
 use super::succession::{self, Derives, cells_ahead, replace};
 use super::{DurableLayer, StackContext};
 use crate::Ephemeral;
@@ -130,7 +130,7 @@ use crate::rules::{
 use crate::stack::durable::{Durables, Local, Unread, claims, corrupt, judge, read_failure};
 use crate::stack::effect::invoked;
 use crate::{CommitError, Entry, RemoteSite, Report, Revision, Staged};
-use dormancy::Dormancy;
+use dormancy::{Dormancy, revocations};
 use held::HeldClaims;
 use lag::{Arrivals, Install, Turn};
 pub(crate) use lag::{arrivals, awaits_migration, unmigrated};
@@ -964,6 +964,7 @@ where
             // a seed cannot express).
             let mut assert_rows: Vec<Fact> = Vec::new();
             let mut retract_attrs: BTreeSet<Relation> = BTreeSet::new();
+            let mut retract_rows: Vec<&Fact> = Vec::new();
             let mut replace_attrs: BTreeSet<Relation> = BTreeSet::new();
             for instruction in &stimulus.rows {
                 match instruction {
@@ -979,6 +980,7 @@ where
                     }
                     Instruction::Retract(a) => {
                         retract_attrs.insert(a.the.clone());
+                        retract_rows.push(a);
                     }
                 }
             }
@@ -1174,9 +1176,41 @@ where
             // Close the touched set over derivation: a base-fact write
             // reaches inductive rules premised on the derived concepts it
             // (transitively) supports through deductive rules.
-            dispatch
-                .expand_through_deduction(&mut touched, &mut derived, &overlay, env)
-                .await?;
+            //
+            // What the branch holds revoked is asked for beside it, and beside
+            // the rules found, where a rule fires on what the round touched: it
+            // decides whether that one sleeps, and waits for none of them. So
+            // is whether what the rules it brings conclude is a command: their
+            // bodies are at hand.
+            let watched = dispatch.files_on(&touched, &overlay);
+            let brings = saved.values().flat_map(BTreeMap::keys);
+            let brings: Vec<Entity> = brings.chain(&installed).cloned().collect();
+            let mut revoked = pin!(
+                async {
+                    // One that fails is asked again, and says so, where a rule
+                    // needs it.
+                    let revoked = async {
+                        if watched {
+                            let _ = Box::pin(revocations(&dispatch.view, env)).await;
+                        }
+                    };
+                    let commands = async {
+                        let mut heads = Vec::new();
+                        for rule in &brings {
+                            let rule = dispatch.load(rule, &unnamed, &overlay, env);
+                            if let Ok(Some(rule)) = Box::pin(rule).await {
+                                heads.push(rule.conclusion().this());
+                            }
+                        }
+                        let _ = dispatch.transients(&heads, &overlay, env).await;
+                    };
+                    join(revoked, commands).await;
+                }
+                .fuse()
+            );
+            let expanding =
+                dispatch.expand_through_deduction(&mut touched, &mut derived, &overlay, env);
+            batch::beside(pin!(expanding), &mut revoked).await?;
 
             // Trigger-indexed discovery: footprint gate, then one
             // `dialog.rule/on` lookup (head-cached) per surviving attribute.
@@ -1215,7 +1249,8 @@ where
                 Ok::<_, CommitError>(filed.then_some((holder, rule)))
             }));
             let saves = try_join3(try_join_all(saves), alone, whole);
-            let (filed, (saves, alone, whole)) = try_join(filed, saves).await?;
+            let (filed, (saves, alone, whole)) =
+                batch::beside(pin!(try_join(filed, saves)), &mut revoked).await?;
             for (holder, rule) in whole.into_iter().flatten() {
                 installed.insert(rule.clone());
                 let layer = holder.clone().unwrap_or_else(memory_layer);
@@ -1287,7 +1322,8 @@ where
                 if unsettled.contains(&entity) {
                     continue;
                 }
-                let Some(rule) = dispatch.load(&entity, &named, &overlay, env).await? else {
+                let loading = dispatch.load(&entity, &named, &overlay, env);
+                let Some(rule) = batch::beside(pin!(loading), &mut revoked).await? else {
                     continue;
                 };
                 // An effect fires on its trigger alone, whatever else its body
@@ -1438,7 +1474,8 @@ where
                 // Delta restriction: bind stimulus rows into the premises
                 // they match and evaluate with those bindings fixed, so
                 // cost follows the delta's join fan-out rather than
-                // relation size. The full-body fallback covers what a
+                // relation size. What a retraction uncovers is read at the
+                // entity it is of. The full-body fallback covers what a
                 // seed cannot express: enabling by removal (`unless` over
                 // a retracted or superseded fact), premises that changed
                 // derivedly through the deductive closure, and a touched
@@ -1568,7 +1605,24 @@ where
                         .await
                     }
                     (false, None) => {
-                        fire_seeded(&rule, transient_head, &assert_rows, &view, &mut emits).await
+                        match fire_seeded(&rule, transient_head, &assert_rows, &view, &mut emits)
+                            .await
+                        {
+                            Ok(()) => {
+                                // Boxed, so a commit that takes no fact back
+                                // does not carry it.
+                                let retracted = (&retract_rows[..], &assert_rows[..]);
+                                Box::pin(fire_uncovered(
+                                    &rule,
+                                    transient_head,
+                                    retracted,
+                                    &view,
+                                    &mut emits,
+                                ))
+                                .await
+                            }
+                            failed => failed,
+                        }
                     }
                     // A guard alone woke it, and is seen to below.
                     (false, Some(_)) if !wakes => Ok(()),
@@ -2557,6 +2611,21 @@ impl<'a> Dispatch<'a> {
             layers: Vec::new(),
             held: OverlayTriggers::default(),
         })
+    }
+
+    /// Whether a rule is filed under what `touched` changes, as far as the
+    /// footprints say, which are read already. Whether it has a trigger, and
+    /// is not withdrawn, is known once it is loaded.
+    fn files_on(&self, touched: &BTreeSet<Reach>, overlay: &OverlayTriggers) -> bool {
+        let filed = |key: &Entity| {
+            self.held.on.contains_key(key)
+                || overlay.on.contains_key(key)
+                || (self.lines()).any(|(_, line)| line.footprint.on.contains(key))
+        };
+        touched
+            .iter()
+            .flat_map(Reach::probes)
+            .any(|key| filed(&key))
     }
 
     /// The rule entities `index` files under any of `keys`, each with its
@@ -3683,6 +3752,75 @@ async fn fire_seeded<'a>(
     Ok(())
 }
 
+/// Fire `rule`, an effect with no trigger, for what the facts `retracted`
+/// uncovered: a premise that reads the one value of a cell reads the next one
+/// once the newest is taken back, and that one is as new to the rule as a row
+/// asserted. Each such premise is read at the entity of the fact, whatever
+/// value stands there now, and at no other. A cell one of the rows `asserted`
+/// is of was seeded by it.
+async fn fire_uncovered(
+    rule: &InductiveRule,
+    transient_head: bool,
+    (retracted, asserted): (&[&Fact], &[Fact]),
+    view: &QueryEnv<'_>,
+    emits: &mut Emits<'_>,
+) -> Result<(), CommitError> {
+    if retracted.is_empty() {
+        return Ok(());
+    }
+    let mut matches: Vec<Match> = Vec::new();
+    for (at, premise) in rule.analysis().premises.iter().enumerate() {
+        let Premise::Assert(Proposition::Concept(query)) = premise else {
+            continue;
+        };
+        let uncovers = |row: &Fact| {
+            query.predicate.with().iter().any(|(_, field)| {
+                field.cardinality() == dialog_query::Cardinality::One
+                    && Reach::of(field.descriptor().the()).covers(&row.the)
+            })
+        };
+        let entities: BTreeSet<&Entity> = retracted
+            .iter()
+            .filter(|row| uncovers(row))
+            .filter(|row| {
+                !asserted
+                    .iter()
+                    .any(|it| it.of == row.of && it.the == row.the)
+            })
+            .map(|row| &row.of)
+            .collect();
+        if entities.is_empty() {
+            continue;
+        }
+        let named = subject_named(rule, at);
+        let (query, premises) = match &named {
+            Some((premises, query)) => (query, Some(premises.as_slice())),
+            None => (query, None),
+        };
+        for of in entities {
+            let seeded = || {
+                let (mut matched, mut scope) = (Match::new(), Environment::new());
+                let this = (query.terms.get("this"), Value::Entity(of.clone()));
+                bind_seed(&mut matched, &mut scope, this.0, this.1).then_some((matched, scope))
+            };
+            match evaluate_seeded(rule, premises, seeded, view).await {
+                Ok(found) => matches.extend(found),
+                Err(failed) => {
+                    let what = format!("its firing for a fact of {of} taken back");
+                    emits.aside.push(match failed {
+                        Seeded::Evaluation(error) => evaluation(rule, &what, error)?,
+                        Seeded::Planning(error) => planning(rule, &what, error),
+                    });
+                }
+            }
+        }
+    }
+    if matches.is_empty() {
+        return Ok(());
+    }
+    emit_matches(rule, transient_head, matches, view, emits).await
+}
+
 /// How [`seeded_matches`] binds a premise's rows.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Seeding {
@@ -3798,10 +3936,7 @@ async fn seeded_matches<'a>(
 }
 
 /// Evaluates `rule` with `rows` bound into `query` (see [`seed`]); no
-/// matches when the rows do not bind it. `premises` are the rule's with
-/// the subject of `query` named, when the rule leaves it unnamed
-/// ([`subject_named`]); they are planned under the types the rule was
-/// analyzed to, which say nothing of the one variable added.
+/// matches when the rows do not bind it.
 async fn evaluate_seed<'a, 'r>(
     rule: &InductiveRule,
     premises: Option<&[Premise]>,
@@ -3809,8 +3944,22 @@ async fn evaluate_seed<'a, 'r>(
     rows: impl IntoIterator<Item = &'r Fact> + Clone,
     view: &QueryEnv<'a>,
 ) -> Result<Vec<Match>, Seeded> {
+    evaluate_seeded(rule, premises, || seed(query, rows.clone()), view).await
+}
+
+/// Evaluates `rule` with what `seeded` binds fixed; no matches where it binds
+/// nothing. `premises` are the rule's with the subject of the premise seeded
+/// named, when the rule leaves it unnamed ([`subject_named`]); they are planned
+/// under the types the rule was analyzed to, which say nothing of the one
+/// variable added.
+async fn evaluate_seeded(
+    rule: &InductiveRule,
+    premises: Option<&[Premise]>,
+    seeded: impl Fn() -> Option<(Match, Environment)>,
+    view: &QueryEnv<'_>,
+) -> Result<Vec<Match>, Seeded> {
     let planned = || {
-        let Some((matched, scope)) = seed(query, rows.clone()) else {
+        let Some((matched, scope)) = seeded() else {
             return Ok(None);
         };
         let analysis = rule.analysis();

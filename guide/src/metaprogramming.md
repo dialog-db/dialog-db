@@ -291,7 +291,7 @@ One thing is left over. A rule about syntax says what a form means at the moment
 That does no harm here. Both read the flag as it stood in the turn of the command, so where there is a flag both write the same value, and where there is none only the mended one writes. It would do harm if the two disagreed. The old one is uninstalled like the rule about syntax, by its name:
 
 ```clj
-(uninstall rule:2pgJRF4UEjoQyecCMj1EJqYSVn85G2SSZskRRPmSr742)
+(uninstall induce:1:8Y7ufaAGi2HuqhX31sKGWKAWSY8csq7QZccS2DFgyo1g)
 ```
 
 ## When both are meant

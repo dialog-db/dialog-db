@@ -402,7 +402,9 @@ impl ReduceSpec {
 
     /// The fold a concept field declaring the selective aggregator
     /// `aggregate` reads its claims
-    /// through: `of` the claims, ranked by `listed` under `top`.
+    /// through: `of` the claims, ranked by `listed` under `top`. A `max` or
+    /// a `min` over no listing ranks by the claim itself, so any two rank, as
+    /// they do where no rule derives the claims.
     pub fn selective(aggregate: Selective, of: Term<Any>, listed: Vec<Value>) -> Self {
         let apply = match aggregate {
             Selective::Last => Aggregator::Last,
@@ -410,11 +412,13 @@ impl ReduceSpec {
             Selective::Min => Aggregator::Min,
             Selective::Top => Aggregator::Top,
         };
+        let by = (matches!(apply, Aggregator::Max | Aggregator::Min) && listed.is_empty())
+            .then(|| of.clone());
         ReduceSpec {
             apply,
             of,
             listed,
-            by: None,
+            by,
             with: Vec::new(),
             fits: None,
         }

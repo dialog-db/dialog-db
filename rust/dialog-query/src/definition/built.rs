@@ -1035,7 +1035,11 @@ fn said(kind: Option<&EngineType>) -> Said<(Option<Kind>, bool)> {
         return Ok((None, absent));
     }
     let Some(refined) = held.refinement() else {
-        let one = held.primitive_part().as_singleton();
+        let numbers = held == EngineType::from(ValueType::Number);
+        let one = match numbers {
+            true => Some(ValueType::Number),
+            false => held.primitive_part().as_singleton(),
+        };
         let word = one.and_then(TypeWord::new).ok_or_else(unsaid)?;
         return Ok((Some(Kind::Type(word)), absent));
     };
@@ -1309,6 +1313,10 @@ fn typed_as(shape: &mut Shape, declared: Option<ValueType>) -> Said<Option<Term>
         return Ok(None);
     };
     if let Term::Constant(value) = term {
+        // A number written out is read among the numbers of every type.
+        if declared == ValueType::Number && word::is_number(value) {
+            return Ok(None);
+        }
         if !(word::is_number(value) && declared.is_number()) {
             // A text that names an entity is one where an entity is read. A map
             // or a list is of its type by itself, which has no word.

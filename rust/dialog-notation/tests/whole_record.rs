@@ -786,18 +786,19 @@ async fn it_judges_no_write_into_a_relation_claimed_as_any() -> Result<()> {
 /// `deduce`'s member that names no layer as one written `:in _` is now.
 #[dialog_common::test]
 fn it_keeps_the_identity_of_a_rule_it_takes() -> Result<()> {
+    let mut moved = Vec::new();
     for (rule, expected) in [
         (
             "(rule (deduce (?t :out/r* ?v)) (?t :in/same* ?v :in _))",
-            "rule:4qyHC12iJpvcXWfBPVKZK9A8MidkyQqwovdwN5bJCMAk",
+            "deduce:1:2JPD71LW2zkgMkHhwcv1S4SZM5UMGzpvbZqSBEBX9tXm",
         ),
         (
             "(rule (deduce (?t :out/may* ?v)) (?t :in/more* ?v :in _))",
-            "rule:52sEQe5ER1dUxU5KDVh9KoNecJpx11Xq3ScTR2B74Nbn",
+            "deduce:1:wRXYwNb1eP4dx1UDBCW2Qsrrd5eR6ir3uRpG9Cvo8PT",
         ),
         (
             "(induce {:when #{(?t :in/same* ?v)} :assert #{(?t :out/r* ?v)}})",
-            "rule:6nLSfUXqz2iEkRE6zV3u9i7oLeuA6TShWuYP7LrFY46r",
+            "induce:1:7TDwkb1nxNHZoVGJoM4SHanfL3BR5rKM887StUz7hr8p",
         ),
     ] {
         let checked = check(&Analyzer::new()?, &format!("{CLAIMS} {rule}"));
@@ -811,7 +812,10 @@ fn it_keeps_the_identity_of_a_rule_it_takes() -> Result<()> {
                 _ => None,
             })
             .collect();
-        assert_eq!(found, [expected], "{rule}");
+        if found != [expected] {
+            moved.push(format!("{rule}: {expected} is {found:?}"));
+        }
     }
+    assert!(moved.is_empty(), "{}", moved.join("\n"));
     Ok(())
 }

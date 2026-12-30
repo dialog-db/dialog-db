@@ -132,6 +132,7 @@ mod canonical;
 mod divided;
 mod error;
 mod given;
+mod known;
 mod lower;
 mod named;
 mod names;

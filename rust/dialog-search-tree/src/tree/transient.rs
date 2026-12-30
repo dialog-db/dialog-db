@@ -397,7 +397,17 @@ where
             + ConditionalSync,
     {
         let mut upcoming = Upcoming::new(ops);
-        while let Some(edit) = upcoming.pop_front()? {
+        loop {
+            // The leaves of the ops ahead are opened together. Applied one by
+            // one, each op reads its own when its turn comes, and over a
+            // remote each of those is a round trip.
+            if upcoming.read.is_empty() && upcoming.rest.len() > 1 {
+                upcoming.read_ahead(OPEN_LOOKAHEAD)?;
+                self.open_pending(upcoming.converted(), storage).await;
+            }
+            let Some(edit) = upcoming.pop_front()? else {
+                break;
+            };
             self = self.apply_one(edit, &mut upcoming, storage).await?;
         }
         Ok(self)
@@ -1214,17 +1224,18 @@ where
     /// (`dialog_common::Scheduler`), where a demand read goes ahead of
     /// this pass and a node still queued is dropped for free if the pass
     /// is abandoned.
-    async fn open_pending<'changes, Env, Changes>(&self, changes: Changes, storage: &Env)
-    where
-        Key: 'changes,
-        Value: 'changes,
-        Changes: Iterator<Item = &'changes Change<Key, Value>>,
+    async fn open_pending<'changes, Env, Change>(
+        &self,
+        changes: impl Iterator<Item = &'changes Change>,
+        storage: &Env,
+    ) where
+        Change: Lands<Key> + 'changes,
         Env: Provider<Read<PersistentNode<Key, Value>>>
             + Provider<Preload<PersistentNode<Key, Value>>>
             + ConditionalSync,
     {
         let (env, reading) = (storage, &self.reading);
-        let changes: Vec<&Change<Key, Value>> = changes.collect();
+        let changes: Vec<&Change> = changes.collect();
         if changes.is_empty() {
             return;
         }
@@ -1241,7 +1252,7 @@ where
         // changes land in its run.
         let mut pieces: HashSet<Blake3Hash> = HashSet::new();
         for (at, change) in changes.iter().enumerate() {
-            let Some((hash, above)) = self.handed_over(change.key()) else {
+            let Some((hash, above)) = self.handed_over(change.lands_on()) else {
                 continue;
             };
             let stop = stopped.entry(hash.clone()).or_insert_with(|| {
@@ -1295,11 +1306,8 @@ where
                         continue;
                     };
                     let reshapes = |at: &usize| {
-                        let held = keys.binary_search(changes[*at].key().as_ref());
-                        match changes[*at] {
-                            Change::Add(_) => held.is_none(),
-                            Change::Remove(_) => held.is_some(),
-                        }
+                        let held = keys.binary_search(changes[*at].lands_on().as_ref());
+                        held.is_some() != changes[*at].adds()
                     };
                     if paths.iter().any(reshapes) {
                         pieces.insert(hash);
@@ -1318,7 +1326,7 @@ where
                 if depth[at] >= OPEN_LEVELS {
                     continue;
                 }
-                let Ok(child) = index.route(changes[at].key().as_ref()) else {
+                let Ok(child) = index.route(changes[at].lands_on().as_ref()) else {
                     continue;
                 };
                 let Ok(next) = index.hash_at(child) else {
@@ -1793,6 +1801,14 @@ where
         Ok(self.read.get(at))
     }
 
+    /// Reads up to `count` more of the edits not read yet.
+    fn read_ahead(&mut self, count: usize) -> Result<(), DialogSearchTreeError> {
+        for op in self.rest.by_ref().take(count) {
+            self.read.push_back(Edit::from_op(op)?);
+        }
+        Ok(())
+    }
+
     /// Takes the front edit off.
     fn pop_front(&mut self) -> Result<Option<Edit<Key, Value>>, DialogSearchTreeError> {
         match self.read.pop_front() {
@@ -1804,6 +1820,44 @@ where
     /// The edits read so far, front first.
     fn converted(&self) -> impl Iterator<Item = &Edit<Key, Value>> {
         self.read.iter()
+    }
+}
+
+/// What the opening of the nodes ahead has to know of a change: the leaf it
+/// lands in, and whether it changes which keys the leaf holds.
+trait Lands<Key>: ConditionalSync {
+    /// The key the change applies to.
+    fn lands_on(&self) -> &Key;
+
+    /// Whether the change puts the key there, rather than taking it away.
+    fn adds(&self) -> bool;
+}
+
+impl<Key, Value> Lands<Key> for Change<Key, Value>
+where
+    Key: ConditionalSync,
+    Value: ConditionalSync,
+{
+    fn lands_on(&self) -> &Key {
+        self.key()
+    }
+
+    fn adds(&self) -> bool {
+        matches!(self, Change::Add(_))
+    }
+}
+
+impl<Key, Value> Lands<Key> for Edit<Key, Value>
+where
+    Key: ConditionalSync,
+    Value: ConditionalSync,
+{
+    fn lands_on(&self) -> &Key {
+        self.key()
+    }
+
+    fn adds(&self) -> bool {
+        matches!(self, Edit::Upsert(_))
     }
 }
 

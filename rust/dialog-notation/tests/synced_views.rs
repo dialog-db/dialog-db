@@ -1491,8 +1491,8 @@ async fn it_stores_each_view_as_it_did() -> Result<()> {
     assert_eq!(
         [item.as_str(), list.as_str()],
         [
-            "rule:3qkTyHdumFFYZgdKBdznMbfkrri28h2EuDyPpPn5q3Fi",
-            "rule:9mzNcgPdTgFwpBpKMpLdtzRstTnSWy6utw2Y9dFAc2XH"
+            "deduce:1:37deB3bXnDzktH5vpLmMH8pn9G5N9prBUYrRk5mTtQPf",
+            "deduce:1:EQSF9sXpMFc6YRbYBC5XsUHZrNnbeMXjQRM12dh5HjqJ"
         ],
         "{FORMAT}"
     );

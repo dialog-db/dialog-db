@@ -135,13 +135,17 @@ impl Definition {
     /// names of its variables, in the order of its parts, or in a way to say
     /// one of them that the module names, has the same.
     pub fn canonical(&self) -> Result<Value, CanonicalError> {
+        Ok(self.canonical_parts()?.value()?)
+    }
+
+    /// [`canonical`](Self::canonical), not made yet.
+    pub(super) fn canonical_parts(&self) -> Result<Draft, CanonicalError> {
         let mut parts = settled(self)?.draft()?;
-        let shared = numbered(&mut parts, usize::MAX)?;
-        let value = parts.value()?;
-        if shared {
-            numbered(&mut opened(&value), BOUND)?;
+        if numbered(&mut parts, usize::MAX)? {
+            // Counted over the canonical value, whose sets are in its order.
+            numbered(&mut opened(&parts.value()?), BOUND)?;
         }
-        Ok(value)
+        Ok(parts)
     }
 
     /// The number each variable has in [`canonical`](Self::canonical), by its

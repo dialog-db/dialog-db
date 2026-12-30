@@ -1,12 +1,12 @@
 //! Re-installing rules an earlier release stored, under the identity
 //! this release gives them.
 //!
-//! The release before canonical rule identities stored a rule under
-//! the hash of its encoded bytes. This release reads a rule only under
-//! its canonical identity (see [`DeductiveRule::stored_as`]), so a rule
-//! stored the older way is inert: no read finds it and no commit fires
-//! it. There is no permanent compatibility path, which no read would
-//! otherwise stop paying for.
+//! This release stores a rule as its definition, a value, under
+//! `deduce:1:` or `induce:1:` and the reference of that value (see
+//! [`dialog_query::definition`]). Every earlier release stored the bytes of
+//! the engine's rule, under `rule:` and a hash. Such a rule is inert: no read
+//! finds it and no commit fires it. There is no permanent compatibility path,
+//! which no read would otherwise stop paying for.
 //!
 //! [`Branch::migrate`] is the migration, and this module is the part of it
 //! that converts the rules its application does not take away. It reads the
@@ -18,14 +18,10 @@
 //! install writes. No rule fires for being moved: see
 //! [`migrate`](super::migrate).
 //!
-//! It also rewrites every body still in an earlier format, under its
-//! identity or not, into the format this release writes for it (see
-//! [`dialog_query::rule::body`]): the stored body is retracted by its
-//! bytes and the rule asserted again. After one run every body is in
-//! the format this release writes, format 6, which holds the rule's
-//! canonical spelling, so a later retraction finds the body by encoding
-//! the rule. A body under its identity is left as it is when it is the
-//! bytes this release writes for its rule.
+//! So every body of an earlier format ([`dialog_query::rule::body`]) is
+//! retracted by its bytes, and the rule asserted again. After one run every
+//! rule is a definition, so a later retraction finds it by the value the rule
+//! is stored as. A definition under its name is left as it is.
 //!
 //! The release before this one wrote a typed variable's type, and the
 //! `type` constraint's, as the bit mask of the query's type lattice
@@ -64,12 +60,10 @@
 //! body that belongs under the entity stays, with its indexes.
 //!
 //! The release before this one stored a rule's head as one concept of one
-//! entity, in body format 4 (or 5, holding a pattern). This release
-//! stores a rule's head as a set of writes, in format 6, and its identity
-//! hashes those writes: such a body still decodes, as the writes of its
-//! concept's fields, but under an entity that is not its identity now, so
-//! the rule is inert until the upgrade reinstalls it, in format 6, under
-//! its identity, and withdraws its rule facts from the earlier entity.
+//! entity, in body format 4 (or 5, holding a pattern). A definition holds a
+//! set of writes: such a body still decodes, as the writes of its concept's
+//! fields, and the upgrade installs it so and withdraws its rule facts from
+//! the earlier entity.
 //!
 //! What is said of a rule moves with it: its names, its comment, its source
 //! map, and what an application or a peer wrote of it. It is asserted of the

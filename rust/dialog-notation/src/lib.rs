@@ -1295,7 +1295,7 @@ pub enum Error {
     /// member approves two rules, with an `assert` written out.
     #[error(
         "`:syntax-approved-with*` says that a member approved two rules together, and no rule \
-         says it: write it yourself, `(assert (rule:… :syntax-approved-with* rule:…))`"
+         says it: write it yourself, `(assert (deduce:… :syntax-approved-with* deduce:…))`"
     )]
     Approves,
     /// A rule whose stored body reads back as another rule, or as none, which

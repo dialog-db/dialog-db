@@ -16,7 +16,7 @@
 /// Serializable inductive-rule descriptor, of one concept's head.
 pub mod descriptor;
 
-use crate::attribute::Relation;
+use crate::attribute::{Relation, The};
 use crate::concept::descriptor::ConceptDescriptor;
 use crate::corpus::Entity;
 use crate::definition::{Definition, Lowered, NamedDefinition};
@@ -36,6 +36,7 @@ use crate::rule::{Compile, RuleKind, compile_writes, concluding, fmt_rule_schema
 use crate::unmade::Maker;
 use crate::{Environment, Parameters, Proposition, Term, Value};
 use descriptor::InductiveRuleDescriptor;
+use dialog_corpus::is_channel;
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::collections::BTreeSet;
@@ -278,17 +279,34 @@ impl InductiveRule {
         fires.into_iter().chain(others)
     }
 
-    /// The attributes this rule reads on a channel where they must hold.
+    /// The attributes this rule reads on a channel where they must hold, each
+    /// by a premise of its own or as a field of a concept.
     fn commands(&self) -> BTreeSet<&str> {
+        let on_channel = |layer: Option<&Value>| matches!(layer, Some(Value::Entity(layer)) if is_channel(layer));
         let mut commands = BTreeSet::new();
         for premise in &self.analysis.premises {
-            let Premise::Assert(Proposition::Attribute(query)) = premise else {
-                continue;
-            };
-            let on_channel = matches!(query.layer().as_constant(), Some(Value::Entity(layer))
-                if layer.as_str().starts_with("channel:"));
-            if let (true, Some(Value::Symbol(read))) = (on_channel, query.the().as_constant()) {
-                commands.insert(read.as_str());
+            match premise {
+                Premise::Assert(Proposition::Attribute(query)) => {
+                    if let Some(Value::Symbol(read)) = query.the().as_constant()
+                        && on_channel(query.layer().as_constant())
+                    {
+                        commands.insert(read.as_str());
+                    }
+                }
+                Premise::Assert(Proposition::Concept(query)) => {
+                    commands.extend(query.predicate.with().iter().filter_map(|(_, field)| {
+                        let layer = field.descriptor().layer()?;
+                        match field.the() {
+                            The::Relation(read)
+                                if !field.is_optional() && on_channel(layer.as_constant()) =>
+                            {
+                                Some(read.as_str())
+                            }
+                            _ => None,
+                        }
+                    }));
+                }
+                _ => {}
             }
         }
         commands
@@ -423,12 +441,11 @@ impl InductiveRule {
         body::encode_writes(&body).expect(SPELLED)
     }
 
-    /// This rule's content-addressed identity: `rule:` and the base58 of
-    /// the merkle reference of its canonical spelling (see
-    /// [`reference`](crate::rule::reference)), the same for every
-    /// spelling of the body and every order of its writes. The head is
-    /// keyed `induce`, so an inductive rule never collides with the
-    /// deductive rule of the same body. Every rule that compiles has one.
+    /// The entity this rule is stored under: the name of its definition,
+    /// `induce:1:` and the base58 of the reference of that value, the same for
+    /// every spelling of the body and every order of its writes. A rule that no
+    /// definition says is stored nowhere, and goes by its
+    /// hash (`rule:…`).
     pub fn this(&self) -> Entity {
         match self.named_definition() {
             Some(named) => named.entity().clone(),
