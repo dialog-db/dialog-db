@@ -2319,7 +2319,7 @@ where
             // are of the thing that is derived again.
             let mut doubtful: BTreeSet<Entity> = BTreeSet::new();
             let mut direct: BTreeSet<Option<Entity>> = BTreeSet::new();
-            let alone = self.query.alone();
+            let alone = self.query.alone().filter(|_| !crate::zs_off());
             let body = self.query.body();
             let body = body.or_else(|| alone.as_ref().map(Alone::body));
             let entities: BTreeSet<Entity> = if let Some(concept) = self.query.concept() {

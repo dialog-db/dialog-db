@@ -466,3 +466,229 @@ async fn it_follows_a_fact_written_beside_one_said_again() -> Result<()> {
     }
     Ok(())
 }
+
+/// Scratch: trips and blocks of a live relation's polls after a pull.
+#[dialog_common::test]
+async fn zs_live() -> Result<()> {
+    use dialog_query::query::Output as _;
+    use dialog_query::types::Any;
+    use dialog_query::{AttributeQuery, Entity, Relation, Term};
+    let var = |name: &str| json!({ "?": { "name": name } });
+    let one = |the: &str| json!({ "with": { "value": { "the": the, "cardinality": "one" } } });
+    let read = |the: &str, this: &str, value: &str| json!({ "assert": one(the), "where": { "this": var(this), "value": var(value) } });
+    let same: DeductiveRule = serde_json::from_value(json!({ "deduce": one("row/same"), "when": [read("row/title", "this", "value")] }))?;
+    let joined: DeductiveRule = serde_json::from_value(json!({ "deduce": one("row/label"), "when": [read("row/link", "this", "to"), read("row/title", "to", "value")] }))?;
+    let link = |of: &str, to: &str| -> Result<Instruction> {
+        Ok(Instruction::Assert(Fact { the: "row/link".parse()?, of: of.parse()?, is: Value::Entity(to.parse()?) }, Cardinality::One))
+    };
+    for rules in [0usize, 300] {
+        for the in ["row/title", "row/same", "row/label", "row/none"] {
+            for pinned in [false, true] {
+                for (start, shape) in (0..5).flat_map(|start| ["plain", "worth", "memory", "anylayer"].map(|shape| (start, shape))) {
+                    let order = Order::Together;
+                    let seed = Seed::new(2599);
+                    let _entropy: entropy::Seeded = seed.entropy();
+                    let (operator, profile) = seed.session_with_peer().await;
+                    let repository = profile.space(seed.name("live")).create().with_credential(seed.signer("space").await?).perform(&operator).await?;
+                    let location = Location::new(Directory::Temp, unique_name("live"));
+                    let site = FileSystem::open(&location).await?;
+                    repository.did().credential().key("self").save(dialog_credentials::Credential::Signer(repository.credential().clone())).perform(&site).await?;
+                    let address = SiteAddress::Fs(FsAddress::new(location));
+                    let remote = connect("origin", address.clone(), repository.did(), &operator).await?;
+                    let upstream = repository.branch("main").open().perform(&operator).await?;
+                    let served = remote.branch("main").open().perform(&operator).await?;
+                    upstream.set_upstream(served).perform(&operator).await?;
+                    let mut facts = Vec::new();
+                    for at in 0..400 {
+                        facts.push(text("plain/name", &format!("id:{at}"), &format!("{at:0>400}"))?);
+                        facts.push(text("row/title", &format!("doc:t{at:03}"), &format!("title {at}"))?);
+                        facts.push(link(&format!("doc:l{at:03}"), &format!("doc:t{:03}", at % 40))?);
+                    }
+                    let mut held = upstream.transaction().integrate(facts.into_iter().collect::<Changes>()).assert(same.clone()).assert(joined.clone());
+                    for at in 0..rules {
+                        held = held.assert(effect(at, &format!("cmd.effect/n{at}"))?);
+                    }
+                    held.commit().publish().perform(&operator).await?;
+                    upstream.push().perform(&operator).await?.context("push")?;
+                    let (session, peer) = test_session_with_peer().await;
+                    peer.access().save(repository.access().claim(&repository).delegate(peer.did()).perform(&operator).await?).perform(&session).await?;
+                    let replica = peer.space(unique_name("replica")).open().perform(&session).await?;
+                    let origin = connect("origin", address, repository.did(), &session).await?;
+                    let branch = replica.branch("main").open().perform(&session).await?;
+                    let tracked = origin.branch("main").open().perform(&session).await?;
+                    branch.set_upstream(tracked).perform(&session).await?;
+                    let env = Counting::new(session);
+                    branch.pull(Download::MinimalRanges).perform(&env).await?;
+                    let of: Term<Entity> = if pinned {
+                        Term::Constant(Value::Entity(if the == "row/label" { "doc:l001" } else { "doc:t001" }.parse()?))
+                    } else {
+                        Term::var("this")
+                    };
+                    let query = AttributeQuery::new(Term::from(the.parse::<Relation>()?), of, Term::<Any>::var("value"), Term::blank(), Some(dialog_query::Cardinality::One));
+                    let query = match shape {
+                        "worth" => AttributeQuery::new(Term::from(the.parse::<Relation>()?), query.of().clone(), Term::Constant(Value::String("moved".into())), Term::blank(), Some(dialog_query::Cardinality::One)),
+                        "memory" => query.with_layer(Term::Constant(Value::Entity("memory:".parse()?))),
+                        "anylayer" => query.with_layer(Term::var("layer")),
+                        _ => query,
+                    };
+                    let mut live = branch.subscribe(query.clone());
+                    let mut line = Vec::new();
+                    let (first, trips) = env.rounds(order, live.poll(&env)).await;
+                    let mut kept: Vec<_> = first?.map(|delta| delta.asserted).unwrap_or_default();
+                    line.push(format!("first {}", trips.len()));
+                    for step in (0..5).map(|step| (step + start) % 5) {
+                        let mut changed = Vec::new();
+                        match step {
+                            0 => changed.push(text("row/title", "doc:t001", "moved")?),
+                            1 => for at in 0..20 { changed.push(text("row/title", &format!("doc:t{at:03}"), "all")?) },
+                            2 => changed.push(text("plain/name", "id:1", "aside")?),
+                            3 => changed.push(link("doc:l001", "doc:t030")?),
+                            _ => {}
+                        }
+                        let mut change = upstream.transaction().integrate(changed.into_iter().collect::<Changes>());
+                        if step == 4 { change = change.assert(effect(900, "cmd.effect/late")?).integrate([text("row/title", "doc:t030", "late")?].into_iter().collect::<Changes>()); }
+                        change.commit().publish().perform(&operator).await?;
+                        upstream.push().perform(&operator).await?.context("push")?;
+                        branch.pull(Download::MinimalRanges).perform(&env).await?;
+                        env.reset();
+                        let (delta, trips) = env.rounds(order, live.poll(&env)).await;
+                        let (fetched, _) = env.fetched_blocks();
+                        let read = env.block_reads();
+                        let mut moved = (0, 0);
+                        if let Some(delta) = delta? {
+                            moved = (delta.asserted.len(), delta.retracted.len());
+                            for gone in &delta.retracted {
+                                if let Some(at) = kept.iter().position(|row| row == gone) { kept.remove(at); }
+                            }
+                            kept.extend(delta.asserted);
+                        }
+                        let says = |rows: &[dialog_query::Claim]| {
+                            let mut rows: Vec<_> = rows.iter().map(|row| format!("{} {:?}", row.of(), row.is())).collect();
+                            rows.sort();
+                            rows
+                        };
+                        let anew = branch.select(query.clone()).perform(&env).try_vec().await?;
+                        let right = says(&kept) == says(&anew);
+                        line.push(format!("{step}: {} trips {fetched} blocks {read} reads {moved:?} {}", trips.len(), if right { "right" } else { "STALE" }));
+                    }
+                    println!("ZL {rules} rules {the} pinned={pinned} {shape} from {start} | {}", line.join(" | "));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Scratch: trips and blocks of a live relation's polls after a pull.
+#[dialog_common::test]
+async fn zs_select() -> Result<()> {
+    use dialog_query::query::Output as _;
+    use dialog_query::types::Any;
+    use dialog_query::{AttributeQuery, Entity, Relation, Term};
+    let var = |name: &str| json!({ "?": { "name": name } });
+    let one = |the: &str| json!({ "with": { "value": { "the": the, "cardinality": "one" } } });
+    let read = |the: &str, this: &str, value: &str| json!({ "assert": one(the), "where": { "this": var(this), "value": var(value) } });
+    let same: DeductiveRule = serde_json::from_value(json!({ "deduce": one("row/same"), "when": [read("row/title", "this", "value")] }))?;
+    let joined: DeductiveRule = serde_json::from_value(json!({ "deduce": one("row/label"), "when": [read("row/link", "this", "to"), read("row/title", "to", "value")] }))?;
+    let link = |of: &str, to: &str| -> Result<Instruction> {
+        Ok(Instruction::Assert(Fact { the: "row/link".parse()?, of: of.parse()?, is: Value::Entity(to.parse()?) }, Cardinality::One))
+    };
+    for rules in [0usize, 300] {
+        for the in ["row/label"] {
+            for pinned in [false] {
+                for (start, shape) in (0..5).flat_map(|start| ["plain", "worth"].map(|shape| (start, shape))) {
+                    let order = Order::Together;
+                    let seed = Seed::new(2599);
+                    let _entropy: entropy::Seeded = seed.entropy();
+                    let (operator, profile) = seed.session_with_peer().await;
+                    let repository = profile.space(seed.name("live")).create().with_credential(seed.signer("space").await?).perform(&operator).await?;
+                    let location = Location::new(Directory::Temp, unique_name("live"));
+                    let site = FileSystem::open(&location).await?;
+                    repository.did().credential().key("self").save(dialog_credentials::Credential::Signer(repository.credential().clone())).perform(&site).await?;
+                    let address = SiteAddress::Fs(FsAddress::new(location));
+                    let remote = connect("origin", address.clone(), repository.did(), &operator).await?;
+                    let upstream = repository.branch("main").open().perform(&operator).await?;
+                    let served = remote.branch("main").open().perform(&operator).await?;
+                    upstream.set_upstream(served).perform(&operator).await?;
+                    let mut facts = Vec::new();
+                    for at in 0..400 {
+                        facts.push(text("plain/name", &format!("id:{at}"), &format!("{at:0>400}"))?);
+                        facts.push(text("row/title", &format!("doc:t{at:03}"), &format!("title {at}"))?);
+                        facts.push(link(&format!("doc:l{at:03}"), &format!("doc:t{:03}", at % 40))?);
+                    }
+                    let mut held = upstream.transaction().integrate(facts.into_iter().collect::<Changes>()).assert(same.clone()).assert(joined.clone());
+                    for at in 0..rules {
+                        held = held.assert(effect(at, &format!("cmd.effect/n{at}"))?);
+                    }
+                    held.commit().publish().perform(&operator).await?;
+                    upstream.push().perform(&operator).await?.context("push")?;
+                    let (session, peer) = test_session_with_peer().await;
+                    peer.access().save(repository.access().claim(&repository).delegate(peer.did()).perform(&operator).await?).perform(&session).await?;
+                    let replica = peer.space(unique_name("replica")).open().perform(&session).await?;
+                    let origin = connect("origin", address, repository.did(), &session).await?;
+                    let branch = replica.branch("main").open().perform(&session).await?;
+                    let tracked = origin.branch("main").open().perform(&session).await?;
+                    branch.set_upstream(tracked).perform(&session).await?;
+                    let env = Counting::new(session);
+                    branch.pull(Download::MinimalRanges).perform(&env).await?;
+                    let of: Term<Entity> = if pinned {
+                        Term::Constant(Value::Entity(if the == "row/label" { "doc:l001" } else { "doc:t001" }.parse()?))
+                    } else {
+                        Term::var("this")
+                    };
+                    let query = AttributeQuery::new(Term::from(the.parse::<Relation>()?), of, Term::<Any>::var("value"), Term::blank(), Some(dialog_query::Cardinality::One));
+                    let query = match shape {
+                        "worth" => AttributeQuery::new(Term::from(the.parse::<Relation>()?), query.of().clone(), Term::Constant(Value::String("moved".into())), Term::blank(), Some(dialog_query::Cardinality::One)),
+                        "memory" => query.with_layer(Term::Constant(Value::Entity("memory:".parse()?))),
+                        "anylayer" => query.with_layer(Term::var("layer")),
+                        _ => query,
+                    };
+                    let names: &[&str] = if shape == "worth" { &["this"] } else { &["this", "value"] };
+                    let query = dialog_query::query::PremiseQuery::new(vec![query.into()], names.iter().copied())?.this("this")?;
+                    let mut live = branch.subscribe(query.clone());
+                    let mut line = Vec::new();
+                    let (first, trips) = env.rounds(order, live.poll(&env)).await;
+                    let mut kept: Vec<_> = first?.map(|delta| delta.asserted).unwrap_or_default();
+                    line.push(format!("first {}", trips.len()));
+                    for step in (0..5).map(|step| (step + start) % 5) {
+                        let mut changed = Vec::new();
+                        match step {
+                            0 => changed.push(text("row/title", "doc:t001", "moved")?),
+                            1 => for at in 0..20 { changed.push(text("row/title", &format!("doc:t{at:03}"), "all")?) },
+                            2 => changed.push(text("plain/name", "id:1", "aside")?),
+                            3 => changed.push(link("doc:l001", "doc:t030")?),
+                            _ => {}
+                        }
+                        let mut change = upstream.transaction().integrate(changed.into_iter().collect::<Changes>());
+                        if step == 4 { change = change.assert(effect(900, "cmd.effect/late")?).integrate([text("row/title", "doc:t030", "late")?].into_iter().collect::<Changes>()); }
+                        change.commit().publish().perform(&operator).await?;
+                        upstream.push().perform(&operator).await?.context("push")?;
+                        branch.pull(Download::MinimalRanges).perform(&env).await?;
+                        env.reset();
+                        let (delta, trips) = env.rounds(order, live.poll(&env)).await;
+                        let (fetched, _) = env.fetched_blocks();
+                        let read = env.block_reads();
+                        let mut moved = (0, 0);
+                        if let Some(delta) = delta? {
+                            moved = (delta.asserted.len(), delta.retracted.len());
+                            for gone in &delta.retracted {
+                                if let Some(at) = kept.iter().position(|row| row == gone) { kept.remove(at); }
+                            }
+                            kept.extend(delta.asserted);
+                        }
+                        let says = |rows: &[dialog_query::query::PremiseRow]| {
+                            let mut rows: Vec<_> = rows.iter().map(|row| format!("{:?} {:?}", dialog_query::Conclusion::this(row), row.get("value"))).collect();
+                            rows.sort();
+                            rows
+                        };
+                        let anew = branch.select(query.clone()).perform(&env).try_vec().await?;
+                        let right = says(&kept) == says(&anew);
+                        line.push(format!("{step}: {} trips {fetched} blocks {read} reads {moved:?} {}", trips.len(), if right { "right" } else { "STALE" }));
+                    }
+                    println!("ZQ {rules} rules {the} pinned={pinned} {shape} from {start} | {}", line.join(" | "));
+                }
+            }
+        }
+    }
+    Ok(())
+}

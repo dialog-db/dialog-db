@@ -97,3 +97,5 @@ pub use dialog_corpus::{Exporter, Importer};
 pub mod helpers;
 #[cfg(any(test, feature = "helpers"))]
 pub use helpers::*;
+
+pub(crate) fn zs_off() -> bool { std::env::var("ZS").as_deref() == Ok("off") }
