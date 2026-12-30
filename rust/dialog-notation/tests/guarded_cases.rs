@@ -162,17 +162,12 @@ async fn it_concludes_no_other_case_however_the_value_comes() -> Result<()> {
 #[dialog_common::test]
 async fn it_leaves_a_rule_stored_unguarded_until_it_is_retracted() -> Result<()> {
     let rule = "(rule (deduce (?t :out/s* ?v)) (?t :c/s ?v))";
-    // A listing answers its own cases, so what the rules conclude is read
-    // through a concept that takes any value.
-    const EVERY: &str = "(select (?t :out/every* ?v))";
     let sources = "(concept :c/s :the xyz.c/s :as [:done :todo]) (concept :c/other :the xyz.c/s :as [:done :huge])";
-    let both = ["(c:1 :out/every* :done)", "(c:2 :out/every* :huge)"];
+    let both = ["(c:1 :out/s* :done)", "(c:2 :out/s* :huge)"];
     for upgrade in [false, true] {
-        // Under claims that list nothing the rule is stored as one of the
-        // listings was before.
-        let before = "(concept :c/s :the xyz.c/s :as entity)
-            (concept :c/other :the xyz.c/s :as [:done :huge])
-            (concept :out/s :the xyz.out/s :as entity)";
+        // Under a claim that lists nothing the rule is stored as one written
+        // into the listing was before.
+        let before = format!("{sources} (concept :out/s :the xyz.out/s :as entity)");
         let mut notebook = Notebook::open().await?;
         notebook.submit(&format!("{before} {rule}")).await?;
         notebook
@@ -200,14 +195,11 @@ async fn it_leaves_a_rule_stored_unguarded_until_it_is_retracted() -> Result<()>
                 "(concept :out/s :the xyz.out/s :as [:done :todo]) {rule}"
             ))
             .await?;
-        notebook
-            .submit("(concept :out/every :the xyz.out/s :as any)")
-            .await?;
-        let mut rows = notebook.submitted(EVERY).await?.0;
+        let mut rows = notebook.submitted(READ).await?.0;
         rows.sort();
         assert_eq!(rows, both, "beside the one stored, upgraded {upgrade}");
         notebook.submit(&format!("(uninstall {stored})")).await?;
-        let rows = notebook.submitted(EVERY).await?.0;
+        let rows = notebook.submitted(READ).await?.0;
         assert_eq!(rows, both[..1], "alone, upgraded {upgrade}");
     }
     Ok(())

@@ -842,7 +842,7 @@ async fn wake<Env: RuleEnv>(
                             %error,
                             "effects that wait for a block do not read without it"
                         );
-                        let next = lacking(&reads, &error, None, erased(env)).await;
+                        let next = lacking(&reads, changes, &error, false, erased(env)).await;
                         let known = |next: &Missing| lack.blocks.contains(next);
                         lack.blocks.extend(next.filter(|next| !known(next)));
                         Some(lack)

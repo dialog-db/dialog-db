@@ -1268,10 +1268,8 @@ impl Pattern {
         Ok(self.viewed(value))
     }
 
-    /// `value` with each part read by the type the pattern has there, whether
-    /// or not the pattern matches it. `None` where a type reads nothing of its
-    /// part.
-    pub(crate) fn viewed(&self, value: &Value) -> Option<Value> {
+    /// [`Self::reading`], of a value the pattern matches.
+    fn viewed(&self, value: &Value) -> Option<Value> {
         let part = |pattern: Option<&Pattern>, held: Value| match pattern {
             Some(pattern) => pattern.viewed(&held),
             None => Some(held),

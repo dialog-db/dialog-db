@@ -47,7 +47,6 @@ members = [
     "rust/dialog-peer",
     "rust/dialog-perf",
     "rust/dialog-repository",
-    "rust/dialog-router",
     "rust/dialog-soak",
     "rust/dialog-stack",
     "rust/dialog-varsig",

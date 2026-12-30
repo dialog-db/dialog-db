@@ -43,35 +43,6 @@ impl Command for AtHand {
     type Output = bool;
 }
 
-/// Command for asking which of several reads to begin with, by how many facts
-/// each finds: its place among them, or `None` where nothing is known of them.
-/// The first is the read that would be made if nobody asked. It is left for
-/// another only where that finds nothing, or where the first finds more than
-/// [`TOGETHER`](Self::TOGETHER) and the other clearly fewer.
-///
-/// Answered from the nodes a scan of each reads first, over every line that
-/// is read. Whoever asks begins with the first meanwhile and goes on with it
-/// where that is answered before this is, so that nothing waits longer than
-/// if nobody had asked
-/// ([`Extents::narrowest`](dialog_search_tree::Extents::narrowest)), where
-/// [`Estimate`] reads the leaves at both ends of a range before a scan would
-/// ask for those between them.
-///
-/// A planner asks where several reads may begin a query and what each costs
-/// follows from how many facts there are.
-pub struct Narrowest;
-
-impl Narrowest {
-    /// How many facts a join looks up at once: that many take the round
-    /// trips one takes, so finding fewer would save none.
-    pub const TOGETHER: u64 = 256;
-}
-
-impl Command for Narrowest {
-    type Input = Vec<Selector<Constrained>>;
-    type Output = Result<Option<usize>, DialogCorpusError>;
-}
-
 /// Command for asking whether all that each of several selectors reads is
 /// held locally, without fetching anything: `false` where a scan of one of
 /// them would have to ask a remote for a block first.

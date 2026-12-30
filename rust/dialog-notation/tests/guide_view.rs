@@ -281,7 +281,6 @@ impl Drawn {
             let fired = Fired {
                 binding: event.binding,
                 data,
-                command: None,
             };
             if let Ok(built) = self.wire.html.fired(&fired)
                 && built.text()? == command
@@ -469,7 +468,6 @@ async fn it_leaves_out_what_is_marked_where_a_quantity_is_missing() -> Result<()
         let fired = page.html.fired(&Fired {
             binding: 0,
             data: Vec::new(),
-            command: None,
         });
         match sent {
             Some(sent) => assert_eq!(fired?.text()?, sent, "{markup}"),

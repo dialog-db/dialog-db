@@ -8,6 +8,7 @@
 use crate::analyze::{Analyzer, Edition, Landing};
 use crate::{Error, Syntax};
 use std::collections::{BTreeMap, BTreeSet};
+use std::iter::repeat_with;
 
 use crate::compile::Step;
 use crate::declare::{self, Declaration};
@@ -21,10 +22,6 @@ use crate::syntax::WHILE;
 use crate::syntax_rules::{Origin, Origins};
 use crate::written::{Path, Segment, Written};
 use dialog_corpus::{Entity, Value};
-
-mod foreseen;
-
-use foreseen::Foreseen;
 
 /// What the three phases made of a text.
 #[derive(Debug, Clone)]
@@ -671,12 +668,13 @@ fn checked_without(
         .zip(&analysis.origin)
         .map(|(tree, origin)| described(tree, &checked.written, *origin))
         .collect();
-    let mut foreseen = Foreseen::of(described_trees.iter(), &mut trial);
+    let Foreseen { prior, compiled } = foresee(described_trees.iter(), &mut trial);
+    let foreseen = compiled.into_iter().map(Some).chain(repeat_with(|| None));
     // The rules kept on the branch, which read what is stored.
     let mut stored = Vec::new();
     let described_trees = described_trees.into_iter().zip(&analysis.origin);
-    for (at, (tree, origin)) in described_trees.enumerate() {
-        let compiled = compiled_under(at, &tree, &mut trial, &mut foreseen);
+    for ((tree, origin), foreseen) in described_trees.zip(foreseen) {
+        let compiled = compiled_under(&tree, &mut trial, &prior, foreseen);
         if let Ok(steps) = &compiled
             && let rules = installed(steps)
             && !rules.is_empty()
@@ -1279,22 +1277,79 @@ fn unordered(
         .collect()
 }
 
-/// The steps the form `tree`, at `at` of the document `foreseen` was found of,
-/// compiles to under `analyzer`. A select of a view is its
+/// Keep under `analyzer` every shape the forms `trees` of one document
+/// define, before any of them is compiled, so that what a form means
+/// does not hang on where it is written: a select or a rule written
+/// before the rule kept as a shape reads that shape, as one after it
+/// does.
+fn foresee<'t>(
+    trees: impl Iterator<Item = &'t Syntax> + Clone,
+    analyzer: &mut Analyzer,
+) -> Foreseen {
+    let prior = analyzer.shapes().clone();
+    // A shape that calls another is laid out once that one is kept, so
+    // the forms are passed over until no pass keeps another.
+    let mut defined: BTreeSet<String> = BTreeSet::new();
+    loop {
+        let before = defined.len();
+        let mut compiled = Vec::new();
+        for tree in trees.clone() {
+            let steps = crate::compile::compiled_with(tree, analyzer.shapes());
+            for step in steps.iter().flatten() {
+                if let Step::Shaped(shaped) = step
+                    && defined.insert(shaped.name.clone())
+                {
+                    analyzer.keep_shape(shaped);
+                }
+            }
+            if defined.is_empty() {
+                compiled.push(steps);
+            }
+        }
+        if defined.is_empty() {
+            return Foreseen { prior, compiled };
+        }
+        if defined.len() == before {
+            return Foreseen {
+                prior,
+                compiled: Vec::new(),
+            };
+        }
+    }
+}
+
+/// What [`foresee`] finds of the forms of one document.
+struct Foreseen {
+    /// The shapes kept before, which a rule of the document supersedes where
+    /// it differs.
+    prior: std::collections::BTreeMap<String, crate::view::shape::Shaped>,
+    /// What each form compiles to, in order, where none defines a shape: no
+    /// shape is kept then before the last is compiled, so each comes to the
+    /// same compiled again. Empty where one does.
+    compiled: Vec<Result<Vec<Step>, Error>>,
+}
+
+/// The steps `tree` compiles to under `analyzer`. A select of a view is its
 /// subscription, and any other read of a shaped rule's value reads what
 /// it is stored as, as it would any relation; a write of one is refused,
 /// since the rule is what it holds. A shaped rule is kept by `analyzer`,
 /// for the selects after it.
+/// `prior` holds the shapes kept before the document began, which a
+/// rule of it supersedes where it differs, and `foreseen` what `tree`
+/// compiles to where [`foresee`] found that already.
 fn compiled_under(
-    at: usize,
     tree: &Syntax,
     analyzer: &mut Analyzer,
-    foreseen: &mut Foreseen,
+    prior: &std::collections::BTreeMap<String, crate::view::shape::Shaped>,
+    foreseen: Option<Result<Vec<Step>, Error>>,
 ) -> Result<Vec<Step>, Error> {
     if let Some(subscription) = crate::view::shape::Subscription::of(tree, analyzer.shapes())? {
         return Ok(vec![Step::Subscribed(Box::new(subscription))]);
     }
-    let mut steps = foreseen.steps(at, tree, analyzer)?;
+    let mut steps = match foreseen {
+        Some(compiled) => compiled?,
+        None => crate::compile::compiled_with(tree, analyzer.shapes())?,
+    };
     let shaped = steps.iter().any(|step| matches!(step, Step::Shaped(_)));
     if !shaped && let Some(relation) = crate::view::shape::written_by(tree, analyzer.shapes()) {
         return Err(Error::Unsupported(format!(
@@ -1315,7 +1370,7 @@ fn compiled_under(
         // supersedes it, as a document defined again does, and says so;
         // two in one document are refused where they clash. The same
         // rule again is the one kept.
-        if let Some(kept) = foreseen.prior(&shaped.name)
+        if let Some(kept) = prior.get(&shaped.name)
             && !kept.same_rule(shaped)
         {
             shaped.warnings.push(format!(
@@ -1328,7 +1383,7 @@ fn compiled_under(
                 .map(|rule| Box::new(rule.clone()));
         }
         shaped.source = crate::view::synced::source(tree, shaped);
-        foreseen.keep(at, shaped, analyzer);
+        analyzer.keep_shape(shaped);
     }
     Ok(steps)
 }
@@ -1561,8 +1616,13 @@ fn read_forms(
         .filter(|(_, origin)| !refused.contains(origin))
         .map(|(tree, origin)| (described(tree, &checked.written, *origin), *origin))
         .collect();
-    let mut foreseen = Foreseen::of(described_trees.iter().map(|(tree, _)| tree), analyzer);
-    for (at, (tree, origin)) in described_trees.into_iter().enumerate() {
+    let Foreseen {
+        prior,
+        compiled: foreseen,
+    } = foresee(described_trees.iter().map(|(tree, _)| tree), analyzer);
+    // Each form beside what it compiled to, before any is passed over.
+    let foreseen = foreseen.into_iter().map(Some).chain(repeat_with(|| None));
+    for ((tree, origin), foreseen) in described_trees.into_iter().zip(foreseen) {
         let origin = &origin;
         // Said once of a form, however many rules it came to.
         if refused.contains(origin) {
@@ -1570,7 +1630,7 @@ fn read_forms(
         }
         // The analyzer refused what no rule may write, so the tree is
         // compiled as `check` compiles it, and a refusal is said alike.
-        match compiled_under(at, &tree, analyzer, &mut foreseen) {
+        match compiled_under(&tree, analyzer, &prior, foreseen) {
             Ok(steps) => {
                 checked.diagnostics.extend(warned(&steps, &trees, *origin));
                 compiled.push((*origin, tree, steps));
@@ -1706,14 +1766,14 @@ fn read_forms(
             _ => None,
         })
         .collect();
-    let left: Vec<String> = analyzer
+    let foreseen: Vec<String> = analyzer
         .shapes()
         .keys()
         .filter(|name| !kept.contains(name.as_str()))
         .cloned()
         .collect();
-    for name in left {
-        match foreseen.prior(&name) {
+    for name in foreseen {
+        match prior.get(&name) {
             Some(before) => analyzer.keep_shape(before),
             None => analyzer.forget_shape(&name),
         }

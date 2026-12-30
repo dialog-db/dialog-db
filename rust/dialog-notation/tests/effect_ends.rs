@@ -12,11 +12,9 @@
 //! Each runs on the volatile and the filesystem providers.
 
 use anyhow::Result;
-use dialog_notation::ApplyError;
 use dialog_notation::apply::Writer;
 use dialog_peer::{Peer, PeerSpace, Session};
-use dialog_repository::{CommitError, Download};
-use std::collections::BTreeSet;
+use dialog_repository::Download;
 
 #[path = "support/session.rs"]
 mod session;
@@ -426,65 +424,6 @@ where
     Ok(())
 }
 
-/// Two effects that lift each other's guard. Each ends its own matches, and
-/// nothing says that a title will come, so they are accepted where no fact
-/// meets them. Over one that does, the commit that installs them is refused,
-/// and so is one of them that comes to meet the other. Where a fact comes
-/// later, the commit lands: one is set aside and reported, the same one
-/// whatever the value was, and the other writes.
-async fn sets_aside_one_that_lifts_the_others_guard<S: PeerSpace + 'static>(
-    operator: Peer<S, Session>,
-    repository: Repository,
-) -> Result<()>
-where
-    Peer<S, Session>: Writer,
-{
-    const AISLE: &str = "(select (i:milk :g/aisle ?a))";
-    let puts = |aisle: &str| {
-        format!(
-            "(rule (?i :g/title _) (unless (?i :g/aisle \"{aisle}\")) \
-             (assert (?i :g/aisle \"{aisle}\")))"
-        )
-    };
-    let (three, seven) = (puts("3"), puts("7"));
-    let title = r#"(assert (i:milk :g/title "Milk"))"#;
-    let turns = |done: Result<_>| {
-        let error = done.err();
-        matches!(
-            error.as_ref().and_then(|error| error.downcast_ref()),
-            Some(ApplyError::Commit(CommitError::InductionDivergence(_)))
-        )
-    };
-
-    let mut settled = BTreeSet::new();
-    for rules in [format!("{three}\n{seven}"), format!("{seven}\n{three}")] {
-        for before in [
-            "",
-            r#"(assert (i:milk :g/aisle "3"))"#,
-            r#"(assert (i:milk :g/aisle "7"))"#,
-        ] {
-            let mut desk = replica(&operator, &repository, &rules).await?;
-            if !before.is_empty() {
-                desk.submit(before).await?;
-            }
-            desk.submit(title).await?;
-            assert_eq!(aside(&mut desk).await?.len(), 1, "{before}");
-            settled.insert(rows(&mut desk, AISLE).await?);
-        }
-
-        let mut desk = replica(&operator, &repository, "").await?;
-        desk.submit(title).await?;
-        assert!(turns(desk.submit(&rules).await));
-        assert!(rows(&mut desk, AISLE).await?.is_empty());
-        desk.submit(&three).await?;
-        assert!(turns(desk.submit(&seven).await));
-        assert_eq!(rows(&mut desk, AISLE).await?, ["(i:milk :g/aisle \"3\")"]);
-        assert!(aside(&mut desk).await?.is_empty());
-    }
-    assert_eq!(settled.len(), 1, "{settled:?}");
-    Ok(())
-}
-
 /// An optional read is part of a match: the effect fires on a change of it,
 /// and has to end that match as any other.
 async fn fires_on_an_optional_read<S: PeerSpace + 'static>(
@@ -789,9 +728,6 @@ on_both_providers! {
     fires_when_its_guard_is_lifted:
         it_fires_when_its_guard_is_lifted_on_a_volatile_branch,
         it_fires_when_its_guard_is_lifted_on_a_filesystem_branch;
-    sets_aside_one_that_lifts_the_others_guard:
-        it_sets_aside_one_that_lifts_the_others_guard_on_a_volatile_branch,
-        it_sets_aside_one_that_lifts_the_others_guard_on_a_filesystem_branch;
     fires_on_an_optional_read:
         it_fires_on_an_optional_read_on_a_volatile_branch,
         it_fires_on_an_optional_read_on_a_filesystem_branch;

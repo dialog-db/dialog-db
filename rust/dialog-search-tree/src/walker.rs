@@ -4,7 +4,7 @@ use std::{
     collections::{HashMap, HashSet},
     future::Future,
     marker::PhantomData,
-    ops::{Bound, Range, RangeBounds},
+    ops::{Bound, RangeBounds},
     pin::Pin,
     sync::atomic::{AtomicBool, Ordering},
     task::{Context, Poll},
@@ -168,33 +168,6 @@ fn merge_winners(shallow: Vec<PendingWinner>, deeper: Vec<PendingWinner>) -> Vec
     merged
 }
 
-/// Which way a walk goes over its range.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Towards<'a> {
-    /// To the greater keys, up to this end.
-    End(Bound<&'a [u8]>),
-    /// To the smaller keys, down to this start.
-    Start(Bound<&'a [u8]>),
-}
-
-/// The first child of `index` a walk from `start` can visit. Those before it
-/// hold only keys below the bound.
-fn first_within<Value>(
-    index: &IndexView<'_, Value>,
-    start: Bound<&[u8]>,
-) -> Result<usize, DialogSearchTreeError>
-where
-    Value: self::Value,
-    Value::Archived: for<'a> CheckBytes<
-        Strategy<Validator<ArchiveValidator<'a>, SharedValidator>, rkyv::rancor::Error>,
-    >,
-{
-    match start {
-        Bound::Included(start) | Bound::Excluded(start) => index.route(start),
-        Bound::Unbounded => Ok(0),
-    }
-}
-
 /// Whether `key` lies below `start`, i.e. before the walk's range begins.
 fn below_start(start: &Bound<&[u8]>, key: &[u8]) -> bool {
     match start {
@@ -239,7 +212,7 @@ fn past_end_bytes(end: &Bound<&[u8]>, key: &[u8]) -> bool {
 /// so deeper always means older.
 #[allow(clippy::type_complexity)]
 fn pending_for_leaf<Key, Value>(
-    path: &[Step<Key, Value>],
+    path: &[(PersistentNode<Key, Value>, Option<usize>)],
     start: Bound<&[u8]>,
     end: Bound<&[u8]>,
 ) -> Result<Vec<(Vec<u8>, NoveltyOp<Value>)>, DialogSearchTreeError>
@@ -513,9 +486,8 @@ where
     /// [`stream_handles_reverse`](Self::stream_handles_reverse).
     ///
     /// It descends from the root to the last leaf that can hold a key
-    /// within the end bound ([`enter`](Self::enter)), then steps to the
-    /// previous child at each level, down to the one the range starts in,
-    /// reading each leaf from its last entry. At each leaf it merges
+    /// within the end bound, then steps to the previous child at each
+    /// level, reading each leaf from its last entry. At each leaf it merges
     /// the buffered ops of the ancestors on its path, as the forward walk
     /// does, in the opposite order: an op whose key sorts above a stored
     /// entry yields first, and an op on the key of a stored entry takes its
@@ -523,10 +495,9 @@ where
     ///
     /// A leaf is entered from its end, so its keys are decoded whole
     /// ([`PersistentNode::keys_by_position`]), whichever way the node is
-    /// held. A reader of the greatest keys stops after a few of them, so it
-    /// asks ahead for no leaf before its reader wants more than the first.
-    /// Then, at each leaf it is not still waiting for, it asks for those
-    /// before it, as many as it has read, that are not on their way already.
+    /// held. It warms no sibling ahead: a reader of the greatest keys stops
+    /// after a few of them, so a read-ahead would fetch leaves that no one
+    /// reads.
     fn stream_scan_reverse<R, Env, Out, Sought>(
         self,
         range: R,
@@ -544,8 +515,11 @@ where
     {
         // Boxed before the walk is made, so that a walk after every key in its
         // range, as most are, is larger by one empty pointer only.
-        let mut passing = sought.selects().then(|| Box::new(PassedOver::new(sought)));
+        let sought = sought.selects().then(|| Box::new(sought));
         try_stream! {
+            let Some(root) = self.root.clone() else {
+                return;
+            };
             let start_bytes = match range.start_bound() {
                 Bound::Included(bound) => Bound::Included(bound.as_ref()),
                 Bound::Excluded(bound) => Bound::Excluded(bound.as_ref()),
@@ -557,74 +531,62 @@ where
                 Bound::Unbounded => Bound::Unbounded,
             };
 
-            let Some((mut path, mut beside)) = self
-                .enter(end_bytes, Towards::Start(start_bytes), env, &reading, passing.as_deref_mut())
-                .await?
-            else {
-                return;
-            };
-            let mut held: NamedNodes<Key, Value> = Vec::new();
-            let mut warming = FuturesUnordered::new();
-            let mut queued = HashSet::new();
-            // How many leaves the walk has read, and how deep they are.
-            let mut leaves = 0_usize;
-            let depth = path.len();
+            // The descent to the last leaf the range can visit: at each
+            // level, the last child that can hold a key within the end
+            // bound. Children past it hold only keys past the bound, and so
+            // does every buffered op routed to them.
+            const MAXIMUM_TREE_DEPTH: usize = 32;
+            let mut path: IndexedPath<Key, Value> = Vec::new();
+            let mut next = root;
+            loop {
+                if path.len() > MAXIMUM_TREE_DEPTH {
+                    Err(DialogSearchTreeError::Operation(format!(
+                        "Tree depth exceded the soft maximum ({MAXIMUM_TREE_DEPTH})"
+                    )))?;
+                }
+                let node = reading.node(env, &next).await?;
+                let child = match node.body() {
+                    NodeBody::Index(index) if index.is_empty() => return,
+                    NodeBody::Index(index) => {
+                        let child = index.children_within(end_bytes)?.saturating_sub(1);
+                        next = index.hash_at(child)?.clone();
+                        Some(child)
+                    }
+                    NodeBody::Segment(_) => None,
+                };
+                let leaf = child.is_none();
+                path.push((node, child));
+                if leaf {
+                    break;
+                }
+            }
 
             'walk: while let Some((node, maybe_index)) = path.pop() {
                 if let NodeBody::Index(index) = node.body() {
-                    // Where the child read last begins is told by the index,
-                    // so the walk ends without a look at the leaf before.
-                    let first = first_within(&index, start_bytes)?;
-                    let mut left = first..maybe_index.unwrap_or(index.len());
-                    let mut taken = left.next_back();
-                    // A child that holds nothing sought is passed over.
-                    if let Some(passing) = &mut passing {
-                        while let Some(at) = taken {
-                            passing.judge(&path, index, at)?;
-                            if !passing.passes(index.hash_at(at)?) {
-                                break;
-                            }
-                            taken = left.next_back();
-                        }
-                    }
-                    // The range may go on in the subtree before.
-                    let Some(child_index) = taken else {
-                        continue;
+                    let mut child_index = match maybe_index {
+                        // The first child is done: the parent steps left.
+                        Some(0) => continue,
+                        Some(at) => at - 1,
+                        None if index.is_empty() => continue,
+                        None => index.len() - 1,
                     };
-                    let hash = index.hash_at(child_index)?;
-                    // The leaf the walk begins in is behind it, so its reader
-                    // wants more than that. How much more no one says, and
-                    // most want a few rows. So it asks for as many leaves
-                    // beside the next as it has read: a reader that stops has
-                    // asked for about twice what it read, and one that reads
-                    // on waits less and less often.
-                    if path.len() + 2 == depth
-                        && !queued.contains(hash)
-                        && beside.as_ref().is_none_or(|it| it.name != *hash)
-                    {
-                        let from = (index, left, path.as_slice());
-                        let passing = passing.as_deref_mut();
-                        for before in leaves_before(from, start_bytes, leaves, passing)? {
-                            if queued.insert(before.clone()) {
-                                warming.push(reading.warm(env, before));
-                            }
+                    if let Some(sought) = &sought {
+                        let mut held = may_hold(&**sought, &path, index, child_index)?;
+                        while !held && child_index > 0 {
+                            child_index -= 1;
+                            held = may_hold(&**sought, &path, index, child_index)?;
+                        }
+                        if !held {
+                            continue;
                         }
                     }
-                    let next_node = come_to(
-                        hash,
-                        env,
-                        &reading,
-                        &mut beside,
-                        &mut held,
-                        (&mut warming, &mut queued),
-                    )
-                    .await?;
+                    let hash = index.hash_at(child_index)?;
+                    let next_node = reading.node(env, hash).await?;
                     path.push((node, Some(child_index)));
                     path.push((next_node, None));
                     continue;
                 }
 
-                leaves += 1;
                 // The buffered ops that cover this leaf, within the range,
                 // in key order: the same set the forward walk merges here.
                 let pending = pending_for_leaf::<Key, Value>(&path, start_bytes, end_bytes)?;
@@ -744,13 +706,7 @@ where
                 Bound::Unbounded => Bound::Unbounded,
             };
             let Some((mut search_path, mut beside)) = self
-                .enter(
-                    Bound::Included(start_key.as_ref()),
-                    Towards::End(end_bytes),
-                    env,
-                    &reading,
-                    passing.as_deref_mut(),
-                )
+                .enter(&start_key, end_bytes, env, &reading, passing.as_deref_mut())
                 .await?
             else {
                 return;
@@ -835,16 +791,30 @@ where
                             }
                         }
 
+                        // A child whose read-ahead is still in flight is joined
+                        // by driving that read-ahead to completion. This walk
+                        // queued it, so this walk polls it: the one join that
+                        // is sound. The read that follows is served from the
+                        // cache, or fetches for itself if the read-ahead
+                        // failed.
                         let hash = index.hash_at(child_index)?;
-                        let next_node = come_to(
-                            hash,
-                            env,
-                            &reading,
-                            &mut beside,
-                            &mut held,
-                            (&mut warming, &mut queued),
-                        )
-                        .await?;
+                        if queued.contains(hash) {
+                            until_warmed(hash, &mut warming, &mut queued).await;
+                        }
+                        // The way to this child may have been read, or be on its
+                        // way, since the scan began.
+                        if beside.as_ref().is_some_and(|it| it.name == *hash)
+                            && let Some(way) = beside.take()
+                        {
+                            held = while_warming(way.nodes(), &mut warming, &mut queued).await;
+                        }
+                        let next_node = match held.iter().position(|(name, _)| name == hash) {
+                            Some(at) => held.swap_remove(at).1,
+                            None => {
+                                while_warming(reading.node(env, hash), &mut warming, &mut queued)
+                                    .await?
+                            }
+                        };
                         search_path.push((node, Some(child_index)));
                         search_path.push((next_node, None));
                     } else {
@@ -1032,11 +1002,10 @@ where
         }
     }
 
-    /// Goes down to the leaf a scan begins in, which goes over the range that
-    /// begins `from` one bound and ends at the one it goes `towards`. Returns
-    /// the path to that leaf, and the reads still out beside it.
+    /// Goes down to the leaf a scan from `start` begins in. Returns the path
+    /// to it, and the reads still out beside it.
     ///
-    /// Where the range goes on into the one leaf next to it and no further, the
+    /// Where the range goes on into the one leaf after it and no further, the
     /// way to that leaf is read beside the way to the first, level by level:
     /// the index nodes say already that both are in the range. Read one after
     /// the other, a range that holds two rows on either side of a block's end
@@ -1050,8 +1019,8 @@ where
     /// reader wants more than the first leaf.
     async fn enter<'a, Env, Sought>(
         &self,
-        from: Bound<&'a [u8]>,
-        towards: Towards<'a>,
+        start: &Key,
+        end: Bound<&'a [u8]>,
         env: &'a Env,
         reading: &'a Reading,
         mut passing: Option<&mut PassedOver<Sought>>,
@@ -1072,10 +1041,6 @@ where
     {
         let Some(root) = &self.root else {
             return Ok(None);
-        };
-        let (start, end) = match towards {
-            Towards::End(end) => (from, end),
-            Towards::Start(start) => (start, from),
         };
 
         const MAXIMUM_TREE_DEPTH: usize = 32;
@@ -1111,36 +1076,25 @@ where
                 NodeBody::Index(index) if index.is_empty() => return Ok(None),
                 NodeBody::Index(index) => index,
             };
-            let first = first_within(&index, start)?;
-            let within = index.children_within(end)?;
-            // The child to take, how many the range holds past it, whether the
-            // node has any there, and the next of them.
-            let (child, more, any, next) = match towards {
-                Towards::End(_) => {
-                    let more = within.saturating_sub(first + 1);
-                    (first, more, first + 1 < index.len(), first + 1)
-                }
-                Towards::Start(_) => {
-                    let last = within.saturating_sub(1);
-                    let more = last.saturating_sub(first);
-                    (last, more, last > 0, last.saturating_sub(1))
-                }
-            };
+            let child = index.route(start.as_ref())?;
             let hash = index.hash_at(child)?.clone();
 
             if parted {
-                // Children past the one taken are in the range as well, so
+                // Children after the one taken are in the range as well, so
                 // it holds more leaves than two.
-                if any && let Some(beside) = &beside {
+                if child + 1 < index.len()
+                    && let Some(beside) = &beside
+                {
                     beside.narrow.store(false, Ordering::Relaxed);
                 }
             } else {
-                parted = more > 0;
-                if more == 1 {
-                    let after = index.hash_at(next)?.clone();
+                let within = index.children_within(end)?;
+                parted = within > child + 1;
+                if within == child + 2 {
+                    let after = index.hash_at(child + 1)?.clone();
                     let mut sought = None;
                     if let Some(passing) = passing.as_deref_mut() {
-                        passing.judge(&path, index, next)?;
+                        passing.judge(&path, index, child + 1)?;
                         sought = Some(passing.sought.clone());
                     }
                     if !passing.as_ref().is_some_and(|it| it.passes(&after)) {
@@ -1148,7 +1102,7 @@ where
                         let above = match sought {
                             Some(_) => {
                                 let mut above = path.clone();
-                                above.push((node.clone(), Some(next)));
+                                above.push((node.clone(), Some(child + 1)));
                                 above
                             }
                             None => Vec::new(),
@@ -1157,7 +1111,7 @@ where
                             name: after.clone(),
                             narrow: narrow.clone(),
                             way: Box::pin(second_way(
-                                after, towards, env, reading, narrow, sought, above,
+                                after, end, env, reading, narrow, sought, above,
                             )),
                             started: false,
                             read: None,
@@ -1318,102 +1272,6 @@ async fn until_warmed<Warm>(
         if warmed == *hash {
             break;
         }
-    }
-}
-
-/// The `ahead` leaves before one a walk towards the start comes to, the nearest
-/// first: `from` its parent, those of the parent's children before it that are
-/// in the range from `start`, and the path to the parent. Where the parent has
-/// fewer, the nodes before the parent that hold the others.
-fn leaves_before<Key, Value, Sought>(
-    from: (IndexView<'_, Value>, Range<usize>, &[Step<Key, Value>]),
-    start: Bound<&[u8]>,
-    ahead: usize,
-    mut passing: Option<&mut PassedOver<Sought>>,
-) -> Result<Vec<Blake3Hash>, DialogSearchTreeError>
-where
-    Key: self::Key,
-    Value: self::Value,
-    Value::Archived: for<'a> CheckBytes<
-        Strategy<Validator<ArchiveValidator<'a>, SharedValidator>, rkyv::rancor::Error>,
-    >,
-    Sought: Relevance,
-{
-    let mut asked = Vec::new();
-    let mut ahead = ahead;
-    // How many leaves a child holds, as far as the nodes below it tell.
-    let mut leaves = 1_usize;
-    let (mut index, mut children, mut above) = from;
-    loop {
-        while ahead > 0
-            && let Some(at) = children.next_back()
-        {
-            let hash = index.hash_at(at)?;
-            if let Some(passing) = &mut passing {
-                passing.judge(above, index, at)?;
-                if passing.passes(hash) {
-                    continue;
-                }
-            }
-            ahead = ahead.saturating_sub(leaves);
-            asked.push(hash.clone());
-        }
-        leaves = leaves.saturating_mul(index.len());
-        let Some(((node, Some(taken)), rest)) = above.split_last() else {
-            return Ok(asked);
-        };
-        let NodeBody::Index(parent) = node.body() else {
-            return Ok(asked);
-        };
-        if ahead == 0 {
-            return Ok(asked);
-        }
-        children = first_within(&parent, start)?..*taken;
-        (index, above) = (parent, rest);
-    }
-}
-
-/// The node `hash` a walk comes to next: what the way read `beside` the first
-/// leaf's has of it, or a read of it, with the read-ahead of the walk going on.
-///
-/// A node whose read-ahead is still in flight is joined by driving that
-/// read-ahead to completion. This walk queued it, so this walk polls it: the
-/// one join that is sound. The read that follows is served from the cache, or
-/// fetches for itself if the read-ahead failed.
-async fn come_to<Key, Value, Env, Way, Warm>(
-    hash: &Blake3Hash,
-    env: &Env,
-    reading: &Reading,
-    beside: &mut Option<Box<Beside<Way>>>,
-    held: &mut NamedNodes<Key, Value>,
-    (warming, queued): (&mut FuturesUnordered<Warm>, &mut HashSet<Blake3Hash>),
-) -> Result<PersistentNode<Key, Value>, DialogSearchTreeError>
-where
-    Key: self::Key + ConditionalSync + 'static,
-    Value: self::Value + ConditionalSync + 'static,
-    Value::Archived: for<'b> CheckBytes<
-            Strategy<Validator<ArchiveValidator<'b>, SharedValidator>, rkyv::rancor::Error>,
-        > + Deserialize<Value, Strategy<Pool, rkyv::rancor::Error>>
-        + ConditionalSync,
-    Env: Provider<Read<PersistentNode<Key, Value>>>
-        + Provider<Preload<PersistentNode<Key, Value>>>
-        + ConditionalSync,
-    Way: Future<Output = NamedNodes<Key, Value>>,
-    Warm: Future<Output = Blake3Hash>,
-{
-    if queued.contains(hash) {
-        until_warmed(hash, warming, queued).await;
-    }
-    // The way to this node may have been read, or be on its way, since the
-    // scan began.
-    if beside.as_ref().is_some_and(|it| it.name == *hash)
-        && let Some(way) = beside.take()
-    {
-        *held = while_warming(way.nodes(), warming, queued).await;
-    }
-    match held.iter().position(|(name, _)| name == hash) {
-        Some(at) => Ok(held.swap_remove(at).1),
-        None => while_warming(reading.node(env, hash), warming, queued).await,
     }
 }
 
@@ -1605,7 +1463,7 @@ impl<Sought: Relevance> PassedOver<Sought> {
     /// Ask about the child of `index` at `at`, `above` the path to it.
     fn judge<Key, Value>(
         &mut self,
-        above: &[Step<Key, Value>],
+        above: &IndexedPath<Key, Value>,
         index: IndexView<'_, Value>,
         at: usize,
     ) -> Result<(), DialogSearchTreeError>
@@ -1635,7 +1493,7 @@ impl<Sought: Relevance> PassedOver<Sought> {
 /// `index` does not bound the child, an ancestor does.
 fn may_hold<Key, Value>(
     sought: &impl Relevance,
-    above: &[Step<Key, Value>],
+    above: &IndexedPath<Key, Value>,
     index: IndexView<'_, Value>,
     at: usize,
 ) -> Result<bool, DialogSearchTreeError>
@@ -1677,9 +1535,6 @@ pub type SearchPath<Key, Value> = Vec<TreeLayer<Key, Value>>;
 /// An indexed path with nodes and their child indices.
 pub type IndexedPath<Key, Value> = Vec<(PersistentNode<Key, Value>, Option<usize>)>;
 
-/// A node of an [`IndexedPath`], and the child taken from it.
-type Step<Key, Value> = (PersistentNode<Key, Value>, Option<usize>);
-
 /// Nodes, each by its name.
 type NamedNodes<Key, Value> = Vec<(Blake3Hash, PersistentNode<Key, Value>)>;
 
@@ -1719,9 +1574,8 @@ impl<Way: Future> Beside<Way> {
     }
 }
 
-/// Reads down to the leaf below the node `name` that a walk `towards` one end of
-/// its range comes to first, for as long as the range is `narrow` and holds no
-/// other leaf below it.
+/// Reads down to the first leaf below the node `name`, for as long as the
+/// range that ends at `end` is `narrow` and holds no other leaf below it.
 /// Children that hold nothing `sought` are not read; `above` is the path to
 /// `name` to tell that by, and empty where all is sought.
 ///
@@ -1729,7 +1583,7 @@ impl<Way: Future> Beside<Way> {
 /// it, and fails there.
 async fn second_way<Key, Value, Env, Sought>(
     name: Blake3Hash,
-    towards: Towards<'_>,
+    end: Bound<&[u8]>,
     env: &Env,
     reading: &Reading,
     narrow: Arc<AtomicBool>,
@@ -1759,33 +1613,23 @@ where
         let NodeBody::Index(index) = node.body() else {
             return nodes;
         };
-        if index.is_empty() || !narrow.load(Ordering::Relaxed) {
-            return nodes;
-        }
-        let (child, alone) = match towards {
-            Towards::End(end) => (0, matches!(index.children_within(end), Ok(0..=1))),
-            Towards::Start(start) => {
-                let last = index.len() - 1;
-                (
-                    last,
-                    matches!(first_within(&index, start), Ok(first) if first == last),
-                )
-            }
-        };
-        if !alone {
-            return nodes;
-        }
-        if let Some(sought) = &sought
-            && !matches!(may_hold(&**sought, &above, index, child), Ok(true))
+        if index.is_empty()
+            || !narrow.load(Ordering::Relaxed)
+            || !matches!(index.children_within(end), Ok(0..=1))
         {
             return nodes;
         }
-        let Ok(taken) = index.hash_at(child) else {
+        if let Some(sought) = &sought
+            && !matches!(may_hold(&**sought, &above, index, 0), Ok(true))
+        {
+            return nodes;
+        }
+        let Ok(first) = index.hash_at(0) else {
             return nodes;
         };
-        name = taken.clone();
+        name = first.clone();
         if sought.is_some() {
-            above.push((node, Some(child)));
+            above.push((node, Some(0)));
         }
     }
 }

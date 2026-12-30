@@ -274,7 +274,6 @@ async fn a_fired_change_builds_the_send_from_the_read_and_the_row() -> Result<()
     let command = drawn.html.fired(&Fired {
         binding: binding.binding,
         data: vec![Datum::Text("Rye bread".into())],
-        command: None,
     })?;
     assert_eq!(command.name, "item/rename!");
     assert_eq!(
@@ -323,7 +322,6 @@ async fn a_fired_read_that_does_not_convert_is_refused_naming_the_field() -> Res
     let command = drawn.html.fired(&Fired {
         binding: binding.binding,
         data: vec![Datum::Number(3.0)],
-        command: None,
     })?;
     let send = command.send()?;
     let checked =
@@ -405,7 +403,6 @@ async fn an_events_options_reach_its_binding_from_the_notation() -> Result<()> {
     let refused = drawn.html.fired(&Fired {
         binding: over.binding,
         data: Vec::new(),
-        command: None,
     });
     assert!(
         matches!(refused, Err(Refused::Silent(binding)) if binding == over.binding),
@@ -420,7 +417,6 @@ async fn an_events_options_reach_its_binding_from_the_notation() -> Result<()> {
     let command = drawn.html.fired(&Fired {
         binding: drop.binding,
         data: Vec::new(),
-        command: None,
     })?;
     assert_eq!(
         command.text()?,
@@ -468,13 +464,11 @@ async fn an_unreadable_read_is_no_send() -> Result<()> {
     let command = drawn.html.fired(&Fired {
         binding: binding.binding,
         data: vec![Datum::Unreadable],
-        command: None,
     })?;
     assert!(matches!(command.send(), Err(SendError::Unreadable { field, .. }) if field == "title"));
     let command = drawn.html.fired(&Fired {
         binding: binding.binding,
         data: vec![Datum::Absent],
-        command: None,
     })?;
     assert_eq!(command.text()?, "(:item/rename! {:item item:b})");
     Ok(())
@@ -537,7 +531,6 @@ async fn a_removed_items_binding_is_stale() -> Result<()> {
     let refused = drawn.html.fired(&Fired {
         binding: binding.binding,
         data: vec![Datum::Text("Rye".into())],
-        command: None,
     });
     assert!(
         matches!(refused, Err(Refused::Stale(id)) if id == binding.binding),

@@ -157,7 +157,6 @@ async fn it_fires_a_handler_a_view_holds_wherever_it_writes_its_markup() -> Resu
             let command = page.html.fired(&Fired {
                 binding: 0,
                 data: Vec::new(),
-                command: None,
             })?;
             let sent = command.text()?;
             assert_eq!(sent, "(:item/check! {:done true :item app:main})", "{view}");

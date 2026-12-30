@@ -26,8 +26,7 @@ use super::divided::Divided;
 use super::error::{BuildError, Unsayable, shown};
 use super::{
     Comparison, Constraint, Deduce, Definition, Fact, Fold, Formula, Induce, Items, Kind, Layer,
-    Member, Names, Pick, Premise, RecordMember, Shape, Term, The, TypeWord, Write, Written, word,
-    write,
+    Member, Names, Pick, Premise, Shape, Term, The, TypeWord, Write, Written, word, write,
 };
 use crate::Aggregator;
 use crate::attribute::{self, Keyed, The as Read};
@@ -897,27 +896,8 @@ fn said(kind: Option<&EngineType>) -> Said<(Option<Kind>, bool)> {
     };
     match refined.among.as_deref() {
         Some(Among::Entities(cases)) => return Ok((Some(Kind::Cases(cases.clone())), absent)),
-        Some(Among::Shapes(shapes)) => {
-            // A shape that states no record is a plan's own: no term is
-            // written with one.
-            let mut shapes = shapes.iter();
-            let (Some(record), None) = (shapes.next(), shapes.next()) else {
-                return Err(unsaid());
-            };
-            if record.stated().is_empty() {
-                return Err(unsaid());
-            }
-            let members = record.stated().iter().map(|(key, held)| {
-                let (kind, optional) = said(Some(held))?;
-                Ok(RecordMember {
-                    key: key.clone(),
-                    kind,
-                    optional,
-                })
-            });
-            let members = members.collect::<Said<Vec<_>>>()?;
-            return Ok((Some(Kind::Record(members)), absent));
-        }
+        // No term is written with a shape: a plan's own.
+        Some(Among::Shapes(_)) => return Err(unsaid()),
         None => {}
     }
     // A sized number type is every number, seen through it.
@@ -1067,9 +1047,8 @@ fn typed_as(shape: &mut Shape, declared: Option<ValueType>) -> Said<Option<Term>
         None => None,
         // `natural32` is a natural, as `natural` says.
         Some(Kind::Type(carried)) if same_values(carried.value_type(), declared) => None,
-        // Cases and a record narrow what a type admits, so they are what the
-        // read says.
-        Some(Kind::Cases(_) | Kind::Record(_)) => {
+        // Cases narrow what a type admits, so they are what the read says.
+        Some(Kind::Cases(_)) => {
             *kind = carried;
             None
         }

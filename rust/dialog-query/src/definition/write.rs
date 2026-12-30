@@ -286,45 +286,18 @@ fn variable(name: &str) -> Result<Draft, WriteError> {
 }
 
 fn typed(kind: Option<&Kind>, held: Draft) -> Result<Draft, WriteError> {
-    match kind {
-        None => Ok(held),
-        Some(said) => list(vec![self::kind(said)?, held]),
-    }
-}
-
-fn kind(said: &Kind) -> Result<Draft, WriteError> {
-    match said {
-        Kind::Type(kind) => words(&kind.to_string()),
-        Kind::Cases(cases) if cases.is_empty() => {
-            unwritable(Part::Term, "a term of no case".to_string())
+    let kind = match kind {
+        None => return Ok(held),
+        Some(Kind::Type(kind)) => words(&kind.to_string())?,
+        Some(Kind::Cases(cases)) if cases.is_empty() => {
+            return unwritable(Part::Term, "a term of no case".to_string());
         }
-        Kind::Cases(cases) => {
+        Some(Kind::Cases(cases)) => {
             let cases = cases.iter().cloned().map(Value::Entity);
-            Ok(Draft::Tuple(cases.map(Draft::Value).collect()))
+            Draft::Tuple(cases.map(Draft::Value).collect())
         }
-        Kind::Record(members) if members.is_empty() => {
-            unwritable(Part::Term, "a term of a record of no member".to_string())
-        }
-        Kind::Record(members) => {
-            let mut written = Vec::with_capacity(members.len());
-            for member in members {
-                if !bare(&member.key) {
-                    return unwritable(Part::Key, super::error::shown(&member.key));
-                }
-                let held = match &member.kind {
-                    None => words(word::ANY)?,
-                    Some(said) => kind(said)?,
-                };
-                let held = match member.optional {
-                    true => list(vec![words(word::OPTION)?, held])?,
-                    false => held,
-                };
-                written.push((member.key.clone(), held));
-            }
-            once(&written)?;
-            map(written)
-        }
-    }
+    };
+    list(vec![kind, held])
 }
 
 /// Whether a constant stands for itself, and not under a quote.
@@ -521,13 +494,8 @@ fn record(
         };
         written.push((mark, taken));
     }
-    once(&written)?;
-    map(written)
-}
-
-/// Refuses a key said twice: a map holds a key's values beside each other, so
-/// one is next to itself.
-fn once(written: &[(Value, Draft)]) -> Result<(), WriteError> {
+    // A map holds a key's values beside each other, so a key said twice is
+    // next to itself.
     let places = written.iter().enumerate();
     let places = places.map(|(at, (key, _))| (key.clone(), Value::UnsignedInt(at as u128)));
     let mut last = None;
@@ -537,5 +505,5 @@ fn once(written: &[(Value, Draft)]) -> Result<(), WriteError> {
         }
         last = Some(key);
     }
-    Ok(())
+    map(written)
 }

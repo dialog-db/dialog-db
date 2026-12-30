@@ -453,8 +453,7 @@ pub(crate) mod held_ahead {
 /// waited for one after another.
 ///
 /// The inputs of a descending merge are left alone. Its reader stops after a
-/// few rows, and its scans ask ahead only for as much as they have read, for
-/// that reason.
+/// few rows, and its scans read nothing ahead for that reason.
 #[cold]
 #[inline(never)]
 fn read_on(

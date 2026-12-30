@@ -352,7 +352,6 @@ async fn it_sends_what_the_other_forms_answer_in_every_order() -> Result<()> {
                 let fired = page.html.fired(&Fired {
                     binding: 0,
                     data: Vec::new(),
-                    command: None,
                 });
                 if let Ok(command) = fired {
                     sent.push(format!("{thing} {}", command.text()?));

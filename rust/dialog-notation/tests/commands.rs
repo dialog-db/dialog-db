@@ -540,7 +540,6 @@ async fn it_receives_one_invocation_from_data_a_rule_and_a_handler() -> Result<(
         .fired(&dialog_html::Fired {
             binding: 0,
             data: Vec::new(),
-            command: None,
         })?
         .text()?;
     assert_eq!(sent, r#"(:demo/ping! {:n "a"})"#);
@@ -1042,7 +1041,7 @@ async fn it_sends_a_payload_bound_whole() -> Result<()> {
         .replace("?invocation[0]", "?invocation"),
         core_form(
             r#"(induce
-                 {:when   #{(:memory claim-many {:the :demo.grocery/request :of ?request :is ({:item entity} ?payload)})
+                 {:when   #{(:memory claim-many {:the :demo.grocery/request :of ?request :is ?payload})
                             ({:relation :demo.grocery/toggle :payload ?payload}
                              entity-from ?invocation)}
                   :assert #{(:channel claim-one
@@ -1488,7 +1487,6 @@ async fn it_routes_a_received_command_into_a_named_channel_for_its_tick() -> Res
         .fired(&dialog_html::Fired {
             binding: 0,
             data: Vec::new(),
-            command: None,
         })?
         .text()?;
     assert_eq!(sent, r#"(:mail/send! {:to "ada"})"#);
