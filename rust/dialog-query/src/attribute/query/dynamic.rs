@@ -486,6 +486,27 @@ impl DynamicAttributeQuery {
         Box::pin(read.derived(env, selection, descent)).await
     }
 
+    /// The one range of stored facts that answers this read for `row`, or
+    /// `None` where some rule derives the relation too: how many facts are
+    /// stored then says nothing of how much the read costs.
+    pub(crate) async fn stored_range<'a, Env>(
+        &self,
+        row: &Match,
+        env: &'a Env,
+    ) -> Option<Selector<Constrained>>
+    where
+        Env: crate::Scope<'a>,
+    {
+        if let Some(reach) = self.reach() {
+            let derived = Provider::<DerivesRelation>::execute(env, reach).await;
+            // One that fails to be read is met again, and reported, by the read.
+            if derived.unwrap_or(true) {
+                return None;
+            }
+        }
+        self.resolved_selector(row).ok()
+    }
+
     /// What a rule has to conclude for this read to answer more than its
     /// scan does: a named relation, or a variable one over the entries of a
     /// keyed collection. `None` for a read that is its scan whatever the

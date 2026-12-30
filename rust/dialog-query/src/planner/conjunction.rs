@@ -545,7 +545,7 @@ impl Conjunction {
             row = rows.next().await?.ok()?;
         }
         match &self.steps[at] {
-            Plan::Scan(_, query) => query.resolved_selector(&row).ok(),
+            Plan::Scan(_, query) => query.stored_range(&row, env).await,
             Plan::Concept(header, query) => {
                 let narrowing = header.narrowing.as_deref();
                 query
