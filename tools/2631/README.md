@@ -24,3 +24,8 @@ Apply one, then:
 - `r8`: `REVIEW_SEED=n` shrinks one schedule of `r6` and shows each head. It
   compares by whether a step answered an error, so it still counts a stopped
   save that landed as left out.
+
+`on-2631.patch` applies to fcf6f7423. Since the look at c758a6bb1 it has `r9` to `r13`:
+
+- `r11`, `r12` a part of the tree is gone from the remote, and the other device writes too: which pulls fail.
+- `r9`, `r10`, `r13` two branches merge while no branch that tracks the remote is open: what a dropped note costs.

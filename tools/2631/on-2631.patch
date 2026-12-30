@@ -12,35 +12,35 @@ index 6c4772b44b..1ea2a52d14 100644
      claim.extend_from_slice(key.as_ref().get(1 + VERSION_LENGTH..)?);
      Some(Key::from(claim))
 diff --git a/rust/dialog-repository/src/repository/branch/unlooked/settling.rs b/rust/dialog-repository/src/repository/branch/unlooked/settling.rs
-index 0fa7b14faf..b8350a9868 100644
+index 9214d1494f..7b5b6da2af 100644
 --- a/rust/dialog-repository/src/repository/branch/unlooked/settling.rs
 +++ b/rust/dialog-repository/src/repository/branch/unlooked/settling.rs
-@@ -90,6 +90,7 @@ pub(crate) async fn settle<Env: ResolveEnv>(
+@@ -94,6 +94,7 @@ pub(crate) async fn settle<Env: ResolveEnv>(
                  seen.push(certain);
              }
          }
 +        if std::env::var_os("REVIEW_NO_SETTLE").is_some() { notes.clear(); }
          if notes.is_empty() {
-             unlooked.passed(&standing);
+             unlooked.passed(&local.tree);
              let revision = Some(local);
 diff --git a/rust/dialog-repository/src/repository/branch/unlooked_tests.rs b/rust/dialog-repository/src/repository/branch/unlooked_tests.rs
-index 1ebc19d42b..28555ef61f 100644
+index ba688f52bc..d01eae67bf 100644
 --- a/rust/dialog-repository/src/repository/branch/unlooked_tests.rs
 +++ b/rust/dialog-repository/src/repository/branch/unlooked_tests.rs
-@@ -32,6 +32,7 @@ use crate::{
+@@ -36,6 +36,7 @@ use crate::{
  wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
  
  mod schedules;
 +mod review;
  
- type Env = Failing<Counting<Peer<VolatileSpace, Session>>>;
+ type Env<S = VolatileSpace> = Failing<Counting<Peer<S, Session>>>;
  
 diff --git a/rust/dialog-repository/src/repository/branch/unlooked_tests/review.rs b/rust/dialog-repository/src/repository/branch/unlooked_tests/review.rs
 new file mode 100644
-index 0000000000..3d0562b92e
+index 0000000000..d34355e054
 --- /dev/null
 +++ b/rust/dialog-repository/src/repository/branch/unlooked_tests/review.rs
-@@ -0,0 +1,536 @@
+@@ -0,0 +1,733 @@
 +//! A review's own programs for #2631.
 +use std::collections::BTreeMap;
 +
@@ -575,5 +575,202 @@ index 0000000000..3d0562b92e
 +    }
 +    println!("R8 keys {keys:?} steps {steps:?}");
 +    differs(&steps, &keys, true).await?;
++    Ok(())
++}
++
++/// A device merges two branches that track no remote while no branch that does is
++/// open. What a note needs is at the remote and nowhere here. Whether that note is
++/// still there for `main`, which can read it.
++#[dialog_common::test]
++async fn r9_no_branch_that_tracks_the_remote_is_open() -> Result<()> {
++    for open in [true, false] {
++        let ((other, there), (branch, env)) = devices().await?;
++        save(&branch, &env, says("id:7", text(1), Cardinality::Many)?).await?;
++        from_remote(&branch, &env, true).await?;
++        let sibling = opened(&branch, "sibling", &env).await?;
++        let third = opened(&branch, "third", &env).await?;
++        for one in [&sibling, &third] { pull(one, &branch, &env).await?; one.refresh(&env).await?; }
++        env.offline(true);
++        save(&branch, &env, says("id:1300", text(1300), Cardinality::Many)?).await?;
++        pull(&sibling, &branch, &env).await?;
++        sibling.refresh(&env).await?;
++        println!("R9 open={open} noted {}", branch.unlooked().noted(&env).await?.len());
++        env.offline(false);
++        // In the part that is here.
++        save(&third, &env, says("id:7", text(2), Cardinality::Many)?).await?;
++        let subject = branch.subject();
++        let kept = if open { Some(branch) } else { drop(branch); None };
++        let merged = pull(&third, &sibling, &env).await;
++        println!("R9 open={open} the merge: {:?}", merged.map(|r| r.is_some()).map_err(|e| e.to_string()));
++        third.refresh(&env).await?;
++        drop(kept);
++        let main = subject.branch("main").open().perform(&env).await?;
++        println!("R9 open={open} noted after {}", main.unlooked().noted(&env).await?.len());
++        let rows = main.query().select(unsettled()?).perform(&env).try_vec().await?;
++        println!("R9 open={open} set aside, as main says: {}", rows.len());
++        let pulled = main.pull(Download::MinimalRanges).perform(&env).await;
++        println!("R9 open={open} main pulls: {:?}", pulled.map(|r| r.is_some()).map_err(|e| e.to_string()));
++        main.refresh(&env).await?;
++        println!("R9 open={open} orphans on main: {}", orphans(&main, &env, "id:1300").await?.len());
++        take_out(&main, &env, "id:1300", text(1300)).await?;
++        for _ in 0..2 { from_remote(&main, &env, true).await?; from_remote(&other, &there, true).await?; }
++        println!("R9 open={open} taken out, and still there: here {}, on the other device {}", held(&main, &env, "id:1300").await?.len(), held(&other, &there, "id:1300").await?.len());
++    }
++    Ok(())
++}
++
++/// r9 to its end: the write is taken out on `sibling` and goes to the remote from
++/// there.
++#[dialog_common::test]
++async fn r10_a_note_dropped_without_a_remote_to_ask() -> Result<()> {
++    for open in [true, false] {
++        let ((other, there), (branch, env)) = devices().await?;
++        save(&branch, &env, says("id:7", text(1), Cardinality::Many)?).await?;
++        from_remote(&branch, &env, true).await?;
++        let sibling = opened(&branch, "sibling", &env).await?;
++        let third = opened(&branch, "third", &env).await?;
++        for one in [&sibling, &third] { pull(one, &branch, &env).await?; one.refresh(&env).await?; }
++        env.offline(true);
++        save(&branch, &env, says("id:1300", text(1300), Cardinality::Many)?).await?;
++        pull(&sibling, &branch, &env).await?;
++        sibling.refresh(&env).await?;
++        env.offline(false);
++        save(&third, &env, says("id:7", text(2), Cardinality::Many)?).await?;
++        let subject = branch.subject();
++        let kept = if open { Some(branch) } else { drop(branch); None };
++        let merged = pull(&third, &sibling, &env).await;
++        println!("R10 open={open} the merge: {:?}", merged.map(|r| r.is_some()).map_err(|e| e.to_string()));
++        drop(kept);
++        let main = subject.branch("main").open().perform(&env).await?;
++        sibling.refresh(&env).await?;
++        println!("R10 open={open} main can read what stood there: {:?}", held(&third, &env, "id:1300").await?.len());
++        take_out(&sibling, &env, "id:1300", text(1300)).await?;
++        println!("R10 open={open} taken out on sibling: {}", held(&sibling, &env, "id:1300").await?.len());
++        from_remote(&sibling, &env, true).await?;
++        println!("R10 open={open} after sibling synced: {}", held(&sibling, &env, "id:1300").await?.len());
++        for _ in 0..2 { from_remote(&other, &there, true).await?; from_remote(&main, &env, true).await?; }
++        println!("R10 open={open} at the end: main {}, the other device {}", held(&main, &env, "id:1300").await?.len(), held(&other, &there, "id:1300").await?.len());
++    }
++    Ok(())
++}
++
++/// A part of the tree is gone from the remote, and the other device writes too.
++/// `made`: whether this device saved there with the remote away, or only where it
++/// holds the tree.
++#[dialog_common::test]
++async fn r11_a_block_is_gone_and_the_other_writes() -> Result<()> {
++    use crate::helpers::Fault;
++    for fault in [Fault::Absent, Fault::Tampered] {
++        for theirs in ["aa:theirs", "id:7", "zz:theirs"] {
++            for made in [false, true] {
++                let ((other, there), (branch, env)) = devices().await?;
++                save(&branch, &env, says("id:7", text(1), Cardinality::Many)?).await?;
++                from_remote(&branch, &env, true).await?;
++                from_remote(&other, &there, false).await?;
++                env.offline(true);
++                // What a save there looks for, without keeping the save where it is not wanted.
++                let probe = opened(&branch, "probe", &env).await?;
++                pull(&probe, &branch, &env).await?;
++                probe.refresh(&env).await?;
++                let on = if made { &branch } else { &probe };
++                let gone = looked_for(on, &env, says("id:1300", word("mine"), Cardinality::Many)?).await?;
++                save(&branch, &env, says("id:7", word("mine"), Cardinality::Many)?).await?;
++                for node in &gone { env.fault(node.clone(), fault); }
++                save(&other, &there, says(theirs, word("theirs"), Cardinality::Many)?).await?;
++                from_remote(&other, &there, true).await?;
++                env.offline(false);
++                let mut said = vec![];
++                for _ in 0..3 {
++                    branch.refresh(&env).await?;
++                    let pulled = branch.pull(Download::MinimalRanges).perform(&env).await.map(|r| r.is_some()).map_err(|e| e.to_string().chars().take(70).collect::<String>());
++                    branch.refresh(&env).await?;
++                    let pushed = branch.push().perform(&env).await.map(|r| r.is_some()).map_err(|e| e.to_string().chars().take(40).collect::<String>());
++                    said.push((pulled, pushed));
++                }
++                println!("R11 {fault:?} theirs={theirs} saved there offline={made}, {} blocks gone, {} notes: {said:?}", gone.len(), branch.unlooked().noted(&env).await?.len());
++                println!("R11    here theirs: {:?}", held(&branch, &env, theirs).await.map(|v| v.contains(&word("theirs"))).map_err(|e| e.to_string().chars().take(60).collect::<String>()));
++            }
++        }
++    }
++    Ok(())
++}
++
++/// What tells r7, where every pull fails, from r11, where they go on.
++#[dialog_common::test]
++async fn r12_what_makes_a_pull_fail() -> Result<()> {
++    use crate::helpers::Fault;
++    for named in [true, false] { for more in [true, false] { for made in [true, false] { for path in [true, false] {
++        let ((other, there), (branch, env)) = devices().await?;
++        save(&branch, &env, says("id:7", text(1), Cardinality::Many)?).await?;
++        from_remote(&branch, &env, true).await?;
++        let old = branch.revision().context("a head")?.tree;
++        env.offline(true);
++        let probe = opened(&branch, "probe", &env).await?;
++        pull(&probe, &branch, &env).await?;
++        probe.refresh(&env).await?;
++        let on = if made { &branch } else { &probe };
++        let mut gone = looked_for(on, &env, says("id:1300", word("mine"), Cardinality::Many)?).await?;
++        let looked = gone.clone();
++        let key = branch.unlooked().noted(&env).await?.first().map(|note| Key::from(note.key().to_vec())).context("a note")?;
++        if more { save(&branch, &env, says("id:7", word("mine"), Cardinality::Many)?).await?; }
++        from_remote(&other, &there, false).await?;
++        if path {
++            let tree = crate::Index::at(other.subject(), dialog_common::Blake3Hash::from(*old.hash()));
++            let cold = Failing::cold(there.inner().clone());
++            tree.get(&key, &erased(&cold)).await?;
++            gone.clear();
++            for node in cold.asked() {
++                let read = nodes::Read::<CorpusNode>::new(branch.subject(), node.clone());
++                if read.locally().perform(&env).await?.is_none() { gone.push(node); }
++            }
++        }
++        for node in &gone { env.fault(node.clone(), Fault::Absent); }
++        save(&other, &there, says("zz:theirs", word("theirs"), Cardinality::Many)?).await?;
++        from_remote(&other, &there, true).await?;
++        env.offline(false);
++        let remote = remote_of(&branch, &env).await?;
++        let pull = branch.pull(Download::MinimalRanges);
++        let pull = if named { pull.from(remote) } else { pull };
++        let pulled = pull.perform(&env).await.map(|r| r.is_some()).map_err(|e| e.to_string());
++        println!("R12 pull names the remote={named} saves id:7 too={more} saved there offline={made} faults by path={path} (same blocks {}): {pulled:?}", gone == looked);
++    } } } }
++    Ok(())
++}
++
++/// The cost of a note dropped where there was no remote to ask: r10, and a branch
++/// of the other device that takes from the remote for the first time.
++#[dialog_common::test]
++async fn r13_a_dropped_note_and_a_first_pull() -> Result<()> {
++    for open in [true, false] {
++        let ((other, there), (branch, env)) = devices().await?;
++        save(&branch, &env, says("id:7", text(1), Cardinality::Many)?).await?;
++        let side = opened(&other, "side", &there).await?;
++        side.pull(Download::MinimalRanges).from(&other).perform(&there).await?;
++        write_much(&side, &there).await?;
++        let sibling = opened(&branch, "sibling", &env).await?;
++        let third = opened(&branch, "third", &env).await?;
++        for one in [&sibling, &third] { pull(one, &branch, &env).await?; one.refresh(&env).await?; }
++        save(&third, &env, says("id:7", text(2), Cardinality::Many)?).await?;
++        env.offline(true);
++        save(&branch, &env, says("id:1300", text(1300), Cardinality::Many)?).await?;
++        pull(&sibling, &branch, &env).await?;
++        sibling.refresh(&env).await?;
++        env.offline(false);
++        let subject = branch.subject();
++        let kept = if open { Some(branch) } else { drop(branch); None };
++        let merged = pull(&third, &sibling, &env).await;
++        println!("R13 open={open} the merge: {:?}", merged.map(|r| r.is_some()).map_err(|e| e.to_string().chars().take(90).collect::<String>()));
++        drop(kept);
++        let main = subject.branch("main").open().perform(&env).await?;
++        println!("R13 open={open} notes left {}", main.unlooked().noted(&env).await?.len());
++        take_out(&main, &env, "id:1300", text(1300)).await?;
++        main.push().perform(&env).await?;
++        let remote = remote_of(&other, &there).await?;
++        side.pull(Download::MinimalRanges).from(remote.clone()).perform(&there).await?;
++        side.refresh(&there).await?;
++        side.push().to(remote).perform(&there).await?;
++        from_remote(&main, &env, false).await?;
++        println!("R13 open={open} taken out on main; there still: on the side branch {}, on main after a sync {}", held(&side, &there, "id:1300").await?.len(), held(&main, &env, "id:1300").await?.len());
++    }
 +    Ok(())
 +}
