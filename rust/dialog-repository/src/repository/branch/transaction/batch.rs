@@ -20,7 +20,7 @@
 //! versions; nothing staged is ever rewritten.
 
 use super::induce::{
-    Firing, Induction, Reads, RuleEnv, Run, Writes, arrivals, awaits_migration, induce,
+    Firing, Induction, Reads, Replacing, RuleEnv, Run, Writes, arrivals, awaits_migration, induce,
     read_triggers, unmigrated,
 };
 use super::retractions::{Asked, Retractions};
@@ -243,7 +243,7 @@ pub(crate) struct Migrating {
     /// What arrived in the primary since they did.
     pub(crate) arrived: Vec<Instruction>,
     /// The rules that came since they did and that never ran here.
-    pub(crate) unrun: BTreeSet<Entity>,
+    pub(crate) unrun: Replacing,
     /// The cells the links wrote.
     pub(crate) touched: BTreeSet<(CorpusRelation, Entity)>,
     /// What a concept or an attribute was called, and is now, as the
@@ -252,7 +252,7 @@ pub(crate) struct Migrating {
     /// What records the vault a peer acts for under the name it has now.
     pub(crate) persona: Vec<Instruction>,
     /// What the next link runs the rules over.
-    pub(crate) runs: Option<Vec<Instruction>>,
+    pub(crate) runs: Option<(Vec<Instruction>, Replacing)>,
     /// What was set aside as they ran: each rule, and why.
     pub(crate) aside: BTreeSet<(Entity, String)>,
 }
@@ -1639,9 +1639,10 @@ impl TransactionCommit<TransactionBatch> {
             for (the, of, _) in self.changes.log() {
                 migrating.touched.insert((the.clone(), of.clone()));
             }
-            let rows = migrating.runs.take()?;
+            let (rows, replaced) = migrating.runs.take()?;
             Some(Run {
                 rows,
+                replaced,
                 ..Run::default()
             })
         });

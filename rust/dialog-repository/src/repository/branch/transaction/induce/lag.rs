@@ -53,6 +53,7 @@ use crate::stack::durable::{
     Here, Local, Noting, Pointed, Unread, cell, claims as indexed, corrupt, first_standing, judge,
     missing_block, on_entity, read_claim, read_failure, tree_named, unreadable_claim,
 };
+use crate::untyped::Untyped;
 use crate::{Branch, CommitError, Index, REGISTRY, Revision, Routes, TreeEnv, TreeReference};
 
 /// What entered the branch since the last inducing instant.
@@ -349,10 +350,11 @@ pub(crate) async fn arrivals<'a, Env: RuleEnv>(
         let left = reads.durables.iter().filter(|durable| in_part(durable));
         for durable in left {
             let archive = ArchiveScope::new(branch.subject());
-            let lag = lag(
+            // Its type erased, as this is deep under what every commit awaits.
+            let lag: Untyped<'_, _> = Box::pin(lag(
                 view, reads, changes, durable, true, None, &now, head, &archive, env,
-            );
-            let (lagging, _) = Box::pin(lag).await?;
+            ));
+            let (lagging, _) = lag.await?;
             arrivals.owing.behind.push(lagging);
         }
         arrivals.stand = reads.stacked.then_some(now);

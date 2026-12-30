@@ -65,8 +65,8 @@ async fn it_runs_an_effect_another_device_converted() -> Result<()> {
 }
 
 /// An effect an application wrote on another device in place of one that had run
-/// here is not new here: it runs over what no rule had run over, and what a
-/// person took back before stays gone. (One taken back since is written again
+/// here writes nothing again that the other wrote: what a person took back
+/// before stays gone. (One taken back since is written again
 /// by an effect that asks whether there is none, as it is at any commit.)
 #[dialog_common::test]
 async fn it_runs_no_effect_over_all_that_took_the_place_of_one() -> Result<()> {
@@ -91,6 +91,71 @@ async fn it_runs_no_effect_over_all_that_took_the_place_of_one() -> Result<()> {
     store.holds(&main, &cells, "migrated").await?;
     store.writes(&main, "plain/note", "id:m", "after").await?;
     store.holds(&main, &cells, "saved").await
+}
+
+/// An effect that writes each of `writes` of whoever has a value of `reads`, and
+/// leaves who holds the last of them.
+fn writer(reads: &str, writes: &[&str]) -> Result<InductiveRule> {
+    let mut with = serde_json::Map::new();
+    let mut when = Vec::new();
+    for (at, the) in writes.iter().enumerate() {
+        let name = format!("out{at}");
+        with.insert(name.clone(), json!({ "the": the, "as": "text:" }));
+        when.push(json!({
+            "assert": { "the": { "symbol:": reads }, "cardinality": "one" },
+            "where": { "of": var("this"), "is": var(&name) }
+        }));
+    }
+    let rule: InductiveRule = serde_json::from_value(json!({
+        "assert!": { "with": with },
+        "when": when,
+        "unless": [{
+            "assert": { "with": { "held": { "the": writes.last(), "as": "text:" } } },
+            "where": { "this": var("this") }
+        }]
+    }))?;
+    Ok(rule.labeled(Label {
+        trigger: Some(reads.into()),
+    })?)
+}
+
+/// An effect in the place of one that had run here writes what that one did not:
+/// of whom it matched nothing, and in a relation it had not. 0.5.0 writes both.
+/// A match is written whole, so what a person took back of the old effect's
+/// comes back beside a value that is new, and only there.
+#[dialog_common::test]
+async fn it_writes_what_the_effect_it_took_the_place_of_never_did() -> Result<()> {
+    let (label, title, extra) = ("app.out/label", "app.user/title", "app.out/extra");
+    let nobody: &[&str] = &[];
+    for (rule, ann, ivy, extras) in [
+        (writer("app.user/name", &[label])?, nobody, nobody, nobody),
+        (writer(title, &[label])?, nobody, &["Dr"], nobody),
+        (
+            writer("app.user/name", &[label, extra])?,
+            &["Ann"],
+            nobody,
+            &["Ann"],
+        ),
+    ] {
+        let store = Store::open(DEVICES).await?;
+        let (main, other) = (store.branch("main").await?, store.branch("other").await?);
+        takes(&store, &main, label, "user:ann", "Edited").await?;
+        let doctor = [(title, "user:ivy", text("Dr"), Cardinality::One)];
+        store.land(&main, &doctor).await?;
+        ran(&store, &main).await?;
+        store.replace(&other, vec![rule]).await?;
+        store.pull(&main, &other).await?;
+        store.migrate(&main).await?;
+        let cells: [(&str, &str, &[&str]); 3] = [
+            (label, "user:ann", ann),
+            (label, "user:ivy", ivy),
+            (extra, "user:ann", extras),
+        ];
+        store.holds(&main, &cells, "migrated").await?;
+        store.writes(&main, "plain/note", "id:m", "after").await?;
+        store.holds(&main, &cells, "saved").await?;
+    }
+    Ok(())
 }
 
 /// How a device gets to run its effects over what a sync brought.

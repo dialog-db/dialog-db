@@ -3402,14 +3402,16 @@ how a claim comes to hold.
     that it held something.
   - A rule that counts, each time replacing the number it counts from, is left at
     the number it had.
-- An effect that came to a device with its last sync before it migrated, and ran
-  over nothing there, runs in the migration over all the device holds, once, as
-  0.5.0 would have run it at the next commit. That is so whether the device that
-  installed it has migrated or not. **An effect that writes what an older one
-  wrote, which went in the same sync, counts as that one written anew**, and runs
-  only over what no rule had run over. Say your application replaces the effect
-  that labels each name, on your laptop: your phone, which had run the old one,
-  labels the names that came since, and a label you took back stays gone.
+- An effect that came to a device with its last sync before it migrated, and
+  ran over nothing there, runs in the migration over all the device holds,
+  once, as 0.5.0 would have run it at the next commit. That is so whether the
+  device that installed it has migrated or not. Where other effects went in the
+  same sync, which your application replaced, a match is left out if those had
+  written all that it writes. Say your application replaces the effect that
+  labels by name with one that labels by name or by title, on your laptop: your
+  phone, which had run the old one, labels who has a title alone, and a label
+  by name that you took back stays gone. A match that writes anything the old
+  ones did not is written whole.
 - An effect your application writes anew in the migration says in an `unless`
   what ends it, as every effect does:
 
@@ -3419,7 +3421,11 @@ how a claim comes to hold.
     (assert (?user :user/label ?name)))
   ```
 
-  Without one the migration goes on, so that no fact that happened to arrive
+  This one leaves a label a person edits, and writes one a person removes again.
+  Where a removal has to stand, keep what the person chose in a fact of its own
+  and `deduce` the label from both.
+
+  Without an `unless` the migration goes on, so that no fact that happened to arrive
   keeps a device from saving. What the effect wrote for that fact is left out,
   and `dialog.rule/set-aside` says so. A later commit treats it the same.
   `Migrated::set_aside` lists what was left out in the migration, with

@@ -141,6 +141,7 @@ use crate::stack::durable::{
     Durables, Lacked, Local, Unread, claims, corrupt, judge, read_failure,
 };
 use crate::stack::effect::invoked;
+use crate::untyped::Untyped;
 use crate::{CommitError, Entry, RemoteSite, Report, Revision, Staged};
 use dormancy::Dormancy;
 use held::HeldClaims;
@@ -241,10 +242,17 @@ pub(crate) enum Firing<'a> {
     Over(&'a Run),
 }
 
+/// Rules by their entity, each with the effects that went as it came and that
+/// wrote a relation it writes.
+pub(crate) type Replacing = BTreeMap<Entity, Vec<InductiveRule>>;
+
 /// What the last link of a migration runs its rules over, and what comes of it.
 #[derive(Default)]
 pub(crate) struct Run {
     pub(crate) rows: Vec<Instruction>,
+    /// The effects that take the place of others, among those that run over
+    /// all that holds.
+    pub(crate) replaced: Replacing,
     /// Each rule that was set aside, and why.
     pub(crate) aside: Mutex<BTreeSet<(Entity, String)>>,
 }
@@ -505,6 +513,10 @@ where
         ))));
     }
     let catches_up = matches!(reads.firing, Firing::Over(..));
+    let went = |rule: &Entity| match reads.firing {
+        Firing::Over(run) => run.replaced.get(rule).map_or(&[][..], Vec::as_slice),
+        _ => &[],
+    };
     let mut stimulus = Stimulus::default();
     stimulus.land(changes.clone().into_instructions());
     stimulus.land_layered(changes);
@@ -1610,6 +1622,21 @@ where
                         let met = arrivals_undone(&view, &alone, stimulus.placed(arrived), dated);
                         // Boxed, so a commit that fires none does not carry it.
                         Box::pin(fire_unmet(&rule, transient_head, &view, &met, &mut emits)).await
+                    }
+                    (true, None) if round == 1 && !went(&entity).is_empty() => {
+                        let went = went(&entity);
+                        let met =
+                            arrivals_undone(&view, composite, stimulus.placed(arrived), dated);
+                        // Boxed, so a commit that fires none does not carry it.
+                        let fired: Untyped<'_, _> = Box::pin(fire_for(
+                            &rule,
+                            went,
+                            transient_head,
+                            &view,
+                            &met,
+                            &mut emits,
+                        ));
+                        fired.await
                     }
                     (true, None) if installed.contains(&entity) => {
                         fire(&rule, transient_head, &view, &mut emits).await
@@ -3793,6 +3820,70 @@ async fn fire_unmet<'a>(
         return Ok(());
     }
     emit_matches(rule, transient_head, matches, view, emits).await
+}
+
+/// As [`fire`], for a rule that takes the place of the effects that `went`,
+/// which ran over the state `met`: a match is left out where they wrote all that
+/// it writes, each fact for itself, so that what a person took back of it stays
+/// away. One that writes anything they did not is written whole.
+async fn fire_for<'a>(
+    rule: &InductiveRule,
+    went: &[InductiveRule],
+    transient_head: bool,
+    view: &QueryEnv<'a>,
+    met: &QueryEnv<'a>,
+    emits: &mut Emits<'_>,
+) -> Result<(), CommitError> {
+    let earlier = join_all(went.iter().map(|went| in_full(went, met)));
+    let (matches, earlier) = join(in_full(rule, view), earlier).await;
+    let mut matches = match matches {
+        Ok(matches) => matches,
+        Err(error) => {
+            emits
+                .aside
+                .push(evaluation(rule, "its firing in full", error)?);
+            return Ok(());
+        }
+    };
+    let mut wrote = HashSet::new();
+    for (went, matches) in zip(went, earlier) {
+        match matches {
+            Ok(matches) => {
+                let heads = written_heads(went, &matches).into_iter().flatten();
+                wrote.extend(heads.flatten().map(said));
+            }
+            // One that does not evaluate wrote nothing.
+            Err(error) => {
+                evaluation(went, "its firing in full", error)?;
+            }
+        }
+    }
+    matches.retain(|matched| match written_head(rule, matched) {
+        Ok(cells) if !cells.is_empty() => {
+            !cells.into_iter().all(|cell| wrote.contains(&said(cell)))
+        }
+        _ => true,
+    });
+    if matches.is_empty() {
+        return Ok(());
+    }
+    emit_matches(rule, transient_head, matches, view, emits).await
+}
+
+/// Every match of `rule` over `env`.
+fn in_full<'e>(
+    rule: &'e InductiveRule,
+    env: &'e QueryEnv<'_>,
+) -> Untyped<'e, Result<Vec<Match>, EvaluationError>> {
+    let plan = rule.plan(&Environment::new());
+    let evaluate = move || env.collect(plan.clone().evaluate(Match::new().seed(), env));
+    Box::pin(async move { env.setting_aside(evaluate).await })
+}
+
+/// What `cell` says of which fact, in which layer.
+fn said(cell: WrittenCell) -> (Polarity, Entity, Relation, Value, Option<Entity>) {
+    let (polarity, of, the, is, _, _, layer) = cell;
+    (polarity, of, the, is, layer)
 }
 
 /// The reach of a rule's premises, split three ways: positive concept

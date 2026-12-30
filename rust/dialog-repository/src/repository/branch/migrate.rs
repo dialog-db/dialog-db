@@ -99,7 +99,7 @@ use crate::repository::archive::{TreeEnv, erased};
 use crate::repository::branch::commit::Commit;
 use crate::repository::branch::context::begin_successor;
 use crate::repository::branch::induction::MarkError;
-use crate::repository::branch::transaction::awaits_migration;
+use crate::repository::branch::transaction::{Replacing, awaits_migration};
 use crate::repository::branch::upgrade::{Decoded, Read, convert, moved};
 use crate::repository::secrets::{LEGACY_PERSONA, PERSONA, SecretError, renamed_root};
 use crate::repository::snapshot::Snapshot;
@@ -685,10 +685,10 @@ async fn persona<Env: MigrateEnv>(
 /// then says the same rule. `bodies` are all the tree holds now, each by the
 /// entity it is under.
 ///
-/// One that writes what a rule writes that went meanwhile, and that no body says
-/// now, is not among them. An application replaced its rules on another device,
-/// and the one that went ran here.
-fn unrun(bodies: &[(Entity, Value)], came: &[Instruction]) -> BTreeSet<Entity> {
+/// Each has beside it the effects that went meanwhile, that no body says now and
+/// that wrote a relation it writes. An application replaced its rules on another
+/// device, and those ran here: what they wrote is not written again.
+fn unrun(bodies: &[(Entity, Value)], came: &[Instruction]) -> Replacing {
     let (mut entered, mut left) = (BTreeSet::new(), Vec::new());
     for row in came {
         let Fact { of, is, .. } = row.fact();
@@ -704,7 +704,7 @@ fn unrun(bodies: &[(Entity, Value)], came: &[Instruction]) -> BTreeSet<Entity> {
     let rules = entered.iter().filter_map(|(_, body)| moved(body));
     let mut unrun: BTreeMap<Entity, Decoded> = rules.map(|rule| (rule.identity(), rule)).collect();
     if unrun.is_empty() {
-        return BTreeSet::new();
+        return Replacing::new();
     }
     let mut now: BTreeSet<Entity> = unrun.keys().cloned().collect();
     for (of, body) in bodies {
@@ -716,15 +716,27 @@ fn unrun(bodies: &[(Entity, Value)], came: &[Instruction]) -> BTreeSet<Entity> {
             now.insert(ran.identity());
         }
     }
+    let mut went = BTreeMap::new();
     for ran in left.into_iter().filter_map(|body| moved(body)) {
         if now.contains(&ran.identity()) {
             unrun.remove(&ran.identity());
-            continue;
+        } else if matches!(ran, Decoded::Inductive(_)) {
+            went.insert(ran.identity(), ran);
         }
-        let wrote = ran.concludes();
-        unrun.retain(|_, rule| !rule.concludes().iter().any(|the| wrote.contains(the)));
     }
-    unrun.into_keys().collect()
+    let replaced = |rule: Decoded| {
+        let writes = rule.concludes();
+        let went = went.values().filter_map(|ran| match ran {
+            Decoded::Inductive(effect) => {
+                let shares = ran.concludes().iter().any(|the| writes.contains(the));
+                shares.then(|| effect.clone())
+            }
+            Decoded::Deductive(_) => None,
+        });
+        went.collect()
+    };
+    let unrun = unrun.into_iter();
+    unrun.map(|(of, rule)| (of, replaced(rule))).collect()
 }
 
 /// The rules among `bodies`, which the tree at `root` stores, that are inert
@@ -912,9 +924,9 @@ impl EndMigration {
         let names = moved.chain(concepts.iter()).chain(said);
         let renamed: BTreeMap<Entity, Entity> = names.cloned().collect();
         let batch = Box::pin(carry_names(batch, &renamed, env)).await?;
-        let (mut batch, needed, rows) = Box::pin(arrived(batch, &renamed, env)).await?;
+        let (mut batch, needed, rows, replaced) = Box::pin(arrived(batch, &renamed, env)).await?;
         if let Some(migrating) = &mut batch.migrating {
-            migrating.runs = Some(rows);
+            migrating.runs = Some((rows, replaced));
         }
         // A migration of a store that held nothing to convert still leaves a
         // head of this release for the mark to stand at.
@@ -1073,9 +1085,9 @@ async fn arrived<Env: MigrateEnv>(
     mut batch: TransactionBatch,
     renamed: &BTreeMap<Entity, Entity>,
     env: &Env,
-) -> Result<(TransactionBatch, bool, Vec<Instruction>), CommitError> {
+) -> Result<(TransactionBatch, bool, Vec<Instruction>, Replacing), CommitError> {
     let Some(migrating) = &mut batch.migrating else {
-        return Ok((batch, false, Vec::new()));
+        return Ok((batch, false, Vec::new(), Replacing::new()));
     };
     let needed = migrating.needed;
     let touched = take(&mut migrating.touched);
@@ -1127,8 +1139,8 @@ async fn arrived<Env: MigrateEnv>(
         rows.extend(facts.map(|fact| Instruction::Assert(fact, cardinality)));
     }
     let on = on_attr();
-    let installs = unrun.into_iter().map(|rule| {
-        let on = Selector::new().the(on.clone()).of(rule);
+    let installs = unrun.keys().map(|rule| {
+        let on = Selector::new().the(on.clone()).of(rule.clone());
         let read = view.claims().select(on).to_owned();
         async { read.perform(env).await?.try_collect::<Vec<Fact>>().await }
     });
@@ -1136,7 +1148,7 @@ async fn arrived<Env: MigrateEnv>(
         let facts = facts.into_iter();
         rows.extend(facts.map(|fact| Instruction::Assert(fact, Cardinality::Many)));
     }
-    Ok((batch, needed, rows))
+    Ok((batch, needed, rows, unrun))
 }
 
 /// `tree`, laid out in the band this release writes: the tree itself when
