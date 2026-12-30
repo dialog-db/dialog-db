@@ -342,11 +342,11 @@ fn of(pattern: &Syntax) -> Result<Of, Error> {
         Syntax::Blank | Syntax::Variable(_) => of_parts(),
         Syntax::Reference(name) => match name.as_str() {
             "rule" => {
-                let deduces = |item: &&Syntax| item.applies() == Some("deduce");
-                if items.iter().filter(deduces).count() > 1 {
+                if items.iter().map(conclusions).sum::<usize>() > 1 {
                     return Err(Error::Unsupported(format!(
-                        "{pattern}: a rule with several `(deduce …)` is stored as one rule for \
-                         each; ask for one of them at a time"
+                        "{pattern}: a rule that deduces several facts, in a `(deduce …)` each or \
+                         several relations in one, is stored as one rule for each; ask for one of \
+                         them at a time"
                     )));
                 }
                 let parts = of_parts()?;
@@ -363,6 +363,22 @@ fn of(pattern: &Syntax) -> Result<Of, Error> {
         },
         _ => Err(no_form(pattern)),
     }
+}
+
+/// How many facts `part` of a rule concludes: one a relation of a `(deduce
+/// FACT)`, and none for any other part.
+fn conclusions(part: &Syntax) -> usize {
+    if part.applies() != Some("deduce") {
+        return 0;
+    }
+    let fact = part.operand().and_then(|operand| operand.items.first());
+    let several = fact.and_then(crate::phase::read::several);
+    // `(?t :todo/tag ?tag ... _)` names one relation.
+    let named = |fact: &Syntax| {
+        let relation = fact.operand().and_then(|operand| operand.items.first());
+        relation.is_some_and(|relation| relation.as_label().is_some())
+    };
+    several.map_or(1, |facts| facts.into_iter().filter(named).count().max(1))
 }
 
 fn no_form(pattern: &Syntax) -> Error {
