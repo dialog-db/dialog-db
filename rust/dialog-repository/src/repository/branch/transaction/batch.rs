@@ -2469,6 +2469,7 @@ where
                     state: stack.map(|stack| &*stack.state),
                     asleep,
                     declarations: written.declarations(),
+                    sent: &dispatched,
                     restates: written.restates(),
                     report: written.report(),
                 },

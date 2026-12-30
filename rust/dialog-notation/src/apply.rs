@@ -158,6 +158,37 @@ pub enum ApplyError {
          ?n))`: it is not uninstalled by itself; uninstall the definitions that read the fold"
     )]
     Generated(Entity),
+    /// A rule cannot write what it answers a command of the document with
+    /// ([`CommitError::CommandUnanswered`]), be it one another replica
+    /// stored: nothing of the document was applied. A document that
+    /// uninstalls the rule is not refused for it.
+    // `reason` is no `source`: it names the rule by its bare identity, which
+    // a caller that prints the chain would show beside the form to run.
+    #[error(
+        "nothing of this was stored, as a rule that acts on a command it sends cannot write what \
+         it is to: {}. `(uninstall {rule})` takes that rule out",
+        unwritable(.reason)
+    )]
+    Unanswered {
+        /// The rule.
+        rule: Entity,
+        /// Why it cannot write.
+        reason: Box<CommitError>,
+    },
+}
+
+/// What a rule cannot write, for `reason`, without the rule's identity.
+fn unwritable(reason: &CommitError) -> String {
+    match reason {
+        CommitError::Key { error, .. } => error.to_string(),
+        CommitError::HeadKeyNotText {
+            attribute, value, ..
+        } => format!("an entry of {attribute} is keyed by {value}, and a key is text"),
+        CommitError::HeadLayerNotEntity {
+            attribute, value, ..
+        } => format!("{attribute} goes into the layer {value}, which is no entity"),
+        reason => reason.to_string(),
+    }
 }
 
 mod sealed {
@@ -1326,6 +1357,9 @@ pub async fn apply<E: Writer>(
         }
         Err(ApplyError::Commit(CommitError::EffectHolds { effect, held })) => {
             return Err(unending(analyzer, checked, effect, held));
+        }
+        Err(ApplyError::Commit(CommitError::CommandUnanswered { rule, reason })) => {
+            return Err(ApplyError::Unanswered { rule, reason });
         }
         Err(error) => return Err(error),
     };
