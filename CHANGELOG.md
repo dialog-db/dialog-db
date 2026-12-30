@@ -2265,8 +2265,9 @@ What this changes for you:
   entity and builds no list, set, count or page of its own, is refused by every
   program. One that knew the rule it reads took it.
 - A rule that builds a list, a set, a count or a page of its own value, directly
-  or through another rule, is refused by every program, `ShapeError::Recursive`.
-  One that knew the rule before it could take it, and answered an empty list.
+  or through another rule that the program knows, is refused by every program,
+  `ShapeError::Recursive`. One that knew the rule before it could take it, and
+  answered an empty list.
 - One that reads its own value and builds none of these takes the place of the
   rule before it. Some were refused where that rule was known.
 - A rule saved again with a variable renamed is the same rule and stays stored.
