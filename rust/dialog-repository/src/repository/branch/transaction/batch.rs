@@ -298,6 +298,7 @@ impl TransactionBatch {
         let mark = mark.await?.map(|(mark, _)| mark);
         let needed = awaits_migration(branch, mark.as_ref(), &tip);
         let authority = Identify.perform(env).await?;
+        let held = branch.own_line().entity();
         let (line, _) = branch.commit_identity(authority.profile(), &authority.did());
         let arrived = arrivals(&view, reads, &Changes::new(), true, env).await?;
         let mut owing = arrived.owing;
@@ -323,6 +324,7 @@ impl TransactionBatch {
             owed: branch.owed().clone(),
             owing,
             bases: branch.bases().clone(),
+            line: (branch.own_line().clone(), held),
             chain: Vec::new(),
             context: None,
             replaced: Replaced::default(),
