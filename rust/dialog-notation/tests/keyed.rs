@@ -853,9 +853,9 @@ async fn it_tells_a_commands_key_from_a_stored_one_through_a_record() -> Result<
         (
             "concluded",
             format!(
-                "(rule (deduce (?t :r/keyed {{:k ?k}})) (_ :e/place! {{:item ?t :key ?k}}))
-                 (rule (deduce (?t :r/keyed {{:k ?k}})) (_ :e/add! {{:item ?t}}) (?t :r/key ?k))
-                 (rule (?t :r/keyed {{:k ?k}}) {puts})"
+                "(rule (deduce (?t :r/keyed* {{:k ?k}})) (_ :e/place! {{:item ?t :key ?k}}))
+                 (rule (deduce (?t :r/keyed* {{:k ?k}})) (_ :e/add! {{:item ?t}}) (?t :r/key ?k))
+                 (rule (?t :r/keyed* {{:k ?k}}) {puts})"
             ),
             "(assert (e:1 :e/add! {:item t:1}))",
             "(assert (e:2 :e/place! {:item t:2 :key \"zz\"}))",
