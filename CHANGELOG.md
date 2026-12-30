@@ -2243,13 +2243,17 @@ Why: a fold that nothing works out was shown as its own text.
 ### One rule text is one stored rule, whatever the program knows
 
 [#2406](https://github.com/dialog-db/dialog-db/pull/2406), for
-[#2415](https://github.com/dialog-db/dialog-db/issues/2415).
+[#2415](https://github.com/dialog-db/dialog-db/issues/2415) and
+[#2581](https://github.com/dialog-db/dialog-db/issues/2581).
 
 A rule that places what another rule builds, `{:got ?v}` of a `?v` that is a
 list, was stored in one form by a program that knew the other rule and in another
 by a program that did not. So the same text, submitted again by a program started
 again or on another device, left two rules, and to uninstall one left the answer
 of the other. Both programs now store it as the ordinary rule it is.
+
+A rule edited until it reads its own value was laid out with the rule it replaces
+put in it, by a program that still knew that one. It is now what its text says.
 
 What this changes for you:
 
@@ -2260,6 +2264,15 @@ What this changes for you:
 - `(rule (deduce (_ :list/read {:got ?v})) …)`, a rule that concludes of no
   entity and builds no list, set, count or page of its own, is refused by every
   program. One that knew the rule it reads took it.
+- A rule that builds a list, a set, a count or a page of its own value, directly
+  or through another rule that the program knows, is refused by every program,
+  `ShapeError::Recursive`. One that knew the rule before it could take it, and
+  answered an empty list.
+- One that reads its own value and builds none of these takes the place of the
+  rule before it. Some were refused where that rule was known.
+- A rule saved again with a variable renamed is the same rule and stays stored.
+  To rename it back in the same session warns, as the first rename does, that the
+  rule supersedes the one before it.
 
 Why: a rule's identity follows from its text and the concepts in scope, so that
 one rule is one everywhere.
@@ -2271,6 +2284,8 @@ one rule is one everywhere.
 - A page stored by an unreleased build that hands on another rule's markup,
   `{:html ?h}`, or reads a form after a backtick, is answered whole on other
   devices and not drawn, until its text is submitted again.
+- A rule that lists its own value, stored by an unreleased build, stays and goes
+  on answering as it did: uninstall it by its `rule:…` name.
 
 ### A count on a page counts what a list beside it finds no value for
 

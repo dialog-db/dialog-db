@@ -25,7 +25,7 @@ use dialog_corpus::Entity;
 use dialog_query::DeductiveRule;
 
 use crate::phase::compile::Shapes;
-use crate::view::shape::{Shaped, reached};
+use crate::view::shape::{Shaped, shapes_reached};
 use crate::{Error, Step, Syntax};
 
 /// The most entries kept of each kind: twice as many as one document reads
@@ -68,7 +68,7 @@ pub(crate) fn compiled(
     form: &Syntax,
     shapes: &Shapes,
 ) -> Result<Vec<Shaped>, Error> {
-    let by = reached(form, shapes);
+    let by = shapes_reached(form, shapes);
     if let Some(entry) = open(&FORMS).find(|entry| entry.is_of(rule, form, &by)) {
         return Ok(entry.shaped.clone());
     }
@@ -205,7 +205,7 @@ mod tests {
 
     use super::{Entry, FORMS_HELD, Kept, MOST, stored, weight};
     use crate::phase::compile::Shapes;
-    use crate::view::shape::{Shaped, reached};
+    use crate::view::shape::{Shaped, shapes_reached};
     use crate::{Analyzer, Error, Step, Syntax};
 
     /// A page that places a list that places a card, each after the one it
@@ -256,7 +256,7 @@ mod tests {
     fn entry(form: &Syntax, relation: &str, shapes: &Shapes) -> Entry {
         let shaped = &shapes[relation];
         let rule = shaped.rule().expect("a rule").this();
-        let by = reached(form, shapes);
+        let by = shapes_reached(form, shapes);
         Entry::new(&rule, form, &by, std::slice::from_ref(shaped))
     }
 
@@ -268,7 +268,7 @@ mod tests {
     /// Whether `kept` has what `form` compiles to under `shapes`.
     fn found(kept: &mut Kept<Entry>, form: &Syntax, relation: &str, shapes: &Shapes) -> bool {
         let rule = shapes[relation].rule().expect("a rule").this();
-        let by = reached(form, shapes);
+        let by = shapes_reached(form, shapes);
         kept.find(|entry| entry.is_of(&rule, form, &by)).is_some()
     }
 
@@ -277,7 +277,7 @@ mod tests {
         const PAGE: &str = "app.board/page";
         let (forms, shapes) = forms("?ct")?;
         let page = &forms[2];
-        let by: Vec<&str> = reached(page, &shapes).into_keys().collect();
+        let by: Vec<&str> = shapes_reached(page, &shapes).into_keys().collect();
         assert_eq!(by, [PAGE, "app.card/view", "app.list/view"]);
 
         let mut kept = Kept::new(FORMS_HELD);
@@ -310,7 +310,7 @@ mod tests {
     #[test]
     fn it_keeps_the_forms_used_last() -> Result<(), Error> {
         let (forms, shapes) = forms("?ct")?;
-        let by = reached(&forms[0], &shapes);
+        let by = shapes_reached(&forms[0], &shapes);
         let rule = |at: usize| -> Entity { format!("rule:{at}").parse().expect("an entity") };
         // As if each were the form of another rule.
         let keep = |at: usize, kept: &mut Kept<Entry>| {
@@ -384,7 +384,7 @@ mod tests {
         let none: BTreeMap<&str, &Shaped> = BTreeMap::new();
         let mut others = shapes;
         others.remove("app.card/view");
-        assert_eq!(reached(&forms[0], &others), none);
+        assert_eq!(shapes_reached(&forms[0], &others), none);
         Ok(())
     }
 
@@ -421,7 +421,7 @@ mod tests {
             "#;
         let (views, mut shapes) = views(text)?;
         shapes.remove("app.list/view");
-        let by: Vec<&str> = reached(&views[0], &shapes).into_keys().collect();
+        let by: Vec<&str> = shapes_reached(&views[0], &shapes).into_keys().collect();
         assert_eq!(by, ["app.list.card/entry"]);
         Ok(())
     }

@@ -380,7 +380,7 @@ fn shaped(
     let whole = value;
     crate::view::shape::unmarked(&whole, &premises)?;
     // What it comes to follows from its value, its premises and the fact it
-    // concludes alone, which is what `stored_of` holds.
+    // concludes alone.
     let of = |value: &Syntax, premises: Vec<Syntax>, to: For, placed: BTreeSet<String>| {
         let (shown, reads, mut needed) =
             crate::view::shape::elided(&fact.of, value, premises.clone(), to)?;
@@ -391,10 +391,30 @@ fn shaped(
     // A check compiles a form several times over, and a session checks one it
     // has checked before: the same form is stored as the same rules, and to
     // make them takes most of the time.
-    let stored_of = (whole.clone(), reads.clone(), fact.clone());
+    let stored_of = (whole.clone(), reads.clone(), definition.bare());
     let kept = shapes
         .get(relation)
         .filter(|kept| kept.stored_of.as_deref() == Some(&stored_of));
+    // A rule that reads its own value, directly or through the rules it reads, is
+    // what it says alone: the one of its relation known here is the one it is
+    // written in place of, and no part of it.
+    if shapes.contains_key(relation) && shape::reached(&reads, shapes).contains(relation) {
+        let mut shaped = match shaped(definition, &without(relation, &reads, shapes))? {
+            Some(shaped) => shaped,
+            // An ordinary rule. It takes the place of the one known, so it is
+            // kept as it did, and its page reads what the branch holds.
+            None => {
+                let mut shaped = of(&whole, reads.clone(), For::Page, BTreeSet::new())?;
+                shaped.lowerable()?;
+                shaped.stored = deduced(definition)?;
+                shaped.stored_of = Some(Arc::new(stored_of));
+                shaped.held = true;
+                shaped
+            }
+        };
+        shaped.reads = read;
+        return Ok(Some(shaped));
+    }
     // The shape, with the rules it places put in but for those its premises at
     // `held` read, and whether it places any.
     let laid_with = |held: &BTreeSet<usize>| {
@@ -465,12 +485,7 @@ fn shaped(
                 )?
                 .is_none();
             shaped.stored = if borrowed {
-                let steps = ordinary(definition)?;
-                let deduced = steps.into_iter().filter_map(|step| match step {
-                    Step::Deduce(rule) => Some(*rule),
-                    _ => None,
-                });
-                deduced.collect()
+                deduced(definition)?
             } else if calls || crate::view::shape::marked(whole) {
                 let laid = of(whole, reads.clone(), For::Rules, BTreeSet::new())?;
                 crate::view::stored::rules(&laid, fact)?
@@ -486,6 +501,54 @@ fn shaped(
             .any(|name| shapes.get(name).is_some_and(|rule| rule.held));
     shaped.reads = read;
     Ok(Some(shaped))
+}
+
+/// The rules `definition` deduces by where its value is kept as no shape.
+fn deduced(definition: &Definition) -> Result<Vec<DeductiveRule>, Error> {
+    let steps = ordinary(definition)?.into_iter();
+    let deduced = steps.filter_map(|step| match step {
+        Step::Deduce(rule) => Some(*rule),
+        _ => None,
+    });
+    Ok(deduced.collect())
+}
+
+/// The rules of `shapes` that one of `relation` made of `premises` comes to, as a
+/// program keeps them that knows no rule of `relation`: each that its rule was
+/// put in is laid out again without it, after those it reads. One that is
+/// refused so is none of them: that is said where it is checked.
+///
+/// The rest are left out. The rule reads none of them, and to lay each out
+/// again would make an edit cost as much as every rule that reads this one.
+fn without(relation: &str, premises: &[Syntax], shapes: &Shapes) -> Shapes {
+    let mut others = shapes.clone();
+    others.remove(relation);
+    let reached = shape::reached(premises, &others);
+    others.retain(|name, _| reached.contains(name));
+    let (mut waiting, mut known): (Shapes, Shapes) = others
+        .into_iter()
+        .partition(|(_, shaped)| shape::reached(shaped.stored_reads(), shapes).contains(relation));
+    let none = Shapes::new();
+    let mut reads: BTreeMap<String, BTreeSet<String>> = waiting
+        .iter()
+        .map(|(name, shaped)| (name.clone(), shape::reached(shaped.stored_reads(), &none)))
+        .collect();
+    // Of those that read each other the first by name is laid out first.
+    while let Some(next) = reads
+        .iter()
+        .find(|(_, read)| !read.iter().any(|name| waiting.contains_key(name)))
+        .or(reads.first_key_value())
+        .map(|(name, _)| name.clone())
+        && let Some(before) = waiting.remove(&next)
+    {
+        reads.remove(&next);
+        if let Some(stored_of) = before.stored_of.as_deref()
+            && let Ok(Some(shaped)) = shaped(&stored_of.2, &known)
+        {
+            known.insert(next, shaped);
+        }
+    }
+    known
 }
 
 /// The first spread of rows in `tree`, read as the check reads one
@@ -1495,6 +1558,49 @@ mod tests {
     use super::*;
     use crate::parse::parse;
     use dialog_query::rule::DeductiveRuleDescriptor;
+
+    /// Of the rules that read a rule, only those that its new text comes to
+    /// are laid out again: an edit costs nothing for each of the others.
+    #[dialog_common::test]
+    fn it_lays_out_only_the_rules_an_edit_comes_to() -> Result<(), Error> {
+        let mut analyzer = crate::Analyzer::new()?;
+        let mut document = String::new();
+        for name in ["a", "b", "c", "d"] {
+            document += &format!(
+                "(concept :{name}/value :the app.{name}/value :as any)
+                 (concept :{name}/of :the app.{name}/of :as entity)"
+            );
+        }
+        // `b` and `c` read `a`, `d` reads `c`.
+        document += "(concept :a/name :the app.a/name :as text)
+            (rule (deduce (?x :a/value {:r (distinct ?t)}))
+              (?x :a/name _) (?i :a/of ?x) (?i :a/name ?t))";
+        for (name, read) in [("b", "a"), ("c", "a"), ("d", "c")] {
+            document += &format!(
+                "(rule (deduce (?x :{name}/value {{:r (distinct ?t) :up ?v}}))
+                   (?x :{name}/of ?o) (?o :{read}/value ?v)
+                   (?i :a/of ?x) (?i :a/name ?t))"
+            );
+        }
+        let checked = crate::check::check(&analyzer, &document);
+        assert_eq!(checked.refusals().next(), None);
+        analyzer.applied(&checked);
+        let shapes = analyzer.shapes();
+        assert_eq!(shapes.len(), 4);
+
+        let after = |premise: &str| -> Vec<String> {
+            let premises = crate::parse_document(premise).trees;
+            let known = without("app.a/value", &premises, shapes);
+            known.into_keys().collect()
+        };
+        assert_eq!(after("(?y :app.a/value _)"), Vec::<String>::new());
+        assert_eq!(after("(?y :app.b/value ?v)"), ["app.b/value"]);
+        assert_eq!(
+            after("(?y :app.d/value ?v)"),
+            ["app.c/value", "app.d/value"]
+        );
+        Ok(())
+    }
 
     /// The check refuses a rule whose stored body is another rule's, or no
     /// rule's, and takes one whose body is its own.
