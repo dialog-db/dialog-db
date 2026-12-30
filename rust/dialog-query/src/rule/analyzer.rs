@@ -793,7 +793,11 @@ pub(crate) fn analyze_head(
 ) -> Result<AnalyzedRule, AnalysisError> {
     let mut operands = head_operands(&conclusion, writes);
     let several = match kind {
-        RuleKind::Deductive => several_types(&premises, &operands),
+        RuleKind::Deductive => {
+            let mut several = several_types(&premises, &operands);
+            several.extend(sized_beside(&premises, &operands, writes));
+            several
+        }
         RuleKind::Inductive => BTreeSet::new(),
     };
     if !several.is_empty() {
@@ -860,6 +864,33 @@ fn several_types(premises: &[Premise], operands: &[HeadOperand]) -> BTreeSet<Str
         }
     }
     several
+}
+
+/// The variables among `operands`, a head's, that it writes as a number of a
+/// sized type beside a write of something else, a constant or another variable.
+/// A row whose number the type does not hold concludes nothing in that field,
+/// and what it does in the other.
+fn sized_beside(
+    premises: &[Premise],
+    operands: &[HeadOperand],
+    writes: Option<&Writes>,
+) -> BTreeSet<String> {
+    let sized = |operand: &&HeadOperand| {
+        let declared = operand.declared.as_ref();
+        operand.value && declared.is_some_and(|declared| declared.sized_view().is_some())
+    };
+    let constant = writes
+        .is_some_and(|writes| (writes.assert.iter()).any(|write| write.value().name().is_none()));
+    operands
+        .iter()
+        .filter(sized)
+        .filter(|operand| {
+            let tied = TypeEnv::tied_names(premises, &operand.variable);
+            let other = |other: &HeadOperand| other.value && !tied.contains(&*other.variable);
+            constant || operands.iter().any(other)
+        })
+        .map(|operand| operand.variable.clone())
+        .collect()
 }
 
 /// [`analyze_head`] of a head whose fields read `operands`.
