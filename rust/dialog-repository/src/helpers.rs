@@ -800,6 +800,35 @@ impl<P> Counting<P> {
             && let Some(Ok(Some(block))) =
                 (&output as &dyn Any).downcast_ref::<<crate::Hydrate as Command>::Output>()
         {
+            if std::env::var("ZZBLOCK").is_ok() {
+                let shown = format!("{block:?}");
+                let bytes: Vec<u8> = {
+                    let from = shown.find('[').unwrap_or(0);
+                    shown[from..]
+                        .split(|c: char| !c.is_ascii_digit())
+                        .filter_map(|n| n.parse().ok())
+                        .collect()
+                };
+                let text: String = bytes
+                    .iter()
+                    .map(|b| {
+                        if b.is_ascii_graphic() {
+                            *b as char
+                        } else {
+                            ' '
+                        }
+                    })
+                    .collect();
+                let words: Vec<&str> = text.split(' ').filter(|w| w.len() > 3).collect();
+                let n = words.len();
+                println!(
+                    "ZZB round {} len {} :: {} .. {}",
+                    self.gate.rounds_so_far(),
+                    bytes.len(),
+                    words[..n.min(9)].join(" "),
+                    words[n.saturating_sub(5)..].join(" ")
+                );
+            }
             let mut fetched = self.fetched.lock();
             if !fetched.iter().any(|held| held == block) {
                 fetched.push(block.clone());
