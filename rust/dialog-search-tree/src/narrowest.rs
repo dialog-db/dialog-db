@@ -169,8 +169,9 @@ impl Extents {
     /// - which is through and found nothing, as nothing is then looked up;
     /// - once the first is read as far as it is read here, where that found
     ///   more than `together` and the other finds clearly fewer, as far as is
-    ///   known then: no more, where that is what it holds at most, and no more
-    ///   than half, where it is an estimate.
+    ///   known then: so few that they are looked up in fewer goes, where that
+    ///   is what it holds at most, and no more than half, where it is an
+    ///   estimate.
     ///
     /// Where the first is through and found no more than `together`, another is
     /// chosen only where the nodes held already tell that it finds nothing.
@@ -324,14 +325,20 @@ impl Extents {
     /// more than `together` and that is clearly fewer, and else the first.
     ///
     /// Of a range that covers no node whole it is known how many it holds at
-    /// most, by the nodes it begins and ends in. One that does is estimated,
-    /// and then clearly fewer is no more than half.
+    /// most, by the nodes it begins and ends in. That is clearly fewer where
+    /// it is looked up in fewer goes of `together` each: one that saves none
+    /// saves no round trip, and to leave the first may cost one. Of a range
+    /// that does it is estimated, and then clearly fewer is no more than half.
     fn fewer(&self, together: u64) -> Option<usize> {
         let fewest = (0..self.reads.len()).min_by_key(|at| (self.most(*at), *at))?;
         let estimated = self.reads[fewest].iter().any(|range| range.spread);
-        let found = self.most(fewest).saturating_mul(1 + u64::from(estimated));
-        let first = self.least(0);
-        let fewer = first > together && found <= first;
+        let (found, first) = (self.most(fewest), self.least(0));
+        let goes = |entries: u64| entries.div_ceil(together.max(1));
+        let fewer = first > together
+            && match estimated {
+                true => found.saturating_mul(2) <= first,
+                false => goes(found) < goes(first),
+            };
         Some(if fewer { fewest } else { 0 })
     }
 
@@ -671,6 +678,15 @@ mod tests {
         for ranges in [[1_000..3_000, 3_000..4_900], [40..60, 3_000..3_001]] {
             remote.forget();
             assert_eq!(chosen(&trees, &ranges, &remote).await?.0, Some(0));
+        }
+        // Nor where it is known that it finds a few less, as many are looked
+        // up at once in either case.
+        for at in (0..4_500).step_by(97) {
+            for ranges in [[at..at + 300, 2_000..2_290], [2_000..2_300, at..at + 290]] {
+                remote.forget();
+                let (first, _) = chosen(&trees, &ranges, &remote).await?;
+                assert_eq!(first, Some(0), "{ranges:?}");
+            }
         }
         // One that finds nothing at all is the one to begin with.
         remote.forget();
