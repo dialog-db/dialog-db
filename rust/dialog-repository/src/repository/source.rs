@@ -37,7 +37,7 @@
 use dialog_capability::{Capability, Provider, Subject};
 use dialog_common::{Blake3Hash as NodeHash, ConditionalSync, Holds};
 use dialog_corpus::history::{
-    CausalityCache, ContextCache, RevisionRecord, TreeHistory, Version, log,
+    CausalityCache, ContextCache, RecordCache, RevisionRecord, TreeHistory, Version, log,
 };
 use dialog_corpus::tree::CorpusNode;
 use dialog_corpus::tree::{CorpusCache, SpillCache};
@@ -179,7 +179,7 @@ impl<'a> Live<'a> {
     }
 
     /// The shared verified-record memo.
-    pub(crate) fn records(self) -> Cache<Version, RevisionRecord> {
+    pub(crate) fn records(self) -> RecordCache {
         match self {
             Live::Branch(branch) => branch.records(),
             Live::Snapshot(snapshot) => snapshot.caches().records.clone(),
@@ -351,7 +351,7 @@ impl<'a> View<'a> {
     }
 
     /// The shared verified-record memo.
-    pub(crate) fn records(&self) -> Cache<Version, RevisionRecord> {
+    pub(crate) fn records(&self) -> RecordCache {
         self.live.records()
     }
 
@@ -644,7 +644,7 @@ pub(crate) struct Caches {
     /// Causal contexts by head version.
     pub(crate) contexts: ContextCache,
     /// Verified revision records by version.
-    pub(crate) records: Cache<Version, RevisionRecord>,
+    pub(crate) records: RecordCache,
     /// Trees rewritten under the current number band, by the root of the
     /// tree they rewrite.
     pub(crate) rewrites: Cache<dialog_common::Blake3Hash, dialog_common::Blake3Hash>,

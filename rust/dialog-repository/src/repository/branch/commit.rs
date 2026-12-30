@@ -519,7 +519,7 @@ where
         // CAS is re-minted under the same version with a different
         // parent, and a memo entry from the losing attempt would be wrong.
         let version = revision.version();
-        branch.records().insert(version, record);
+        branch.records().insert(version, Arc::new(record));
         if let Some(context) = context {
             branch.contexts().insert(version, context);
         }
@@ -623,7 +623,7 @@ where
         // and the context memo answers the successor's context without
         // an ancestry walk.
         let version = revision.version();
-        snapshot.caches().records.insert(version, record);
+        snapshot.caches().records.insert(version, Arc::new(record));
         if let Some(context) = context {
             snapshot.caches().contexts.insert(version, context);
         }

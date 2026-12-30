@@ -37,6 +37,7 @@ impl MemoryHistory {
             // A test double stores records as-is and never verifies them,
             // so the signature stays empty.
             signature: Vec::new(),
+            rest: BTreeMap::new(),
         };
         self.records.insert(revision.version(), record);
         Ok(())

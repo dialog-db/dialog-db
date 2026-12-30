@@ -136,6 +136,23 @@ pub fn written_scope(
     Key::from(lo)..=Key::from(hi)
 }
 
+/// [`written_scope`] with the range that mirrors those of its records that
+/// cover claims.
+pub fn written_scopes(
+    origin: &Origin,
+    after: Option<Edition>,
+    last: Edition,
+) -> [RangeInclusive<Key>; 2] {
+    let written = written_scope(origin, after, last);
+    let mirrored = |key: &Key| {
+        let mut key = key.as_ref().to_vec();
+        key[0] = COVERAGE_KEY_TAG;
+        Key::from(key)
+    };
+    let mirror = mirrored(written.start())..=mirrored(written.end());
+    [written, mirror]
+}
+
 /// The entire key space as one range, for computing an unscoped tree
 /// difference through the scoped API.
 pub fn full_scope() -> [RangeInclusive<Key>; 1] {
@@ -755,9 +772,15 @@ impl Retired {
 /// unscreened: that is what makes a first contact between
 /// independently seeded replicas cost the integrate's reads and no
 /// screening scans of the other tree.
+///
+/// Where either gave a claim up ([`Context::gave_up`]), it may have seen a
+/// writer its context leaves out, and the two are not told apart so.
 pub fn unacquainted(ours: &Context, theirs: &Context) -> bool {
-    ours.iter()
-        .all(|(origin, _)| !theirs.observes_origin(origin))
+    !ours.gave_up()
+        && !theirs.gave_up()
+        && ours
+            .iter()
+            .all(|(origin, _)| !theirs.observes_origin(origin))
 }
 
 /// Screen the **data-region** slice of an incoming merge differential
@@ -966,6 +989,12 @@ where
             yield change;
         }
     })
+}
+
+/// Whether `key` is that of a revision's signed record.
+pub fn is_revision_record(key: &Key) -> bool {
+    parse_key_ref(key.as_ref())
+        .is_some_and(|parts| parts.attribute.as_ref() == REVISION_ATTRIBUTE.as_bytes())
 }
 
 /// Which source a key span of a three-way merge is taken from.
