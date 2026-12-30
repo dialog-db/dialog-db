@@ -2383,8 +2383,6 @@ where
     };
     // The rules the link writes, by the names they lead from and to.
     let mut own_rules: Option<RuleGraph> = None;
-    // The rules about syntax it writes that the line holds.
-    let mut standing: Vec<Entity> = Vec::new();
     // Every rule body the link writes is checked before its shares are
     // routed: one written into a layer as well as one into the primary.
     // A deductive rule is refused, too, where with the rules beneath it
@@ -2417,7 +2415,7 @@ where
             (typed, syntax)
         };
         if let Some(syntax) = syntax {
-            standing = syntax.await?;
+            syntax.await?;
         }
         if let Some(typed) = typed {
             // Where the look waits for a remote, what the commit reads
@@ -2597,10 +2595,6 @@ where
         env,
     ))
     .await?;
-    // One the line holds keeps the claim it has, and its age with it.
-    for rule in &standing {
-        changes.take_cell(&source_attr(), rule);
-    }
     // Beside everything the commit waits for from the first round to the
     // write: what is read ahead may hold what a read of the commit waits for,
     // so once begun it is run on, to its end and past the write. Dropped with a
