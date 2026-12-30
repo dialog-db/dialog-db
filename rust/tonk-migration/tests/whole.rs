@@ -1227,3 +1227,25 @@ async fn it_draws_a_change_that_comes_late() -> Result<()> {
     assert!(changed(&late, &garden.session).await?.is_empty());
     Ok(())
 }
+
+/// Tonk runs all of these in a `Send` future.
+#[tokio::test]
+async fn it_runs_in_a_send_future() -> Result<()> {
+    fn sent<F: Future + Send>(future: F) -> F {
+        future
+    }
+    let garden = Garden::open().await?;
+    let main = garden.branch("main").await?;
+    let analyzer = fresh()?;
+    let libraries = libraries(LIBRARY);
+    let install = Install {
+        libraries: &libraries,
+        withdraw: &[],
+        record: &|_: &str, _: &Version| Vec::new(),
+    };
+    assert!(sent(needed(&main, &garden.session)).await?);
+    let run = migrate(&main, &install, &analyzer, &garden.session);
+    assert!(sent(run).await?.is_some());
+    assert!(!sent(changed(&main, &garden.session)).await?.is_empty());
+    Ok(())
+}

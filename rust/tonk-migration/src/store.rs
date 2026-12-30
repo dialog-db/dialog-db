@@ -173,11 +173,13 @@ pub(crate) async fn naming<E: Reader>(
         let named = Selector::new().is(Value::Entity(address.clone()));
         [Some(named), said].into_iter().flatten()
     });
+    // Collected, or the whole migration would be no `Send` future.
+    let reads: Vec<_> = reads.collect();
     let read = async |facts| -> Result<Vec<Fact>, ReadError> {
         let facts = branch.claims().select(facts).to_owned().perform(env);
         Ok(facts.await?.try_collect().await?)
     };
-    let found: Vec<Vec<Fact>> = stream::iter(reads.map(read))
+    let found: Vec<Vec<Fact>> = stream::iter(reads.into_iter().map(read))
         .buffered(READS)
         .try_collect()
         .await?;
