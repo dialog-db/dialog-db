@@ -1,0 +1,17 @@
+diff --git a/rust/dialog-repository/src/repository/fetch.rs b/rust/dialog-repository/src/repository/fetch.rs
+index 307b596ec..27146915a 100644
+--- a/rust/dialog-repository/src/repository/fetch.rs
++++ b/rust/dialog-repository/src/repository/fetch.rs
+@@ -193,8 +193,10 @@ where
+             let selector = Arc::new(selector);
+             let walked = selector.clone();
+             let future = async move {
+-                // A read of the primary alone reads no other line.
+-                let primary = walked.layer() == Some(&memory_layer());
++                // A read of the primary alone reads no other line. The lookup
++                // of one entity still walks them: a step after it often reads
++                // that entity there, and would wait for it.
++                let primary = walked.layer() == Some(&memory_layer()) && walked.entity().is_none();
+                 let lines = if primary { 1 } else { sources.len() };
+                 let sources = sources.into_iter().take(lines);
+                 // A range asked for whole, just before it is read: from each

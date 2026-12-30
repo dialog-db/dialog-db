@@ -179,3 +179,7 @@ At bfb746037, against its parent 81425b5d0. `2567/zz_run.rs` as for #2554, with 
 For #2570, which replaces it, at 536dbcf7b against integration 7ef84d105: `both-at-536dbcf7b.txt` is what both answer. `2567/zz_library.rs`: names of stored bodies and which are set aside (`BODIES=FILE GROUP=1 NAMES=1`; `GROUP=0` judges all together), over `stored-by-releases.hex` (from the fixtures), `results/2465-library.hex` and the notation tests' bodies. `CHAIN="200 400 800"` times a rule of that many equalities and reads; `long-rule.txt` is one through a query. `one-walk.patch` is the cure tried for it.
 
 `2554/third/`: the third look at #2554, at 293350594 against integration 966dd9d67. What both commits answer and how many round trips they take, and `long.sh` and `stack.sh`, which build `long_rule_tests` without optimisation and find the smallest stack each needs.
+
+### For the change to `fetch.rs` in #2477
+
+At d44e73aad against integration 966dd9d67. `2477/zz_ahead_tests.rs` goes to `rust/dialog-soak/src/`, with `2477/switch.patch`: a cold replica reads a primary and two durable layers, with what is asked ahead of the primary walked in every line (`old`) and in the first alone (`new`). On integration the switch changes nothing. Random reads: `ZZ_FIRST=100 ZZ_COUNT=30 ZZ_ITEMS=3000 RUST_MIN_STACK=67108864 cargo test -p dialog-soak --lib zz_ahead -- --nocapture`; written ones: `ZZ_WRITTEN=three-reads.json`. `ZZ_TRIAL=1` turns on `no-entity.patch`, the cure tried. `random-*.txt.gz` and `w-s-*.txt` are what they printed; `cmpah.py` compares.

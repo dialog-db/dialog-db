@@ -1,0 +1,50 @@
+diff --git a/rust/dialog-repository/src/repository.rs b/rust/dialog-repository/src/repository.rs
+index 76c5fa6c2..64697cb44 100644
+--- a/rust/dialog-repository/src/repository.rs
++++ b/rust/dialog-repository/src/repository.rs
+@@ -38,6 +38,7 @@ mod error;
+ pub use error::*;
+ 
+ pub(crate) mod fetch;
++pub use fetch::ZZ_OLD;
+ 
+ mod load;
+ pub use load::*;
+diff --git a/rust/dialog-repository/src/repository/fetch.rs b/rust/dialog-repository/src/repository/fetch.rs
+index 307b596ec..3325677ca 100644
+--- a/rust/dialog-repository/src/repository/fetch.rs
++++ b/rust/dialog-repository/src/repository/fetch.rs
+@@ -53,6 +53,9 @@ use crate::repository::branch::session::Ahead;
+ use crate::repository::source::Source;
+ use crate::{Index, Routes};
+ 
++/// A review's switch: walk every line, as before.
++pub static ZZ_OLD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
++
+ #[cfg(not(target_arch = "wasm32"))]
+ type FetchFuture<'a> = Pin<Box<dyn Future<Output = Likelihood> + Send + 'a>>;
+ #[cfg(target_arch = "wasm32")]
+@@ -195,6 +198,10 @@ where
+             let future = async move {
+                 // A read of the primary alone reads no other line.
+                 let primary = walked.layer() == Some(&memory_layer());
++                let old = ZZ_OLD.load(std::sync::atomic::Ordering::SeqCst);
++                let primary = primary && (!old || walked.spans_one_attribute());
++                let trial = std::env::var_os("ZZ_TRIAL").is_some();
++                let primary = primary && (!trial || walked.entity().is_none());
+                 let lines = if primary { 1 } else { sources.len() };
+                 let sources = sources.into_iter().take(lines);
+                 // A range asked for whole, just before it is read: from each
+diff --git a/rust/dialog-soak/src/lib.rs b/rust/dialog-soak/src/lib.rs
+index 2a6228638..b7d79b1df 100644
+--- a/rust/dialog-soak/src/lib.rs
++++ b/rust/dialog-soak/src/lib.rs
+@@ -64,6 +64,8 @@ mod optional_layer_tests;
+ pub mod react;
+ #[cfg(test)]
+ mod recursion_layer_tests;
++#[cfg(test)]
++mod zz_ahead_tests;
+ pub mod report;
+ pub mod scenario;
+ #[cfg(test)]
