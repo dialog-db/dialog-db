@@ -61,7 +61,10 @@ use tokio::sync::OnceCell;
 
 use crate::CommitError;
 use crate::REGISTRY;
-use crate::layer::{Hidden, MergeKeys, Order, filter_hidden, merge_grouped, merge_grouped_in};
+use crate::layer::{
+    Hidden, MergeKeys, Order, filter_hidden, merge_grouped, merge_grouped_in, newest_format,
+    order_alike, runs_in_order,
+};
 use crate::placement::{is_channel, is_session, memory_layer, session_layer};
 use crate::report::{Alike, Answered, Entry, Report};
 use crate::repository::archive::{TreeEnv, erased};
@@ -1194,26 +1197,50 @@ struct SessionLayers {
 /// match exactly as the trees' own rows do. Lines written under different
 /// manifests are still read together rather than refused: each line's rows
 /// are filtered with tombstones keyed under its own manifest, and the merge
-/// derives every row's key from its fields under the first line's
-/// ([`MergeKeys::Fields`]), a slower path that keeps retracts and dedup
-/// exact across formats.
+/// derives every row's key from its fields under the manifest of the newest
+/// value encoding among them ([`MergeKeys::Fields`]), with each run of a
+/// line under another manifest put in its order ([`Format::aligned`]): a
+/// slower path that keeps retracts, dedup and which copy of a claim is
+/// newest exact across formats, whichever line comes first.
 struct Format {
-    /// The manifest overlay rows and merge keys are taken under: the lines'
-    /// shared manifest, or the first line's when they differ.
+    /// The first line's manifest, which what a read demands is recorded
+    /// under: the primary is the line whose moves are held against it.
     manifest: Manifest,
+    /// The manifest overlay rows and merge keys are taken under: the lines'
+    /// shared manifest, or when they differ that of the first line in the
+    /// newest value encoding among them.
+    merged: Manifest,
     /// How the merge keys rows: off stored bytes when every line shares
-    /// `manifest`, from fields when they do not.
+    /// one manifest, from fields when they do not.
     keys: MergeKeys,
     /// Per line, in line order: its manifest and the tombstone sets its
     /// streams are filtered with.
     lines: Vec<LineFormat>,
     /// Per memory layer, in the order [`QueryEnv::memories`] gives them:
     /// every fact the per-query changes retract, and the staged layers
-    /// bound for that memory layer, keyed under `manifest`. What the
+    /// bound for that memory layer, keyed under `merged`. What the
     /// layer's stream is filtered with. Empty when nothing is hidden in
     /// any memory layer, so a read that hides nothing there allocates
     /// nothing for it.
     memories: Vec<Hidden>,
+}
+
+impl Format {
+    /// `rows`, read from `line` or its overlay in `order`, as the merge
+    /// takes them: as they are where the line's tree orders values as the
+    /// merge does, and otherwise with each run put in its order
+    /// ([`runs_in_order`]).
+    ///
+    /// A descending read takes them as they are in any case. It is a read
+    /// of a collection's greatest keys, which looks at no value and at no
+    /// version, and its lines are read a leaf at a time: to hold a long
+    /// cell there would wait once for each of its leaves.
+    fn aligned<'a>(&self, rows: FactStream<'a>, line: &LineFormat, order: Order) -> FactStream<'a> {
+        if order == Order::Descending || order_alike(&line.manifest, &self.merged) {
+            return rows;
+        }
+        runs_in_order(rows, &line.manifest, self.merged.clone())
+    }
 }
 
 /// One line's manifest and the tombstone sets its streams are filtered
@@ -1954,6 +1981,7 @@ impl QueryEnv<'_> {
                 // With no line there is no tree, and the overlay is read
                 // as a new tree would order it.
                 let manifest = lines.first().cloned().unwrap_or_default();
+                let merged = newest_format(&lines).cloned().unwrap_or_default();
                 let keys = if lines.iter().all(|line| *line == manifest) {
                     MergeKeys::Stored
                 } else {
@@ -1993,12 +2021,12 @@ impl QueryEnv<'_> {
                 // any keeps none.
                 let mut memories: Vec<Hidden> = Vec::new();
                 if !self.memories().is_empty() {
-                    let changes = self.overlay.tombstones(&manifest);
+                    let changes = self.overlay.tombstones(&merged);
                     for (index, (name, _)) in self.memories().iter().enumerate() {
                         let mut hidden = Hidden::default().facts(changes.clone());
                         for layer in layers {
                             if layer.layer() == Some(name) {
-                                hidden = hidden.facts(layer.tombstones(&manifest));
+                                hidden = hidden.facts(layer.tombstones(&merged));
                             }
                         }
                         if hidden.is_empty() {
@@ -2012,6 +2040,7 @@ impl QueryEnv<'_> {
                 }
                 Ok(Format {
                     manifest,
+                    merged,
                     keys,
                     lines,
                     memories,
@@ -2416,6 +2445,10 @@ impl<'a> QueryEnv<'a> {
     /// `Env` is the environment of the read that asks for it, and takes no
     /// other part: being generic over it, the reverse read compiles where
     /// that read is made (see [`select_ordered`](Self::select_ordered)).
+    ///
+    /// Over lines of different formats, the values of one cell come in no
+    /// order, and a claim two lines hold may come with its older version:
+    /// it is for a read of the cells and not of what stands in them.
     pub(crate) fn select_reverse<Env: ?Sized + 'static>(
         &self,
         selector: Selector<Constrained>,
@@ -2472,8 +2505,8 @@ impl<'a> QueryEnv<'a> {
                 return Ok(A::rows(in_order(rows, order).await?));
             }
             let format = self.format().await?;
-            let manifest = format.manifest.clone();
-            self.record_demand(&input, &manifest);
+            self.record_demand(&input, &format.manifest);
+            let manifest = format.merged.clone();
             let wanted = input.layer().cloned();
             let named = A::NAMED || wanted.is_some();
             let mut sessions: Vec<FactStream<'a>> = Vec::new();
@@ -2547,13 +2580,14 @@ impl<'a> QueryEnv<'a> {
                 if let Some(unread) = source.unread() {
                     return Err(unread);
                 }
-                self.record_line(index, &manifest);
+                self.record_line(index, &format.manifest);
                 let raw = W::line(source, self.env, input.clone()).await?;
                 let mut hidden = line.tombstones.within(&input);
                 if succeeds {
                     hidden = hidden.facts(hidden_in(index, &line.manifest));
                 }
                 let rows = filter_hidden(raw, hidden, line.manifest.clone());
+                let rows = format.aligned(rows, line, order);
                 // A read naming no layer reads every line as one stream,
                 // and a row of a durable layer says which it came from,
                 // so what is deduced from it lies there too. The primary's
@@ -2608,11 +2642,8 @@ impl<'a> QueryEnv<'a> {
                         .into_iter()
                         .map(move |row| Ok(session_row(row, stamp.as_ref()))),
                 ));
-                sessions.push(filter_hidden(
-                    rows,
-                    line.staged.clone(),
-                    line.manifest.clone(),
-                ));
+                let rows = filter_hidden(rows, line.staged.clone(), line.manifest.clone());
+                sessions.push(format.aligned(rows, line, order));
                 layers.extend(layer.map(|layer| (Group::Sessions, layer)));
             }
 
@@ -3350,10 +3381,49 @@ impl<'a> QueryEnv<'a> {
     /// relation itself included: a read leaving out a rule that concludes
     /// something it asks for says so, whatever else the rule concludes.
     fn found_rule(&self, rule_entity: Entity, bodies: Vec<Vec<u8>>, held: bool) -> Option<Found> {
-        match own_body(bodies, |body| self.stored_judged(&rule_entity, body, held))? {
+        match self.own(&rule_entity, bodies, held)? {
             Ok(Hydrated::Deductive(rule)) => Some(Ok(rule)),
             Ok(Hydrated::Inductive(_)) => None,
             Err(error) => Some(Err((rule_entity, error))),
+        }
+    }
+
+    /// What is said of `error`, why a body under `entity` is no rule here:
+    /// of one of an earlier release, what the upgrade does with each of the
+    /// bodies `older` there, by its format. Telling that rewrites the body,
+    /// so it is asked only where it is said, and remembered.
+    fn said_of(&self, entity: &Entity, error: &RuleError, older: &[(u64, Vec<u8>)]) -> Vec<String> {
+        let Some(format) = error.older() else {
+            return vec![error.to_string()];
+        };
+        let cache = self.kept_rules();
+        let mut said = Vec::new();
+        for (_, body) in older.iter().filter(|(of, _)| *of == format) {
+            let told = || left_behind(entity, body).map(|left| left.to_string().into());
+            let left = match &cache {
+                Some(cache) => cache.left(entity, body, told),
+                None => told(),
+            };
+            let advised = error.advised(left.as_deref());
+            if !said.contains(&advised) {
+                said.push(advised);
+            }
+        }
+        said
+    }
+
+    /// What `entity`, holding `bodies`, is ([`own_body`]), each judged as
+    /// [`stored_judged`](Self::stored_judged) does, through the rule cache
+    /// this read keeps rules in ([`RuleCache::own`](crate::RuleCache::own)).
+    fn own(
+        &self,
+        entity: &Entity,
+        bodies: Vec<Vec<u8>>,
+        held: bool,
+    ) -> Option<Result<Hydrated, RuleError>> {
+        match self.kept_rules() {
+            Some(cache) => cache.own(entity, bodies, held),
+            None => own_body(bodies, |body| self.stored_judged(entity, body, held)),
         }
     }
 
@@ -3625,23 +3695,6 @@ struct HeldRule {
     /// Each body there of an earlier release that is no rule here, with its
     /// format.
     older: Vec<(u64, Vec<u8>)>,
-}
-
-/// What is said of `error`, why a body under `entity` is no rule here: of one
-/// of an earlier release, what the upgrade does with each of the bodies `older`
-/// there, by its format, which rewrites them. Asked only where it is said.
-fn said_of(entity: &Entity, error: &RuleError, older: &[(u64, Vec<u8>)]) -> Vec<String> {
-    let Some(format) = error.older() else {
-        return vec![error.to_string()];
-    };
-    let mut said = Vec::new();
-    for (_, body) in older.iter().filter(|(of, _)| *of == format) {
-        let advised = error.advised(left_behind(entity, body).as_ref());
-        if !said.contains(&advised) {
-            said.push(advised);
-        }
-    }
-    said
 }
 
 /// A stored body a rule index names, read: the rule, or the rule's
@@ -5270,7 +5323,7 @@ impl<'a> QueryEnv<'a> {
         input: Selector<Constrained>,
     ) -> Result<FactStream<'a>, DialogCorpusError> {
         let bodies = self
-            .rule_bodies_held()
+            .rule_bodies_held(None)
             .await
             .map_err(|error| DialogCorpusError::Storage(format!("invalid rules: {error}")))?;
         // A variable a refusal names is said as its author wrote it.
@@ -5299,7 +5352,7 @@ impl<'a> QueryEnv<'a> {
                     continue;
                 };
                 let reasons = match error.older() {
-                    Some(_) => said_of(&entity, &error, &older),
+                    Some(_) => self.said_of(&entity, &error, &older),
                     None => vec![reason],
                 };
                 for reason in reasons {
@@ -5334,6 +5387,18 @@ impl<'a> QueryEnv<'a> {
             .rule_errors(input.entity())
             .await
             .map_err(|error| DialogCorpusError::Storage(format!("rule errors: {error}")))?;
+        #[cfg(test)]
+        if let Some(of) = input.entity().filter(|_| self.compares()) {
+            let judged = judged::take();
+            let every = Box::pin(self.isolated().rule_errors(None)).await;
+            judged::set(judged);
+            let every = every.expect("the rules one of which was read are read");
+            assert_eq!(
+                errors,
+                (every.into_iter().filter(|(rule, _)| rule == of)).collect::<Vec<_>>(),
+                "what is said of one rule must be what is said of it among all"
+            );
+        }
         let rows: Vec<Fact> = errors
             .into_iter()
             .map(|(rule, said)| Fact {
@@ -5417,7 +5482,7 @@ impl<'a> QueryEnv<'a> {
     /// declarations are read for the relations such an `unless` names alone,
     /// so a branch whose rules hold none reads nothing.
     pub(crate) async fn warnings(&self) -> Result<Vec<(Entity, Warning)>, EvaluationError> {
-        let bodies = self.rule_bodies_held().await?;
+        let bodies = self.rule_bodies_held(None).await?;
         let mut warnings: Vec<(Entity, Warning)> = Vec::new();
         let mut undecided = Vec::new();
         for HeldRule { entity, rule, .. } in self.held_rules(bodies) {
@@ -5540,7 +5605,7 @@ impl<'a> QueryEnv<'a> {
             return Ok(Vec::new());
         }
         let mut dormant: Vec<(Entity, CorpusRelation)> = Vec::new();
-        let bodies = self.rule_bodies_held().await?;
+        let bodies = self.rule_bodies_held(None).await?;
         for HeldRule { entity, rule, .. } in self.held_rules(bodies) {
             let Some(Hydrated::Inductive(rule)) = rule else {
                 continue;
@@ -5593,15 +5658,31 @@ impl<'a> QueryEnv<'a> {
     ///
     /// What the upgrade does with a body of an earlier release is worked out
     /// here, where it is said, and by no other read: it rewrites the body.
-    /// Of the rules of an entity alone where the read names one, `of`.
+    /// Of the rule `of` alone, where it names one: that reads its own bodies,
+    /// and the rules a read of what it concludes reaches, and no other.
     pub(crate) async fn rule_errors(
         &self,
         of: Option<&Entity>,
     ) -> Result<Vec<(Entity, String)>, EvaluationError> {
-        // Read together: neither read says what the other asks for.
-        let (_, bodies) = try_join(self.read_every_rule(), self.rule_bodies_held()).await?;
+        let bodies = match of {
+            Some(_) => self.rule_bodies_held(of).await?,
+            // Read together: neither read says what the other asks for.
+            None => {
+                try_join(self.read_every_rule(), self.rule_bodies_held(None))
+                    .await?
+                    .1
+            }
+        };
+        let held = self.held_rules(bodies);
+        let alone: Vec<DeductiveRule> = (held.iter())
+            .filter(|_| of.is_some())
+            .filter_map(|held| match &held.rule {
+                Some(Hydrated::Deductive(rule)) => Some(rule.clone()),
+                _ => None,
+            })
+            .collect();
         // What is said of one rule waits for nothing another's reads find.
-        let said = try_join_all(self.held_rules(bodies).into_iter().map(
+        let said = try_join_all(held.into_iter().map(
             |HeldRule {
                  entity,
                  rule,
@@ -5625,7 +5706,7 @@ impl<'a> QueryEnv<'a> {
                 let said: Vec<String> = errors
                     .into_iter()
                     .flat_map(|error| match asked {
-                        true => said_of(&entity, &error, &older),
+                        true => self.said_of(&entity, &error, &older),
                         false => vec![error.to_string()],
                     })
                     .collect();
@@ -5639,7 +5720,11 @@ impl<'a> QueryEnv<'a> {
                 errors.into_iter().map(move |error| (entity.clone(), error))
             })
             .collect();
-        for quarantine in self.quarantined().await? {
+        let quarantined = match of {
+            Some(_) => self.quarantined_among(alone).await?,
+            None => self.quarantined().await?,
+        };
+        for quarantine in quarantined {
             for rule in &quarantine.held {
                 errors.push((rule.clone(), RuleError::from(&quarantine).to_string()));
             }
@@ -5657,6 +5742,7 @@ impl<'a> QueryEnv<'a> {
                 errors.push((rule.clone(), RuleError::from(&quarantine).to_string()));
             }
         }
+        errors.retain(|(rule, _)| of.is_none_or(|of| of == rule));
         errors.sort_by(|a, b| a.0.cmp(&b.0));
         Ok(errors)
     }
@@ -5754,9 +5840,18 @@ impl<'a> QueryEnv<'a> {
         // rules, which a read of one of its entries by relation runs none
         // of), and says nothing of what this one answers.
         let (_, every) = try_join(self.read_every_rule(), self.every_rule()).await?;
+        self.quarantined_among(every).await
+    }
+
+    /// What the program analysis of each relation `rules` conclude sets aside
+    /// of the rules concluding it.
+    async fn quarantined_among(
+        &self,
+        rules: Vec<DeductiveRule>,
+    ) -> Result<Vec<Quarantine>, EvaluationError> {
         let mut seen: HashSet<Entity> = HashSet::new();
         let mut concluded: Vec<ConceptDescriptor> = Vec::new();
-        for rule in every {
+        for rule in rules {
             for (_, field) in rule.conclusion().with().iter() {
                 let descriptor = ConceptDescriptor::of_attribute(field);
                 if seen.insert(descriptor.this()) {
@@ -5797,7 +5892,7 @@ impl<'a> QueryEnv<'a> {
     /// per-query changes. A body under an entity it does not hash to is
     /// inert, as at resolution.
     async fn every_rule(&self) -> Result<Vec<DeductiveRule>, EvaluationError> {
-        let bodies = self.rule_bodies_held().await?;
+        let bodies = self.rule_bodies_held(None).await?;
         // Inductive rules share the attribute and are no deductive rule;
         // a body that is no rule is inert.
         let rules = self.held_rules(bodies).into_iter();
@@ -5911,11 +6006,19 @@ impl<'a> QueryEnv<'a> {
     ///
     /// Each line is recorded, so a subscription re-evaluates when a durable
     /// layer is read at another tree.
-    async fn rule_bodies_held(&self) -> Result<Vec<HeldSource>, EvaluationError> {
+    ///
+    /// Those of the entity `of` alone, where it names one.
+    async fn rule_bodies_held(
+        &self,
+        of: Option<&Entity>,
+    ) -> Result<Vec<HeldSource>, EvaluationError> {
         let source = source_attr();
         let selectors: Vec<_> = once(source.clone())
             .chain(finding_attrs())
-            .map(|the| Selector::new().the(the))
+            .map(|the| match of {
+                Some(of) => Selector::new().the(the).of(of.clone()),
+                None => Selector::new().the(the),
+            })
             .collect();
         let manifest = &self.format().await?.manifest;
         let mut bodies: Vec<HeldSource> = Vec::new();
@@ -5966,7 +6069,7 @@ impl<'a> QueryEnv<'a> {
         bodies.retain(|(rule, body, _)| {
             found.contains(rule)
                 || match body {
-                    Value::Bytes(bytes) => judge(rule, bytes).err(),
+                    Value::Bytes(bytes) => self.judged(rule, bytes).err(),
                     body => judge_definition(rule, body).err(),
                 }
                 .is_some_and(|error| !error.of_own_body())
@@ -7365,7 +7468,7 @@ impl<'a> QueryEnv<'a> {
                 there.push(other);
             }
             let several = there.len() > 1;
-            let judged = own_body(there, |body| self.stored_judged(&rule, body, held));
+            let judged = self.own(&rule, there, held);
             found.extend(judged.map(|judged| Body {
                 rule,
                 judged,
@@ -7459,9 +7562,10 @@ impl<'a> QueryEnv<'a> {
         cache.is_some_and(|cache| cache.untyped.load(AtomicOrdering::Relaxed))
     }
 
-    /// Whether this crate's tests compare what a commit was judged by with
-    /// what every rule held says, which reads them all: a test counting
-    /// what a commit reads turns it off.
+    /// Whether this crate's tests compare what a commit was judged by, and
+    /// what is said of one rule, with what every rule held says, which reads
+    /// them all and remembers it: a test counting what a commit or a read
+    /// does turns it off.
     #[cfg(test)]
     fn compares(&self) -> bool {
         let cache = self.sources.first().map(|s| s.as_view().rule_cache());

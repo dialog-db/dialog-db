@@ -100,7 +100,7 @@ async fn it_answers_a_select_of_every_subject() -> Result<()> {
     assert_eq!(
         said,
         [
-            r#"(b:1 :board/view {:lists [{:name "To do"} {:name "Done"}] :name "Home"})"#,
+            r#"(b:1 :board/view {:lists [{:name "Done"} {:name "To do"}] :name "Home"})"#,
             r#"(b:2 :board/view {:lists [] :name "Work"})"#,
         ]
     );
@@ -133,7 +133,7 @@ async fn it_answers_a_select_of_a_pattern_with_the_values_it_matches() -> Result
     .await?;
     assert_eq!(
         said,
-        [r#"(b:1 :board/view {:lists [{:name "To do"} {:name "Done"}] :name "Home"})"#]
+        [r#"(b:1 :board/view {:lists [{:name "Done"} {:name "To do"}] :name "Home"})"#]
     );
     Ok(())
 }
@@ -287,27 +287,35 @@ const TODOS: &str = r#"
 (concept :board/tags :the app.board/tags :as any)
 "#;
 
-/// A repeat over an entity and a value read of it is told apart by the
-/// entity alone, which determines the value: a change of the value sets
-/// it in the row, and nothing is said.
+/// A repeat whose row shows an entity and a value read of it is told apart by
+/// the entity alone, which determines the value: a change of the value sets
+/// it in the row, and nothing is said. A row that shows only the value is told
+/// apart by that.
 #[dialog_common::test]
 fn it_tells_a_repeat_apart_by_its_entity() -> Result<()> {
-    let mut analyzer = Analyzer::new()?;
-    checked(&mut analyzer, TODOS)?;
-    let titles = checked(
-        &mut analyzer,
-        "(rule (deduce (?b :board/titles {:titles [... (distinct {:title ?title})]}))
-           (?b :board/name _) (?t :todo/board ?b) (?t :todo/title ?title))",
-    )?;
-    assert!(
-        titles.diagnostics().is_empty(),
-        "{:?}",
-        titles.diagnostics()
-    );
-    let [Step::Shaped(shaped)] = titles.steps() else {
-        bail!("one shape: {:?}", titles.steps().len());
-    };
-    assert_eq!(shaped.parts[1].identity, ["t"]);
+    for (row, told) in [
+        ("{:id ?t :title ?title}", "t"),
+        ("{:title ?title}", "title"),
+    ] {
+        let mut analyzer = Analyzer::new()?;
+        checked(&mut analyzer, TODOS)?;
+        let titles = checked(
+            &mut analyzer,
+            &format!(
+                "(rule (deduce (?b :board/titles {{:titles [... (distinct {row})]}}))
+                   (?b :board/name _) (?t :todo/board ?b) (?t :todo/title ?title))"
+            ),
+        )?;
+        assert!(
+            titles.diagnostics().is_empty(),
+            "{:?}",
+            titles.diagnostics()
+        );
+        let [Step::Shaped(shaped)] = titles.steps() else {
+            bail!("one shape: {:?}", titles.steps().len());
+        };
+        assert_eq!(shaped.parts[1].identity, [told], "{row}");
+    }
     Ok(())
 }
 
@@ -466,15 +474,15 @@ async fn it_reads_a_value_asserted_under_a_built_one_alike_everywhere() -> Resul
         (
             "[... (distinct ?n)]",
             r#""Tea""#,
-            r#"["Milk" "Eggs"]"#,
-            r#"["Milk" "Eggs" "Rye"]"#,
+            r#"["Eggs" "Milk"]"#,
+            r#"["Eggs" "Milk" "Rye"]"#,
         ),
         ("{:n (count ?i)}", "{:n 7}", "{:n 2}", "{:n 3}"),
         (
             "{:n [... (distinct {:of ?n})]}",
             "{:n []}",
-            r#"{:n [{:of "Milk"} {:of "Eggs"}]}"#,
-            r#"{:n [{:of "Milk"} {:of "Eggs"} {:of "Rye"}]}"#,
+            r#"{:n [{:of "Eggs"} {:of "Milk"}]}"#,
+            r#"{:n [{:of "Eggs"} {:of "Milk"} {:of "Rye"}]}"#,
         ),
     ] {
         // And a rule beside it that holds the value.
@@ -587,7 +595,7 @@ async fn it_keeps_a_value_asserted_under_a_built_one_alike_everywhere() -> Resul
         (r#"(assert (s:1 :shop/out "Tea"))"#, r#""Tea""#),
         (
             r#"(assert (i:2 :item/shop s:1 :item/name "Eggs"))"#,
-            r#"["Milk" "Eggs"]"#,
+            r#"["Eggs" "Milk"]"#,
         ),
     ] {
         other.submit(written).await?;
