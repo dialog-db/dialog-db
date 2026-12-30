@@ -162,6 +162,24 @@ an element through a name with no hyphen already. The names refused are those a
 script library reads as code, and no list opens them.
 
 Compatibility and migration: nothing is stored or rewritten.
+### A stored view that holds a drawing is drawn when the app is opened again
+
+[#2535](https://github.com/dialog-db/dialog-db/pull/2535), for [#2513](https://github.com/dialog-db/dialog-db/issues/2513).
+
+A view with an attribute SVG spells with capitals, `:viewBox` or `:gradientUnits`,
+was accepted and drawn by the app that wrote it. Read back from the branch it was
+refused, "an attribute's name is a keyword", and answered whole.
+
+What this changes for you:
+
+- Such a view is drawn by every app that reads the branch. One stored by an
+  earlier build of 0.6 is drawn as well: nothing has to be applied again.
+- An attribute's name with capitals may be written as text too,
+  `{"viewBox" ?box}`. It is stored as the same value.
+
+Why: a stored form keeps the name of an attribute as text, and only a lowercase
+one was read back as a name.
+
 ### Branches of two storage formats read together answer the newest claim
 
 [#2436](https://github.com/dialog-db/dialog-db/pull/2436), for
