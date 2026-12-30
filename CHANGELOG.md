@@ -5251,6 +5251,8 @@ What this changes for you:
   another if it says so.
 - `Branch::upgrade_rules` is gone. `Branch::migrate` does what it did, and is
   enough for a branch whose application stores no rules.
+- `dialog_repository::moved_to` says which rule a stored body becomes, so an
+  application can tell the bodies an earlier release stored of its own rules.
 - `Branch::migration` begins one your application adds its own commits to. All
   of it is published as one move of the head, or none of it.
 - `Migration::rules` lists what 0.5.0 stored, each a `StoredRule` with its
