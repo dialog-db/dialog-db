@@ -146,6 +146,17 @@ impl Fields {
         Fields::encode(&[(LEVEL, level)])
     }
 
+    /// Every set of fields a head this release reads can carry, but none at all:
+    /// each level, with a migration due and without.
+    pub(crate) fn every_stated() -> impl Iterator<Item = Self> {
+        let levels = (1..=READS_UP_TO).map(Self::at_level);
+        let due =
+            (1..=READS_UP_TO).map(|level| Self::encode(&[(LEVEL, level), (AWAITS_MIGRATION, 1)]));
+        levels
+            .chain(due)
+            .chain([Self::encode(&[(AWAITS_MIGRATION, 1)])])
+    }
+
     /// The canonical bytes of `fields`, each a code and its value, in order of
     /// code and none at its default.
     fn encode(fields: &[(u64, u64)]) -> Self {

@@ -4,7 +4,10 @@
 //! page's policy takes its markup. Every other view a branch holds is
 //! answered whole, and a warning says why it is not drawn.
 
+use std::future::poll_fn;
+use std::pin::pin;
 use std::sync::Arc;
+use std::task::Poll;
 
 use anyhow::{Context, Result, bail};
 use dialog_common::{Held, Holds as _};
@@ -16,7 +19,7 @@ use dialog_effects::credential::prelude::*;
 use dialog_effects::storage::{Directory, Location};
 use dialog_html::{HtmlMount, StringHost};
 use dialog_notation::apply::Writer;
-use dialog_notation::live::Live;
+use dialog_notation::live::{Live, Reader};
 use dialog_notation::view::Namespace;
 use dialog_notation::view::followed::{Followed, Shown};
 use dialog_notation::view::mount::{Mount, MountError};
@@ -30,7 +33,7 @@ use dialog_peer::{Peer, Session};
 use dialog_query::rule::statement::source_attr;
 use dialog_query::stream::TryStreamExt as _;
 use dialog_remote_fs::{FsAddress, simulation};
-use dialog_repository::helpers::{arrive, fail_recursion};
+use dialog_repository::helpers::{Counting, arrive, fail_recursion};
 use dialog_repository::{
     Branch, ConnectedReplica, Download, Repository, RepositoryExt as _, SiteAddress, contact,
 };
@@ -1792,7 +1795,7 @@ impl Page {
         })
     }
 
-    async fn poll<E: Writer>(&mut self, env: &E) -> Result<Did> {
+    async fn poll<E: Reader>(&mut self, env: &E) -> Result<Did> {
         Ok(match self.followed.poll(env).await? {
             Shown::Unchanged => Did::Nothing,
             Shown::Rows(rows) => {
@@ -2306,6 +2309,75 @@ async fn it_tells_later_what_one_list_said_while_another_failed() -> Result<()> 
         "{refused:?}"
     );
     late.apply(watched.snapshot()?)?;
+    Ok(())
+}
+
+/// A host drops a poll at each place it can wait, while another view of the
+/// list and another name are on their way. The next poll shows both.
+#[dialog_common::test]
+async fn it_shows_after_a_dropped_poll_what_that_poll_had_read() -> Result<()> {
+    let origin = Origin::new().await?;
+    let mut author = Program::open(&origin.branch, &origin.writer).await?;
+    author.write(FACTS).await?;
+    author.write(VIEWS).await?;
+    // Enough beside the page that its rows are in blocks of their own.
+    let others: String = (0..1_500)
+        .map(|at| format!("(assert (o:{at} :item/list l:2 :item/title \"Other {at}\"))"))
+        .collect();
+    author.write(&others).await?;
+    let (env, branch) = origin.replica().await?;
+    let mut page = Page::open(&Program::open(&branch, &env).await?, SHOWN).await?;
+    page.poll(&env).await?;
+    for waits in 0.. {
+        // The rows take more reads than the view does.
+        let view = format!(
+            "(view/html (?l :list/view [:div [:h2 \"{waits} \" ?n] [:ul ... (distinct [:li ?t])]])
+               (?l :list/name ?n) (?i :item/list ?l) (?i :item/title ?t))"
+        );
+        let facts = format!(
+            "(assert (l:1 :list/name \"Name {waits}\"))
+             (assert (new:{waits} :item/list l:1 :item/title \"Item {waits}\"))"
+        );
+        author.write(&view).await?;
+        author.write(&facts).await?;
+        sync(&origin, &branch, &env).await?;
+
+        let late = Counting::new(env.clone()).late();
+        let ended = {
+            let mut poll = pin!(page.poll(&late));
+            let mut waited = 0;
+            poll_fn(|context| match poll.as_mut().poll(context) {
+                Poll::Ready(did) => Poll::Ready(Some(did)),
+                Poll::Pending if waited == waits => Poll::Ready(None),
+                Poll::Pending => {
+                    waited += 1;
+                    Poll::Pending
+                }
+            })
+            .await
+        };
+        let ended = ended.transpose()?.is_some();
+        if !ended {
+            page.poll(&env).await?;
+        }
+        let html = page.html();
+        assert_eq!(
+            html,
+            afresh(&branch, &env).await?.0,
+            "dropped after {waits} waits"
+        );
+        for shown in [
+            format!("<h2>{waits} Name {waits}</h2>"),
+            format!("Item {waits}<"),
+        ] {
+            assert!(html.contains(&shown), "{shown}: {html}");
+        }
+        assert_eq!(page.poll(&env).await?, Did::Nothing);
+        if ended {
+            assert!(waits > 3, "{waits} waits");
+            break;
+        }
+    }
     Ok(())
 }
 

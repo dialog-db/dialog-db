@@ -42,7 +42,7 @@ use dialog_search_tree::Manifest;
 use super::ephemeral::{EphemeralRevision, Facts, Window};
 use crate::repository::branch::ReadSettlement;
 use crate::repository::branch::attributes::Declarations;
-use crate::rules::{conclusion_attr, is_rule_attribute};
+use crate::rules::{conclusion_attr, is_rule_attribute, on_attr};
 use crate::{Report, Revision};
 
 mod electing;
@@ -148,6 +148,9 @@ pub(crate) struct CellSettlement {
     /// wrote back: the staged row replaces the line's, so only the
     /// line's is hidden.
     pub(crate) replaced: Vec<Fact>,
+    /// The line's claims a write asserts again in place of what it wrote:
+    /// rows the staged store does not hold, which stand as its rows do.
+    pub(crate) renewed: Vec<Fact>,
 }
 
 /// What a read settlement observed: the lines it settled against and
@@ -608,6 +611,11 @@ impl Staged {
             .scan(&Selector::new().the(conclusion_attr()))
             .is_empty()
     }
+
+    /// Whether this store files an effect under a trigger.
+    pub(crate) fn holds_effects(&self) -> bool {
+        !self.scan(&Selector::new().the(on_attr())).is_empty()
+    }
 }
 
 /// One cell's writes squashed as the writes of one commit are: a
@@ -634,7 +642,7 @@ pub(crate) fn squash(cell: Vec<Change>, held: &dyn Fn(&Value) -> bool) -> Vec<Ch
     for change in cell {
         let last = out
             .iter()
-            .rposition(|prior| prior.value() == change.value());
+            .rposition(|prior| prior.value().same_number(change.value()));
         match (&change, last.map(|at| &out[at])) {
             (Change::Assert(_, cardinality), Some(Change::Assert(_, prior)))
                 if cardinality == prior => {}
@@ -643,7 +651,7 @@ pub(crate) fn squash(cell: Vec<Change>, held: &dyn Fn(&Value) -> bool) -> Vec<Ch
                 out.remove(last.expect("a prior write"));
                 let before = out
                     .iter()
-                    .rposition(|prior| prior.value() == change.value());
+                    .rposition(|prior| prior.value().same_number(change.value()));
                 let retracted = matches!(before.map(|at| &out[at]), Some(Change::Retract(_)));
                 if !retracted && held(value) {
                     out.push(change);

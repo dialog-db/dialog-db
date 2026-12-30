@@ -239,8 +239,8 @@ impl Followed {
 
     /// What changed since the last poll. The first tells the whole of it.
     ///
-    /// A poll that fails loses nothing: the next one that does not tells what
-    /// changed since.
+    /// A poll that fails, or that is dropped before it ends, loses nothing: the
+    /// next one that does neither tells what changed since.
     pub async fn poll<E: Reader>(&mut self, env: &E) -> Result<Shown, LiveError> {
         let views = &self.views;
         let warned = !self.said.is_empty();
@@ -248,20 +248,17 @@ impl Followed {
             let drawn = views.get(relation).and_then(Option::as_ref);
             watched.poll(drawn, warned, env)
         });
+        // What tells of a change tells it once. Stale until each has been
+        // heard, so that a poll dropped before has the next one look again.
+        let stale = std::mem::replace(&mut self.stale, true);
         // Side by side: a page waits for its rows alone.
         let (moved, polled) = join(
             try_join_all(watching),
             Box::pin(self.kept.poll(&mut self.told, env)),
         )
         .await;
-        match moved {
-            Ok(moved) => self.stale |= moved.contains(&true),
-            // Some may have told of a change that is not told again.
-            Err(error) => {
-                self.stale = true;
-                return Err(error);
-            }
-        }
+        // Where one failed, another may have told of a change.
+        self.stale = stale | moved?.contains(&true);
         polled?;
         if self.stale {
             self.look(env).await?;

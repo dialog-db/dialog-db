@@ -448,12 +448,15 @@ where
     /// waits for nothing the reads would not: it goes down one node at a
     /// time as they do, and they go on, side by side, from where it stops.
     /// Nothing is read of an empty tree.
+    ///
+    /// Answers whether the two part above their leaf: `false` where one leaf
+    /// is the place of both, and for an empty tree.
     pub async fn read_shared_route<Env>(
         &self,
         one: &[u8],
         other: &[u8],
         storage: &Env,
-    ) -> Result<(), DialogSearchTreeError>
+    ) -> Result<bool, DialogSearchTreeError>
     where
         Env: Provider<Read<PersistentNode<Key, Value>>>
             + Provider<Preload<PersistentNode<Key, Value>>>
@@ -465,15 +468,15 @@ where
             next = match node.as_index() {
                 Ok(index) => {
                     let at = index.route(one)?;
-                    match at == index.route(other)? {
-                        true => Some(index.hash_at(at)?.clone()),
-                        false => None,
+                    if at != index.route(other)? {
+                        return Ok(true);
                     }
+                    Some(index.hash_at(at)?.clone())
                 }
                 Err(_) => None,
             };
         }
-        Ok(())
+        Ok(false)
     }
 
     /// The first answer `accept` gives to an op still buffered on the route
@@ -1124,8 +1127,9 @@ mod tests {
             let holding = Holding::new(&storage);
             let (one, other) = (one.to_be_bytes(), other.to_be_bytes());
             storage.clear_journal();
-            tree.read_shared_route(&one, &other, &holding).await?;
+            let part = tree.read_shared_route(&one, &other, &holding).await?;
             assert_eq!(storage.get_reads(), shared);
+            assert_eq!(part, shared.len() < first.len());
 
             let (found, beside) = futures_util::future::try_join(
                 tree.get(&one, &holding),

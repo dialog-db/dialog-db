@@ -18,6 +18,7 @@ use crate::written::{Path, Segment};
 
 use super::claim::{
     Cardinality, Claim, Concept, Defined, Derivation, Relations, Type, misnamed, misspelled,
+    overlaps,
 };
 use super::expand::{Expanded, Walk, Words, owned, placed, several};
 use super::resolve::Judged;
@@ -473,6 +474,17 @@ fn claims(tree: &Syntax, words: &Words) -> Vec<Syntax> {
     }
 }
 
+/// The entity of the claim `tree` takes back, `(uninstall concept:…)`, where it does.
+fn retracted_claim(tree: &Syntax) -> Option<String> {
+    let retracts = matches!(tree.applies(), Some(UNINSTALL | crate::compile::UNRULED));
+    let [Syntax::Constant(dialog_corpus::Value::Entity(of))] =
+        tree.operand().filter(|_| retracts)?.items.as_slice()
+    else {
+        return None;
+    };
+    crate::claimed::is_claim(of).then(|| of.to_string())
+}
+
 /// [`declare`], expanding by `words`.
 fn declare_with(
     trees: &[Syntax],
@@ -481,24 +493,75 @@ fn declare_with(
     declared: &mut Vec<(usize, Claim)>,
 ) -> Vec<(usize, Refusal)> {
     let mut refused = Vec::new();
+    let mut read = Vec::new();
     for (at, tree) in trees.iter().enumerate() {
         for tree in claims(tree, words) {
-            let read = Claim::read(&tree);
-            if let Ok(claim) = &read {
-                relations.claim_here(&claim.name);
-            }
-            match read {
-                Ok(claim) => match relations.supplants(&claim) {
-                    Some(error) => refused.push((at, (Vec::new(), error))),
-                    None => {
-                        declared.push((at, claim.clone()));
-                        relations.declare(claim);
-                    }
-                },
+            match Claim::read(&tree) {
+                Ok(claim) => read.push((at, claim)),
                 Err(refusal) => refused.push((at, refusal)),
             }
         }
     }
+    // A claim that a later line of the document takes back, and none claims again
+    // after that, gives way to one it could not stand beside: a document may
+    // keep every line it ever had.
+    let taken: Vec<(usize, String)> = trees
+        .iter()
+        .enumerate()
+        .filter_map(|(at, tree)| Some((at, retracted_claim(tree)?)))
+        .collect();
+    let goes = |at: usize, claim: &Claim| {
+        let of = claim.refers();
+        let last = taken.iter().filter(|(_, taken)| *taken == of);
+        let last = last.map(|(at, _)| *at).max();
+        let again = |last: usize| {
+            read.iter()
+                .any(|(other, claim)| *other > last && claim.refers() == of)
+        };
+        last.is_some_and(|last| last > at && !again(last))
+    };
+    let gives_way = |(at, claim): &(usize, Claim)| {
+        goes(*at, claim)
+            && read.iter().any(|(other, beside)| {
+                super::claim::bare(&beside.name) == super::claim::bare(&claim.name)
+                    && overlaps(&beside.value, &claim.value)
+                    && !goes(*other, beside)
+            })
+    };
+    let (gone, read): (Vec<_>, Vec<_>) = read.iter().cloned().partition(gives_way);
+    // Each claim is held against every other the document has of its name, and
+    // refused alike wherever it stands. A name two of them leave open means
+    // neither.
+    let retracted: BTreeSet<String> = trees.iter().filter_map(retracted_claim).collect();
+    let mut named: BTreeMap<String, Vec<Claim>> = BTreeMap::new();
+    for (_, claim) in &read {
+        relations.claim_here(&claim.name);
+        relations.succeed(claim, &retracted);
+        let of = named
+            .entry(super::claim::bare(&claim.name).to_string())
+            .or_default();
+        of.push(claim.clone());
+    }
+    let mut conflicts = BTreeSet::new();
+    for (at, claim) in &read {
+        let beside = &named[super::claim::bare(&claim.name)];
+        if let Some(error) = relations.conflicting(claim, beside, &retracted) {
+            conflicts.insert(*at);
+            refused.push((*at, (Vec::new(), error)));
+        }
+    }
+    for claims in named.values() {
+        relations.leave_open(claims);
+    }
+    for (at, claim) in read {
+        if !conflicts.contains(&at) {
+            declared.push((at, claim.clone()));
+            relations.declare(claim);
+        }
+    }
+    // The name means none of them, and the form is a declaration still.
+    declared.extend(gone);
+    declared.sort_by_key(|(at, _)| *at);
     // What each concept or view declares: the claim it expands to, typed by
     // its body, or, with no `:the`, the claim of its name and signature
     // already declared. A concept may read one written after it, which
@@ -567,12 +630,6 @@ pub(crate) fn settle_reads(relations: &mut Relations) {
         needs.push(needed);
     }
     relations.forget_reads();
-    // What the premises of a definition bind, which many may share, each a
-    // read of a name with many claims. It is found again once a concept they
-    // read binds otherwise.
-    let mut bound: BTreeMap<&str, (usize, BTreeMap<String, super::view::Bound>)> = BTreeMap::new();
-    let mut otherwise: Vec<usize> = vec![0; concepts.len()];
-    let mut turn = 0;
     for group in super::closure::groups(&reads) {
         let within: BTreeSet<usize> = group.iter().copied().collect();
         let mut typed: BTreeMap<usize, Arc<Type>> = BTreeMap::new();
@@ -591,16 +648,10 @@ pub(crate) fn settle_reads(relations: &mut Relations) {
                 let (concept, definition) = definitions[index];
                 let known = |need: &usize| !within.contains(need) || found.contains_key(need);
                 if needs[index].iter().all(known) {
-                    let reads = &*definition.reads;
-                    let since = |(at, _): &&(usize, _)| {
-                        needs[index].iter().all(|need| otherwise[*need] <= *at)
-                    };
-                    if bound.get(reads).filter(since).is_none() {
-                        let types = super::view::types_read(&definition.when, relations);
-                        bound.insert(reads, (turn, types));
-                    }
-                    let kind = resolve::defined_as(definition, &bound[reads].1);
-                    typed.insert(index, Arc::new(kind.bounded()));
+                    typed.insert(
+                        index,
+                        Arc::new(resolve::defined_type(definition, relations).bounded()),
+                    );
                     told.insert(concept);
                 }
             }
@@ -632,11 +683,8 @@ pub(crate) fn settle_reads(relations: &mut Relations) {
                     changed.insert(concept, read);
                 }
             }
-            turn += 1;
             for (concept, read) in &changed {
-                if relations.read_as_found(concepts[*concept], read) {
-                    otherwise[*concept] = turn;
-                }
+                relations.read_as_found(concepts[*concept], read);
             }
             due = within
                 .iter()
@@ -676,6 +724,7 @@ fn infer(
     // wherever in the document it is written: a concept written before
     // the form that declares its claim does not infer a second claim of
     // that name.
+    let retracted: BTreeSet<String> = trees.iter().filter_map(retracted_claim).collect();
     for (at, Expanded { cores, claims }) in &expanded {
         for claim in claims.iter().filter(|claim| {
             !cores
@@ -683,10 +732,13 @@ fn infer(
                 .any(|core| owned(claims, core).as_ref() == Some(claim))
         }) {
             match Relations::own(claim) {
-                Ok(declared) => match relations.supplants(&declared) {
-                    Some(error) => refused.push((*at, (vec![Segment::Item(0)], error))),
-                    None => relations.declare(declared),
-                },
+                Ok(declared) => {
+                    relations.succeed(&declared, &retracted);
+                    match relations.conflicting(&declared, &[], &retracted) {
+                        Some(error) => refused.push((*at, (vec![Segment::Item(0)], error))),
+                        None => relations.declare(declared),
+                    }
+                }
                 Err((_, error)) => refused.push((*at, (vec![Segment::Item(0)], error))),
             }
         }
@@ -710,13 +762,9 @@ fn infer(
             }
             if let (Some(claim), Some(head)) = (inferred.get(kept), core.assert.first()) {
                 let concept = (claim.name.clone(), claim.the.clone());
-                let when: Vec<Syntax> =
-                    core.when.iter().map(|member| member.form.clone()).collect();
-                let reads: Vec<String> = when.iter().map(Syntax::to_string).collect();
                 let definition = Defined {
                     head: super::concluded(&head.form),
-                    when,
-                    reads: reads.join(" ").into(),
+                    when: core.when.iter().map(|member| member.form.clone()).collect(),
                     value: claim.value.clone(),
                 };
                 defined.push((at, concept, Arc::new(definition)));
@@ -1556,6 +1604,13 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, words: &Words) -
             true => Judged::Parts,
             false => Judged::Whole,
         };
+        if judged == Judged::Whole {
+            // Asked of the form as written: a closure puts one name for the
+            // variables an equality ties.
+            for refusal in super::blank::beside(&written[at]) {
+                phased.refuse(at, &written[at], refusal);
+            }
+        }
         let mut asked = match ask::lower(tree, relations) {
             Ok(asked) => asked,
             Err(refusals) => {

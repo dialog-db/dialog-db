@@ -73,6 +73,8 @@ use crate::report::Entry;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::hash::{Hash, Hasher};
+#[cfg(any(test, feature = "helpers"))]
+use std::mem;
 use std::ops::RangeInclusive;
 #[cfg(test)]
 use std::sync::atomic::AtomicUsize;
@@ -599,9 +601,9 @@ pub struct RuleCache {
     /// tell one from a commit whose program was looked at.
     #[cfg(test)]
     pub(crate) cleared: AtomicUsize,
-    /// Whether a test turned off the comparison of what a commit is judged
-    /// by with every rule held, which reads them all: only one counting
-    /// what a commit reads does.
+    /// Whether a test turned off the comparisons with every rule held, of
+    /// what a commit is judged by and of what is said of one rule, which
+    /// read them all: only one counting what a commit or a read does.
     #[cfg(test)]
     pub(crate) uncompared: AtomicBool,
     /// Whether a test has a typed read of a relation evaluate every rule
@@ -702,6 +704,10 @@ pub(crate) struct RuleKey {
     pub(crate) overlays: Vec<(usize, Blake3Hash)>,
     /// Each staged layer that holds rule facts, likewise.
     pub(crate) staged: Vec<(usize, Blake3Hash)>,
+    /// The `derives` key read as if these of its rules were its only ones,
+    /// for a read that asks which of them raises. Shared, as a key is made,
+    /// compared and dropped for every read and nearly none holds one.
+    pub(crate) only: Option<Arc<(Entity, Vec<Entity>)>>,
     /// The rules of the lines read as they stood before what arrived.
     pub(crate) earlier: Before,
 }
@@ -777,10 +783,11 @@ const GRAPHS: usize = 2;
 #[derive(Debug, Default)]
 struct RuleCacheInner {
     /// Which rule entities derive an attribute, each with the standing
-    /// of the commit it is installed since, as of a branch head. Keyed by the
-    /// attribute's `on:` entity and tagged with the head it was scanned
-    /// at, so a head advance (commit/pull) re-scans it.
-    derived: HashMap<Entity, (Revision, Vec<(Entity, Installed)>)>,
+    /// of the commit it is installed since. Keyed by the attribute's `on:`
+    /// entity and tagged with the rules root it was scanned at (see
+    /// [`RuleCache::rules_root`]), so a commit that changes no rule fact
+    /// re-scans nothing, and a pull or a merge does.
+    derived: HashMap<Entity, (Root, Vec<(Entity, Installed)>)>,
     /// The committed trigger footprints, each as of the head it was
     /// scanned at, the latest last: at most [`FOOTPRINTS`]. A stack's
     /// primary and its durable layers share this cache and each line has
@@ -1395,6 +1402,26 @@ impl RuleCache {
         }
     }
 
+    /// Forget what was found over the facts of any head: a value that was
+    /// held nowhere is here since, and a rule or a declaration it is part of
+    /// reads now, with no head having moved.
+    pub(crate) fn forget(&self) {
+        let mut inner = self.inner.write();
+        let mut fresh = RuleCacheInner {
+            rules_root: inner.rules_root,
+            ..RuleCacheInner::default()
+        };
+        #[cfg(any(test, feature = "helpers"))]
+        {
+            fresh.hidden = mem::take(&mut inner.hidden);
+            fresh.failing = mem::take(&mut inner.failing);
+        }
+        // A key is not named twice, whatever was kept under it.
+        fresh.settled_next = inner.settled_next;
+        *inner = fresh;
+        self.learned_epoch.fetch_add(1, Ordering::Release);
+    }
+
     /// A fresh cache that shares with this one what it remembers of rules
     /// by their content alone.
     pub(crate) fn beside(&self) -> Self {
@@ -1402,24 +1429,25 @@ impl RuleCache {
     }
 
     /// Cached committed rule entities deriving the attribute `on`, each
-    /// with when it was installed, if scanned at `head`; `None` if
-    /// absent or stale.
-    pub(crate) fn derived(&self, on: &Entity, head: &Revision) -> Option<Vec<(Entity, Installed)>> {
+    /// with when it was installed, if scanned at the rules root `rules`;
+    /// `None` if absent or stale.
+    pub(crate) fn derived(&self, on: &Entity, rules: Root) -> Option<Vec<(Entity, Installed)>> {
         let inner = self.inner.read();
         match inner.derived.get(on) {
-            Some((scanned_at, entities)) if scanned_at == head => Some(entities.clone()),
+            Some((scanned_at, entities)) if *scanned_at == rules => Some(entities.clone()),
             _ => None,
         }
     }
 
-    /// Record the committed rule entities deriving `on` at `head`.
+    /// Record the committed rule entities deriving `on` at the rules root
+    /// `rules`.
     pub(crate) fn record_derived(
         &self,
         on: Entity,
-        head: Revision,
+        rules: Root,
         entities: Vec<(Entity, Installed)>,
     ) {
-        self.inner.write().derived.insert(on, (head, entities));
+        self.inner.write().derived.insert(on, (rules, entities));
     }
 
     /// The heads of `rule` deriving the relation indexed by `attribute`, if recorded.
@@ -2298,6 +2326,7 @@ mod tests {
             lines: vec![Some([seed; 32])],
             overlays: Vec::new(),
             staged: Vec::new(),
+            only: None,
             earlier: None,
         }
     }

@@ -34,8 +34,9 @@
 //! What [`Html`] does with the names such libraries read:
 //! - **Refused by its shape:**
 //!   - a hyphenated name that is not `data-…`, `aria-…`, HTML's own, or
-//!     one the page lists for its custom element ([`Html::listing`], which
-//!     lists no `x-…`, `hx-…`, `v-…` or `ng-…`): htmx's `hx-get`, `hx-post`, `hx-vals`, `hx-on`; Alpine's
+//!     one the page lists for its custom element ([`Html::listing`]), or on
+//!     an element that is not the page's ([`Html::owning`]), neither of which
+//!     takes `x-…`, `hx-…`, `v-…` or `ng-…`: htmx's `hx-get`, `hx-post`, `hx-vals`, `hx-on`; Alpine's
 //!     `x-data`, `x-init`, `x-bind`; Vue's `v-bind`; `ng-click`;
 //!   - any name with `:`, `@` or an empty segment: `hx-on:click`,
 //!     `@click`, `data-hx-on--click`.

@@ -242,10 +242,15 @@ async fn revoked_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<
 /// An edited rule is another rule: it is new to a peer that held the rule it
 /// replaces, and fires over what the peer holds.
 async fn edited_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
-    let rule = labels()?;
+    // Each ends where the label it writes is there.
+    let unless = json!([read("out/label", "text:", "label", "label")]);
+    let mut rule = serde_json::to_value(labels()?)?;
+    rule["unless"] = unless.clone();
+    let rule: InductiveRule = serde_json::from_value(rule)?;
     let edited: InductiveRule = serde_json::from_value(json!({
         "assert!": { "with": { "label": { "the": "out/label", "as": "text:" } } },
-        "when": [read("user/title", "text:", "title", "label")]
+        "when": [read("user/title", "text:", "title", "label")],
+        "unless": unless
     }))?;
     let repo = test_repo(session, peer).await;
     let main = repo.branch("main").open().perform(session).await?;

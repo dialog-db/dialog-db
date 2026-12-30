@@ -179,14 +179,14 @@ pub struct Migrated {
     /// left out, or a rule. Those the application installed in this migration
     /// come first, then by rule and reason. The branch says the same of each
     /// under `dialog.rule/set-aside`, until it is opened again.
-    pub set_aside: Vec<SetAside>,
+    pub set_aside: Vec<RuleSetAside>,
     /// The head the migration published, or `None` where it wrote nothing.
     pub revision: Option<Revision>,
 }
 
 /// A rule that was set aside as a migration ran it, whole or for a match.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SetAside {
+pub struct RuleSetAside {
     /// The rule's entity.
     pub rule: Entity,
     /// Whether the application installed it in this migration. Its author has
@@ -677,7 +677,7 @@ async fn stored_rules(
                 continue;
             }
             Read::Rule(rule) => rule.concludes(),
-            Read::Unmapped(_) | Read::Undecodable => Vec::new(),
+            Read::Unmapped(_) | Read::Undecodable(_) => Vec::new(),
         };
         match rules.iter_mut().find(|rule| rule.entity == entity) {
             Some(held) => held.concludes.extend(concludes),
@@ -846,12 +846,12 @@ impl EndMigration {
         }
         let mut batch = Box::pin(last.perform(env)).await?;
         let aside = batch.migrating.take().unwrap_or_default().aside;
-        let aside = aside.into_iter().map(|(rule, reason)| SetAside {
+        let aside = aside.into_iter().map(|(rule, reason)| RuleSetAside {
             installed: own.contains(&rule),
             rule,
             reason,
         });
-        let mut set_aside: Vec<SetAside> = aside.collect();
+        let mut set_aside: Vec<RuleSetAside> = aside.collect();
         // Stable: by rule and reason within each kind.
         set_aside.sort_by_key(|aside| !aside.installed);
         let unchanged = batch.is_unchanged();

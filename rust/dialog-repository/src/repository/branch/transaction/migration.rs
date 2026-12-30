@@ -429,12 +429,12 @@ async fn a_rule_the_previous_release_installed_feeds_induction_once_upgraded() -
     Ok(())
 }
 
-/// "If the read elects a candidate a rule derives, nothing is
-/// retracted." Alice's stored salary is 100, her bonus 500, and
+/// A write takes the place of the newest value stored, whatever a rule
+/// derives over it. Alice's stored salary is 100, her bonus 500, and
 /// `main`'s rule, upgraded, derives her salary from her bonus, so a
 /// read elects the derived 500, which stands past the bonus it reads,
-/// and a cardinality one write of 200 lands beside the stored 100
-/// without retracting it, and is what a read returns after.
+/// and a cardinality one write of 200 retracts the stored 100, and is
+/// what a read returns after.
 #[dialog_common::test]
 async fn a_choosing_write_beside_an_upgraded_rule() -> Result<()> {
     let (operator, profile) = test_session_with_peer().await;
@@ -464,8 +464,8 @@ async fn a_choosing_write_beside_an_upgraded_rule() -> Result<()> {
     .await?;
     assert_eq!(
         stored(&branch, &operator, "org/salary", &alice).await?,
-        vec![Value::UnsignedInt(100), Value::UnsignedInt(200)],
-        "the read elected the derived 500, so no stored claim is succeeded"
+        vec![Value::UnsignedInt(200)],
+        "the write succeeds the stored 100, though the read elected the derived 500"
     );
     assert_eq!(salary(&branch, &operator, &alice, "one").await?, vec![200]);
     Ok(())

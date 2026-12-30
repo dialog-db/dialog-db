@@ -9,6 +9,7 @@
 //! over a rule stored in an earlier release's form.
 
 use anyhow::Result;
+use dialog_capability::identity::Fields;
 use dialog_corpus::{
     Cardinality, Changes, Composite, Entity, Fact, FactView, Instruction, Selector, Update as _,
     Value,
@@ -33,7 +34,7 @@ use crate::helpers::arrive;
 use crate::rules::source_attr;
 use crate::{
     Branch, CommitError, Download, Entry, Migrated, Migration, PublishError, PushError,
-    ReplicateError, Replicated, Repository, RepositoryExt as _, RuleError,
+    ReplicateError, Replicated, Repository, RepositoryExt as _, Revision, RuleError,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::slice::from_ref;
@@ -413,8 +414,46 @@ async fn it_converts_the_rules_no_application_replaces() -> Result<()> {
         .await?;
     let bob: [(&str, &str, &[&str]); 1] = [("app.out/label", "user:bob", &["Rob"])];
     store.holds(&main, &bob, "named again").await?;
+    // The rule that withdraws asks for a name, whichever it is: Bob had one, so
+    // a new one lets nothing more hold. A nick written now does.
+    store.holds(&main, &nick, "named again").await?;
+    store
+        .writes(&main, "app.user/nick", "user:bob", "Bobs")
+        .await?;
     nick[0].2 = &[];
-    store.holds(&main, &nick, "named again").await
+    store.holds(&main, &nick, "a nick after").await
+}
+
+/// A rule the migration converted is withdrawn as any rule is: it writes for
+/// nobody named after, and the rules beside it go on. What it wrote stays.
+#[dialog_common::test]
+async fn it_withdraws_a_rule_it_converted() -> Result<()> {
+    let store = Store::open(DEVICES).await?;
+    let main = store.branch("main").await?;
+    store.migrate(&main).await?;
+    let mut labels = Vec::new();
+    for body in store.bodies(&main).await?.values() {
+        if let Ok(rule) = InductiveRule::decode(body)
+            && typed(body)?.iter().any(|(the, _)| the == "app.out/label")
+        {
+            labels.push(rule);
+        }
+    }
+    let [labels] = labels.as_slice() else {
+        anyhow::bail!("one rule writes the label: {labels:?}");
+    };
+    let withdrawn = main.transaction().retract(labels.clone()).commit();
+    withdrawn.publish().perform(&store.session).await?;
+    main.refresh(&store.session).await?;
+    store
+        .writes(&main, "app.user/name", "user:cat", "Cat")
+        .await?;
+    let cat: [(&str, &str, &[&str]); 2] = [
+        ("app.out/label", "user:cat", &[]),
+        ("app.out/later", "user:cat", &["Cat"]),
+    ];
+    store.holds(&main, &cat, "withdrawn").await?;
+    store.holds(&main, &KEPT, "withdrawn").await
 }
 
 /// Each relation the body `bytes` names, in its head and its premises at any
@@ -1285,6 +1324,46 @@ async fn it_carries_no_reference_over_an_edit_that_came() -> Result<()> {
     Ok(())
 }
 
+/// 0.5.0 copies a head without its format field. One that says a migration is
+/// due still says so to the replica that takes it, which migrates and saves.
+#[dialog_common::test]
+async fn it_waits_under_a_head_an_older_release_copied() -> Result<()> {
+    let store = Store::open(DEVICES).await?;
+    let (main, other) = (store.branch("main").await?, store.branch("other").await?);
+    store
+        .land(
+            &other,
+            &[("plain/note", "id:o", text("o"), Cardinality::One)],
+        )
+        .await?;
+    store.pull(&other, &main).await?;
+    let head = other.revision().expect("a head");
+    let stripped = Revision {
+        format: Fields::default(),
+        ..head.clone()
+    };
+    assert_ne!(stripped, head, "a field was left out");
+    assert!(stripped.verify().is_err(), "the signature covers it");
+    assert!(head.format.await_migration(), "{head:?}");
+
+    let copy = store.branch("copy").await?;
+    copy.reset(stripped).perform(&store.session).await?;
+    let taker = store.branch("taker").await?;
+    store.pull(&taker, &copy).await?;
+    assert_eq!(taker.revision(), Some(head));
+    let refused = store.writes(&taker, "plain/note", "id:x", "y").await;
+    assert!(
+        matches!(&refused, Err(CommitError::NeedsMigration(_))),
+        "{refused:?}"
+    );
+    store.migrate(&taker).await?;
+    store.holds(&taker, &KEPT[..2], "migrated").await?;
+    store
+        .writes(&taker, "plain/note", "id:x", "y")
+        .await
+        .map_err(Into::into)
+}
+
 /// 0.5.0 opened a replica again that this release had migrated and written a
 /// rule, a list and a map into, and added a rule and a name. It is told not to
 /// be, but its head says nothing of what is in it. The next migration converts
@@ -1548,17 +1627,14 @@ async fn it_tells_an_application_which_of_its_effects_has_no_end() -> Result<()>
     Ok(())
 }
 
-/// What is wrong here: a person took this back, and it is written again.
-///
-/// An effect of 0.5.0's that reads what a rule derives writes for every match
-/// again as one new fact reaches the rule: Bob's name, which no rule had run
-/// over, writes Ann's echo that a person took back. 0.5.0 does it at any commit,
-/// so the cure is in how the rules run and not in the migration
-/// (dialog-db/dialog-db#2128, dialog-db/dialog-db#2295). Turn this round with
-/// it: Ann's echo is to stay away. An edit stands already.
+/// An effect of 0.5.0's that reads what a rule derives writes for the name no
+/// rule had run over, Bob's, and for no other: Ann's echo stays as a person
+/// left it, edited or taken back. 0.5.0 wrote it again at any commit. A cell
+/// that holds nothing hides nothing from the migration, so what keeps it empty
+/// is that the match held before what arrived.
 #[dialog_common::test]
-async fn it_writes_again_by_an_effect_that_reads_what_a_rule_derives() -> Result<()> {
-    for (takes_back, ends) in [(false, "Mine"), (true, "Ann")] {
+async fn it_writes_by_an_effect_over_a_derived_relation_for_what_came_alone() -> Result<()> {
+    for (takes_back, ann) in [(false, &["Mine"][..]), (true, &[])] {
         let store = Store::open(DEVICES).await?;
         let main = store.branch("main").await?;
         if takes_back {
@@ -1570,12 +1646,76 @@ async fn it_writes_again_by_an_effect_that_reads_what_a_rule_derives() -> Result
         }
         store.migrate(&main).await?;
         let echoes = [
-            ("app.out/echo", "user:ann", &[ends][..]),
+            ("app.out/echo", "user:ann", ann),
             ("app.out/echo", "user:bob", &["Bob"]),
         ];
-        store.holds(&main, &echoes, ends).await?;
+        store
+            .holds(
+                &main,
+                &echoes,
+                &format!("migrated, taken back: {takes_back}"),
+            )
+            .await?;
+        store.writes(&main, "plain/note", "id:x", "y").await?;
+        store
+            .holds(&main, &echoes, &format!("after, taken back: {takes_back}"))
+            .await?;
     }
     Ok(())
+}
+
+/// A rule with no trigger that goes on matching what it wrote is refused where
+/// its author installs it, and stops no migration: neither one 0.5.0 stored,
+/// nor one the application writes in the migration. The space takes commits
+/// after, one that asserts the rule again among them.
+#[dialog_common::test]
+async fn it_migrates_a_rule_a_commit_would_refuse_for_having_no_end() -> Result<()> {
+    let endless = |the: &str| -> Result<InductiveRule> {
+        Ok(serde_json::from_value(json!({
+            "assert!": { "with": { "out": { "the": the, "as": "text:" } } },
+            "when": [{
+                "assert": { "the": { "symbol:": "app.user/name" }, "cardinality": "one" },
+                "where": { "of": var("this"), "is": var("out") }
+            }]
+        }))?)
+    };
+    let brought = endless("app.out/endless")?;
+    let store = Store::open(DEVICES).await?;
+    let main = store.branch("main").await?;
+    let begun = main.migration().perform(&store.session).await?;
+    let Migration { batch, rules, .. } = begun.expect("the branch has a head");
+    assert!(!rules.is_empty(), "0.5.0 stored rules, which stay");
+    let installs = batch.transaction().assert(brought.clone()).commit();
+    let batch = installs.perform(&store.session).await?;
+    batch.migrate().perform(&store.session).await?;
+    main.refresh(&store.session).await?;
+    assert!(!main.needs_migration(&store.session).await?);
+    let bob: [(&str, &str, &[&str]); 2] = [
+        ("app.out/later", "user:bob", &["Bob"]),
+        ("app.out/endless", "user:bob", &["Bob"]),
+    ];
+    store.holds(&main, &bob, "migrated").await?;
+
+    let fresh = endless("app.out/fresh")?;
+    let refused = main.transaction().assert(fresh.clone()).commit().publish();
+    let refused = refused.perform(&store.session).await;
+    assert!(
+        matches!(&refused, Err(CommitError::EffectHolds { effect, .. }) if *effect == fresh.this()),
+        "{refused:?}"
+    );
+    let none: [(&str, &str, &[&str]); 1] = [("app.out/fresh", "user:bob", &[])];
+    store.holds(&main, &none, "refused").await?;
+
+    let again = main.transaction().assert(brought).commit().publish();
+    again.perform(&store.session).await?;
+    store
+        .writes(&main, "app.user/name", "user:cat", "Cat")
+        .await?;
+    let cat: [(&str, &str, &[&str]); 2] = [
+        ("app.out/later", "user:cat", &["Cat"]),
+        ("app.out/endless", "user:cat", &["Cat"]),
+    ];
+    store.holds(&main, &cat, "after").await
 }
 
 /// An effect that ran on 0.5.0 runs for that on no device again, whichever
