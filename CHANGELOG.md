@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### In a browser, a file replaced while it is read is read again
 
-[#PRNUM](https://github.com/dialog-db/dialog-db/pull/PRNUM), for [#2542](https://github.com/dialog-db/dialog-db/issues/2542).
+[#2547](https://github.com/dialog-db/dialog-db/pull/2547), for [#2542](https://github.com/dialog-db/dialog-db/issues/2542).
 
 In a browser's file system, a read of a file that another tab, worker or sync
 was writing at that moment failed, and the save or sync with it. The file is now
