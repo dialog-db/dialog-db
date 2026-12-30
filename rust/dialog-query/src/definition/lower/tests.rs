@@ -1574,12 +1574,13 @@ fn it_gives_back_the_definition_of_arithmetic() {
     }
 }
 
-/// The engine's own quotient of two whole numbers is a whole number, which no
-/// quotient of a definition is, so a rule that holds one has none.
+/// The engine's own quotient of two whole numbers is a whole number, 9 by 2 is
+/// 4, as a rule stored by an earlier release has it. It has a word of its own
+/// beside the quotient of floats, and comes back answering the same.
 #[dialog_common::test]
-fn it_has_no_definition_of_a_quotient_of_whole_numbers() {
+async fn it_says_a_quotient_of_whole_numbers() -> anyhow::Result<()> {
     let quotient = |kind: &str, by: Json| {
-        said_by_the_engine(
+        spelled(
             json!([
                 read("a/n", "one", var("?0"), json!({ "?": { "name": "?2", "type": { kind: {} } } })),
                 { "assert": "math/quotient", "where": { "of": var("?2"), "by": by, "is": var("?1") } },
@@ -1592,15 +1593,31 @@ fn it_has_no_definition_of_a_quotient_of_whole_numbers() {
         quotient("float", json!(2)),
         quotient("natural", var("?2")),
     ] {
-        let why = match rule.compile() {
-            Err(TypeError::NoDefinition { why, .. }) => match *why {
-                BuildError::Premise { why, .. } => why,
-                other => panic!("{other:?}"),
-            },
-            other => panic!("{other:?}"),
+        let said = format!("{:?}", rule.stored());
+        assert!(said.contains("dialog/math-divide"), "{said}");
+        let restored = DeductiveRule::restore(&rule.stored())?;
+        assert_eq!(restored.this(), rule.this());
+        let facts = [
+            Value::UnsignedInt(9),
+            Value::UnsignedInt(0),
+            Value::Float(4.5),
+        ];
+        let answered = async |rule| -> anyhow::Result<BTreeSet<String>> {
+            let answered = concluded(vec![rule], &facts).await?;
+            Ok(answered.iter().map(|value| format!("{value:?}")).collect())
         };
-        assert!(matches!(why, Unsayable::WholeQuotient), "{why}");
+        assert_eq!(answered(restored).await?, answered(rule).await?);
     }
+    let nine = quotient("natural", json!(2));
+    let answered = concluded(vec![nine], &[Value::UnsignedInt(9)]).await?;
+    let halves = "(_ dialog/claim-one {:the :a/n :of ?0 :is (natural ?2)})
+                  ({:of ?2 :by 2} dialog/math-quotient ?1)";
+    let floats = rule(&definition(&concluding(halves, "?1")));
+    assert_ne!(
+        answered,
+        concluded(vec![floats], &[Value::UnsignedInt(9)]).await?
+    );
+    Ok(())
 }
 
 /// The numbers a `coalesce` falls back on and gives can be of two types, as

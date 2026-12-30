@@ -378,11 +378,9 @@ pub enum Unsayable {
     /// Relations a rule needs another to derive.
     #[error("it needs a rule to derive {0}")]
     Needs(String),
-    /// The engine's quotient of numbers that may be whole.
-    #[error(
-        "it divides two whole numbers as whole ones, where a quotient is one of floats: read each \
-         as a float"
-    )]
+    /// The engine's quotient of a number read as a float and one that may be
+    /// whole, or the other way round.
+    #[error("it divides a number read as a float and one that is not: read both as a float")]
     WholeQuotient,
     /// What an effect fires on that is no relation.
     #[error("its `:on` names {0}, which is no relation")]

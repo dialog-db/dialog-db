@@ -326,7 +326,7 @@ async fn wakes_no_more_often<S: PeerSpace>(
         ("another entry", [1, 0]),
         ("elsewhere", [0, 0]),
         ("another entry's rule", [0, 0]),
-        ("its own facts", [1, 1]),
+        ("its own facts", [1, 0]),
     ] {
         match step {
             "another entry's rule" => {

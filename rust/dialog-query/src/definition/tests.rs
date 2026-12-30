@@ -917,16 +917,13 @@ fn it_holds_a_type_that_has_a_word() {
         (ValueType::Decimal, "decimal"),
         (ValueType::DecimalPlaces(2), "decimal2"),
         (ValueType::DecimalPlaces(271_291), "decimal271291"),
+        (ValueType::Number, "number"),
+        (ValueType::Record, "record"),
     ] {
         let held = TypeWord::new(kind).expect("a word");
         assert_eq!((held.to_string().as_str(), held.value_type()), (word, kind));
     }
-    for kind in [
-        ValueType::DecimalPlaces(271_292),
-        ValueType::Record,
-        ValueType::Number,
-        ValueType::List,
-    ] {
+    for kind in [ValueType::DecimalPlaces(271_292), ValueType::List] {
         assert_eq!(TypeWord::new(kind), None, "{kind}");
     }
 }

@@ -63,9 +63,17 @@ use dialog_corpus::{is_channel, is_layer, memory_layer};
 
 pub(super) const QUOTIENT: &str = "math/quotient";
 
+/// The formula that divides two whole numbers as whole ones, 9 by 2 is 4, and
+/// any others as `dialog/math-quotient` does: the engine's own quotient, which
+/// a rule built in Rust or stored before holds.
+pub(super) const DIVIDE: &str = "dialog/math-divide";
+
 /// The engine's name of what `formula` applies, which it says in full:
 /// `math/sum` of `dialog/math-sum`.
 fn engine_name(formula: &Formula) -> Option<&'static str> {
+    if formula.name == DIVIDE {
+        return Some(QUOTIENT);
+    }
     name::engine(&formula.name)
 }
 
@@ -1282,7 +1290,8 @@ impl Body {
             });
         }
         if ARITHMETIC.contains(&name) {
-            return self.arithmetic(name, cells);
+            let floats = name == QUOTIENT && formula.name != DIVIDE;
+            return self.arithmetic(name, floats, cells);
         }
         let mut parameters = Parameters::new();
         for (cell, held) in cells {
@@ -1313,10 +1322,12 @@ impl Body {
         }
     }
 
-    /// `cells` of the arithmetic `name`, each operand a term.
+    /// `cells` of the arithmetic `name`, each operand a term, read as a float
+    /// where `floats` says so.
     fn arithmetic(
         &mut self,
         name: &str,
+        floats: bool,
         cells: Vec<(String, &Shape)>,
     ) -> Result<Proposition, LowerError> {
         let mut parameters = Parameters::new();
@@ -1327,13 +1338,13 @@ impl Body {
                 if cell == OUTPUT {
                     passes = self.passed.contains(variable) || self.once.contains(variable);
                     self.numbers.insert(variable.clone());
-                } else if name == QUOTIENT {
+                } else if floats {
                     self.divided.insert(variable.clone());
                 }
             }
             parameters.insert(cell, term);
         }
-        if name == QUOTIENT {
+        if floats {
             parameters = self.quotient(parameters)?;
         }
         // The result is compared with what the rest of the rule reads by an

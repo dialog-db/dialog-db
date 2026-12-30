@@ -647,7 +647,7 @@ async fn it_pins_the_rows_a_window_reads_over_a_field() -> Result<()> {
         Shape::Field,
         &[
             ("test.paging.l1", 512, 150, 565, 2_515),
-            ("test.paging.l1", 10_000, 150, 10_053, 40_469),
+            ("test.paging.l1", 10_000, 150, 10_053, 40_467),
         ],
     )
     .await
@@ -665,7 +665,7 @@ async fn it_pins_the_rows_a_window_reads_over_a_field_listed_body_first() -> Res
         Shape::Field,
         &[
             ("test.paging.l7", 512, 150, 565, 2_515),
-            (MODEL, 10_000, 150, 10_053, 40_469),
+            (MODEL, 10_000, 150, 10_053, 40_467),
         ],
     )
     .await

@@ -1,9 +1,10 @@
 //! Relations that list their cases, `"as": ["state:open", "state:done"]`,
 //! and the rules over them.
 //!
-//! The cases stay with the claim. A stored rule does not say them, so the
-//! concept it concludes, read back, has another identity than the claim's.
-//! What asks for a concept by its identity has to find it all the same.
+//! A stored deduction does not say the cases of what it concludes: the claim
+//! has them, and the concept the rule concludes, read back, has another
+//! identity than the claim's. An effect says them, since a command is known by
+//! its claim. What asks for a concept by its identity finds it either way.
 //!
 //! Run on the volatile and the filesystem providers.
 
@@ -163,14 +164,18 @@ async fn install<S: PeerSpace>(
         }
         Installed::Upgraded => {
             let mut changes = Changes::new();
+            // A deduction that concludes the command's relation, stored first:
+            // what it says no cases of moves no marker.
+            let beside = deduction("user/other", "cmd.set/state")?;
+            earlier(0, beside.encode())?.assert(&mut changes);
             for (at, rule) in rules.iter().enumerate() {
-                earlier(at, rule.encode())?.assert(&mut changes);
+                earlier(at + 1, rule.encode())?.assert(&mut changes);
             }
             Transient(concept_identity_v1(command)).assert(&mut changes);
             arrive(branch, session, changes).await?;
             branch.refresh(session).await?;
             let upgraded = branch.upgrade_rules().perform(session).await?;
-            assert_eq!(upgraded.reinstalled.len(), rules.len(), "{upgraded:?}");
+            assert_eq!(upgraded.reinstalled.len(), rules.len() + 1, "{upgraded:?}");
         }
     }
     branch.refresh(session).await?;

@@ -158,17 +158,21 @@ async fn never_holds_scenario<S: PeerSpace>(
         tie("j", json!(3.5)),
         tie("k", json!({ "?": { "name": "j" } })),
     ];
-    for refused in [
+    for tied in [
         without("mail/unread", &[tie("k", json!(3.5))], bound.clone())?,
         without("mail/through", &linked, bound.clone())?,
-        without("mail/written", &[], json!({ "this": this, "n": 3.5 }))?,
     ] {
-        let refused = refused.compile();
+        let refused = tied.compile();
         assert!(
-            matches!(&refused, Err(TypeError::NoDefinition { .. })),
+            matches!(&refused, Err(TypeError::Unnamed { .. })),
             "{refused:?}"
         );
     }
+    let written = without("mail/written", &[], json!({ "this": this, "n": 3.5 }))?.compile();
+    assert!(
+        matches!(&written, Err(TypeError::NoDefinition { .. })),
+        "{written:?}"
+    );
     let subject = without(
         "mail/subject",
         &[tie("k", json!(4))],

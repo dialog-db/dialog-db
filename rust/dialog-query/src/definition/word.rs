@@ -84,7 +84,7 @@ pub(super) fn holds_mark(value: &Value) -> bool {
 }
 
 /// The types a term is said to be of, but a decimal of so many places.
-const TYPES: [(&str, ValueType); 20] = [
+const TYPES: [(&str, ValueType); 21] = [
     ("bytes", ValueType::Bytes),
     ("entity", ValueType::Entity),
     ("boolean", ValueType::Boolean),
@@ -105,6 +105,7 @@ const TYPES: [(&str, ValueType); 20] = [
     ("integer64", ValueType::I64),
     ("integer128", ValueType::I128),
     ("number", ValueType::Number),
+    ("record", ValueType::Record),
 ];
 
 /// The kinds of node a part of a form is asked to be, but `text`, which is the

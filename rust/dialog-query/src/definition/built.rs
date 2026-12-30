@@ -24,6 +24,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::divided::Divided;
 use super::error::{BuildError, Unsayable, shown};
+use super::lower::DIVIDE;
 use super::{
     Comparison, Constraint, Deduce, Definition, Fact, Fold, Formula, Induce, Items, Kind, Layer,
     Member, Names, Pick, Premise, Shape, Term, The, TypeWord, Write, Written, word, write,
@@ -183,6 +184,8 @@ struct Body {
     data: Vec<(Value, Term)>,
     /// Whether a write says the values its relation lists, as an effect's does.
     lists: bool,
+    /// Whether the premise that is read is an `unless`.
+    denies: bool,
 }
 
 impl Body {
@@ -206,6 +209,7 @@ impl Body {
             divided: Divided::of(premises, &said)?,
             data: Vec::new(),
             lists: false,
+            denies: false,
         })
     }
 
@@ -237,7 +241,7 @@ impl Body {
                 premise: premise.to_string(),
                 why,
             };
-            let read = match premise {
+            let mut read = match premise {
                 EnginePremise::Assert(proposition) => self
                     .premises(proposition)
                     .map_err(refused)?
@@ -246,7 +250,10 @@ impl Body {
                     .collect(),
                 EnginePremise::Unless(negation) => {
                     let mut read = Vec::new();
-                    for premise in self.premises(&negation.0).map_err(refused)? {
+                    self.denies = true;
+                    let denied = self.premises(&negation.0);
+                    self.denies = false;
+                    for premise in denied.map_err(refused)? {
                         if !read.contains(&premise) {
                             read.push(premise);
                         }
@@ -260,6 +267,14 @@ impl Body {
                     vec![Member::Unless(read)]
                 }
             };
+            if self.divided.is_whole(at) {
+                let read = read.iter_mut().flat_map(Member::premises_mut);
+                read.for_each(|premise| {
+                    if let Premise::Formula(quotient) = premise {
+                        quotient.name = DIVIDE.to_string();
+                    }
+                });
+            }
             members.extend(read);
             of.resize(members.len(), premise);
         }
@@ -642,7 +657,9 @@ impl Body {
                         }
                         // Bound to nothing, it still reads the facts of each
                         // layer, which `_` does not say: `_` reads what rules
-                        // conclude too.
+                        // conclude too. An `unless` binds nothing, so there it
+                        // has no way to be said.
+                        _ if self.denies => return Err(Unsayable::UnboundLayer),
                         _ => Layer::Variable(self.fresh_name(slot)),
                     },
                     Some(layer) => read_layer(layer)?,

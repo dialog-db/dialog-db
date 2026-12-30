@@ -35,14 +35,16 @@ pub(super) struct Divided {
     /// What each variable that reads an operand as a float reads, and what
     /// each that takes a result is compared with, by its name.
     reads: BTreeMap<String, Term<Any>>,
+    /// The quotients that divide whole numbers as whole ones, by their place.
+    whole: BTreeSet<usize>,
     /// The premises left out, by their place.
     beside: BTreeSet<usize>,
 }
 
 impl Divided {
     /// Those of `premises`, where `said` are the variables the rest of the
-    /// rule names. One that divides whole numbers as whole ones is refused:
-    /// the grammar has no such quotient.
+    /// rule names. One that divides a number read as a float by one that may be
+    /// whole, or the other way round, is refused: the grammar has no word for it.
     pub(super) fn of(premises: &[Premise], said: &BTreeSet<String>) -> Result<Self, BuildError> {
         let quotients: Vec<(usize, Parameters)> = premises
             .iter()
@@ -125,7 +127,13 @@ impl Divided {
                     .get(cell)
                     .is_some_and(|term| divided.divides_whole(term))
             };
+            let read =
+                |cell| named(cells, cell).is_some_and(|name| divided.reads.contains_key(name));
             if !by_zero && (whole(OF) || whole(BY)) {
+                if !read(OF) && !read(BY) {
+                    divided.whole.insert(*at);
+                    continue;
+                }
                 return Err(BuildError::Premise {
                     premise: premises[*at].to_string(),
                     why: Unsayable::WholeQuotient,
@@ -133,6 +141,11 @@ impl Divided {
             }
         }
         Ok(divided)
+    }
+
+    /// Whether the quotient at `at` divides whole numbers as whole ones.
+    pub(super) fn is_whole(&self, at: usize) -> bool {
+        self.whole.contains(&at)
     }
 
     /// Whether the premise at `at` is left out.

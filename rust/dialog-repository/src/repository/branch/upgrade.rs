@@ -890,7 +890,7 @@ impl UpgradeRules<'_> {
         let mut transaction = branch.transaction().restating().reporting(&report);
         // What the upgrade withdraws past the gate, as machinery.
         let mut withdrawn: Vec<Instruction> = Vec::new();
-        let mut conclusions: Vec<(ConceptDescriptor, SizedFloats, ConceptDescriptor)> = Vec::new();
+        let mut conclusions: Vec<(ConceptDescriptor, SizedFloats)> = Vec::new();
         let mut decoded = Vec::with_capacity(sources.len());
         // The entities that keep a body the upgrade leaves as it is: one
         // it cannot read, or whose rule it would not install.
@@ -1039,12 +1039,11 @@ impl UpgradeRules<'_> {
                     Value::Bytes(bytes) => SizedFloats::of_head(bytes),
                     _ => SizedFloats::default(),
                 };
-                let known = |(known, read, _): &(ConceptDescriptor, _, _)| {
+                let known = |(known, read): &(ConceptDescriptor, _)| {
                     *read == floats && known.this() == concept.this()
                 };
                 if !conclusions.iter().any(known) {
-                    let marked = marked_as(&rule).unwrap_or_else(|| concept.clone());
-                    conclusions.push((concept.clone(), floats, marked));
+                    conclusions.push((concept.clone(), floats));
                 }
             }
             if identity == stored.of {
@@ -1170,14 +1169,11 @@ impl UpgradeRules<'_> {
         }
         // A transient marker under a concluded concept's earlier
         // identities, moved to its current one.
-        for (concept, floats, marked) in conclusions {
-            let current = marked.this();
+        for (concept, floats) in conclusions {
+            let current = concept.this();
             for earlier in [
                 concept_identity_v0(&concept),
                 concept_identity_v1_of(&concept, &floats),
-                // A head that lists the cases of what it writes is stored
-                // without them, so its concept is named anew.
-                concept.this(),
             ] {
                 if earlier == current || upgraded.remarked.iter().any(|(of, _)| *of == earlier) {
                     continue;
@@ -1223,15 +1219,6 @@ impl UpgradeRules<'_> {
             upgraded.revision = Some(withdrawing.await?);
         }
         Ok(upgraded)
-    }
-}
-
-/// The concept `rule` concludes once it is stored, whose marks a commit asks
-/// for. `None` for a rule about syntax, or one this release stores nothing for.
-fn marked_as(rule: &Decoded) -> Option<ConceptDescriptor> {
-    match Decoded::read(&rule.stored()) {
-        Read::Rule(stored) => stored.conclusion().cloned(),
-        Read::Unmapped(_) | Read::Undecodable(_) => None,
     }
 }
 
