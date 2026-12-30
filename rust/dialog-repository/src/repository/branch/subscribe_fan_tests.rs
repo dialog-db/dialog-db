@@ -37,15 +37,8 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 /// How many documents there are, each with a title and a link.
 const DOCUMENTS: usize = 2_000;
 
-/// How many documents are linked to, each by as many as any other.
-const TARGETS: usize = 10;
-
 /// How many links change at once in [`Change::Links`].
 const CHANGED: usize = 20;
-
-/// The most round trips a poll takes: what changed, whom it reaches, and what
-/// is read of those.
-const TRIPS: usize = 3;
 
 /// What changes between two polls.
 #[derive(Clone, Copy, Debug)]
@@ -54,6 +47,28 @@ enum Change {
     Title,
     /// The links of [`CHANGED`] documents, whose facts lie far apart.
     Links,
+    /// The titles of every document that others link to.
+    Titles,
+}
+
+impl Change {
+    /// How many documents are linked to, each by as many as any other.
+    fn targets(self) -> usize {
+        match self {
+            Self::Title | Self::Links => 10,
+            Self::Titles => 200,
+        }
+    }
+
+    /// The most round trips the poll after it takes: what changed, whom it
+    /// reaches, and what is read of those. Many changes are many facts to
+    /// find in the tree, and many places to look for who links to them.
+    fn trips(self) -> usize {
+        match self {
+            Self::Title | Self::Links => 3,
+            Self::Titles => 6,
+        }
+    }
 }
 
 /// The one `the` of an entity, as a concept's fields.
@@ -107,7 +122,7 @@ fn document(nth: usize) -> Result<Entity> {
 
 /// Poll `query` on a replica that holds nothing else, before and after
 /// `change`, with the reads answered in `order`. The poll after it reports the
-/// rows that moved, in no more than [`TRIPS`] round trips.
+/// rows that moved, in no more than [`Change::trips`] round trips.
 async fn follows<Q>(query: Q, change: Change, order: Order) -> Result<()>
 where
     Q: Application + ConditionalSync,
@@ -142,7 +157,7 @@ where
     let title = |of: Entity, is: String| the!("row/title").of(of).is(is);
     let mut filled = upstream.transaction().assert(labels()?);
     for nth in 0..DOCUMENTS {
-        let to = document(nth % TARGETS)?;
+        let to = document(nth % change.targets())?;
         filled = filled
             .assert(title(document(nth)?, format!("{change:?} {nth}")))
             .assert(the!("row/link").of(document(nth)?).is(to));
@@ -179,7 +194,13 @@ where
     let moved = match change {
         Change::Title => {
             changed = changed.assert(title(document(7)?, "another".into()));
-            DOCUMENTS / TARGETS
+            DOCUMENTS / change.targets()
+        }
+        Change::Titles => {
+            for nth in 0..change.targets() {
+                changed = changed.assert(title(document(nth)?, format!("another {nth}")));
+            }
+            DOCUMENTS
         }
         Change::Links => {
             for nth in 1..=CHANGED {
@@ -199,12 +220,12 @@ where
     let rows = polled?.map_or(0, |delta| delta.asserted.len());
     assert_eq!(rows, moved, "{change:?}, {order:?}");
     assert!(
-        trips.len() <= TRIPS,
+        trips.len() <= change.trips(),
         "{change:?}, {order:?}: the blocks of each trip are {trips:?}"
     );
     let blocks = env.fetched();
     assert!(
-        blocks.len() > TRIPS,
+        blocks.len() > change.trips(),
         "{change:?}: with {} blocks to read, this shows nothing",
         blocks.len()
     );
@@ -238,4 +259,9 @@ async fn it_follows_a_title_many_link_to_in_a_few_trips() -> Result<()> {
 #[dialog_common::test]
 async fn it_follows_many_links_at_once_in_a_few_trips() -> Result<()> {
     follows_each_way(Change::Links).await
+}
+
+#[dialog_common::test]
+async fn it_follows_many_titles_at_once_in_a_few_trips() -> Result<()> {
+    follows_each_way(Change::Titles).await
 }
