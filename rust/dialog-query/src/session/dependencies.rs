@@ -673,17 +673,7 @@ fn rewrites(rule: &DeductiveRule, query: &ConceptQuery) -> bool {
             .into_iter()
             .find(|operand| written(operand).and_then(Term::name) == Some(variable))
     };
-    // The key the head says is the text a premise equates it with, so the key
-    // read is too.
-    let read = |operand: &str| {
-        let term = query.terms.get(operand)?;
-        Some(if operand == key {
-            rule.text_of(term)
-        } else {
-            term
-        })
-    };
-    let same = |operand: &str| match (read(operand), written(operand)) {
+    let same = |operand: &str, read: Option<&Term<Any>>| match (read, written(operand)) {
         (Some(Term::Constant(read)), Some(Term::Constant(head))) => read.same_number(head),
         (Some(read), head) => {
             let head = head.map_or(Some(operand), |head| {
@@ -693,7 +683,14 @@ fn rewrites(rule: &DeductiveRule, query: &ConceptQuery) -> bool {
         }
         (None, head) => head.is_none(),
     };
-    same("this") && same(&key)
+    // A stored rule names the key it reads and the one it concludes by
+    // variables a premise equates.
+    let at = query.terms.get(&key);
+    let at_key = match at {
+        Some(at) => (rule.equated(at).into_iter()).any(|read| same(&key, Some(read))),
+        None => same(&key, None),
+    };
+    same("this", query.terms.get("this")) && at_key
 }
 
 /// Whether `rule` decides on the value `term` binds in its premise
@@ -4204,14 +4201,20 @@ mod tests {
             "with": { "is": { "the": { "domain": "app.list", "keyed": "dictionary" }, "as": "text:" } }
         });
         let equal = |this: &str, is: serde_json::Value| serde_json::json!({ "assert": "==", "where": { "this": var(this), "is": is } });
-        for key in [text("a"), var("is/key"), var("other")] {
+        for (key, is) in [
+            (text("a"), text("a")),
+            (var("is/key"), text("a")),
+            (var("other"), text("a")),
+            (var("k"), var("k")),
+            (var("k"), var("other")),
+        ] {
             let rule = serde_json::json!({
                 "deduce": list,
                 "when": [
                     { "assert": list, "where": { "this": var("this"), "is": text("open"), "is/key": key } },
                     equal("is", text("shut")),
-                    equal("is/key", text("a")),
-                    equal("other", text("a"))
+                    equal("is/key", is.clone()),
+                    equal("other", if is == var("other") { key.clone() } else { text("a") })
                 ]
             });
             let rule = serde_json::from_value::<DeductiveRuleDescriptor>(rule).expect("a rule");
@@ -4220,7 +4223,10 @@ mod tests {
                 .register(rule.compile().expect("compiles"))
                 .expect("registered");
             let analysis = registry.analysis().expect("analysed");
-            assert!(analysis.quarantined().is_empty(), "read at {key}");
+            assert!(
+                analysis.quarantined().is_empty(),
+                "read at {key}, concluded at {is}"
+            );
         }
     }
 

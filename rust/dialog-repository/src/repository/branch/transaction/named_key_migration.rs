@@ -86,7 +86,7 @@ async fn entries(branch: &Branch, operator: &Operator) -> Result<Vec<String>> {
 async fn it_keeps_the_rules_that_conclude_an_entry_by_name() -> Result<()> {
     let programs: Vec<Program> =
         serde_json::from_str(include_str!("fixtures/v0.5.1-named-keys.json"))?;
-    assert_eq!(programs.len(), 3);
+    assert_eq!(programs.len(), 5);
     for (at, program) in programs.iter().enumerate() {
         let (operator, profile) = test_session_with_peer().await;
         let repo = test_repo(&operator, &profile).await;

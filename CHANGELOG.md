@@ -2199,6 +2199,8 @@ What this changes for you:
 - A rule that 0.5 stored answers what the same rule answers when it is written
   today. It is no longer set aside for a loop of other entries.
 - So does a rule written with a variable key and `(= ?key "a")` beside it.
+- A stored rule that rewrites the entry it reads, whatever its key
+  (`{?k "shut"}` from `{?k "open"}`), is kept, as one written today is.
 
 Why: a stored rule that answered on 0.5 stopped answering on this release.
 

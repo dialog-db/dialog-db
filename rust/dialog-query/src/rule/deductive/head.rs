@@ -313,33 +313,41 @@ impl DeductiveRule {
         })
     }
 
-    /// The text that a premise of this rule equates `key` with, the key a head
-    /// or a read names an entry by, and `key` itself where none does: 0.5
-    /// stored a head that names its key (`{"a" ?t}`) as one of a variable,
-    /// beside `?key == "a"`.
-    pub(crate) fn text_of<'a>(&'a self, key: &'a Term<Any>) -> &'a Term<Any> {
-        let Some(name) = key.name() else {
-            return key;
-        };
-        let text = self.analysis().premises().find_map(|premise| {
-            let Premise::Assert(Proposition::Constraint(Constraint::Equality(equality))) = premise
-            else {
-                return None;
-            };
-            let sides = [
-                (&equality.this, &equality.is),
-                (&equality.is, &equality.this),
-            ];
-            sides.into_iter().find_map(|sides| match sides {
-                (Pattern::Term(one), Pattern::Term(text @ Term::Constant(Value::String(_))))
-                    if one.name() == Some(name) =>
-                {
-                    Some(text)
+    /// `key`, the key a head or a read names an entry by, and all that premises
+    /// of this rule equate it with: 0.5 stored a head's key as a variable of
+    /// its own, beside `?key == "a"` where it was a text (`{"a" ?t}`) and
+    /// `?key == ?k` where the body binds it (`{?k ?t}`).
+    pub(crate) fn equated<'a>(&'a self, key: &'a Term<Any>) -> Vec<&'a Term<Any>> {
+        let mut found = vec![key];
+        let mut at = 0;
+        while let Some(name) = found.get(at).map(|term| term.name()) {
+            at += 1;
+            let Some(name) = name else { continue };
+            for premise in self.analysis().premises() {
+                let Premise::Assert(Proposition::Constraint(Constraint::Equality(equality))) =
+                    premise
+                else {
+                    continue;
+                };
+                let (Pattern::Term(this), Pattern::Term(is)) = (&equality.this, &equality.is)
+                else {
+                    continue;
+                };
+                for (one, other) in [(this, is), (is, this)] {
+                    if one.name() == Some(name) && !found.contains(&other) {
+                        found.push(other);
+                    }
                 }
-                _ => None,
-            })
-        });
-        text.unwrap_or(key)
+            }
+        }
+        found
+    }
+
+    /// The text `key` is by a premise of this rule, and `key` itself where
+    /// none says one.
+    fn text_of<'a>(&'a self, key: &'a Term<Any>) -> &'a Term<Any> {
+        let text = |term: &&Term<Any>| matches!(term, Term::Constant(Value::String(_)));
+        self.equated(key).into_iter().find(text).unwrap_or(key)
     }
 
     /// The key this rule, a head of one, concludes its collection's entry at:
