@@ -8811,6 +8811,46 @@ What this changes for you:
 Why: two rules under one entity answer differently on two replicas, and one
 rule under two entities is held twice.
 
+### A read that names one entry of a collection reads that entry
+
+[#1996](https://github.com/dialog-db/dialog-db/pull/1996), for [#1949](https://github.com/dialog-db/dialog-db/issues/1949).
+
+`(select (c:big :m/e* {:a ?v}))` read every entry of `c:big` and dropped all
+but one. It now reads the entry `:a` alone, as `(select (c:big :m/a* ?v))`
+does under a claim of the relation of that name.
+
+What this changes for you:
+
+- A select, an `unless` and a concept or view that writes an entry's key out
+  no longer fetch the other entries on a cold replica, over one layer and over
+  several, whether the entry is there or not. With 20,000 entries a select of
+  one entity took 5 round trips and 83 requests, and takes 2 and 4.
+- The same read of every entity, `(?x :m/e* {:a ?v})`, fetches that key's
+  entries alone. A reader that takes the first rows of the key that begins the
+  collection fetches no more for them than before. Any other key's entries are
+  fetched all at once, where the whole collection was read up to them.
+- Two entries of every entity, `(?x :m/e* {:a ?v}) (?x :m/e* {:b ?w})`, are
+  read side by side, as two relations are. The second was looked up for each
+  entity the first gave.
+- None takes a round trip more than before. A join of one entry with a
+  relation can fetch up to 3 blocks more. An entry can still cost a round
+  trip more than the relation of its name, `(?x :m/a* ?v)`: the collection has
+  rules of its own to look up.
+- A subscription to one entry no longer wakes when another entry of the
+  collection is written.
+- What the reads answer is the same, but for `(?x :m/e* {:a ?v})` under a
+  number type (`{keyword natural}`, one value shown) where a key holds several
+  numbers. An entity could be missing there, or answered twice, and is now
+  answered once, with its last value. A read of the whole collection,
+  `(?x :m/e {?k ?v})`, still has that fault
+  ([#2114](https://github.com/dialog-db/dialog-db/issues/2114)), so the two
+  can differ until it is cured.
+- A key that another premise binds, `{?k ?v}` with `?k` from a fact, is read
+  as before.
+
+Why: what a read costs has to follow what it asks for, not how much its
+subject holds.
+
 ### Breaking: a number matches by its exact value, however a read spells or types it
 
 [#1120](https://github.com/dialog-db/dialog-db/pull/1120), fixing #1145, #1226, #1299, #1320, #1396, #1463, #1521 and #1533.
