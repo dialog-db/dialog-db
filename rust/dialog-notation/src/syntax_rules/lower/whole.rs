@@ -312,7 +312,7 @@ const PARTED: usize = 64;
 fn partition(of: Syntax, by: Syntax, matched: Syntax, rest: Syntax) -> Syntax {
     phase::apply_parts(
         record(vec![("of", of), ("by", by)], None),
-        crate::compile::PARTITION,
+        crate::compile::PARTITION_LABEL,
         record(vec![("match", matched), ("rest", rest)], None),
     )
 }
