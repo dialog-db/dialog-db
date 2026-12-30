@@ -1885,6 +1885,11 @@ fn concept_of(of: EngineTerm<Entity>, fields: Vec<Field<'_>>) -> Result<Proposit
             Shape::Term(Term::Blank {
                 kind: Some(Said::Type(word)),
             }) => (Some(word.value_type()), EngineTerm::<Any>::blank().into()),
+            // A value written out is elected among those of its type.
+            Shape::Term(Term::Constant(value)) => {
+                let value = held(value);
+                (read_type(&value), value.into())
+            }
             is => (None, pattern(is, Sets::Parted)?),
         };
         terms.set(name.clone(), is);
@@ -2087,8 +2092,9 @@ fn fits(members: &[Member]) -> Result<(), LowerError> {
 
 /// `value` as the stored form gives it back: a number is held by what it is
 /// and not by its type, so `5.0` is `5`. A rule read back is then the rule its
-/// author's was. A stored rule holds a whole number of 64 bits at most, so
-/// one past them is a float where a float is that number, as `1e30` is.
+/// author's was. The engine's rule holds a whole number of 64 bits at most, so
+/// one past them is a float where a float is that number, as `1e30` is, and a
+/// decimal of its digits where none is.
 fn held(value: &Value) -> Value {
     let number = matches!(
         value,
@@ -2107,7 +2113,8 @@ fn held(value: &Value) -> Value {
     if float.same_number(&given) {
         float
     } else {
-        given
+        let digits = given.number().map(Value::decimal);
+        digits.and_then(Result::ok).unwrap_or(given)
     }
 }
 
@@ -2127,6 +2134,12 @@ fn carried(value: &Value) -> Option<ValueType> {
         Value::String(_) | Value::Boolean(_) | Value::Entity(_) => Some(ValueType::from(value)),
         _ => None,
     }
+}
+
+/// The type a constant is read through: its own, and of a number every
+/// number's, since one finds what is that number whichever type holds it.
+fn read_type(value: &Value) -> Option<ValueType> {
+    carried(value).or_else(|| value.data_type().is_number().then_some(ValueType::Number))
 }
 
 /// `pattern`, a value where it holds no variable.
