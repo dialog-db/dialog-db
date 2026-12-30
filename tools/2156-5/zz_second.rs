@@ -1754,18 +1754,31 @@ async fn zz_effect_replaced() -> Result<()> {
         text("app.out/label"), text("app.out/later"),
         read("app.user/name", "name", "out"), read("app.user/title", "title", "more"),
     );
+    // The label unless the person is `gate`, by another relation each.
+    let gated = |gate: &str| format!(
+        r#"{{"assert!":{{"with":{{"out":{}}}}},"when":[{}],"unless":[{}]}}"#,
+        text("app.out/label"), read("app.user/name", "name", "out"), format!(r#"{{"assert":{{"with":{{"gate":{}}}}},"where":{{"this":{{"?":{{"name":"this"}}}}}}}}"#, text(gate)),
+    );
+    let (hidden, blocked) = (gated("app.user/hidden"), gated("app.user/blocked"));
+    let held = |label: &str| format!("write a app.user/name user:bob Bob; push a; pull b; rules b {label}; push b; pull a; write a plain/note id:a ran; push a; pull b");
     let base = "write a app.user/name user:bob Bob; push a; pull b; rules b labels; push b; pull a; write a plain/note id:a ran; push a; pull b";
-    for (case, steps) in [
-        ("another source", "write a app.user/title user:ann Dr; drop b labels; rules b titled; push b; pull a".to_string()),
-        ("another source, in two pushes", "write a app.user/title user:ann Dr; drop b labels; push b; rules b titled; push b; pull a".to_string()),
-        ("another source, two pulls", "write a app.user/title user:ann Dr; drop b labels; push b; pull a; rules b titled; push b; pull a".to_string()),
-        ("one relation more", format!("write a app.user/name user:ann Ann; write a app.user/title user:ann Dr; drop b labels; rules b {wider}; push b; pull a")),
-        ("not replaced: added", "write a app.user/title user:ann Dr; rules b titled; push b; pull a".to_string()),
+    for (case, base, steps) in [
+        ("another source", base.to_string(), "write a app.user/title user:ann Dr; drop b labels; rules b titled; push b; pull a".to_string()),
+        ("another source, in two pushes", base.to_string(), "write a app.user/title user:ann Dr; drop b labels; push b; rules b titled; push b; pull a".to_string()),
+        ("another source, two pulls", base.to_string(), "write a app.user/title user:ann Dr; drop b labels; push b; pull a; rules b titled; push b; pull a".to_string()),
+        ("one relation more", base.to_string(), format!("write a app.user/name user:ann Ann; write a app.user/title user:ann Dr; drop b labels; rules b {wider}; push b; pull a")),
+        ("not replaced: added", base.to_string(), "write a app.user/title user:ann Dr; rules b titled; push b; pull a".to_string()),
+        ("shown again, never labelled", held(&hidden), format!("write a app.user/hidden user:ann yes; write a app.user/name user:ann Ann; unwrite a app.user/hidden user:ann yes; write a plain/note id:z x; drop b {hidden}; rules b {blocked}; push b; pull a")),
+        ("shown again with the last commit", held(&hidden), format!("write a app.user/hidden user:ann yes; write a app.user/name user:ann Ann; write a plain/note id:z x; unwrite a app.user/hidden user:ann yes; drop b {hidden}; rules b {blocked}; push b; pull a")),
+        ("hidden after it was labelled, label taken back", held(&hidden), format!("write a app.user/name user:ann Ann; write a app.user/hidden user:ann yes; unwrite a app.out/label user:ann Ann; drop b {hidden}; rules b {blocked}; push b; pull a")),
+        ("label taken back", held(&hidden), format!("write a app.user/name user:ann Ann; unwrite a app.out/label user:ann Ann; drop b {hidden}; rules b {blocked}; push b; pull a")),
+        ("label edited", held(&hidden), format!("write a app.user/name user:ann Ann; write a app.out/label user:ann Edited; drop b {hidden}; rules b {blocked}; push b; pull a")),
+        ("the old one never ran here", "write a app.user/name user:bob Bob; push a; pull b".to_string(), format!("write a app.user/name user:ann Ann; rules b {hidden}; push b; pull a; drop b {hidden}; rules b {blocked}; push b; pull a")),
     ] {
         for who in ["0.5.0 goes on", "a alone", "a, then b", "b, then a"] {
             let root = TempDir::new()?;
             let mut old = Old::start(root.path());
-            old.plays(base);
+            old.plays(&base);
             old.plays(&steps);
             if who == "0.5.0 goes on" {
                 let before = old.dump("a", &["user:ann"]);

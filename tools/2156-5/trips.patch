@@ -1,0 +1,24 @@
+diff --git a/rust/dialog-repository/src/repository/branch/migrate_once_tests/joined.rs b/rust/dialog-repository/src/repository/branch/migrate_once_tests/joined.rs
+index 821905b735..12b11f9b7b 100644
+--- a/rust/dialog-repository/src/repository/branch/migrate_once_tests/joined.rs
++++ b/rust/dialog-repository/src/repository/branch/migrate_once_tests/joined.rs
+@@ -363,6 +363,7 @@ async fn it_replaces_a_library_in_few_round_trips() -> Result<()> {
+                 let migrate = device.branch.migrate().perform(&device.env);
+                 let (migrated, waits) = device.env.rounds(order, migrate).await;
+                 migrated?;
++                println!("TRIPS {rules} replaced {replaced} {order:?}: {} waits, {waits:?}", waits.len());
+                 assert!(waits.len() <= most, "{rules} rules, {order:?}: {waits:?}");
+                 device.branch.refresh(&device.env).await?;
+                 let last = rules - 1;
+diff --git a/rust/dialog-repository/src/repository/branch/transaction/induce.rs b/rust/dialog-repository/src/repository/branch/transaction/induce.rs
+index fb24724d66..c34386b98a 100644
+--- a/rust/dialog-repository/src/repository/branch/transaction/induce.rs
++++ b/rust/dialog-repository/src/repository/branch/transaction/induce.rs
+@@ -514,6 +514,7 @@ where
+     }
+     let catches_up = matches!(reads.firing, Firing::Over(..));
+     let went = |rule: &Entity| match reads.firing {
++        Firing::Over(_) if std::env::var("ZZ_PLAIN").is_ok() => &[],
+         Firing::Over(run) => run.replaced.get(rule).map_or(&[][..], Vec::as_slice),
+         _ => &[],
+     };

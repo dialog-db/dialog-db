@@ -24,7 +24,7 @@ index 496ad1ae65..894f5c66c8 100644
  #[derive(Clone, Copy, Debug)]
  pub(super) enum Malformed {
 diff --git a/rust/dialog-repository/src/repository/branch/migrate_once_tests.rs b/rust/dialog-repository/src/repository/branch/migrate_once_tests.rs
-index 9321c6c1fc..8cfd46163b 100644
+index 2c5bcd1f4f..9e238b8a92 100644
 --- a/rust/dialog-repository/src/repository/branch/migrate_once_tests.rs
 +++ b/rust/dialog-repository/src/repository/branch/migrate_once_tests.rs
 @@ -47,6 +47,8 @@ mod joined;

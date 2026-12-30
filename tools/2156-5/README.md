@@ -16,3 +16,15 @@ At 9834173dc008c6e6f57b02badabbc558aba23917: `git apply prog.patch`, put
 `replaced_on_integration.py` runs the same stores on integration. It wants
 `$TOOLS/bin/player50`, and as `$TOOLS/bin/dev-int` the device of
 `tools/2156-4/device_for_integration.rs` built there.
+
+## At 93a448fa
+
+The files are now those that ran at 93a448fae086755bd7de8f33e0df30238b79a577;
+for 9834173d take them from this branch's history. `zz_effect_replaced` has six
+cases more, of effects with an `unless`, a value taken back and a value edited.
+
+`trips.patch` prints the waits of `it_replaces_a_library_in_few_round_trips`,
+and with `ZZ_PLAIN=1` runs a replacing effect without the comparison:
+
+    [ZZ_PLAIN=1] cargo test -p dialog-repository --features helpers --lib \
+      it_replaces_a_library -- --nocapture
