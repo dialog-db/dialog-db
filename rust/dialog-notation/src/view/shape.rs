@@ -2782,7 +2782,7 @@ pub(crate) fn reaches(
 /// and each that one of those names, in what it is stored as or in what the page
 /// reads of it. What `tree` compiles to under `shapes` follows from these alone.
 #[cfg(feature = "repository")]
-pub(crate) fn reached<'a>(
+pub(crate) fn shapes_reached<'a>(
     tree: &Syntax,
     shapes: &'a BTreeMap<String, Shaped>,
 ) -> BTreeMap<&'a str, &'a Shaped> {
