@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use anyhow::{Result, ensure};
+use anyhow::{Error, Result, ensure};
 
 use super::*;
 
@@ -27,6 +27,28 @@ enum Step {
     Beside(usize),
     /// The branch pushes to the other one of its device.
     Hand(usize),
+}
+
+impl Step {
+    /// Whether the step can be refused: a hand-over that is no step forward for
+    /// the other branch, whatever the remote does, and with the remote `away`
+    /// what a branch of that device asks of it. So can taking out what the
+    /// device never saw. A write is refused for one reason only: the rules have
+    /// yet to run over what a pull brought, and it is not all here (#2315).
+    fn may_be_refused(self, away: bool, error: &Error) -> bool {
+        match self {
+            Self::Hand(_) => true,
+            Self::Pull(at) | Self::Push(at) | Self::Beside(at) | Self::TakeOut(at, _) => {
+                away && at < 2
+            }
+            Self::Save(at, _) | Self::Much(at) => {
+                let said = format!("{error:#}");
+                let walks = said.contains("watermark diff");
+                away && at < 2 && walks && said.contains("is not in the local archive")
+            }
+            Self::Away(_) => false,
+        }
+    }
 }
 
 const KEYS: usize = 3;
@@ -185,12 +207,16 @@ async fn compare(seed: u64) -> Result<usize> {
     let schedule = schedule(&mut rng);
 
     let world = World::new().await?;
-    let (mut taken, mut noted) = (Vec::new(), 0);
+    let (mut taken, mut noted, mut away) = (Vec::new(), 0, false);
     for step in schedule {
         let before = world.branches[0].unlooked().noted(&world.envs[0]).await?;
-        // What needs the remote is refused while it is away.
-        if world.take(step, &keys).await.is_ok() {
-            taken.push(step);
+        if let Step::Away(now) = step {
+            away = now;
+        }
+        match world.take(step, &keys).await {
+            Ok(()) => taken.push(step),
+            Err(error) if step.may_be_refused(away, &error) => {}
+            Err(error) => return Err(error.context(format!("seed {seed}: {step:?} is refused"))),
         }
         world.refresh().await?;
         let after = world.branches[0].unlooked().noted(&world.envs[0]).await?;
@@ -218,14 +244,19 @@ async fn compare(seed: u64) -> Result<usize> {
 /// Whatever a device writes, takes out and hands from branch to branch with the
 /// remote away, every branch comes to hold what it would had the remote been
 /// there all along.
+///
+/// The seeds are those of 400 at which a device that settles nothing comes to
+/// other facts.
 #[dialog_common::test]
 async fn it_comes_to_what_an_online_device_would() -> Result<()> {
     let mut noted = 0;
-    for seed in 0..12 {
+    for seed in [
+        1038, 1060, 1163, 1166, 2012, 2096, 2126, 2162, 2165, 2182, 2186,
+    ] {
         noted += compare(seed).await?;
     }
     assert!(
-        noted > 12,
+        noted > 11,
         "too few saves were made without a look: {noted}"
     );
     Ok(())

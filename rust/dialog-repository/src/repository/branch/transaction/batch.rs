@@ -996,16 +996,17 @@ impl BatchPublish {
         // its blocks, and writes nothing here.
         let mark = induction.content();
         let standing = mark.map(|mark| mark.edition);
-        //
         // What the chain wrote without a look is noted before the head too: a
         // head without its notes would leave the device short of what stood
         // there. A chain that looked everywhere has none, and writes nothing.
+        let looked = unlooked.is_empty();
         try_join4(
             dropped.save::<_, CommitError>(&bases, env),
             owed.record(standing, &tip, owing, woke, env)
                 .map_err(CommitError::from),
             owed.note(Alone::installing(alone.installed.clone()), env),
-            notes.add(unlooked, env),
+            // Boxed: a save that has none pays for no future of this one's size.
+            Box::pin(notes.add(unlooked, env)),
         )
         .await?;
         let write = shown.wait(tip.clone(), Box::new(show));
@@ -1022,6 +1023,9 @@ impl BatchPublish {
             write.refused();
         }
         answer??;
+        if let Some(base) = root.as_ref().filter(|_| looked) {
+            notes.followed(base, &tip.tree);
+        }
 
         // Only now that the head has actually advanced do the staged
         // records and context enter the branch's shared memos: they are

@@ -30,7 +30,7 @@ pub struct Unseen {
 }
 
 /// What became of a write made without a look.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Outcome {
     /// The head has no record of it: its commit never landed there.
     Absent,
@@ -38,6 +38,10 @@ pub enum Outcome {
     Bare,
     /// Something stood there, which is settled with the entries returned.
     Hid,
+    /// What stood there does not read, and asking again would not help: no
+    /// store holds that part of a tree, or what it holds is something else.
+    /// Nothing is returned for it.
+    Lost(String),
 }
 
 /// What a tree holds of one such write.
@@ -48,6 +52,20 @@ struct Look<'a> {
     outcome: Outcome,
     /// What stands there now.
     stands: Option<Datum>,
+}
+
+/// Whether `head` holds the record of the write of `key` made under `version`.
+pub async fn records<S>(
+    head: &Corpus,
+    key: &Key,
+    version: &Version,
+    store: &S,
+) -> Result<bool, DialogCorpusError>
+where
+    S: Provider<nodes::Read<CorpusNode>> + Provider<nodes::Preload<CorpusNode>> + ConditionalSync,
+{
+    let record = head.get(&history_key_of(key, version), store).await?;
+    Ok(added(record).is_some())
 }
 
 fn added(entry: Option<State<Datum>>) -> Option<Datum> {
@@ -63,6 +81,9 @@ fn added(entry: Option<State<Datum>>) -> Option<Datum> {
 /// Where the write itself stands, the versions it hid are put back beside it.
 /// Where it was taken out since, a record of `version` covers them with it, as
 /// whoever took it out would have, had they been seen.
+///
+/// A write whose trees do not read is [`Outcome::Lost`] and costs itself alone.
+/// A store that does not answer fails the whole, which can be asked again.
 ///
 /// `head` says nothing of a write that its history has no record of. That is
 /// asked of the record and not of the version alone: a commit that stopped
@@ -80,12 +101,22 @@ where
     // All at once: a write reads two trees, whose paths share nothing.
     let looks = try_join_all(writes.iter().map(|write| async move {
         let record = history_key_of(&write.key, &write.version);
-        let (before, stands, record) = try_join3(
+        let read = try_join3(
             write.before.get(&write.key, store),
             head.get(&write.key, store),
             head.get(&record, store),
-        )
-        .await?;
+        );
+        let (before, stands, record) = match read.await.map_err(DialogCorpusError::from) {
+            Err(DialogCorpusError::Tree(why) | DialogCorpusError::CorruptEntry(why)) => {
+                return Ok(Look {
+                    write,
+                    hidden: Vec::new(),
+                    outcome: Outcome::Lost(why),
+                    stands: None,
+                });
+            }
+            read => read?,
+        };
         let hidden = added(before);
         let outcome = match (added(record), &hidden) {
             (None, _) => Outcome::Absent,
@@ -102,7 +133,7 @@ where
     }))
     .await?;
 
-    let outcomes = looks.iter().map(|look| look.outcome).collect();
+    let outcomes = looks.iter().map(|look| look.outcome.clone()).collect();
     let mut standing: BTreeMap<&Key, Option<Datum>> = BTreeMap::new();
     let mut back: BTreeSet<&Key> = BTreeSet::new();
     let mut gone: BTreeMap<&Key, BTreeSet<Version>> = BTreeMap::new();

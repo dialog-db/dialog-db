@@ -514,7 +514,7 @@ mod tests {
         };
         let writes = [unseen(&tree, version(2, 2)), unseen(&first, last)];
         let (entries, outcomes) = settled(&hiding, &writes, &version(2, 9), &whole).await?;
-        assert_eq!(outcomes, [Outcome::Hid; 2]);
+        assert_eq!(outcomes, [Outcome::Hid, Outcome::Hid]);
         let mut delta = ArchiveDelta::zero();
         hiding.record(&whole, &mut delta, entries.into()).await?;
         delta.flush_into(&whole);

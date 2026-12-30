@@ -10,6 +10,7 @@ use dialog_capability::Provider;
 use dialog_common::Holds;
 use dialog_effects::branch::invalid_name;
 use dialog_effects::memory::Resolve;
+use futures_util::future::join;
 
 /// Command to open a branch. Resolves the branch's revision and upstream
 /// cells without ever erroring on a missing revision — a freshly-opened
@@ -59,7 +60,10 @@ impl OpenBranch {
         tracking.resolve().perform(env).await?;
 
         let bases = self.branch.bases();
-        bases.resolve().perform(env).await?;
+        let unlooked = UnlookedCell::of(&self.branch);
+        join(bases.resolve().perform(env), unlooked.load(env))
+            .await
+            .0?;
 
         let induction = self.branch.induction();
         induction.resolve().perform(env).await?;
@@ -69,7 +73,7 @@ impl OpenBranch {
         let branch = Branch {
             writer: writer.clone(),
             owed: OwedCell::of(&self.branch, caches.owed),
-            unlooked: UnlookedCell::of(&self.branch),
+            unlooked,
             reference: self.branch,
             revision,
             tracking,

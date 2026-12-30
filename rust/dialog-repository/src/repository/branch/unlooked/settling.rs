@@ -10,16 +10,14 @@ use dialog_corpus::tree::hidden::{Outcome, Unseen, settled};
 use dialog_corpus::{ArchiveDelta, DialogCorpusError};
 use dialog_effects::authority::{Identify, OperatorExt as _};
 
-use super::{Noted, Unlooked};
+use super::{Lost, Noted, Unlooked};
 use crate::repository::archive::{erased, persist};
 use crate::repository::branch::context::{full_context, head_observes, held, recalled};
-use crate::repository::branch::pull::{move_head, record_merge};
+use crate::repository::branch::pull::{lost_publish, move_head, record_merge};
 use crate::repository::branch::repair::repaired;
 use crate::repository::branch::resolve::ResolveEnv;
 use crate::repository::memory::Checkpoint;
-use crate::{
-    Branch, FetchError, Index, PublishError, PullError, Revision, TreeReference, Upstream,
-};
+use crate::{Branch, Index, PublishError, PullError, Revision, TreeReference};
 use dialog_effects::memory::Current;
 
 /// What to do where a note is open.
@@ -59,8 +57,13 @@ pub(crate) fn moved() -> PullError {
 /// this device took out.
 ///
 /// The trees are read without the write lock, so that no save waits for them.
-/// The head moves only from the one that was judged. If it moved meanwhile, it
-/// is judged again.
+/// The head moves only from the one that was judged. If this handle moved it
+/// meanwhile, it is judged again. If another one did, this fails with
+/// [`PublishError::VersionMismatch`], as a pull through a stale handle does: the
+/// head this handle knows would lose every time.
+///
+/// Where what stood at a key is held nowhere, or does not verify, its note is set
+/// aside and reported, and the rest is settled. It would fail every sync to come.
 ///
 /// With no note open this reads the cell that says so, and nothing else.
 pub(crate) async fn settle<Env: ResolveEnv>(
@@ -71,16 +74,17 @@ pub(crate) async fn settle<Env: ResolveEnv>(
     let unlooked = branch.unlooked();
     loop {
         let head = branch.revision.checkpoint();
+        let judged = branch.revision.version();
         let Some(local) = branch.revision() else {
             let revision = None;
             return Ok(Settled { head, revision });
         };
-        let standing = unlooked.standing(env).await?;
+        let standing = unlooked.standing(&local.tree, env).await?;
         let mut notes: Vec<Unlooked> = Vec::new();
         let mut writes: Vec<Unseen> = Vec::new();
         // Whether the head says for certain that it has seen the write.
         let mut seen: Vec<bool> = Vec::new();
-        for noted in &standing.notes {
+        for noted in &standing {
             let Some(certain) = is_open(branch, &local, noted, env).await? else {
                 continue;
             };
@@ -91,7 +95,7 @@ pub(crate) async fn settle<Env: ResolveEnv>(
             }
         }
         if notes.is_empty() {
-            unlooked.passed(&standing);
+            unlooked.passed(&local.tree);
             let revision = Some(local);
             return Ok(Settled { head, revision });
         }
@@ -113,7 +117,7 @@ pub(crate) async fn settle<Env: ResolveEnv>(
             facts: said(&notes),
             reason: error,
         })?;
-        let (mut hid, mut void) = (Vec::new(), Vec::new());
+        let (mut hid, mut void, mut lost) = (Vec::new(), Vec::new(), Vec::new());
         for ((note, outcome), certain) in notes.into_iter().zip(outcomes).zip(seen) {
             match outcome {
                 Outcome::Hid => hid.push(note),
@@ -122,8 +126,11 @@ pub(crate) async fn settle<Env: ResolveEnv>(
                 // it: it is another commit's, and this one never landed.
                 Outcome::Absent if certain => void.push(note),
                 Outcome::Absent => {}
+                Outcome::Lost(reason) => lost.push(Lost { note, reason }),
             }
         }
+        // Written down at once: it is so whether or not the rest lands.
+        unlooked.set_aside(lost, env).await?;
         if entries.is_empty() {
             let by = local.version();
             unlooked.settle(&hid, &void, by, env).await?;
@@ -164,7 +171,7 @@ pub(crate) async fn settle<Env: ResolveEnv>(
             landing.map(|_| branch.revision.checkpoint())
         };
         let head = match landed {
-            Err(PullError::Publish(PublishError::VersionMismatch { .. })) => continue,
+            Err(error) if lost_publish(&error) && branch.revision.version() != judged => continue,
             landed => landed?,
         };
         branch

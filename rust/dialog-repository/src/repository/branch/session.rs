@@ -63,6 +63,7 @@ use std::task::Poll;
 use tokio::sync::OnceCell;
 
 use super::held_nowhere::{held_nowhere_attr, listed};
+use super::unlooked::unsettled_attr;
 use crate::CommitError;
 use crate::REGISTRY;
 use crate::layer::{
@@ -5258,6 +5259,9 @@ static SOURCE_INVALID: LazyLock<CorpusRelation> = LazyLock::new(source_invalid_a
 /// The `dialog.fact/held-nowhere` attribute, compared on every select.
 static HELD_NOWHERE: LazyLock<CorpusRelation> = LazyLock::new(held_nowhere_attr);
 
+/// The `dialog.fact/unsettled` attribute, compared on every select.
+static UNSETTLED: LazyLock<CorpusRelation> = LazyLock::new(unsettled_attr);
+
 /// The `dialog.rule/dormant` attribute, compared on every select.
 static DORMANT: LazyLock<CorpusRelation> = LazyLock::new(dormant_attr);
 
@@ -5289,6 +5293,7 @@ fn is_report(the: &CorpusRelation) -> bool {
         &ERROR,
         &SOURCE_INVALID,
         &HELD_NOWHERE,
+        &UNSETTLED,
         &WARNING,
         &DORMANT,
     ]
@@ -5344,6 +5349,7 @@ impl<'a> QueryEnv<'a> {
             Some(the) if *the == *ERROR => self.select_error(input).await,
             Some(the) if *the == *SOURCE_INVALID => self.select_source_invalid(input).await,
             Some(the) if *the == *HELD_NOWHERE => self.select_held_nowhere(input).await,
+            Some(the) if *the == *UNSETTLED => Ok(self.select_unsettled(input).await),
             Some(the) if *the == *WARNING => self.select_warning(input).await,
             _ => self.select_dormant(input).await,
         }
@@ -6481,6 +6487,37 @@ impl<'a> QueryEnv<'a> {
         Ok(Box::pin(stream::iter(
             rows.into_iter().map(|row| Ok(row.into())),
         )))
+    }
+
+    /// `dialog.fact/unsettled` rows: one per fact that this device wrote with
+    /// the remote away and where what stood before cannot be read any more, of
+    /// its entity and valued with why, narrowed by the selector's entity and
+    /// value.
+    async fn select_unsettled(&self, input: Selector<Constrained>) -> FactStream<'a> {
+        let mut rows: Vec<Fact> = Vec::new();
+        for source in &self.sources {
+            let view = source.as_view();
+            let (Some(branch), Some(head)) = (view.named(), view.revision()) else {
+                continue;
+            };
+            let head = crate::Index::at(branch.subject(), Blake3Hash::from(*head.tree.hash()));
+            for (fact, reason) in branch.unlooked().unsettled(&head, self.env).await {
+                rows.push(Fact {
+                    the: UNSETTLED.clone(),
+                    of: fact.of,
+                    is: Value::String(format!(
+                        "{} was written with the remote away, and what stood there before cannot be read: {reason}",
+                        fact.the
+                    )),
+                });
+            }
+        }
+        rows.retain(|row| {
+            input.entity().is_none_or(|of| *of == row.of)
+                && input.value().is_none_or(|is| *is == row.is)
+        });
+        rows.dedup();
+        Box::pin(stream::iter(rows.into_iter().map(|row| Ok(row.into()))))
     }
 
     /// `dialog.source/invalid` rows: one per source map the layers hold

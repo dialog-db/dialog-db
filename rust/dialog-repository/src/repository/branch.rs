@@ -25,6 +25,7 @@ use dialog_corpus::tree::{CorpusCache, SpillCache};
 use dialog_corpus::{Exporter, Importer};
 use dialog_effects::authority::{Operator, OperatorExt as _};
 use dialog_query::query::Application;
+use futures_util::future::join;
 use futures_util::lock::{Mutex as AsyncMutex, MutexGuard as AsyncMutexGuard};
 use std::collections::HashMap;
 use std::sync::atomic::AtomicUsize;
@@ -1039,7 +1040,9 @@ impl Branch {
     {
         resolve_readable(&self.revision, &self.shown, env).await?;
         self.tracking.resolve().perform(env).await?;
-        self.bases.resolve().perform(env).await?;
+        join(self.bases.resolve().perform(env), self.unlooked.load(env))
+            .await
+            .0?;
         self.load_dropped();
         self.load_held_nowhere();
         Ok(())

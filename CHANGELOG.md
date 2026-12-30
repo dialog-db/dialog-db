@@ -862,41 +862,6 @@ Why: the warning treated a rule with a meaning as a mistake, and the words
 "fires" and "once" described deductions and rules that write as two different
 mechanisms. Both hold while their conditions do.
 
-### A fact can be written with the remote away where this device does not hold what stands there
-
-For [#2322](https://github.com/dialog-db/dialog-db/issues/2322).
-
-A device that holds a part of a branch could not create an entity without a
-network. The save looks at what stands at the new facts' keys, and where that part
-of the tree was not on the device, it failed. Now it lands, and notes on the
-device what it wrote without having looked. The next sync looks first: a value
-that stood there already keeps its earlier writes, and one that was taken out
-since is taken out whole, whoever wrote it before.
-
-What this changes for you:
-
-- With the remote away, new entities are saved, edited and retracted. With the
-  remote there a save looks as before.
-- A save still needs the branch's rules on the device. One that has only been
-  joined, and neither saved nor ran a query yet, may still be refused offline.
-- A push or pull after such a save can make one more commit on the branch. A pull
-  from another branch of the same device can make it on that branch.
-- With the remote still away, a pull between two branches of the device that has
-  to merge is refused while one of them holds such a save, with
-  `PullError::Unsettled`. `PullError::unfetched` says that it can be tried again,
-  and neither branch moves. One that only steps forward goes through, and so does
-  a push to another branch of the device. A push to a remote that can't settle
-  answers `PushError::Unsettled`.
-- An effect that fires when a fact is new may fire offline for one that stood
-  there already, as the device can't tell.
-- A sync with no such save before it takes the round trips it took.
-
-Compatibility and migration: nothing that is synced or read by another device
-changes. The notes are in cells of the space on this device. An older release that
-opens the same store doesn't read them: sync with this one before going back.
-
-Why: a page has to take what a person writes, with or without a network.
-
 ### A select that names `:channel` reads the channel alone
 
 [#2350](https://github.com/dialog-db/dialog-db/pull/2350), for [#2348](https://github.com/dialog-db/dialog-db/issues/2348).
@@ -917,6 +882,58 @@ else.
 
 Why: the compiler left the channel out of a read as it does for a command that is
 written, whose concept says already where it goes.
+
+### A fact can be written with the remote away where this device does not hold what stands there
+
+[#2631](https://github.com/dialog-db/dialog-db/pull/2631), for
+[#2322](https://github.com/dialog-db/dialog-db/issues/2322).
+
+A device that holds a part of a branch could not create an entity without a
+network. The save looks at what stands at the new facts' keys, and where that part
+of the tree was not on the device, it failed. Now it lands, and notes on the
+device what it wrote without having looked. The next sync looks first: a value
+that stood there already keeps its earlier writes, and one that was taken out
+since is taken out whole, whoever wrote it before.
+
+What this changes for you:
+
+- With the remote away, new entities are saved, edited and retracted. With the
+  remote there a save looks as before.
+- Some saves are still refused offline:
+  - One on a device that has only joined, and neither saved nor ran a query yet:
+    it needs the branch's rules.
+  - One after a pull that brought facts the rules have yet to run over, where
+    they aren't all on the device
+    ([#2315](https://github.com/dialog-db/dialog-db/issues/2315)).
+  - One into a declared layer that is stored (`memory:<name>`), where the device
+    doesn't hold what stands there. Such a layer always looks.
+  - After many in a row, every one until the remote is back: what is saved gathers
+    at the root of the tree, and has to move down into parts that aren't here once
+    the root is full. Where the device held little of the space, 33 to 40 saves of
+    200 letters landed, and 61 to 101 of 10 letters.
+- A push or pull after such a save can make one more commit on the branch. A pull
+  from another branch of the same device can make it on that branch.
+- With the remote still away, a pull between two branches of the device that has
+  to merge is refused while one of them holds such a save, with
+  `PullError::Unsettled`. `PullError::unfetched` says that it can be tried again,
+  and neither branch moves. One that only steps forward goes through, and so does
+  a push to another branch of the device. The first pull between two branches
+  always merges, so there only the push works. A push to a remote that can't
+  settle answers `PushError::Unsettled`.
+- Where no remote has the part of the tree that a save didn't look at, or one has
+  other bytes for it, that save stays as it is, and syncs go on. What it wrote is
+  then not merged with what stood there. A query can ask for
+  `dialog.fact/unsettled`, which names the fact and why.
+- An effect that fires when a fact is new may fire offline for one that stood
+  there already, as the device can't tell.
+- A sync takes the round trips it took. After such saves one can download more
+  blocks, and a push that has more to upload can take one trip more.
+
+Compatibility and migration: nothing that is synced or read by another device
+changes. The notes are in cells of the space on this device. An older release that
+opens the same store doesn't read them: sync with this one before going back.
+
+Why: a page has to take what a person writes, with or without a network.
 
 ### Breaking: a rule of many alike parts is numbered part by part, and none is refused for its length
 

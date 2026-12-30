@@ -672,7 +672,15 @@ pub(crate) async fn prepare_upstream<'a, Env: ResolveEnv>(
             Upstream::Local { branch: name, .. } if unsettled => {
                 let source = branch.subject().branch(name.clone()).load();
                 let source = source.perform(env).await.map_err(crate::FetchError::from)?;
-                settle(&source, settling, env).await?.revision
+                // Its own handle, and a stale one once another moves the head.
+                loop {
+                    match settle(&source, settling, env).await {
+                        Err(error) if settling == Settling::Mints && lost_publish(&error) => {
+                            source.refresh(env).await?;
+                        }
+                        settled => break settled?.revision,
+                    }
+                }
             }
             _ => None,
         };
@@ -715,8 +723,15 @@ pub(crate) async fn prepare_upstream<'a, Env: ResolveEnv>(
         };
         let (upstream_revision, version) = match examined {
             Examined::Sound { revision, version } => {
-                if theirs.is_some_and(|theirs| theirs != revision) {
-                    return Err(moved());
+                // Somebody wrote to the other branch once it was settled, or
+                // the first note of the space was made since it was looked for.
+                let first = beside && !unsettled && !branch.unlooked().none(env).await?;
+                if first || theirs.is_some_and(|theirs| theirs != revision) {
+                    if settling == Settling::Refuses {
+                        return Err(moved());
+                    }
+                    let again = prepare_upstream(branch, upstream, confirm_upstream, settling, env);
+                    return Box::pin(again).await;
                 }
                 (revision, version)
             }
@@ -751,6 +766,9 @@ pub(crate) async fn prepare_upstream<'a, Env: ResolveEnv>(
         // between may have written without a look, and the pull runs again.
         if let PreparedPull::Merged(merged) = &mut prepared {
             merged.head = settled.head;
+            // Both lines are settled: this one here, and the other here or by
+            // whoever pushed it.
+            branch.unlooked().passed(&merged.new_revision.tree);
         }
         // A sound head stands where one was set aside, and brings nothing.
         // One that brings something is recorded as the sync base, which

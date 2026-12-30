@@ -3,12 +3,15 @@
 
 use anyhow::{Context as _, Result, bail};
 use dialog_common::helpers::entropy;
+use dialog_corpus::tree::CorpusNode;
 use dialog_corpus::{Cardinality, Changes, Fact, Selector, Update as _, Value};
 use dialog_effects::credential::prelude::*;
 use dialog_effects::storage::{Directory, Location};
 use dialog_peer::helpers::{Seed, test_session_with_peer, unique_name};
 use dialog_peer::{Peer, Session};
+use dialog_query::{ConceptQuery, Output as _, Parameters, Term};
 use dialog_remote_fs::FsAddress;
+use dialog_search_tree::nodes;
 use dialog_storage::provider::FileSystem;
 use dialog_storage::provider::storage::VolatileSpace;
 use dialog_storage::resource::Resource as _;
@@ -19,13 +22,13 @@ use std::collections::BTreeSet;
 #[cfg(not(target_arch = "wasm32"))]
 use super::unlooked::Unlooked;
 use super::unlooked::settling::{Settling, settle};
-use crate::helpers::{Counting, Failing, Refusal, connect, yield_once};
+use crate::helpers::{Counting, Failing, Fault, Refusal, connect, yield_once};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::helpers::{filesystem_session_with_peer, test_repo};
 use crate::repository::memory::RepositoryMemoryExt as _;
 use crate::{
-    Branch, CommitError, ConnectedBranch, Download, PublishError, PullError, RepositoryExt as _,
-    Revision, SiteAddress, Upstream,
+    Branch, CommitError, ConnectedBranch, Download, PublishError, PullError, PushError,
+    RepositoryExt as _, Revision, SiteAddress, Upstream,
 };
 
 #[cfg(target_arch = "wasm32")]
@@ -543,13 +546,204 @@ async fn it_keeps_the_notes_of_two_handles_that_save_at_once() -> Result<()> {
     Ok(())
 }
 
+/// A pull or a push through a handle whose branch another one moved fails as a
+/// pull through a stale handle always has, and goes through after a refresh. It
+/// does not judge for ever the head that this handle still knows.
+#[dialog_common::test]
+async fn it_refuses_to_settle_through_a_stale_handle() -> Result<()> {
+    for pushes in [false, true] {
+        let ((other, there), (branch, env)) = devices().await?;
+        save(&branch, &env, says("id:7", text(1), Cardinality::Many)?).await?;
+        save(&other, &there, says("id:9", text(1), Cardinality::Many)?).await?;
+        other.push().perform(&there).await?;
+        env.offline(true);
+        let again = says("id:1200", text(1200), Cardinality::Many)?;
+        save(&branch, &env, again).await?;
+        env.offline(false);
+        let writer = branch.subject().branch("main").open();
+        let writer = writer.perform(&env).await?;
+        save(
+            &writer,
+            &env,
+            says("aa:between", text(3), Cardinality::Many)?,
+        )
+        .await?;
+
+        if pushes {
+            let Err(PushError::Unsettled(refused)) = branch.push().perform(&env).await else {
+                bail!("a push through a stale handle settled");
+            };
+            assert!(matches!(
+                *refused,
+                PullError::Publish(PublishError::VersionMismatch { .. })
+            ));
+        } else {
+            let refused = branch.pull(Download::MinimalRanges).perform(&env).await;
+            assert!(matches!(
+                refused,
+                Err(PullError::Publish(PublishError::VersionMismatch { .. }))
+            ));
+        }
+        assert_eq!(branch.unlooked().noted(&env).await?.len(), 1);
+
+        branch.refresh(&env).await?;
+        branch.pull(Download::MinimalRanges).perform(&env).await?;
+        assert_eq!(branch.unlooked().noted(&env).await?.len(), 0);
+        for (of, is) in [("aa:between", 3), ("id:1200", 1200), ("id:9", 1)] {
+            assert!(held(&branch, &env, of).await?.contains(&text(is)), "{of}");
+        }
+    }
+    Ok(())
+}
+
+/// A handle that found no note open looks again once its branch steps to a head
+/// that holds such a write without what settled it. If it did not, what it takes
+/// out there would come back from the remote.
+#[dialog_common::test]
+async fn it_looks_again_at_a_head_it_stepped_to() -> Result<()> {
+    let ((other, there), (main, env)) = devices().await?;
+    save(&main, &env, says("id:7", text(1), Cardinality::Many)?).await?;
+    main.push().perform(&env).await?;
+    let (sibling, later) = (
+        main.subject()
+            .branch("sibling")
+            .open()
+            .perform(&env)
+            .await?,
+        main.subject().branch("later").open().perform(&env).await?,
+    );
+    for (into, from) in [(&sibling, &main), (&later, &sibling)] {
+        pull(into, from, &env).await?;
+        into.refresh(&env).await?;
+    }
+    let remote = remote_of(&main, &env).await?;
+
+    env.offline(true);
+    let again = says("id:1200", text(1200), Cardinality::Many)?;
+    save(&main, &env, again).await?;
+    pull(&sibling, &main, &env).await?;
+    sibling.refresh(&env).await?;
+    assert_eq!(sibling.revision(), main.revision());
+    env.offline(false);
+    main.pull(Download::MinimalRanges).perform(&env).await?;
+    assert_eq!(main.unlooked().noted(&env).await?.len(), 0);
+    let looks = later.pull(Download::MinimalRanges).from(remote.clone());
+    looks.perform(&env).await?;
+    later.refresh(&env).await?;
+
+    pull(&later, &sibling, &env).await?;
+    later.refresh(&env).await?;
+    assert_eq!(later.revision(), sibling.revision());
+    take_out(&later, &env, "id:1200", text(1200)).await?;
+    let pull = later.pull(Download::MinimalRanges).from(remote.clone());
+    pull.perform(&env).await?;
+    later.refresh(&env).await?;
+    later.push().to(remote).perform(&env).await?;
+    sync([(&main, &env), (&other, &there)]).await?;
+    for (device, env) in [(&main, &env), (&later, &env), (&other, &there)] {
+        assert_eq!(held(device, env, "id:1200").await?, []);
+    }
+    Ok(())
+}
+
+/// The nodes that a save with the remote away looked for and did not have.
+async fn looked_for(
+    branch: &Branch,
+    env: &Env,
+    changes: Changes,
+) -> Result<Vec<dialog_common::Blake3Hash>> {
+    let before = env.asked();
+    save(branch, env, changes).await?;
+    let mut missing = Vec::new();
+    for name in env.asked().difference(&before) {
+        let read = nodes::Read::<CorpusNode>::new(branch.subject(), name.clone());
+        if read.locally().perform(env).await?.is_none() {
+            missing.push(name.clone());
+        }
+    }
+    Ok(missing)
+}
+
+/// What stood at a key can be gone for good: the remote lost that part of the
+/// tree, or has other bytes for it. That costs the one note. It is set aside and
+/// a query says so, the other is settled, and the device syncs from then on.
+/// While the remote does not answer nothing is set aside.
+#[dialog_common::test]
+async fn it_sets_aside_a_note_whose_tree_no_remote_has() -> Result<()> {
+    for fault in [Fault::Absent, Fault::Tampered] {
+        let ((other, there), (branch, env)) = devices().await?;
+        save(&branch, &env, says("id:7", text(1), Cardinality::Many)?).await?;
+        env.offline(true);
+        let gone = says("id:1200", text(1200), Cardinality::Many)?;
+        let gone = looked_for(&branch, &env, gone).await?;
+        assert!(!gone.is_empty(), "the save looked for nothing");
+        save(&branch, &env, says("id:500", text(500), Cardinality::Many)?).await?;
+        assert_eq!(branch.unlooked().noted(&env).await?.len(), 2);
+        let refused = branch.push().perform(&env).await;
+        let Err(PushError::Unsettled(refused)) = refused else {
+            bail!("a push with the remote away went through");
+        };
+        assert!(refused.unfetched());
+        assert_eq!(branch.unlooked().noted(&env).await?.len(), 2);
+
+        env.offline(false);
+        for node in &gone {
+            env.fault(node.clone(), fault);
+        }
+        branch.pull(Download::MinimalRanges).perform(&env).await?;
+        branch.push().perform(&env).await?;
+        assert_eq!(branch.unlooked().noted(&env).await?.len(), 0, "{fault:?}");
+        for handle in ["main", "beside"] {
+            // The other branch never held the write, and has nothing to say.
+            let handle = branch.subject().branch(handle).open();
+            let handle = handle.perform(&env).await?;
+            let report = handle.query();
+            let report = report.select(unsettled()?).perform(&env).try_vec().await?;
+            let about: Vec<String> = report
+                .iter()
+                .map(|row| row.this_uri().to_string())
+                .collect();
+            let wanted: &[&str] = if handle.name() == "main" {
+                &["id:1200"]
+            } else {
+                &[]
+            };
+            assert_eq!(about, wanted, "{fault:?}");
+        }
+
+        // It is asked for no more, and both devices go on.
+        save(&branch, &env, says("aa:after", text(2), Cardinality::Many)?).await?;
+        branch.push().perform(&env).await?;
+        other.pull(Download::MinimalRanges).perform(&there).await?;
+        other.refresh(&there).await?;
+        for of in [("aa:after", 2), ("id:1200", 1200), ("id:500", 500)] {
+            assert_eq!(held(&other, &there, of.0).await?, [text(of.1)]);
+        }
+    }
+    Ok(())
+}
+
+/// A query for `dialog.fact/unsettled`.
+fn unsettled() -> Result<ConceptQuery> {
+    let mut terms = Parameters::new();
+    terms.insert("this".into(), Term::var("this"));
+    terms.insert("value".into(), Term::var("value"));
+    Ok(ConceptQuery {
+        predicate: serde_json::from_value(serde_json::json!({ "with": {
+            "value": { "the": "dialog.fact/unsettled", "as": "text:", "cardinality": "many" }
+        }}))?,
+        terms,
+    })
+}
+
 /// A pull settles the branch of this device that it takes from, in a commit
 /// there. One that somebody else makes on that branch at the same moment stays:
-/// whichever lands first, the branch holds both.
+/// whichever lands first, the branch holds both. Which does is up to the
+/// machine, so the pull begins at many points of the save;
+/// `it_refuses_to_settle_through_a_stale_handle` fixes the order.
 #[dialog_common::test]
 async fn it_keeps_a_commit_made_on_the_source_while_a_pull_settles_it() -> Result<()> {
-    let mut brought = BTreeSet::new();
-    for turns in [0, 256, 1 << 10, 1 << 12, 1 << 14, 1 << 16, 1 << 18] {
+    for turns in [0, 1, 2, 3, 5, 8, 13, 21, 34, 55, 89, 144, 233, 377] {
         let (branch, env) = part().await?;
         save(&branch, &env, says("id:7", text(1), Cardinality::Many)?).await?;
         let draft = branch.subject().branch("draft").open();
@@ -563,9 +757,6 @@ async fn it_keeps_a_commit_made_on_the_source_while_a_pull_settles_it() -> Resul
         let writer = branch.subject().branch("main").open();
         let writer = writer.perform(&env).await?;
         let between = async {
-            for _ in 0..turns {
-                yield_once().await;
-            }
             loop {
                 let between = says("aa:between", text(3), Cardinality::Many)?;
                 match save(&writer, &env, between).await {
@@ -576,7 +767,14 @@ async fn it_keeps_a_commit_made_on_the_source_while_a_pull_settles_it() -> Resul
                 }
             }
         };
-        let (pulled, saved) = join(pull(&draft, &branch, &env), between).await;
+        // The save has come `turns` far when the pull begins.
+        let pulling = async {
+            for _ in 0..turns {
+                yield_once().await;
+            }
+            pull(&draft, &branch, &env).await
+        };
+        let (saved, pulled) = join(between, pulling).await;
         pulled?;
         saved?;
 
@@ -587,13 +785,7 @@ async fn it_keeps_a_commit_made_on_the_source_while_a_pull_settles_it() -> Resul
         for device in [&branch, &draft] {
             assert_eq!(held(device, &env, "id:1200").await?, [text(1200)]);
         }
-        brought.insert(held(&draft, &env, "aa:between").await?.len());
     }
-    assert_eq!(
-        brought.len(),
-        2,
-        "the commit landed on one side of the pull only"
-    );
     Ok(())
 }
 
@@ -630,8 +822,8 @@ async fn it_keeps_its_notes_on_the_filesystem() -> Result<()> {
     let settled = beside.unlooked().settle(&notes, &[], by, &session);
     settled.await?;
     assert_eq!(branch.unlooked().noted(&session).await?.len(), 0);
-    let standing = branch.unlooked().standing(&session).await?;
-    let [noted] = standing.notes.as_slice() else {
+    let standing = branch.unlooked().standing(&heads[1].tree, &session).await?;
+    let [noted] = standing.as_slice() else {
         bail!("one note was settled");
     };
     assert_eq!(noted.by, BTreeSet::from([by]));
