@@ -97,7 +97,8 @@ fn rule(at: usize) -> Result<Rule> {
             "deduce": head(&concludes), "when": [read("view/v8")]
         }))?),
         _ => Rule::Induces(serde_json::from_value(json!({
-            "assert!": head(&format!("log/l{at}")), "when": [read(&premise)]
+            "assert!": head(&format!("log/l{at}")), "when": [read(&premise)],
+            "unless": [read(&format!("log/l{at}"))]
         }))?),
     })
 }
