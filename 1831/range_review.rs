@@ -1137,3 +1137,98 @@ async fn joins_by_value() -> Result<()> {
     assert_eq!(wrong, 0);
     Ok(())
 }
+
+/// What a poll of a live query costs a replica that held nothing before its
+/// first, after one local write that a row of it may hang on.
+#[tokio::test(start_paused = true)]
+async fn live_costs() -> Result<()> {
+    let _alone = simulation::counting().await;
+    let told: &'static str =
+        Box::leak(std::fs::read_to_string(std::env::var("TOLD")?)?.into_boxed_str());
+    let sizes = std::env::var("SIZES")?;
+    for (size, layers) in sizes.split(' ').map(|s| {
+        let (a, b) = s.split_once(':').unwrap();
+        (a.parse::<usize>().unwrap(), b.parse::<usize>().unwrap())
+    }) {
+        let stride = 7_979;
+        let name = |at: usize| format!("p:{}", (at * 33) % 1_000_003);
+        let site = site_of(Seed::new(9_700 + size as u64 + layers as u64), told, layers, |own, at| {
+            for of in (at..size).step_by(layers) {
+                let entity: Entity = name(of).parse()?;
+                let far = (of * stride) % size;
+                let text = if far % 3 == 0 { "open" } else if far % 500 == 1 { "rare" } else { "done" };
+                for (the, is) in [
+                    ("eg.v/n", Value::UnsignedInt(far as u128)),
+                    ("eg.v/m", Value::UnsignedInt(of as u128)),
+                    ("eg.v/t", Value::String(text.into())),
+                    ("eg.v/o", Value::String(format!("{of:0>60}"))),
+                    ("eg.v/to", Value::Entity(name((of * 13) % size).parse()?)),
+                ] {
+                    own.associate_in(layer(at)?, the.parse()?, entity.clone(), is, Cardinality::One);
+                }
+            }
+            Ok(())
+        })
+        .await?;
+        let mid = size / 2;
+        let range = |to: usize| format!("(?p :v/m ?v) ({mid} <= ?v) (?v < {})", mid + to);
+        let queries = [
+            "(select (?p :v/to ?q) (?q :v/t \"rare\"))".to_string(),
+            "(select (?p :v/t \"rare\") (?q :v/to ?p))".to_string(),
+            "(select (?p :v/t \"rare\") (?p :v/m ?v) (?q :v/n ?v))".to_string(),
+            format!("(select {} (?q :v/n ?v))", range(20)),
+            format!("(select {} (?q :v/n ?v) (?q :v/t ?t))", range(20)),
+            format!("(select {} (?p :v/to ?q) (?q :v/o ?o))", range(20)),
+            format!("(select {} (?q :v/to ?p))", range(20)),
+            format!("(select {} (?q :v/to ?p) (?q :v/n ?n))", range(size / 8)),
+            format!("(select {} (unless (?p :v/t \"open\")))", range(20)),
+            format!("(select {} (?p :v/to ?q) (?q :v/t (option ?t)))", range(20)),
+            format!("(select {} (?p :v/up* ?q))", range(2)),
+            format!("(select {} (?p :v/big* ?o))", range(20)),
+        ];
+        // `p` of the range, and the entity it links to.
+        let (p, q) = (mid + 3, ((mid + 3) * 13) % size);
+        let writes: Vec<(&str, usize, &str, Value)> = vec![
+            ("t of p", p, "eg.v/t", Value::String("rare".into())),
+            ("t of q", q, "eg.v/t", Value::String("rare".into())),
+            ("o of q", q, "eg.v/o", Value::String("new".into())),
+            ("to of another", 1, "eg.v/to", Value::Entity(name(p).parse()?)),
+            ("n of another", 1, "eg.v/n", Value::UnsignedInt((mid + 3) as u128)),
+            ("m of another", 1, "eg.v/m", Value::UnsignedInt((mid + 3) as u128)),
+        ];
+        for ahead in [false, true] {
+            for one in &queries {
+                for (said, of, the, is) in &writes {
+                    let cold = Replica::of(&site, ahead).await?;
+                    let checked = check(&cold.analyzer, StoredRules::None, one, &cold.session).await?;
+                    if let Some(no) = checked.refusals().next() {
+                        println!("REFUSED {one} {no:?}");
+                        break;
+                    }
+                    for rule in rules(&checked) {
+                        cold.branch.overlay().assert(&rule)?;
+                    }
+                    let stack = cold.branch.stack().perform(&cold.session).await?;
+                    let mut live = stack.subscription(select(&checked).context("a query")?);
+                    let mut costs = Vec::new();
+                    for step in 0..2 {
+                        simulation::lockstep(true);
+                        simulation::reset_tally();
+                        let (chain, gets) = (simulation::longest_chain(), simulation::get_ledger());
+                        let delta = live.poll(&cold.session).await?;
+                        let (up, down) = delta.map_or((0, 0), |d| (d.asserted.len(), d.retracted.len()));
+                        costs.push((up, down, simulation::longest_chain() - chain, simulation::get_ledger().since(&gets).unique_blocks()));
+                        simulation::lockstep(false);
+                        if step == 0 {
+                            let mut changes = Changes::new();
+                            changes.associate_in(layer(of % layers)?, the.parse()?, name(*of).parse()?, is.clone(), Cardinality::One);
+                            stack.assert(changes).perform(&cold.session).await?;
+                        }
+                    }
+                    println!("LIVE {size} {layers} {ahead} {said} {one} | {:?} | {:?}", costs[0], costs[1]);
+                }
+            }
+        }
+    }
+    Ok(())
+}
