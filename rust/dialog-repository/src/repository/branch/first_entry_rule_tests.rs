@@ -137,6 +137,20 @@ fn select(the: &str) -> Result<PremiseQuery> {
     Ok(PremiseQuery::new(vec![premise], ["e", "v"])?)
 }
 
+/// The entry read as a concept, by itself or with `x/n` beside it.
+fn select_concept(beside: bool) -> Result<PremiseQuery> {
+    let field = |the: &str| json!({ "the": the, "cardinality": "many" });
+    let mut with = json!({ "v": field("k.d/c") });
+    let mut terms = json!({ "this": var("e"), "v": var("v") });
+    if beside {
+        with["n"] = field("x/n");
+        terms["n"] = var("n");
+    }
+    let premise = json!({ "assert": { "with": with }, "where": terms });
+    let premise = Premise::Assert(serde_json::from_value::<Proposition>(premise)?);
+    Ok(PremiseQuery::new(vec![premise], ["e", "v"])?)
+}
+
 fn spelled(rows: &[PremiseRow]) -> BTreeSet<String> {
     rows.iter()
         .map(|row| format!("{:?} {:?}", row.get("e"), row.get("v")))
@@ -206,15 +220,17 @@ async fn follows<S: PeerSpace>(
     }
     transaction.commit().publish().perform(session).await?;
 
-    // The derived relation, and the entry asked for directly.
-    let mut live: Vec<(PremiseQuery, Subscription<PremiseQuery>, BTreeSet<String>)> =
-        ["x/v", "k.d/c"]
-            .iter()
-            .map(|the| {
-                let query = select(the)?;
-                Ok((query.clone(), branch.subscribe(query), BTreeSet::new()))
-            })
-            .collect::<Result<_>>()?;
+    // The derived relation, and the entry asked for directly: by its name, and
+    // as a concept.
+    let mut live: Vec<(PremiseQuery, Subscription<PremiseQuery>, BTreeSet<String>)> = [
+        select("x/v")?,
+        select("k.d/c")?,
+        select_concept(false)?,
+        select_concept(true)?,
+    ]
+    .into_iter()
+    .map(|query| (query.clone(), branch.subscribe(query), BTreeSet::new()))
+    .collect();
 
     let mut first = reader.rules()?;
     let entry = entering(collection)?;
@@ -265,6 +281,11 @@ async fn follows<S: PeerSpace>(
             "after {step}: the rule answers {:?}, the entry {:?}",
             answered[0],
             answered[1]
+        );
+        ensure!(
+            answered[1..].iter().all(|answer| *answer == answered[1]),
+            "after {step}: by its name, and as a concept: {:?}",
+            &answered[1..]
         );
     }
     ensure!(moved, "the entry's first rule changes an answer");
