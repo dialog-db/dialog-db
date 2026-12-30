@@ -545,7 +545,12 @@ impl Conjunction {
             row = rows.next().await?.ok()?;
         }
         match &self.steps[at] {
-            Plan::Scan(_, query) => query.resolved_selector(&row).ok(),
+            // What rules derive is no part of the range, so one that holds
+            // nothing says nothing of what the read finds.
+            Plan::Scan(_, query) => match query.may_be_deduced(env).await {
+                Ok(false) => query.resolved_selector(&row).ok(),
+                _ => None,
+            },
             Plan::Concept(header, query) => {
                 let narrowing = header.narrowing.as_deref();
                 query
@@ -1896,6 +1901,41 @@ mod tests {
             let first = begun.steps[0].as_premise().to_string();
             assert!(first.contains(fewest), "{a} {b}: {first}");
         }
+        Ok(())
+    }
+
+    /// A read of a relation that a rule derives finds more than is stored under
+    /// it. So a join doesn't begin with it because nothing is stored: it would
+    /// run the rule for every value, where the read it was planned with finds
+    /// the few entities to ask it of.
+    #[dialog_common::test]
+    async fn it_begins_with_no_read_of_a_derived_relation_for_what_is_stored() -> anyhow::Result<()>
+    {
+        let (operator, branch) = held_by_value().await?;
+        let plan =
+            Planner::from(reads_by_value("most", "none").to_vec()).plan(&Environment::new())?;
+        let others = plan.others.clone().expect("three reads to begin with");
+        let begun = async |registry: RuleRegistry| {
+            let env = TestEnv::new(&branch, &operator, registry);
+            let begun = plan.narrowest_of(&others, &Match::new(), &env).await;
+            (begun.is_some(), env.compared())
+        };
+        assert_eq!(
+            begun(RuleRegistry::new()).await,
+            (true, 1),
+            "none is stored"
+        );
+
+        let mut registry = RuleRegistry::new();
+        let derives: DeductiveRuleDescriptor = serde_json::from_value(serde_json::json!({
+            "deduce": { "with": { "b": { "the": "test/b", "as": "Text", "cardinality": "many" } } },
+            "when": [{
+                "assert": { "the": "test/d" },
+                "where": { "of": { "?": { "name": "this" } }, "is": { "?": { "name": "b" } } }
+            }]
+        }))?;
+        registry.register(derives.compile()?)?;
+        assert_eq!(begun(registry).await, (false, 0), "a rule may derive some");
         Ok(())
     }
 

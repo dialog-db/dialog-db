@@ -532,6 +532,15 @@ impl DynamicAttributeQuery {
         if !self.walks_in_order(variable, row) {
             return Ok(true);
         }
+        self.may_be_deduced(env).await
+    }
+
+    /// Whether some rule derives what this reads, so that its scan may give
+    /// fewer rows than it does.
+    pub(crate) async fn may_be_deduced<Env>(&self, env: &Env) -> Result<bool, EvaluationError>
+    where
+        Env: Provider<DerivesRelation> + ConditionalSync,
+    {
         match self.reach() {
             Some(reach) => Provider::<DerivesRelation>::execute(env, reach).await,
             None => Ok(false),
