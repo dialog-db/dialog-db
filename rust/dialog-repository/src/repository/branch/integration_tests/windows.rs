@@ -280,7 +280,7 @@ async fn it_waits_less_for_a_window_that_comes_back_to_what_a_peer_edited(
     for name in ["window-b", "window-c"] {
         let mut follower = window_follower(&s3, repo.did(), name, None, pull.clone()).await?;
         // What is read is fetched, and nothing on a hint.
-        follower.env = follower.env.on_demand();
+        follower.env = follower.env.on_demand().await;
         let kept = follower.stack.subscription(shown()?.1);
         followers.push((follower, kept, 0));
     }

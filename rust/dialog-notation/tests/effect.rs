@@ -628,7 +628,7 @@ where
     );
 
     let (did, _) = desk.apply(round).await?;
-    let effects: BTreeSet<String> = did
+    let effects: Vec<String> = did
         .iter()
         .filter_map(|did| match did {
             Did::Installed(Installation::Induction, Some(rule)) => Some(rule.to_string()),
@@ -650,19 +650,27 @@ where
     let aside = desk
         .rows("(select (?r :rule/aside* ?why :in :session))")
         .await?;
-    // Without one of two that feed each other, the other never ends its match
-    // and is set aside for that.
     let (said, others): (Vec<&String>, Vec<_>) = aside
         .iter()
         .partition(|said| said.contains("did not settle"));
     let [said] = said.as_slice() else {
         anyhow::bail!("one effect does not settle: {aside:?}");
     };
-    assert!(effects.iter().any(|effect| said.contains(effect)), "{said}");
-    assert_eq!(others.len(), effects.len() - 1, "{others:?}");
-    for said in others {
+    // One commit installed them, so of two the one that goes is the one of the
+    // greater identity.
+    let gone = effects.iter().max().expect("an effect");
+    assert!(said.starts_with(&format!("({gone} ")), "{said}");
+    // Without the second of two that feed each other, the first never ends its
+    // match and is set aside for that. Without the first, nothing writes what
+    // the second reads.
+    let holds: Vec<&String> = match effects.as_slice() {
+        [first, second] if second == gone => vec![first],
+        _ => vec![],
+    };
+    assert_eq!(others.len(), holds.len(), "{others:?}");
+    for (said, effect) in others.iter().zip(holds) {
         assert!(said.contains("holds as before"), "{said}");
-        assert!(effects.iter().any(|effect| said.contains(effect)), "{said}");
+        assert!(said.starts_with(&format!("({effect} ")), "{said}");
     }
 
     desk.apply("(assert (todo:2 :todo/title \"b\"))").await?;
@@ -892,15 +900,15 @@ fn it_refuses_an_effect_nothing_fires() -> Result<()> {
         ("(rule (?t :todo/title _))", "concludes nothing"),
         (
             "(rule (assert (todo:1 :todo/seen true)))",
-            "nothing fires it",
+            "reads no command and no fact",
         ),
         (
             "(rule (assert (todo:1 :todo/seen true)) (unless (todo:1 :todo/title _)))",
-            "nothing fires this effect",
+            "has no condition that must be met",
         ),
         (
             "(rule (true = ?s) (assert (todo:1 :todo/seen ?s)))",
-            "nothing fires it",
+            "reads no command and no fact",
         ),
     ] {
         let refused = refusal(text)?;
@@ -1085,7 +1093,7 @@ fn a_malformed_effect_is_refused_at_the_check() -> Result<()> {
         ("(rule)", "concludes nothing"),
         (
             "(rule @name :app.todo/flip (assert (todo:1 :todo/seen true)))",
-            "nothing fires it",
+            "reads no command and no fact",
         ),
         (
             "(rule (?c :todo/toggle! {:item ?todo}) @name :app.todo/flip
@@ -1196,13 +1204,15 @@ where
         Ok(self.apply(select).await?.1)
     }
 
-    /// The entity of the rule `text`, one effect, installs.
+    /// The entity of the rule `text`, one effect, installs, or is stored as
+    /// already.
     async fn install(&mut self, text: &str) -> Result<Entity> {
         let (did, _) = self.apply(text).await?;
         let installed: Vec<Entity> = did
             .iter()
             .filter_map(|did| match did {
-                Did::Installed(Installation::Induction, Some(rule)) => Some(rule.clone()),
+                Did::Installed(Installation::Induction, Some(rule))
+                | Did::Stored(Installation::Induction, rule) => Some(rule.clone()),
                 _ => None,
             })
             .collect();

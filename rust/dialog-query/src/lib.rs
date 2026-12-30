@@ -109,6 +109,9 @@ pub mod supplied;
 /// Term types for pattern matching with variables and constants.
 pub mod term;
 
+/// What an evaluation left out because a value would be past a limit.
+pub mod unmade;
+
 mod matching;
 mod memo;
 
@@ -198,6 +201,11 @@ mod deduced_constant_tests;
 mod deduced_writes_tests;
 #[cfg(test)]
 mod fold_write_tests;
+
+/// A deduction that writes one number into fields of several types, pinned as
+/// tests.
+#[cfg(test)]
+mod several_types_tests;
 
 /// A read of a derived relation as an input of a merge on its entity.
 #[cfg(test)]

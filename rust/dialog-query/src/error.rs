@@ -19,6 +19,7 @@ use crate::selective::Selective;
 use crate::term::Term;
 use crate::type_system::Type as Kind;
 use crate::types::Any;
+use crate::unmade::ValueLimit;
 pub use thiserror::Error;
 
 /// Errors that occur before query execution: during rule compilation, schema
@@ -441,6 +442,17 @@ pub enum TypeError {
         premise: String,
     },
 
+    /// A premise writes a map, a list or a set that is no value whatever its
+    /// variables are bound to: it is past a limit one value is held to.
+    #[error(
+        "A premise writes a value {limit}, which no value may be: whatever its variables are \
+         bound to, nothing would match it"
+    )]
+    Outgrown {
+        /// The limit.
+        limit: ValueLimit,
+    },
+
     /// A premise query selects a variable none of its premises binds.
     #[error("The premise query selects \"{variable}\", which none of its premises binds")]
     UnselectedVariable {
@@ -615,15 +627,18 @@ pub enum TypeError {
     },
 
     /// A rule's variables are too symmetric for its canonical spelling
-    /// to be found: telling them apart would try more than `bound`
-    /// spellings, and the best of the ones tried would depend on the
-    /// names the rule was written with, so the rule has no identity.
+    /// to be found: variables that depend on each other look alike, and telling
+    /// them apart takes more than `bound` steps. They are counted so that
+    /// every writing of the rule takes the same number. A spelling from a
+    /// search cut short would depend on the names the rule was written with,
+    /// so the rule has no identity.
     #[error(
-        "The rule's variables are too symmetric to name canonically: telling them apart \
-         takes more than {bound} spellings"
+        "The rule's variables are too symmetric to name canonically: telling them apart takes \
+         more than {bound} steps. Give one of the variables that look alike a premise \
+         the others do not have, or split the rule in two"
     )]
     Unlabellable {
-        /// The most spellings the search tries.
+        /// The most steps one rule is given.
         bound: usize,
     },
 

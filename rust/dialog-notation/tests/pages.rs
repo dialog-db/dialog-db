@@ -109,8 +109,8 @@ async fn it_gathers_the_tags_of_a_todo_into_a_set() -> Result<()> {
     assert_eq!(
         rows(&mut notebook, "(select (?t :todo/tagged ?c))").await?,
         [
-            format!(r#"({MILK} :todo/tagged {{:title "Buy milk" :tags #{{"cold" "dairy"}}}})"#),
-            format!(r#"({PLUMBER} :todo/tagged {{:title "Call the plumber" :tags #{{}}}})"#),
+            format!(r#"({MILK} :todo/tagged {{:tags #{{"cold" "dairy"}} :title "Buy milk"}})"#),
+            format!(r#"({PLUMBER} :todo/tagged {{:tags #{{}} :title "Call the plumber"}})"#),
         ]
     );
     Ok(())
@@ -157,10 +157,10 @@ async fn it_answers_the_card_with_and_without_a_due_date() -> Result<()> {
         rows(&mut notebook, "(select (?t :todo/card ?c))").await?,
         [
             format!(
-                r#"({MILK} :todo/card {{:title "Buy milk" :status :todo :due "monday" :tags #{{"dairy"}}}})"#
+                r#"({MILK} :todo/card {{:due "monday" :status :todo :tags #{{"dairy"}} :title "Buy milk"}})"#
             ),
             format!(
-                r#"({PLUMBER} :todo/card {{:title "Call the plumber" :status :todo :tags #{{}}}})"#
+                r#"({PLUMBER} :todo/card {{:status :todo :tags #{{}} :title "Call the plumber"}})"#
             ),
         ]
     );
@@ -169,9 +169,9 @@ async fn it_answers_the_card_with_and_without_a_due_date() -> Result<()> {
 
 /// A read of a concept names the members it wants and the record holds
 /// the others: asked by fewer members than its answer has, a concept
-/// answers every subject, each with the members asked. A member asked
-/// that an answer leaves out, the due date of a todo with none, has no
-/// answer.
+/// answers every subject, each with its whole record. A member asked
+/// that an answer leaves out, the due date of a todo with none, is not
+/// in it.
 #[dialog_common::test]
 async fn it_answers_a_concept_asked_by_fewer_members_than_its_record_holds() -> Result<()> {
     let mut notebook = todos().await?;
@@ -181,15 +181,23 @@ async fn it_answers_a_concept_asked_by_fewer_members_than_its_record_holds() -> 
     assert_eq!(
         rows(&mut notebook, "(select (?t :todo/card {:title ?x}))").await?,
         [
-            format!(r#"({MILK} :todo/card {{:title "Buy milk"}})"#),
-            format!(r#"({PLUMBER} :todo/card {{:title "Call the plumber"}})"#),
+            format!(
+                r#"({MILK} :todo/card {{:due "monday" :status :todo :tags #{{}} :title "Buy milk"}})"#
+            ),
+            format!(
+                r#"({PLUMBER} :todo/card {{:status :todo :tags #{{}} :title "Call the plumber"}})"#
+            ),
         ]
     );
     assert_eq!(
         rows(&mut notebook, "(select (?t :todo/card {:due (option ?d)}))").await?,
         [
-            format!(r#"({MILK} :todo/card {{:due "monday"}})"#),
-            format!("({PLUMBER} :todo/card {{}})"),
+            format!(
+                r#"({MILK} :todo/card {{:due "monday" :status :todo :tags #{{}} :title "Buy milk"}})"#
+            ),
+            format!(
+                r#"({PLUMBER} :todo/card {{:status :todo :tags #{{}} :title "Call the plumber"}})"#
+            ),
         ]
     );
     assert_eq!(
@@ -258,6 +266,7 @@ async fn click(notebook: &mut Notebook, select: &str) -> Result<()> {
     let command = page.html.fired(&Fired {
         binding: event.binding,
         data: Vec::new(),
+        command: None,
     })?;
     let (_, said) = notebook.submit(&command.text()?).await?;
     assert!(said.is_empty(), "{said:?}");
@@ -474,14 +483,14 @@ async fn it_leaves_out_an_element_whose_optional_variable_has_no_value() -> Resu
                (concept :todo/due-page :the app.todo/due-page :as {{:html any}})
                (view/html (?todo :todo/due-page ?view)
                  (?todo :todo/title ?title :todo/due (option ?due))
-                 (?view = [:article [:h1 ?title] [:p "Due " ?due]]))
+                 (?view = [:article [:h1 ?title] (option [:p "Due " ?due])]))
                (assert (site:1 :site/param {{:todo {MILK}}}))
                (assert (site:2 :site/param {{:todo {PLUMBER}}}))
                (concept :site/due-page :the app.site/due-page :as {{:html any}})
                (view/html (?site :site/due-page ?view)
                  (?site :site/param {{:todo ?todo}})
                  (?todo :todo/title ?title :todo/due (option ?due))
-                 (?view = [:article [:h1 ?title] [:p "Due " ?due]]))
+                 (?view = [:article [:h1 ?title] (option [:p "Due " ?due])]))
                (concept :todo/dated :the app.todo/dated :as {{:title text :due (option text)}})
                (assert ({MILK} :todo/dated {{:title "Buy milk" :due "monday"}}))
                (assert ({PLUMBER} :todo/dated {{:title "Call the plumber"}}))
@@ -489,7 +498,7 @@ async fn it_leaves_out_an_element_whose_optional_variable_has_no_value() -> Resu
                (view/html (?site :site/card-due-page ?view)
                  (?site :site/param {{:todo ?todo}})
                  (?todo :todo/dated {{:title ?title :due (option ?due)}})
-                 (?view = [:article [:h1 ?title] [:p "Due " ?due]]))"#
+                 (?view = [:article [:h1 ?title] (option [:p "Due " ?due])]))"#
         ))
         .await?;
     assert_eq!(
@@ -543,14 +552,14 @@ async fn it_reads_an_optional_member_through_the_concept_that_holds_it() -> Resu
                (concept :todo/card-page :the app.todo/card-page :as {{:html any}})
                (view/html (?todo :todo/card-page ?view)
                  (?todo :todo/card {{:title ?title :due (option ?due)}})
-                 (?view = [:article [:h1 ?title] [:p "Due " ?due]]))
+                 (?view = [:article [:h1 ?title] (option [:p "Due " ?due])]))
                (assert (site:1 :site/param {{:todo {MILK}}}))
                (assert (site:2 :site/param {{:todo {PLUMBER}}}))
                (concept :site/card-page :the app.site/card-page :as {{:html any}})
                (view/html (?site :site/card-page ?view)
                  (?site :site/param {{:todo ?todo}})
                  (?todo :todo/card {{:title ?title :due (option ?due)}})
-                 (?view = [:article [:h1 ?title] [:p "Due " ?due]]))"#
+                 (?view = [:article [:h1 ?title] (option [:p "Due " ?due])]))"#
         ))
         .await?;
     assert_eq!(
@@ -560,14 +569,18 @@ async fn it_reads_an_optional_member_through_the_concept_that_holds_it() -> Resu
         )
         .await?,
         [
-            format!(r#"({MILK} :todo/card {{:title "Buy milk" :due "monday"}})"#),
-            format!(r#"({PLUMBER} :todo/card {{:title "Call the plumber"}})"#),
+            format!(
+                r#"({MILK} :todo/card {{:due "monday" :status :todo :tags #{{}} :title "Buy milk"}})"#
+            ),
+            format!(
+                r#"({PLUMBER} :todo/card {{:status :todo :tags #{{}} :title "Call the plumber"}})"#
+            ),
         ]
     );
     assert_eq!(
         rows(&mut notebook, "(select (?t :todo/brief ?b))").await?,
         [
-            format!(r#"({MILK} :todo/brief {{:title "Buy milk" :due "monday"}})"#),
+            format!(r#"({MILK} :todo/brief {{:due "monday" :title "Buy milk"}})"#),
             format!(r#"({PLUMBER} :todo/brief {{:title "Call the plumber"}})"#),
         ]
     );

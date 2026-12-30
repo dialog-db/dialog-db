@@ -4,8 +4,9 @@
 //!
 //! A template makes only the elements of one flat table, `ELEMENTS`: the
 //! HTML elements of sections and text, lists, tables, forms and media,
-//! and custom elements, which the page defines. Every other element is
-//! refused, SVG and MathML among them. Of the attributes, it refuses the
+//! and custom elements, which the page defines. `[:svg …]` and what is in
+//! it is a drawing's, under a list of its own ([`svg`]). Every other element
+//! is refused, MathML's among them. Of the attributes, it refuses the
 //! shapes known to let a row's values reach script: a name or local name
 //! `on…` that is no `on/` event, `xml/base`, `srcdoc`, a `style` a value
 //! writes, and an attribute that takes a URL (`URLS`) unless fixed text
@@ -26,18 +27,24 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use dialog_notation::view::policy::{Policies, Policy, UI};
-use dialog_notation::view::{Attribute, Piece, attribute};
+use dialog_notation::view::{Attribute, Namespace, Piece, attribute};
 use dialog_notation::{Error, Syntax};
+
+pub(crate) mod svg;
 
 /// The HTML renderer's policy, for the `ui` display.
 ///
 /// It takes a hyphenated attribute that is not `data-…`, `aria-…` or
 /// HTML's own only on the custom element the page lists it for
-/// ([`Html::listing`]). The default lists none.
+/// ([`Html::listing`]), or on one that is not the page's, where it says
+/// which are ([`Html::owning`]). The default lists none and says nothing.
 #[derive(Clone, Debug, Default)]
 pub struct Html {
     /// The hyphenated attributes each custom element takes.
     listed: BTreeMap<String, BTreeSet<String>>,
+    /// How the names of the page's own custom elements begin, beside those
+    /// listed, where it says so.
+    owned: Option<BTreeSet<String>>,
 }
 
 impl Html {
@@ -97,11 +104,7 @@ impl Html {
                      as any element's is",
                 ));
             }
-            if name
-                .split('-')
-                .next()
-                .is_some_and(|first| LIBRARIES.contains(&first))
-            {
+            if directive(name) {
                 return Err(refused(
                     "a script library reads a name that starts so as code, on any element",
                 ));
@@ -111,11 +114,65 @@ impl Html {
         Ok(self)
     }
 
-    /// Whether the page lists the attribute `name` for the element `tag`.
+    /// This policy, for a page that shows elements other people define too.
+    /// Its own custom elements are those listed ([`Html::listing`], with no
+    /// attributes where they take none) and those whose name begins with
+    /// one of `prefixes`, `tonk-`: they take the hyphenated attributes
+    /// listed and no other. Every other custom element takes any, except the
+    /// names no list opens, so that `:start-at` of somebody's `my-card` needs
+    /// nobody's list.
+    ///
+    /// ```no_run
+    /// # fn main() -> Result<(), dialog_notation::Error> {
+    /// use dialog_html::Html;
+    ///
+    /// let html = Html::default()
+    ///     .owning(["tonk-", "wa-"])?
+    ///     .listing("wa-copy-button", ["copy-label"])?
+    ///     .listing("blob-media", ["content-type"])?
+    ///     .listing("prose-editor", [])?;
+    /// # let _ = html;
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
+    /// An element the page defines and does not name here is taken for
+    /// somebody else's. A value written into another's attribute is text, as
+    /// it is in one with no hyphen: what the element does with it is its
+    /// author's to answer for.
+    ///
+    /// Refused as `Error::Refused`: a prefix that is not lowercase letters,
+    /// digits and hyphens, starting with a letter and ending with a `-`.
+    pub fn owning<'a>(
+        mut self,
+        prefixes: impl IntoIterator<Item = &'a str>,
+    ) -> Result<Self, Error> {
+        let owned = self.owned.get_or_insert_default();
+        for prefix in prefixes {
+            if !prefix.ends_with('-') || !custom(prefix) {
+                return Err(Error::Refused(format!(
+                    "{prefix} begins no custom element's name as a page's own: write it with its \
+                     hyphen, `tonk-`"
+                )));
+            }
+            owned.insert(prefix.to_string());
+        }
+        Ok(self)
+    }
+
+    /// Whether the hyphenated attribute `name` is taken on the element `tag`:
+    /// the page lists it there, or the element is somebody else's and no
+    /// script library reads a name that starts so.
     fn lists(&self, tag: &str, name: &str) -> bool {
-        self.listed
-            .get(&tag.trim().to_ascii_lowercase())
-            .is_some_and(|names| names.contains(name))
+        let tag = tag.trim().to_ascii_lowercase();
+        if let Some(names) = self.listed.get(&tag) {
+            return names.contains(name);
+        }
+        self.owned.as_ref().is_some_and(|owned| {
+            custom(&tag)
+                && !owned.iter().any(|prefix| tag.starts_with(prefix.as_str()))
+                && !directive(name)
+        })
     }
 }
 
@@ -124,8 +181,22 @@ impl Html {
 /// `ng-click`. No list opens them.
 const LIBRARIES: [&str; 4] = ["x", "hx", "v", "ng"];
 
+/// Whether `name` starts as the directives of [`LIBRARIES`] do.
+fn directive(name: &str) -> bool {
+    let first = name.split('-').next().unwrap_or_default();
+    LIBRARIES.contains(&first)
+}
+
 impl Policy for Html {
-    fn element(&self, tag: &str, tree: &Syntax) -> Result<(), Error> {
+    /// A view makes HTML's elements and SVG's, each by its own list.
+    fn namespace(&self, _: &str, _: Namespace, _: &Syntax) -> Result<(), Error> {
+        Ok(())
+    }
+
+    fn element(&self, tag: &str, namespace: Namespace, tree: &Syntax) -> Result<(), Error> {
+        if namespace == Namespace::Svg {
+            return svg::element(tag, tree);
+        }
         if made(tag) {
             if void(tag) && holds(tree) {
                 return Err(Error::Refused(format!(
@@ -137,7 +208,8 @@ impl Policy for Html {
         }
         let said = format!(
             "{tree}: [:{tag} …] is no element a view makes: a view makes the HTML \
-             elements of text, lists, tables, forms and media, and custom elements"
+             elements of text, lists, tables, forms and media, custom elements, and \
+             drawings, `[:svg …]`"
         );
         // Only an element that runs or loads what it holds, or moves
         // what every URL is read against, is a way to script.
@@ -160,7 +232,16 @@ impl Policy for Html {
         Err(Error::Refused(said))
     }
 
-    fn attribute(&self, tag: &str, name: &str, value: &Attribute) -> Result<(), Error> {
+    fn attribute(
+        &self,
+        tag: &str,
+        namespace: Namespace,
+        name: &str,
+        value: &Attribute,
+    ) -> Result<(), Error> {
+        if namespace == Namespace::Svg {
+            return svg::attribute(tag, name, value);
+        }
         safe(tag, name, value, self.lists(tag, name))
     }
 }
@@ -169,9 +250,9 @@ impl Policy for Html {
 /// tables, forms and media. Nothing that runs, loads or embeds what it
 /// names (`script`, `iframe`, `object`, `embed`, `frame`), nothing that
 /// changes how the page around it is read (`style`, `link`, `meta`,
-/// `base`, `html`, `head`, `body`), no `template`, and no SVG or MathML,
-/// whose animation elements set any attribute of another: every element
-/// not here is refused.
+/// `base`, `html`, `head`, `body`), no `template`, and no MathML: every
+/// element not here is refused. `[:svg …]` starts a drawing, whose elements
+/// are [`svg`]'s.
 const ELEMENTS: [&str; 94] = [
     // sections and grouping
     "div",
@@ -505,6 +586,8 @@ fn shaped(name: &str) -> Result<(), &'static str> {
 /// end escapes. A name the page `listed` for the element needs no other
 /// leave for its hyphen.
 fn safe(tag: &str, name: &str, attribute: &Attribute, listed: bool) -> Result<(), Error> {
+    // What may be left out is as safe as what is drawn where it is not.
+    let attribute = attribute.shown();
     let refuse = |why: &str| Err(Error::Unsafe(format!("[:{tag} {{:{name} …}}]: {why}")));
     let written = |attribute: &Attribute| match attribute {
         Attribute::Variable(_) => true,
@@ -548,6 +631,7 @@ fn safe(tag: &str, name: &str, attribute: &Attribute, listed: bool) -> Result<()
             },
             Attribute::Variable(_) | Attribute::Value(_) => false,
             Attribute::Present => true,
+            Attribute::Option(..) => false,
         };
         if !safe {
             return refuse(
@@ -563,7 +647,8 @@ fn safe(tag: &str, name: &str, attribute: &Attribute, listed: bool) -> Result<()
 /// analyzer that checks views a page draws is given:
 /// `Analyzer::new()?.with_policies(dialog_html::policies())`. A page whose
 /// custom elements take hyphenated attributes gives its own list,
-/// [`Html::listing`].
+/// [`Html::listing`], and one that shows other people's elements says which
+/// are its own, [`Html::owning`].
 pub fn policies() -> Policies {
     Policies::new().with(UI, Html::default())
 }
@@ -600,19 +685,18 @@ mod tests {
     }
 
     /// An HTML element written with `:xmlns` naming SVG's namespace would
-    /// be made as an SVG element, which no HTML view makes: refused, as
-    /// `[:svg …]` itself is. `:xmlns` is no way past the elements a view
-    /// makes.
+    /// be made as an SVG element, and is held to SVG's list: `:xmlns` is no way
+    /// past the elements a view makes.
     #[test]
     fn it_refuses_an_element_an_xmlns_would_make_in_svgs_namespace() {
         let svg = dialog_notation::view::SVG_NAMESPACE;
         for text in [
-            format!("[:a {{:xmlns \"{svg}\" :href \"/x\"}} [:span \"t\"]]"),
+            format!("[:p {{:xmlns \"{svg}\"}} [:span \"t\"]]"),
             format!("[:div {{:xmlns \"{svg}\"}} [:br]]"),
         ] {
             let refused = read(&text);
             assert!(
-                matches!(&refused, Err(Error::Refused(said)) if said.contains("SVG's namespace")),
+                matches!(&refused, Err(Error::Refused(said)) if said.contains("no element of SVG")),
                 "{text}: {refused:?}"
             );
         }
@@ -626,10 +710,10 @@ mod tests {
     /// An element a view does not make is refused saying so; only one
     /// that runs or loads what it holds, or changes what every URL is read
     /// against, is refused as a way for a row's values to reach script.
-    /// SVG and MathML are not made (gaps row 40).
+    /// MathML is not made (gaps row 40).
     #[test]
     fn it_says_why_an_element_is_not_made() {
-        for tag in ["svg", "math", "marquee", "blink"] {
+        for tag in ["math", "marquee", "blink"] {
             let refused = read(&format!("[:{tag}]"));
             assert!(
                 matches!(&refused, Err(Error::Refused(said))
@@ -812,6 +896,66 @@ mod tests {
         }
     }
 
+    /// Where the page says which elements are its own, any other custom
+    /// element takes a hyphenated attribute that nobody lists. The page's own
+    /// take what is listed alone, one with no list and one named by its
+    /// prefix among them, and so does an HTML element.
+    #[test]
+    fn it_takes_any_hyphenated_attribute_on_an_element_that_is_not_the_pages() -> Result<(), Error>
+    {
+        let html = Html::default()
+            .owning(["tonk-", "wa-"])?
+            .listing("wa-copy-button", ["copy-label"])?
+            .listing("prose-editor", [])?;
+        let owned = Policies::new().with(UI, html);
+        let read = |text: &str| template(&dialog_notation::parse(text)?.remove(0), UI, &owned);
+        for text in [
+            "[:my-card {:start-at ?v}]",
+            "[:div [:my-card {:start-at \"one\" :end-at [\"two \" ?v]}]]",
+            "[:wa-copy-button {:copy-label ?v}]",
+            "[:tonkish-card {:start-at ?v}]",
+        ] {
+            assert!(read(text).is_ok(), "{text}: {:?}", read(text));
+        }
+        for text in [
+            "[:tonk-forgotten {:start-at ?v}]",
+            "[:wa-button {:copy-label ?v}]",
+            "[:wa-copy-button {:start-at ?v}]",
+            "[:prose-editor {:auto-focus ?v}]",
+            "[:div {:start-at ?v}]",
+            "[:my-card {:x-init ?v}]",
+            "[:my-card {:hx-get ?v}]",
+            "[:my-card {:v-html ?v}]",
+            "[:my-card {:ng-click ?v}]",
+            "[:my-card {:on-click ?v}]",
+            "[:my-card {:up-on-loaded ?v}]",
+            "[:my-card {:onclick \"go()\"}]",
+            "[:my-card {:href ?v}]",
+            "[:my-card {:style ?v}]",
+            "[:my-card {:srcdoc ?v}]",
+        ] {
+            let refused = read(text);
+            assert!(
+                matches!(refused, Err(Error::Unsafe(_))),
+                "{text}: {refused:?}"
+            );
+        }
+        Ok(())
+    }
+
+    /// A prefix is written with its hyphen and as a custom element's name
+    /// begins, so that `tonk` does not take `tonkish-card` for the page's.
+    #[test]
+    fn it_refuses_a_prefix_that_begins_no_custom_elements_name() {
+        for prefix in ["", "-", "tonk", "Tonk-", "tonk*-", "1-"] {
+            let refused = Html::default().owning([prefix]);
+            assert!(
+                matches!(refused, Err(Error::Refused(_))),
+                "{prefix}: {refused:?}"
+            );
+        }
+    }
+
     /// What no page may list is refused at the list: a handler's name, a
     /// name script libraries read as code, one of no attribute's shape,
     /// and any name for an element that is not custom.
@@ -948,7 +1092,7 @@ mod tests {
     }
 
     /// What the third review got past the denylist: an element outside
-    /// the table of HTML elements a view may make (svg, math, every
+    /// the table of HTML elements a view may make (math, every
     /// animation element, anything unlisted), a namespaced attribute
     /// written with `/`, `xml/base`, and the URL attributes of older
     /// HTML. One case each.
@@ -956,12 +1100,12 @@ mod tests {
     fn it_refuses_what_got_past_the_list_of_elements() {
         for (text, part) in [
             (
-                "[:svg [:a [:set {:attributeName \"href\" :to ?url}]]]",
-                "svg",
+                "[:svg [:g [:set {:attributeName \"href\" :to ?url}]]]",
+                "set",
             ),
             (
                 "[:svg [:animate {:attributeName \"href\" :values ?url}]]",
-                "svg",
+                "animate",
             ),
             ("[:div [:set {:attributeName \"href\" :to ?url}]]", "set"),
             (

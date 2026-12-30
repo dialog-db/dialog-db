@@ -80,21 +80,24 @@ fn it_refuses_a_root_showing_a_formula_over_an_undetermined_input() -> Result<()
     Ok(())
 }
 
-/// In a repeat, the same sum is told apart by the score it sums: one row
-/// a score, never one row for all of them.
+/// In a repeat, a row that shows the same sum is told apart by the sum, so two
+/// scores of one sum are one row; a row that shows its score too is one of the
+/// score, which determines the sum.
 #[dialog_common::test]
-fn it_tells_rows_apart_by_the_input_of_a_formula_they_show() -> Result<()> {
-    let shaped = shaped(
-        &format!(
-            "{SCORES}
-(rule (deduce (?b :board/view {{:name ?n :sums [... (distinct {{:sum ?s}})]}}))
+fn it_tells_rows_apart_by_the_answer_of_a_formula_they_show() -> Result<()> {
+    for (row, told) in [("{:sum ?s}", "s"), ("{:sum ?s :of ?x}", "x")] {
+        let shaped = shaped(
+            &format!(
+                "{SCORES}
+(rule (deduce (?b :board/view {{:name ?n :sums [... (distinct {row})]}}))
   (?b :board/name ?n)
   (?b :board/score* ?x)
   ({{:of ?x :with 1}} math-sum ?s))"
-        ),
-        "board/view",
-    )?;
-    assert_eq!(shaped.parts[1].identity, ["x"]);
+            ),
+            "board/view",
+        )?;
+        assert_eq!(shaped.parts[1].identity, [told], "{row}");
+    }
     Ok(())
 }
 
@@ -181,7 +184,7 @@ fn it_refuses_a_root_showing_a_read_of_a_blank_subject() -> Result<()> {
     Ok(())
 }
 
-/// An equality determines one side from the other: a todo shown by a
+/// An equality determines one side from the other: a todo shown beside a
 /// copy of its title is told apart by the todo, so a rename is a `set`.
 #[dialog_common::test]
 fn it_determines_one_side_of_an_equality_from_the_other() -> Result<()> {
@@ -190,7 +193,7 @@ fn it_determines_one_side_of_an_equality_from_the_other() -> Result<()> {
 (concept :list/todo :the app.list/todo :as entity)
 (concept :list/name :the app.list/name :as text)
 (concept :list/view :the app.list/view :as any)
-(rule (deduce (?l :list/view {:titles [... (distinct {:title ?b})]}))
+(rule (deduce (?l :list/view {:titles [... (distinct {:title ?b :todo ?t})]}))
   (?l :list/name _)
   (?l :list/todo* ?t)
   (?t :todo/title ?a)
@@ -283,13 +286,9 @@ async fn folded(notebook: &Notebook) -> Result<String> {
         &analyzer,
         &format!("{LISTED}\n(select (list:1 :list/view ?v))"),
     );
-    let subscription: Subscription = checked
-        .steps()
-        .iter()
-        .find_map(|step| match step {
-            Step::Subscribed(subscription) => Some((**subscription).clone()),
-            _ => None,
-        })
+    let subscription: Subscription = Subscription::edits(&analyzer, &checked)?
+        .into_iter()
+        .next()
         .context("a subscription")?;
     let mut leveled = Live::new(notebook.branch.clone()).watch(&subscription)?;
     let mut mount = Mount::new(leveled.chains().to_vec())?;
@@ -380,13 +379,9 @@ impl Keyed {
                  (select (list:1 :list/keys ?v))"
             ),
         );
-        let subscription: Subscription = checked
-            .steps()
-            .iter()
-            .find_map(|step| match step {
-                Step::Subscribed(subscription) => Some((**subscription).clone()),
-                _ => None,
-            })
+        let subscription: Subscription = Subscription::edits(&analyzer, &checked)?
+            .into_iter()
+            .next()
             .with_context(|| format!("{view}: {:?}", checked.refusals().collect::<Vec<_>>()))?;
         let leveled = Live::new(notebook.branch.clone()).watch(&subscription)?;
         let mut keyed = Self {

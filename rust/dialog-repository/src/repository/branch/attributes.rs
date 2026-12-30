@@ -36,7 +36,7 @@ use futures_util::TryStreamExt as _;
 use super::session::{Erased, select_from_source};
 use super::transaction::{Line, Transaction};
 use crate::repository::source::Source;
-use crate::{Branch, CommitError};
+use crate::{Branch, CommitError, FactsRead};
 
 /// What a branch declares of some attributes: each attribute its
 /// declarations decode to, and each declaration set aside.
@@ -358,6 +358,12 @@ enum Pending {
     /// it holds of another identifier, and hold it revoked: the entity
     /// then holds exactly its own revocation.
     Revoke(Declaration),
+    /// Hold this revocation, read from a file, as it stands, beside whatever
+    /// was asked of its entity before.
+    Hold(Fact),
+    /// Hold each fact of this declaration, read from a file, the same way: it
+    /// takes out nothing held, a revocation neither.
+    HoldDeclared(Declaration),
 }
 
 /// What a transaction asks of the attributes under one identifier, as
@@ -372,12 +378,27 @@ pub(crate) struct Asked {
     pub(crate) withdraws: bool,
 }
 
+/// Each fact `declaration` is stored as.
+pub(super) fn stored(declaration: &Declaration) -> impl Iterator<Item = Fact> {
+    let described = declaration
+        .description()
+        .map(|is| (description_attr(), is.clone()));
+    let said = declaration.facts().iter().cloned().chain(described);
+    said.map(|(the, is)| Fact {
+        the,
+        of: declaration.entity().clone(),
+        is,
+    })
+}
+
 impl Pending {
     fn entity(&self) -> &Entity {
         match self {
             Pending::Declare(declaration)
             | Pending::Revoke(declaration)
-            | Pending::Withdraw(declaration) => declaration.entity(),
+            | Pending::Withdraw(declaration)
+            | Pending::HoldDeclared(declaration) => declaration.entity(),
+            Pending::Hold(fact) => &fact.of,
         }
     }
 }
@@ -403,6 +424,10 @@ impl Declarations {
     pub(crate) fn revoked(&self) -> impl Iterator<Item = &str> {
         self.0.iter().filter_map(|pending| match pending {
             Pending::Revoke(declaration) => Some(declaration.identifier()),
+            Pending::Hold(Fact {
+                is: Value::String(identifier),
+                ..
+            }) => Some(identifier),
             _ => None,
         })
     }
@@ -413,7 +438,9 @@ impl Declarations {
         let mut asked = Asked::default();
         for pending in &self.0 {
             match pending {
-                Pending::Declare(declaration) if declaration.identifier() == identifier => {
+                Pending::Declare(declaration) | Pending::HoldDeclared(declaration)
+                    if declaration.identifier() == identifier =>
+                {
                     asked.declares = true;
                 }
                 Pending::Revoke(declaration) if declaration.identifier() == identifier => {
@@ -422,6 +449,9 @@ impl Declarations {
                 Pending::Withdraw(declaration) if declaration.identifier() == identifier => {
                     asked.withdraws = true;
                 }
+                Pending::Hold(fact) if matches!(&fact.is, Value::String(of) if of == identifier) => {
+                    asked.revokes = true;
+                }
                 _ => {}
             }
         }
@@ -429,9 +459,22 @@ impl Declarations {
     }
 
     /// Ask `pending` of its entity, replacing what was asked of it before:
-    /// of a declare and an undeclare of one attribute, the later wins.
+    /// of a declare and an undeclare of one attribute, the later wins. What an
+    /// import before it staged of that attribute goes too, and with it each
+    /// revocation of its identifier that `pending` would lift from the branch.
     fn ask(&mut self, pending: Pending) {
         let asked = &mut self.0;
+        let lifts = match &pending {
+            Pending::Declare(declaration) | Pending::Withdraw(declaration) => {
+                Some(Value::String(declaration.identifier().to_owned()))
+            }
+            _ => None,
+        };
+        asked.retain(|held| match held {
+            Pending::Hold(fact) => fact.of != *pending.entity() && lifts.as_ref() != Some(&fact.is),
+            Pending::HoldDeclared(declared) => declared.entity() != pending.entity(),
+            _ => true,
+        });
         match asked
             .iter_mut()
             .find(|held| held.entity() == pending.entity())
@@ -439,6 +482,14 @@ impl Declarations {
             Some(held) => *held = pending,
             None => asked.push(pending),
         }
+    }
+
+    /// Ask what a file holds, beside what was asked before: each attribute it
+    /// declares, and each revocation as it stands there.
+    pub(crate) fn take(&mut self, declared: Vec<Declaration>, revoked: Vec<Fact>) {
+        self.0
+            .extend(declared.into_iter().map(Pending::HoldDeclared));
+        self.0.extend(revoked.into_iter().map(Pending::Hold));
     }
 
     /// What the commit writes of these declarations over `source`, the
@@ -454,7 +505,7 @@ impl Declarations {
     pub(crate) async fn instructions(
         self,
         source: &Source,
-        env: &Erased,
+        env: &Erased<'_>,
     ) -> Result<Vec<Instruction>, CommitError> {
         let mut changes = Changes::new();
         let description = description_attr();
@@ -504,6 +555,18 @@ impl Declarations {
                     })
                     .collect();
             match pending {
+                Pending::Hold(fact) => {
+                    if !held.contains(&fact) {
+                        changes.associate(fact.the, fact.of, fact.is, Cardinality::Many);
+                    }
+                }
+                Pending::HoldDeclared(declaration) => {
+                    for fact in stored(&declaration) {
+                        if !held.contains(&fact) {
+                            changes.associate(fact.the, fact.of, fact.is, Cardinality::Many);
+                        }
+                    }
+                }
                 Pending::Withdraw(_) => {
                     for fact in held {
                         changes.dissociate(fact.the, fact.of, fact.is);
@@ -686,5 +749,43 @@ impl<L: Line> Transaction<L> {
             .declarations_mut()
             .ask(Pending::Revoke(declaration));
         Ok(self)
+    }
+
+    /// Stage what a file holds, as [`Import::read`](crate::Import::read) judged
+    /// it: its facts, rules and other definitions, in one commit with the
+    /// transaction's other writes. What the file holds that stays out is in
+    /// [`FactsRead::left_out`], for the caller to look at before it stages.
+    ///
+    /// **It goes in beside what the branch holds and takes nothing out**, as
+    /// where the file is imported by itself
+    /// ([`Import::perform`](crate::Import::perform)). So it leaves what a commit
+    /// of the text it was made from would only where the branch holds nothing
+    /// that the file speaks of. Where a person has set a title and the file has
+    /// another, both are stored and a read of one title gives the newer, the
+    /// file's. An attribute they revoked and the file declares is both, and so in
+    /// force again: effects fired on it run. Nothing tells the caller, who has to
+    /// know what the branch holds.
+    ///
+    /// **A file made by another revision of Dialog-DB goes in quietly.** Its
+    /// rules may have another name or body than the same text gives here, and
+    /// each is still a rule this release reads, so neither this nor
+    /// [`FactsRead::missing`] can tell. An application that ships such a file
+    /// makes it with the revision it ships, and has a test compare it with
+    /// what the text gives.
+    ///
+    /// What the transaction asks of an attribute after this
+    /// ([`declare`](Self::declare), [`undeclare`](Self::undeclare),
+    /// [`revoke`](Self::revoke)) wins over the file.
+    pub fn import(mut self, read: FactsRead) -> Self {
+        let FactsRead {
+            facts,
+            declared,
+            revoked,
+            left_out: _,
+        } = read;
+        if !declared.is_empty() || !revoked.is_empty() {
+            self.changes.declarations_mut().take(declared, revoked);
+        }
+        self.assert(facts)
     }
 }

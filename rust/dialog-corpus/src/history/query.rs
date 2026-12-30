@@ -3,6 +3,7 @@ use dialog_capability::Subject;
 use dialog_effects::archive::prelude::ArchiveScope;
 use std::ops::Bound;
 use std::str::FromStr;
+use std::sync::Arc;
 
 use crate::Blake3Hash;
 use dialog_common::Blake3Hash as NodeHash;
@@ -48,6 +49,11 @@ impl From<&Version> for HistorySelector {
     }
 }
 
+/// Verified revision records, by version (see
+/// [`TreeHistory::with_record_cache`]). Shared, not copied: a cache takes the
+/// room for its entries at once, and a record is large.
+pub type RecordCache = dialog_search_tree::Cache<Version, Arc<RevisionRecord>>;
+
 /// Read access to the history region of a corpus.
 ///
 /// History records live in the same search tree as the index entries (under
@@ -72,7 +78,7 @@ where
     /// read, the decode, and the signature verification. Share one
     /// cache across readers with
     /// [`with_record_cache`](TreeHistory::with_record_cache).
-    records: dialog_search_tree::Cache<Version, RevisionRecord>,
+    records: RecordCache,
     /// Cached spilled value blocks, so a claim on a value that spilled
     /// out of its key reads its archive block once across lookups.
     spill: SpillCache,
@@ -155,10 +161,7 @@ where
     }
 
     /// Attach a shared verified-record memo (see the `records` field).
-    pub fn with_record_cache(
-        mut self,
-        records: dialog_search_tree::Cache<Version, RevisionRecord>,
-    ) -> Self {
+    pub fn with_record_cache(mut self, records: RecordCache) -> Self {
         self.records = records;
         self
     }
@@ -203,7 +206,7 @@ where
     ///
     /// A claim's value that spilled out of its key is its own block, and
     /// over a hydrating store that block is a round trip: a device that
-    /// has just joined an account holds none of its history locally (the
+    /// has just joined a persona holds none of its history locally (the
     /// operational download leaves that region by reference), so reading
     /// one revision's claims one record at a time cost one round trip per
     /// record, strictly in sequence. The walk runs in two stages instead:
@@ -313,7 +316,7 @@ where
             .get_or_fetch::<_, DialogCorpusError>(version, async |_| Ok(None))
             .await?
         {
-            return Ok(Some(record));
+            return Ok(Some(Arc::unwrap_or_clone(record)));
         }
 
         // A record minted a moment ago rides a buffer on the route to its
@@ -323,7 +326,7 @@ where
         // the record of this version, since two valid records cannot share
         // one, so the leaf need not be read.
         if let Some(record) = self.buffered_record(version).await? {
-            self.records.insert(*version, record.clone());
+            self.records.insert(*version, Arc::new(record.clone()));
             return Ok(Some(record));
         }
 
@@ -355,17 +358,17 @@ where
         // plant a second, garbage-signed record at a genuine slot (same
         // lineage/issuer/parents derive the same version), and one bad
         // candidate must not veto the good one. Only when no candidate
-        // verifies does the first failure surface.
+        // verifies does a failure surface: that one is another release's,
+        // where one is, and the first otherwise.
         let mut failure = None;
         for fact in candidates {
             if let Value::Record(bytes) = &fact.is {
-                let verified = RevisionRecord::try_from_bytes(bytes)
-                    .and_then(|record| record.verify(version).map(|()| record));
-                match verified {
+                match RevisionRecord::read(bytes, version) {
                     Ok(record) => {
-                        self.records.insert(*version, record.clone());
+                        self.records.insert(*version, Arc::new(record.clone()));
                         return Ok(Some(record));
                     }
+                    Err(error @ DialogCorpusError::OtherRelease(_)) => failure = Some(error),
                     Err(error) => failure = failure.or(Some(error)),
                 }
             }

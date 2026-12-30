@@ -1,10 +1,10 @@
 use dialog_capability::{Fork, Provider, Subject};
 use dialog_common::Blake3Hash as NodeHash;
 use dialog_common::{Buffer, ConditionalSync, Holds};
-use dialog_corpus::Entity;
 use dialog_corpus::history::Version;
 use dialog_corpus::tree::CorpusNode;
 use dialog_corpus::{Datum, Key as CorpusKey, ShipmentRef, State, shipment_ref, shipment_refs};
+use dialog_corpus::{DialogCorpusError, Entity};
 use dialog_effects::MethodExt as _;
 use dialog_effects::archive::Load as ArchiveLoad;
 use dialog_effects::archive::prelude::ArchiveExt as _;
@@ -24,16 +24,18 @@ use futures_util::future::ready;
 use futures_util::{Stream, StreamExt as _, TryStreamExt as _, stream};
 use parking_lot::Mutex;
 use std::collections::HashSet;
+use std::fmt::Display;
 use std::iter::once;
 use std::ops::RangeInclusive;
 
 use super::context::{full_context, head_observes, rival};
 use super::resolve::resolve;
-use super::upstream::Target;
+use super::twin::{Verdict, signed_in};
+use super::upstream::{Damage, Target};
 use crate::RemoteFallback;
 use crate::ResolveEnv;
 use crate::repository::archive::{Served, erased, fill_import};
-use crate::repository::remote::Step;
+use crate::repository::remote::{Examined, Step};
 use crate::stack::durable::{pointer_claim, pointer_claims, unreadable_content};
 use crate::{
     Branch, ConnectedReplica, Index, PublishError, PublishRemoteBranchError, PushError,
@@ -41,6 +43,7 @@ use crate::{
     UpstreamBranch,
 };
 use futures_util::future::join_all;
+use tracing::warn;
 
 /// Command struct for pushing local changes to an upstream branch.
 ///
@@ -50,6 +53,8 @@ pub struct Push<'a> {
     branch: &'a Branch,
     to: Option<Upstream>,
     confirm_upstream: bool,
+    /// Whether to replace a damaged head whose content was never held here.
+    replacing: bool,
     /// Whether the push carries the trees its head newly points durable
     /// layers at. Always, outside a test of a peer that does not.
     carrying: bool,
@@ -63,6 +68,7 @@ impl<'a> Push<'a> {
             branch,
             to: None,
             confirm_upstream: true,
+            replacing: false,
             carrying: true,
             served: None,
         }
@@ -119,6 +125,21 @@ impl<'a> Push<'a> {
         self
     }
 
+    /// Replace a damaged head of an upstream this branch never synced with.
+    ///
+    /// Such a push is refused with [`PushError::DamagedHead`] otherwise. What
+    /// the damaged head led to stays at the upstream, but once it is replaced
+    /// nothing there leads to it: unless some replica holds it and syncs, it is
+    /// lost. So this is for a person to choose, who knows that nobody holds
+    /// it, and not for a program to set by itself.
+    ///
+    /// A head this release cannot read because a later release wrote it is no
+    /// damaged one, and is not replaced with this either.
+    pub fn replacing_damaged_head(mut self) -> Self {
+        self.replacing = true;
+        self
+    }
+
     /// Push to the given branch alone, instead of every upstream.
     ///
     /// Accepts either a `&Branch` or a `&ConnectedBranch` — the same inputs as
@@ -151,9 +172,16 @@ impl Push<'_> {
     ///
     /// - `Ok(Some(revision))` — pushed; upstream now at `revision`.
     /// - `Ok(None)` — nothing to push (branch has no local revision).
+    /// - `Err(PushError::DamagedHead)`: the upstream's head is damaged, and
+    ///   this branch never synced with a sound one of it.
     /// - `Err(PushError::NonFastForward)` — upstream has moved since
     ///   the last sync, or our head does not hold the upstream's (a reset
     ///   moved it behind); pull to integrate before pushing again.
+    ///
+    /// - `Err(PushError::NeedsMigration)`: the branch holds what an earlier
+    ///   release wrote and has yet to be migrated, as a commit on it is refused
+    ///   for. A head this release pushes holds no rule of an earlier one, which
+    ///   is what a pull of it goes by. Nothing is sent, and no upstream asked.
     ///
     /// For remote upstream, bytes land on the remote in reference order
     /// — blob bytes and spilled values, then by-reference frontier
@@ -195,7 +223,7 @@ impl Push<'_> {
     {
         let branch = self.branch;
         let confirm = self.confirm_upstream;
-        let carrying = self.carrying;
+        let (carrying, replacing) = (self.carrying, self.replacing);
         let served = self.served;
         resolve(branch, env).await?;
 
@@ -218,7 +246,7 @@ impl Push<'_> {
                 (
                     target,
                     Box::pin(push_upstream(
-                        branch, upstream, confirm, carrying, served, env,
+                        branch, upstream, confirm, replacing, carrying, served, env,
                     ))
                     .await,
                 )
@@ -257,7 +285,7 @@ impl Push<'_> {
                 target.with_tree(tree)
             });
         Box::pin(push_upstream(
-            branch, upstream, confirm, carrying, served, env,
+            branch, upstream, confirm, replacing, carrying, served, env,
         ))
         .await
     }
@@ -296,7 +324,8 @@ fn refuse_rival(
 /// Our head holds `theirs` when its context observes `theirs`, or when
 /// `theirs` is exactly the sync base recorded with `upstream` and our head
 /// observes the head that held the base when the sync recorded it (see
-/// `Bases::held`). The second is a head kept against a rival merge: it holds
+/// `Bases::held`). Where its context alone says so, the signed record of
+/// `theirs` has to be in our tree. The second is a head kept against a rival merge: it holds
 /// the rival's data without its revision, and pushing it over the rival,
 /// which nothing has built on, drops only the rival's own record. A head a
 /// reset moved does not observe the recorded holder, so it stays refused.
@@ -349,6 +378,26 @@ async fn holds<Env: ResolveEnv>(
         Target::Local(name) => format!("branch {name}"),
         Target::Remote(entity) => format!("upstream {entity}"),
     };
+    let unconfirmed = |error: DialogCorpusError| {
+        let absent = unreadable_content(&error);
+        let error = match &serving {
+            Some(remote) => PushError::Unreachable {
+                upstream: remote.clone(),
+                reason: format!(
+                    "could not confirm that branch {}'s head holds the head of {target}: \
+                     reading what the head holds by reference from {remote} failed: \
+                     {error}",
+                    branch.name(),
+                ),
+            },
+            None => error.into(),
+        };
+        if absent {
+            Unconfirmed::Absent(error)
+        } else {
+            Unconfirmed::Failed(error)
+        }
+    };
     let observes = async |version: &Version| -> Result<bool, Unconfirmed> {
         let answer = async {
             if let Some(seen) = head_observes(
@@ -364,33 +413,26 @@ async fn holds<Env: ResolveEnv>(
                 return Ok(seen);
             }
             let history = branch.history(env);
-            let context =
-                full_context(head, &branch.contexts(), &subject, &store, &history).await?;
-            Ok::<_, dialog_corpus::DialogCorpusError>(context.observes(version))
+            let known = full_context(head, &branch.contexts(), &subject, &store, &history).await?;
+            Ok::<_, DialogCorpusError>(known.context.observes(version))
         };
-        answer.await.map_err(|error| {
-            let absent = unreadable_content(&error);
-            let error = match &serving {
-                Some(remote) => PushError::Unreachable {
-                    upstream: remote.clone(),
-                    reason: format!(
-                        "could not confirm that branch {}'s head holds the head of {target}: \
-                         reading what the head holds by reference from {remote} failed: \
-                         {error}",
-                        branch.name(),
-                    ),
-                },
-                None => error.into(),
-            };
-            if absent {
-                Unconfirmed::Absent(error)
-            } else {
-                Unconfirmed::Failed(error)
-            }
-        })
+        answer.await.map_err(unconfirmed)
     };
     if observes(&theirs.version()).await? {
-        return Ok(true);
+        // That is our head's word, and it can have taken the claim over from a
+        // peer that never held those commits. A push over them would take them
+        // from the remote (#1890). It is our own line, what the last sync with
+        // the upstream held, or what a pull checked, or its record is in our
+        // tree.
+        let version = theirs.version();
+        if version.origin == head.origin()
+            || base.is_some_and(|base| *base == theirs.tree)
+            || branch.based().checked().observes(&version)
+        {
+            return Ok(true);
+        }
+        let tree = Index::at(subject.clone(), NodeHash::from(*head.tree.hash()));
+        return signed_in(&tree, &version, store).await.map_err(unconfirmed);
     }
     let settled = base.filter(|base| **base == theirs.tree).and_then(|base| {
         branch
@@ -429,6 +471,7 @@ async fn push_upstream<Env>(
     branch: &Branch,
     upstream_state: Upstream,
     confirm_upstream: bool,
+    replacing: bool,
     carrying: bool,
     served: Option<&Served>,
     env: &Env,
@@ -455,8 +498,24 @@ where
         // PUT) and re-fetches + diffs the upstream for an empty novelty set,
         // even when no commit has landed since the last push. Short-circuit so
         // an idle branch does no push I/O.
-        if Some(&revision.tree) == base.as_ref() {
+        //
+        // Unless a pull found a damaged head there: what this branch was in
+        // sync with is gone from the upstream, and no other replica can read
+        // it until some push replaces that head.
+        let target = upstream_state.target();
+        let aside = (branch.based().aside().iter())
+            .find(|aside| aside.upstream == target)
+            .cloned();
+        let idle = Some(&revision.tree) == base.as_ref();
+        if idle && aside.is_none() {
             return Ok(Some(revision));
+        }
+
+        // Asked of this replica's own record, before any upstream is.
+        if branch.rules_await_migration(&revision, env).await? {
+            return Err(PushError::NeedsMigration {
+                branch: branch.name().to_string(),
+            });
         }
 
         match &upstream_state {
@@ -525,22 +584,80 @@ where
                 // in our last snapshot. The caller may already hold a
                 // fresh answer and say so; see [`Push::assuming_upstream`]
                 // for what that gives up.
-                if confirm_upstream {
-                    upstream.fetch().perform(env).await?;
-                }
-
+                //
                 // The trust boundary, same as pull's: this head was minted
                 // elsewhere, and every gate below (the fast-forward check,
                 // the novelty diff, the upload) acts on it. A forged or
-                // tampered head is rejected before a single byte moves.
-                if let Some(fetched) = upstream.revision() {
-                    fetched
-                        .verify()
-                        .map_err(dialog_corpus::DialogCorpusError::from)?;
-                    refuse_rival(branch, &revision, Some(&fetched))?;
+                // tampered head goes no further than here.
+                //
+                // A damaged one no release can use, so none can build on it,
+                // and it would keep every push out for good: this push
+                // replaces it, once two reads of the remote found the same
+                // bytes. What is recorded of the remote is no read of it.
+                let examined = match upstream.recorded() {
+                    known if !confirm_upstream && !matches!(known, Examined::Damaged { .. }) => {
+                        known
+                    }
+                    _ => upstream.fetch().examine_twice(env).await?,
+                };
+                // A damaged head of an upstream this branch never synced with is
+                // not replaced: what it led to is not here, and may be nowhere
+                // else, so only a person who knows that replaces it.
+                let replaceable = |reason: &dyn Display| {
+                    if base.is_some() || replacing {
+                        return Ok(());
+                    }
+                    Err(PushError::DamagedHead {
+                        branch: branch.name().to_string(),
+                        upstream: upstream_state.target(),
+                        reason: reason.to_string(),
+                    })
+                };
+                let (theirs, damaged) = match examined {
+                    Examined::Empty => (None, None),
+                    // A pull found that what this very head says it has seen
+                    // cannot be told, so none can build on it either. Its
+                    // bytes are those its writer signed, and the pull read
+                    // its tree by hash: there is nothing to read again. A
+                    // head set aside for its own bytes is another matter:
+                    // here they are sound.
+                    Examined::Sound { version, .. }
+                        if aside.as_ref().is_some_and(|aside| {
+                            aside.damage == Damage::Context
+                                && Some(&aside.version) == version.as_ref()
+                        }) =>
+                    {
+                        if let Some(aside) = &aside {
+                            replaceable(&aside.reason)?;
+                        }
+                        warn!(
+                            upstream = ?upstream_state.target(),
+                            ?version,
+                            "a push replaces a head with a malformed context"
+                        );
+                        (None, version)
+                    }
+                    Examined::Sound { revision, .. } => (Some(revision), None),
+                    Examined::Refused(error) => return Err(DialogCorpusError::from(error).into()),
+                    Examined::Damaged { version, error, .. } => {
+                        replaceable(&error)?;
+                        warn!(
+                            upstream = ?upstream_state.target(),
+                            ?version,
+                            %error,
+                            "a push replaces a damaged head"
+                        );
+                        (None, Some(version))
+                    }
+                };
+                // A sound head is there after all, or none, and this branch
+                // has nothing to send.
+                if idle && damaged.is_none() {
+                    return Ok(Some(revision));
                 }
+                refuse_rival(branch, &revision, theirs.as_ref())?;
 
-                let current = upstream.revision().map(|r| r.tree);
+                let current = theirs.as_ref().map(|head| head.tree.clone());
                 // The remote holds this very head already: a push of it
                 // landed though its answer was lost on the way back, or
                 // another replica pushed the same tree. Nothing is left to
@@ -550,12 +667,12 @@ where
                 let landed = current.as_ref() == Some(&revision.tree);
                 // The tree check first: a push it refuses reads nothing.
                 let forward = current == base
-                    && match upstream.revision() {
+                    && match &theirs {
                         Some(theirs) if !landed => {
                             match holds(
                                 branch,
                                 &revision,
-                                &theirs,
+                                theirs,
                                 &upstream_state,
                                 base.as_ref(),
                                 env,
@@ -588,7 +705,7 @@ where
                         }
                         _ => true,
                     };
-                if !landed && (current != base || !forward) {
+                if !landed && damaged.is_none() && (current != base || !forward) {
                     return Err(PushError::NonFastForward {
                         branch: branch.name().to_string(),
                         expected: base,
@@ -596,9 +713,23 @@ where
                     });
                 }
 
+                // Made again by a push that did not ask where the upstream
+                // stands, when it learns that a damaged head is there.
+                let retry = || {
+                    Box::pin(push_upstream(
+                        branch,
+                        upstream_state.clone(),
+                        true,
+                        replacing,
+                        carrying,
+                        served,
+                        env,
+                    ))
+                };
+
                 if !landed {
                     let known = Known {
-                        any: upstream.revision().is_some(),
+                        any: theirs.is_some() || damaged.is_some(),
                         served,
                     };
                     // The head's tree lands with every tree it newly
@@ -616,7 +747,12 @@ where
                     ))
                     .await?;
 
-                    match upstream.publish(revision.clone()).perform(env).await {
+                    match upstream
+                        .publish(revision.clone())
+                        .over(damaged)
+                        .perform(env)
+                        .await
+                    {
                         Ok(_) => {}
                         // The remote refused the condition without saying
                         // what it holds: S3 answers a failed conditional
@@ -649,7 +785,17 @@ where
                             current: Current::Unknown,
                             ..
                         })) => {
-                            let held = upstream.fetch().perform(env).await?;
+                            let held = match upstream.fetch().examine(env).await? {
+                                Examined::Empty => None,
+                                Examined::Sound { revision, .. } => Some(revision),
+                                Examined::Refused(error) => {
+                                    return Err(DialogCorpusError::from(error).into());
+                                }
+                                Examined::Damaged { .. } if !confirm_upstream => {
+                                    return retry().await;
+                                }
+                                Examined::Damaged { .. } => None,
+                            };
                             if held.as_ref() != Some(&revision) {
                                 return Err(PushError::NonFastForward {
                                     branch: branch.name().to_string(),
@@ -668,7 +814,22 @@ where
                         })) => {
                             let actual = match current {
                                 Current::Holds(edition) => {
-                                    let head = upstream.upstream().decode(&edition.content).await?;
+                                    let head = match Revision::read(&edition.content) {
+                                        Ok(head) => head,
+                                        Err(error) if error.is_other_release() => {
+                                            return Err(DialogCorpusError::from(error).into());
+                                        }
+                                        // The head this push assumed gave way
+                                        // to a damaged one.
+                                        Err(_) if !confirm_upstream => return retry().await,
+                                        Err(_) => {
+                                            return Err(PushError::NonFastForward {
+                                                branch: branch.name().to_string(),
+                                                expected: base,
+                                                actual: None,
+                                            });
+                                        }
+                                    };
                                     let tree = head.tree.clone();
                                     upstream
                                         .observe(RemoteEdition {
@@ -743,7 +904,7 @@ where
             .record_base::<_, PushError>(
                 target,
                 revision.tree.clone(),
-                (revision.version(), None),
+                (revision.version(), Verdict::default()),
                 revision.version(),
                 None,
                 env,
@@ -1614,7 +1775,7 @@ where
         + ConditionalSync
         + 'static,
 {
-    if target_has_spill(&digest, target, env).await? {
+    if set_aside(&digest, branch, env).await || target_has_spill(&digest, target, env).await? {
         return Ok(());
     }
     let Some(bytes) = spill_from_anywhere(&digest, local, branch, sources, env).await? else {
@@ -1624,6 +1785,23 @@ where
         });
     };
     upload_spill(&digest, &bytes, target, env).await
+}
+
+/// Whether `branch` set the value or blob `digest` aside: a pull asked every
+/// remote for it and none holds it, and it is not here since, as where a commit
+/// of this replica wrote the same. A push that refused it would leave one
+/// fact of a peer between this replica and every commit it makes beside that
+/// fact. The remote it came from names it already, and whoever pulls it from
+/// the target sets it aside as this replica did.
+async fn set_aside<Env>(digest: &NodeHash, branch: &Branch, env: &Env) -> bool
+where
+    Env: Provider<BlobRead> + ConditionalSync,
+{
+    let aside = branch.writer().held_nowhere().lacks(digest) && !branch.holds(digest, env).await;
+    if aside {
+        tracing::warn!(%digest, "pushing a fact whose value is held nowhere");
+    }
+    aside
 }
 
 /// What a push knows of what its remote holds without asking it.
@@ -1755,6 +1933,9 @@ where
         + ConditionalSync
         + 'static,
 {
+    if set_aside(&digest, branch, env).await {
+        return Ok(());
+    }
     let probe = Subject::from(target.did())
         .reader()
         .archive()

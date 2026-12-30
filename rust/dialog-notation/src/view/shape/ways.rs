@@ -16,7 +16,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::iter;
 
-use super::{Part, above, determined, entry, fixes, is_entity, names, reach, read_parts};
+use super::{
+    Part, above, determined, entry, fixes, is_entity, members_beside, names, reach, read_parts,
+};
 use crate::Syntax;
 
 /// What a part reads, and what tells its rows apart.
@@ -26,7 +28,8 @@ pub(super) struct Reads {
     /// it reads.
     pub premises: BTreeSet<usize>,
     /// The variables that are the part's: what its row shows, and what holds
-    /// a value it shows. Those the others determine are among them.
+    /// a value it shows. Those the others determine are among them. The rows
+    /// of a set are told apart by the first alone ([`super::told`]).
     pub tells: BTreeSet<String>,
 }
 
@@ -310,8 +313,9 @@ impl<'a> Ways<'a> {
     }
 
     /// What holds the value `value`: what a read that gives it names beside
-    /// it, an entry's key only the collection's, and where a formula gives
-    /// it, what the formula is given and what holds that.
+    /// it, but another member of its record ([`members_beside`]), an entry's
+    /// key only the collection's, and where a formula gives it, what the
+    /// formula is given and what holds that.
     fn holders(&self, value: &str, seen: &mut BTreeSet<String>) -> BTreeSet<String> {
         let mut held = BTreeSet::new();
         if !seen.insert(value.to_string()) {
@@ -325,7 +329,9 @@ impl<'a> Ways<'a> {
                     .filter(|(_, key)| key.iter().any(|key| key == value))
                     .map(|(under, _)| under)
                     .unwrap_or_default();
-                held.extend(beside.filter(|name| !under.contains(name)).cloned());
+                let members = members_beside(premise, value);
+                let of_it = |name: &&String| !under.contains(name) && !members.contains(*name);
+                held.extend(beside.filter(of_it).cloned());
                 continue;
             }
             // A formula: what it is given, where `value` is its answer.
@@ -982,12 +988,15 @@ impl<'a> Ways<'a> {
     /// it determines beside the value, another field of the same record.
     fn hold(&self, at: usize, value: &String) -> Vec<String> {
         let names = &self.read[at];
+        let members = members_beside(&self.premises[at], value);
         let holds = |name: &&String| {
             let rest = names
                 .iter()
                 .filter(|other| other != name && *other != value);
             let rest = rest.cloned().collect();
-            *name != value && !fixes(&self.premises[at], &rest).contains(*name)
+            *name != value
+                && !members.contains(*name)
+                && !fixes(&self.premises[at], &rest).contains(*name)
         };
         names.iter().filter(holds).cloned().collect()
     }

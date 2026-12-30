@@ -22,10 +22,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use super::divided::Divided;
 use super::error::{BuildError, Unsayable, shown};
 use super::{
     Comparison, Constraint, Deduce, Definition, Fact, Fold, Formula, Induce, Items, Kind, Layer,
-    Member, Names, Pick, Premise, Shape, Term, The, TypeWord, Write, Written, word, write,
+    Member, Names, Pick, Premise, RecordMember, Shape, Term, The, TypeWord, Write, Written, word,
+    write,
 };
 use crate::Aggregator;
 use crate::attribute::{self, Keyed, The as Read};
@@ -77,7 +79,7 @@ impl TryFrom<&DeductiveRule> for Definition {
                 (&concluded, folds.as_slice())
             }
         };
-        let mut body = Body::new(premises, writes);
+        let mut body = Body::new(premises, writes, folds)?;
         let mut when = body.members(premises)?;
         needing(rule.needs(), &when)?;
         let assert = body.writes(&mut when, &writes.assert, folds, |layer| match layer {
@@ -108,7 +110,7 @@ impl TryFrom<&InductiveRule> for Definition {
         let writes = authored
             .and_then(|authored| authored.writes.as_deref())
             .unwrap_or(rule.writes());
-        let mut body = Body::new(premises, writes);
+        let mut body = Body::new(premises, writes, &[])?;
         let mut when = body.members(premises)?;
         needing(rule.needs(), &when)?;
         // A write that names no layer lands where `:memory` does.
@@ -164,22 +166,37 @@ fn needing(needs: &[String], when: &[Member]) -> Result<(), BuildError> {
 struct Body {
     /// Every variable the rule names, and each made for it here.
     taken: BTreeSet<String>,
-    /// The types the facts that must hold give their variables.
-    given: BTreeMap<String, Kind>,
+    /// The type the facts that must hold give each of their variables, none
+    /// where two of them give it another: a type said elsewhere is then said,
+    /// whichever fact is written first.
+    given: BTreeMap<String, Option<Kind>>,
     /// The patterns the compile took out of a premise over a concept, each by
     /// the variable it put there ([`parted`]).
     parted: BTreeMap<String, Pattern>,
+    /// What stands beside the quotients for the engine alone.
+    divided: Divided,
 }
 
 impl Body {
-    fn new(premises: &[EnginePremise], writes: &Writes) -> Self {
+    fn new(
+        premises: &[EnginePremise],
+        writes: &Writes,
+        folds: &[ReduceEntry],
+    ) -> Result<Self, BuildError> {
+        let mut said = writes.variables();
+        let folded = folds.iter().flat_map(|fold| {
+            let by = fold.by.as_ref().and_then(EngineTerm::name);
+            fold.input.name().into_iter().chain(by)
+        });
+        said.extend(folded.map(String::from));
         let mut taken = rename::variables(premises);
-        taken.extend(writes.variables());
-        Body {
+        taken.extend(said.iter().cloned());
+        Ok(Body {
             taken,
             given: BTreeMap::new(),
             parted: parted(premises),
-        }
+            divided: Divided::of(premises, &said)?,
+        })
     }
 
     /// A variable nothing else in the rule names.
@@ -194,8 +211,10 @@ impl Body {
         let mut members = Vec::new();
         // The premise each member is of.
         let mut of = Vec::new();
-        for premise in premises {
-            if whole(premise).is_some_and(|(name, _)| self.parted.contains_key(name)) {
+        for (at, premise) in premises.iter().enumerate() {
+            if self.divided.leaves_out(at)
+                || whole(premise).is_some_and(|(name, _)| self.parted.contains_key(name))
+            {
                 continue;
             }
             let refused = |why| BuildError::Premise {
@@ -236,14 +255,22 @@ impl Body {
                         kind: Some(kind),
                     } = term
                     {
-                        self.given
-                            .entry(name.clone())
-                            .or_insert_with(|| kind.clone());
+                        let given = self.given.entry(name.clone());
+                        let given = given.or_insert_with(|| Some(kind.clone()));
+                        if given.as_ref() != Some(kind) {
+                            *given = None;
+                        }
                     }
                 });
             }
         }
         let mut beside = Vec::new();
+        for premise in premises {
+            beside.extend(fallback(premise).map_err(|why| BuildError::Premise {
+                premise: premise.to_string(),
+                why,
+            })?);
+        }
         for room in [true, false] {
             for (member, premise) in members.iter_mut().zip(&of) {
                 let held = match member {
@@ -287,7 +314,7 @@ impl Body {
     /// Whether a fact gives the variable of `typed` its type.
     fn gives(&self, typed: &Term) -> bool {
         matches!(typed, Term::Variable { name, kind }
-            if kind.is_some() && self.given.get(name.as_str()) == kind.as_ref())
+            if kind.is_some() && self.given.get(name.as_str()) == Some(kind))
     }
 
     /// The premises that say `types`, but of what a fact gives its type.
@@ -375,7 +402,7 @@ impl Body {
         each_term_mut(shape, &mut |term| {
             if let Term::Variable { name, kind } = term
                 && kind.is_some()
-                && self.given.get(name.as_str()) == kind.as_ref()
+                && self.given.get(name.as_str()) == Some(&*kind)
             {
                 *kind = None;
             }
@@ -436,7 +463,18 @@ impl Body {
                 ),
             },
             Proposition::Formula(query) => {
-                formula(query.name(), &query.schema(), &query.parameters())
+                let mut cells = query.parameters();
+                let read: Vec<_> = cells
+                    .iter()
+                    .filter_map(|(cell, term)| {
+                        let read = self.divided.read(term.name()?)?;
+                        Some((cell.clone(), read.clone()))
+                    })
+                    .collect();
+                for (cell, read) in read {
+                    cells.insert(cell, read);
+                }
+                formula(query.name(), &query.schema(), &cells)
             }
             Proposition::Resolver(query) => {
                 let parameters = query.parameters();
@@ -859,8 +897,27 @@ fn said(kind: Option<&EngineType>) -> Said<(Option<Kind>, bool)> {
     };
     match refined.among.as_deref() {
         Some(Among::Entities(cases)) => return Ok((Some(Kind::Cases(cases.clone())), absent)),
-        // No term is written with a shape: a plan's own.
-        Some(Among::Shapes(_)) => return Err(unsaid()),
+        Some(Among::Shapes(shapes)) => {
+            // A shape that states no record is a plan's own: no term is
+            // written with one.
+            let mut shapes = shapes.iter();
+            let (Some(record), None) = (shapes.next(), shapes.next()) else {
+                return Err(unsaid());
+            };
+            if record.stated().is_empty() {
+                return Err(unsaid());
+            }
+            let members = record.stated().iter().map(|(key, held)| {
+                let (kind, optional) = said(Some(held))?;
+                Ok(RecordMember {
+                    key: key.clone(),
+                    kind,
+                    optional,
+                })
+            });
+            let members = members.collect::<Said<Vec<_>>>()?;
+            return Ok((Some(Kind::Record(members)), absent));
+        }
         None => {}
     }
     // A sized number type is every number, seen through it.
@@ -893,6 +950,32 @@ fn value<T: Typed>(term: &EngineTerm<T>) -> Said<Shape> {
     Ok(match absent {
         true => optional(Shape::Term(held)),
         false => Shape::Term(held),
+    })
+}
+
+/// What a `coalesce` gives, with the type it is read through: a row it gives a
+/// value of another type is no match, so two rules that say another type here
+/// answer differently.
+fn given_as(is: &EngineTerm<Any>) -> Said<Shape> {
+    Ok(match value(is)? {
+        // It always gives a value.
+        Shape::Optional(held) => *held,
+        held => held,
+    })
+}
+
+/// The type the cell of a `coalesce` says its fallback is of, as the premise of
+/// it that stands beside: a row whose fallback is of another is no match, whether
+/// or not the source has a value. None under `unless`, where such a row answers
+/// alike either way.
+fn fallback(premise: &EnginePremise) -> Said<Option<Term>> {
+    let EnginePremise::Assert(Proposition::Constraint(EngineConstraint::Coalesce(held))) = premise
+    else {
+        return Ok(None);
+    };
+    Ok(match given_as(&held.fallback)? {
+        Shape::Term(typed @ Term::Variable { kind: Some(_), .. }) => Some(typed),
+        _ => None,
     })
 }
 
@@ -984,8 +1067,9 @@ fn typed_as(shape: &mut Shape, declared: Option<ValueType>) -> Said<Option<Term>
         None => None,
         // `natural32` is a natural, as `natural` says.
         Some(Kind::Type(carried)) if same_values(carried.value_type(), declared) => None,
-        // Cases narrow what a type admits, so they are what the read says.
-        Some(Kind::Cases(_)) => {
+        // Cases and a record narrow what a type admits, so they are what the
+        // read says.
+        Some(Kind::Cases(_) | Kind::Record(_)) => {
             *kind = carried;
             None
         }
@@ -1083,6 +1167,18 @@ fn given(mut cells: Vec<(Value, Shape)>) -> Shape {
     record(cells)
 }
 
+/// Whether `kind`, the type of a term in a cell of a formula, says no more
+/// than `given`, the type the formula gives the cell. A difference is given a
+/// result of any number and makes one that may be negative.
+fn says_nothing(kind: Option<EngineType>, given: Option<&EngineType>) -> bool {
+    match (&kind, given) {
+        (Some(EngineType::Primitive(kind)), Some(EngineType::Primitive(given))) => {
+            kind.union(*given) == *kind
+        }
+        _ => kind.as_ref() == given,
+    }
+}
+
 /// `(input name output)`: a formula of one input takes it bare, and one that
 /// answers in `is` gives it bare. Such a one is given every other cell, those
 /// it can do without too, as the `places` a decimal is rounded to.
@@ -1095,8 +1191,9 @@ fn formula(name: &str, schema: &Schema, parameters: &Parameters) -> Said<Vec<Pre
     for (cell, field) in cells {
         let held = parameters.pattern(cell).unwrap_or_else(blank);
         let held = match &held {
-            // The type the formula gives the cell, which it need not say.
-            Pattern::Term(term) if term.kind().as_ref() == field.content_type() => {
+            // The type the formula gives the cell, or one that has every value
+            // of it: neither says anything of it.
+            Pattern::Term(term) if says_nothing(term.kind(), field.content_type()) => {
                 Shape::Term(bare(term)?)
             }
             held => shape(held)?,
@@ -1187,7 +1284,7 @@ fn constrained(constraint: &EngineConstraint) -> Said<Option<Premise>> {
                     cell("fallback", &held.fallback)?,
                 ]),
                 name: full_of(COALESCE),
-                output: Shape::Term(bare(&held.is)?),
+                output: given_as(&held.is)?,
             })))
         }
         EngineConstraint::TypeOf(held) => type_said(held),

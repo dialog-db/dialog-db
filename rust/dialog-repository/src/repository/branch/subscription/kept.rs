@@ -96,6 +96,11 @@ where
         self.entities.len()
     }
 
+    /// Whether no row is kept.
+    pub(super) fn is_empty(&self) -> bool {
+        self.rows.is_empty()
+    }
+
     /// The rows kept for `entity`, in the order they were kept.
     fn of<'k>(&'k self, entity: &Entity) -> impl Iterator<Item = &'k T> + 'k {
         self.entities

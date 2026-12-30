@@ -36,10 +36,12 @@ use dialog_corpus::Entity;
 use crate::concept::Conclusion;
 use crate::corpus::Value;
 use crate::error::{EvaluationError, TypeError};
+use crate::pattern::Made;
 use crate::reduce::{Reduce, ReduceEntry, group_key};
 use crate::selection::{Binding, Match, Selection};
 use crate::try_stream;
 use crate::types::Any;
+use crate::unmade::{LimitsMet, Maker};
 use crate::{Pattern, Term};
 
 use super::Application;
@@ -307,6 +309,7 @@ impl<G, Q> Fold<G, Q> {
         &self,
         groups: impl IntoIterator<Item = &'r Match>,
         inputs: impl Fn(&[u8]) -> I,
+        met: &mut LimitsMet,
     ) -> Result<Vec<Match>, EvaluationError>
     where
         I: IntoIterator<Item = &'r Match>,
@@ -351,19 +354,24 @@ impl<G, Q> Fold<G, Q> {
                 }
             }
         }
-        self.reduce.clone().fold_rows(&rows)
+        self.reduce.clone().fold_rows_met(&rows, met)
     }
 
     /// Bind the projection in a folded row, or bind it absent where the
-    /// pattern names an absent field and so builds nothing.
-    fn project(&self, row: &mut Match) -> Result<(), EvaluationError> {
+    /// pattern names an absent field and so builds nothing. `false` for a
+    /// row that is left out, its projection past a limit, which joins `met`.
+    fn project(&self, row: &mut Match, met: &mut LimitsMet) -> Result<bool, EvaluationError> {
         if let Some((field, pattern)) = self.projection.as_deref() {
-            match pattern.build(row) {
-                Some(value) => row.bind(field, value)?,
-                None => row.bind_absent(field)?,
+            match pattern.make(row)? {
+                Made::Value(value) => row.bind(field, value)?,
+                Made::Nothing => row.bind_absent(field)?,
+                Made::Outgrown(limit) => {
+                    met.insert(limit);
+                    return Ok(false);
+                }
             }
         }
-        Ok(())
+        Ok(true)
     }
 }
 
@@ -431,11 +439,16 @@ where
                 joined.entry(self.key(&row)?).or_default().push(row);
             }
             // Every group, with its inputs, or with each input absent.
-            let mut folded = self.fold_groups(&groups, |key| joined.get(key).into_iter().flatten())?;
-            if self.projection.is_some() {
-                for row in &mut folded {
-                    self.project(row)?;
+            let mut met = LimitsMet::new();
+            let inputs = |key: &[u8]| joined.get(key).into_iter().flatten();
+            let mut folded = Vec::new();
+            for mut row in self.fold_groups(&groups, inputs, &mut met)? {
+                if self.project(&mut row, &mut met)? {
+                    folded.push(row);
                 }
+            }
+            for limit in met {
+                env.leave_out_of(&Maker::default(), limit);
             }
             // The caller's rows, each joined to the folded rows it
             // agrees with.
@@ -524,10 +537,17 @@ impl<G: Application, Q: Application> Fold<G, Q> {
     /// Realize a group from the raw bindings returned by
     /// [`fold_groups`](Self::fold_groups) or a running reduction.
     /// A standing fold uses this to apply the same projection as a
-    /// fresh evaluation.
-    pub fn realize_group(&self, mut row: Match) -> Result<FoldConclusion, EvaluationError> {
-        self.project(&mut row)?;
-        self.realize(row)
+    /// fresh evaluation. `None` for a group left out, its projection past
+    /// a limit, which joins `met`.
+    pub fn realize_group(
+        &self,
+        mut row: Match,
+        met: &mut LimitsMet,
+    ) -> Result<Option<FoldConclusion>, EvaluationError> {
+        match self.project(&mut row, met)? {
+            true => self.realize(row).map(Some),
+            false => Ok(None),
+        }
     }
 }
 
@@ -607,10 +627,11 @@ mod tests {
                 one: false,
             };
             let asked = Cell::new(0);
-            let folded = fold.fold_groups(&groups, |_| {
+            let count = |_: &[u8]| {
                 asked.set(asked.get() + 1);
                 inputs.iter()
-            })?;
+            };
+            let folded = fold.fold_groups(&groups, count, &mut LimitsMet::new())?;
             assert_eq!(asked.get(), joins, "{aggregator} of {of}");
             assert_eq!(folded.len(), 1);
             assert_eq!(

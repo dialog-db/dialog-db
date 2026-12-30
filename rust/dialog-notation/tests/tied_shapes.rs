@@ -1,8 +1,6 @@
 //! A value within a map or a tuple is read as the value alone is (#1753):
 //! each program here is asked of a value, of a record that holds it and of a
-//! tuple that holds it, and the three answer alike. One case is not so yet:
-//! `unless` over a variable that only another premise types (#1851), pinned
-//! in `it_differs_under_unless_where_another_premise_types_the_value`.
+//! tuple that holds it, and the three answer alike, under `unless` too.
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
@@ -152,7 +150,8 @@ async fn it_builds_a_value_of_a_member_its_type_reads_as_another() -> Result<()>
                  (rule (deduce (?p :o/r [{member}])) (?p :a/n ?a))
                  (rule (deduce (?p :k/c {{:k {member}}})) (?p :a/n ?a))
                  (rule (?p :a/m! _) @name :t/e (?p :a/n ?a) (assert (?p :o/e [0 {member}])))
-                 (induce {{:when #{{(?p :a/m _) (?p :a/n ?a)}} :assert #{{(?p :o/i [{member}])}}}})
+                 (induce {{:when #{{(?p :a/m _) (?p :a/n ?a) (unless (?p :o/i _))}}
+                           :assert #{{(?p :o/i [{member}])}}}})
                  (rule (deduce (?p :o/t* 1)) (?p :a/n ?a) (?r = [{member}]))
                  (rule (deduce (?p :o/t* 2)) (?p :a/n ?a) (_ = [{member}]))
                  (assert (t:1 :a/n {stored}))
@@ -185,18 +184,12 @@ async fn it_builds_a_value_of_a_member_its_type_reads_as_another() -> Result<()>
     Ok(())
 }
 
-/// Under `unless`, a map or a tuple holds the types the rule gives its
-/// variables, so it calls absent only what the positive read does not find. A
-/// plain variable that another premise types is read there as of any type, so
-/// the rule and its `unless` both hold: #1851 is to change that, and then this
-/// test says one thing of all three.
+/// Under `unless`, a map, a tuple and a plain variable alike are read as of
+/// the types the premises outside give, so it calls absent only what the
+/// positive read does not find (#1851).
 #[dialog_common::test]
-async fn it_differs_under_unless_where_another_premise_types_the_value() -> Result<()> {
-    for (held, unless_holds) in [
-        (["", ""], true),
-        (["{:m ", "}"], false),
-        (["[", "]"], false),
-    ] {
+async fn it_reads_alike_under_unless_where_another_premise_types_the_value() -> Result<()> {
+    for held in [["", ""], ["{:m ", "}"], ["[", "]"]] {
         let mut notebook = Notebook::open().await?;
         let program = holding(
             "(concept :c/a :the xyz.c/a :as any) (concept :c/b :the xyz.c/b :as any)
@@ -217,7 +210,7 @@ async fn it_differs_under_unless_where_another_premise_types_the_value() -> Resu
         ] {
             notebook.submit(&holding(write, held)).await?;
         }
-        for (read, holds) in [(":o/r*", true), (":o/n*", unless_holds)] {
+        for (read, holds) in [(":o/r*", true), (":o/n*", false)] {
             let rows = notebook
                 .submit(&format!("(select (?x {read} ?v))"))
                 .await?

@@ -152,6 +152,9 @@ fn keyed(view: &Syntax) -> Result<Syntax, Refusal> {
         ));
     };
     let at_value = vec![Segment::Item(0), Segment::Item(1)];
+    if let Some(refused) = crate::view::shape::outermost(value) {
+        return Err((at_value, refused.into()));
+    }
     match value {
         Syntax::Tuple(_) => {}
         Syntax::Variable(variable) => {
@@ -487,7 +490,6 @@ pub(crate) fn commands(tree: &Syntax, written: &Syntax, relations: &Relations) -
         return Vec::new();
     };
     let mut optional = BTreeSet::new();
-    optionally(tree, false, &mut optional, &mut BTreeSet::new());
     // A variable a read binds outside any `(option …)` has a value in
     // every row, whatever else reads it optional.
     let mut required = BTreeSet::new();
@@ -496,6 +498,7 @@ pub(crate) fn commands(tree: &Syntax, written: &Syntax, relations: &Relations) -
         .map(|operand| &operand.items[1..])
         .unwrap_or_default()
     {
+        optionally(premise, false, &mut optional, &mut BTreeSet::new());
         let binds = fact_parts(premise).is_some()
             || formula_parts(premise).is_some_and(|(_, name, _)| name != "=");
         if binds {
@@ -610,13 +613,15 @@ impl Bound {
                 Syntax::Constant(Value::Boolean(_)) => "boolean",
                 Syntax::Constant(Value::UnsignedInt(_)) => "natural",
                 Syntax::Constant(Value::SignedInt(_)) => "integer",
-                Syntax::Constant(Value::Float(_)) => "float",
+                Syntax::Constant(Value::Float(_) | Value::Decimal(_)) => "float",
                 Syntax::Constant(Value::Bytes(_)) => "bytes",
                 Syntax::Constant(Value::Symbol(_)) => "symbol",
                 Syntax::Constant(Value::Entity(_)) if value.as_label().is_some() => "keyword",
                 Syntax::Constant(Value::Entity(_)) => "entity",
                 Syntax::Tuple(_) => "a list",
                 Syntax::Map(_) if crate::select::is_set(value) => "a set",
+                // `(natural 1)`.
+                _ if let Some((word, _)) = super::typed_number(value) => word,
                 _ => "a record",
             }
             .into(),
@@ -867,9 +872,10 @@ fn formula_result(
         "boolean-and" | "boolean-or" | "boolean-not" => word("boolean"),
         "entity-from" | "layer-memory" => word("entity"),
         // A member of a collection is whatever the collection holds.
-        "collection-member" | "collection-concatenate" | "collection-firsts" => {
-            Some(Bound::Typed(Type::Any))
-        }
+        "collection-member"
+        | "collection-concatenate"
+        | "collection-firsts"
+        | "collection-whole" => Some(Bound::Typed(Type::Any)),
         _ => None,
     }
 }
@@ -1029,7 +1035,7 @@ fn numeric(value: &dialog_corpus::Value) -> bool {
     use dialog_corpus::Value;
     matches!(
         value,
-        Value::UnsignedInt(_) | Value::SignedInt(_) | Value::Float(_)
+        Value::UnsignedInt(_) | Value::SignedInt(_) | Value::Float(_) | Value::Decimal(_)
     )
 }
 
@@ -1739,6 +1745,23 @@ fn mixed(
             break;
         }
     }
+    // Equality classes tied to a numeric constant by a positive `=`. When a
+    // variable in such a class stands as an arithmetic formula's result,
+    // another relation's read of it (`any` or another number type) does not
+    // widen the formula's result type in the main pass (#2163); the tied
+    // constant check below verifies each constant against the formula's shape.
+    let tied_to_number: BTreeSet<String> = premises
+        .iter()
+        .filter_map(|premise| match formula_parts(premise)? {
+            (Syntax::Variable(tied), "=", Syntax::Constant(value))
+            | (Syntax::Constant(value), "=", Syntax::Variable(tied))
+                if numeric(value) =>
+            {
+                Some(class_of(&root, tied))
+            }
+            _ => None,
+        })
+        .collect();
     let mut inferred: BTreeMap<String, Made> = BTreeMap::new();
     let mut waits = true;
     loop {
@@ -1748,12 +1771,21 @@ fn mixed(
             let Some((input, name, is)) = formula_parts(formula) else {
                 continue;
             };
+            let result_tied = matches!(
+                is,
+                Syntax::Variable(made) if tied_to_number.contains(&class_of(&root, made))
+            );
             let mut terms: Vec<&Syntax> = operands(input)
                 .into_iter()
                 .map(|(_, operand)| operand)
                 .collect();
-            terms.push(is);
-            let of = &terms[..terms.len() - 1];
+            if !result_tied {
+                terms.push(is);
+            }
+            let of = match result_tied {
+                true => terms.as_slice(),
+                false => &terms[..terms.len() - 1],
+            };
             for reads in choices(&terms, |variable| {
                 let mut each = read(variable, &inferred);
                 if name == "math-quotient" {
@@ -1775,7 +1807,7 @@ fn mixed(
                 if waits && waiting {
                     continue;
                 }
-                match shape(formula, &reads) {
+                match shape_with(formula, &reads, result_tied.then_some(Read::Open)) {
                     Err(mismatch) => found.push(((*written).clone(), mismatch)),
                     Ok(Some((Syntax::Variable(made), word))) => {
                         learned
@@ -2110,6 +2142,14 @@ fn shape<'a>(
     formula: &'a Syntax,
     reads: &BTreeMap<String, Read>,
 ) -> Result<Option<(&'a Syntax, String)>, Mismatch> {
+    shape_with(formula, reads, None)
+}
+
+fn shape_with<'a>(
+    formula: &'a Syntax,
+    reads: &BTreeMap<String, Read>,
+    result_override: Option<Read>,
+) -> Result<Option<(&'a Syntax, String)>, Mismatch> {
     let Some((input, name, is)) = formula_parts(formula) else {
         return Ok(None);
     };
@@ -2149,7 +2189,7 @@ fn shape<'a>(
         .map(|(_, operand)| (operand, read(operand)))
         .collect();
     let same = matches!(name, "math-sum" | "math-product" | "math-modulo");
-    let result = read(is);
+    let result = result_override.unwrap_or_else(|| read(is));
     // How many are what the formula is computed of.
     let of = operands.len();
     if same {
@@ -2536,6 +2576,15 @@ pub(crate) fn compared_nearest(
         // Of what several premises bind it to, the one type, as of a
         // variable read as it and tied to the others.
         let bound = types.get(variable)?;
+        // Arithmetic makes no number of more digits than a float holds but a
+        // whole one, so what it makes is compared with the float nearest one
+        // that is no whole number, as a float claim's value is.
+        if matches!(bound, Bound::Number | Bound::Float)
+            && matches!(constant, Syntax::Constant(dialog_corpus::Value::Decimal(_)))
+        {
+            let near = super::resolve::nearest(constant, &Type::Word("float".into()));
+            return (near != *constant).then_some(near);
+        }
         let mut kinds = match bound {
             Bound::Tied(each) => each.as_slice(),
             one => std::slice::from_ref(one),
@@ -3443,10 +3492,16 @@ fn posted(
                 .fields
                 .iter()
                 .filter_map(|(label, input)| match input {
-                    crate::view::Input::Variable(name) if optional.contains(name) => claim
-                        .iter()
-                        .find(|(field, kind)| field == label && !kind.optional)
-                        .map(|_| (label, name)),
+                    // One the handler, or an element around it, is left out
+                    // without is there where it is sent.
+                    crate::view::Input::Variable(name)
+                        if optional.contains(name) && !event.sure.contains(name) =>
+                    {
+                        claim
+                            .iter()
+                            .find(|(field, kind)| field == label && !kind.optional)
+                            .map(|_| (label, name))
+                    }
                     _ => None,
                 });
             for (label, name) in empty {
@@ -3627,9 +3682,9 @@ fn constant_kind(value: &Syntax) -> &'static str {
     match value {
         Syntax::Constant(Value::String(_)) => "text",
         Syntax::Constant(Value::Boolean(_)) => "a boolean",
-        Syntax::Constant(Value::UnsignedInt(_) | Value::SignedInt(_) | Value::Float(_)) => {
-            "a number"
-        }
+        Syntax::Constant(
+            Value::UnsignedInt(_) | Value::SignedInt(_) | Value::Float(_) | Value::Decimal(_),
+        ) => "a number",
         Syntax::Constant(Value::Entity(_)) => "a keyword or an entity",
         _ => "a value",
     }
@@ -3673,6 +3728,7 @@ fn read_fits(read: &str, kind: &Type) -> bool {
 /// an element's member by its place, an attribute by its entry.
 fn handlers_at(markup: &Syntax, kind: &str, command: &str, at: &[Segment], found: &mut Vec<Path>) {
     let posts = |entry: &Syntax| {
+        let entry = super::option(entry).unwrap_or(entry);
         let send = match entry {
             Syntax::Map(entries) => entries
                 .iter()
@@ -3680,7 +3736,7 @@ fn handlers_at(markup: &Syntax, kind: &str, command: &str, at: &[Segment], found
                 .map(|(_, send)| send),
             other => Some(other),
         };
-        send.and_then(|send| match send {
+        send.and_then(|send| match super::option(send).unwrap_or(send) {
             Syntax::Application(relation, _) => match &**relation {
                 Syntax::Reference(name) => Some(name.as_str()),
                 other => other.as_label(),
@@ -3707,7 +3763,7 @@ fn handlers_at(markup: &Syntax, kind: &str, command: &str, at: &[Segment], found
                 }
             }
         }
-        Syntax::Application(operator, operand) if matches!(&**operator, Syntax::Reference(word) if word == crate::pattern::REST) => {
+        Syntax::Application(operator, operand) if matches!(&**operator, Syntax::Reference(word) if word == crate::pattern::REST || word == "option") => {
             for (index, item) in operand.items.iter().enumerate() {
                 handlers_at(item, kind, command, &inside(Segment::Item(index)), found);
             }
@@ -3736,6 +3792,9 @@ pub(crate) const EVENT_READS: &str = "`.target.value`, `.currentTarget.value`, \
 /// through.
 fn events(markup: &Syntax) -> Result<Syntax, Error> {
     match markup {
+        _ if let Some(held) = super::option(markup) => {
+            Ok(super::apply("option", vec![events(held)?]))
+        }
         Syntax::Application(operator, operand) if crate::view::shape::spread::is_rows(markup) => {
             Ok(Syntax::Application(
                 operator.clone(),
@@ -3792,6 +3851,10 @@ fn kind(name: &str) -> Result<&str, Error> {
 
 /// The event a handler under `:{name}` is, as a template writes it.
 fn handler(name: &str, value: &Syntax) -> Result<Syntax, Error> {
+    // One left out where a value it sends is missing.
+    if let Some(held) = super::option(value) {
+        return Ok(super::apply("option", vec![handler(name, held)?]));
+    }
     let refused = || {
         Error::Refused(format!(
             ":{name} {value}: a handler is a send, `:{name} (:todo/rename! {{:item ?todo :title \
@@ -3855,6 +3918,8 @@ fn handler(name: &str, value: &Syntax) -> Result<Syntax, Error> {
     for (label, term) in &operand.terms {
         match term {
             Syntax::Variable(_) | Syntax::Constant(_) => {}
+            // `:note (option ?note)`: sent where it has a value.
+            _ if matches!(super::option(term), Some(Syntax::Variable(_))) => {}
             Syntax::Reference(path) if path.starts_with('.') => {
                 let steps: Vec<String> = path[1..].split('.').map(str::to_string).collect();
                 let instead = match steps.iter().any(String::is_empty) && path != "." {

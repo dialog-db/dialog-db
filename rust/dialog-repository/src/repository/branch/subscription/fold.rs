@@ -82,6 +82,7 @@ use dialog_query::error::EvaluationError;
 use dialog_query::query::{Application, PremiseQuery};
 use dialog_query::reduce::{Reduce, ReduceEntry, Running};
 use dialog_query::selection::Match;
+use dialog_query::unmade::LimitsMet;
 use dialog_query::{ConceptQuery, Conclusion, DynamicAttributeQuery, Fold, FoldConclusion};
 
 use super::{Delta, Subscription};
@@ -123,6 +124,11 @@ pub struct FoldSubscription<G: Application, Q: Application, I = Subscription<Q>>
     rows: Rows<Q::Conclusion>,
     /// The folded row each group last reported, by key.
     folded: HashMap<Vec<u8>, FoldConclusion>,
+    /// The limits met by each group left out because a value it folds to,
+    /// or its projection, is past one.
+    outgrown: HashMap<Vec<u8>, LimitsMet>,
+    /// What the last fresh evaluation of the whole fold left out.
+    whole: Vec<Entry>,
     /// The keys of groups a moved row is of, not yet folded again: kept
     /// across a poll that failed, so the next one folds them.
     pending: BTreeSet<Vec<u8>>,
@@ -343,6 +349,8 @@ impl<G: Application, Q: Application, I> FoldSubscription<G, Q, I> {
             held: HashMap::new(),
             rows: HashMap::new(),
             folded: HashMap::new(),
+            outgrown: HashMap::new(),
+            whole: Vec::new(),
             pending: BTreeSet::new(),
             initialized: false,
             refolds: 0,
@@ -502,6 +510,25 @@ where
     }
 }
 
+impl<G, Q, I> FoldSubscription<G, Q, I>
+where
+    G: Application + ConditionalSync,
+    G::Conclusion: Conclusion + PartialEq + Clone + ConditionalSync,
+    Q: Application + ConditionalSync,
+    Q::Conclusion: Conclusion + PartialEq + Clone + ConditionalSync,
+    I: FoldInput<Q::Conclusion> + ConditionalSync,
+{
+    /// What the rows this subscription holds left out, each once: what its
+    /// group rows and its input rows did ([`Subscription::report`]), and
+    /// what folding them does now, a group left out because a value of it
+    /// would be past a limit ([`Entry::RowsLeftOut`]).
+    pub fn leaves_out(&self) -> Vec<Entry> {
+        let mut left_out = Vec::new();
+        self.left_out(&mut left_out);
+        left_out
+    }
+}
+
 impl<G, Q, I> FoldInput<FoldConclusion> for FoldSubscription<G, Q, I>
 where
     G: Application + ConditionalSync,
@@ -558,6 +585,15 @@ where
     fn left_out(&self, into: &mut Vec<Entry>) {
         self.groups.left_out(into);
         self.inputs.left_out(into);
+        let met: LimitsMet = self.outgrown.values().flatten().copied().collect();
+        let own = met
+            .into_iter()
+            .map(|limit| Entry::RowsLeftOut { rule: None, limit });
+        for entry in own.chain(self.whole.iter().cloned()) {
+            if !into.contains(&entry) {
+                into.push(entry);
+            }
+        }
     }
 
     fn lay(self, laid: Changes) -> Self {
@@ -833,6 +869,7 @@ where
                 continue;
             }
             let journal = self.journal.remove(key).unwrap_or_default();
+            let mut met = LimitsMet::new();
             let row = match self.held.get(key) {
                 Some(groups) => {
                     let filled = self.joined(key).next().is_some();
@@ -877,16 +914,18 @@ where
                                 }
                                 _ => self
                                     .fold
-                                    .fold_groups(groups.iter().map(|(_, row)| row), |key| {
-                                        self.joined(key)
-                                    })?
+                                    .fold_groups(
+                                        groups.iter().map(|(_, row)| row),
+                                        |key| self.joined(key),
+                                        &mut met,
+                                    )?
                                     .into_iter()
                                     .next(),
                             }
                         }
                     };
                     match folded {
-                        Some(row) => Some(self.fold.realize_group(row)?),
+                        Some(row) => self.fold.realize_group(row, &mut met)?,
                         None => None,
                     }
                 }
@@ -894,6 +933,10 @@ where
                     self.running.remove(key);
                     None
                 }
+            };
+            match met.is_empty() {
+                true => self.outgrown.remove(key),
+                false => self.outgrown.insert(key.clone(), met),
             };
             now.push(Some(row));
         }
@@ -968,6 +1011,7 @@ where
             now.insert(self.fold.key(&bindings)?, row);
         }
         self.evaluations += 1;
+        self.whole = whole.report.entries();
         let mut delta = Delta {
             asserted: Vec::new(),
             retracted: Vec::new(),

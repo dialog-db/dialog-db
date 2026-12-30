@@ -248,7 +248,7 @@ async fn named(
     layers: Vec<Staged>,
     composite: &mut Composite,
     overlay: &Ephemeral,
-    env: &Erased,
+    env: &Erased<'_>,
 ) -> Result<Vec<Staged>, DialogCorpusError> {
     let through = |layer: &Staged| !layer.cells_retracted_through().is_empty();
     if !layers.iter().any(through) {
@@ -449,6 +449,7 @@ impl<'a, Q: Application> TransactionSelectQuery<'a, Q> {
                 for await result in driven {
                     yield result?;
                 }
+                query_env.settle_left_out().await;
             },
             report,
         )

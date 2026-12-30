@@ -120,7 +120,61 @@ fn it_mints_level_1_over_a_head_0_5_0_minted() {
         )
         .expect("a level 0 head is minted over");
     assert_eq!(next.format.level().ok(), Some(1));
-    assert_eq!(next.format, Fields::at_level(1));
+    assert_eq!(next.format, awaiting(1), "and what is under it waits");
+}
+
+/// The fields of a head at `level` whose migration is due.
+fn awaiting(level: u64) -> Fields {
+    let mut bytes = field(0x01, level);
+    bytes.extend(field(0x02, 1));
+    Fields::from_bytes(bytes)
+}
+
+/// A head says that a migration is due under it: 0.5.0's by its level, and one
+/// minted over such a head, on any branch and by a commit or a merge, by a
+/// field of its own, until a migration mints one. The level says how it reads
+/// either way, and the field is signed with the rest.
+#[dialog_common::test]
+fn it_says_that_a_migration_is_due_under_a_head() {
+    let issuer = did_of(&key(2));
+    let tree = TreeReference::from([5u8; 32]);
+    let branch: Entity = "branch:opaque".parse().expect("an entity");
+    let advance = |head: &Revision| {
+        let next = head.advance(tree.clone(), branch.clone(), issuer.clone());
+        next.expect("it is minted over")
+    };
+    let older = counted();
+    assert!(older.format.await_migration(), "0.5.0 minted it");
+    let current = Revision::new(tree.clone(), branch.clone(), issuer.clone());
+    assert!(!current.format.await_migration(), "this release began it");
+    assert_eq!(advance(&current).format, Fields::at_level(MINTS));
+
+    let once = advance(&older);
+    let twice = advance(&once);
+    for (ours, theirs) in [(&current, &twice), (&twice, &current), (&current, &older)] {
+        let merged = ours.merge(theirs, tree.clone(), branch.clone(), issuer.clone());
+        let merged = merged.expect("they are merged");
+        assert_eq!(merged.format, awaiting(MINTS), "a merge");
+    }
+    for head in [once, twice] {
+        assert_eq!(head.format, awaiting(MINTS));
+        assert_eq!(head.format.level().ok(), Some(MINTS));
+        let migrated = head.format.migrated().expect("fields it reads");
+        assert_eq!(migrated, Fields::at_level(MINTS), "a migration ends it");
+    }
+
+    // 0.5.1 reads up to level 0. It reads past an even code it does not know,
+    // and refuses the head by its level as it does one without the field. These
+    // are the bytes it is given.
+    assert_eq!(awaiting(MINTS).as_bytes(), [1, 1, 1, 2, 1, 1]);
+
+    let mut quiet = carrying(awaiting(MINTS).as_bytes().to_vec());
+    quiet.verify().expect("it is read");
+    quiet.format = Fields::at_level(MINTS);
+    assert!(matches!(
+        quiet.verify(),
+        Err(HistoryError::InvalidSignature(_))
+    ));
 }
 
 /// The level is a value the reader compares, not a field it only has to
@@ -156,9 +210,11 @@ fn it_refuses_an_unknown_odd_field_and_ignores_an_unknown_even_one() {
         "{refused:?}"
     );
 
-    let hinted = carrying(field(0x02, 7));
+    let mut fields = field(0x01, MINTS);
+    fields.extend(field(0x04, 7));
+    let hinted = carrying(fields);
     hinted.verify().expect("an unknown even field is read past");
-    assert_eq!(hinted.format.level().ok(), Some(0));
+    assert_eq!(hinted.format.level().ok(), Some(MINTS));
     let next = hinted
         .advance(
             TreeReference::from([5u8; 32]),
@@ -186,6 +242,7 @@ fn it_refuses_fields_that_are_not_canonical() {
     trailing.push(0x00);
     for (why, bytes) in [
         ("a level of 0 written out", field(0x01, 0)),
+        ("a migration that is not due written out", field(0x02, 0)),
         ("a repeated code", repeated),
         ("codes out of order", unordered),
         ("a length past the end", short),

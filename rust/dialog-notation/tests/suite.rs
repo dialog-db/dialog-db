@@ -20,6 +20,8 @@
 mod absent_twice;
 #[path = "accepted.rs"]
 mod accepted;
+#[path = "added_on_each_device.rs"]
+mod added_on_each_device;
 #[path = "answer_places.rs"]
 mod answer_places;
 #[path = "answer_shapes.rs"]
@@ -32,14 +34,20 @@ mod answers_kept;
 mod any_as_stored;
 #[path = "apply.rs"]
 mod apply;
+#[path = "asked_of_a_cycle.rs"]
+mod asked_of_a_cycle;
 #[path = "assert_rule.rs"]
 mod assert_rule;
 #[path = "attribute_named_of.rs"]
 mod attribute_named_of;
+#[path = "begun_with_the_rarer.rs"]
+mod begun_with_the_rarer;
 #[path = "blank_inputs.rs"]
 mod blank_inputs;
 #[path = "bound_field.rs"]
 mod bound_field;
+#[path = "channel_select.rs"]
+mod channel_select;
 #[path = "channel_shorthand.rs"]
 mod channel_shorthand;
 #[path = "chat.rs"]
@@ -64,10 +72,14 @@ mod collection_member;
 mod collections;
 #[path = "commands.rs"]
 mod commands;
+#[path = "competing_values.rs"]
+mod competing_values;
 #[path = "computed_numbers.rs"]
 mod computed_numbers;
 #[path = "concept_layer.rs"]
 mod concept_layer;
+#[path = "concepts_of_two_types.rs"]
+mod concepts_of_two_types;
 #[path = "conformance.rs"]
 mod conformance;
 #[path = "core_form.rs"]
@@ -96,6 +108,10 @@ mod definition_built;
 mod definition_forms;
 #[path = "definition_layer.rs"]
 mod definition_layer;
+#[path = "definition_lowered.rs"]
+mod definition_lowered;
+#[path = "definition_round.rs"]
+mod definition_round;
 #[path = "definition_syntax.rs"]
 mod definition_syntax;
 #[path = "definition_types.rs"]
@@ -114,6 +130,8 @@ mod display;
 mod display_macro;
 #[path = "distinct_spread.rs"]
 mod distinct_spread;
+#[path = "each_conclusion.rs"]
+mod each_conclusion;
 #[path = "effect.rs"]
 mod effect;
 #[path = "effect_after_pull.rs"]
@@ -122,18 +140,28 @@ mod effect_after_pull;
 mod effect_ends;
 #[path = "effect_trigger.rs"]
 mod effect_trigger;
+#[path = "elected_fields.rs"]
+mod elected_fields;
 #[path = "elected_shapes.rs"]
 mod elected_shapes;
 #[path = "election.rs"]
 mod election;
 #[path = "engine_rules.rs"]
 mod engine_rules;
+#[path = "entry_elections.rs"]
+mod entry_elections;
+#[path = "entry_restated.rs"]
+mod entry_restated;
+#[path = "entry_trips.rs"]
+mod entry_trips;
 #[path = "equalities.rs"]
 mod equalities;
 #[path = "evaluation_trips.rs"]
 mod evaluation_trips;
 #[path = "every_problem.rs"]
 mod every_problem;
+#[path = "failed_frames.rs"]
+mod failed_frames;
 #[path = "fallback_types.rs"]
 mod fallback_types;
 #[path = "fired_numbers.rs"]
@@ -198,6 +226,10 @@ mod handlers;
 mod head_constants;
 #[path = "head_fold_names.rs"]
 mod head_fold_names;
+#[path = "imported_library.rs"]
+mod imported_library;
+#[path = "induce_kept_edits.rs"]
+mod induce_kept_edits;
 #[path = "inert_rule.rs"]
 mod inert_rule;
 #[path = "inferred.rs"]
@@ -228,10 +260,8 @@ mod keyed_read_cycle;
 mod laid_families;
 #[path = "landed.rs"]
 mod landed;
-#[path = "landed_together.rs"]
-mod landed_together;
-#[path = "landed_words.rs"]
-mod landed_words;
+#[path = "large_picked.rs"]
+mod large_picked;
 #[path = "last_installed_goes.rs"]
 mod last_installed_goes;
 #[path = "layer_after_commit.rs"]
@@ -300,10 +330,14 @@ mod match_bound;
 mod member_election;
 #[path = "merge_order.rs"]
 mod merge_order;
+#[path = "missing_in_markup.rs"]
+mod missing_in_markup;
 #[path = "model.rs"]
 mod model;
 #[path = "mount.rs"]
 mod mount;
+#[path = "moving_reads.rs"]
+mod moving_reads;
 #[path = "mutual_concepts.rs"]
 mod mutual_concepts;
 #[path = "narrowing.rs"]
@@ -314,6 +348,8 @@ mod natural_and_integer;
 mod negated_patterns;
 #[path = "never_holds.rs"]
 mod never_holds;
+#[path = "node_chain.rs"]
+mod node_chain;
 #[path = "node_commands.rs"]
 mod node_commands;
 #[path = "not_accepted.rs"]
@@ -326,18 +362,31 @@ mod number_bounds;
 mod number_grid;
 #[path = "number_meet.rs"]
 mod number_meet;
+mod number_reads;
 #[path = "number_verdicts.rs"]
 mod number_verdicts;
 #[path = "numbers.rs"]
 mod numbers;
+#[path = "numbers_apart.rs"]
+mod numbers_apart;
+#[path = "numbers_as_written.rs"]
+mod numbers_as_written;
 #[path = "older_reports.rs"]
 mod older_reports;
+#[path = "older_store.rs"]
+mod older_store;
 #[path = "one_answer.rs"]
 mod one_answer;
+#[path = "one_identity.rs"]
+mod one_identity;
 #[path = "one_name.rs"]
 mod one_name;
 #[path = "one_rule.rs"]
 mod one_rule;
+#[path = "one_text.rs"]
+mod one_text;
+#[path = "opened_again.rs"]
+mod opened_again;
 #[path = "option_select.rs"]
 mod option_select;
 #[path = "option_typed.rs"]
@@ -350,10 +399,18 @@ mod optional_claim;
 mod optional_layer;
 #[path = "optional_layer_live.rs"]
 mod optional_layer_live;
+#[path = "optional_lists.rs"]
+mod optional_lists;
 #[path = "optional_reads.rs"]
 mod optional_reads;
 #[path = "optional_through_concept.rs"]
 mod optional_through_concept;
+#[path = "optional_two_types.rs"]
+mod optional_two_types;
+#[path = "optional_written.rs"]
+mod optional_written;
+#[path = "overlapping_claims.rs"]
+mod overlapping_claims;
 #[path = "own_name.rs"]
 mod own_name;
 #[path = "paged_query.rs"]
@@ -362,6 +419,8 @@ mod paged_query;
 mod pages;
 #[path = "passing_rule.rs"]
 mod passing_rule;
+#[path = "pattern_equality.rs"]
+mod pattern_equality;
 #[path = "phases.rs"]
 mod phases;
 #[path = "pick_fits_its_claim.rs"]
@@ -393,6 +452,10 @@ mod query;
 mod query_word;
 #[path = "quotient.rs"]
 mod quotient;
+#[path = "record_reads.rs"]
+mod record_reads;
+#[path = "record_trips.rs"]
+mod record_trips;
 #[path = "recursion_over_derived.rs"]
 mod recursion_over_derived;
 #[path = "recursive_retraction.rs"]
@@ -401,6 +464,8 @@ mod recursive_retraction;
 mod refreshed;
 #[path = "refusal_codes.rs"]
 mod refusal_codes;
+#[path = "refused_reads.rs"]
+mod refused_reads;
 #[path = "relations.rs"]
 mod relations;
 #[path = "required_member.rs"]
@@ -441,6 +506,8 @@ mod rule_relations;
 mod said_of_definitions;
 #[path = "said_of_forms.rs"]
 mod said_of_forms;
+#[path = "saved_again.rs"]
+mod saved_again;
 #[path = "select_orders.rs"]
 mod select_orders;
 #[path = "select_trips.rs"]
@@ -529,6 +596,8 @@ mod typed_blanks;
 mod typed_constants;
 #[path = "typed_listings.rs"]
 mod typed_listings;
+#[path = "typed_numbers.rs"]
+mod typed_numbers;
 #[path = "uninstall.rs"]
 mod uninstall;
 #[path = "unless_any_key.rs"]
@@ -539,6 +608,10 @@ mod unless_beyond_floats;
 mod unless_missing;
 #[path = "unless_number_types.rs"]
 mod unless_number_types;
+#[path = "unless_parts.rs"]
+mod unless_parts;
+#[path = "unless_trips.rs"]
+mod unless_trips;
 #[path = "unranked_listing.rs"]
 mod unranked_listing;
 #[path = "view.rs"]
@@ -557,6 +630,8 @@ mod writes;
 mod written_constants;
 #[path = "written_number_heads.rs"]
 mod written_number_heads;
+#[path = "written_number_trips.rs"]
+mod written_number_trips;
 #[path = "written_through.rs"]
 mod written_through;
 #[path = "written_types.rs"]

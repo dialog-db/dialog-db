@@ -1429,6 +1429,7 @@ dependencies = [
  "futures-util",
  "getrandom 0.2.16",
  "hashbrown 0.16.1",
+ "ipld-core",
  "leb128",
  "memchr",
  "merkle-reference",
@@ -1588,6 +1589,7 @@ name = "dialog-html"
 version = "0.5.0"
 dependencies = [
  "anyhow",
+ "blake3",
  "dialog-common",
  "dialog-corpus",
  "dialog-notation",
@@ -1694,6 +1696,7 @@ dependencies = [
  "dialog-common",
  "dialog-corpus",
  "dialog-credentials",
+ "dialog-csv",
  "dialog-effects",
  "dialog-html",
  "dialog-notation",
@@ -1708,6 +1711,7 @@ dependencies = [
  "futures-util",
  "ipld-core",
  "merkle-reference",
+ "ruzstd",
  "serde",
  "serde_ipld_dagcbor",
  "serde_json",
@@ -1902,8 +1906,10 @@ dependencies = [
  "dialog-varsig",
  "futures-util",
  "getrandom 0.2.16",
+ "ruzstd",
  "serde",
  "serde_json",
+ "tempfile",
  "thiserror 2.0.18",
  "tokio",
  "wasm-bindgen-test",
@@ -2088,6 +2094,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "dialog-router"
+version = "0.5.0"
+dependencies = [
+ "anyhow",
+ "dialog-common",
+ "dialog-corpus",
+ "dialog-html",
+ "dialog-notation",
+ "dialog-peer",
+ "dialog-query",
+ "dialog-repository",
+ "dialog-storage",
+ "futures-util",
+ "thiserror 2.0.18",
+ "tokio",
+ "wasm-bindgen-test",
+]
+
+[[package]]
 name = "dialog-search-tree"
 version = "0.5.0"
 dependencies = [
@@ -2147,6 +2172,7 @@ dependencies = [
  "futures-util",
  "serde",
  "serde_json",
+ "tempfile",
  "tokio",
 ]
 

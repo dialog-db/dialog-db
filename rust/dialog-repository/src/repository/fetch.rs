@@ -36,8 +36,10 @@ use std::sync::Arc;
 use std::task::{Context, Poll};
 
 use dialog_corpus::selector::Constrained;
-use dialog_corpus::{FetchBudget, Likelihood, PreloadQueue, PreloadRequest, Selector};
-use futures_util::future::join;
+use dialog_corpus::{
+    FetchBudget, Likelihood, NameShape, PreloadQueue, PreloadRequest, Selector, memory_layer,
+};
+use futures_util::future::{join, join_all};
 use futures_util::stream::FuturesUnordered;
 use futures_util::{Stream, StreamExt as _};
 
@@ -112,7 +114,7 @@ pub(crate) struct Driven<'a, S> {
     sources: Vec<Source>,
     /// The env's routes, read when the first job starts.
     routes: Option<Routes>,
-    env: &'a Erased,
+    env: &'a Erased<'a>,
     budget: FetchBudget,
     /// The lookups of rows the stream's own evaluation holds. Whatever the
     /// budget, they are made, up to [`NEEDED_LIMIT`] at once: the
@@ -135,7 +137,7 @@ where
     pub(crate) fn new(
         stream: S,
         sources: Vec<Source>,
-        env: &'a Erased,
+        env: &'a Erased<'a>,
         queue: Arc<PreloadQueue>,
         ahead: Arc<Ahead>,
     ) -> Self {
@@ -191,6 +193,19 @@ where
             let selector = Arc::new(selector);
             let walked = selector.clone();
             let future = async move {
+                // A range asked for whole, just before it is read: from each
+                // line beside the others, as the read takes them, or from the
+                // primary's alone where it reads no other.
+                if walked.spans_one_attribute() {
+                    let primary = walked.layer() == Some(&memory_layer());
+                    let lines = if primary { 1 } else { sources.len() };
+                    let walks = sources
+                        .into_iter()
+                        .take(lines)
+                        .map(|source| warm_source(source, &routes, env, &walked, likelihood));
+                    let _ = join_all(walks).await;
+                    return likelihood;
+                }
                 for source in sources {
                     // Warming is advisory: an error ends this source's
                     // walk silently, and the demand read that actually
@@ -268,6 +283,11 @@ impl<S> Drop for Driven<'_, S> {
             } = job;
             // The walk holds the other reference to the selector.
             drop(walk);
+            // Asked for by one scan for itself: a reader that left it before
+            // its last row wants no more of it, and no other read does.
+            if selector.spans_one_attribute() {
+                continue;
+            }
             self.queue.preload(PreloadRequest {
                 selector: Arc::unwrap_or_clone(selector),
                 likelihood,
@@ -299,6 +319,27 @@ where
     }
 }
 
+/// The collection that `selector` reads one entry of, over every entity
+/// ([`Selector::spans_one_attribute`]).
+///
+/// How much of the entry is asked for ahead of its scan is decided by where
+/// it begins. In the first leaf of the collection, the scan finds its first
+/// rows as soon as a scan of the collection would, a reader that takes a few
+/// of them needs that leaf alone, and nothing is asked for: the scan asks for
+/// the rest once it is read past them. Anywhere else a scan of the collection
+/// reads all of it to find one row, and the whole entry, a part of that, is
+/// asked for at once. So neither a first row nor the last costs more than it
+/// would by reading the collection.
+fn collection_of(selector: &Selector<Constrained>) -> Option<Selector<Constrained>> {
+    if !selector.spans_one_attribute() {
+        return None;
+    }
+    let (domain, name) = selector.attribute_lower()?.attribute.split_once('/')?;
+    let shape = NameShape::classify(*name.as_bytes().first()?)?;
+    let within = Selector::new().the_starting_with(format!("{domain}/"));
+    Some(within.with_name_shape(shape))
+}
+
 /// Replicate every block `selector`'s range can touch on `source`, level
 /// by level: each depth's whole frontier fetches concurrently, so a cold
 /// range costs tree-depth round trips instead of block-count round trips
@@ -319,7 +360,7 @@ where
 async fn warm_source(
     source: Source,
     routes: &Routes,
-    env: &Erased,
+    env: &Erased<'_>,
     selector: &Selector<Constrained>,
     likelihood: Likelihood,
 ) -> Result<(), DialogSearchTreeError> {
@@ -342,6 +383,13 @@ async fn warm_source(
 
     let manifest = tree.manifest(&storage).await?;
     let range = selector_range(selector, &manifest);
+    if let Some(collection) = collection_of(selector) {
+        let whole = selector_range(&collection, &manifest);
+        let (whole, entry) = (whole.start().as_ref(), range.start().as_ref());
+        if !tree.read_shared_route(whole, entry, &storage).await? {
+            return Ok(());
+        }
+    }
     let scope = [range.start().as_ref().to_vec()..=range.end().as_ref().to_vec()];
 
     let visits = tree.traverse_available_for(&storage, &scope, UnderAttribute::of(selector));
@@ -1597,7 +1645,7 @@ mod tests {
         hint(&env, "b/name").await;
 
         let queue = Provider::<Speculation>::execute(&env, ()).await;
-        let erased: &Erased = &env;
+        let erased: &Erased<'_> = &env;
         let mut driver = Driven::new(
             stream::pending::<()>(),
             vec![Source::from(replica.clone())],
@@ -1631,7 +1679,7 @@ mod tests {
         hint(&env, "b/name").await;
 
         let queue = Provider::<Speculation>::execute(&env, ()).await;
-        let erased: &Erased = &env;
+        let erased: &Erased<'_> = &env;
         let sources = vec![Source::from(replica.clone())];
 
         // One poll: the driver takes the hint and starts the walk, whose

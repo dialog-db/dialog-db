@@ -17,6 +17,7 @@ use futures_util::stream::LocalBoxStream;
 use futures_util::stream::{self, Pending, SelectAll};
 use futures_util::{Stream, StreamExt as _};
 use std::collections::VecDeque;
+use std::mem::replace;
 
 use super::resolve::resolve;
 use crate::stack::sync::{LayersMerged, Pass, push, record};
@@ -64,6 +65,13 @@ pub enum Replicated {
 /// pulled from holds up no other. A try pulls from the upstream it is for,
 /// and pushes only where it took something. Each one that fails is answered
 /// as an error.
+///
+/// A branch that has yet to be migrated from an earlier release is pulled into
+/// and not pushed: the stream says so once,
+/// [`PushError::NeedsMigration`](crate::PushError::NeedsMigration), and pushes
+/// at the first tick or pull after the migration. So does the stream of a stack
+/// over it, or [`CommitError::NeedsMigration`](crate::CommitError::NeedsMigration)
+/// where it has a layer to merge or to record.
 ///
 /// The stream does the work only while it is read, and holds nothing of
 /// the environment but the borrow: a host that stops reading it pauses
@@ -176,7 +184,7 @@ fn spread(delay: Duration, seed: u32) -> Duration {
 
 /// The nanoseconds of the clock's current second: enough to tell one
 /// replica's moment from another's.
-fn nanoseconds() -> u32 {
+pub(super) fn nanoseconds() -> u32 {
     time::now()
         .duration_since(time::UNIX_EPOCH)
         .map(|since| since.subsec_nanos())
@@ -472,8 +480,9 @@ where
                 match next {
                     Next::Tell(told) => yield told,
                     Next::Step(step) => {
-                        let done = sync(branch, env, &step, &download).await;
+                        let mut done = sync(branch, env, &step, &download).await;
                         follow.taken(&step, &done);
+                        follow.news(&mut done);
                         for item in done {
                             yield item;
                         }
@@ -513,11 +522,12 @@ where
                             Take::Nothing => ways.0 && merged.waits(stack),
                             _ => true,
                         };
-                        let done = pass(stack, env, &step, merges, &mut merged, &download).await;
+                        let mut done = pass(stack, env, &step, merges, &mut merged, &download).await;
                         match merged.unbegun {
                             true => follow.unmade(&step),
                             false => follow.taken(&step, &done),
                         }
+                        follow.news(&mut done);
                         for item in done {
                             yield item;
                         }
@@ -545,6 +555,8 @@ struct Follow<'a, Env> {
     owed: Owed,
     /// Whether an upstream is a local branch, which no watch follows.
     local: bool,
+    /// Whether it was told that the branch waits to be migrated.
+    waits: bool,
     begun: bool,
     /// What is to be done before the next event is waited for.
     ready: VecDeque<Next>,
@@ -573,6 +585,7 @@ where
             rewatch: Rewatch::default(),
             owed: Owed::default(),
             local: false,
+            waits: false,
             begun: false,
             ready: VecDeque::new(),
         }
@@ -731,6 +744,22 @@ where
         let targets = self.targets(step);
         self.owed
             .settle(&targets, done, step.confirm, step.unsure, Instant::now());
+    }
+
+    /// Leaves out of `done` that the branch waits to be migrated where that
+    /// was told: a push and a commit fail so, asking no upstream, until the
+    /// application migrates the branch.
+    fn news(&mut self, done: &mut Vec<Result<Replicated, ReplicateError>>) {
+        let moved = |item: &_| match item {
+            Ok(Replicated::Pushed(_)) => true,
+            Err(error @ ReplicateError::Push(_)) => !error.awaits_migration(),
+            _ => false,
+        };
+        self.waits &= !done.iter().any(moved);
+        done.retain(|item| {
+            let awaits = matches!(item, Err(error) if error.awaits_migration());
+            !(awaits && replace(&mut self.waits, true))
+        });
     }
 
     /// Take note that `step` failed before its pull: each upstream it was to
@@ -1210,13 +1239,14 @@ mod tests {
     wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
     use super::Replicated;
-    use crate::helpers::connect;
+    use crate::helpers::{Failing, connect};
     use crate::stack::sync_race_tests::{all as notes_said, held, note, notes};
     use crate::{
         Branch, LayerDeclaration, LayerType, PublishError, PullError, ReplicateError,
         RepositoryExt as _, ResolveEnv, Revision, SiteAddress,
     };
     use anyhow::{Result, bail};
+    use dialog_common::Blake3Hash;
     use dialog_common::time::{self, Duration};
     use dialog_corpus::{Fact, Instruction, Value};
     use dialog_effects::authority::Attest;
@@ -1418,6 +1448,68 @@ mod tests {
             "the writer had nothing the mirror did not take"
         );
         Ok(())
+    }
+
+    /// A head cannot be read for some seconds, so the wait for the next try
+    /// has grown to seconds. The next head is pulled as it is delivered. The
+    /// one after it fails once: it is taken after the shortest wait, and not
+    /// after what was left of the long one.
+    #[dialog_common::test]
+    async fn it_takes_a_head_soon_that_failed_once_after_a_long_failure(
+        service: UcanServiceAddress,
+    ) -> Result<()> {
+        let site =
+            SiteAddress::Ucan(UcanAddress::new(&service.endpoint).with_socket(&service.socket));
+        rig!(operator, profile, site, writer, mirror);
+        commit(&writer, "base", &operator).await?;
+        writer.push().perform(&operator).await?;
+        mirror
+            .pull(crate::Download::MinimalRanges)
+            .perform(&operator)
+            .await?;
+        // With a commit of its own every pull merges, and so reads the tree.
+        commit(&mirror, "mine", &operator).await?;
+
+        let env = Failing::new(operator.clone());
+        let events = mirror
+            .replicate(crate::Download::MinimalRanges)
+            .pull()
+            .perform(&env);
+        pin_mut!(events);
+
+        let first = commit(&writer, "first", &operator).await?;
+        env.fail(Blake3Hash::from(*first.tree.hash()));
+        writer.push().perform(&operator).await?;
+        // The waits between these add up to some three seconds at the least,
+        // and the next is as long again.
+        let mut failures = 0;
+        while failures < 7 {
+            match events.next().await {
+                Some(Err(ReplicateError::Pull(_))) => failures += 1,
+                Some(Ok(_)) => {}
+                other => bail!("the head cannot be read: {other:?}"),
+            }
+        }
+
+        commit(&writer, "second", &operator).await?;
+        writer.push().perform(&operator).await?;
+        let Replicated::Pulled(_) = next(&mut events).await? else {
+            bail!("expected the next head to be pulled");
+        };
+
+        let third = commit(&writer, "third", &operator).await?;
+        env.fail(Blake3Hash::from(*third.tree.hash()));
+        writer.push().perform(&operator).await?;
+        let Some(Err(ReplicateError::Pull(_))) = events.next().await else {
+            bail!("expected the head to fail once");
+        };
+        env.heal();
+        let soon = Box::pin(time::sleep(Duration::from_millis(1_500)));
+        match select(events.next(), soon).await {
+            Either::Left((Some(Ok(Replicated::Pulled(_))), _)) => Ok(()),
+            Either::Left((other, _)) => bail!("expected the head to be pulled: {other:?}"),
+            Either::Right(_) => bail!("the head is waited for as long as the one before"),
+        }
     }
 
     /// Everything replication answers until it ends, which it does soon.

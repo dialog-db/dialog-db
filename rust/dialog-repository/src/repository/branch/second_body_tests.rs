@@ -12,6 +12,7 @@
 //! providers.
 
 mod lines;
+mod many;
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
@@ -24,8 +25,8 @@ use dialog_query::proposition::Proposition;
 use dialog_query::query::Output as _;
 use dialog_query::rule::body::FORMAT;
 use dialog_query::{
-    ConceptConclusion, ConceptDescriptor, ConceptQuery, DeductiveRule, InductiveRule, Parameters,
-    Premise, Statement as _, Term, the,
+    ConceptConclusion, ConceptDescriptor, ConceptQuery, DeductiveRule, InductiveRule, Negation,
+    Parameters, Premise, Statement as _, Term, the,
 };
 use futures_util::TryStreamExt as _;
 use std::collections::BTreeMap;
@@ -63,11 +64,14 @@ fn deducing(to: &str, from: &str) -> Result<DeductiveRule> {
     )?)
 }
 
-/// The inductive rule asserting `to` from `from`.
+/// The inductive rule asserting `to` from `from` where it is not there.
 fn inducing(to: &str, from: &str) -> Result<InductiveRule> {
     Ok(InductiveRule::new(
         named(to),
-        vec![Premise::Assert(Proposition::Concept(asking(from)))],
+        vec![
+            Premise::Assert(Proposition::Concept(asking(from))),
+            Premise::Unless(Negation(Proposition::Concept(asking(to)))),
+        ],
     )?)
 }
 
@@ -99,11 +103,12 @@ fn another(other: Other, n: u8) -> Result<Vec<u8>> {
         Other::Garbage => [&[n * 8 + 7][..], b"no rule"].concat(),
         Other::Rule => {
             let domain = char::from(b'a' + n % 26);
-            deducing(
-                &format!("{domain}{n}/name"),
-                &format!("{domain}{n}.of/name"),
-            )?
-            .encode()
+            let (to, from) = (format!("{domain}{n}/name"), format!("{domain}{n}.of/name"));
+            // A rule that writes sorts after one that deduces.
+            match n % 2 {
+                0 => deducing(&to, &from)?.encode(),
+                _ => inducing(&to, &from)?.encode(),
+            }
         }
         // A map of more keys sorts after one of fewer.
         Other::Newer => {

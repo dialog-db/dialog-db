@@ -210,6 +210,7 @@ async fn it_posts_a_handlers_float_literal_as_its_nearest_float() -> Result<()> 
             .fired(&dialog_html::Fired {
                 binding: 0,
                 data: Vec::new(),
+                command: None,
             })?
             .text()?;
         let (_, said) = notebook.submit(&sent).await?;
@@ -308,7 +309,7 @@ fn it_identifies_a_rule_by_the_float_its_numbers_are() {
     ] {
         let errors = refusals(refused);
         assert!(
-            matches!(errors.as_slice(), [Error::Refused(why)] if why.contains("1e400 is not a number a float holds")),
+            matches!(errors.as_slice(), [Error::Refused(why)] if why.contains("`1e400` is no float")),
             "{refused}: {errors:?}"
         );
     }

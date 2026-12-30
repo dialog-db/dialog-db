@@ -6,8 +6,11 @@
 //! [`arrive`](dialog_repository::helpers::arrive), the path a peer's data
 //! takes, which refuses nothing.
 
+use std::io::Cursor;
+
 use anyhow::{Result, anyhow};
-use dialog_corpus::{Changes, Entity, Value};
+use dialog_corpus::{Changes, Composite, Entity, Value};
+use dialog_csv::{CsvExporter, CsvImporter};
 use dialog_notation::apply::Writer;
 use dialog_notation::live::Live;
 use dialog_notation::{
@@ -210,6 +213,38 @@ on_both!(
     resolves_a_name,
     it_resolves_a_name_from_the_claims_a_volatile_branch_holds,
     it_resolves_a_name_from_the_claims_a_filesystem_branch_holds
+);
+
+/// A keyword may have facts too, and what is said of one is resolved as what
+/// is said of any entity: read, written, and written by a macro.
+async fn resolves_a_name_said_of_a_keyword<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
+    let title = "(deduce {:when #{(?f :syntax-form `(todo/called ?t ?x))}
+      :assert #{(?f :syntax-expansion* `(assert (?t :todo/title ?x)))}})";
+    desk.submit(&format!("{CLAIMS} {title}")).await?;
+    desk.submit("(assert (:home/list :todo/title \"home\"))")
+        .await?;
+    desk.submit("(todo/called :work/list \"work\")").await?;
+    assert_eq!(
+        desk.submit(TITLES).await?,
+        [
+            "(:home/list :todo/title \"home\")",
+            "(:work/list :todo/title \"work\")"
+        ]
+    );
+    assert_eq!(
+        desk.submit("(select (:home/list :todo/title ?x))").await?,
+        ["(:home/list :todo/title \"home\")"]
+    );
+    assert!(matches!(
+        desk.refused("(assert (:home/list :todo/titel \"home\"))").await?,
+        Error::Undeclared(name) if name == ":todo/titel"
+    ));
+    Ok(())
+}
+on_both!(
+    resolves_a_name_said_of_a_keyword,
+    it_resolves_a_name_said_of_a_keyword,
+    it_resolves_a_name_said_of_a_keyword_on_the_filesystem
 );
 
 /// A concept is found by its name in a later document, by the claim its
@@ -1476,6 +1511,8 @@ async fn it_stores_a_claim_as_what_it_says() -> Result<()> {
         ("{:b (option integer) :c [:x :y] :text text}", "", ""),
         ("{text entity}", "", "."),
         ("{position [:a :b]}", "*", "."),
+        ("(option text)", "", ""),
+        ("(option [:todo :done])", "", ""),
     ]
     .into_iter()
     .enumerate()
@@ -1484,7 +1521,7 @@ async fn it_stores_a_claim_as_what_it_says() -> Result<()> {
         let claim = format!("(concept :t/k{at} :the xyz.t{slash}k{at} :as {kind})");
         desk.submit(&claim).await?;
         let checked = desk
-            .check(&format!("(select (?t :t/k{at}{star} ?v))"))
+            .check(&format!("(select (?t :t/k{at}{star} _))"))
             .await?;
         assert_eq!(
             checked.set_aside(),
@@ -1513,7 +1550,15 @@ fn it_names_a_claim_by_these_entities() -> Result<()> {
     Ok(())
 }
 
-const ENTITIES: [(&str, &str); 9] = [
+const ENTITIES: [(&str, &str); 11] = [
+    (
+        "(concept :t/k :the xyz.t/k :as (option text))",
+        "concept:5uuvRmn5SJHvQvtpLXUFBMWozS8QyXc5gyJKnbjVs7gU",
+    ),
+    (
+        "(concept :t/k :the xyz.t/k :as (option [:todo :done]))",
+        "concept:6Wm7YbFz9fYvDYSt9ft1PpxUdjbmR3PYkWdg2bXHqigQ",
+    ),
     (
         "(concept :t/k :the xyz.t/k :as text)",
         "concept:DQZdMb9LdHs2XhVVaUSmDpic5v1p3Ego3fmzdWwpRCdG",
@@ -1552,6 +1597,175 @@ const ENTITIES: [(&str, &str); 9] = [
     ),
 ];
 
+const SHOP: &str = "(concept :shop/name :the app.shop/name :as text)
+     (concept :shop/note :the app.shop/note :as (option text))
+     (assert (shop:corner :shop/name \"Corner\"))
+     (assert (shop:market :shop/name \"Market\" :shop/note \"cash only\"))";
+const NOTED: &str = "(concept :shop/note :the app.shop/note :as text)";
+const PLAIN: &str = "(select (?s :shop/name ?name) (?s :shop/note ?note))";
+const MARKED: &str = "(select (?s :shop/name ?name) (?s :shop/note (option ?note)))";
+
+/// A concept says that a subject may have no value, and a program that knows
+/// it from the database alone is held to it as its author's is: a plain read,
+/// which would leave out who has none, is refused in every form, and nothing
+/// is written.
+async fn may_have_none<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
+    desk.submit(SHOP).await?;
+    let author = format!("(concept :shop/note :the app.shop/note :as (option text)) {PLAIN}");
+    let refused = desk.refused(&author).await?;
+    assert!(matches!(refused, Error::ReadUnmarked(_)), "{refused:?}");
+    assert_eq!(desk.refused(PLAIN).await?, refused);
+    let rule = "(rule (deduce (?s :shop/name ?note)) (?s :shop/name _) (?s :shop/note ?note))";
+    assert!(matches!(desk.refused(rule).await?, Error::ReadUnmarked(_)));
+    let before = desk.branch.revision();
+    assert!(desk.submit(rule).await.is_err());
+    assert_eq!(desk.branch.revision(), before);
+
+    assert_eq!(desk.submit(MARKED).await?.len(), 2);
+    // What may be missing may be left out of what is written.
+    let copied = "(concept :shop/copy :the app.shop/copy :as {:from entity :to entity})
+         (rule (_ :shop/copy! {:from ?s :to ?to}) (?s :shop/name ?name)
+           (?s :shop/note (option ?note))
+           (assert (?to :shop/name ?name :shop/note (option ?note))))";
+    no_refusal(&desk.check(copied).await?);
+    let taken = desk.check("(select (?s :shop/note _))").await?;
+    assert_eq!(
+        taken.taken()[0].claim,
+        "(concept :shop/note :the app.shop/note :as (option text))"
+    );
+    Ok(())
+}
+
+on_both!(
+    may_have_none,
+    it_reads_a_stored_concept_that_may_have_no_value_as_its_author_on_a_volatile_branch,
+    it_reads_a_stored_concept_that_may_have_no_value_as_its_author_on_a_filesystem_branch
+);
+
+/// A name stored with `(option …)` and without, as one is whose author added
+/// the mark, or that a peer says otherwise of, is one concept: it is not left
+/// open, and may have no value, whichever came first.
+async fn says_both<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
+    desk.submit(SHOP).await?;
+    let marked = "(concept :shop/note :the app.shop/note :as (option text))";
+    let (plain, optional) = (stored(NOTED)?, stored(marked)?);
+    assert_ne!(plain.this, optional.this);
+    for turn in 0..2 {
+        // Without the mark first, then with it first.
+        let (first, second) = match turn {
+            0 => (plain.clone(), optional.clone()),
+            _ => (optional.clone(), plain.clone()),
+        };
+        for of in [&plain, &optional] {
+            let of = of.clone();
+            desk.arrive(|changes| of.retract(changes)).await?;
+        }
+        desk.arrive(|changes| first.assert(changes)).await?;
+        let mut told = Analyzer::new()?;
+        desk.submit_with(&mut told, "(select (?s :shop/note _))")
+            .await?;
+        desk.arrive(|changes| second.assert(changes)).await?;
+
+        assert!(matches!(desk.refused(PLAIN).await?, Error::ReadUnmarked(_)));
+        assert_eq!(desk.submit(MARKED).await?.len(), 2);
+        assert_eq!(desk.submit_with(&mut told, MARKED).await?.len(), 2);
+        // It is written and taken back as any concept is.
+        desk.submit("(assert (shop:corner :shop/note \"closed\"))")
+            .await?;
+        desk.submit("(retract (shop:corner :shop/note \"closed\"))")
+            .await?;
+        // A document that says it itself is read by what it says.
+        assert_eq!(desk.submit(&format!("{NOTED} {PLAIN}")).await?.len(), 1);
+    }
+
+    // Once the one with the mark is taken back, the other is what is meant.
+    desk.submit(&format!("(uninstall {})", optional.this))
+        .await?;
+    assert_eq!(desk.submit(PLAIN).await?.len(), 1);
+    // A second type is another attribute still.
+    desk.submit("(concept :shop/note :the app.shop/pages :as natural)")
+        .await?;
+    desk.submit(marked).await?;
+    assert!(matches!(
+        desk.refused("(select (?s :shop/note (option ?note)))")
+            .await?,
+        Error::Several(..) | Error::Contested(..)
+    ));
+    Ok(())
+}
+
+on_both!(
+    says_both,
+    it_takes_a_name_stored_with_option_and_without_for_one_on_a_volatile_branch,
+    it_takes_a_name_stored_with_option_and_without_for_one_on_a_filesystem_branch
+);
+
+/// A program that declared a name in an earlier document is refused the plain
+/// read of it once a peer's `(option …)` arrives. The same read in a document
+/// that declares the name itself goes on.
+async fn hears_of_none<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
+    let mut running = Analyzer::new()?;
+    let shops = SHOP.replace("(option text)", "text");
+    desk.submit_with(&mut running, &shops).await?;
+    assert_eq!(desk.submit_with(&mut running, PLAIN).await?.len(), 1);
+    let optional = stored("(concept :shop/note :the app.shop/note :as (option text))")?;
+    desk.arrive(|changes| optional.assert(changes)).await?;
+
+    let checked = check_on(&running, desk.branch, PLAIN, desk.operator).await?;
+    let refused: Vec<_> = checked
+        .refusals()
+        .map(|said| said.refusal.clone())
+        .collect();
+    assert!(
+        matches!(&refused[..], [Some(Error::ReadUnmarked(_))]),
+        "{refused:?}"
+    );
+    assert_eq!(desk.submit_with(&mut running, MARKED).await?.len(), 2);
+    let own = format!("{NOTED} {PLAIN}");
+    assert_eq!(desk.submit_with(&mut running, &own).await?.len(), 1);
+    Ok(())
+}
+
+on_both!(
+    hears_of_none,
+    it_refuses_a_running_program_the_plain_read_a_peer_says_may_have_none_on_a_volatile_branch,
+    it_refuses_a_running_program_the_plain_read_a_peer_says_may_have_none_on_a_filesystem_branch
+);
+
+/// A map a peer wrote with `(option …)` around what no concept says it of is
+/// set aside, and a name declared beside it is read as before.
+#[dialog_common::test]
+async fn it_sets_aside_an_optional_record() -> Result<()> {
+    let (operator, branch) = volatile().await?;
+    let desk = Desk {
+        branch: &branch,
+        operator: &operator,
+    };
+    desk.submit(NOTED).await?;
+    let text = |word: &str| Value::String(word.into());
+    let record = Value::Composite(Composite::map([(
+        text("record"),
+        Value::Composite(Composite::map([(text("a"), text("text"))])?),
+    )])?);
+    let optional = Value::Composite(Composite::map([(text("option"), record)])?);
+    let the = Value::Symbol("app.shop/note".parse()?);
+    let value = Value::Composite(Composite::map([
+        (text("the"), the),
+        (text("type"), optional),
+    ])?);
+    let odd = StoredClaim {
+        this: stored(NOTED)?.this,
+        name: "shop/note".into(),
+        value,
+    };
+    desk.arrive(|changes| odd.assert(changes)).await?;
+    let checked = desk.check("(select (?s :shop/note ?note))").await?;
+    no_refusal(&checked);
+    assert_eq!(checked.set_aside().len(), 1);
+    assert_eq!(checked.set_aside()[0].why, Aside::Unread);
+    Ok(())
+}
+
 /// A name said of a claim is a short name, as a claim's own is.
 #[dialog_common::test]
 fn it_refuses_a_name_no_claim_can_have() -> Result<()> {
@@ -1567,5 +1781,134 @@ fn it_refuses_a_name_no_claim_can_have() -> Result<()> {
             checked.diagnostics()
         );
     }
+    Ok(())
+}
+
+/// A space copied through a file answers by the names it had, and a value of
+/// the file that is no claim this release reads is set aside in the copy, as
+/// a peer's is.
+#[dialog_common::test]
+async fn it_reads_the_claims_of_a_copied_space() -> Result<()> {
+    let (operator, peer) = dialog_peer::helpers::test_session_with_peer().await;
+    let mut branches = Vec::new();
+    for _ in 0..2 {
+        let repo = dialog_peer::helpers::test_repo(&operator, &peer).await;
+        branches.push(repo.branch("main").open().perform(&operator).await?);
+    }
+    let [space, copy] = &branches[..] else {
+        unreachable!("two are opened");
+    };
+    let operator = &operator;
+    let desk = |branch| Desk { branch, operator };
+    desk(space)
+        .submit(&format!("{CLAIMS} {LOUD} {MILK}"))
+        .await?;
+    // Of a type no release has: a peer of a later one may write such.
+    let mut later = stored("(concept :todo/shape :the app.todo/shape :as text)")?;
+    let parts = [
+        ("the", Value::Symbol("app.todo/shape".parse()?)),
+        ("type", Value::UnsignedInt(7)),
+    ];
+    let parts = parts.map(|(part, is)| (Value::String(part.into()), is));
+    later.value = Value::Composite(Composite::map(parts)?);
+    desk(space).arrive(|changes| later.assert(changes)).await?;
+
+    let mut file = Vec::new();
+    let export = space.export(CsvExporter::from(&mut file));
+    export.perform(operator).await?;
+    let rows = CsvImporter::from(Cursor::new(file));
+    let imported = copy.import(rows).perform(operator).await?;
+    let left: Vec<String> = imported.left_out.iter().map(ToString::to_string).collect();
+    assert!(
+        left.iter()
+            .all(|left| left.starts_with("dialog.db/revision of ")),
+        "{left:?}"
+    );
+    copy.refresh(operator).await?;
+
+    assert_eq!(
+        desk(copy).submit(TITLES).await?,
+        ["(todo:1 :todo/title \"milk\")"]
+    );
+    assert_eq!(
+        desk(copy).submit("(select (?t :todo/loud ?x))").await?,
+        ["(todo:1 :todo/loud \"milk\")"]
+    );
+    let shape = desk(copy).check("(select (?t :todo/shape ?x))").await?;
+    let aside: Vec<_> = shape.set_aside().iter().map(|aside| &aside.why).collect();
+    assert_eq!(aside, [&Aside::Unread]);
+    Ok(())
+}
+
+/// Every kind of fact a document stores goes through a file: what the copy
+/// leaves out is the history of the space alone.
+#[dialog_common::test]
+async fn it_copies_every_form_a_document_stores() -> Result<()> {
+    let (operator, peer) = dialog_peer::helpers::test_session_with_peer().await;
+    let mut branches = Vec::new();
+    for _ in 0..2 {
+        let repo = dialog_peer::helpers::test_repo(&operator, &peer).await;
+        branches.push(repo.branch("main").open().perform(&operator).await?);
+    }
+    let [space, copy] = &branches[..] else {
+        unreachable!("two are opened");
+    };
+    let operator = &operator;
+    let desk = |branch| Desk { branch, operator };
+    desk(space).submit(CLAIMS).await?;
+    let titled = word("app/titled", "?t ?x", "(assert (?t :todo/title ?x))");
+    let forms = [
+        "(concept :todo/state :the app.todo/state :as [:open :done])",
+        "(concept :todo/close :the app.todo/close :as {:todo entity})",
+        "(concept :todo/card :the app.todo/card :as {:title text} @description \"One.\")",
+        LOUD,
+        "(rule (deduce (?t :todo/card {:title ?x})) @name :app/card (?t :todo/title ?x))",
+        "(rule (_ :todo/close! {:todo ?t}) @name :app/closes
+           (assert (?t :todo/state :done)))",
+        &titled,
+        MILK,
+        "(assert (todo:1 :todo/state :open))",
+    ];
+    for form in forms {
+        desk(space).submit(form).await?;
+    }
+
+    let written = async |branch: &Branch| -> Result<Vec<String>> {
+        let mut file = Vec::new();
+        let export = branch.export(CsvExporter::from(&mut file));
+        export.perform(operator).await?;
+        let rows = String::from_utf8(file)?;
+        let mut rows: Vec<_> = rows.lines().map(ToString::to_string).collect();
+        rows.retain(|row| !row.starts_with("dialog.db/revision,"));
+        rows.sort();
+        Ok(rows)
+    };
+    let mut file = Vec::new();
+    let export = space.export(CsvExporter::from(&mut file));
+    export.perform(operator).await?;
+    let rows = CsvImporter::from(Cursor::new(file));
+    let imported = copy.import(rows).perform(operator).await?;
+    for left in &imported.left_out {
+        let left = left.to_string();
+        assert!(left.starts_with("dialog.db/revision of "), "{left}");
+    }
+    copy.refresh(operator).await?;
+    assert_eq!(written(copy).await?, written(space).await?);
+
+    // The copy runs what it holds: the macro, and the rules by their names.
+    let desk = desk(copy);
+    desk.submit("(app/titled todo:2 \"bread\")").await?;
+    assert_eq!(
+        desk.submit("(select (?t :todo/card {:title ?x}))").await?,
+        [
+            "(todo:1 :todo/card {:title \"milk\"})",
+            "(todo:2 :todo/card {:title \"bread\"})"
+        ]
+    );
+    desk.submit("(:todo/close! {:todo todo:1})").await?;
+    assert_eq!(
+        desk.submit("(select (?t :todo/state ?s))").await?,
+        ["(todo:1 :todo/state :done)"]
+    );
     Ok(())
 }

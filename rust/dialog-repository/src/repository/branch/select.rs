@@ -10,10 +10,12 @@ use dialog_effects::archive::Get;
 use dialog_effects::archive::Load as ArchiveLoad;
 use dialog_effects::blob::Load as BlobLoad;
 use dialog_search_tree::nodes;
-use dialog_search_tree::{DialogSearchTreeError, Manifest, NodeBody, Traversable as _, Visit};
+use dialog_search_tree::{
+    DialogSearchTreeError, Manifest, NodeBody, RangeExtent, Traversable as _, Visit,
+};
 use dialog_storage::Blake3Hash;
-use futures_util::{Stream, TryStreamExt as _, pin_mut};
-use std::ops::Bound;
+use futures_util::{Stream, StreamExt as _, TryStreamExt as _, pin_mut};
+use std::ops::{Bound, RangeInclusive};
 
 use dialog_effects::archive::prelude::CatalogScope;
 
@@ -306,6 +308,23 @@ impl Select<'_> {
         tree.estimate(store, self.selector).await
     }
 
+    /// This selector's range as it is compared with those of other reads of
+    /// this line, or `None` for a line with no tree.
+    pub(crate) async fn extent<S>(self, store: S) -> Result<Option<RangeExtent>, DialogCorpusError>
+    where
+        S: Provider<nodes::Read<CorpusNode>>
+            + Provider<nodes::Preload<CorpusNode>>
+            + ConditionalSend
+            + ConditionalSync
+            + Clone,
+    {
+        let Some(tree_hash) = self.tree_hash() else {
+            return Ok(None);
+        };
+        let tree = Index::at(self.view.subject(), NodeHash::from(tree_hash));
+        tree.extent(store, self.selector).await.map(Some)
+    }
+
     /// Whether this replica holds the edge paths of this selector's range,
     /// which [`estimate`](Self::estimate) reads. Nothing is fetched.
     pub(crate) async fn at_hand<S>(self, store: S) -> bool
@@ -323,6 +342,44 @@ impl Select<'_> {
         // A node the replica lacks is an error to a local read, and one it
         // cannot read is no more at hand.
         tree.estimate(store, self.selector).await.is_ok()
+    }
+
+    /// Whether this replica holds every node on the way to the range of each
+    /// of `selectors` in `view`, and in it. One walk looks at them all, and
+    /// nothing is fetched.
+    pub(crate) async fn each_at_hand<S>(
+        view: View<'_>,
+        selectors: &[Selector<Constrained>],
+        store: &S,
+    ) -> bool
+    where
+        S: Provider<nodes::Read<CorpusNode>>
+            + Provider<nodes::Preload<CorpusNode>>
+            + ConditionalSync,
+    {
+        let Some(tree_hash) = view.root() else {
+            return true;
+        };
+        let tree = Index::at(view.subject(), NodeHash::from(tree_hash)).locally();
+        let Ok(manifest) = tree.manifest(store).await else {
+            return false;
+        };
+        let scope: Vec<RangeInclusive<Vec<u8>>> = selectors
+            .iter()
+            .map(|selector| {
+                let selector = selector.clone().for_manifest(&manifest);
+                let (first, last) = selector_range(&selector, &manifest).into_inner();
+                first.as_ref().to_vec()..=last.as_ref().to_vec()
+            })
+            .collect();
+        let visits = tree.traverse_available_within(store, &scope);
+        pin_mut!(visits);
+        while let Some(visit) = visits.next().await {
+            if !matches!(visit, Ok(Visit::Present(_))) {
+                return false;
+            }
+        }
+        true
     }
 
     /// Reads every node on the way to this select's range and in it, where

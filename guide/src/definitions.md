@@ -54,7 +54,7 @@ The third concept is of a **command**, which nothing in the concept shows. A com
 
 The **first rule** deduces. It reads an item's name and done flag and derives one record holding both. The fourth concept is that rule's: a concept has to say what the relation it deduces is, before the rule or after it. Without one the rule is refused, and the message gives the concept to write. So `:grocery/item` is a relation like any other. A document may assert one as well, and a read of an item then gives the newest, stored or derived. What is derived is as new as the newest fact it was derived from.
 
-The **second rule** writes, and does the work. When a toggle arrives for an item, it reads whether the item is done, and asserts the opposite.
+The **second rule** writes, and does the work. While there is a toggle for an item, it reads whether the item is done, and asserts the opposite.
 
 The **view** reads the item's record and derives a line of markup, a checkbox that invokes the toggle for its item. A view is a rule whose value is markup, and `view/html` checks that markup while it compiles. It needs no concept.
 
@@ -143,7 +143,7 @@ A rule that writes expands to an `induce`. A rule that deduces and a `view/html`
    :on     _})
 ```
 
-`:on` is what the rule waits for: of the relations the premises read, those whose facts fire the rule as they arrive. The parts of a rule stand in any order, so their order does not say which these are, and `_` leaves it to the next step.
+`:on` is a set of relations: of those the premises read, the ones whose new facts have Dialog check the premises again. The parts of a rule stand in any order, so their order does not say which these are, and `_` leaves it to the next step.
 
 The premises are the ones Bob wrote. A premise in `(unless …)`, which holds when nothing matches it, stays among them.
 
@@ -166,7 +166,7 @@ First the layer the fact is in. Then how its values are picked: `claim-one` wher
 ```clj
 (induce
   {:when   #{(:channel claim-one
-               {:the :demo.grocery/toggle :of _ :is {:item (entity ?item)}})
+               {:the :demo.grocery/toggle :of _ :is {:item (entity ?item) ... _}})
              (:memory claim-one
                {:the :demo.grocery/done :of ?item :is (boolean ?done)})
              (?done boolean-not ?flipped)}
@@ -178,6 +178,8 @@ First the layer the fact is in. Then how its values are picked: `claim-one` wher
 The `!` became the layer `:channel`, and a fact with no layer is in `:memory`. `:on` is the relation of the command the rule reads. Where a rule that writes reads no command, `:on` is the relation it reads, or the set of them where it reads several: `:on #{:demo.grocery/done :demo.grocery/shop}`. The formula `boolean-not` is no name of Bob's to look up. A name with no `/` is Dialog's, and is short for the same name under `dialog/`. An author may write either, and `math` with a slash before `sum` would be a name of the author's own.
 
 A name is looked up in the text's own concepts first, and then among the concepts the repository stores. Two people may have declared one name. Where their concepts differ in type, a use that fits one of them is read by that one, and the author can say which by writing the type: `(?item :grocery/size (text ?size))`. A use that fits two concepts is refused, and the error lists them, with the concept to write in the text. Once resolved, the choice is part of the rule. A concept that arrives later cannot change it.
+
+Two concepts of one name must differ in more than their attribute. `1` is a `natural` and an `integer`, so with a concept of each nothing could say which of them a written `1` is of. The second is refused where it is written, and the error says how to take the first one back.
 
 Beside the form, resolving keeps a list of **uses**: for each short name, the concept it referred to and the part of the form it produced.
 
@@ -225,7 +227,7 @@ The first rule, the one that deduces, takes the same steps. It expands to a `ded
 
 The record is one value of one relation. A reader that wants only the name takes that member, `(?item :grocery/item {:name ?name})`. What a rule derives is in `:memory` unless its conclusion names [another layer](./layers.md), and the canonical form writes `_` there for `:memory`.
 
-If a head holds `(max ?x)`, the rule picks: `(rule (deduce (?shop :grocery/newest {:at (max ?at) :item ?item})) …)` gives each shop the one record with the greatest `:at`. It picks among what that rule finds. If a second rule concludes `:grocery/newest` too, each has its own pick, and a plain read shows the latest of them, as for any relation. To pick among what several rules find, let them conclude one starred relation and have one rule pick from it. `(min ?x)` picks the least, and `(count ?x)` and `(distinct ?x)` gather. What is picked by needs an order. The cases of a listed type have none, so `(max ?state)` over `[:open :done]` is refused: give each case a number, `{:rank 0 :state :open}`, and pick by that. A rule picks first, and its claim's type is asked of the one it picked: where the claim lists `[:open :done]` and what ranks greatest is `:gone`, the rule concludes nothing, not the best of those listed. To leave such a value out of the pick, read it by a claim of that type.
+If a head holds `(max ?x)`, the rule picks: `(rule (deduce (?shop :grocery/newest {:at (max ?at) :item ?item})) …)` gives each shop the one record with the greatest `:at`. It picks among what that rule finds. If a second rule concludes `:grocery/newest` too, each has its own pick, and a plain read shows the latest of them, as for any relation. To pick among what several rules find, let them conclude one starred relation and have one rule pick from it. `(min ?x)` picks the least, and `(count ?x)` and `(distinct ?x)` gather. What is picked by needs an order. The cases of a listed type have none, so `(max ?state)` over `[:open :done]` is refused: give each case a number, `{:rank 0 :state :open}`, and pick by that. A rule picks first, and its concept's type is asked of the one it picked: where the concept lists `[:open :done]` and what ranks greatest is `:gone`, the rule concludes nothing, not the best of those listed. To leave such a value out of the pick, read it by a concept of that type.
 
 The view becomes a rule first. Its markup is a value like any other: a tuple that starts with the element's name. `view/html` puts it under the key `:html`, checks the elements, their attributes and the handlers, and leaves the rest to the rule, with the concept of `:grocery/row` that a view brings with it:
 
@@ -285,6 +287,31 @@ Writing follows the same rule. A rule or a macro that may have nothing to write 
 
 A record may have members that are missing, and the same rule holds for them. Declared `(concept :grocery/order :the demo.grocery/order :as {:item entity :note (option text)})`, an order is read `(?o :grocery/order {:item ?item :note (option ?note)})`, and a plain `?note` there is refused.
 
+A record that a rule writes says it too. The same goes for a command that a rule sends:
+
+```clj
+(concept :grocery/print :the demo.grocery/print :as {:name text :quantity (option natural)})
+
+(rule (_ :grocery/order! {:item ?item})
+  (?item :grocery/name ?name :grocery/quantity (option ?n))
+  (assert (:grocery/print! {:name ?name :quantity (option ?n)})))
+```
+
+The eggs are printed without a quantity. A plain `?n` in the command is refused, because the premise says that there may be none. If `:grocery/print` needed a quantity, there would be nothing to send for the eggs. The rule would then ask for the items that have one, with the premise `(natural ?n)`, and write `?n` plainly.
+
+A list says it of its last part, and ends before it where there is nothing:
+
+```clj
+(concept :grocery/line :the demo.grocery/line :as any)
+
+(rule (deduce (?item :grocery/line [?name (option ?n)]))
+  (?item :grocery/name ?name :grocery/quantity (option ?n)))
+```
+
+The oat milk gives `["Oat milk" 2]` and the eggs give `["Eggs"]`. Only the last part can be left out, since anything behind it would move into its place. `[(option ?n) ?name]` is refused, and a record says it instead: `{:quantity (option ?n) :name ?name}`.
+
+A variable is only missing where `(option …)` is the one thing that reads it. The `?name` above is always there, since an item without a name does not match.
+
 The mark also works on a concept that is not optional: `(option ?name)` keeps the items with no name. A plain `?name` there skips them, as it always has. A rule that was stored before a concept became optional keeps running and answers as it did. It has to say `(option …)` only when it is written again.
 
 ## The primitive forms
@@ -337,12 +364,11 @@ This is the state of the branch `feat/notation-integration` at the end of Decemb
 | Dialog's own words, such as `rule`, are rules about syntax too | They are written in Rust. An app's own rules run as described, stored and synced | [#1234](https://github.com/dialog-db/dialog-db/issues/1234) |
 | The identity is `induce:1:…`, the hash of the canonical form | It is `rule:…`, the hash of an older form. A rule about syntax has the new one already | [#1613](https://github.com/dialog-db/dialog-db/issues/1613), [#1630](https://github.com/dialog-db/dialog-db/issues/1630) |
 | `( )` is a list and `[ ]` a tuple | They are two values, and `[ ]` writes a tuple. A list cannot be written as a value yet | [#1573](https://github.com/dialog-db/dialog-db/issues/1573) |
-| `1` and `1.0` are one rule where the type is `integer` | They are one in a premise, and still two in what a rule concludes | [#1592](https://github.com/dialog-db/dialog-db/issues/1592) |
 | A replica fetches only the rules it uses | It fetches something of every rule on its first read or commit | [#1305](https://github.com/dialog-db/dialog-db/issues/1305) |
 
 <div class="aside">
 
-**What is still open.** In what order the parts of a canonical form are sorted, and how that numbers the variables ([#1614](https://github.com/dialog-db/dialog-db/issues/1614)). The numbers above only show the idea. How the canonical form writes what a rule waits for, `:on` here, and a form taken as data, as in a rule about syntax ([#1613](https://github.com/dialog-db/dialog-db/issues/1613)).
+**What is still open.** In what order the parts of a canonical form are sorted, and how that numbers the variables ([#1614](https://github.com/dialog-db/dialog-db/issues/1614)). The numbers above only show the idea. How the canonical form writes `:on`, and a form taken as data, as in a rule about syntax ([#1613](https://github.com/dialog-db/dialog-db/issues/1613)).
 
 </div>
 

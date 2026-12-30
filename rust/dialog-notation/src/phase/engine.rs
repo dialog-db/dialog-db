@@ -337,7 +337,9 @@ fn keyed(collection: &Map<String, Json>) -> crate::primitive::Keyed {
 /// A number is shown with the number type the write declares, `(integer 4)`
 /// or `(integer ?x)`, which an effect's write is compared through (#1510).
 /// `spelled_type` says that a number written out bare declares the type it is
-/// spelled in, as in a conclusion, so one of that type is shown bare.
+/// spelled in, as in a conclusion, so one that reads back as that type is
+/// shown bare: `-4` is an integer, and `4` a natural, so an integer 4 is
+/// `(integer 4)`.
 fn written(write: &dialog_query::rule::Write, spelled_type: bool) -> Result<Fact, Error> {
     let spelled = serde_json::to_value(write).map_err(|error| refused("a write", error))?;
     let attribute = spelled.get("attribute").cloned().unwrap_or_default();
@@ -381,7 +383,7 @@ fn written(write: &dialog_query::rule::Write, spelled_type: bool) -> Result<Fact
             Syntax::Variable(_) => super::apply(&word, vec![is]),
             Syntax::Constant(number)
                 if number.data_type().is_number()
-                    && !(spelled_type && super::compile::carried(number) == Some(&word)) =>
+                    && !(spelled_type && reads_as(number) == Some(&word)) =>
             {
                 super::apply(&word, vec![is])
             }
@@ -403,6 +405,15 @@ fn written(write: &dialog_query::rule::Write, spelled_type: bool) -> Result<Fact
         },
         deduced: None,
     })
+}
+
+/// The type `number` is of once it is written out and read: a whole number
+/// not below zero is a natural, whichever type held it.
+fn reads_as(number: &dialog_query::Value) -> Option<&'static str> {
+    match number {
+        dialog_query::Value::SignedInt(whole) if *whole >= 0 => Some("natural"),
+        _ => super::compile::carried(number),
+    }
 }
 
 /// The facts a form with no fact premise writes, shown back as the
@@ -720,8 +731,8 @@ pub fn proposition(premise: &Premise) -> Result<Proposition, Error> {
 /// The engine's term for a primitive term: a variable, typed where it
 /// is written so, `(boolean ?x)`, `_`, or a constant.
 fn value(written: &Syntax) -> Result<Json, Error> {
-    if let Some((cases, inner)) = super::listing(written) {
-        let kind = crate::compile::among(crate::compile::entity_kind(), &cases)?;
+    if let Some((said, inner)) = super::stating(written) {
+        let kind = crate::compile::kind_of(&said)?;
         let term = match inner {
             Syntax::Variable(name) => Term::<Any>::typed_var(name.clone(), kind),
             _ => Term::<Any>::blank().with_kind(kind),
@@ -982,6 +993,42 @@ fn leaf(term: &Term<Any>) -> Result<Syntax, Error> {
         return Ok(bare);
     };
     let optional = kind.is_optional();
+    let typed = match said(&kind) {
+        Some(Syntax::Reference(word)) => super::apply(&word, vec![bare]),
+        Some(kind) => Syntax::Application(
+            Box::new(kind),
+            crate::syntax::Parameters {
+                items: vec![bare],
+                terms: BTreeMap::new(),
+            },
+        ),
+        None => bare,
+    };
+    Ok(match optional {
+        true => super::apply("option", vec![typed]),
+        false => typed,
+    })
+}
+
+/// The type `kind` is as a claim writes one, whether or not a value may be
+/// missing: a word, the cases of a listing or a record. `None` for one that
+/// no word says, `any` among them.
+fn said(kind: &dialog_query::type_system::Type) -> Option<Syntax> {
+    if let Some(members) = kind.stated_record() {
+        let members = members.iter().map(|(name, held)| {
+            let name = match name {
+                dialog_query::Value::String(name) => key(name),
+                other => Syntax::Constant(other.clone()),
+            };
+            let written = said(held).unwrap_or(Syntax::Reference("any".into()));
+            let written = match held.is_optional() {
+                true => super::apply("option", vec![written]),
+                false => written,
+            };
+            (name, written)
+        });
+        return Some(Syntax::Map(members.collect()));
+    }
     // A listing is shown with its cases, in the order the engine holds
     // them; an entity that is no keyword, as a peer may list, as it is.
     let cases = kind
@@ -992,31 +1039,15 @@ fn leaf(term: &Term<Any>) -> Result<Syntax, Error> {
             .iter()
             .map(|case| Syntax::Constant(dialog_query::Value::Entity(case.clone())))
             .collect();
-        let typed = Syntax::Application(
-            Box::new(Syntax::Tuple(cases)),
-            crate::syntax::Parameters {
-                items: vec![bare],
-                terms: BTreeMap::new(),
-            },
-        );
-        return Ok(match optional {
-            true => super::apply("option", vec![typed]),
-            false => typed,
-        });
+        return Some(Syntax::Tuple(cases));
     }
     // A sized number type is held as every number, seen through the size.
     let sized = kind.refinement().and_then(|refined| {
         let mut views = refined.views.iter();
         views.next().filter(|_| views.next().is_none())
     });
-    let typed = match sized.or_else(|| kind.required().as_value_type()) {
-        Some(kind) => super::apply(&kind.uri().replace(':', ""), vec![bare]),
-        None => bare,
-    };
-    Ok(match optional {
-        true => super::apply("option", vec![typed]),
-        false => typed,
-    })
+    let word = sized.or_else(|| kind.clone().required().as_value_type())?;
+    Some(Syntax::Reference(word.uri().replace(':', "")))
 }
 
 /// A term with its type taken off: the entity of a fact is an entity,

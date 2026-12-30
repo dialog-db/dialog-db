@@ -8,16 +8,17 @@
 //! that nor a variable's name says what a plan costs.
 
 use std::cell::{Cell, OnceCell};
-use std::cmp::Ordering;
+use std::cmp::{Ordering, Reverse};
 use std::collections::{HashMap, HashSet};
 use std::mem::replace;
 
 use super::feasibility::Needs;
 use super::{Planner, RelativeBound, compares_key_with};
-use super::{Waits, awaits_relative_bound, enabled_filters};
+use super::{Waits, awaits_relative_bound, compared};
 use super::{keyed_cost, narrowed_cost, relative_cost};
 use crate::error::TypeError;
 use crate::rule::canonical;
+use crate::types::Any;
 use crate::{Cardinality, Environment, Premise, Proposition, Term, Value};
 use dialog_corpus::Relation;
 
@@ -34,6 +35,11 @@ const ALTOGETHER: usize = 4 * AHEAD;
 /// How many premises may tie before they are told apart by structure, to
 /// go on from one of each that are alike and not from every one.
 const FEW: usize = 4;
+
+/// How many other beginnings of a body are planned beside its own. A body
+/// that ties more reads by a written value than this is still begun with the
+/// smallest of those that sort first.
+const RIVALS: usize = 7;
 
 /// What a premise that can run costs is read from.
 pub(super) struct Costs<'a> {
@@ -121,6 +127,15 @@ pub(super) struct Taken {
     pub binds: Environment,
 }
 
+/// The premises of a body in the order a plan takes them.
+pub(super) struct Ordered {
+    pub order: Vec<Taken>,
+    /// What is bound after them.
+    pub bound: Environment,
+    /// The reads the plan could as well have begun with ([`Order::rivals`]).
+    pub rivals: Vec<usize>,
+}
+
 /// What is known of a premise at one point of a plan.
 #[derive(Clone)]
 enum Offer {
@@ -186,23 +201,44 @@ struct Place {
     own: usize,
 }
 
+/// What a premise sorts by among those that cost the same, first to last.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+struct Rank<'a> {
+    any_relation: bool,
+    several: bool,
+    written: Reverse<usize>,
+    /// When a variable the premise holds was last bound, where it may give
+    /// [several](Order::several) rows for each, and 0 elsewhere.
+    ///
+    /// A read by what was bound before the last read finds the same for each
+    /// row that one gave: taken now it only multiplies them, and it finds no
+    /// less later. One by what was just bound finds something else for each,
+    /// and nothing for some, which are then not read for again.
+    latest: Reverse<usize>,
+    called: (Option<&'a Relation>, Option<&'a str>),
+}
+
 /// The ordering of a body's premises into a plan.
 pub(super) struct Order<'a> {
     costs: Costs<'a>,
     /// What is bound before the first of them.
     scope: &'a Environment,
     needs: Vec<Needs>,
+    /// The premises that hold each variable, in the order they are listed,
+    /// of a body longer than [`SHORT`]. A shorter one is looked through.
+    holders: Option<HashMap<String, Vec<usize>>>,
     /// The reads a range moves ([`Costs::ranges`]). Where there is one, what
     /// is bound may move the cost of any premise, one that holds nothing of
     /// it too.
     ranges: usize,
+    /// Whether a premise compares two values: where none does, no premise
+    /// lets one run ([`enabled`](Self::enabled)), and nothing is asked.
+    compares: bool,
     /// Each premise's shape ([`canonical::shape`]) and, of premises of one
     /// shape, their places ([`Place`]), read where a tie asks, so a plan
     /// with none pays for none.
     shapes: OnceCell<Vec<OnceCell<Vec<u8>>>>,
     places: OnceCell<Vec<Place>>,
-    /// The variables more than one premise holds, read where a tie asks.
-    shared: OnceCell<HashSet<String>>,
     /// How many premises the ties may still look at ([`ALTOGETHER`]).
     left: Cell<usize>,
     /// Go on from every premise tied and to the end of the body, with
@@ -214,14 +250,17 @@ pub(super) struct Order<'a> {
 impl<'a> Order<'a> {
     /// The ordering of `costs`' premises where `scope` is bound.
     pub fn new(costs: Costs<'a>, scope: &'a Environment) -> Self {
+        let needs: Vec<Needs> = costs.premises.iter().map(Needs::of).collect();
+        let holders = (needs.len() > short()).then(|| holders(&needs));
         Order {
-            needs: costs.premises.iter().map(Needs::of).collect(),
+            needs,
+            holders,
             ranges: costs.ranges(),
+            compares: costs.premises.iter().any(|it| compared(it).is_some()),
             costs,
             scope,
             shapes: OnceCell::new(),
             places: OnceCell::new(),
-            shared: OnceCell::new(),
             left: Cell::new(ALTOGETHER),
             #[cfg(test)]
             exhaustive: exhaustive::on(),
@@ -230,7 +269,16 @@ impl<'a> Order<'a> {
 
     /// Every premise, in the order the plan takes them, and what is bound
     /// after them; the error a body fails with where some can never run.
-    pub fn plan(self) -> Result<(Vec<Taken>, Environment), TypeError> {
+    pub fn plan(&self) -> Result<Ordered, TypeError> {
+        self.plan_from(None)
+    }
+
+    /// [`plan`](Self::plan), its first read the one at `start` where there is
+    /// one, which has to be among the [`rivals`](Ordered::rivals) of the
+    /// plan without.
+    pub fn plan_from(&self, start: Option<usize>) -> Result<Ordered, TypeError> {
+        // A plan goes on from its ties as far as any other of the body does.
+        self.left.set(ALTOGETHER);
         let mut way = Way {
             offers: vec![
                 Offered {
@@ -242,9 +290,14 @@ impl<'a> Order<'a> {
             bound: self.scope.clone(),
             turn: 0,
         };
-        self.ask(&mut way, |_| true);
+        self.ask(&mut way, 0..self.needs.len());
         let mut order = Vec::with_capacity(self.needs.len());
-        while let Some((index, price)) = self.next(&way) {
+        let mut rivals = None;
+        while let Some((mut index, price)) = self.next(&way) {
+            if rivals.is_none() && self.reads(index) {
+                rivals = Some(self.rivals(&way, index, price));
+                index = start.unwrap_or(index);
+            }
             let scope = way.bound.clone();
             let binds = self.take(&mut way, index);
             order.push(Taken {
@@ -255,7 +308,11 @@ impl<'a> Order<'a> {
             });
         }
         if order.len() == self.needs.len() {
-            return Ok((order, way.bound));
+            return Ok(Ordered {
+                order,
+                bound: way.bound,
+                rivals: rivals.unwrap_or_default(),
+            });
         }
         let remaining: Vec<Premise> = self
             .costs
@@ -298,9 +355,9 @@ impl<'a> Order<'a> {
                 awaits_relative_bound(&premises[at], &way.bound, relative)
             });
         }
-        keep_least(&mut tied, |at| {
-            usize::MAX - enabled_filters(self.costs.premises, at, &way.bound, &self.binds(way, at))
-        });
+        if self.compares {
+            keep_least(&mut tied, |at| usize::MAX - self.enabled(way, at));
+        }
         if self.exhaustive() {
             keep_least(&mut tied, |at| self.rest(way, at, usize::MAX));
         } else if self.afford(tied.len()) {
@@ -320,9 +377,115 @@ impl<'a> Order<'a> {
         Some((self.first(way, tied.into_iter())?, cost))
     }
 
-    /// The first of `tied` ([`compare`](Self::compare)).
-    fn first(&self, way: &Way, tied: impl Iterator<Item = usize>) -> Option<usize> {
-        tied.min_by(|one, other| self.compare(way, *one, *other))
+    /// Whether the premise at `index` reads facts.
+    fn reads(&self, index: usize) -> bool {
+        matches!(
+            &self.costs.premises[index],
+            Premise::Assert(
+                Proposition::Attribute(_)
+                    | Proposition::OptionalAttribute(_)
+                    | Proposition::Concept(_)
+            )
+        )
+    }
+
+    /// The reads that `way`, which takes the one at `index` for `price`, has
+    /// no reason not to take first: each finds the same entities by a value,
+    /// in one relation, as that one does, and costs what it does. Two that find
+    /// different ones are not two ways to begin one join: whichever is read
+    /// later is read in full for each row of the other. They are told apart
+    /// by their shape alone, which says nothing of how many facts either
+    /// finds. That is known where the plan runs
+    /// ([`Conjunction::others`](super::Conjunction::others)).
+    ///
+    /// The [`RIVALS`] that sort first, and none where a range moves what the
+    /// premises cost: such a read waits for what bounds it.
+    fn rivals(&self, way: &Way, index: usize, price: Price) -> Vec<usize> {
+        if self.ranging() || !self.finds_by_value(way, index) {
+            return Vec::new();
+        }
+        let kind = |at: usize| {
+            let rank = self.rank(way, at);
+            let kind = (rank.any_relation, rank.several, rank.written, rank.latest);
+            (kind, self.found(at))
+        };
+        let begun = kind(index);
+        let mut rivals: Vec<usize> = way
+            .tied(price)
+            .filter(|at| *at != index && self.finds_by_value(way, *at) && kind(*at) == begun)
+            .collect();
+        rivals.sort_by(|one, other| self.compare(way, *one, *other));
+        rivals.truncate(RIVALS);
+        rivals
+    }
+
+    /// The variable the entities that the premise at `index` reads go to.
+    fn found(&self, index: usize) -> Option<&str> {
+        match &self.costs.premises[index] {
+            Premise::Assert(Proposition::Attribute(query)) => query.of().name(),
+            Premise::Assert(Proposition::Concept(query)) => query.terms.get("this")?.name(),
+            _ => None,
+        }
+    }
+
+    /// Whether the premise at `index` reads one relation by a value that is
+    /// known, and finds which entities have it.
+    fn finds_by_value(&self, way: &Way, index: usize) -> bool {
+        let known = |term: Option<&Term<Any>>| term.is_some_and(|term| term.is_bound(&way.bound));
+        match &self.costs.premises[index] {
+            Premise::Assert(Proposition::Attribute(query)) => {
+                query.the().as_constant().is_some()
+                    && query.is().is_bound(&way.bound)
+                    && !query.of().is_bound(&way.bound)
+            }
+            Premise::Assert(Proposition::Concept(query)) => {
+                let field = query.predicate.attribute_field();
+                field.is_some_and(|(name, _)| known(query.terms.get(name)))
+                    && !known(query.terms.get("this"))
+            }
+            _ => false,
+        }
+    }
+
+    /// How many comparisons, other than the premise at `index`, cannot run
+    /// where `way` has come to and can once that premise is taken. Each holds
+    /// a variable the premise binds, so of a long body only the holders of
+    /// those are looked at, and not the whole for each premise tied at each
+    /// step.
+    fn enabled(&self, way: &Way, index: usize) -> usize {
+        let Offer::Costs(_, binds) = &way.offers[index].offer else {
+            return 0;
+        };
+        let enabled = |at: &usize| {
+            // A comparison runs once both its sides are bound.
+            let sides = compared(&self.costs.premises[*at]).filter(|_| *at != index);
+            sides.is_some_and(|sides| {
+                let mut names = sides.iter().flatten();
+                let mut open = names.clone().filter(|name| !way.bound.contains(name));
+                open.next().is_some()
+                    && names.all(|name| way.bound.contains(name) || binds.contains(name))
+            })
+        };
+        match self.holding(binds) {
+            Some(held) => held.into_iter().filter(enabled).count(),
+            None => (0..self.needs.len()).filter(enabled).count(),
+        }
+    }
+
+    /// The first of `tied` ([`compare`](Self::compare)). A body of a thousand
+    /// premises may be one tie at each step, so what each is ranked by is
+    /// read once.
+    fn first(&self, way: &Way, mut tied: impl Iterator<Item = usize>) -> Option<usize> {
+        let mut first = tied.next()?;
+        let mut least = self.rank(way, first);
+        for at in tied {
+            let rank = self.rank(way, at);
+            let order = least.cmp(&rank);
+            if order.then_with(|| self.stand(first, at)) == Ordering::Greater {
+                (first, least) = (at, rank);
+            }
+        }
+        Some(first)
     }
 
     /// Whether a range moves what a premise of the body costs.
@@ -382,7 +545,7 @@ impl<'a> Order<'a> {
         for at in tied.iter().copied() {
             let mut shared = Environment::new();
             for name in self.binds(way, at).iter() {
-                if self.shared().contains(name) {
+                if self.is_shared(name) {
                     shared.add(name);
                 }
             }
@@ -404,27 +567,26 @@ impl<'a> Order<'a> {
         *tied = groups.into_iter().map(|(_, kept, _)| kept).collect();
     }
 
-    /// The variables more than one premise holds.
-    fn shared(&self) -> &HashSet<String> {
-        self.shared.get_or_init(|| {
-            let mut once: HashMap<String, usize> = HashMap::new();
-            let mut shared = HashSet::new();
-            for (at, needs) in self.needs.iter().enumerate() {
-                needs.any(|name| {
-                    match once.get(name) {
-                        Some(holder) if *holder != at => {
-                            shared.insert(name.to_string());
-                        }
-                        Some(_) => {}
-                        None => {
-                            once.insert(name.to_string(), at);
-                        }
-                    }
-                    false
-                });
+    /// Whether more than one premise holds the variable `name`.
+    fn is_shared(&self, name: &str) -> bool {
+        match &self.holders {
+            Some(holders) => holders.get(name).is_some_and(|held| held.len() > 1),
+            None => {
+                let mut held = self.needs.iter().filter(|it| it.any(|held| held == name));
+                held.nth(1).is_some()
             }
-            shared
-        })
+        }
+    }
+
+    /// The premises that hold a variable of `binds`, each once and as they are
+    /// listed, where the body is long enough to [know](Self::holders).
+    fn holding(&self, binds: &Environment) -> Option<Vec<usize>> {
+        let holders = self.holders.as_ref()?;
+        let held = binds.iter().filter_map(|name| holders.get(name));
+        let mut held: Vec<usize> = held.flatten().copied().collect();
+        held.sort_unstable();
+        held.dedup();
+        Some(held)
     }
 
     fn exhaustive(&self) -> bool {
@@ -440,7 +602,7 @@ impl<'a> Order<'a> {
         let reach = self.ranging() || self.exhaustive();
         tied.all(|at| match &way.offers[at].offer {
             Offer::Costs(_, binds) if reach => binds.is_empty(),
-            Offer::Costs(_, binds) => !binds.iter().any(|name| self.shared().contains(name)),
+            Offer::Costs(_, binds) => !binds.iter().any(|name| self.is_shared(name)),
             Offer::Taken | Offer::Waiting => true,
         })
     }
@@ -458,20 +620,33 @@ impl<'a> Order<'a> {
     /// gives no more than a row for each before one that may give
     /// [several](Self::several), as every read after it is made for each row
     /// there is, then one of a [longer](Self::written) value written out,
-    /// then one that reads by what was bound [latest](Self::latest). Then by
+    /// then one that reads by what was bound [latest](Rank::latest). Then by
     /// what it is called, by its shape, then by where else the variables it
     /// holds occur. Two still tied swap under a renaming that leaves the body what
     /// it is, so the plans that go on from each read the same. Nothing asks
     /// what a variable is called ([`places`](Self::places)).
     fn compare(&self, way: &Way, one: usize, other: usize) -> Ordering {
-        self.any_relation(one)
-            .cmp(&self.any_relation(other))
-            .then_with(|| self.several(way, one).cmp(&self.several(way, other)))
-            .then_with(|| self.written(other).cmp(&self.written(one)))
-            .then_with(|| self.latest(way, other).cmp(&self.latest(way, one)))
-            .then_with(|| self.called(one).cmp(&self.called(other)))
-            .then_with(|| self.shape(one).cmp(self.shape(other)))
-            .then_with(|| self.places()[one].own.cmp(&self.places()[other].own))
+        let ranks = self.rank(way, one).cmp(&self.rank(way, other));
+        ranks.then_with(|| self.stand(one, other))
+    }
+
+    /// What [`compare`](Self::compare) looks at before it encodes anything.
+    fn rank(&self, way: &Way, index: usize) -> Rank<'_> {
+        let several = self.several(way, index);
+        let since = if several { way.offers[index].since } else { 0 };
+        Rank {
+            any_relation: self.any_relation(index),
+            several,
+            written: Reverse(self.written(index)),
+            latest: Reverse(since),
+            called: self.called(index),
+        }
+    }
+
+    /// The order of two premises of one [`Rank`].
+    fn stand(&self, one: usize, other: usize) -> Ordering {
+        let shapes = self.shape(one).cmp(self.shape(other));
+        shapes.then_with(|| self.places()[one].own.cmp(&self.places()[other].own))
     }
 
     /// Whether the premise at `index` reads facts of whatever relation its
@@ -510,20 +685,6 @@ impl<'a> Order<'a> {
             .name()
             .is_some_and(|layer| !way.bound.contains(layer));
         finds_layer || (read.cardinality() == Cardinality::Many && !read.is().is_bound(&way.bound))
-    }
-
-    /// When a variable the premise at `index` holds was last bound, where it
-    /// may give [several](Self::several) rows for each, and 0 elsewhere.
-    ///
-    /// A read by what was bound before the last read finds the same for each
-    /// row that one gave: taken now it only multiplies them, and it finds no
-    /// less later. One by what was just bound finds something else for each,
-    /// and nothing for some, which are then not read for again.
-    fn latest(&self, way: &Way, index: usize) -> usize {
-        match self.several(way, index) {
-            true => way.offers[index].since,
-            false => 0,
-        }
     }
 
     /// How long the value is that the premise at `index` reads a relation
@@ -637,20 +798,31 @@ impl<'a> Order<'a> {
             return binds;
         }
         way.bound.absorb(&binds);
-        for (needs, offered) in self.needs.iter().zip(&mut way.offers) {
-            if needs.holds(&binds) {
-                offered.since = way.turn;
+        let held = self.holding(&binds);
+        match &held {
+            Some(held) => held.iter().for_each(|at| way.offers[*at].since = way.turn),
+            None => {
+                for (needs, offered) in self.needs.iter().zip(&mut way.offers) {
+                    if needs.any(|name| binds.contains(name)) {
+                        offered.since = way.turn;
+                    }
+                }
             }
         }
-        self.ask(way, |needs| self.ranging() || needs.holds(&binds));
+        match held {
+            Some(held) if !self.ranging() => self.ask(way, held.into_iter()),
+            _ => self.ask(way, 0..self.needs.len()),
+        }
         binds
     }
 
-    /// Ask again what each premise still to plan that `moved` says costs
-    /// where `way` has come to.
-    fn ask(&self, way: &mut Way, moved: impl Fn(&Needs) -> bool) {
+    /// Ask again what each of `among` still to plan costs where `way` has
+    /// come to: of those that hold a variable its last turn bound, or of all
+    /// where the body has a range.
+    fn ask(&self, way: &mut Way, among: impl Iterator<Item = usize>) {
         let open = |way: &Way, at: usize| {
-            !matches!(way.offers[at].offer, Offer::Taken) && moved(&self.needs[at])
+            let Offered { offer, since } = &way.offers[at];
+            !matches!(offer, Offer::Taken) && (self.ranging() || *since == way.turn)
         };
         let Costs {
             premises,
@@ -666,14 +838,47 @@ impl<'a> Order<'a> {
                 Waits::of(premises, &self.needs, &open, &way.bound, proved, relative)
             })
             .flatten();
-        for at in 0..premises.len() {
-            if open(way, at) {
-                way.offers[at].offer =
-                    self.costs
-                        .of(at, &self.needs[at], &way.bound, waits.as_ref());
+        for at in among {
+            if !open(way, at) {
+                continue;
             }
+            #[cfg(test)]
+            asked::note();
+            way.offers[at].offer = self
+                .costs
+                .of(at, &self.needs[at], &way.bound, waits.as_ref());
         }
     }
+}
+
+/// How many premises a body is looked through for the holders of a variable:
+/// more than all but few rules have. A longer one keeps them.
+const SHORT: usize = 32;
+
+fn short() -> usize {
+    #[cfg(test)]
+    if let Some(set) = limit::set() {
+        return set;
+    }
+    SHORT
+}
+
+/// The premises that hold each variable, in the order they are listed.
+fn holders(needs: &[Needs]) -> HashMap<String, Vec<usize>> {
+    let mut holders: HashMap<String, Vec<usize>> = HashMap::new();
+    for (at, needs) in needs.iter().enumerate() {
+        needs.any(|name| {
+            match holders.get_mut(name) {
+                Some(held) if held.last() == Some(&at) => {}
+                Some(held) => held.push(at),
+                None => {
+                    holders.insert(name.to_string(), vec![at]);
+                }
+            }
+            false
+        });
+    }
+    holders
 }
 
 /// Keep of `tied` those `cost` gives the least.
@@ -706,6 +911,49 @@ pub(super) mod exhaustive {
     }
 }
 
+/// Planning with another limit than [`SHORT`], in this thread.
+#[cfg(test)]
+pub(super) mod limit {
+    use std::cell::Cell;
+
+    thread_local! {
+        static SET: Cell<Option<usize>> = const { Cell::new(None) };
+    }
+
+    pub(super) fn set() -> Option<usize> {
+        SET.with(Cell::get)
+    }
+
+    /// What `work` gives with bodies of up to `premises` looked through.
+    pub fn planning<Done>(premises: usize, work: impl FnOnce() -> Done) -> Done {
+        SET.with(|set| set.set(Some(premises)));
+        let done = work();
+        SET.with(|set| set.set(None));
+        done
+    }
+}
+
+/// How many times planning asked a premise what it costs, in this thread.
+#[cfg(test)]
+pub(super) mod asked {
+    use std::cell::Cell;
+
+    thread_local! {
+        static COUNT: Cell<usize> = const { Cell::new(0) };
+    }
+
+    pub(super) fn note() {
+        COUNT.with(|count| count.set(count.get() + 1));
+    }
+
+    /// How many `work` asked.
+    pub fn counting<Done>(work: impl FnOnce() -> Done) -> usize {
+        COUNT.with(|count| count.set(0));
+        work();
+        COUNT.with(Cell::get)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #[cfg(target_arch = "wasm32")]
@@ -713,11 +961,13 @@ mod tests {
 
     use super::super::Conjunction;
     use super::super::Planner;
-    use super::exhaustive;
+    use super::{SHORT, asked, exhaustive, limit};
     use crate::rule::DeduceDescriptor;
+    use crate::type_system::unifier::{FEW, few};
     use crate::{DeductiveRule, Environment, Premise, Proposition, Value};
     use anyhow::Result;
     use serde_json::{Value as Json, json};
+    use std::collections::BTreeSet;
     use std::collections::HashMap;
 
     /// A stream of numbers that is the same each run.
@@ -767,10 +1017,8 @@ mod tests {
         }
     }
 
-    /// The plans of the body `when` with nothing bound and with its subject
-    /// bound, as the shortcuts leave them and as going on from every premise
-    /// tied does. `None` for a body that is no rule.
-    fn planned(when: &[Json], unless: &[Json]) -> Option<Vec<(Conjunction, Conjunction)>> {
+    /// The rule of the body `when`; `None` for one that is no rule.
+    fn compiled(when: &[Json], unless: &[Json]) -> Option<DeductiveRule> {
         let rule: DeduceDescriptor = serde_json::from_value(json!({
             "deduce": [{
                 "attribute": { "the": "test.order/out" }, "of": var("this"), "is": var("out")
@@ -780,6 +1028,14 @@ mod tests {
         }))
         .expect("a rule reads");
         let rule: DeductiveRule = rule.compile().ok()?;
+        Some(rule)
+    }
+
+    /// The plans of the body `when` with nothing bound and with its subject
+    /// bound, as the shortcuts leave them and as going on from every premise
+    /// tied does. `None` for a body that is no rule.
+    fn planned(when: &[Json], unless: &[Json]) -> Option<Vec<(Conjunction, Conjunction)>> {
+        let rule = compiled(when, unless)?;
         let analysis = rule.analysis();
         let planner = || Planner::with_types(analysis.premises.clone(), analysis.types.clone());
         let mut plans = Vec::new();
@@ -1113,5 +1369,170 @@ mod tests {
             }
         }
         Ok(())
+    }
+
+    /// A body is planned the same in whatever order its premises are written,
+    /// also one longer than the ties may look at in full.
+    #[dialog_common::test]
+    fn it_plans_a_body_the_same_whatever_order_it_is_written_in() -> Result<()> {
+        let mut draw = Draw(4);
+        let names = ["this", "out", "a", "b", "c", "d"];
+        let mut compared = 0;
+        for round in 0..400 {
+            let long = round % 40 == 0;
+            let mut when = field(draw.below(2), 0, "this", "out");
+            for at in 1..if long { 60 } else { 2 + draw.below(7) } {
+                let of = names[draw.below(names.len())];
+                let is = match draw.below(3) {
+                    0 => names[draw.below(names.len())].to_string(),
+                    _ => format!("v{at}"),
+                };
+                when.extend(field(draw.below(4), at, of, &is));
+            }
+            let Some(rule) = compiled(&when, &[]) else {
+                continue;
+            };
+            let analysis = rule.analysis();
+            let mut premises: Vec<Premise> = analysis.premises().cloned().collect();
+            let plan = |premises: Vec<Premise>| {
+                Planner::with_types(premises, analysis.types.clone()).plan(&Environment::new())
+            };
+            let known = plan(premises.clone())?;
+            for _ in 0..3 {
+                for at in (1..premises.len()).rev() {
+                    premises.swap(at, draw.below(at + 1));
+                }
+                assert_eq!(plan(premises.clone())?, known, "{when:?}");
+                compared += 1;
+            }
+        }
+        assert!(compared > 500, "{compared} compared");
+        Ok(())
+    }
+
+    /// A body is typed and planned the same whether it is looked through, as a
+    /// short one is, or the holders of each variable and what moved are kept,
+    /// as for a long one: with comparisons, a sum, what must not hold, and
+    /// ranges, and with as many premises and variables as the limits and one
+    /// more and one less.
+    #[dialog_common::test]
+    fn it_types_and_plans_a_body_the_same_looked_through_and_kept() -> Result<()> {
+        let mut draw = Draw(5);
+        let names = ["this", "out", "a", "b", "c", "d"];
+        let (mut compared, mut filtered) = (0, 0);
+        let mut premises = BTreeSet::new();
+        let mut variables = BTreeSet::new();
+        for round in 0..1500 {
+            // One in four is about as long as the limits. Most of its reads
+            // have a variable of their own, which another reads by: one used
+            // once is no variable of the rule.
+            let long = round % 4 == 0;
+            let length = match long {
+                true => SHORT - 6 + draw.below(24),
+                false => 2 + draw.below(8),
+            };
+            let mut when = field(draw.below(2), 0, "this", "out");
+            let mut filters = 0;
+            for at in 1..length {
+                let of = names[draw.below(names.len())];
+                let is = names[draw.below(names.len())];
+                if long && draw.below(12) > 0 {
+                    let near = format!("v{}", at.saturating_sub(1 + draw.below(2)));
+                    let of = if at > 2 { near.as_str() } else { of };
+                    when.extend(field(draw.below(3), at, of, &format!("v{at}")));
+                    continue;
+                }
+                match draw.below(6) {
+                    0 => {
+                        let compare = ["<", "<=", ">", ">="][draw.below(4)];
+                        let with = match draw.below(2) {
+                            0 => json!(draw.below(9)),
+                            _ => var(is),
+                        };
+                        let sides = json!({ "of": var(of), "with": with });
+                        when.push(json!({ "assert": compare, "where": sides }));
+                        filters += 1;
+                    }
+                    1 => {
+                        let cells = json!({ "of": var(of), "with": 1, "is": var(is) });
+                        when.push(json!({ "assert": "math/sum", "where": cells }));
+                    }
+                    _ => when.extend(field(draw.below(4), at, of, is)),
+                }
+            }
+            let mut unless = Vec::new();
+            if draw.below(4) == 0 {
+                let of = names[draw.below(names.len())];
+                unless = field(0, 20, of, names[draw.below(names.len())]);
+            }
+            let rule = compiled(&when, &unless);
+            let [kept, looked] = [0, usize::MAX].map(|most| {
+                limit::planning(most, || few::typing(most, || compiled(&when, &unless)))
+            });
+            let types = |rule: &Option<DeductiveRule>| {
+                let rule = rule.as_ref();
+                rule.map(|rule| rule.analysis().types.clone())
+            };
+            assert_eq!(types(&rule), types(&kept), "{when:?} unless {unless:?}");
+            assert_eq!(types(&rule), types(&looked), "{when:?} unless {unless:?}");
+            let Some(rule) = rule else {
+                continue;
+            };
+            let analysis = rule.analysis();
+            premises.insert(analysis.premises.len());
+            variables.insert(analysis.types.iter().count());
+            for bound in ["other", "this", "a"] {
+                let mut scope = Environment::new();
+                scope.add(bound);
+                let plan = || {
+                    let (premises, types) = (analysis.premises.clone(), analysis.types.clone());
+                    Planner::with_types(premises, types).plan(&scope)
+                };
+                let planned = plan()?;
+                for most in [0, usize::MAX] {
+                    let other = limit::planning(most, plan)?;
+                    assert_eq!(planned, other, "{when:?} unless {unless:?}");
+                }
+            }
+            compared += 1;
+            filtered += usize::from(filters > 0);
+        }
+        assert!(compared > 300, "{compared} compared");
+        assert!(filtered > 50, "{filtered} with a comparison");
+        for at in SHORT - 1..=SHORT + 1 {
+            assert!(premises.contains(&at), "of {premises:?} premises");
+        }
+        for at in FEW - 1..=FEW + 1 {
+            assert!(variables.contains(&at), "of {variables:?} variables");
+        }
+        Ok(())
+    }
+
+    /// What planning looks at grows with a body and not with its square: a
+    /// premise is asked again only where what was bound is a variable it
+    /// holds. Asking each premise at each step made a rule of a thousand
+    /// quotients a million questions (#2249).
+    #[dialog_common::test]
+    fn it_asks_a_premise_again_only_where_a_variable_it_holds_is_bound() {
+        let asked = |fields: usize| {
+            let mut when = Vec::new();
+            for at in 0..fields {
+                // Two reads joined by a variable of their own.
+                let (joined, is) = (format!("j{at}"), format!("v{at}"));
+                when.extend(field(0, 2 * at, "this", &joined));
+                when.extend(field(0, 2 * at + 1, &joined, &is));
+            }
+            when.extend(field(0, 2 * fields, "this", "out"));
+            let premises = when.len();
+            let plans = {
+                let rule = compiled(&when, &[]).expect("a rule");
+                asked::counting(|| rule.plan(&Environment::new()))
+            };
+            (plans, premises)
+        };
+        let (few, _) = asked(20);
+        let (many, premises) = asked(80);
+        assert!(many <= 5 * few, "{few} asked, then {many}");
+        assert!(many < premises * premises, "{many} of {premises} premises");
     }
 }

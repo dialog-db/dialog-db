@@ -10,9 +10,11 @@
 //! row, not a binding of it; and a variable only an optional field binds
 //! is never tied, so an equality does not make it required.
 
+use std::cell::LazyCell;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::Error;
+use crate::phase::place::Places;
 use crate::primitive::{FOLDS, LIST, OPTIONAL, QUASIQUOTE, QUOTE};
 use crate::syntax::{Parameters, Syntax};
 use crate::view::shape::spread::{Gather, is_rows, parts};
@@ -129,8 +131,9 @@ pub(crate) fn groups(edges: &[BTreeSet<usize>]) -> Vec<Vec<usize>> {
     groups
 }
 
-/// `head` and `body` closed over the body's equalities: each class of
-/// variables tied to a constant replaced by it, each other class by one
+/// `head` and `body` closed over the body's equalities as a concept's are:
+/// each class of variables tied to a constant replaced by it (but a number a
+/// read reads, which keeps its tie), each other class by one
 /// of its variables, and the equalities that tied them left out. A
 /// class tied to constants that are no one value is refused, once every
 /// equality is read, naming each. `optional` are the variables only
@@ -141,7 +144,7 @@ pub(crate) fn closed(
     body: &[Syntax],
     optional: &BTreeSet<String>,
 ) -> Result<(Syntax, Vec<Syntax>), Vec<Error>> {
-    let (head, body) = closed_keeping(head, body, optional, Keep::Nothing)?;
+    let (head, body) = closed_keeping(head, body, optional, Keep::BodyNumbers)?;
     Ok((head, body.into_iter().map(|(_, premise)| premise).collect()))
 }
 
@@ -170,18 +173,19 @@ pub(crate) type Closed = (Syntax, Vec<(usize, Syntax)>);
 /// Which ties to a number [`closed_keeping`] keeps as an `=`.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Keep {
-    /// None: the number is written in place of every variable tied to it.
-    Nothing,
     /// Every tie to a number, as a deduce keeps them (#1114).
     Numbers,
     /// A tie to a number of a variable some read reads, as a select keeps
     /// them: a variable tied only into a comparison takes the number, so
     /// a comparison with a float read compares the float nearest it.
     ReadNumbers,
+    /// The same of a concept, whose head is no read: a variable only the head
+    /// names takes the number.
+    BodyNumbers,
 }
 
-/// [`closed`], where `keep` keeps a class tied to a number one variable
-/// and the equalities tying it to the number, so each read of it reads
+/// [`closed`], where `keep` says which classes tied to a number stay one
+/// variable, with the equalities tying it to the number, so each read of it reads
 /// the variable and the `=` compares the number by its value (#1078),
 /// where a number written into a read would match through its own type's
 /// lens (#1145). Whatever `keep` says, a class with a variable a type is
@@ -197,13 +201,9 @@ fn closed_keeping(
     optional: &BTreeSet<String>,
     keep: Keep,
 ) -> Result<Closed, Vec<Error>> {
-    let keep_numbers = keep != Keep::Nothing;
     let mut order: Vec<String> = Vec::new();
     head.variables(&mut order);
     let in_head: BTreeSet<String> = order.iter().cloned().collect();
-    for premise in body {
-        premise.variables(&mut order);
-    }
     let layers: BTreeSet<String> = body
         .iter()
         .filter_map(|premise| match premise {
@@ -250,6 +250,18 @@ fn closed_keeping(
             found.into_iter().map(|(name, _)| name).collect()
         })
         .collect();
+    if classes.parent.len() > 1 {
+        // The body's own variables by where they stand in it, so that which
+        // of those tied stands for the others does not follow the order the
+        // premises are written in.
+        let mut own = Vec::new();
+        for premise in body {
+            premise.variables(&mut own);
+        }
+        let places = Places::of(body);
+        own.sort_by_cached_key(|name| places.of_variable(name));
+        order.extend(own);
+    }
     let tied = classes.members(&order);
     fits(&tied, &classes, body)?;
     // A row a head repeats is told by a variable it is of, so one whose every
@@ -277,13 +289,13 @@ fn closed_keeping(
         let number = |constant: &Syntax| matches!(constant, Syntax::Constant(value) if value.data_type().is_number());
         // A number is kept only for a class some read reads: written into
         // a comparison or formula it is compared as written.
-        let read = keep != Keep::ReadNumbers
-            || members.iter().any(|member| read_by_a_read.contains(member));
+        let read =
+            keep == Keep::Numbers || members.iter().any(|member| read_by_a_read.contains(member));
         let typed = types.iter().any(|(name, _)| members.contains(name))
             || folded.iter().any(|name| members.contains(name));
         let constant = classes
             .constant(&root)
-            .filter(|constant| !typed && !(keep_numbers && read && number(constant)));
+            .filter(|constant| !typed && !(read && number(constant)));
         let typed_within = within
             .iter()
             .flatten()
@@ -547,7 +559,7 @@ fn tie(body: &[Syntax], optional: &BTreeSet<String>) -> Result<(Classes, Vec<boo
         }
         consumed[at] = true;
     }
-    classes.settle()?;
+    classes.settle(body)?;
     Ok((classes, consumed))
 }
 
@@ -608,43 +620,10 @@ fn clash(a: &Syntax, b: &Syntax) -> bool {
 }
 
 /// Whether `a` and `b`, two numbers, are one number, whichever of
-/// natural, integer or float each was written as; `None` where either
-/// is no number.
+/// natural, integer, float or decimal each was written as; `None` where
+/// either is no number.
 fn one_number(a: &dialog_corpus::Value, b: &dialog_corpus::Value) -> Option<bool> {
-    use dialog_corpus::Value;
-    /// A number as the whole number it is, below zero or not, or as a
-    /// float where it is no whole number.
-    #[derive(PartialEq)]
-    enum Number {
-        Below(i128),
-        Natural(u128),
-        Float(f64),
-    }
-    fn read(value: &Value) -> Option<Number> {
-        // 2^128 and -2^127, past which a whole float is no natural or
-        // integer.
-        const NATURALS: f64 = 340_282_366_920_938_463_463_374_607_431_768_211_456.0;
-        const BELOW: f64 = -170_141_183_460_469_231_731_687_303_715_884_105_728.0;
-        Some(match *value {
-            Value::UnsignedInt(natural) => Number::Natural(natural),
-            Value::SignedInt(integer) => match u128::try_from(integer) {
-                Ok(natural) => Number::Natural(natural),
-                Err(_) => Number::Below(integer),
-            },
-            Value::Float(float) if float.is_finite() && float.fract() == 0.0 => {
-                if (0.0..NATURALS).contains(&float) {
-                    Number::Natural(float as u128)
-                } else if (BELOW..0.0).contains(&float) {
-                    Number::Below(float as i128)
-                } else {
-                    Number::Float(float)
-                }
-            }
-            Value::Float(float) => Number::Float(float),
-            _ => return None,
-        })
-    }
-    Some(read(a)? == read(b)?)
+    (a.data_type().is_number() && b.data_type().is_number()).then(|| a.same_number(b))
 }
 
 /// Refuses a list or a record among `body`'s bindings that would hold
@@ -844,7 +823,8 @@ fn kind_of_value(constant: &Syntax) -> Option<&'static str> {
             dialog_corpus::Value::String(_) => Some("text"),
             dialog_corpus::Value::UnsignedInt(_)
             | dialog_corpus::Value::SignedInt(_)
-            | dialog_corpus::Value::Float(_) => Some("a number"),
+            | dialog_corpus::Value::Float(_)
+            | dialog_corpus::Value::Decimal(_) => Some("a number"),
             dialog_corpus::Value::Boolean(_) => Some("a boolean"),
             dialog_corpus::Value::Entity(_) => Some("an entity"),
             _ => None,
@@ -905,6 +885,12 @@ fn misfit(variable: &str, written: &Syntax, constant: &Syntax) -> Option<String>
                  which it does not list: the definition would hold of nothing"
             )
         });
+    }
+    if crate::phase::recorded(written).is_some() {
+        return Some(format!(
+            "?{variable} is a record, as {written} says, and is tied to {constant}, which is \
+             {given}: the definition would hold of nothing"
+        ));
     }
     let word = type_word(written)?;
     let kind = kind_of_type(&word)?;
@@ -1113,14 +1099,16 @@ impl Classes {
             .push(constant.clone());
     }
 
-    /// Give each class the one constant its ties make it, every tie being
-    /// read. A class tied to constants that are no one value is refused,
+    /// Give each class the one constant its ties in `body` make it, every tie
+    /// being read. A class tied to constants that are no one value is refused,
     /// naming all its variables and all its constants, so the refusal is
     /// the same in whatever order the ties are written. Each such class is
-    /// refused, by the words of its refusal.
-    fn settle(&mut self) -> Result<(), Vec<Error>> {
+    /// refused, by the words of its refusal, which name its variables by
+    /// where they stand in `body`.
+    fn settle(&mut self, body: &[Syntax]) -> Result<(), Vec<Error>> {
+        let places = LazyCell::new(|| Places::of(body));
         let mut refused = Vec::new();
-        for (root, members) in self.members(&[]) {
+        for (root, mut members) in self.members(&[]) {
             let Some(constants) = self.constants.get(&root) else {
                 continue;
             };
@@ -1138,7 +1126,10 @@ impl Classes {
                 [one] => {
                     self.constant.insert(root, one.clone());
                 }
-                several => refused.push(apart(&members, several)),
+                several => {
+                    members.sort_by_cached_key(|name| places.of_variable(name));
+                    refused.push(apart(&members, several));
+                }
             }
         }
         in_words(refused)
@@ -1208,12 +1199,11 @@ fn one_constant(held: &Syntax, other: &Syntax) -> Option<Syntax> {
     )
 }
 
-/// Why a class of the variables `members` is refused, tied to `values`,
+/// Why a class of the variables `members`, in this order, is refused, tied to `values`,
 /// constants of which no two are one value: in words that do not follow
 /// the order its ties are written in.
 fn apart(members: &[String], values: &[Syntax]) -> String {
-    let mut named: Vec<String> = members.iter().map(|name| format!("?{name}")).collect();
-    named.sort();
+    let named: Vec<String> = members.iter().map(|name| format!("?{name}")).collect();
     let mut said: Vec<String> = values.iter().map(ToString::to_string).collect();
     said.sort();
     let said = match said.as_slice() {
@@ -1228,11 +1218,13 @@ fn apart(members: &[String], values: &[Syntax]) -> String {
     )
 }
 
-/// `definition`, a `(rule (deduce head) …)`, closed over its body's equalities
-/// (see [`closed`]); a variable only an optional field binds is never
-/// tied.
+/// `definition`, a `(rule (deduce head) …)`, closed over its body's equalities as
+/// a select is ([`closed_select`]): a variable a read reads keeps its tie to
+/// a number, so a read of it under `unless` compares the number and is not
+/// refused for a type that holds no such number (#1592). A variable only an
+/// optional field binds is never tied.
 pub(crate) fn closed_definition(definition: &Syntax) -> Result<Syntax, Vec<Error>> {
-    closed_definition_keeping(definition, false)
+    closed_definition_keeping(definition, Keep::BodyNumbers)
 }
 
 /// A `(deduce head …)` closed over its body's equalities as a rule is,
@@ -1241,23 +1233,15 @@ pub(crate) fn closed_definition(definition: &Syntax) -> Result<Syntax, Vec<Error
 /// closed, and a number written into a read of a claim of another number
 /// type would match through its own lens (#1145).
 pub(crate) fn closed_deduce(definition: &Syntax) -> Result<Syntax, Vec<Error>> {
-    closed_definition_keeping(definition, true)
+    closed_definition_keeping(definition, Keep::Numbers)
 }
 
-fn closed_definition_keeping(
-    definition: &Syntax,
-    keep_numbers: bool,
-) -> Result<Syntax, Vec<Error>> {
+fn closed_definition_keeping(definition: &Syntax, keep: Keep) -> Result<Syntax, Vec<Error>> {
     let Syntax::Application(operator, operand) = definition else {
         return Ok(definition.clone());
     };
     let Some((head, body)) = operand.items.split_first() else {
         return Ok(definition.clone());
-    };
-    let keep = if keep_numbers {
-        Keep::Numbers
-    } else {
-        Keep::Nothing
     };
     let (head, body) = closed_keeping(head, body, &untied(body), keep)?;
     let mut items = vec![head];

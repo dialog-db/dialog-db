@@ -53,12 +53,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use dialog_corpus::Value;
 use dialog_query::DeductiveRule;
 use dialog_query::notation::fold;
+use dialog_query::rule::TypeEnv;
 
 use crate::Error;
-use crate::compile::{Kind, Step, Written, rule_of};
+use crate::compile::{Kind, Step, Written, kind_of, rule_of};
+use crate::phase::claim::Type;
 use crate::phase::compile::{engine_absent, engine_premise, engine_read};
 use crate::phase::primitive::{Fact, Premise, Selector, The};
-use crate::phase::{self, apply, keyword};
+use crate::phase::{self, apply, keyword, member, option};
 use crate::primitive::{self, LIST, QUASIQUOTE};
 use crate::syntax::{Syntax, tagged};
 
@@ -495,19 +497,24 @@ impl Split<'_> {
         body.formula("under", "entity-from", record)
     }
 
-    /// The rows of `part`, as the row above it reads them.
-    fn rows(&self, part: usize, body: &mut Body) -> Result<Syntax, Error> {
-        let level = &self.named[&part];
-        let of = self.subject(&level.under, body)?;
-        let held = body.fresh("held");
-        body.push(&Premise::Fact(Box::new(Fact {
+    /// The read of what `level` folds of `of`, `held`, which may be nothing.
+    fn fold(&self, level: &Level, of: Syntax, held: &Syntax) -> Premise {
+        Premise::Fact(Box::new(Fact {
             layer: Syntax::Blank,
             selector: Selector::One,
             the: The::Attribute(level.the.clone()),
             of,
             is: apply("option", vec![held.clone()]),
             deduced: None,
-        })))?;
+        }))
+    }
+
+    /// The rows of `part`, as the row above it reads them.
+    fn rows(&self, part: usize, body: &mut Body) -> Result<Syntax, Error> {
+        let level = &self.named[&part];
+        let of = self.subject(&level.under, body)?;
+        let held = body.fresh("held");
+        body.push(&self.fold(level, of, &held))?;
         let none = match self.shaped.parts[part].gather {
             None => Syntax::Tuple(Vec::new()),
             Some(gather) => shape::as_gathered(gather, None),
@@ -517,6 +524,46 @@ impl Split<'_> {
             false => Ok(rows),
             true => body.formula("firsts", "collection-firsts", vec![("of".into(), rows)]),
         }
+    }
+
+    /// What the entry `key` of a record holds where it may be left out: the
+    /// variable of the value the one row of `part` holds under that key, and
+    /// of none where there is no row.
+    ///
+    /// The part is a level of rows as any other, `[{:title ["by " ?who]}]` or
+    /// `[]`; a record with no entry stands for none, and is taken apart by an
+    /// entry that may be missing.
+    fn held(&self, key: &Syntax, part: usize, body: &mut Body) -> Result<Syntax, Error> {
+        let level = &self.named[&part];
+        let of = self.subject(&level.under, body)?;
+        let held = body.fresh("held");
+        body.push(&self.fold(level, of, &held))?;
+        let none = Syntax::Tuple(vec![Syntax::Map(Vec::new())]);
+        let rows = body.or("rows", held, none)?;
+        let found = apply("option", vec![body.fresh("part")]);
+        body.push(&Premise::Constraint {
+            left: rows,
+            name: "=".into(),
+            right: Syntax::Tuple(vec![Syntax::Map(vec![(key.clone(), found.clone())])]),
+        })?;
+        Ok(found)
+    }
+
+    /// `event`, a handler's as a template writes it, with the variable of what
+    /// each part of it that may be left out holds in its place.
+    fn event(&self, key: &Syntax, event: &Shape, body: &mut Body) -> Result<Syntax, Error> {
+        if let Some(Shape::Repeat(part)) = shape::optional(event) {
+            return self.held(&attribute(key), *part, body);
+        }
+        Ok(match event {
+            Shape::Record(entries) => Syntax::Map(
+                entries
+                    .iter()
+                    .map(|(key, value)| Ok((key.clone(), self.event(key, value, body)?)))
+                    .collect::<Result<_, Error>>()?,
+            ),
+            other => shape::written(other),
+        })
     }
 
     /// The value `shape` is, over what `body` binds, the rows in it read
@@ -531,7 +578,22 @@ impl Split<'_> {
                 for (key, value) in entries {
                     held.push(match (key, value) {
                         (Syntax::Reference(name), _) if name.starts_with("on/") => {
-                            handler(name, &shape::written(value))
+                            let event = self.event(key, value, body)?;
+                            match shape::optional(value) {
+                                // The handler as a whole: the form, or none.
+                                Some(Shape::Repeat(_)) => (attribute(key), event),
+                                _ => handler(name, &event),
+                            }
+                        }
+                        // The send of a handler, a part of its own.
+                        (Syntax::Reference(name), Shape::Apply(..))
+                            if name == "assert" && shape::is_event(value) =>
+                        {
+                            let send = shape::authored(&shape::written(value));
+                            (key.clone(), apply(QUASIQUOTE, vec![send]))
+                        }
+                        _ if let Some(Shape::Repeat(part)) = shape::optional(value) => {
+                            (key.clone(), self.held(key, *part, body)?)
                         }
                         _ => (key.clone(), self.value(value, body)?),
                     });
@@ -591,6 +653,17 @@ fn built(literal: &Syntax) -> Syntax {
                 .collect(),
         ),
         Syntax::Tuple(items) => Syntax::Tuple(items.iter().map(built).collect()),
+        other => other.clone(),
+    }
+}
+
+/// `key`, an attribute's, as an author writes it: `onclick` for the event of
+/// a template `on/click`.
+fn attribute(key: &Syntax) -> Syntax {
+    match key {
+        Syntax::Reference(name) if name.starts_with("on/") => {
+            Syntax::Reference(format!("on{}", &name[3..]))
+        }
         other => other.clone(),
     }
 }
@@ -664,10 +737,85 @@ fn several(premise: &Syntax) -> bool {
     shape::read_parts(premise).is_some_and(|(_, _, term)| apart(term))
 }
 
-/// Whether a read among `premises` may find nothing for `name`.
+/// Whether every value `shaped` comes to is known to be the record `said`, a
+/// type as a claim writes one, by what the engine infers of the variables of
+/// the rule it is stored as.
+///
+/// A read says the record of the concept it is written through, or one its
+/// author wrote, and neither is always the one the rule was judged by. A
+/// program that keeps the shape may answer such a read from it only where the
+/// engine, which every other program asks, would leave out nothing. `false`
+/// says that this is not known, not that a value does not fit.
+pub(crate) fn fits(shaped: &Shaped, said: &Syntax) -> bool {
+    let (Ok(Type::Record(members)), Syntax::Map(held)) = (Type::read(said), &shaped.value) else {
+        return false;
+    };
+    // A member that may be missing can stand in a repeat, under no key.
+    let plain = held.iter().all(|(key, _)| member(key).is_some());
+    let inferred = shaped.rule().and_then(|rule| {
+        let analysis = rule.analysis();
+        let premises = match &analysis.authored {
+            Some(authored) => &authored.premises,
+            None => &analysis.premises,
+        };
+        TypeEnv::infer(premises).ok()
+    });
+    members.iter().all(|(name, field)| {
+        let any = field.kind == Type::Any;
+        let held = held.iter().find(|(key, _)| member(key) == Some(name));
+        let Some((_, held)) = held else {
+            return field.optional && (plain || any);
+        };
+        // A member the head writes `(option ?x)` is `?x`, or is missing.
+        let written = option(held);
+        match written.unwrap_or(held) {
+            Syntax::Variable(variable) => {
+                let missing = written.is_some() || optional(&shaped.premises, variable);
+                let (Ok(kind), true) = (kind_of(&field.kind), field.optional || !missing) else {
+                    return false;
+                };
+                // The engine's rule calls its subject `this`, and any other
+                // variable as an author writes it.
+                let named = match *variable == shaped.entity {
+                    true => "this".to_string(),
+                    false => format!("?{variable}"),
+                };
+                any || inferred
+                    .as_ref()
+                    .and_then(|inferred| inferred.get(&named))
+                    .is_some_and(|held| kind.includes(&held.clone().required()))
+            }
+            Syntax::Constant(value) => {
+                any || kind_of(&field.kind).is_ok_and(|kind| kind.admits(value))
+            }
+            Syntax::Blank => false,
+            counted if Gather::of(counted) == Some(Gather::Count) => {
+                any || field.kind.word() == Some("natural")
+            }
+            // One the head types is of that type.
+            typed => {
+                any || phase::typed(typed)
+                    .is_some_and(|(word, _)| field.kind == Type::Word(word.to_string()))
+                    && (field.optional || written.is_none())
+            }
+        }
+    })
+}
+
+/// Whether a read among `premises` may find nothing for `name`, or a record
+/// one takes apart may hold nothing for it.
 fn optional(premises: &[Syntax], name: &str) -> bool {
-    premises
-        .iter()
-        .filter_map(shape::read_parts)
-        .any(|(_, _, term)| shape::may_miss(term, name))
+    let apart = |premise: &Syntax| match premise {
+        Syntax::Application(_, operand) if premise.applies() == Some("==") => operand
+            .items
+            .iter()
+            .chain(operand.terms.values())
+            .any(|term| shape::may_miss(term, name)),
+        _ => false,
+    };
+    premises.iter().any(apart)
+        || premises
+            .iter()
+            .filter_map(shape::read_parts)
+            .any(|(_, _, term)| shape::may_miss(term, name))
 }

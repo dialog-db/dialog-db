@@ -185,6 +185,7 @@ mod tests {
     use base58::ToBase58 as _;
     use dialog_corpus::history::{Edition, Origin, REVISION_RECORD_FORMAT, Version};
     use ed25519_dalek::Signer as _;
+    use std::collections::BTreeMap;
 
     fn did_key_of(key: &ed25519_dalek::SigningKey) -> String {
         let mut bytes = vec![0xed, 0x01];
@@ -202,6 +203,7 @@ mod tests {
             parents,
             skips: Vec::new(),
             signature: Vec::new(),
+            rest: BTreeMap::new(),
         };
         record.signature = key
             .sign(&record.payload().expect("record encodes"))

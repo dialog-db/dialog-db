@@ -282,14 +282,30 @@ async fn it_toggles_an_item_through_the_event_dialog_html_posts_for_its_row() ->
         .await?;
     notebook.frame(&mut page).await?;
     let ops = page.html.host_mut().take();
+    // What the box posts is said by its digest, the same after a `Set`.
+    let posts = ops.iter().find_map(|op| match op {
+        WireOp::Create {
+            node: HtmlNode::Element { events, .. },
+            ..
+        } => events.first()?.command.clone(),
+        _ => None,
+    });
+    assert!(posts.is_some(), "{ops:?}");
     let change = Binding {
         kind: "change".into(),
         binding: 0,
         reads: Vec::new(),
         posts: true,
+        command: posts.clone(),
         prevent_default: false,
         stop_propagation: false,
     };
+    // The row's outermost node alone says which row it is.
+    let whose = ops.iter().find_map(|op| match op {
+        WireOp::Create { id: 0, row, .. } => row.clone(),
+        _ => None,
+    });
+    assert!(whose.is_some(), "{ops:?}");
     assert_eq!(
         ops,
         [
@@ -302,6 +318,7 @@ async fn it_toggles_an_item_through_the_event_dialog_html_posts_for_its_row() ->
                     attributes: Vec::new(),
                     events: Vec::new(),
                 },
+                row: whose,
             },
             WireOp::Create {
                 id: 1,
@@ -314,6 +331,7 @@ async fn it_toggles_an_item_through_the_event_dialog_html_posts_for_its_row() ->
                     ],
                     events: vec![change],
                 },
+                row: None,
             },
             WireOp::Place {
                 id: 1,
@@ -323,6 +341,7 @@ async fn it_toggles_an_item_through_the_event_dialog_html_posts_for_its_row() ->
             WireOp::Create {
                 id: 2,
                 node: HtmlNode::Text("milk".into()),
+                row: None,
             },
             WireOp::Place {
                 id: 2,
@@ -340,6 +359,7 @@ async fn it_toggles_an_item_through_the_event_dialog_html_posts_for_its_row() ->
     let command = page.html.fired(&Fired {
         binding: 0,
         data: Vec::new(),
+        command: None,
     })?;
     let sent = command.text()?;
     assert_eq!(sent, "(:grocery/toggle! {:item item:1})");
@@ -375,6 +395,7 @@ async fn it_toggles_an_item_through_the_event_dialog_html_posts_for_its_row() ->
                     binding: 0,
                     reads: Vec::new(),
                     posts: true,
+                    command: posts,
                     prevent_default: false,
                     stop_propagation: false,
                 }],
@@ -596,7 +617,7 @@ fn it_puts_the_markup_of_a_view_that_repeats_in_its_head_and_refuses_one_it_cann
 async fn it_expands_and_resolves_a_view_with_an_optional_element() -> Result<()> {
     let view = r#"(view/html (?item :grocery/card ?view)
                    (?item :grocery/name ?name :grocery/note (option ?note))
-                   (?view = [:li ?name [:small ?note]]))"#;
+                   (?view = [:li ?name (option [:small ?note])]))"#;
     let (expanded, resolved) = phases(view)?;
     assert_eq!(
         expanded,
@@ -604,7 +625,7 @@ async fn it_expands_and_resolves_a_view_with_an_optional_element() -> Result<()>
             r#"(deduce
                  {:when   #{(?item :grocery/name ?name)
                             (?item :grocery/note (option ?note))}
-                  :assert #{(?item :grocery/card {:html [:li ?name [:small ?note]]})}
+                  :assert #{(?item :grocery/card {:html [:li ?name (option [:small ?note])]})}
                   :name   :grocery/card})"#
         )
     );
@@ -612,7 +633,7 @@ async fn it_expands_and_resolves_a_view_with_an_optional_element() -> Result<()>
          {:when   #{(:memory claim-one {:the :demo.grocery/name :of ?item :is (text ?name)})
                     (:memory claim-one {:the :demo.grocery/note :of ?item :is (option (text ?note))})}
           :assert #{(_ claim-one {:the :demo.grocery/card :of ?item
-                                  :is {:html [:li ?name [:small ?note]]}})}})"#;
+                                  :is {:html [:li ?name (option [:small ?note])]}})}})"#;
     assert_eq!(
         resolved,
         core_form(&primitive.replace("]}})}})", "]}})}\n :name :grocery/card})"))
@@ -661,7 +682,7 @@ async fn it_expands_and_resolves_a_view_with_an_optional_element() -> Result<()>
     Ok(())
 }
 
-/// A handler field filled by an optional read, `?note` of `(?item
+/// A handler field marked `(option ?note)`, read by `(?item
 /// :grocery/note (option ?note))`, sends the command without that field
 /// where the read finds nothing, so the command declares it optional,
 /// `:note (option text)`: an item with no note sends `{:item item:2}`,
@@ -673,7 +694,7 @@ async fn it_sends_a_handler_field_an_optional_read_leaves_empty_only_where_its_c
 -> Result<()> {
     let view = r#"(view/html (?item :grocery/card ?view)
                    (?item :grocery/name ?name :grocery/note (option ?note))
-                   (?view = [:li {:onclick (:grocery/annotate! {:item ?item :note ?note})} ?name]))"#;
+                   (?view = [:li {:onclick (:grocery/annotate! {:item ?item :note (option ?note)})} ?name]))"#;
     let optional = "(concept :grocery/annotate :the demo.grocery/annotate
                       :as {:item entity :note (option text)})";
     let required = "(concept :grocery/annotate :the demo.grocery/annotate
@@ -736,6 +757,7 @@ async fn it_sends_a_handler_field_an_optional_read_leaves_empty_only_where_its_c
         let command = page.html.fired(&dialog_html::Fired {
             binding: 0,
             data: Vec::new(),
+            command: None,
         })?;
         assert_eq!(command.text()?, sent);
     }
@@ -854,10 +876,19 @@ async fn it_draws_an_attribute_named_as_a_type_is() -> Result<()> {
     Ok(())
 }
 
-/// An attribute's name is a keyword still: text or a variable is none.
+/// An attribute's name is a keyword still: text or a variable is none. Nor is
+/// the text of a handler's name, whatever its capitals: no page would run it.
 #[dialog_common::test]
 fn it_refuses_an_attribute_named_by_no_keyword() -> Result<()> {
-    for name in ["\"text\"", "?name", "3"] {
+    for name in [
+        "\"text\"",
+        "?name",
+        "3",
+        "\"on/click\"",
+        "\"on/Click\"",
+        "\"ON/click\"",
+        "\"onClick\"",
+    ] {
         let refused = refusals(&format!(
             "(view/html (?item :grocery/row ?view)
                (?item :grocery/item {{:name ?name :done ?done}})
@@ -881,11 +912,17 @@ fn it_refuses_an_attribute_named_by_no_keyword() -> Result<()> {
 #[dialog_common::test]
 async fn it_says_which_whole_record_markup_places() -> Result<()> {
     let caller = |read: &str| {
+        // What may be missing is marked where it is shown too.
+        let shown = if read == "(option ?part)" {
+            read
+        } else {
+            "?part"
+        };
         format!(
             "(view/html (?page :page/whole ?whole)
                (?page :page/title ?title)
                (?page :page/part {read})
-               (?whole = [:div ?title ?part]))"
+               (?whole = [:div ?title {shown}]))"
         )
     };
     let mut notebook = Notebook::open().await?;
@@ -1012,6 +1049,107 @@ async fn it_says_which_whole_record_a_handler_sends() -> Result<()> {
         ),
         "{refused:?}"
     );
+    Ok(())
+}
+
+/// What another view puts together is no attribute's value, alone or as a
+/// part of one: it is refused at the check by the premise that reads it, with
+/// a member to read in its place, and that member is taken. A list of parts,
+/// written here or by the other rule, stays a value.
+#[dialog_common::test]
+async fn it_refuses_the_markup_of_another_view_in_an_attribute() -> Result<()> {
+    let held = "(concept :card/title :the xyz.card/title :as text)
+         (concept :card/item :the xyz.card/item :as {:html any :title text})
+         (concept :card/path :the xyz.card/path :as {:href any})
+         (concept :card/page :the xyz.card/page :as {:html any})
+         (assert (a:1 :card/title \"T\"))";
+    let item = |markup: &str| {
+        format!(
+            "(rule (deduce (?x :card/item {{:html {markup} :title ?s}})) (?x :card/title ?s))
+             (rule (deduce (?x :card/path {{:href [\"/n/\" ?s]}})) (?x :card/title ?s))"
+        )
+    };
+    let page = |read: &str, value: &str| {
+        format!(
+            "(view/html (?x :card/page ?p) {read}
+               (?p = [:ul [:li {{:title {value}}} \"x\"]]))"
+        )
+    };
+    let markups = [
+        "[:b ?s]",
+        "[:b]",
+        "[:b \"x\" ?s]",
+        "[:b {:title ?s} ?s]",
+        "[:b [:i ?s]]",
+    ];
+    for markup in markups {
+        for value in ["?c", "[\"a \" ?c]"] {
+            for read in ["(?x :card/item {:html ?c})", "(?x :card/item ?c)"] {
+                let mut notebook = Notebook::open().await?;
+                notebook.submit(held).await?;
+                notebook.submit(&item(markup)).await?;
+                let Err(refused) = notebook.submit(&page(read, value)).await else {
+                    anyhow::bail!("{markup} is accepted as {value}, {read}");
+                };
+                assert!(
+                    matches!(
+                        refused.downcast_ref::<Error>(),
+                        Some(Error::Shape(ShapeError::MarkupInAttribute {
+                            premise, variable, attribute, member: Some(member),
+                        })) if **premise == *read && **variable == *"c" && **attribute == *"title"
+                            && **member == *"{:title ?c}"
+                    ),
+                    "{markup} as {value}, {read}: {refused:?}"
+                );
+            }
+        }
+    }
+    // Markup that a rule between the two puts in a list is refused alike.
+    for list in ["[\"/n/\" ?c]", "[\"/n/\" [\"a \" ?c]]"] {
+        let mut notebook = Notebook::open().await?;
+        notebook.submit(held).await?;
+        let between = format!(
+            "(rule (deduce (?x :card/item {{:html [:b ?s] :title ?s}})) (?x :card/title ?s))
+             (rule (deduce (?x :card/path {{:href {list}}})) (?x :card/item {{:html ?c}}))"
+        );
+        notebook.submit(&between).await?;
+        let read = "(?x :card/path {:href ?c})";
+        let Err(refused) = notebook.submit(&page(read, "?c")).await else {
+            anyhow::bail!("{list} is accepted");
+        };
+        assert!(
+            matches!(
+                refused.downcast_ref::<Error>(),
+                Some(Error::Shape(ShapeError::MarkupInAttribute {
+                    premise, variable, attribute, member: None,
+                })) if **premise == *read && **variable == *"c" && **attribute == *"title"
+            ),
+            "{list}: {refused:?}"
+        );
+    }
+    let mut notebook = Notebook::open().await?;
+    notebook.submit(held).await?;
+    notebook.submit(&item("[:b ?s]")).await?;
+    let taken: [(&str, &str, &[&str]); 3] = [
+        ("(?x :card/item {:title ?c})", "?c", &["\"T\""]),
+        (
+            "(?x :card/item {:title ?c})",
+            "[\"a \" ?c]",
+            &["\"a \"", "\"T\""],
+        ),
+        ("(?x :card/path {:href ?c})", "?c", &["\"/n/\"", "\"T\""]),
+    ];
+    for (read, value, shown) in taken {
+        notebook.submit(&page(read, value)).await?;
+        let (rows, _) = notebook
+            .submit("(select (a:1 :card/page {:html ?h}))")
+            .await?;
+        let said = rows.concat();
+        anyhow::ensure!(
+            rows.len() == 1 && shown.iter().all(|part| said.contains(part)),
+            "{read} as {value}: {rows:?}"
+        );
+    }
     Ok(())
 }
 

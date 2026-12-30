@@ -61,6 +61,7 @@ pub(crate) mod document;
 pub(crate) mod fold;
 pub(crate) mod negated;
 pub mod optional;
+pub(crate) mod place;
 pub(crate) mod subject;
 pub(crate) mod unranked;
 pub(crate) mod view;
@@ -477,14 +478,57 @@ pub(crate) fn listing(written: &Syntax) -> Option<(Vec<&str>, &Syntax)> {
         .then_some((cases, inner))
 }
 
+/// The type and the term of a term typed by a record, `({:x text} ?r)`: a
+/// value read so is a record that holds a value of its type under each key,
+/// whatever the claim it is read by holds.
+pub(crate) fn recorded(written: &Syntax) -> Option<(&Syntax, &Syntax)> {
+    let Syntax::Application(operator, operand) = written else {
+        return None;
+    };
+    match (&**operator, operand.items.as_slice()) {
+        (Syntax::Map(members), [inner @ (Syntax::Variable(_) | Syntax::Blank)])
+            if !members.is_empty() && operand.terms.is_empty() =>
+        {
+            Some((operator, inner))
+        }
+        _ => None,
+    }
+}
+
+/// The type and the term of a term typed by more than a word: by a listing
+/// ([`listing`]) or by a record ([`recorded`]).
+pub(crate) fn stating(written: &Syntax) -> Option<(claim::Type, &Syntax)> {
+    if let Some((cases, inner)) = listing(written) {
+        let cases = cases.into_iter().map(str::to_string).collect();
+        return Some((claim::Type::Enum(cases), inner));
+    }
+    let (kind, inner) = recorded(written)?;
+    Some((claim::Type::read(kind).ok()?, inner))
+}
+
+/// `term` typed by `kind`, as an author writes it: `(text ?x)`, `([:a :b]
+/// ?x)` or `({:x text} ?r)`.
+pub(crate) fn stated(kind: &claim::Type, term: Syntax) -> Syntax {
+    Syntax::Application(
+        Box::new(kind.form()),
+        crate::syntax::Parameters {
+            items: vec![term],
+            terms: Default::default(),
+        },
+    )
+}
+
 /// The type word and the term of a typed term as it is written,
 /// `(text ?x)`, `(keyword ?x)` or `(any ?x)`: any type a claim declares by
 /// a word, which chooses the claim of that type
 /// ([`claim::Relations::fitting`]). One typed by a listing is a keyword's
-/// here; [`listing`] is its cases.
+/// here, and one typed by a record an `any`'s; [`stating`] is what they say.
 pub(crate) fn written_type(written: &Syntax) -> Option<(&str, &Syntax)> {
     if let Some((_, inner)) = listing(written) {
         return Some(("keyword", inner));
+    }
+    if let Some((_, inner)) = recorded(written) {
+        return Some(("any", inner));
     }
     match written {
         Syntax::Application(operator, operand) if operand.terms.is_empty() => {
@@ -508,6 +552,9 @@ pub(crate) fn written_type(written: &Syntax) -> Option<(&str, &Syntax)> {
 /// `record` is read, a member that may be missing keeps its `any`: none is
 /// read yet, and the refusal says it as written.
 pub(crate) fn without_any(written: &Syntax, record: bool) -> Syntax {
+    if recorded(written).is_some() {
+        return written.clone();
+    }
     if let Some(("any", inner)) = written_type(written) {
         return inner.clone();
     }

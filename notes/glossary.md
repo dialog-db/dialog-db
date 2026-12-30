@@ -77,7 +77,7 @@ How many claims a cell of an attribute holds, spelled `cardinality`:
 
 A read that ranks a cell's claims, the greatest, the least or the first listed, is not a property of an attribute but of the concept field that reads it: the field picks `max` or `min` over a cardinality-many attribute (`"pick": "min"`, from which the field's cardinality follows; see [aggregation](./aggregation.md#selective-aggregators-on-concept-fields)). Over a listed `as`, `max` and `min` rank by the listing, least first. In Rust a cardinality is `dialog_corpus::Cardinality`, re-exported as `dialog_query::Cardinality`.
 
-The releases 0.3 and 0.4 spelled a `pick` in its place (`last`, `all`, `top`, `max`, `min`) and could list relations under `the`. This release refuses both by name; `Branch::upgrade_rules` rewrites a stored rule reading under `last` or `all` and reports one it cannot rewrite.
+The releases 0.3 and 0.4 spelled a `pick` in its place (`last`, `all`, `top`, `max`, `min`) and could list relations under `the`. This release refuses both by name; `Branch::migrate` rewrites a stored rule reading under `last` or `all` and reports one it cannot rewrite.
 
 ### Concept
 

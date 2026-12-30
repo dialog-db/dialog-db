@@ -35,29 +35,33 @@ use crate::attribute::{LayersRead, The};
 use crate::concept::descriptor::{ConceptDescriptor, ConceptFieldDescriptor};
 use crate::corpus::{CorpusRelation, Type, Value};
 use crate::error::TypeError;
-use crate::matching;
+use crate::matching::{self, by_places};
 use crate::pattern::{self, Pattern};
-use crate::planner::{Conjunction, Disjunction, Plan, Ranges, RelativeBound};
+use crate::planner::{Conjunction, Disjunction, LOOKED_UP, Plan, Ranges, RelativeBound};
 #[cfg(test)]
 use crate::recall::evaluations;
 use crate::rule::body;
+use crate::rule::deductive::rename::variables;
 use crate::rule::deductive::{DeductiveRule, names_onto};
 use crate::schema::{CONCEPT_OVERHEAD, RANGE_SCAN_COST};
 use crate::selection::{Selection, Standing};
 use crate::selective::{Ranking, Selective};
+use crate::session::FactDetail;
 use crate::source::SelectRules;
 use crate::stream::{fork_stream, stream_select};
 use crate::term::Buffered;
 use crate::type_system::{Primitive, Type as Kind};
 use crate::types::Any;
+use crate::unmade::LimitsMet;
 use crate::{
-    Binding, Cardinality, Environment, EvaluationError, Match, Parameters, Requirement, Schema,
-    Term, try_stream,
+    Binding, Cardinality, Environment, EvaluationError, Match, Parameters, Premise, Proposition,
+    Requirement, Schema, Term, try_stream,
 };
 use dialog_capability::Provider;
-use dialog_corpus::{Holding, LayerId, Lookahead, encode_value_owned};
+use dialog_corpus::selector::Constrained;
+use dialog_corpus::{Holding, LayerId, Lookahead, Selector, encode_value_owned};
 use exit::{Exit, Exiting};
-use futures_util::future::{Either, try_join};
+use futures_util::future::{Either, FutureExt, try_join};
 use futures_util::{Stream, StreamExt, TryStreamExt, stream};
 use lookup::{Elected, Holds, Lookup};
 use nesting::{Descent, Identity, Input, Nested};
@@ -68,6 +72,7 @@ use std::future;
 use std::mem;
 use std::pin::Pin;
 use std::ptr;
+use std::slice;
 use std::sync::Arc;
 use std::sync::LazyLock;
 use std::sync::Mutex;
@@ -83,10 +88,12 @@ use std::task::{Context, Poll};
 fn extract_parameters(source: &Match, terms: &Parameters) -> Result<Match, EvaluationError> {
     let mut matched = Match::for_scope_of(source);
 
-    // A number written out, a constant here or one the caller's row holds
-    // written, enters the scope written: compared by the number it is
-    // wherever a read in the scope meets it (#1145). It is bound after the
-    // rest, into a frame of its own, which a scope of none never makes.
+    // A number written out enters the scope bound, as one tied to a
+    // variable does: each read in the scope meets it by what its own type
+    // reads (#1592). A decimal written with its places, a constant here or
+    // one the caller's row holds written, enters written: every read meets
+    // it through those places (R69). It is bound after the rest, into a
+    // frame of its own, which a scope of none never makes.
     let mut writes = false;
     let holds = source.writes();
     for (param_name, user_param) in terms.iter() {
@@ -106,9 +113,7 @@ fn extract_parameters(source: &Match, terms: &Parameters) -> Result<Match, Evalu
                 }
                 matched.bind_param(param_name, source, name)?;
             }
-            Term::Constant(
-                Value::UnsignedInt(_) | Value::SignedInt(_) | Value::Float(_) | Value::Decimal(_),
-            ) => writes = true,
+            Term::Constant(value) if by_places(value) => writes = true,
             Term::Constant(value) => {
                 matched.bind_variable(param_name, None, value.clone())?;
             }
@@ -118,7 +123,7 @@ fn extract_parameters(source: &Match, terms: &Parameters) -> Result<Match, Evalu
     if writes {
         matched.bind_written(terms.iter().filter_map(|(param_name, term)| {
             let value = match term {
-                Term::Constant(value) if value.data_type().is_number() => value.clone(),
+                Term::Constant(value) if by_places(value) => value.clone(),
                 Term::Variable {
                     name: Some(name), ..
                 } if source.written(name) => source.value_of(name)?.clone(),
@@ -129,6 +134,74 @@ fn extract_parameters(source: &Match, terms: &Parameters) -> Result<Match, Evalu
     }
 
     Ok(matched)
+}
+
+/// [`extract_parameters`] for a scope that is the body of the rule concluding
+/// what `terms` ask for. A number written out is met by the number the rule
+/// concludes, which a type in the body may read off another one (#1956): it
+/// enters the scope as a number bound there, which a scan meets by what its
+/// type reads. A decimal written with its places enters it as written: it is
+/// met by every number that reads as it through them, and stands among
+/// `terms` only where one read of the body looks for it so ([`looks_for`]).
+fn extract_concluded(source: &Match, terms: &Parameters) -> Result<Match, EvaluationError> {
+    let mut matched = Match::for_scope_of(source);
+    let mut written = Vec::new();
+    for (param_name, term) in terms.iter() {
+        match term {
+            Term::Variable {
+                name: Some(name), ..
+            } => match source.value_of(name) {
+                Some(value) if source.written(name) && matching::by_places(value) => {
+                    written.push((Arc::<str>::from(param_name.as_str()), value.clone()));
+                }
+                _ => matched.bind_param(param_name, source, name)?,
+            },
+            Term::Constant(value) if matching::by_places(value) => {
+                written.push((Arc::<str>::from(param_name.as_str()), value.clone()));
+            }
+            Term::Constant(value) => {
+                matched.bind_variable(param_name, None, value.clone())?;
+            }
+            Term::Variable { name: None, .. } => {}
+        }
+    }
+    if !written.is_empty() {
+        matched.bind_written(written);
+    }
+    Ok(matched)
+}
+
+/// Whether the body of `rule` looks for `value`, a decimal written with its
+/// places, where it is seeded with it as `field`: one read of facts or of a
+/// concept has the field, and nothing else in the body does, and the body
+/// takes each number as it is or down to the same places. What it reads then
+/// reads as `value` just where what the rule concludes does.
+fn looks_for(rule: &DeductiveRule, field: &str, value: &Value) -> bool {
+    let analysis = rule.analysis();
+    // What the head reads apart from the body is met once it is read so.
+    if analysis.types.concluded_as(field).is_some() {
+        return false;
+    }
+    let mut having = (analysis.premises()).filter(|premise| {
+        let named = variables(slice::from_ref(*premise));
+        named.contains(field)
+    });
+    let read = matches!(
+        having.next(),
+        Some(Premise::Assert(
+            Proposition::Attribute(_) | Proposition::Concept(_)
+        ))
+    );
+    read && having.next().is_none()
+        && (analysis.type_of(field)).is_none_or(|kind| matching::keeps_places(kind, value))
+}
+
+/// `terms` without those of `fields`.
+fn less(mut terms: Parameters, fields: &[(String, Term<Any>)]) -> Parameters {
+    for (field, _) in fields {
+        terms.remove(field);
+    }
+    terms
 }
 
 /// The type the caller's value term reads through, as a stored scan's does
@@ -155,9 +228,11 @@ fn declared(predicate: &ConceptDescriptor) -> Option<Kind> {
         .map(Kind::from)
 }
 
-/// The number written out that `row`, a caller of a read over `terms`, asks
-/// its attribute for, if any: it is met by the number stored or concluded,
-/// not by what the field's type reads that as ([`matching::Asked`]).
+/// The decimal written with its places that `row`, a caller of a read over
+/// `terms`, asks its attribute for, if any: it is met by the number stored or
+/// concluded, read through those places, not by what the field's type reads
+/// that as ([`matching::Asked`]). Any other number is met by what the type
+/// reads (#1592).
 fn written_out(terms: &Parameters, row: &Match) -> Option<Value> {
     written_as(terms.get(ConceptDescriptor::VALUE)?, row)
 }
@@ -171,7 +246,7 @@ fn written_as(term: &Term<Any>, row: &Match) -> Option<Value> {
         } if row.written(name) => row.value_of(name)?,
         Term::Variable { .. } => return None,
     };
-    value.data_type().is_number().then(|| value.clone())
+    by_places(value).then(|| value.clone())
 }
 
 /// `value` as `kind` reads it, in place, as a scan reads a stored
@@ -583,6 +658,10 @@ impl ConceptQuery {
     /// an entity. A constant written bare reads as the first type its
     /// payload fits, so it may name the field's value under another type,
     /// which no claim of the field would match.
+    ///
+    /// A natural past the greatest `i64` stays the natural it is under an
+    /// `integer` field: a stored body holds no integer that wide, and the
+    /// field's type reads the one number either way.
     pub fn conformed(mut self) -> Self {
         let mut conformed = Vec::new();
         for (name, term) in self.terms.iter() {
@@ -600,12 +679,48 @@ impl ConceptQuery {
             };
             if let Some(kind) = kind {
                 let fitted = value.clone().conform(kind);
+                if matches!(fitted, Value::SignedInt(integer) if i64::try_from(integer).is_err()) {
+                    continue;
+                }
                 if &fitted != value || matches!(kind, Type::DecimalPlaces(_)) {
                     conformed.push((name.clone(), fitted));
                 }
             }
         }
         for (name, value) in conformed {
+            self.terms.insert(name, Term::Constant(value));
+        }
+        self
+    }
+
+    /// This application with each number written out that its field, a
+    /// `float`, does not hold exactly as the float nearest it: what the
+    /// field reads the stored number as, so that `9007199254740993` finds
+    /// the one stored (#1592). For evaluation alone. A rule keeps the
+    /// number it was written with, which is part of its identity.
+    pub(crate) fn asking_floats(mut self) -> Self {
+        let mut nearest = Vec::new();
+        for (name, term) in self.terms.iter() {
+            let Term::Constant(value) = term else {
+                continue;
+            };
+            if !value.data_type().is_number() || by_places(value) {
+                continue;
+            }
+            let Some(kind) = (self.predicate.with().iter())
+                .find(|(field, _)| field == name)
+                .and_then(|(_, field)| field.content_type())
+                .filter(|kind| kind.storage() == Type::Float)
+            else {
+                continue;
+            };
+            if let Some(read) = value.clone().viewed_as(kind)
+                && !read.same_number(value)
+            {
+                nearest.push((name.clone(), read));
+            }
+        }
+        for (name, value) in nearest {
             self.terms.insert(name, Term::Constant(value));
         }
         self
@@ -787,13 +902,6 @@ impl ConceptQuery {
         self.listed().next().is_some()
     }
 
-    /// Whether a term of this read is a variable whose name `asked` holds of.
-    pub(crate) fn reads_any(&self, asked: impl Fn(&str) -> bool) -> bool {
-        self.terms
-            .iter()
-            .any(|(_, term)| term.name().is_some_and(&asked))
-    }
-
     /// Each parameter whose variable is typed by a listing of entities
     /// ([`Kind::lists`]), with its type.
     fn listed(&self) -> impl Iterator<Item = (&str, &Kind)> {
@@ -889,7 +997,7 @@ impl ConceptQuery {
     {
         if !self.terms.has_shapes() {
             let narrowing = self.narrowed_to_shapes(narrowing);
-            return self.conformed().evaluate_erased(
+            return self.conformed().asking_floats().evaluate_erased(
                 Box::pin(selection),
                 env,
                 false,
@@ -922,6 +1030,7 @@ impl ConceptQuery {
         let narrowing = query.narrowed_to_shapes(narrowing);
         query
             .conformed()
+            .asking_floats()
             .evaluate_erased(built, env, true, ranges, narrowing, descent)
     }
 
@@ -1254,18 +1363,19 @@ impl ConceptQuery {
                 && (app.layer_free() || app.layer_constant())
                 && (app.predicate.attribute_field().is_some() || exact.rule.single_valued())
                 && stored_absent(&exact.attributes, env).await?
+                && let elect = app.election(&rules)
+                && let observed = app.observed(&first, &exact.rule)
                 && let Some(plan) =
-                    rules.plan_exact(&app.seeds(app.election(&rules).is_some()), &first)
+                    rules.plan_exact(&less(app.seeds(elect.is_some()), &observed), &first)
             {
                 #[cfg(test)]
                 evaluations::note();
-                let elect = app.election(&rules);
                 let declared = declared(&app.predicate);
                 let stored = ConceptNarrowing::reads_stored(narrowing.as_deref());
                 let plan = narrow_disjunction(plan, narrowing.as_deref());
                 let exact = narrowing.filter(|n| !n.exact_fields.is_empty());
                 let rows = stream::iter([Ok(first)]).chain(selection);
-                for await merged in app.through(&plan, rows, env, Reading { elect, widen, declared, stored, exact }, descent) {
+                for await merged in app.through(&plan, rows, env, Reading { elect, widen, declared, stored, exact, concluded: Some(observed) }, descent) {
                     yield merged?;
                 }
                 return;
@@ -1301,16 +1411,15 @@ impl ConceptQuery {
                     let rows = Box::pin(stream::iter([Ok(first)]).chain(selection));
                     app.read_each_row(rules, rows, env, ranges, narrowing, descent)
                 } else {
-                    let plan = app.ranged_plan(
-                        &rules,
-                        &seeds,
-                        &first,
-                        &app.proved_bounds(&first, ranges.as_deref(), elect.is_none() && !widen),
-                        narrowing.as_deref(),
-                    );
-                    let exact = narrowing.filter(|n| !n.exact_fields.is_empty());
-                    let rows = stream::iter([Ok(first)]).chain(selection);
-                    app.through(&plan, rows, env, Reading { elect, widen, declared: None, stored: false, exact }, descent)
+                    let bounds = app.proved_bounds(&first, ranges.as_deref(), elect.is_none() && !widen);
+                    if bounds.is_empty() {
+                        let plan = app.ranged_plan(&rules, &seeds, &first, &bounds, narrowing.as_deref());
+                        let exact = narrowing.filter(|n| !n.exact_fields.is_empty());
+                        let rows = stream::iter([Ok(first)]).chain(selection);
+                        app.through(&plan, rows, env, Reading { elect, widen, declared: None, stored: false, exact, concluded: None }, descent)
+                    } else {
+                        app.read_compared(rules, first, Box::pin(selection), bounds, env, narrowing, descent)
+                    }
                 };
                 for await merged in read {
                     yield merged?;
@@ -1345,7 +1454,7 @@ impl ConceptQuery {
                     }
                     let copy = input.clone();
                     let single = stream::once(async move { Ok(copy) });
-                    for await merged in app.through(&plan, single, env, Reading { elect: elect.clone(), widen: false, declared: None, stored: false, exact: exact.clone() }, descent.clone()) {
+                    for await merged in app.through(&plan, single, env, Reading { elect: elect.clone(), widen: false, declared: None, stored: false, exact: exact.clone(), concluded: None }, descent.clone()) {
                         matched = true;
                         yield merged?;
                     }
@@ -1365,7 +1474,7 @@ impl ConceptQuery {
                         future::ready(rows.map(|rows| stream::iter(rows.into_iter().map(Ok))))
                     })
                     .try_flatten();
-                let planned = app.through(&plan, planned, env, Reading { elect, widen, declared: None, stored: false, exact }, descent);
+                let planned = app.through(&plan, planned, env, Reading { elect, widen, declared: None, stored: false, exact, concluded: None }, descent);
                 for await merged in stream_select!(Box::pin(joined), planned) {
                     yield merged?;
                 }
@@ -1401,19 +1510,117 @@ impl ConceptQuery {
         narrowing: Option<&ConceptNarrowing>,
     ) -> Arc<Disjunction> {
         if ConceptNarrowing::reads_stored(narrowing) && rules.plans_implicit() {
-            return Arc::new(rules.plan(seeds, row).reading_stored());
+            return Arc::new(self.at_entries(rules, seeds, row, bounds).reading_stored());
+        }
+        narrow_arc_disjunction(self.at_entries(rules, seeds, row, bounds), narrowing)
+    }
+
+    /// The plan of `rules` for `row`, its scans ranged by `bounds` and by the
+    /// entries the terms name ([`entry_bounds`](Self::entry_bounds)).
+    fn at_entries(
+        &self,
+        rules: &ConceptRules,
+        seeds: &Parameters,
+        row: &Match,
+        bounds: &[(String, Kind)],
+    ) -> Arc<Disjunction> {
+        let mut bounds = bounds.to_vec();
+        if rules.plans_implicit() {
+            bounds.extend(self.entry_bounds());
         }
         if bounds.is_empty() {
-            return narrow_arc_disjunction(rules.plan(seeds, row), narrowing);
+            return rules.plan(seeds, row);
         }
         let mut ranged = Environment::new();
-        for (field, _) in bounds {
+        for (field, _) in &bounds {
             ranged.add(field.clone());
         }
-        Arc::new(narrow_disjunction(
-            rules.plan_ranged(seeds, row, &ranged).bounded(bounds),
-            narrowing,
-        ))
+        Arc::new(rules.plan_ranged(seeds, row, &ranged).bounded(&bounds))
+    }
+
+    /// The bound each collection field whose key is written out gives its
+    /// scan: the attribute variable of the scan, with the kind that holds the
+    /// attribute of that entry and no other. The scan then reads the one
+    /// entry, as a read of the relation of its name does, where it read every
+    /// entry of the entity and left the key to drop the rest.
+    ///
+    /// Each key is a cell of its own, so it holds under every pick, and for a
+    /// read that widens. A key that no attribute can hold gives no bound, and
+    /// is compared with each row as before.
+    fn entry_bounds(&self) -> Vec<(String, Kind)> {
+        let fields = self.predicate.with().iter();
+        let bound = |(name, field): (&str, &ConceptFieldDescriptor)| {
+            let entry = self.entry_named(name, field)?;
+            let entry = Value::Symbol(entry);
+            let from = field.the().kind()?.with_interval(&entry, true, true)?;
+            let only = from.with_interval(&entry, true, false)?;
+            Some((The::attribute_variable(name), only))
+        };
+        fields.filter_map(bound).collect()
+    }
+
+    /// The relation of the one entry that this reads of the collection
+    /// `field`, where the key of `name` is written out.
+    pub fn entry_named(
+        &self,
+        name: &str,
+        field: &ConceptFieldDescriptor,
+    ) -> Option<CorpusRelation> {
+        let The::Collection { domain, .. } = field.the() else {
+            return None;
+        };
+        let Some(Term::Constant(Value::String(key))) = self.terms.get(&The::key_operand(name))
+        else {
+            return None;
+        };
+        CorpusRelation::try_from(format!("{}/{key}", domain.as_str())).ok()
+    }
+
+    /// Whether this reads one entry of a collection, by a key written out,
+    /// and scans that entry alone.
+    pub(crate) fn reads_one_entry(&self) -> bool {
+        !self.entry_bounds().is_empty()
+    }
+
+    /// The one range of stored facts that answers this read of an attribute
+    /// for `row`, or `None` where there is not one: some rule derives the
+    /// attribute, or the read is none of a single relation.
+    pub(crate) async fn stored_range<'a, Env>(
+        &self,
+        row: &Match,
+        ranges: Option<&Ranges>,
+        narrowing: Option<&ConceptNarrowing>,
+        env: &'a Env,
+    ) -> Option<Selector<Constrained>>
+    where
+        Env: crate::Scope<'a>,
+    {
+        self.predicate.attribute_field()?;
+        if self.widens() || self.predicate.picked_relation().is_some() {
+            return None;
+        }
+        let read = self.clone().canonical();
+        let rules = Provider::<SelectRules>::execute(env, read.predicate.clone())
+            .await
+            .ok()?;
+        let derived = !rules.installed().is_empty()
+            || rules.recursion().is_some()
+            || rules.reducing().next().is_some()
+            || rules.exact().is_some();
+        if derived {
+            return None;
+        }
+        let seeds = read.seeds(false);
+        let bounds = read.proved_bounds(row, ranges, true);
+        let plan = read.ranged_plan(&rules, &seeds, row, &bounds, narrowing);
+        let [only] = plan.conjunctions()[..] else {
+            return None;
+        };
+        let [Plan::Scan(_, scan)] = &only.steps[..] else {
+            return None;
+        };
+        let row = extract_parameters(row, &seeds).ok()?;
+        scan.resolved_selector(&row).ok()
     }
 
     /// The rows of this read for each of `rows`, each read by a plan of its
@@ -1448,10 +1655,96 @@ impl ConceptQuery {
                 let plan = app.ranged_plan(&rules, &seeds, &input, &bounds, narrowing.as_deref());
                 let exact = narrowing.clone().filter(|n| !n.exact_fields.is_empty());
                 let single = stream::once(async move { Ok(input) });
-                let reading = Reading { elect: None, widen: false, declared: None, stored: false, exact };
+                let reading = Reading { elect: None, widen: false, declared: None, stored: false, exact, concluded: None };
                 for await merged in app.through(&plan, single, env, reading, descent.clone()) {
                     yield merged?;
                 }
+            }
+        })
+    }
+
+    /// The rows of this read for `first` and for those of `rest`, where a
+    /// comparison with a constant bounds a field ([`bounds`](Self::bounds)).
+    ///
+    /// Read by the range of its values, or whole where the range leaves many
+    /// rows ([`Disjunction::ranges_widely`]): the comparison filters them
+    /// either way. The range is begun beside the question, so that one few
+    /// rows are in waits for no answer.
+    ///
+    /// A read that elects or widens does not come here.
+    #[allow(clippy::too_many_arguments)]
+    fn read_compared<'a, Env>(
+        &self,
+        rules: ConceptRules,
+        first: Match,
+        rest: Pin<Box<dyn Selection + 'a>>,
+        bounds: Vec<(String, Kind)>,
+        env: &'a Env,
+        narrowing: Option<Arc<ConceptNarrowing>>,
+        descent: Descent<'a>,
+    ) -> Pin<Box<dyn Selection + 'a>>
+    where
+        Env: crate::Scope<'a>,
+    {
+        let app = self.clone();
+        Box::pin(try_stream! {
+            let seeds = app.seeds(false);
+            let ranged = app.ranged_plan(&rules, &seeds, &first, &bounds, narrowing.as_deref());
+            let whole = app.ranged_plan(&rules, &seeds, &first, &[], narrowing.as_deref());
+            let exact = narrowing.filter(|n| !n.exact_fields.is_empty());
+            let reading = || Reading { elect: None, widen: false, declared: None, stored: false, exact: exact.clone(), concluded: None };
+
+            let asking = extract_parameters(&first, &seeds)
+                .map_err(|e| EvaluationError::Store(e.to_string()))?;
+            let rows = stream::iter([Ok(first)]).chain(rest);
+            if !ranged.may_range_widely(&whole, &asking) {
+                for await merged in app.through(&ranged, rows, env, reading(), descent) {
+                    yield merged?;
+                }
+                return;
+            }
+            // What the range takes of the rows is kept for the other read.
+            let (rows, kept) = fork_stream(rows);
+            let mut begun = app.through(&ranged, rows, env, reading(), descent.clone());
+            let mut found = Vec::new();
+            let wide = {
+                let mut asked = Box::pin(ranged.ranges_widely(&whole, &asking, env));
+                // Both are polled each time, the range first: it is read on
+                // while the question waits, and held no longer than that.
+                future::poll_fn(|context| {
+                    while found.len() < LOOKED_UP {
+                        let row = begun.poll_next_unpin(context);
+                        if let Poll::Ready(None) = row {
+                            return Poll::Ready(false);
+                        }
+                        if let Poll::Ready(wide) = asked.poll_unpin(context) {
+                            if let Poll::Ready(Some(row)) = row {
+                                found.push(row);
+                            }
+                            return Poll::Ready(wide);
+                        }
+                        match row {
+                            Poll::Ready(Some(row)) => found.push(row),
+                            _ => return Poll::Pending,
+                        }
+                    }
+                    asked.poll_unpin(context)
+                })
+                .await
+            };
+            if wide {
+                drop((begun, found));
+                for await merged in app.through(&whole, kept, env, reading(), descent) {
+                    yield merged?;
+                }
+                return;
+            }
+            drop(kept);
+            for merged in found {
+                yield merged?;
+            }
+            for await merged in begun {
+                yield merged?;
             }
         })
     }
@@ -1492,10 +1785,18 @@ impl ConceptQuery {
             declared,
             stored,
             exact,
+            concluded,
         } = reading;
         let key_operand = entry_key();
-        let into = self.seeds(elect.is_some());
-        let back = self.terms.clone();
+        let mut into = self.seeds(elect.is_some());
+        let mut back = self.terms.clone();
+        // What an election asks for is met by what it yields.
+        let concludes = concluded.is_some();
+        let observed = concluded.filter(|_| elect.is_none()).unwrap_or_default();
+        if !observed.is_empty() {
+            into = less(into, &observed);
+            back = less(back, &observed);
+        }
         // A set-widened read keeps every caller to tell, once the plan
         // has run, which of them nothing matched.
         let callers: Arc<Mutex<Callers>> = Arc::default();
@@ -1525,8 +1826,11 @@ impl ConceptQuery {
                     second = kept.sharing.len() == 2;
                 }
             }
-            let inner = extract_parameters(&caller, &into)
-                .map_err(|e| EvaluationError::Store(e.to_string()))?;
+            let inner = match concludes {
+                true => extract_concluded(&caller, &into),
+                false => extract_parameters(&caller, &into),
+            }
+            .map_err(|e| EvaluationError::Store(e.to_string()))?;
             Ok(Some((inner.within(caller), second)))
         };
         // The second that shares goes through the plan too while blocks are
@@ -1556,6 +1860,14 @@ impl ConceptQuery {
                     if let Some(kind) = &declared
                         && !read_bound_as(kind, &mut result, stored)?
                     {
+                        return Ok(None);
+                    }
+                    let meets = |(field, term): &(String, Term<Any>)| {
+                        let asked = written_as(term, &caller);
+                        let value = result.value_of(field);
+                        value.is_some_and(|value| asked.is_some_and(|asked| value.reads_as(&asked)))
+                    };
+                    if !observed.iter().all(meets) {
                         return Ok(None);
                     }
                     let exact_fields = exact.as_deref().map_or(&[][..], |n| &n.exact_fields);
@@ -1941,6 +2253,10 @@ impl ConceptQuery {
                             .plan_admitted(&app.seeds(true), &input, guards, admitted)
                             .into_iter()
                             .map(|(head, plan)| {
+                                let plan = match head {
+                                    None => plan.bounded(&app.entry_bounds()),
+                                    Some(_) => plan,
+                                };
                                 let plan = match narrowing.as_deref() {
                                     Some(narrowing) if !narrowing.fields.is_empty() => {
                                         plan.narrowed(&narrowing.fields)
@@ -1957,7 +2273,8 @@ impl ConceptQuery {
                     }
                     _ => {
                         let plan = stored.get_or_insert_with(|| {
-                            let plan = narrow_arc_disjunction(rules.plan(&app.seeds(true), &input), narrowing.as_deref());
+                            let plan = app.at_entries(&rules, &app.seeds(true), &input, &[]);
+                            let plan = narrow_arc_disjunction(plan, narrowing.as_deref());
                             match as_stored {
                                 true => Arc::new(plan.reading_stored()),
                                 false => plan,
@@ -2339,6 +2656,28 @@ impl ConceptQuery {
         }
     }
 
+    /// The fields the row `first` asks for a decimal written with its places
+    /// that the body of `rule` does not look for ([`looks_for`]), each with its
+    /// term. Such a one is met by every number that reads as it through the
+    /// places, which no scan of a body reading through a type of its own can
+    /// look for: it is asked of what the rule concludes.
+    ///
+    /// The first row says it for every row of a selection. A number is marked
+    /// as written by the constant that asked for it, which each row has from
+    /// the same term, and no premise binds another number over it
+    /// ([`Match::written`]): one that a row reads itself is not written, and
+    /// is met by the number it is.
+    fn observed(&self, first: &Match, rule: &DeductiveRule) -> Vec<(String, Term<Any>)> {
+        let unmet = |(field, term): &(&String, &Term<Any>)| {
+            written_as(term, first)
+                .is_some_and(|value| matching::by_places(&value) && !looks_for(rule, field, &value))
+        };
+        let fields = self.terms.iter().filter(unmet);
+        fields
+            .map(|(field, term)| (field.clone(), term.clone()))
+            .collect()
+    }
+
     /// The terms that seed a rule's body, and so the terms its plan is
     /// made for. Under an election the caller's value and key, bound or
     /// constant, are tested against what the election yields and never
@@ -2362,6 +2701,22 @@ impl ConceptQuery {
         self.predicate
             .attribute_field()
             .is_none_or(|(_, field)| field.descriptor().layer().is_none())
+    }
+
+    /// What this query, a read of a relation's attribute concept elected by
+    /// `ranking`, asks of a fact that the rows of a cycle do not keep, in a
+    /// rule of the relation's own cycle: the first of what it asks. `None`
+    /// where the rows answer it.
+    ///
+    /// Such a rule joins the rows as they are derived, so it can pick none.
+    pub(crate) fn asks(&self, ranking: Option<&Ranking>) -> Option<FactDetail> {
+        if self.terms.get(CAUSE).is_some() {
+            return Some(FactDetail::Cause);
+        }
+        if self.terms.get(DEDUCED).is_some() {
+            return Some(FactDetail::Deduced);
+        }
+        ranking.map(|_| FactDetail::Pick)
     }
 
     /// Whether this query reads its attribute in one layer a constant
@@ -3066,9 +3421,8 @@ where
             Some(absent) => absent,
             None => {
                 let selector = dialog_corpus::Selector::new().the(attribute.clone());
-                let mut rows = Provider::<dialog_corpus::Select<'_>>::execute(env, selector)
-                    .await
-                    .map_err(|error| EvaluationError::Store(error.to_string()))?;
+                let mut rows =
+                    Provider::<dialog_corpus::Select<'_>>::execute(env, selector).await?;
                 let absent = rows.next().await.is_none();
                 if let Some(memo) = env.memo() {
                     memo.remember_stored_absent(key, absent);
@@ -3202,6 +3556,10 @@ struct Reading {
     /// exactly ([`ConceptNarrowing::exact_fields`]); `None` when it reads
     /// none.
     exact: Option<Arc<ConceptNarrowing>>,
+    /// For the plan of the one rule that concludes the concept, whose body
+    /// meets a number as it concludes it: what is asked of its rows instead
+    /// ([`ConceptQuery::observed`]).
+    concluded: Option<Vec<(String, Term<Any>)>>,
 }
 
 /// One value a source offers for an attribute of an entity.
@@ -3939,7 +4297,7 @@ where
     let mut seed = Match::new();
     for group in &reducer.groups {
         if let Some(Term::Constant(value)) = terms.get(group) {
-            if held && value.data_type().is_number() {
+            if held && by_places(value) {
                 seed.bind_written([(group.as_str().into(), value.clone())]);
             } else {
                 seed.bind(&Term::var(group.as_str()), value.clone())?;
@@ -3963,13 +4321,17 @@ where
         plan = plan.reading_stored();
     }
     let body = plan.evaluate_within(seed.seed(), env, descent.clone());
+    let mut met = LimitsMet::new();
     let folded = match held {
         true => {
             let declared = fixpoint::declared(rule.conclusion());
-            reducer.fold_held(body, declared).await?
+            reducer.fold_held(body, declared, &mut met).await?
         }
-        false => reducer.fold(body).await?,
+        false => reducer.fold(body, &mut met).await?,
     };
+    for limit in met {
+        env.leave_out_of(&rules.maker(rule), limit);
+    }
     let mut operands = fixpoint::operand_names(rule.conclusion());
     if rule.conclusion().attribute_field().is_none() {
         // A read that binds the layer of a field finds it in the row: the
