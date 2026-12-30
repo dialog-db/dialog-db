@@ -68,7 +68,8 @@ function focused(element) {
 
 /**
  * An applier of ops to `root`, calling `fire` with `{binding, data}` when
- * a bound event fires.
+ * a bound event fires. The binding's number is of the stream applied then:
+ * a `fire` that sends it later says which stream that was, as `connect` does.
  */
 export function mount(root, fire) {
   const nodes = new Map();
@@ -217,6 +218,9 @@ export function mount(root, fire) {
     }
     for (const op of ops) {
       if ("Begin" in op) {
+        // Numbers start again with the stream: an element of the one before
+        // that still hears an event would send another binding's.
+        for (const id of listeners.keys()) bind(id, nodes.get(id), []);
         nodes.clear();
         listeners.clear();
         answering.clear();
@@ -316,6 +320,9 @@ export function connect(root, transport, said) {
     return serial(async () => answer(await transport("/ops", { nonce, after })));
   }
 
-  const page = mount(root, (fired) => post("/fired", { fired }));
+  // An event is of the stream it was fired under, and may wait here while
+  // another one starts, in which its binding's number is another binding's.
+  // It is sent under its own nonce, so the host refuses it then.
+  const page = mount(root, (fired) => post("/fired", { nonce, fired }));
   return { post, poll, settled: () => queue, at: () => ({ nonce, after }) };
 }
