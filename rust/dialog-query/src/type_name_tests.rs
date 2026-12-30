@@ -1025,32 +1025,20 @@ fn reading_constant(other: Json) -> DeductiveRule {
         ]
     }))
     .expect("the rule reads");
-    rule.compile_unstored().expect("the rule compiles")
+    rule.compile().expect("the rule compiles")
 }
 
 /// A constant written as a whole number and as its float has one
 /// identity, since a rule's identity reads a number by its value, and so
-/// must have one body.
-///
-/// It does not hold yet: the body writes a constant as the `Value` it was
-/// given, `natural:` 5 or `float:` 5.0, while the identity reads both as
-/// the number 5. On a branch, asserting both rules stores two bodies
-/// under the one entity and the rule still derives; retracting either
-/// leaves the other body with no indexes, and the rule derives nothing.
-/// `Branch::upgrade_rules` never cleans that up. A comparison against a
-/// constant has the same gap: a `>=` premise `with` 5 and `with` 5.0
-/// share an identity but not a body (a type's bound no longer does, see
-/// `it_writes_a_bound_written_whole_or_as_a_float_in_one_spelling`). Writing one
-/// spelling is a change to how a term's constant is encoded, outside the
-/// type's wire form, so it is pinned here until that change lands
-/// (dialog-db/dialog-db#1006).
+/// it has one body: what is stored is the definition the identity names,
+/// so asserting both rules stores one, and retracting either takes it out
+/// (#1006, #1045).
 #[dialog_common::test]
-#[ignore = "a constant 5 and 5.0 share an identity but not a body; the term encoding writes the Value as given"]
 fn it_identifies_a_constant_written_whole_or_as_a_float_by_one_body() {
     let whole = reading_constant(json!(5));
     let float = reading_constant(json!(5.0));
     assert_eq!(whole.this(), float.this(), "one identity");
-    assert_eq!(whole.encode(), float.encode(), "one body");
+    assert_eq!(whole.stored(), float.stored(), "one body");
 }
 
 /// A type built in code may be bounded by a whole number and a fraction. A
