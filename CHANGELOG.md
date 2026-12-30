@@ -61,6 +61,7 @@ What this changes for you:
   third argument.
 
 Why: a form that was refused could be sent again only by typing it all again.
+
 ### Breaking: a head that claims to have seen commits nobody made hides none
 
 [#2398](https://github.com/dialog-db/dialog-db/pull/2398), for [#1890](https://github.com/dialog-db/dialog-db/issues/1890).
@@ -166,6 +167,7 @@ releases read them. A field added by a later release is read from this release o
 
 Why: what a record should say about its commit, such as a digest of what it wrote,
 can then be added without breaking the replicas that run this release.
+
 ### A filter most of a list passes reads the list as without the filter
 
 [#2495](https://github.com/dialog-db/dialog-db/pull/2495), for [#2265](https://github.com/dialog-db/dialog-db/issues/2265).
@@ -276,6 +278,7 @@ is read in both formats until the last of them is.
 
 - Nothing stored is rewritten, and there is nothing to run. An older release
   reading such a mix still answers as it did.
+
 ### Another view's markup is refused as an attribute's value
 
 [#2218](https://github.com/dialog-db/dialog-db/pull/2218), for [#2151](https://github.com/dialog-db/dialog-db/issues/2151).
@@ -298,6 +301,7 @@ What this changes for you:
 
 Why: an attribute takes text and single values, and another view's element drew
 as a text nobody wrote.
+
 ### A constant tied to a made value that another relation reads has one verdict in every form
 
 [#2410](https://github.com/dialog-db/dialog-db/pull/2410), for [#2163](https://github.com/dialog-db/dialog-db/issues/2163).
@@ -320,6 +324,7 @@ What this changes for you:
 Compatibility and migration: nothing stored or synced changes.
 
 Why: whether a body is accepted should not depend on which form holds it.
+
 ### Breaking: a concept is refused beside one of its name that a written value could be of as well
 
 [#2232](https://github.com/dialog-db/dialog-db/pull/2232), for [#1187](https://github.com/dialog-db/dialog-db/issues/1187).
@@ -367,6 +372,7 @@ What this changes for you:
 
 Why: what the check accepts has to work. The author learned that two claims could
 not be told apart at some later write, far from the claim that caused it.
+
 ### A page that says which elements are its own takes other people's attributes
 
 [#2516](https://github.com/dialog-db/dialog-db/pull/2516), for [#2389](https://github.com/dialog-db/dialog-db/issues/2389).
@@ -398,6 +404,7 @@ an element through a name with no hyphen already. The names refused are those a
 script library reads as code, and no list opens them.
 
 Compatibility and migration: nothing is stored or rewritten.
+
 ### In a browser, a file replaced while it is read is read again
 
 [#2547](https://github.com/dialog-db/dialog-db/pull/2547), for [#2542](https://github.com/dialog-db/dialog-db/issues/2542).
@@ -421,6 +428,7 @@ it once it was replaced. Nothing was lost, and the next try went through.
 
 Compatibility and migration: nothing stored changes. 0.5.1 still fails such a
 read.
+
 ### Breaking: one fact of several relations under `unless` leaves out what holds all of them
 
 [#1615](https://github.com/dialog-db/dialog-db/pull/1615), for [#1516](https://github.com/dialog-db/dialog-db/issues/1516).
@@ -5287,6 +5295,7 @@ Compatibility and migration: nothing stored or synced changes.
 
 Why: importing a backup or committing a large batch should wait in proportion
 to what is written, not stall for minutes as the batch grows.
+
 ### Rules that undo one another come to rest: the same one is set aside on every replica
 
 [#2129](https://github.com/dialog-db/dialog-db/pull/2129), fixes
