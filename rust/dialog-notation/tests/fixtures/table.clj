@@ -1,19 +1,19 @@
-; table: a <tonk-table> spreadsheet over individuated claims, ported from
+; table: a <tonk-table> spreadsheet whose cells are entities, ported from
 ; tonk's rust/tonk-core/assets/library/table.yaml at bfb2d72, form by form
 ; and in its order, in the agreed spelling (design/notation-integration.md),
 ; with a struct's keys as keywords. YAML 1-19.
 ;
 ; The workbook is not a blob: every sheet and every non-empty cell is its
-; own claim instance, so cells are addressable, concurrent editors merge at
+; own entity, so cells are addressable, concurrent editors merge at
 ; cell grain, and rules can react to individual cells. Only the raw input
 ; is stored (`"=B2*C2"`, `"3.5"`); computed values are derived, and every
 ; replica's IronCalc engine recomputes them.
 ;
-; Wiring follows the board pattern: directory views materialize each claim
-; as a hidden data-row div inside the element's light DOM (claims in, via
+; Wiring follows the board pattern: directory views materialize each entity
+; as a hidden data-row div inside the element's light DOM (facts in, via
 ; the element's MutationObserver); the element emits one typed CustomEvent
-; per user mutation (claims out), each bound to a command whose rule
-; asserts or retracts the one claim. A rule writes the one fact it
+; per user mutation (facts out), each bound to a command whose rule
+; asserts or retracts the facts. A rule writes the one fact it
 ; changes, and clearing a cell retracts its content, the keystone fact
 ; whose absence unmatches the cell from `:table/cell`.
 ;
@@ -24,9 +24,9 @@
 ; YAML lines that need it. The form under it is the nearest the design can
 ; say.
 
-; Attributes: a claim each, its relation and type, and the attribute it is
+; Attributes: a concept each, its relation and type, and the attribute it is
 ; kept as. One value an entity: the YAML's fields give no pick, and tonk
-; reads such a field's newest claim. YAML 21-91.
+; reads such a field's newest fact. YAML 21-91.
 
 ; The workbook's display name.
 (concept :table/name :the xyz.tonk.table/name :as text)
@@ -73,9 +73,9 @@
 (concept :row/height :the xyz.tonk.table.row/height :as text)
 
 ; Concepts: each of the YAML's concepts read whole, a record of its
-; fields. A field's own fact is written and read through its claim, so
+; fields. A field's own fact is written and read through its concept, so
 ; the YAML's facet concepts (a sheet's name, a cell's content, a column's
-; width) are the claims above.
+; width) are the concepts above.
 
 ; GAP: a concept pinned to an entity, `this: tonk:table/sheet`. The design
 ; gives a concept the identity of its attributes. YAML 107.
@@ -94,9 +94,9 @@
 (rule (deduce (?c :table/cell {:sheet ?sheet :at ?at :content ?content}))
   (?c :cell/sheet ?sheet :cell/at ?at :cell/content ?content))
 
-; Sizing claims: only explicitly sized columns and rows have one. Every
-; other line uses the engine default, so a fresh sheet mints zero sizing
-; claims.
+; Sizes: only explicitly sized columns and rows have one. Every
+; other line uses the engine default, so a fresh sheet mints zero
+; sizes.
 
 ; GAP: a concept pinned to an entity, `this: tonk:table/column`. YAML 149.
 
@@ -129,7 +129,7 @@
 (concept :table/rename-sheet :the xyz.tonk.table/rename-sheet
   :as {:sheet entity :name text})
 
-; Set a previously-empty cell (mints its claim): its sheet, its A1-style
+; Set a previously-empty cell (mints its entity): its sheet, its A1-style
 ; address and its raw input.
 (concept :table/create-cell :the xyz.tonk.table/create-cell
   :as {:sheet entity :at text :content text :time natural})
@@ -141,7 +141,7 @@
 ; Empty `cell` (retracts it from the sheet).
 (concept :table/clear-cell :the xyz.tonk.table/clear-cell :as {:cell entity})
 
-; Size a previously-default column (mints its claim): its sheet, its
+; Size a previously-default column (mints its entity): its sheet, its
 ; letters and its width in px, as decimal text.
 (concept :table/create-column :the xyz.tonk.table/create-column
   :as {:sheet entity :at text :width text :time natural})
@@ -150,7 +150,7 @@
 (concept :table/resize-column :the xyz.tonk.table/resize-column
   :as {:column entity :width text})
 
-; Size a previously-default row (mints its claim): its sheet, its number
+; Size a previously-default row (mints its entity): its sheet, its number
 ; and its height in px, as decimal text.
 (concept :table/create-row :the xyz.tonk.table/create-row
   :as {:sheet entity :at text :height text :time natural})
@@ -217,7 +217,7 @@
 ; the rest as they were, are views in table-views.clj. YAML 471-549.
 
 ; Starter content: one workbook, one sheet, and the demo cells, each cell
-; its own claim (`tonk query table/cell` lists them; agents assert more).
+; its own entity (`tonk query table/cell` lists them; agents assert more).
 ; Stable `id:` URIs keep re-seeding idempotent. Only raw input is seeded;
 ; D-column values compute on load. YAML 551-556.
 

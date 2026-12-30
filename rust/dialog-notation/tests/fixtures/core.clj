@@ -1,14 +1,14 @@
 ; core: the concepts of tonk's core that the notebook reads and does not
 ; declare, from tonk's rust/tonk-core/assets/library/core.yaml at
 ; c006b50, in the agreed spelling (design/notation-integration.md): a
-; claim for each field, its relation and type and the attribute it is
+; concept for each field, its relation and type and the attribute it is
 ; kept as. A component is read joined with core, so the notebook sketch
 ; is read after this one. Only the four concepts the sketch uses are here.
 ;
 ; A line starting `; GAP:` says what the design has no spelling for, and
-; the YAML lines that need it, as in notebook.clj. Every claim here is of
+; the YAML lines that need it, as in notebook.clj. Every concept here is of
 ; one value an entity: core's fields give no pick, and tonk reads such a
-; field's newest claim.
+; field's newest fact.
 
 ; GAP: a concept pinned to an entity, `this: tonk:site`. The design gives
 ; a concept the identity of its attributes. YAML 1700.
@@ -16,7 +16,7 @@
 ; tab's page, absent when nothing is. The design lists optional fields
 ; open, so the field is left out. YAML 1744-1751.
 
-; A tab's location and the route concept it renders, a claim a field.
+; A tab's location and the route concept it renders, a concept a field.
 
 ; Currently active path on this site.
 (concept :site/path :the xyz.tonk.site/path :as text)
@@ -59,9 +59,9 @@
 (concept :route/concept :the xyz.tonk.route/concept :as entity)
 
 ; GAP: an optional field, `maybe: selection`, as on `site`. YAML 2750-2754.
-; GAP: a layer named by the YAML's prose, "Session facts": a claim can
+; GAP: a layer named by the YAML's prose, "Session facts": a concept can
 ; name its layer, `:in :session`, and core says it in a description only,
-; so these claims name none.
+; so these concepts name none.
 
 ; One opening of the command palette, as interpreted so far. Session facts.
 
