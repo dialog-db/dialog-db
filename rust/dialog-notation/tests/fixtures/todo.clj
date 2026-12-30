@@ -1,15 +1,15 @@
-; A to-do list: claims, the commands that change it, and a question.
+; A to-do list: concepts, the commands that change it, and a question.
 
 ; A comment right above a form says what the form is for. One with a
 ; blank line under it, like this one, is about what follows.
 
-; Something to do, on a list. A claim is one attribute: its relation and
-; type, and the attribute it is kept as; one claim a to-do.
+; Something to do, on a list. A concept is one attribute: its relation and
+; type, and the attribute it is kept as; one value a to-do.
 (concept :todo/list :the xyz.todo/list :as entity)
 (concept :todo/text :the xyz.todo/text :as text)
 (concept :todo/state :the xyz.todo/state :as [:open :done])
 
-; A command is a claim of facts kept in the channel. Sent, it holds for
+; A command is a concept of facts kept in the channel. Sent, it holds for
 ; the next tick and that tick only; its entity is derived from what it
 ; says.
 
