@@ -1265,6 +1265,36 @@ after the keyword were not looked up.
 
 Compatibility and migration: nothing stored changes.
 
+### Breaking: a macro may make one element, and one with a typed part in it is refused
+
+[#2568](https://github.com/dialog-db/dialog-db/pull/2568), for [#2540](https://github.com/dialog-db/dialog-db/issues/2540).
+
+A macro whose expansion is an element, a map or a value alone was checked and
+then refused when it was saved:
+
+```clj
+(rule (deduce (?f :syntax-expansion* `[:span {:class "badge"} ?text]))
+  (?f :syntax-form `(app/badge ?text)))
+```
+
+Written with no backtick it was saved, and where a map stood in it each use was
+refused: "a form a rule concluded has no type".
+
+What this changes for you:
+
+- Such a macro is saved, and used from any document and device. With the
+  backtick and without it is one macro, unless a part of the element has a quote.
+- An element with a part after its rest, `` `[:ul ... ?items [:li "end"]] ``, and
+  a map with a variable for a key are still not stored. The save says so.
+- With no backtick, an element with a type inside, `[:p (text ?x)]`, is refused by
+  the check, and so is `[... ?x]` where `?x` is one form. They were accepted, and
+  no use of them was expanded.
+
+Why: what the check takes has to work afterwards.
+
+Compatibility and migration: nothing stored changes. A macro saved with no
+backtick keeps its identity, and works now.
+
 ### Breaking: a view with no concept of its own is asked for by its name on every device
 
 [#2277](https://github.com/dialog-db/dialog-db/pull/2277), for [#2267](https://github.com/dialog-db/dialog-db/issues/2267).
