@@ -130,6 +130,8 @@ mod display;
 mod display_macro;
 #[path = "distinct_spread.rs"]
 mod distinct_spread;
+#[path = "each_conclusion.rs"]
+mod each_conclusion;
 #[path = "effect.rs"]
 mod effect;
 #[path = "effect_after_pull.rs"]
@@ -138,6 +140,8 @@ mod effect_after_pull;
 mod effect_ends;
 #[path = "effect_trigger.rs"]
 mod effect_trigger;
+#[path = "elected_fields.rs"]
+mod elected_fields;
 #[path = "elected_shapes.rs"]
 mod elected_shapes;
 #[path = "election.rs"]
@@ -222,6 +226,10 @@ mod handlers;
 mod head_constants;
 #[path = "head_fold_names.rs"]
 mod head_fold_names;
+#[path = "imported_library.rs"]
+mod imported_library;
+#[path = "induce_kept_edits.rs"]
+mod induce_kept_edits;
 #[path = "inert_rule.rs"]
 mod inert_rule;
 #[path = "inferred.rs"]
@@ -359,6 +367,8 @@ mod number_reads;
 mod number_verdicts;
 #[path = "numbers.rs"]
 mod numbers;
+#[path = "numbers_apart.rs"]
+mod numbers_apart;
 #[path = "numbers_as_written.rs"]
 mod numbers_as_written;
 #[path = "older_reports.rs"]
@@ -438,6 +448,10 @@ mod query;
 mod query_word;
 #[path = "quotient.rs"]
 mod quotient;
+#[path = "record_reads.rs"]
+mod record_reads;
+#[path = "record_trips.rs"]
+mod record_trips;
 #[path = "recursion_over_derived.rs"]
 mod recursion_over_derived;
 #[path = "recursive_retraction.rs"]

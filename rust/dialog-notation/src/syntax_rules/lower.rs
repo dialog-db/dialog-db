@@ -701,10 +701,13 @@ impl Conclusion {
     /// form written with no backtick: it would be read as a value, and a
     /// form is no value.
     fn written_as_syntax(self, label: &str, written: &Syntax) -> Result<(), Error> {
-        if matches!(self, Conclusion::Error | Conclusion::Warning)
-            || !matches!(written, Syntax::Application(..))
-            || written.applies() == Some(QUOTE)
-        {
+        let form = match written {
+            Syntax::Application(..) => written.applies() != Some(QUOTE),
+            // One that holds syntax alone was given its backtick by [`as_template`].
+            Syntax::Tuple(_) | Syntax::Map(_) => self == Conclusion::Expansion && is_value(written),
+            _ => false,
+        };
+        if matches!(self, Conclusion::Error | Conclusion::Warning) || !form {
             return Ok(());
         }
         Err(Error::Refused(format!(
@@ -768,6 +771,72 @@ fn as_parts(node: &Syntax) -> Syntax {
         Syntax::Tuple(items) => Syntax::Tuple(items.iter().map(as_parts).collect()),
         other => other.clone(),
     }
+}
+
+/// `conclusion` with a backtick before the element or the map it gives as an
+/// expansion with none, `[:svg {:viewBox ?box}]`: what a form expands to is
+/// syntax, with the backtick and without. A stored rule says it without
+/// ([`super::stored`]).
+fn as_template(conclusion: &Syntax) -> Syntax {
+    let expands = |label: &str| Conclusion::of(label) == Some(Conclusion::Expansion);
+    let mut conclusion = conclusion.clone();
+    let gives = phase::fact_parts(&conclusion)
+        .is_some_and(|(_, relation, _)| relation.as_label().is_some_and(expands));
+    if gives
+        && let Some(written) = (conclusion.operand_mut()).and_then(|parts| parts.items.get_mut(1))
+        && matches!(written, Syntax::Tuple(_) | Syntax::Map(_))
+        && let Some(tree) = unmarked(written)
+    {
+        *written = phase::apply(QUASIQUOTE, vec![tree]);
+    }
+    conclusion
+}
+
+/// Whether `written` can only be a value, which no form expands to: a map or a
+/// variable with a type stands in it. What a quote holds is a form as written,
+/// so `[:b '?y ?x]` is syntax.
+fn is_value(written: &Syntax) -> bool {
+    match written {
+        Syntax::Map(_) => true,
+        Syntax::Tuple(items) => items.iter().any(is_value),
+        Syntax::Application(..) => match rest_of(written) {
+            Some(taken) => is_value(taken),
+            None => phase::typed(written).is_some(),
+        },
+        _ => false,
+    }
+}
+
+/// `value` as the syntax it says: a form in it has a backtick before it there,
+/// or a quote, and none here. `None` where a part of it is a value alone, as a
+/// variable with a type is.
+fn unmarked(value: &Syntax) -> Option<Syntax> {
+    let each = |parts: &[Syntax]| parts.iter().map(unmarked).collect::<Option<Vec<_>>>();
+    Some(match value {
+        Syntax::Application(_, parts) => {
+            if let Some(taken) = rest_of(value) {
+                return unmarked(taken).map(rest);
+            }
+            // One map is written as the parts of a call, `(quote {:a 1})`.
+            let tree = match parts.items.as_slice() {
+                [tree] if parts.terms.is_empty() => tree.clone(),
+                [] => phase::called_record(parts),
+                _ => return None,
+            };
+            match value.applies() {
+                Some(QUASIQUOTE) => tree,
+                Some(QUOTE) if fixed(&tree, false) => tree,
+                _ => return None,
+            }
+        }
+        Syntax::Tuple(items) => Syntax::Tuple(each(items)?),
+        Syntax::Map(entries) => {
+            let entry = |(key, value): &(Syntax, Syntax)| Some((key.clone(), unmarked(value)?));
+            Syntax::Map(entries.iter().map(entry).collect::<Option<_>>()?)
+        }
+        Syntax::Said(..) => return None,
+        other => other.clone(),
+    })
 }
 
 /// Whether a backtick stands anywhere in `node`.
@@ -1220,6 +1289,9 @@ pub(super) fn read(form: &Syntax, prelude: &phase::Words) -> Result<Read, Error>
     };
     // What a backtick holds is matched and filled with the struct a call is
     // applied to alone as the one part it is.
+    for member in &mut core.assert {
+        member.form = as_template(&member.form);
+    }
     for member in core
         .when
         .iter_mut()

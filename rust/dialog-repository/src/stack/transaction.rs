@@ -34,8 +34,8 @@ use super::effect::is_lifecycle;
 use super::invoke::InvocationReport;
 use crate::untyped::Untyped;
 use crate::{
-    Branch, CommitError, Line, QueryLayer, RemoteSite, Report, Retractions, Revision, SelectQuery,
-    SnapshotClaims, Stack, StackEnv, Transaction, TransactionBatch, TransactionCommit,
+    Branch, CommitError, FactsRead, Line, QueryLayer, RemoteSite, Report, Retractions, Revision,
+    SelectQuery, SnapshotClaims, Stack, StackEnv, Transaction, TransactionBatch, TransactionCommit,
     TransactionQuery,
 };
 
@@ -180,6 +180,13 @@ impl<L: Line> StackTransaction<L> {
         self
     }
 
+    /// Stage what a file holds. See [`Transaction::import`] for what it leaves
+    /// of a branch that holds something, and what it cannot tell of a file.
+    pub fn import(mut self, read: FactsRead) -> Self {
+        self.transaction = self.transaction.import(read);
+        self
+    }
+
     /// Integrate an external [`Changes`] batch into this transaction.
     /// See [`Transaction::integrate`].
     pub fn integrate(mut self, changes: Changes) -> Self {
@@ -305,8 +312,10 @@ impl StackPublish<&Branch> {
     /// [`InvocationReport`] of the publish. See
     /// [`StackBatchPublish::perform`].
     pub async fn perform<Env: StackEnv>(self, env: &Env) -> Result<InvocationReport, CommitError> {
-        let batch = Box::pin(self.commit.perform(env)).await?;
-        let publishing: Untyped<'_, _> = Box::pin(batch.publish().perform(env));
+        let StackCommit { commit, stack } = self.commit;
+        let staging: Untyped<'_, _> = Box::pin(commit.stage_to_publish(env));
+        let batch = staging.await?;
+        let publishing: Untyped<'_, _> = Box::pin(InvocationReport::publish(stack, batch, env));
         publishing.await
     }
 }

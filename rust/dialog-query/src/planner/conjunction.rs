@@ -11,7 +11,7 @@ use crate::concept::query::{ConceptNarrowing, ConceptQuery};
 use crate::merge_join::{Missing, held_merge_join, left_merge_join, multi_merge_join_repeating};
 use crate::optional::OptionalAttributeQuery;
 use crate::selection::{Match, Run, Selection};
-use crate::type_system::Type as Kind;
+use crate::type_system::{Primitive, Type as Kind};
 use crate::types::Any;
 use crate::unmade::Maker;
 use crate::{Binding, Environment, EvaluationError, SortOrder, Term};
@@ -198,7 +198,8 @@ impl Conjunction {
     /// [`others`](Self::others) finds fewest: for the rules of a recursion. Its
     /// rounds follow one another through entities that no round knows ahead, so
     /// each may wait for a block of its own, and one that a longer read had
-    /// fetched is one it need not wait for.
+    /// fetched is one it need not wait for. And for the body of an effect,
+    /// which a save waits for.
     pub fn as_planned(mut self) -> Self {
         self.others = None;
         self
@@ -545,7 +546,7 @@ impl Conjunction {
             row = rows.next().await?.ok()?;
         }
         match &self.steps[at] {
-            Plan::Scan(_, query) => query.resolved_selector(&row).ok(),
+            Plan::Scan(_, query) => query.stored_range(&row, env).await,
             Plan::Concept(header, query) => {
                 let narrowing = header.narrowing.as_deref();
                 query
@@ -1004,6 +1005,17 @@ impl Conjunction {
                 scans.iter().map(|scan| scan.resolved_selector(row)).collect()
             };
             let mut decided: Option<bool> = None;
+            // Joined on a number, no read is in order: each reads the numbers
+            // it finds through its own type, and an index may keep those of one
+            // type apart from those of another.
+            let numbers = {
+                let read = scans.iter().filter_map(|scan| match scan {
+                    MergeInput::Scan(scan) => Some(&**scan),
+                    MergeInput::Relation(..) => None,
+                });
+                read.chain(optional.iter().map(OptionalAttributeQuery::query))
+                    .any(|query| reads_numbers(query, &variable))
+            };
 
             // The merge ends with the first input that does.
             let partial = descent.clone().in_part();
@@ -1189,7 +1201,7 @@ impl Conjunction {
                     let unsorted: Vec<bool> = asked
                         .iter()
                         .zip(ranged)
-                        .map(|(unsorted, ranged)| *unsorted || ranged)
+                        .map(|(unsorted, ranged)| numbers || *unsorted || ranged)
                         .collect();
                     // One input out of order leads: it is joined as it
                     // streams. An optional field cannot lead, since it does
@@ -1260,6 +1272,15 @@ impl Conjunction {
             }
         })
     }
+}
+
+/// Whether `query` can bind `variable` to a number that it reads as a value.
+fn reads_numbers(query: &DynamicAttributeQuery, variable: &str) -> bool {
+    query.is().name() == Some(variable)
+        && query.is().kind().is_none_or(|kind| {
+            let read = kind.primitive_part();
+            read.intersect(Primitive::NUMBERS).is_some()
+        })
 }
 
 /// What `question` answers, and `inputs`, which have read on towards their
@@ -1875,6 +1896,31 @@ mod tests {
             let begun = begun.map_or(&plan, |at| &others[at]);
             let first = begun.steps[0].as_premise().to_string();
             assert!(first.contains(fewest), "{a} {b}: {first}");
+        }
+        Ok(())
+    }
+
+    /// How few facts are stored of a relation says nothing where a rule derives
+    /// more of it, so a join that reads one begins as it was planned.
+    #[dialog_common::test]
+    async fn it_counts_no_stored_facts_of_a_derived_relation() -> anyhow::Result<()> {
+        let (operator, branch) = held_by_value().await?;
+        let derives: DeductiveRuleDescriptor = serde_json::from_value(serde_json::json!({
+            "deduce": { "with": { "is": { "the": "test/b", "as": "text:", "cardinality": "many" } } },
+            "when": [{
+                "assert": { "the": { "symbol:": "test/a" }, "cardinality": "many" },
+                "where": { "of": { "?": { "name": "this" } }, "is": { "?": { "name": "is" } } }
+            }]
+        }))?;
+        let mut rules = RuleRegistry::new();
+        rules.register(derives.compile()?)?;
+        let plan =
+            Planner::from(reads_by_value("most", "rare").to_vec()).plan(&Environment::new())?;
+        let others = plan.others.clone().expect("three reads to begin with");
+        for (rules, chosen) in [(RuleRegistry::new(), true), (rules, false)] {
+            let env = TestEnv::new(&branch, &operator, rules);
+            let begun = plan.narrowest_of(&others, &Match::new(), &env).await;
+            assert_eq!(begun.is_some(), chosen);
         }
         Ok(())
     }

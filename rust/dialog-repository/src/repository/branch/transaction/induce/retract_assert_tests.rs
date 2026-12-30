@@ -18,10 +18,10 @@
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
-use crate::Branch;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::helpers::filesystem_session_with_peer;
 use crate::helpers::test_repo;
+use crate::{Branch, CommitError};
 use anyhow::Result;
 use dialog_corpus::{Cardinality, Changes, Entity, Relation, Selector, Update, Value};
 use dialog_peer::helpers::test_session_with_peer;
@@ -1446,11 +1446,11 @@ fn title_where_typed(domain: &str, kind: Option<&str>) -> Json {
 /// A layer is an entity. A head written in a variable its body binds
 /// only to text, or in a blank, is refused as it compiles. A head
 /// written in a variable the body may bind to anything compiles, and a
-/// command binding it to text naming the state layer, or to a number,
-/// lands: the firing is the data's, so it is set aside, with
-/// `HeadLayerNotEntity` its reason under `dialog.rule/set-aside`, and
-/// the state layer and the primary hold no title. Each commit's report
-/// of the rule replaces the one before.
+/// command binding it to text naming the state layer, or to a number, is
+/// refused for `HeadLayerNotEntity`. The same facts saved land: the firing
+/// is the data's, so it is set aside with that reason under
+/// `dialog.rule/set-aside`. Neither writes a title into the state layer or
+/// the primary. Each commit's report of the rule replaces the one before.
 async fn title_in_a_layer_no_entity_names<S: PeerSpace>(
     session: &Peer<S, Session>,
     peer: &Peer<S>,
@@ -1502,17 +1502,34 @@ async fn title_in_a_layer_no_entity_names<S: PeerSpace>(
         (text("session:state"), "session:state"),
         (Value::UnsignedInt(7), "UnsignedInt(7)"),
     ] {
-        stack
-            .invoke(command(
-                domain,
-                &[
-                    ("task", Value::Entity(task())),
-                    ("title", text("Buy milk")),
-                    ("at", at.clone()),
-                ],
-            ))
-            .perform(session)
-            .await?;
+        let facts = command(
+            domain,
+            &[
+                ("task", Value::Entity(task())),
+                ("title", text("Buy milk")),
+                ("at", at.clone()),
+            ],
+        );
+        let before = set_aside(&stack, &entity)?;
+        let asked = stack.invoke(facts.clone()).perform(session).await;
+        assert!(
+            matches!(
+                asked.as_ref().map(|_| ()),
+                Err(CommitError::CommandUnanswered { rule, reason })
+                    if *rule == entity
+                        && matches!(**reason, CommitError::HeadLayerNotEntity { .. })
+            ),
+            "{at:?}: {:?}",
+            asked.map(|_| ())
+        );
+        assert_eq!(set_aside(&stack, &entity)?, before, "{at:?}: no report");
+
+        stack.assert(facts).perform(session).await?;
+        assert_eq!(
+            values(&branch, session, "cmd.any/title", &"cmd:1".parse()?).await?,
+            vec![text("Buy milk")],
+            "{at:?}: what is saved lands"
+        );
         let reasons = set_aside(&stack, &entity)?;
         assert_eq!(reasons.len(), 1, "{at:?}: {reasons:?}");
         assert!(
@@ -1536,10 +1553,11 @@ async fn title_in_a_layer_no_entity_names<S: PeerSpace>(
 }
 
 /// A rule firing whose head layer is bound to a durable layer the stack
-/// holds none of (`memory:nowhere`, a layer the branch never declared) writes the head nowhere, as a command and as a plain
-/// commit whose facts fire the rule; the release before wrote such a
-/// head into the primary. The layer is the data's, so the commit lands
-/// with what it staged and the head is set aside, reported under
+/// holds none of (`memory:nowhere`, a layer the branch never declared)
+/// writes the head nowhere; the release before wrote such a head into the
+/// primary. A command that binds it is refused for `UnboundLayer`. A plain
+/// commit whose facts fire the rule lands with what it staged, since the
+/// layer is the data's, and the head is set aside, reported under
 /// `dialog.rule/set-aside` of the rule. Bound to `memory:`, the primary's
 /// own name, the head writes the primary.
 async fn title_in_a_layer_the_branch_lacks<S: PeerSpace>(
@@ -1579,7 +1597,7 @@ async fn title_in_a_layer_the_branch_lacks<S: PeerSpace>(
     let nowhere = entity("memory:nowhere");
 
     let stack = branch.stack().perform(session).await?;
-    stack
+    let asked = stack
         .invoke(command(
             domain,
             &[
@@ -1589,12 +1607,25 @@ async fn title_in_a_layer_the_branch_lacks<S: PeerSpace>(
             ],
         ))
         .perform(session)
-        .await?;
-    let said = set_aside(&stack, &command_entity)?;
-    assert_eq!(said.len(), 1, "{said:?}");
+        .await;
     assert!(
-        said[0].contains("task/title") && said[0].contains("memory:nowhere"),
-        "{said:?}"
+        matches!(
+            asked.as_ref().map(|_| ()),
+            Err(CommitError::CommandUnanswered { rule, reason })
+                if *rule == command_entity
+                    && matches!(
+                        &**reason,
+                        CommitError::UnboundLayer { attribute, layer }
+                            if attribute == "task/title" && layer == "memory:nowhere"
+                    )
+        ),
+        "{:?}",
+        asked.map(|_| ())
+    );
+    assert_eq!(
+        set_aside(&stack, &command_entity)?,
+        Vec::<String>::new(),
+        "a refused command reports nothing"
     );
     assert_eq!(
         in_state(&stack, "task/title")?,
@@ -1768,14 +1799,14 @@ macro_rules! cases {
             }
 
             #[dialog_common::test]
-            async fn it_sets_aside_a_head_written_in_a_layer_that_is_no_entity() -> Result<()> {
+            async fn it_writes_no_head_in_a_layer_that_is_no_entity() -> Result<()> {
                 let $root = $make;
                 let (session, peer) = $session;
                 title_in_a_layer_no_entity_names(&session, &peer).await
             }
 
             #[dialog_common::test]
-            async fn it_sets_aside_a_head_written_in_a_layer_the_branch_lacks() -> Result<()> {
+            async fn it_writes_no_head_in_a_layer_the_branch_lacks() -> Result<()> {
                 let $root = $make;
                 let (session, peer) = $session;
                 title_in_a_layer_the_branch_lacks(&session, &peer).await

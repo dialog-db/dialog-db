@@ -1029,8 +1029,7 @@ fn compile_rule_as<T: Compile>(
         if spelling == Spelling::Stored {
             #[cfg(test)]
             STORED_PLANS.with(|count| count.set(count.get() + 1));
-            Planner::with_types(analysis.premises.clone(), analysis.types.clone())
-                .plan(&Environment::new())?;
+            Planner::binds(&analysis.premises, &analysis.types)?;
         }
     }
     if respelled || kept {
