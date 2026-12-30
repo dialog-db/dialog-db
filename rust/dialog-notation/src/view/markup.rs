@@ -94,6 +94,11 @@ pub enum Attribute {
     /// `(option ["by " ?who])`: the attribute where each of these variables
     /// has a value, and none where one has not.
     Option(Vec<String>, Box<Attribute>),
+    /// `:style {:--col-w ?width :color "teal"}`: each property and its value,
+    /// by the property's name. A value is text, a value, a variable or parts,
+    /// or one of these that may be missing, and leaves its property out where
+    /// it is.
+    Style(Vec<(String, Attribute)>),
 }
 
 impl Attribute {
@@ -103,6 +108,25 @@ impl Attribute {
         match self {
             Attribute::Option(_, shown) => shown.shown(),
             other => other,
+        }
+    }
+
+    /// The variables the attribute shows, in the order written.
+    pub(crate) fn variables(&self) -> Vec<&str> {
+        match self.shown() {
+            Attribute::Variable(name) => vec[name],
+            Attribute::Parts(pieces) => pieces
+                .iter()
+                .filter_map(|piece| match piece {
+                    Piece::Variable(name) => Some(name.as_str()),
+                    _ => None,
+                })
+                .collect(),
+            Attribute::Style(properties) => properties
+                .iter()
+                .flat_map(|(_, value)| value.variables())
+                .collect(),
+            _ => Vec::new(),
         }
     }
 }
@@ -235,16 +259,8 @@ pub fn variables(node: &Node) -> Vec<String> {
             Node::Variable(name) => add(name, into),
             Node::Element(element) => {
                 for (_, attribute) in &element.attributes {
-                    match attribute.shown() {
-                        Attribute::Variable(name) => add(name, into),
-                        Attribute::Parts(pieces) => {
-                            for piece in pieces {
-                                if let Piece::Variable(name) = piece {
-                                    add(name, into);
-                                }
-                            }
-                        }
-                        _ => {}
+                    for name in attribute.variables() {
+                        add(name, into);
                     }
                 }
                 for event in &element.events {
@@ -502,6 +518,13 @@ pub fn attribute(name: &str, value: &Syntax) -> Result<Attribute, Error> {
         Syntax::Constant(Value::Boolean(true)) => Attribute::Present,
         Syntax::Tuple(items) => Attribute::Parts(pieces(name, items)?),
         Syntax::Constant(_) => Attribute::Value(value.clone()),
+        Syntax::Map(properties) if name == "style" => Attribute::Style(style(properties)?),
+        other if name == "style" => {
+            return Err(refused(format!(
+                ":style {other}: a style is text, or a record of its properties, \
+                 `{{:--tone ?tone}}`, each value `(option …)` where it may be missing"
+            )));
+        }
         other => {
             return Err(refused(format!(
                 ":{name} {other}: an attribute's value is text, a value, a variable, a list of \
@@ -509,6 +532,63 @@ pub fn attribute(name: &str, value: &Syntax) -> Result<Attribute, Error> {
             )));
         }
     })
+}
+
+/// The properties of a style written as a record, `{:--col-w ?width}`, by
+/// their names: a stored record holds its members so, and a page draws one
+/// style before and after it is stored.
+fn style(properties: &[(Syntax, Syntax)]) -> Result<Vec<(String, Attribute)>, Error> {
+    let mut read = properties
+        .iter()
+        .map(|(key, value)| {
+            // `--tone` is no name of the notation's, so what a branch holds of a
+            // record gives it as the text it is stored as.
+            let named = match key {
+                Syntax::Constant(Value::String(name)) => Some(name.as_str()),
+                key => attribute_name(key),
+            };
+            let property = named.filter(|name| is_property(name)).ok_or_else(|| {
+                let key = attribute_name(key).map_or(key.to_string(), |name| format!(":{name}"));
+                refused(format!(
+                    "{key} in `:style {{…}}`: a property is named as CSS names it, \
+                         `:background-color`, or is one of your own, `:--tone`"
+                ))
+            })?;
+            let held = attribute(property, value)?;
+            if matches!(
+                held.shown(),
+                Attribute::Style(_)
+                    | Attribute::Present
+                    | Attribute::Value(Syntax::Constant(Value::Boolean(_)))
+            ) {
+                return Err(refused(format!(
+                    ":{property} {value} in `:style {{…}}`: a property's value is text, a number, \
+                     a variable or a list of those, `[?width \"px\"]`"
+                )));
+            }
+            Ok((property.to_string(), held))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    read.sort_by(|(one, _), (other, _)| one.cmp(other));
+    Ok(read)
+}
+
+/// Whether `name` is a property's as CSS writes it: lowercase words joined by
+/// `-`, or `--` and a name of the author's own.
+fn is_property(name: &str) -> bool {
+    match name.strip_prefix("--") {
+        Some(own) => {
+            !own.is_empty()
+                && own
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+        }
+        None => name
+            .strip_prefix('-')
+            .unwrap_or(name)
+            .split('-')
+            .all(|word| !word.is_empty() && word.chars().all(|c| c.is_ascii_lowercase())),
+    }
 }
 
 /// The parts of a value written as a list: text, values and variables.

@@ -4058,3 +4058,63 @@ fn it_draws_a_logo_and_a_chevron_and_leaves_them() -> Result<(), JsValue> {
     root.remove();
     Ok(())
 }
+
+/// A page lays a column out as wide as its fact says, by a property of the
+/// author's own, and in the same node when the fact changes. A value that would
+/// begin another property changes nothing but that its own is gone.
+#[wasm_bindgen_test]
+fn it_lays_out_a_column_by_a_style_from_facts() -> Result<(), JsValue> {
+    const COLUMN: &str = r#"
+        (concept :column/wide :the xyz.column/wide :as text)
+        (concept :column/item :the xyz.column/item :as {:html any})
+        (view/html (?c :column/item ?item)
+          (?c :column/wide ?wide)
+          (?item = [:section {:style {:display "block" :width "var(--col-w, 90px)" :--col-w ?wide}}
+                     "Inbox"]))"#;
+    let places = places_of(COLUMN, "(select (?c :column/item {:html ?item}))")?;
+    let [chain] = places.chains() else {
+        return Err(failed("one chain"));
+    };
+    let chain = chain.id.clone();
+    let column = places.get(&chain, 0).ok_or("the column")?.clone();
+    let (_, root) = mount_root()?;
+    let host = BrowserHost::new(root.clone(), || {}).map_err(failed)?;
+    let mut page = HtmlMount::new(host, places.clone()).map_err(failed)?;
+    let mut mount = Mount::new(places.chains().to_vec()).map_err(failed)?;
+    let first = vec[Broadcast::Snapshot(LevelSnapshot {
+        chain: chain.clone(),
+        generation: 0,
+        lineage: None,
+        rows: vec[row(&column, "inbox", "240px", vec[])],
+    })];
+    page.apply(&mount.apply(first).map_err(failed)?)
+        .map_err(failed)?;
+    let section = root.query_selector("section")?.ok_or("the column")?;
+    assert_eq!(section.get_bounding_client_rect().width(), 240.0);
+
+    for (at, (wide, drawn)) in [("300px", 300.0), ("1px; position: fixed", 90.0)]
+        .into_iter()
+        .enumerate()
+    {
+        let at = at as u64;
+        let change = vec[Broadcast::Batch(LevelBatch {
+            chain: chain.clone(),
+            from: at,
+            to: at + 1,
+            from_lineage: None,
+            lineage: None,
+            changes: vec[LevelChange::Changed {
+                parents: Vec::new(),
+                key: key("inbox"),
+                holes: row(&column, "inbox", wide, vec[]).holes,
+            }],
+        })];
+        page.apply(&mount.apply(change).map_err(failed)?)
+            .map_err(failed)?;
+        let now = root.query_selector("section")?.ok_or("the column")?;
+        assert!(section.is_same_node(Some(&now)), "a node was made again");
+        assert_eq!(section.get_bounding_client_rect().width(), drawn, "{wide}");
+    }
+    root.remove();
+    Ok(())
+}

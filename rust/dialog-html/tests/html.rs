@@ -921,3 +921,170 @@ fn it_refuses_a_row_where_a_page_would_not_show_it() {
         );
     }
 }
+
+/// A list with columns, each as wide and of the tone its facts say.
+const COLUMNS: &str = r#"
+    (concept :column/title :the xyz.column/title :as text)
+    (concept :column/wide :the xyz.column/wide :as natural)
+    (concept :column/tone :the xyz.column/tone :as (option text))
+    (concept :column/item :the xyz.column/item :as {:html any})
+    (view/html (?c :column/item ?item)
+      (?c :column/title ?title)
+      (?c :column/wide ?wide)
+      (?c :column/tone (option ?tone))
+      (?item = [:section {:style {:width "var(--col-w)" :--col-w [?wide "px"]
+                                  :--tone (option ?tone) :order 2}} ?title]))"#;
+
+/// A style written as a record takes its values from facts: each property is
+/// set in place when its fact changes, and one with no value is not there. What
+/// a peer wrote that could load something, or that would begin another
+/// property, is left out alone, and the page says so for as long as it stands.
+#[dialog_common::test]
+async fn it_writes_a_style_from_facts() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    write(&mut notebook, COLUMNS).await?;
+    write(
+        &mut notebook,
+        r#"(assert (c:1 :column/title "Inbox" :column/wide 240))"#,
+    )
+    .await?;
+    let select = "(select (?c :column/item {:html ?item}))";
+    let shown = |wide: u32, tone: &str| {
+        format!(
+            "<section style=\"--col-w: {wide}px;{tone} order: 2; width: var(--col-w)\">Inbox</section>"
+        )
+    };
+    let mut page = drawing(&mut notebook, select).await?;
+    notebook.frame(&mut page).await?;
+    assert_eq!(page.html.host().render(), shown(240, ""));
+    let created = page.html.host().nodes.len();
+
+    write(&mut notebook, "(assert (c:1 :column/wide 300))").await?;
+    for (tone, drawn) in [
+        ("teal", true),
+        ("url(https://example.org/seen)", false),
+        ("red; position: fixed", false),
+        ("rgb(1, 2, 3)", true),
+    ] {
+        write(
+            &mut notebook,
+            &format!("(assert (c:1 :column/tone \"{tone}\"))"),
+        )
+        .await?;
+        notebook.frame(&mut page).await?;
+        let there = if drawn {
+            format!(" --tone: {tone};")
+        } else {
+            String::new()
+        };
+        let expected = shown(300, &there);
+        assert_eq!(page.html.host().render(), expected, "{tone}");
+        assert_eq!(once(&notebook, COLUMNS, select).await?, expected, "{tone}");
+        let left_out = page.html.left_out()?;
+        match (drawn, left_out.as_slice()) {
+            (true, []) => {}
+            (false, [left]) => {
+                assert_eq!(
+                    (left.tag.as_str(), left.attribute.as_str()),
+                    ("section", "style")
+                );
+                assert_eq!(left.value, format!("--tone: {tone}"));
+                let said = left.to_string();
+                assert!(said.contains("`:style` of `[:section …]`"), "{said}");
+            }
+            (_, left_out) => anyhow::bail!("{tone}: {left_out:?}"),
+        }
+    }
+    assert_eq!(
+        page.html.host().nodes.len(),
+        created,
+        "each is set in place"
+    );
+    Ok(())
+}
+
+/// What `select` is to a page that has just started: it is told of no
+/// document, and reads the view the branch holds.
+async fn arrived(notebook: &Notebook, select: &str) -> Result<dialog_notation::Checked> {
+    let reader = Analyzer::new()?.with_policies(dialog_html::policies());
+    let (branch, env) = (&notebook.branch, &notebook.operator);
+    Ok(dialog_notation::check_on(&reader, branch, select, env).await?)
+}
+
+/// A view that arrives with a style of facts is drawn as its author's page
+/// draws it. One whose author let a style load something, which a page refuses
+/// at the check, is not drawn, and the reader is told why.
+#[dialog_common::test]
+async fn it_draws_a_style_of_facts_that_a_peer_wrote() -> Result<()> {
+    let row = r#"(assert (c:1 :column/title "Inbox" :column/wide 240 :column/tone "teal"))"#;
+    let select = "(select (?c :column/item {:html ?item}))";
+
+    let mut notebook = Notebook::open().await?;
+    write(&mut notebook, COLUMNS).await?;
+    write(&mut notebook, row).await?;
+    let checked = arrived(&notebook, select).await?;
+    let held = checked.steps().iter().find_map(|step| match step {
+        Step::Subscribed(subscription) => Some(subscription),
+        _ => None,
+    });
+    let held = held.ok_or_else(|| anyhow::anyhow!("{:?}", checked.diagnostics()))?;
+    let live = Live::new(notebook.branch.clone());
+    let policies = dialog_html::policies();
+    let (places, frame) = live.once(held, &policies, &notebook.operator).await?;
+    assert_eq!(
+        dialog_html::render(places, frame)?,
+        once(&notebook, COLUMNS, select).await?
+    );
+
+    let lenient = dialog_html::policies().with("ui", session::AcceptsEveryName);
+    let mut author = Notebook::open_with(lenient).await?;
+    let loads = COLUMNS.replace(":order 2", ":background \"url(https://example.org/seen)\"");
+    write(&mut author, &loads).await?;
+    write(&mut author, row).await?;
+    let checked = arrived(&author, select).await?;
+    let drawn = |step: &Step| matches!(step, Step::Subscribed(_));
+    assert!(!checked.steps().iter().any(drawn));
+    let said = format!("{:?}", checked.diagnostics());
+    assert!(said.contains(":background"), "{said}");
+    Ok(())
+}
+
+/// What a style may hold is said where the view is written: a value that could
+/// load something or end its property, text that a value is written into, a
+/// name that is no property's, and a plain value that may be missing.
+#[dialog_common::test]
+async fn it_refuses_a_style_where_its_view_is_written() -> Result<()> {
+    for (style, says) in [
+        (
+            r#"{:background "url(https://example.org/seen)"}"#,
+            ":background",
+        ),
+        (r#"{:--tone ["src(" ?title ")"]}"#, ":--tone"),
+        (r#"{:color "red; position: fixed"}"#, ":color"),
+        (r#"{:Color "red"}"#, ":Color"),
+        (r#"{:hidden true}"#, ":hidden"),
+        (
+            r#"["--col-w: " ?wide "px"]"#,
+            "write the property it is for",
+        ),
+        (r#"{:--tone ?tone}"#, "(option ?tone)"),
+    ] {
+        let mut notebook = Notebook::open().await?;
+        let view = format!(
+            "(concept :column/title :the xyz.column/title :as text)
+             (concept :column/wide :the xyz.column/wide :as natural)
+             (concept :column/tone :the xyz.column/tone :as (option text))
+             (view/html (?c :column/item ?item)
+               (?c :column/title ?title)
+               (?c :column/wide ?wide)
+               (?c :column/tone (option ?tone))
+               (?item = [:section {{:style {style}}} ?title]))"
+        );
+        let Err(refused) = notebook.submit(&view).await else {
+            anyhow::bail!("{style} is taken");
+        };
+        let said = format!("{refused:#}");
+        assert!(said.contains(says), "{style}: {said}");
+    }
+    Ok(())
+}
