@@ -824,6 +824,28 @@ impl<H: HtmlHost> HtmlMount<H> {
         })
     }
 
+    /// The binding that posts what `fired` says its own did
+    /// ([`Fired::command`]): the same command, with the same row values and
+    /// the same reads, whatever stream `fired` is of and wherever the row
+    /// stands by now. An event of another stream that names one by its number
+    /// alone, or whose command no row posts any more, has none, and is never
+    /// to be taken for another.
+    pub fn posting(&self, fired: &Fired) -> Option<u32> {
+        let command = fired.command.as_ref()?;
+        let posts = |id: u32| {
+            let (path, at, index) = self.bound.get(&id)?;
+            let row = self.rows.get(path)?;
+            let event = element_at(&self.repeat(path).ok()?.markup, at)?
+                .events
+                .get(*index)?;
+            let bound = there(&event.needs, &row.holes) && there(&event.sends, &row.holes);
+            bound.then(|| event::posts(event, &row.holes)).flatten()
+        };
+        std::iter::once(fired.binding)
+            .chain(self.bound.keys().copied())
+            .find(|id| posts(*id).as_ref() == Some(command))
+    }
+
     /// The node of the element `binding` is bound on, where the binding
     /// stands.
     pub fn element_of(&self, binding: u32) -> Option<&H::Node> {
