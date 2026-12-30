@@ -198,7 +198,8 @@ impl Conjunction {
     /// [`others`](Self::others) finds fewest: for the rules of a recursion. Its
     /// rounds follow one another through entities that no round knows ahead, so
     /// each may wait for a block of its own, and one that a longer read had
-    /// fetched is one it need not wait for.
+    /// fetched is one it need not wait for. And for the body of an effect,
+    /// which a save waits for.
     pub fn as_planned(mut self) -> Self {
         self.others = None;
         self
@@ -545,7 +546,7 @@ impl Conjunction {
             row = rows.next().await?.ok()?;
         }
         match &self.steps[at] {
-            Plan::Scan(_, query) => query.resolved_selector(&row).ok(),
+            Plan::Scan(_, query) => query.stored_range(&row, env).await,
             Plan::Concept(header, query) => {
                 let narrowing = header.narrowing.as_deref();
                 query
@@ -1895,6 +1896,31 @@ mod tests {
             let begun = begun.map_or(&plan, |at| &others[at]);
             let first = begun.steps[0].as_premise().to_string();
             assert!(first.contains(fewest), "{a} {b}: {first}");
+        }
+        Ok(())
+    }
+
+    /// How few facts are stored of a relation says nothing where a rule derives
+    /// more of it, so a join that reads one begins as it was planned.
+    #[dialog_common::test]
+    async fn it_counts_no_stored_facts_of_a_derived_relation() -> anyhow::Result<()> {
+        let (operator, branch) = held_by_value().await?;
+        let derives: DeductiveRuleDescriptor = serde_json::from_value(serde_json::json!({
+            "deduce": { "with": { "is": { "the": "test/b", "as": "text:", "cardinality": "many" } } },
+            "when": [{
+                "assert": { "the": { "symbol:": "test/a" }, "cardinality": "many" },
+                "where": { "of": { "?": { "name": "this" } }, "is": { "?": { "name": "is" } } }
+            }]
+        }))?;
+        let mut rules = RuleRegistry::new();
+        rules.register(derives.compile()?)?;
+        let plan =
+            Planner::from(reads_by_value("most", "rare").to_vec()).plan(&Environment::new())?;
+        let others = plan.others.clone().expect("three reads to begin with");
+        for (rules, chosen) in [(RuleRegistry::new(), true), (rules, false)] {
+            let env = TestEnv::new(&branch, &operator, rules);
+            let begun = plan.narrowest_of(&others, &Match::new(), &env).await;
+            assert_eq!(begun.is_some(), chosen);
         }
         Ok(())
     }

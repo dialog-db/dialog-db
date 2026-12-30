@@ -3268,10 +3268,8 @@ What this changes for you:
   as a map where the rule concludes several facts, names no entity, has a
   `:name`, or ties a number by `=`.
 - `(assert HEAD … (?n = 4))` puts the number in the place of `?n`, as `concept`
-  did, and a `deduce` keeps the two apart. Under a claim of `integer` a stored
-  `4.3` is found by the `deduce` and not by the `assert`, until
-  [#1592](https://github.com/dialog-db/dialog-db/issues/1592). So such a rule
-  keeps its answers as a map.
+  did, and a `deduce` keeps the two apart. Both find the same rows, since
+  [#1592](https://github.com/dialog-db/dialog-db/issues/1592).
 - `concept` is still read as `assert` is, and each form that writes it is
   warned of. Whoever uses a stored macro whose template writes it is not.
 - `scripts/respell-rules.py PATH…` rewrites both words, to a map where one is
@@ -9096,12 +9094,51 @@ came back once the value over it was retracted.
 
 #### Compatibility and migration
 
-- Nothing stored is rewritten, and replicas of either release read what the
-  other writes. A space written with an earlier release can hold older values
+- Nothing stored is rewritten, and an older build of 0.6 reads what this one
+  writes, as this one reads what it wrote. A space written with an earlier release can hold older values
   under a one-valued relation, and syncs them. This release adds none that way
   and removes none that are there: a later write replaces the newest value
   only. To clear a cell, retract it whole, `(retract (n:1 :n/q _))`, and write
   its value again.
+
+### Breaking: a value saved again is read back where one of another type was written since
+
+[#2572](https://github.com/dialog-db/dialog-db/pull/2572) (fixes #1542).
+
+A relation that takes `any` type of value can store a number and a text side by
+side. A single-valued write was compared with the stored values of its own type
+alone, so 2, then "t", then 2 again stored nothing the last time, and a read of
+`any` went on answering "t".
+
+What this changes for you:
+
+- A write that names no type changes nothing only where a read of `any` in its
+  layer answers the value already. Otherwise it is stored again, and is what
+  such a read answers next. The value of the other type stays stored beside it.
+- A write through a number type (`natural`, `integer`, `float` and the sized
+  ones) goes on changing nothing where a read through that type answers the
+  number already.
+- A write through `text`, or through another type that is no number's, is
+  stored as one that names none is: a type is kept with a number alone. So a
+  text field saved unchanged takes over what a read of `any` answers from a
+  number written since, and a number field saved unchanged does not.
+- The values one commit writes into one cell are one question. A form with a
+  text and an entity over one relation leaves what the cell holds of them
+  alone where a read of `any` answers one of them already, and where the form
+  writes a new value, which that read then answers. Saving a form again changes
+  nothing, and a field left as it was takes no part against an edit another
+  device made to it. The same holds of what the rules of one round write into a
+  cell of the primary.
+- `Cardinality::settle` answers `Settled::Renews` for a claim to assert again.
+  `Cardinality::stands`, `Cardinality::settle_beside` and `Written` settle the
+  writes one commit makes to a cell.
+
+Why: a save that is not read back is lost, and nothing said so.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten. An older build of 0.6 reads what this one
+  writes, as this one reads what it wrote; 0.5 refuses a head of 0.6 as before.
 
 ### A single-valued write is stored where a rule derives a collection's entry, or makes the write
 
@@ -10066,7 +10103,7 @@ A number was matched by a different rule in each place that matched one. The nat
 
 There is one definition now, and every read asks it:
 
-- **A number written out** matches the stored numbers that are that number, exactly, whatever the claim's type. The sized types are the exception, below. [#1592](https://github.com/dialog-db/dialog-db/issues/1592) is to read them through the claim's type instead.
+- **A number written out** matches the stored numbers that are that number, exactly, whatever the claim's type. The sized types are the exception, below. Since [#1592](https://github.com/dialog-db/dialog-db/issues/1592) it is read through the claim's type instead, as the entry for it says.
 - **A number another read bound** matches the rows whose type reads that same number, exactly. A type reads a number as before: a whole type rounds down (R69), a float reads the nearest float.
 
 What this changes for you:
@@ -10310,6 +10347,7 @@ What this changes for you:
   query runs, so a rule, its identity and the order it is written in stay out of
   it. Only what is stored is compared: a join with a relation that a rule
   derives begins as before. So does one with a relation whose rule reads itself.
+  So does the body of an effect, which a save waits for.
 
 Why: each thing looked up on a device that holds nothing is fetched over the
 network.
@@ -13902,6 +13940,85 @@ What this changes for you:
 
 Why: a value of any size may arrive from a peer, and no value may stop a
 replica from reading.
+
+### Breaking: a number written in a read is seen through the claim's type
+
+[#1802](https://github.com/dialog-db/dialog-db/pull/1802), for
+[#1592](https://github.com/dialog-db/dialog-db/issues/1592) and
+[#1281](https://github.com/dialog-db/dialog-db/issues/1281).
+
+`(?p :a/i 4)` under a claim of `integer` finds every stored number an
+`integer` reads as `4`, a `4.3` among them. It found the `4` and the `4.0`
+only, while `(?p :a/i ?v) (?v = 4)` found the `4.3` as well.
+
+What this changes for you:
+
+- **The two spellings find the same things**, and are one rule: in a select, a
+  rule, an effect, under `unless`, and in a live query. They differ in one
+  place: a select of one relation of many values gives a row for each fact it
+  finds where the number is written, and one row where it is tied. With `4`,
+  `4.3` and `4.5` stored of one thing, `(?p :a/i* 4)` gives three.
+- **Under `any`** the answers are as they were: a number is found as it is
+  stored.
+- **Under `float`**, `9007199254740993` finds a stored `9007199254740993`,
+  which a `float` reads as the float nearest it. No number written out found
+  it.
+- **A number the type does not hold** is refused where it is written, as
+  before: `4.3` under `integer`, `-4` under `natural`.
+- **What a rule concludes** of a number tied to a `float` read is the float
+  read: `(rule (deduce (?p :k/d {:v ?v})) (?p :a/f ?v) (?v = 9007199254740993))`
+  gives `9007199254740992`. A rule written with `assert` or `concept` gave the
+  number as written.
+- **Rust:** a number given to a concept's field is met by what the field reads:
+  `4` of a field declared `natural:` finds a stored `4.3`, and `4.3` finds
+  nothing. A number that a `float:` field does not hold is read as the float
+  nearest it: `9007199254740993` finds the one stored. A decimal given with its
+  places goes by those under every type, as before.
+- **A member of a record** goes by the size of its type. Under a sized one,
+  `natural8` say, `(?p :a/r {:n 4})` finds a record that holds a `4.3` now, as a
+  variable in the member does. Under `integer` and `natural` it finds none, as
+  before: there such a record does not fit its claim, and a variable in the
+  member does not find it either.
+- **A retraction by number** takes what the select finds: `(retract (p:1 :a/i* 4))`
+  under `integer` takes a stored `4.3` as well.
+- **A `count` beside a written number** counts each stored fact read as it: with
+  `4` and `4.3` stored, `(count ?w)` beside `(?p :a/i* 4)` gives 2, where it
+  gave 1.
+- **Cost.** On a new replica, a read that finds the rows it found before waits
+  at most one round trip more. It asks for the range of numbers the type reads
+  as the one written, where it asked for that number alone, and other
+  attributes' numbers in the range are fetched as well: 16,000 fractions of one
+  are about 45 blocks ([#1889](https://github.com/dialog-db/dialog-db/issues/1889)).
+  A row that is found now and was not costs what any row found costs: under
+  cardinality one its cell is read, to see which value wins, and the trips grow
+  with the rows: 4 for 1,000 entities that hold a fraction of 4, and 48 for
+  16,000, as in 0.5.0.
+- **An `unless` stops at the first match** of each row it is asked for, and
+  waits for no other. Over 16,000 fractions of 4, `(unless (_ :n/i* 4))` reads
+  one block of them, where it would read them all.
+- **A read over several layers** goes on in the layers that have answered while
+  it waits for the others, and takes fewer round trips for it.
+
+Why: a type says how a relation's numbers are seen. That a written `4` and a
+variable that is `4` found different rows was a surprise in every form.
+
+#### Compatibility and migration
+
+- **Facts** are as they were.
+- **A rule that 0.5 stored** keeps its identity. What a number in it finds
+  goes by the type the field declares: `4` under a whole type finds a stored
+  `4.3` too, as in 0.5. Two answers change on upgrade:
+  - `4` under `float` finds a stored `4` and `4.0`. In 0.5 it found a `4.3`
+    and a `4.999` as well. A rule with such a `4` under `unless` therefore
+    concludes for those now.
+  - `4.3` under a whole type finds nothing. In 0.5 it found a stored `4.3`,
+    and under `unless` it left that row out.
+- **The same text submitted again** is another rule, for its body names the
+  type. The older one stays and answers beside it until it is retracted. Under
+  `any` a number written in the read makes the rule it was, and an `assert` that
+  ties a number by `=` is another rule there too.
+- **An older release** reads such a rule as it reads `(?v = 4)` beside a
+  variable, for it is stored in the same bytes. No new form is stored.
 
 ### A concept that reads another concept's optional field keeps the rows without it
 
