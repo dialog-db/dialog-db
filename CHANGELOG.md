@@ -120,7 +120,7 @@ into its place. A row was lost and nothing said so.
 
 [#2504](https://github.com/dialog-db/dialog-db/pull/2504), for [#2453](https://github.com/dialog-db/dialog-db/issues/2453).
 
-`Branch::upgrade_rules` carries the rules and effects that read or conclude
+`Branch::migrate` carries the rules and effects that read or conclude
 every entry of a keyed collection, `{ "domain": …, "keyed": "dictionary" }` or
 `"sequence"`, with several values to an entry. It left them as undecodable, and
 what they derived was gone.

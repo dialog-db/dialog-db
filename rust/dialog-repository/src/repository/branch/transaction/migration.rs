@@ -852,6 +852,9 @@ async fn a_body_in_an_earlier_format_is_rewritten() -> Result<()> {
     let rule = DeductiveRule::decode(&source_from_main("salary_from_bonus"))
         .map_err(anyhow::Error::msg)?;
     let identity = rule.this();
+    let before = rule
+        .earlier_identity()
+        .expect("an earlier release names it");
     // Format 2 wrote the authored descriptor in the dag-cbor envelope.
     let format2 = serde_ipld_dagcbor::to_vec(&json!({
         "format": 2,
@@ -865,34 +868,43 @@ async fn a_body_in_an_earlier_format_is_rewritten() -> Result<()> {
         .perform(&operator)
         .await?;
     branch.refresh(&operator).await?;
-    // The body rewritten in format 2, as the earlier release's engine
-    // wrote it: no application writes a rule's storage (R39).
-    let body = |is: Value| RuleFact {
+    // The rule in format 2 under its earlier name, as the earlier release's
+    // engine wrote it: no application writes a rule's storage (R39).
+    let body = |of: &Entity, is: Value| RuleFact {
         the: "dialog.rule/source".parse().expect("an attribute"),
-        of: identity.clone(),
+        of: of.clone(),
         is,
     };
     branch
         .transaction()
-        .retract(body(rule.stored()))
-        .assert(body(Value::Bytes(format2.clone())))
+        .retract(body(&identity, rule.stored()))
+        .assert(body(&before, Value::Bytes(format2.clone())))
         .commit()
         .publish()
         .perform(&operator)
         .await?;
     branch.refresh(&operator).await?;
     assert_eq!(
-        stored(&branch, &operator, "dialog.rule/source", &identity).await?,
+        stored(&branch, &operator, "dialog.rule/source", &before).await?,
         vec![Value::Bytes(format2)]
     );
 
     let upgraded = upgrade(&branch, &operator).await?;
-    assert_eq!(upgraded.rewritten, vec![identity.clone()]);
-    assert!(upgraded.reinstalled.is_empty());
+    assert_eq!(
+        upgraded.reinstalled,
+        vec![(before.clone(), identity.clone())]
+    );
+    assert!(upgraded.rewritten.is_empty());
+    assert!(
+        stored(&branch, &operator, "dialog.rule/source", &before)
+            .await?
+            .is_empty(),
+        "the format 2 body is gone"
+    );
     assert_eq!(
         stored(&branch, &operator, "dialog.rule/source", &identity).await?,
         vec![rule.stored()],
-        "the format 2 body is gone and the current one is stored"
+        "the definition is stored under the rule's own name"
     );
     commit(
         &branch,

@@ -352,14 +352,18 @@ async fn it_withdraws_a_rule_held_in_an_older_format_whole() -> Result<()> {
         let upgraded = branch.migrate().perform(&session).await?.rules;
         assert_eq!(upgraded.reinstalled, [(earlier.clone(), entity.clone())]);
         branch.refresh(&session).await?;
-        // No release before this one ran its rules on this branch, so the rule
-        // is new here and runs over what the branch holds.
-        assert_eq!(fired(&branch, &session, "Bob").await?, ["Alice", "Bob"]);
+        // No earlier release ran its rules on this branch, so what the deduction
+        // derives of what stands is new, and wakes the effect that reads it.
+        let met: &[&str] = match tested {
+            Tested::Effect => &["Bob"],
+            Tested::Deduction => &["Alice", "Bob"],
+        };
+        assert_eq!(fired(&branch, &session, "Bob").await?, met, "{tested:?}");
         withdraw(&branch, &session, tested).await?;
         for rule in [&entity, &earlier] {
             assert_eq!(left(&branch, &session, rule).await?, 0, "{tested:?}");
         }
-        assert_eq!(fired(&branch, &session, "Carol").await?, ["Alice", "Bob"]);
+        assert_eq!(fired(&branch, &session, "Carol").await?, met, "{tested:?}");
     }
     Ok(())
 }
