@@ -1444,6 +1444,18 @@ where
                 .map(|(_, _, rule, ..)| rule.conclusion().this());
             let heads: Vec<Entity> = heads.collect();
             let transient_heads = dispatch.transients(&heads, &overlay, env).await;
+            // The rules that take the place of others, as they come, and what
+            // some of them gave already.
+            let replacing: Vec<(Entity, InductiveRule)> = match round {
+                1 => (woken.iter())
+                    .filter(|(entity, _, _, trigger, _)| {
+                        trigger.is_none() && !went(entity).is_empty()
+                    })
+                    .map(|(entity, _, rule, ..)| (entity.clone(), rule.clone()))
+                    .collect(),
+                _ => Vec::new(),
+            };
+            let mut evaluated = HashMap::new();
             // The state before the round, once a rule asks for it.
             let mut stood = None;
             for ((entity, named, rule, trigger, (wakes, lifted)), transient_head) in
@@ -1676,16 +1688,35 @@ where
                         Box::pin(fire_unmet(&rule, transient_head, &view, &met, &mut emits)).await
                     }
                     (true, None) if round == 1 && !went(&entity).is_empty() => {
+                        let found = match evaluated.remove(&entity) {
+                            Some(found) => found,
+                            None => {
+                                let after =
+                                    replacing.iter().skip_while(|(rule, _)| *rule != entity);
+                                let after = after.skip(1).take(FIRED_TOGETHER - 1);
+                                let group: Vec<_> = once((&entity, &rule))
+                                    .chain(after.map(|(entity, rule)| (entity, rule)))
+                                    .collect();
+                                let met = arrivals_undone(
+                                    &view,
+                                    composite,
+                                    stimulus.placed(arrived),
+                                    dated,
+                                );
+                                // Boxed, so a commit that fires none does not carry it.
+                                evaluated = Box::pin(replaced(&group, went, &view, &met)).await;
+                                (evaluated.remove(&entity))
+                                    .expect("a rule of the group is evaluated")
+                            }
+                        };
                         let went = went(&entity);
-                        let met =
-                            arrivals_undone(&view, composite, stimulus.placed(arrived), dated);
                         // Boxed, so a commit that fires none does not carry it.
                         let fired: Untyped<'_, _> = Box::pin(fire_for(
                             &rule,
                             went,
                             transient_head,
                             &view,
-                            &met,
+                            found,
                             &mut emits,
                         ));
                         fired.await
@@ -3925,20 +3956,77 @@ fn commands_of(query: &ConceptQuery) -> Vec<Entity> {
     concepts
 }
 
+/// How many rules that take the place of others are evaluated at once: what they
+/// read over a tree held in part is asked for together, and what they give is
+/// held until each is fired.
+const FIRED_TOGETHER: usize = 64;
+
+/// What a rule matches, evaluated in full.
+type Matched = Result<Vec<Match>, EvaluationError>;
+
+/// What each rule of `group` matches over `view`, and what those that `went`
+/// for it matched over `met`.
+async fn replaced<'w>(
+    group: &[(&Entity, &InductiveRule)],
+    went: impl Fn(&Entity) -> &'w [InductiveRule],
+    view: &QueryEnv<'_>,
+    met: &QueryEnv<'_>,
+) -> HashMap<Entity, (Matched, Vec<Matched>)> {
+    let rules: Vec<&InductiveRule> = group.iter().map(|(_, rule)| *rule).collect();
+    let earlier: Vec<&InductiveRule> = group.iter().flat_map(|(entity, _)| went(entity)).collect();
+    let (now, earlier) = join(all_in_full(&rules, view), all_in_full(&earlier, met)).await;
+    let mut earlier = earlier.into_iter();
+    zip(group, now)
+        .map(|((entity, _), now)| {
+            let earlier = earlier.by_ref().take(went(entity).len()).collect();
+            (Entity::clone(entity), (now, earlier))
+        })
+        .collect()
+}
+
+/// Every match of each of `rules` over `env`, evaluated beside each other.
+async fn all_in_full(rules: &[&InductiveRule], env: &QueryEnv<'_>) -> Vec<Matched> {
+    let plans: Vec<_> = (rules.iter())
+        .map(|rule| rule.plan(&Environment::new()))
+        .collect();
+    let evaluate = async || {
+        let reads = plans.iter().map(|plan| {
+            let rows = plan.clone().evaluate(Match::new().seed(), env);
+            rows.try_collect::<Vec<Match>>()
+        });
+        let mut found = env.drive(join_all(reads)).await;
+        let itself = |found: &Matched| matches!(found, Err(EvaluationError::ReadsItself { .. }));
+        match found.iter().position(itself) {
+            Some(at) => found.swap_remove(at).map(|_| Vec::new()),
+            None => Ok(found),
+        }
+    };
+    match env.setting_aside(evaluate).await {
+        Ok(found) => found,
+        // One closes a cycle that nothing sets aside. Alone, each says its own.
+        Err(_) => {
+            let mut found = Vec::with_capacity(rules.len());
+            for rule in rules {
+                found.push(in_full(rule, env).await);
+            }
+            found
+        }
+    }
+}
+
 /// As [`fire`], for a rule that takes the place of the effects that `went`,
-/// which ran over the state `met`: a match is left out where they wrote all that
-/// it writes, each fact for itself, so that what a person took back of it stays
-/// away. One that writes anything they did not is written whole.
+/// which ran over the state before: a match is left out where they wrote all
+/// that it writes, each fact for itself, so that what a person took back of it
+/// stays away. One that writes anything they did not is written whole. What the
+/// rule matches and what they did were `found` before.
 async fn fire_for<'a>(
     rule: &InductiveRule,
     went: &[InductiveRule],
     transient_head: bool,
     view: &QueryEnv<'a>,
-    met: &QueryEnv<'a>,
+    (matches, earlier): (Matched, Vec<Matched>),
     emits: &mut Emits<'_>,
 ) -> Result<(), CommitError> {
-    let earlier = join_all(went.iter().map(|went| in_full(went, met)));
-    let (matches, earlier) = join(in_full(rule, view), earlier).await;
     let mut matches = match matches {
         Ok(matches) => matches,
         Err(error) => {
