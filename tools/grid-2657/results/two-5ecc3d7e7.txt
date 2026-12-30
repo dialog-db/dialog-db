@@ -1,0 +1,84 @@
+    2910 a reference is left by the old name, its rule removed
+    8134 a save between a pull and its move: refused, then made after it
+    8498 a save between a pull and its move: taken
+   43211 no edit contradicted
+   15555 no edit contradicted: wrong
+      10 nobody edited
+    2261 two people changed the same thing
+rounds until nothing changes: {0: 48, 1: 23965, 2: 21469}  rows with no result: 0
+
+no edit contradicted:
+    3040 what was removed is back: ref, ref.remove, reads X
+           14: 0.5.1 [B:e:ref.remove] 0.6 [ A:f:AB]
+    3040 what was removed is back: list, list.remove, reads X
+           47: 0.5.1 [B:e:list.remove] 0.6 [ A:f:AB]
+    2924 what was removed is back: comment, rule.uncomment, reads old comment
+           91: 0.5.1 [B:e:rule.uncomment] 0.6 [ A:f:AB]
+    2912 what was removed is back: rule, rule.remove, reads on
+           102: 0.5.1 [B:e:rule.remove] 0.6 [ A:f:AB]
+    2829 what was removed is back: name, rule.remove, reads old name
+           102: 0.5.1 [B:e:rule.remove] 0.6 [ A:f:AB]
+    2746 what was removed is back: comment, rule.remove, reads old comment
+           102: 0.5.1 [B:e:rule.remove] 0.6 [ A:f:AB]
+    1834 an edit is lost: ref, ref.change, reads X
+           3: 0.5.1 [B:e:ref.change] 0.6 [ A:f:AB]
+    1834 an edit is lost: list, list.change, reads X
+           36: 0.5.1 [B:e:list.change] 0.6 [ A:f:AB]
+     619 an edit is lost: name, rule.name, reads old name
+           69: 0.5.1 [B:e:rule.name] 0.6 [ A:f:AB]
+     568 an edit is lost: comment, rule.comment, reads old comment
+           80: 0.5.1 [B:e:rule.comment] 0.6 [ A:f:AB]
+      83 what was removed is back: name, rule.remove, reads name
+           32057: 0.5.1 [] 0.6 [A:l:rule.remove B:m B:l:rule.name A:f:AB]
+      83 what was removed is back: comment, rule.remove, reads comment
+           32074: 0.5.1 [] 0.6 [A:l:rule.remove B:m B:l:rule.comment A:f:AB]
+      51 what was removed is back: comment, rule.uncomment, reads comment
+           23836: 0.5.1 [A:e:rule.comment A:s B:s B:e:rule.uncomment] 0.6 [ A:f:AB]
+       4 an edit is lost: comment, rule.comment, reads comment
+           23814: 0.5.1 [A:e:rule.comment A:s B:s B:e:rule.comment] 0.6 [ A:f:AB]
+       4 an edit is lost: name, rule.name, reads name
+           20593: 0.5.1 [A:e:rule.name A:s B:s B:e:rule.name] 0.6 [ A:f:AB]
+       4 an edit is lost: comment, rule.comment, reads None
+           27013: 0.5.1 [A:e:rule.uncomment A:s B:s B:e:rule.comment] 0.6 [ A:f:AB]
+
+| edit | on 0.5, unsent | on 0.5, sent | 0.6, after the move | 0.6, right after a pull |
+|---|---|---|---|---|
+| ref.change | 976 of 1236 | 682 of 1912 | 132 of 1442 | 44 of 1120 |
+| ref.remove | 976 of 1308 | 682 of 1986 | 918 of 1510 | 464 of 1144 |
+| ref.add | 0 of 1392 | 0 of 2224 | 0 of 1590 | 0 of 1192 |
+| list.change | 976 of 1236 | 682 of 1912 | 132 of 1442 | 44 of 1120 |
+| list.remove | 976 of 1308 | 682 of 1986 | 918 of 1510 | 464 of 1144 |
+| list.add | 0 of 1392 | 0 of 2224 | 0 of 1590 | 0 of 1192 |
+| rule.name | 404 of 1216 | 219 of 1912 | 0 of 1404 | 0 of 1072 |
+| rule.comment | 375 of 1138 | 201 of 1756 | 0 of 1330 | 0 of 1036 |
+| rule.uncomment | 956 of 1210 | 652 of 1830 | 903 of 1398 | 464 of 1060 |
+| rule.remove | 916 of 1156 | 642 of 2002 | 874 of 1348 | 480 of 1072 |
+| rule.add | 0 of 1392 | 0 of 2224 | 0 of 1590 | 0 of 1192 |
+| text.change | 0 of 1236 | 0 of 1912 | 0 of 1442 | 0 of 1120 |
+| text.remove | 0 of 1308 | 0 of 1986 | 0 of 1510 | 0 of 1144 |
+| text.add | 0 of 1392 | 0 of 2224 | 0 of 1590 | 0 of 1192 |
+
+list.change    0.5 sent     14  0.5.1 [A:e:list.change A:s] 0.6 [B:m A:f:AB]  #10850
+list.change    0.5 unsent   16  0.5.1 [B:e:list.change] 0.6 [ A:f:AB]  #36
+list.remove    0.5 sent     14  0.5.1 [A:e:list.remove A:s] 0.6 [B:m A:f:AB]  #14049
+list.remove    0.5 unsent   16  0.5.1 [B:e:list.remove] 0.6 [ A:f:AB]  #47
+list.remove    0.6 e        15  0.5.1 [] 0.6 [B:m B:e:list.remove A:f:AB]  #53
+list.remove    0.6 l         8  0.5.1 [] 0.6 [A:l:list.remove B:m A:f:AB]  #15942
+ref.change     0.5 sent     14  0.5.1 [A:e:ref.change A:s] 0.6 [B:m A:f:AB]  #1253
+ref.change     0.5 unsent   16  0.5.1 [B:e:ref.change] 0.6 [ A:f:AB]  #3
+ref.remove     0.5 sent     14  0.5.1 [A:e:ref.remove A:s] 0.6 [B:m A:f:AB]  #4452
+ref.remove     0.5 unsent   16  0.5.1 [B:e:ref.remove] 0.6 [ A:f:AB]  #14
+ref.remove     0.6 e        15  0.5.1 [] 0.6 [B:m B:e:ref.remove A:f:AB]  #20
+ref.remove     0.6 l         8  0.5.1 [] 0.6 [A:l:ref.remove B:m A:f:AB]  #6345
+rule.comment   0.5 sent      3  0.5.1 [B:e:rule.comment B:s] 0.6 [A:m A:f:AB]  #240
+rule.comment   0.5 unsent    4  0.5.1 [B:e:rule.comment] 0.6 [ A:f:AB]  #80
+rule.name      0.5 sent      3  0.5.1 [B:e:rule.name B:s] 0.6 [A:m A:f:AB]  #229
+rule.name      0.5 unsent    4  0.5.1 [B:e:rule.name] 0.6 [ A:f:AB]  #69
+rule.remove    0.5 sent     42  0.5.1 [A:e:rule.remove A:s] 0.6 [B:m A:f:AB]  #30044
+rule.remove    0.5 unsent   48  0.5.1 [B:e:rule.remove] 0.6 [ A:f:AB]  #102
+rule.remove    0.6 e        45  0.5.1 [] 0.6 [B:m B:e:rule.remove A:f:AB]  #108
+rule.remove    0.6 l        24  0.5.1 [] 0.6 [A:l:rule.remove B:m A:f:AB]  #31937
+rule.uncomment 0.5 sent     14  0.5.1 [A:e:rule.uncomment A:s] 0.6 [B:m A:f:AB]  #26845
+rule.uncomment 0.5 unsent   16  0.5.1 [B:e:rule.uncomment] 0.6 [ A:f:AB]  #91
+rule.uncomment 0.6 e        15  0.5.1 [] 0.6 [B:m B:e:rule.uncomment A:f:AB]  #97
+rule.uncomment 0.6 l         8  0.5.1 [] 0.6 [A:l:rule.uncomment B:m A:f:AB]  #28738
