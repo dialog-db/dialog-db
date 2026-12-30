@@ -185,12 +185,12 @@ pub async fn connect<Env: PeersEnv>(
         .await?)
 }
 
-/// Fill `branch` with what a tonk profile's account branch carries, at a
+/// Fill `branch` with what a tonk profile's persona branch carries, at a
 /// scale that makes a cold clone do real work.
 ///
 /// Modelled on what a real profile carries (see `tonk-account` and
 /// `onboarding.rs`), which is SMALL: a few delegations -- passkey
-/// recovery, account recovery, device grants -- each decomposing into
+/// recovery, persona recovery, device grants -- each decomposing into
 /// facts plus a signed envelope blob, alongside a handful of device-link
 /// rows. A profile is not a data store; its branch holds definitions and
 /// authority, not bulk.
@@ -206,7 +206,7 @@ pub async fn connect<Env: PeersEnv>(
 /// Returns the number of delegations retained, so a caller can assert
 /// the envelope blobs actually shipped.
 #[cfg(test)]
-pub async fn fill_account_branch<Env>(
+pub async fn fill_persona_branch<Env>(
     branch: &crate::Branch,
     scale: usize,
     env: &Env,
@@ -1094,6 +1094,8 @@ pub struct Failing<P> {
     asked: Arc<Mutex<HashSet<Blake3Hash>>>,
     slow: Arc<Mutex<Option<crate::Routes>>>,
     refusing: Arc<Mutex<Option<(Refusal, u64)>>>,
+    /// What this env holds itself, where it is [`cold`](Self::cold).
+    handles: Option<Arc<Mutex<HashMap<String, dialog_common::Held>>>>,
 }
 
 impl<P: fmt::Debug> fmt::Debug for Failing<P> {
@@ -1115,6 +1117,7 @@ impl<P: Clone> Clone for Failing<P> {
             asked: Arc::clone(&self.asked),
             slow: Arc::clone(&self.slow),
             refusing: Arc::clone(&self.refusing),
+            handles: self.handles.clone(),
         }
     }
 }
@@ -1131,6 +1134,18 @@ impl<P> Failing<P> {
             asked: Arc::new(Mutex::new(HashSet::new())),
             slow: Arc::default(),
             refusing: Arc::new(Mutex::new(None)),
+            handles: None,
+        }
+    }
+
+    /// [`new`](Self::new), with none of what the wrapped env holds warm: a
+    /// block that env read or wrote before is asked for again, as after a
+    /// restart. Without this, a block that a [`Fault`] says is not here is
+    /// answered from the caches of the env that wrote it.
+    pub fn cold(inner: P) -> Self {
+        Self {
+            handles: Some(Arc::new(Mutex::new(HashMap::new()))),
+            ..Self::new(inner)
         }
     }
 
@@ -1206,15 +1221,30 @@ impl<P> Failing<P> {
 
 impl<P: dialog_common::Holds> dialog_common::Holds for Failing<P> {
     fn held(&self, key: &str) -> Option<dialog_common::Held> {
-        self.inner.held(key)
+        match &self.handles {
+            Some(handles) => handles.lock().get(key).cloned(),
+            None => self.inner.held(key),
+        }
     }
 
     fn hold(&self, key: String, handle: dialog_common::Held) {
-        self.inner.hold(key, handle)
+        match &self.handles {
+            Some(handles) => {
+                handles.lock().insert(key, handle);
+            }
+            None => self.inner.hold(key, handle),
+        }
     }
 
     fn held_or(&self, key: &str, make: &dyn Fn() -> dialog_common::Held) -> dialog_common::Held {
-        self.inner.held_or(key, make)
+        match &self.handles {
+            Some(handles) => handles
+                .lock()
+                .entry(key.to_string())
+                .or_insert_with(make)
+                .clone(),
+            None => self.inner.held_or(key, make),
+        }
     }
 }
 

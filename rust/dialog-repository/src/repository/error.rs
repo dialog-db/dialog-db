@@ -116,6 +116,31 @@ pub enum ReplicateError {
     Push(#[from] PushError),
 }
 
+impl ReplicateError {
+    /// Whether this is refused until the branch is migrated.
+    pub(crate) fn awaits_migration(&self) -> bool {
+        match self {
+            Self::Commit(CommitError::NeedsMigration(_)) => true,
+            Self::Push(error) => error.awaits_migration(),
+            _ => false,
+        }
+    }
+}
+
+impl PushError {
+    /// Whether an upstream was refused the push until the branch is migrated.
+    pub(crate) fn awaits_migration(&self) -> bool {
+        match self {
+            PushError::NeedsMigration { .. }
+            | PushError::PublishRemoteBranch(PublishRemoteBranchError::NeedsMigration) => true,
+            PushError::Partial { unreached, .. } => {
+                unreached.iter().any(|(_, error)| error.awaits_migration())
+            }
+            _ => false,
+        }
+    }
+}
+
 /// Why where a contact is reached could not be learned.
 #[derive(Error, Debug)]
 pub enum DiscoverContactError {
@@ -153,6 +178,11 @@ pub enum PublishRemoteBranchError {
     /// Publishing the revision to the upstream failed.
     #[error("Failed to publish revision to upstream: {0}")]
     Publish(#[from] PublishError),
+
+    /// The revision is over what an earlier release wrote, and no migration
+    /// has run since ([`PushError::NeedsMigration`]). Nothing is sent.
+    #[error("The revision to publish needs a migration first: run `Branch::migrate`")]
+    NeedsMigration,
 
     /// The upstream cell has no edition after publish — this should
     /// not happen in normal operation.
@@ -567,6 +597,44 @@ pub enum FetchError {
     Upstreams(#[from] ResolveUpstreamsError),
 }
 
+/// A commit whose rules did not settle, by the rule it installs that keeps them
+/// firing. Its text names none of them: whoever wrote the rule wrote no
+/// identity.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Divergence {
+    /// How many rounds ran.
+    pub rounds: u32,
+    /// The rule the commit installs, where it is known which.
+    pub rule: Option<Entity>,
+    /// The rules it keeps firing and that keep firing it, a peer's among
+    /// them. None where it fires itself.
+    pub beside: Vec<Entity>,
+}
+
+impl fmt::Display for Divergence {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "Inductive rules did not settle within {} rounds",
+            self.rounds
+        )?;
+        f.write_str(match (&self.rule, self.beside.len()) {
+            (Some(_), 1) => {
+                ": a rule this commit installs and another keep firing one another. One of them \
+                 has to let what the other wrote stand"
+            }
+            (Some(_), 2..) => {
+                ": a rule this commit installs and others keep firing one another. One of them has \
+                 to let what the others wrote stand"
+            }
+            _ => {
+                ". A rule that writes a new value over one it reads, as one that counts by adding \
+                 one, has to read a command, or be a rule that counts"
+            }
+        })
+    }
+}
+
 /// Errors specific to a commit operation.
 #[derive(Error, Debug)]
 pub enum CommitError {
@@ -616,12 +684,8 @@ pub enum CommitError {
     /// itself. A rule an earlier commit installed, this replica's or a
     /// peer's, is set aside instead and reported under
     /// `dialog.rule/set-aside`, and the commit lands.
-    #[error(
-        "Inductive rules did not settle within {0} rounds. A rule that writes a new value \
-         over one it reads, as one that counts by adding one, has to read a command, or be a \
-         rule that counts"
-    )]
-    InductionDivergence(u32),
+    #[error("{0}")]
+    InductionDivergence(Box<Divergence>),
 
     /// An effect the commit installs acted on facts that meet it still, with
     /// the same values, once the commit has settled: it would act on them
@@ -776,9 +840,10 @@ pub enum CommitError {
     /// An inductive rule fired with the layer one of its head fields is
     /// written in (`in: ?layer`) bound to no entity: text naming a
     /// layer, a number, or nothing. A layer is an entity, so there is
-    /// no layer to write the field into. What a rule derives never fails
-    /// a commit: the firing is set aside and reported under
-    /// `dialog.rule/set-aside`, and this is the reason it gives.
+    /// no layer to write the field into. The firing is set aside and reported
+    /// under `dialog.rule/set-aside`, and this is the reason it gives, but one
+    /// that answers a command refuses the commit
+    /// ([`CommandUnanswered`](Self::CommandUnanswered)).
     #[error(
         "Rule {rule} writes {attribute} into the layer its body bound to {value}, which is no entity"
     )]
@@ -793,9 +858,10 @@ pub enum CommitError {
 
     /// An inductive rule fired with the key of a keyed head entry bound to
     /// a value of no text type: a key is the name half of the attribute
-    /// the entry is written under, and a number names none. What a rule
-    /// derives never fails a commit: the firing is set aside and reported
-    /// under `dialog.rule/set-aside`, and this is the reason it gives.
+    /// the entry is written under, and a number names none. The
+    /// firing is set aside and reported under `dialog.rule/set-aside`, and this
+    /// is the reason it gives, but one that answers a command refuses the
+    /// commit ([`CommandUnanswered`](Self::CommandUnanswered)).
     #[error("Rule {rule} writes an entry of {attribute} keyed by {value}, and a key is text")]
     HeadKeyNotText {
         /// The rule that fired.
@@ -804,6 +870,26 @@ pub enum CommitError {
         attribute: String,
         /// What the body bound the key to.
         value: String,
+    },
+
+    /// A rule that answers a command the commit sends cannot write what it
+    /// answers it with: a key its collection cannot hold, or a layer there
+    /// is none of, that the command gives or the rule writes out. Another rule
+    /// may take away for the same command what this one was to put elsewhere,
+    /// so nothing of the commit is written. Without a command, or for a key or
+    /// a layer that a stored fact gives, which may be a peer's, a rule that
+    /// cannot write is set aside instead, and reported under
+    /// `dialog.rule/set-aside`.
+    #[error("nothing of the command was written, as the rule {rule} cannot answer it: {reason}")]
+    CommandUnanswered {
+        /// The rule that fired.
+        rule: Entity,
+        /// Why it cannot write: [`Key`](Self::Key),
+        /// [`HeadKeyNotText`](Self::HeadKeyNotText),
+        /// [`HeadLayerNotEntity`](Self::HeadLayerNotEntity) or
+        /// [`UnboundLayer`](Self::UnboundLayer).
+        #[source]
+        reason: Box<CommitError>,
     },
 
     /// A [`Backup`](crate::Backup) restored on a branch other than the
@@ -1016,6 +1102,16 @@ pub enum PushError {
     #[error("Branch {branch} has no upstream")]
     BranchHasNoUpstream {
         /// The local branch with no configured upstream.
+        branch: String,
+    },
+
+    /// The branch holds what an earlier release wrote and has yet to be
+    /// migrated, for which a commit on it is refused too
+    /// ([`CommitError::NeedsMigration`]). Nothing is sent. Run
+    /// [`Branch::migrate`](crate::Branch::migrate) first.
+    #[error("Branch {branch} must be migrated before it is pushed")]
+    NeedsMigration {
+        /// The local branch.
         branch: String,
     },
 

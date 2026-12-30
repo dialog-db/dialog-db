@@ -82,6 +82,8 @@ const CLAIMS: &str = "
     (concept :c/p :the xyz.c.p :as {position entity})
     (concept :out/a :the xyz.out/a :as any) (concept :out/n :the xyz.out/n :as natural)
     (concept :out/ns :the xyz.out/ns :as natural)
+    (concept :c/w :the xyz.c/w :as {:l [:a :b] :t text :a any :m (option natural)})
+    (concept :out/w :the xyz.out/w :as {:l [:a :b] :t text :a any :m (option natural)})
     (concept :out/r :the xyz.out/r :as any) (concept :out/go :the xyz.out/go :as text)";
 
 /// Premises of each kind. Every one stands in a rule of `(?p :c/n ?n)`.
@@ -100,6 +102,12 @@ const PREMISES: &[&str] = &[
     "(?p :c/ns* (min ?m))",
     "(?p :c/r {:k ?t})",
     "(?p :c/r {:k ?t :m (option ?m)})",
+    "(?p :c/r ?r)",
+    "(?p :c/w ?o)",
+    "(?p :c/w {:l ?l :t ?t})",
+    "(?p :c/a ({:k text} ?r))",
+    "(?p :c/a ([:a :b] ?l))",
+    "(unless (?p :c/w _))",
     "(?p :c/l [?a ?b])",
     "(?p :c/l [?a ...?b])",
     "(?p :c/e* {:d ?a})",
@@ -138,6 +146,8 @@ const RULES: &[&str] = &[
     "(rule (deduce (?p :out/ns* (count ?n) :in :session)) (?p :c/n ?n) %)",
     "(rule (deduce (?p :out/n (max ?n) :in ?l)) (?p :c/n ?n :in ?l) %)",
     "(rule (deduce (?p :out/r {:n ?n :l [?n 1]})) (?p :c/n ?n) %)",
+    "(rule (deduce (?p :out/w ?v)) (?p :c/n ?n) (?p :c/w ?v) %)",
+    "(rule (deduce (?p :out/w ?v)) (?p :c/n ?n) (?p :c/a ?v) %)",
     "(rule (deduce (?p :c/e* {:d ?n})) (?p :c/n ?n) %)",
     "(rule (deduce (?p :c/e* {:q ?n})) (?p :c/n ?n) %)",
     "(rule (?p :out/go! _) (?p :c/n ?n) % (assert (?p :out/n ?n)))",

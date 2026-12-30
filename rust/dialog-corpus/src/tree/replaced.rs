@@ -14,7 +14,7 @@ use dialog_capability::Provider;
 use dialog_common::ConditionalSync;
 use dialog_search_tree::nodes;
 
-use super::{CorpusNode, CorpusWriter, Stamp};
+use super::{CorpusNode, CorpusWriter, Stamp, recorded};
 use crate::history::Version;
 use crate::history::named::Naming;
 use crate::key::{CoverageNames, claim_of_record, coverage_key_of, history_key_of};
@@ -145,9 +145,7 @@ impl Replaced {
             let mut naming = Naming::withdrawing(true);
             // What an earlier pass recorded of the claim is folded into, as
             // any record of an amended commit is.
-            if matches!(stamp, Stamp::Amend(_))
-                && let Some(State::Added(stored)) = tree.read(&key, storage).await?
-            {
+            if let Some(State::Added(stored)) = recorded(stamp, tree, &key, storage).await? {
                 retraction = stored.retraction;
                 let covers = !stored.supersedes.is_empty();
                 (naming, _) = naming.then(Naming::stored(retraction, covers, stored.named()));

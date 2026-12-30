@@ -17,6 +17,7 @@ use futures_util::stream::LocalBoxStream;
 use futures_util::stream::{self, Pending, SelectAll};
 use futures_util::{Stream, StreamExt as _};
 use std::collections::VecDeque;
+use std::mem::replace;
 
 use super::resolve::resolve;
 use crate::stack::sync::{LayersMerged, Pass, push, record};
@@ -64,6 +65,13 @@ pub enum Replicated {
 /// pulled from holds up no other. A try pulls from the upstream it is for,
 /// and pushes only where it took something. Each one that fails is answered
 /// as an error.
+///
+/// A branch that has yet to be migrated from an earlier release is pulled into
+/// and not pushed: the stream says so once,
+/// [`PushError::NeedsMigration`](crate::PushError::NeedsMigration), and pushes
+/// at the first tick or pull after the migration. So does the stream of a stack
+/// over it, or [`CommitError::NeedsMigration`](crate::CommitError::NeedsMigration)
+/// where it has a layer to merge or to record.
 ///
 /// The stream does the work only while it is read, and holds nothing of
 /// the environment but the borrow: a host that stops reading it pauses
@@ -472,8 +480,9 @@ where
                 match next {
                     Next::Tell(told) => yield told,
                     Next::Step(step) => {
-                        let done = sync(branch, env, &step, &download).await;
+                        let mut done = sync(branch, env, &step, &download).await;
                         follow.taken(&step, &done);
+                        follow.news(&mut done);
                         for item in done {
                             yield item;
                         }
@@ -513,11 +522,12 @@ where
                             Take::Nothing => ways.0 && merged.waits(stack),
                             _ => true,
                         };
-                        let done = pass(stack, env, &step, merges, &mut merged, &download).await;
+                        let mut done = pass(stack, env, &step, merges, &mut merged, &download).await;
                         match merged.unbegun {
                             true => follow.unmade(&step),
                             false => follow.taken(&step, &done),
                         }
+                        follow.news(&mut done);
                         for item in done {
                             yield item;
                         }
@@ -545,6 +555,8 @@ struct Follow<'a, Env> {
     owed: Owed,
     /// Whether an upstream is a local branch, which no watch follows.
     local: bool,
+    /// Whether it was told that the branch waits to be migrated.
+    waits: bool,
     begun: bool,
     /// What is to be done before the next event is waited for.
     ready: VecDeque<Next>,
@@ -573,6 +585,7 @@ where
             rewatch: Rewatch::default(),
             owed: Owed::default(),
             local: false,
+            waits: false,
             begun: false,
             ready: VecDeque::new(),
         }
@@ -731,6 +744,22 @@ where
         let targets = self.targets(step);
         self.owed
             .settle(&targets, done, step.confirm, step.unsure, Instant::now());
+    }
+
+    /// Leaves out of `done` that the branch waits to be migrated where that
+    /// was told: a push and a commit fail so, asking no upstream, until the
+    /// application migrates the branch.
+    fn news(&mut self, done: &mut Vec<Result<Replicated, ReplicateError>>) {
+        let moved = |item: &_| match item {
+            Ok(Replicated::Pushed(_)) => true,
+            Err(error @ ReplicateError::Push(_)) => !error.awaits_migration(),
+            _ => false,
+        };
+        self.waits &= !done.iter().any(moved);
+        done.retain(|item| {
+            let awaits = matches!(item, Err(error) if error.awaits_migration());
+            !(awaits && replace(&mut self.waits, true))
+        });
     }
 
     /// Take note that `step` failed before its pull: each upstream it was to
