@@ -1,0 +1,60 @@
+//! `text-suffix` and `text-common-suffix-length`: the shortest end of a key
+//! that tells it from every other key of its name, said by rules.
+
+#[cfg(target_arch = "wasm32")]
+wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
+
+use anyhow::Result;
+
+#[path = "support/session.rs"]
+mod session;
+use session::{Notebook, renderers};
+
+/// Three people called Ana, one called Ben, and rules that end each name with
+/// one character more than its key shares with another of its name.
+const PEOPLE: &str = r#"
+(concept :person/name :the app.person/name :as text)
+(concept :person/key :the app.person/key :as text)
+(concept :person/shared :the app.person/shared :as natural)
+(concept :person/end :the app.person/end :as text)
+(assert (p:1 :person/name "Ana" :person/key "z6Mkx2doé"))
+(assert (p:2 :person/name "Ana" :person/key "z6Mky2doé"))
+(assert (p:3 :person/name "Ana" :person/key "z6Mkzvkt"))
+(assert (p:4 :person/name "Ben" :person/key "z6Mkx2doé"))
+(rule (deduce (?p :person/shared* ?n))
+  (?p :person/name ?name) (?p :person/key ?mine)
+  (?other :person/name ?name) (?other :person/key ?theirs)
+  (unless (?mine = ?theirs))
+  ({:of ?mine :with ?theirs} text-common-suffix-length ?n))
+(rule (deduce (?p :person/end ?end))
+  (?p :person/key ?key) (?p :person/shared* (max ?n))
+  ({:of ?n :with 1} math-sum ?length)
+  ({:of ?key :length ?length} text-suffix ?end))"#;
+
+/// The rules are stored, and answer the same read again from the branch; a
+/// person who leaves shortens what tells the others apart.
+#[dialog_common::test]
+async fn it_ends_a_name_with_what_tells_its_key_apart() -> Result<()> {
+    let mut notebook = Notebook::open_with(renderers()).await?;
+    notebook.submit(PEOPLE).await?;
+    let mut ends = async |text: &str| -> Result<Vec<String>> {
+        let (mut rows, _) = notebook.submitted(text).await?;
+        rows.sort();
+        Ok(rows)
+    };
+    let every = "(select (?p :person/end ?end))";
+    assert_eq!(
+        ends(every).await?,
+        [
+            "(p:1 :person/end \"x2doé\")",
+            "(p:2 :person/end \"y2doé\")",
+            "(p:3 :person/end \"t\")",
+        ]
+    );
+    ends("(retract (p:2 :person/name \"Ana\"))").await?;
+    assert_eq!(
+        ends(every).await?,
+        ["(p:1 :person/end \"é\")", "(p:3 :person/end \"t\")",]
+    );
+    Ok(())
+}

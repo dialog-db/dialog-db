@@ -572,6 +572,8 @@ mod syntax_select;
 mod syntax_set_meaning;
 #[path = "syntax_value_cost.rs"]
 mod syntax_value_cost;
+#[path = "text_suffix.rs"]
+mod text_suffix;
 #[path = "tied_constants.rs"]
 mod tied_constants;
 #[path = "tied_number_types.rs"]
