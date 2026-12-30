@@ -485,12 +485,14 @@ async fn never_running_scenario<S: PeerSpace>(
     Ok(())
 }
 
-/// A rule that writes `the` of what `x/n` is, once `beside` holds too.
+/// A rule that writes `the` of what `x/n` is, once `beside` holds too, where
+/// it is not there.
 fn writing(the: &str, beside: Vec<Json>) -> Json {
     let mut when = vec![field("x/n", "integer:", "v")];
     when.extend(beside);
     json!({
         "when": when,
+        "unless": [field(the, "integer:", "v")],
         "induce": { "assert": [{
             "attribute": { "the": the, "as": "integer:", "cardinality": "many" },
             "of": var("this"),
