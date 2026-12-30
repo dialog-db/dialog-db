@@ -812,6 +812,39 @@ Why: what a branch holds can be asked for by whoever holds the branch.
   unreleased build of 0.6 that stored one without it stores the concept when the
   view's text is applied again. Nothing is rewritten.
 
+### Breaking: a device that never saw a sound head of a remote does not replace a damaged one
+
+[#2525](https://github.com/dialog-db/dialog-db/pull/2525), for [#2441](https://github.com/dialog-db/dialog-db/issues/2441).
+
+A head at a remote that no release can use is set aside, and the next push
+replaces it. A device that had synced with that remote before loses nothing by
+that, since its own head leads to all that it saw there. A new one had seen
+nothing. Its pull answered `Ok(None)`, as for a remote with nothing new, and its
+push cut off what everybody else had pushed. Now both say what is wrong, and
+nothing is written.
+
+What this changes for you:
+
+- `Branch::pull` fails with the new `PullError::DamagedHead`, and `Branch::push`
+  with the new `PushError::DamagedHead`, where the head of the upstream is damaged
+  and this branch never synced with a sound one of it. A `match` over every
+  `PullError` or `PushError` needs the new arm.
+- Only the sync with that upstream stops. The device reads and saves, and syncs with
+  its other upstreams: there the error is among those of `Partial`.
+- A device that did sync with the upstream replaces the damaged head as before. So
+  the way out is to sync such a device.
+- Where there is none left, `Push::replacing_damaged_head` replaces it. The branch
+  there then holds what this device has, and what others alone had pushed is given
+  up. That is for a person to choose, not for a program to set by itself.
+- A head that a later release wrote is no damaged one. It is refused as before, and
+  not replaced with this either.
+
+Why: a push must not cut off data that the device pushing has never seen.
+
+#### Compatibility and migration
+
+- Nothing stored or synced changes. An older release still replaces such a head.
+
 ### Breaking: a relation is a `concept`, every rule is a `rule`, and the older words are gone
 
 For [#2130](https://github.com/dialog-db/dialog-db/issues/2130) and
