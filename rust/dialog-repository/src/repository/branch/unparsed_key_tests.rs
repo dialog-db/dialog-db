@@ -512,7 +512,7 @@ fn unreadable_retraction(branch: &Branch) -> Result<Vec<(Key, State<Datum>)>> {
         cause: Cause::new(vec![head.version()]),
     });
     let coverage = record
-        .coverage_entry(&version, &dialog_search_tree::Manifest::default())
+        .coverage_entry(&version)
         .context("a retraction with a cause covers")?;
     let history = record.into_entry(&version, &dialog_search_tree::Manifest::default());
     [history, coverage]

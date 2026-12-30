@@ -711,21 +711,6 @@ impl Conjunction {
         if required { shared } else { None }
     }
 
-    /// Whether the evaluation may ask how large its reads are
-    /// ([`size`](Self::size)).
-    pub(crate) fn merges(&self) -> bool {
-        self.merge_variable().is_some()
-    }
-
-    /// Asks how large the reads are for `row`, as the evaluation does before
-    /// it joins them. What it reads for that is at hand then.
-    pub(crate) async fn size<'a, Env>(&self, row: &Match, env: &'a Env)
-    where
-        Env: crate::Scope<'a>,
-    {
-        self.scans_balanced_for(row, env).await;
-    }
-
     /// Whether the scans are balanced enough to merge, given a row's
     /// bindings, measured from the tree rather than the cost model's fixed
     /// constants.

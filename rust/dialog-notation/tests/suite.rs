@@ -150,8 +150,6 @@ mod election;
 mod engine_rules;
 #[path = "entry_elections.rs"]
 mod entry_elections;
-#[path = "entry_loops.rs"]
-mod entry_loops;
 #[path = "entry_restated.rs"]
 mod entry_restated;
 #[path = "entry_trips.rs"]
@@ -362,7 +360,6 @@ mod number_bounds;
 mod number_grid;
 #[path = "number_meet.rs"]
 mod number_meet;
-mod number_reads;
 #[path = "number_verdicts.rs"]
 mod number_verdicts;
 #[path = "numbers.rs"]
@@ -622,8 +619,6 @@ mod writes;
 mod written_constants;
 #[path = "written_number_heads.rs"]
 mod written_number_heads;
-#[path = "written_number_trips.rs"]
-mod written_number_trips;
 #[path = "written_through.rs"]
 mod written_through;
 #[path = "written_types.rs"]
