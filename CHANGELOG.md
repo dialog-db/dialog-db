@@ -7852,7 +7852,7 @@ came back once the value over it was retracted.
 
 ### Breaking: a single-valued write is weighed in the layer it goes into, whichever that is
 
-Fixes #1382 and #1579.
+[#2575](https://github.com/dialog-db/dialog-db/pull/2575) (fixes #1382, #1579).
 
 A write under cardinality one changes something where a read of the layer it
 goes into does not answer the value already. That holds in the primary, in
@@ -7877,7 +7877,7 @@ What this changes for you:
   because another layer is away, lands.
 - Not changed: a new value saved into `memory:notes` can stay under one that a
   rule concludes there from another layer, as each layer counts its own commits
-  (#1457).
+  (#2497).
 
 Why: the same save was kept in one layer and lost in another.
 
