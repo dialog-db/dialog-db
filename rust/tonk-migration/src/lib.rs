@@ -240,6 +240,17 @@ pub enum Kept {
     },
 }
 
+impl fmt::Display for Note {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Note::Style(None) => write!(f, "the style written in it"),
+            Note::Style(Some(name)) => write!(f, "the style {name}"),
+            Note::Font(name) => write!(f, "the font {name}"),
+            Note::Attribute { element, name } => write!(f, "{name} of {element}"),
+        }
+    }
+}
+
 impl fmt::Display for Kept {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {

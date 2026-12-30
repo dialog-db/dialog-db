@@ -445,9 +445,13 @@ impl Names {
         let records = self.concepts.iter().chain(&self.commands);
         let mut moved: BTreeMap<String, String> = records
             .filter_map(|(address, record)| Some((address, record.as_ref().ok()?)))
-            // One at an address of its own, `tonk:notebook/route`, is what the
-            // library calls it still, unless it has a name for it.
-            .filter(|(address, record)| hashed(address) || record.held.is_some())
+            // One of the library at an address of its own, `tonk:notebook/route`,
+            // is what the library calls it still, unless it has a name for it.
+            // A person's own page, `id:notes/note-page`, is found by its
+            // relation alone, and a route names it by its address.
+            .filter(|(address, record)| {
+                hashed(address) || record.held.is_some() || !space.library.contains(*address)
+            })
             .map(|(address, record)| (address.clone(), format!(":{}", record.full)))
             .collect();
         for (address, attribute) in &space.attributes {

@@ -648,7 +648,11 @@ fn carry(entity: &Entity, read: Decoded, bytes: &[u8]) -> Result<Carried, Left> 
 
 /// The entity [`Branch::migrate`] moves the rule `body` holds to, or `None`
 /// where no rule is read from it.
-pub(crate) fn moved_to(body: &[u8]) -> Option<Entity> {
+///
+/// Two bodies of an earlier release may be one rule here, and an application
+/// that withdraws its own by address knows by this which of what is stored is
+/// one of them.
+pub fn moved_to(body: &[u8]) -> Option<Entity> {
     match Decoded::read(body) {
         Read::Rule(rule) => Some(rule.renamed().unwrap_or(rule).identity()),
         Read::Unmapped(_) | Read::Undecodable(_) => None,

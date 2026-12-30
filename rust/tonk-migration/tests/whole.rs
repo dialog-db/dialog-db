@@ -10,7 +10,7 @@ use std::io;
 
 use anyhow::{Context as _, Result};
 use dialog_capability::Subject;
-use dialog_corpus::{Fact, Selector};
+use dialog_corpus::{Entity, Fact, Selector};
 use dialog_effects::storage::{Directory, Location};
 use dialog_notation::{Analyzer, answer, apply, check_on};
 use dialog_peer::helpers::{test_grant, test_state, test_system};
@@ -27,6 +27,10 @@ const GARDEN: &[u8] = include_bytes!("stores/garden.json.zst");
 /// The space `stores/ranked.yaml` and `stores/ranked-facts.yaml` make: a
 /// field for each `pick` of 0.5, and lists of values.
 const RANKED: &[u8] = include_bytes!("stores/ranked.json.zst");
+
+/// The space `stores/earlier.yaml` makes: a rule of tonk's library in the words
+/// of an earlier release, and a page with an address of a person's own.
+const EARLIER: &[u8] = include_bytes!("stores/earlier.json.zst");
 
 /// The branch as it was before the last pet, by the name tonk gave it.
 const BEFORE: &str = "restore-5-ddd1fe30e478cb99";
@@ -321,15 +325,26 @@ async fn it_withdraws_the_earlier_library_brought_back() -> Result<()> {
     let garden = Garden::open().await?;
     let done = garden.device("done").await?;
     let other = garden.device("other").await?;
-    garden.migrate(&done, LIBRARY).await?.context("a report")?;
+    // As a rule of tonk's own: it names what has another name in 0.6.
+    let library = [
+        LIBRARY,
+        &["(concept :r/status :the xyz.tonk.replica/status :as entity)
+           (concept :r/seeding :the xyz.tonk.replica/seeding :as boolean)
+           (rule (deduce (?r :r/seeding true)) (?r :r/status tonk:blank))"],
+    ]
+    .concat();
+    let library = &library[..];
+    let first = garden.migrate(&done, library).await?.context("a report")?;
     let rules = garden.facts(&done, "dialog.rule/derives").await?;
     other.migrate().perform(&garden.session).await?;
     other.refresh(&garden.session).await?;
     garden.pull(&done, &other).await?;
     assert!(garden.facts(&done, "dialog.rule/derives").await?.len() > rules.len());
-    garden.migrate(&done, LIBRARY).await?.context("a report")?;
+    let next = garden.migrate(&done, library).await?.context("a report")?;
+    // The new library's rules are none to convert.
+    assert_eq!(kept(&next), kept(&first));
     assert_eq!(garden.facts(&done, "dialog.rule/derives").await?, rules);
-    assert_eq!(garden.migrate(&done, LIBRARY).await?.map(drop), None);
+    assert_eq!(garden.migrate(&done, library).await?.map(drop), None);
     Ok(())
 }
 
@@ -361,6 +376,88 @@ async fn it_withdraws_no_rule_that_only_looks_like_the_librarys() -> Result<()> 
     assert!(concluded(mine).await? && concluded(theirs).await?);
     garden.migrate(&main, LIBRARY).await?.context("a report")?;
     assert!(concluded(mine).await? && !concluded(theirs).await?);
+    Ok(())
+}
+
+/// A rule of tonk's library in the words of a release before those whose
+/// addresses are known is withdrawn as the library's own is. Left to Dialog, it
+/// would be the library's rule again, for the next run to find.
+#[tokio::test]
+async fn it_withdraws_a_rule_of_an_earlier_library() -> Result<()> {
+    let garden = Garden::of(EARLIER).await?;
+    let main = garden.branch("main").await?;
+    let invites = async || -> Result<bool> {
+        let rules = garden.facts(&main, "dialog.rule/derives").await?;
+        Ok(rules
+            .iter()
+            .any(|rule| rule.contains("xyz.tonk.agent-invite/link")))
+    };
+    // Dialog alone keeps it running.
+    let alone = garden.branch("alone").await?;
+    let head = main.revision().context("a head")?;
+    alone.reset(head).perform(&garden.session).await?;
+    let moved = alone.migrate().perform(&garden.session).await?.rules;
+    let rule: Entity = "rule:AKq4hrQevzKNaQqRREh6UhN56RDsSiuC6MLwpioUYEaN".parse()?;
+    assert!(moved.reinstalled.iter().any(|(from, _)| *from == rule));
+
+    let report = garden.migrate(&main, LIBRARY).await?.context("a report")?;
+    assert!(!invites().await?);
+    assert_eq!(kept(&report), []);
+    Ok(())
+}
+
+/// One run is all: the next writes nothing, on each space there is here.
+#[tokio::test]
+async fn it_writes_nothing_the_second_time() -> Result<()> {
+    for (name, packed) in [("garden", GARDEN), ("ranked", RANKED), ("earlier", EARLIER)] {
+        let garden = Garden::of(packed).await?;
+        let main = garden.branch("main").await?;
+        garden.migrate(&main, LIBRARY).await?.context("a report")?;
+        let head = main.revision();
+        let again = garden.migrate(&main, LIBRARY).await?;
+        assert!(again.is_none(), "{name}: {again:?}");
+        assert_eq!(main.revision(), head, "{name}");
+    }
+    Ok(())
+}
+
+/// What a view is converted without is said on the branch as well, for the
+/// person who opens the space after.
+#[tokio::test]
+async fn it_says_what_a_view_goes_without() -> Result<()> {
+    let garden = Garden::of(EARLIER).await?;
+    let main = garden.branch("main").await?;
+    garden.migrate(&main, LIBRARY).await?.context("a report")?;
+    let said = garden.facts(&main, "xyz.tonk.migration/without").await?;
+    let said: Vec<&str> = said.iter().map(String::as_str).collect();
+    assert_eq!(
+        said,
+        [r#"id:notes/page String("ui: the style written in it")"#]
+    );
+    Ok(())
+}
+
+/// A route names its page as the page is called now, whatever its address was.
+#[tokio::test]
+async fn it_brings_the_route_of_a_persons_page_over() -> Result<()> {
+    let garden = Garden::of(EARLIER).await?;
+    let main = garden.branch("main").await?;
+    garden.migrate(&main, LIBRARY).await?.context("a report")?;
+    let routes = garden.facts(&main, "xyz.tonk.route/concept").await?;
+    let route = routes
+        .iter()
+        .find(|route| route.starts_with("id:route/note "));
+    let route = route.context("the route")?;
+    let called = route.split_once("Entity(").context("an entity")?.1;
+    let called = called.trim_end_matches(')');
+    // The name that the page's concept is declared by.
+    let declared = garden.facts(&main, "dialog.concept/value").await?;
+    let page = |fact: &&String| fact.starts_with(&format!("{called} "));
+    assert!(declared.iter().any(|fact| page(&fact)), "{called}");
+    assert!(called.contains("notes/page") && !called.starts_with("id:"));
+    garden
+        .says(&main, "(select (?p :notes/page ?page))")
+        .await?;
     Ok(())
 }
 
@@ -449,17 +546,6 @@ async fn it_keeps_a_persons_change_of_a_view_of_tonk() -> Result<()> {
         anyhow::bail!("one view of a member: {drawn:?}");
     };
     assert!(!drawn.contains("mine"), "{drawn}");
-    Ok(())
-}
-
-#[tokio::test]
-async fn it_writes_nothing_the_second_time() -> Result<()> {
-    let garden = Garden::open().await?;
-    let main = garden.branch("main").await?;
-    garden.migrate(&main, LIBRARY).await?.context("a report")?;
-    let head = main.revision();
-    assert!(garden.migrate(&main, LIBRARY).await?.is_none());
-    assert_eq!(main.revision(), head);
     Ok(())
 }
 

@@ -1,0 +1,45 @@
+# The rule that makes an agent's invitation, as tonk's library said it before
+# the releases whose addresses the migration knows: the repository has a name
+# and no description. Dialog 0.6 makes the library's own rule of it.
+concept!: &earlier/repository
+  with:
+    name: { description: Its name, the: xyz.tonk.repo/name, as: text }
+
+concept!: &earlier/handoff
+  with:
+    status: { description: How far it is, the: xyz.tonk.agent-handoff/status, as: text }
+    link: { description: The invitation, the: xyz.tonk.agent-handoff/link, as: text }
+    account: { description: Whose, the: xyz.tonk.agent-handoff/account, as: entity }
+
+concept!: &earlier/invite
+  with:
+    name: { description: Of what, the: xyz.tonk.repo/name, as: text }
+    link: { description: The invitation, the: xyz.tonk.agent-invite/link, as: text }
+    account: { description: Whose, the: xyz.tonk.agent-invite/account, as: entity }
+
+rule!:
+  assert: earlier/invite
+  when:
+    - assert: earlier/repository
+      where: { this: ?this, name: ?name }
+    - assert: earlier/handoff
+      where: { this: ?this, status: "ready", link: ?link, account: ?account }
+
+# A page of a person's own, at an address they gave it, and its route.
+concept!: &notes/page
+  this: id:notes/page
+  with:
+    entity: { description: The note, the: xyz.tonk.site/entity, as: entity }
+
+# It has a style, which no view of 0.6 has.
+view!:
+  this: notes/page
+  show:
+    ui: |
+      <style>p { color: red; }</style>
+      <p>{entity}</p>
+
+route!:
+  this: id:route/note
+  path: "/notes/{*entity}"
+  concept: notes/page

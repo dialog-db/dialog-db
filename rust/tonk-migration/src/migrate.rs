@@ -74,7 +74,9 @@ pub struct Report {
 ///
 /// What does not convert stays stored as it was, runs nowhere, and is in the
 /// [`Report`] with its reason. The branch says the same, as facts of the
-/// entity it is stored under: `xyz.tonk.migration/kept`.
+/// entity it is stored under: `xyz.tonk.migration/kept`. What is converted
+/// but for a style, a font or an attribute says that in the same way, one fact
+/// for each: `xyz.tonk.migration/without`.
 ///
 /// Pull before this, as [`Branch::migrate`] says.
 pub async fn migrate<E: MigrateEnv + Reader>(
@@ -285,6 +287,8 @@ async fn attempt<E: MigrateEnv + Reader>(
             }
             analyzer.applied(&checked);
         }
+        let without = converted.notes.iter();
+        said.extend(without.filter_map(|note| Mark::without(&of, note)));
         entries.push(Entry {
             of,
             became: Ok(converted.notes.clone()),
@@ -303,10 +307,10 @@ async fn attempt<E: MigrateEnv + Reader>(
     for mark in said.difference(marks) {
         transaction = transaction.assert(mark.clone());
     }
-    // One that converts now is kept no more.
+    // One that converts now is kept no more, or goes without less.
     for mark in marks
         .difference(&said)
-        .filter(|mark| mark.says == Says::Kept)
+        .filter(|mark| matches!(mark.says, Says::Kept | Says::Without))
     {
         transaction = transaction.retract(mark.clone());
     }
@@ -374,6 +378,8 @@ struct Mark {
 enum Says {
     /// Why it is kept.
     Kept,
+    /// What its text does not carry over.
+    Without,
     /// Which text it became.
     Converted,
     /// What the space called it on 0.5. Dialog points the name of a concept
@@ -383,11 +389,12 @@ enum Says {
 }
 
 impl Says {
-    const ALL: [Self; 3] = [Self::Kept, Self::Converted, Self::Named];
+    const ALL: [Self; 4] = [Self::Kept, Self::Without, Self::Converted, Self::Named];
 
     fn name(self) -> &'static str {
         match self {
             Self::Kept => "kept",
+            Self::Without => "without",
             Self::Converted => "converted",
             Self::Named => "named",
         }
@@ -425,6 +432,10 @@ impl Mark {
 
     fn kept(of: &Origin, kept: &Kept) -> Option<Self> {
         Self::on(of, Says::Kept, |part| format!("{part}{kept}"))
+    }
+
+    fn without(of: &Origin, note: &Note) -> Option<Self> {
+        Self::on(of, Says::Without, |part| format!("{part}{note}"))
     }
 
     fn converted(of: &Origin, text: &str) -> Option<Self> {
