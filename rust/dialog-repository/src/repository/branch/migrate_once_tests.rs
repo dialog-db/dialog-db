@@ -9,6 +9,7 @@
 //! over a rule stored in an earlier release's form.
 
 use anyhow::Result;
+use dialog_capability::identity::Fields;
 use dialog_corpus::{
     Cardinality, Changes, Composite, Entity, Fact, FactView, Instruction, Selector, Update as _,
     Value,
@@ -1338,7 +1339,7 @@ async fn it_waits_under_a_head_an_older_release_copied() -> Result<()> {
     store.pull(&other, &main).await?;
     let head = other.revision().expect("a head");
     let stripped = Revision {
-        format: Default::default(),
+        format: Fields::default(),
         ..head.clone()
     };
     assert_ne!(stripped, head, "a field was left out");
