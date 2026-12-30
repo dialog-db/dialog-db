@@ -4,8 +4,9 @@
 //!
 //! A template makes only the elements of one flat table, `ELEMENTS`: the
 //! HTML elements of sections and text, lists, tables, forms and media,
-//! and custom elements, which the page defines. Every other element is
-//! refused, SVG and MathML among them. Of the attributes, it refuses the
+//! and custom elements, which the page defines. `[:svg …]` and what is in
+//! it is a drawing's, under a list of its own ([`svg`]). Every other element
+//! is refused, MathML's among them. Of the attributes, it refuses the
 //! shapes known to let a row's values reach script: a name or local name
 //! `on…` that is no `on/` event, `xml/base`, `srcdoc`, a `style` a value
 //! writes, and an attribute that takes a URL (`URLS`) unless fixed text
@@ -26,8 +27,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use dialog_notation::view::policy::{Policies, Policy, UI};
-use dialog_notation::view::{Attribute, Piece, attribute};
+use dialog_notation::view::{Attribute, Namespace, Piece, attribute};
 use dialog_notation::{Error, Syntax};
+
+pub(crate) mod svg;
 
 /// The HTML renderer's policy, for the `ui` display.
 ///
@@ -125,7 +128,15 @@ impl Html {
 const LIBRARIES: [&str; 4] = ["x", "hx", "v", "ng"];
 
 impl Policy for Html {
-    fn element(&self, tag: &str, tree: &Syntax) -> Result<(), Error> {
+    /// A view makes HTML's elements and SVG's, each by its own list.
+    fn namespace(&self, _: &str, _: Namespace, _: &Syntax) -> Result<(), Error> {
+        Ok(())
+    }
+
+    fn element(&self, tag: &str, namespace: Namespace, tree: &Syntax) -> Result<(), Error> {
+        if namespace == Namespace::Svg {
+            return svg::element(tag, tree);
+        }
         if made(tag) {
             if void(tag) && holds(tree) {
                 return Err(Error::Refused(format!(
@@ -137,7 +148,8 @@ impl Policy for Html {
         }
         let said = format!(
             "{tree}: [:{tag} …] is no element a view makes: a view makes the HTML \
-             elements of text, lists, tables, forms and media, and custom elements"
+             elements of text, lists, tables, forms and media, custom elements, and \
+             drawings, `[:svg …]`"
         );
         // Only an element that runs or loads what it holds, or moves
         // what every URL is read against, is a way to script.
@@ -160,7 +172,16 @@ impl Policy for Html {
         Err(Error::Refused(said))
     }
 
-    fn attribute(&self, tag: &str, name: &str, value: &Attribute) -> Result<(), Error> {
+    fn attribute(
+        &self,
+        tag: &str,
+        namespace: Namespace,
+        name: &str,
+        value: &Attribute,
+    ) -> Result<(), Error> {
+        if namespace == Namespace::Svg {
+            return svg::attribute(tag, name, value);
+        }
         safe(tag, name, value, self.lists(tag, name))
     }
 }
@@ -169,9 +190,9 @@ impl Policy for Html {
 /// tables, forms and media. Nothing that runs, loads or embeds what it
 /// names (`script`, `iframe`, `object`, `embed`, `frame`), nothing that
 /// changes how the page around it is read (`style`, `link`, `meta`,
-/// `base`, `html`, `head`, `body`), no `template`, and no SVG or MathML,
-/// whose animation elements set any attribute of another: every element
-/// not here is refused.
+/// `base`, `html`, `head`, `body`), no `template`, and no MathML: every
+/// element not here is refused. `[:svg …]` starts a drawing, whose elements
+/// are [`svg`]'s.
 const ELEMENTS: [&str; 94] = [
     // sections and grouping
     "div",
@@ -603,19 +624,18 @@ mod tests {
     }
 
     /// An HTML element written with `:xmlns` naming SVG's namespace would
-    /// be made as an SVG element, which no HTML view makes: refused, as
-    /// `[:svg …]` itself is. `:xmlns` is no way past the elements a view
-    /// makes.
+    /// be made as an SVG element, and is held to SVG's list: `:xmlns` is no way
+    /// past the elements a view makes.
     #[test]
     fn it_refuses_an_element_an_xmlns_would_make_in_svgs_namespace() {
         let svg = dialog_notation::view::SVG_NAMESPACE;
         for text in [
-            format!("[:a {{:xmlns \"{svg}\" :href \"/x\"}} [:span \"t\"]]"),
+            format!("[:p {{:xmlns \"{svg}\"}} [:span \"t\"]]"),
             format!("[:div {{:xmlns \"{svg}\"}} [:br]]"),
         ] {
             let refused = read(&text);
             assert!(
-                matches!(&refused, Err(Error::Refused(said)) if said.contains("SVG's namespace")),
+                matches!(&refused, Err(Error::Refused(said)) if said.contains("no element of SVG")),
                 "{text}: {refused:?}"
             );
         }
@@ -629,10 +649,10 @@ mod tests {
     /// An element a view does not make is refused saying so; only one
     /// that runs or loads what it holds, or changes what every URL is read
     /// against, is refused as a way for a row's values to reach script.
-    /// SVG and MathML are not made (gaps row 40).
+    /// MathML is not made (gaps row 40).
     #[test]
     fn it_says_why_an_element_is_not_made() {
-        for tag in ["svg", "math", "marquee", "blink"] {
+        for tag in ["math", "marquee", "blink"] {
             let refused = read(&format!("[:{tag}]"));
             assert!(
                 matches!(&refused, Err(Error::Refused(said))
@@ -951,7 +971,7 @@ mod tests {
     }
 
     /// What the third review got past the denylist: an element outside
-    /// the table of HTML elements a view may make (svg, math, every
+    /// the table of HTML elements a view may make (math, every
     /// animation element, anything unlisted), a namespaced attribute
     /// written with `/`, `xml/base`, and the URL attributes of older
     /// HTML. One case each.
@@ -959,12 +979,12 @@ mod tests {
     fn it_refuses_what_got_past_the_list_of_elements() {
         for (text, part) in [
             (
-                "[:svg [:a [:set {:attributeName \"href\" :to ?url}]]]",
-                "svg",
+                "[:svg [:g [:set {:attributeName \"href\" :to ?url}]]]",
+                "set",
             ),
             (
                 "[:svg [:animate {:attributeName \"href\" :values ?url}]]",
-                "svg",
+                "animate",
             ),
             ("[:div [:set {:attributeName \"href\" :to ?url}]]", "set"),
             (
