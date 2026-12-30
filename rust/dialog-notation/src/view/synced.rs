@@ -769,6 +769,7 @@ mod from_branch {
         shaped
             .filter(|shaped| shaped.rule().is_some_and(|rule| rule.this() == *entity))
             .flat_map(|shaped| shaped.stored)
+            .map(|stored| stored.rule)
             .collect()
     }
 

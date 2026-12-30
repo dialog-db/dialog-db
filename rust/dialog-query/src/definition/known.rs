@@ -121,6 +121,26 @@ mod tests {
         assert_ne!(float.entity(), natural.entity());
     }
 
+    /// A rule that is only read, as a peer's is, takes no place: neither where
+    /// it is found by its name nor where it is by what it is written as. Naming
+    /// it here does.
+    #[dialog_common::test]
+    fn it_holds_no_rule_it_only_read() {
+        let bare = "{:when #{(_ dialog/claim-one {:the :peer/in :of ?0 :is ?1})}
+                     :assert #{(_ dialog/claim-one {:the :peer/out :of ?0 :is ?1})}";
+        let stored = text::value(&format!("(deduce {bare} :version \"1\"}})"));
+        let read = NamedDefinition::of(&stored).expect("a peer's rule");
+        let again = NamedDefinition::read(read.entity(), &stored).expect("a peer's rule");
+        assert_eq!(again.entity(), read.entity());
+        let written = text::value(&format!("(deduce {bare}}})")).to_bytes();
+        assert!(stored_as(read.entity(), &stored).is_none());
+        assert!(written_as(&written).is_none());
+
+        let named = read.definition().named().expect("a name");
+        assert!(stored_as(named.entity(), named.value()).is_some());
+        assert!(written_as(&written).is_some());
+    }
+
     /// What another wrote under the name of one that is held is not taken for
     /// it.
     #[dialog_common::test]
