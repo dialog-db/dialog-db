@@ -366,7 +366,8 @@ fn it_converts_a_changed_view_of_the_library() {
     space.names = BTreeMap::from([("member".into(), "concept:door".into())]);
     space.library.insert("concept:door".into());
     let changed = shown(&space).expect("a text");
-    assert_eq!(changed.instead_of.as_deref(), Some("member-view/ui"));
+    let instead_of = ("member-view/ui".into(), "xyz.tonk.member.view/ui".into());
+    assert_eq!(changed.instead_of, Some(instead_of));
     let text = changed.text;
     assert!(
         text.starts_with("(concept :member-view/ui :the xyz.tonk.member.view/ui "),

@@ -106,6 +106,30 @@ pub(crate) async fn library_runs<E: Reader>(branch: &Branch, env: &E) -> Result<
     Ok(rules.any(|rule| library.running(&rule.of.to_string())))
 }
 
+/// The rules that conclude the relation `the` on `branch`.
+pub(crate) async fn deriving<E: Reader>(
+    branch: &Branch,
+    the: &str,
+    env: &E,
+) -> Result<Vec<String>, ReadError> {
+    let rules = Selector::new().the("dialog.rule/derives".parse()?);
+    let rules = branch.claims().select(rules).to_owned().perform(env);
+    let rules: Vec<Fact> = rules.await?.try_collect().await?;
+    let the = Value::Entity(format!("on:{the}").parse()?);
+    let rules = rules.into_iter().filter(|rule| rule.is == the);
+    Ok(rules.map(|rule| rule.of.to_string()).collect())
+}
+
+/// Whether `fact` is of what defines a thing: a run reads those of the library
+/// too, to convert what a person has.
+pub(crate) fn defining(fact: &Fact) -> bool {
+    let domain = fact.the.domain().to_string();
+    DEFINING.into_iter().any(|of| {
+        let rest = domain.strip_prefix(of);
+        rest.is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+    })
+}
+
 /// Whether `branch` holds a definition of tonk's as 0.5 stored it.
 pub(crate) async fn defines<E: Reader>(branch: &Branch, env: &E) -> Result<bool, ReadError> {
     Ok(!facts(branch, "db.attribute", env).await?.is_empty())
@@ -160,12 +184,7 @@ pub(crate) async fn naming<E: Reader>(
     let mut said = Vec::new();
     for was in found.into_iter().flatten() {
         // What defines a thing stands under its address still.
-        let domain = was.the.domain().to_string();
-        let defines = |of: &str| {
-            let rest = domain.strip_prefix(of);
-            rest.is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
-        };
-        if DEFINING.into_iter().any(defines) {
+        if defining(&was) {
             continue;
         }
         let mut now = was.clone();

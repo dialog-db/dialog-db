@@ -15,6 +15,7 @@ use std::{env, fs, io};
 use anyhow::{Context as _, Result, bail};
 use dialog_capability::Subject;
 use dialog_corpus::Selector;
+use dialog_corpus::history::Version;
 use dialog_effects::storage::{Directory, Location};
 use dialog_html::{Html, HtmlMount, StringHost};
 use dialog_notation::live::Live;
@@ -28,7 +29,7 @@ use dialog_repository::RepositoryExt as _;
 use dialog_storage::provider::storage::{CredentialStore, NativeSpace, Storage};
 use dialog_varsig::Principal as _;
 use futures_util::TryStreamExt as _;
-use tonk_migration::{migrate, space};
+use tonk_migration::{Install, Library, migrate, space};
 
 fn copy(from: &Path, to: &Path) -> io::Result<()> {
     fs::create_dir_all(to)?;
@@ -92,7 +93,15 @@ async fn main() -> Result<()> {
         }
         documents.push(text);
     }
-    let texts: Vec<&str> = documents.iter().map(String::as_str).collect();
+    let libraries: Vec<Library> = documents
+        .iter()
+        .map(|text| Library { source: "", text })
+        .collect();
+    let install = Install {
+        libraries: &libraries,
+        withdraw: &[],
+        record: &|_: &str, _: &Version| Vec::new(),
+    };
     let mut analyzer = Analyzer::new()?.with_policies(policies.clone());
 
     if env::var("DIALOG").is_ok() {
@@ -110,7 +119,7 @@ async fn main() -> Result<()> {
         fs::write(path, serde_json::to_string_pretty(&held)?)?;
     }
     let started = std::time::Instant::now();
-    let report = migrate(&branch, &texts, &analyzer, &session).await?;
+    let report = migrate(&branch, &install, &analyzer, &session).await?;
     let report = report.context("it needs no migration")?;
     println!("migrated in {:?}", started.elapsed());
     for entry in &report.entries {
@@ -123,7 +132,7 @@ async fn main() -> Result<()> {
     println!("  rules {:?}", report.migrated.rules);
     println!("  set aside {:?}", report.migrated.set_aside);
     let head = branch.revision();
-    let again = migrate(&branch, &texts, &analyzer, &session).await?;
+    let again = migrate(&branch, &install, &analyzer, &session).await?;
     println!(
         "again: {}, the head {}",
         again.map_or("nothing".to_string(), |again| format!("{again:?}")),
@@ -139,7 +148,7 @@ async fn main() -> Result<()> {
         copy(&root.path().join("moved"), Path::new(&path))?;
     }
 
-    for text in &texts {
+    for text in &documents {
         let checked = check(&analyzer, &branch, text, &session).await?;
         analyzer.applied(&checked);
     }

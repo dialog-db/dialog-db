@@ -1,18 +1,19 @@
 //! A whole space brought to 0.6, in Dialog's one migration of it.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
-use dialog_corpus::{Cardinality, Entity, Fact, Relation, Statement, Update, Value};
+use dialog_corpus::history::Version;
+use dialog_corpus::{Cardinality, Entity, Fact, Instruction, Relation, Statement, Update, Value};
 use dialog_notation::live::Reader;
-use dialog_notation::{Analyzer, ApplyError, Checked, check, parse_document, stage};
+use dialog_notation::{Analyzer, ApplyError, Checked, Declaration, check, parse_document, stage};
 use dialog_repository::{
     Branch, CommitError, MigrateEnv, Migrated, Migration, StoredRule, Transaction, TransactionBatch,
 };
 use sha2::{Digest as _, Sha256};
 
 use crate::route;
-use crate::store::{ReadError, defines, facts, library_runs, naming, space};
-use crate::{Kept, Note, Origin, Outcome, cell, convert, moved};
+use crate::store::{ReadError, defines, defining, deriving, facts, library_runs, naming, space};
+use crate::{Converted, Kept, Note, Origin, Outcome, Space, cell, convert, moved};
 
 /// What the migration says of what it met, on the entity it met: see [`Mark`].
 pub(crate) const DOMAIN: &str = "xyz.tonk.migration";
@@ -59,6 +60,74 @@ pub struct Report {
     pub migrated: Migrated,
 }
 
+/// A document of the application's own library.
+#[derive(Clone, Copy, Debug)]
+pub struct Library<'a> {
+    /// Where it is from, `/library/core.clj`: what [`Install::record`] is told
+    /// it by.
+    pub source: &'a str,
+    /// Its text.
+    pub text: &'a str,
+}
+
+/// What a migration puts in the place of the application's library of 0.5.
+#[derive(Clone, Copy)]
+pub struct Install<'a> {
+    /// The documents of the new one, in the order to apply them. Each is a
+    /// commit of its own, so that the application can take one back at its
+    /// next upgrade and nothing of the person's with it.
+    ///
+    /// No rule runs in a migration's commits. A command that a document sends,
+    /// one that writes a default where there is none, say, does nothing here:
+    /// send it in a commit after the migration.
+    pub libraries: &'a [Library<'a>],
+    /// What the installs of 0.5 asserted. It is withdrawn before the first of
+    /// `libraries`: a commit records only what it changes, and a fact that
+    /// both libraries state would be missing from the new one's. What defines
+    /// a thing stays, as a later run reads it to convert what comes late.
+    /// Leave out what an install wrote by a command and the new library does
+    /// not state: nothing here writes it again.
+    pub withdraw: &'a [Fact],
+    /// What to write of an install, by its [`Library::source`] and the version
+    /// of its commit. It is written in the last commit, beside what is a
+    /// person's.
+    pub record: &'a (dyn Fn(&str, &Version) -> Vec<Instruction> + Sync),
+}
+
+/// Whether `branch` holds what [`migrate`] would convert. Ask it whenever the
+/// branch is opened and after a pull: another device may bring something late.
+pub async fn needed<E: MigrateEnv + Reader>(
+    branch: &Branch,
+    env: &E,
+) -> Result<bool, MigrationError> {
+    Ok(branch.needs_migration(env).await? || unconverted(branch, env).await?)
+}
+
+/// The views of the library that the space at `branch` has its own of, by
+/// their short names, once it is converted. An install of a newer library has
+/// to leave them out, [`without`], or two would draw in one place. One that
+/// the person has uninstalled since is not among them.
+pub async fn changed<E: Reader>(
+    branch: &Branch,
+    env: &E,
+) -> Result<BTreeSet<String>, MigrationError> {
+    let marks = facts(branch, DOMAIN, env)
+        .await
+        .map_err(MigrationError::Read)?;
+    let marks = marks.into_iter().filter_map(Mark::read);
+    let mut changed = BTreeSet::new();
+    for mark in marks.filter(|mark| mark.says == Says::Changed) {
+        let Some((short, long)) = mark.said.split_once(' ') else {
+            continue;
+        };
+        let drawn = deriving(branch, long, env).await;
+        if !drawn.map_err(MigrationError::Read)?.is_empty() {
+            changed.insert(short.to_string());
+        }
+    }
+    Ok(changed)
+}
+
 /// Bring what 0.5 wrote on `branch` to 0.6, in one move of its head: tonk's
 /// earlier library withdrawn and `library` put in its place, a person's
 /// concepts, commands, views and cells converted, and their other rules moved
@@ -69,9 +138,17 @@ pub struct Report {
 /// space that Dialog has moved by itself, in a build of tonk without this, is
 /// converted as well.
 ///
-/// `library` are the documents of the application's own library, in the order
-/// to apply them, and `analyzer` one that knows nothing yet but how the
-/// application checks: its policies, say.
+/// The old library is withdrawn in one commit, each of the new one's documents
+/// is put in in one, and what is a person's is written in one after them, with
+/// what records the installs. No one sees one of them without the others: a
+/// program that stops in between has written nothing.
+///
+/// Where a run has gone over the branch before, and this one is over what
+/// another device brought since, the library is there. It is read and not put
+/// in again, and [`Install::record`] is not asked.
+///
+/// `analyzer` is one that knows nothing yet but how the application checks:
+/// its policies, say.
 ///
 /// What does not convert stays stored as it was, runs nowhere, and is in the
 /// [`Report`] with its reason. The branch says the same, as facts of the
@@ -82,11 +159,11 @@ pub struct Report {
 /// Pull before this, as [`Branch::migrate`] says.
 pub async fn migrate<E: MigrateEnv + Reader>(
     branch: &Branch,
-    library: &[&str],
+    install: &Install<'_>,
     analyzer: &Analyzer,
     env: &E,
 ) -> Result<Option<Report>, MigrationError> {
-    if !branch.needs_migration(env).await? && !unconverted(branch, env).await? {
+    if !needed(branch, env).await? {
         return Ok(None);
     }
     let held = Box::pin(space(branch, env))
@@ -95,6 +172,7 @@ pub async fn migrate<E: MigrateEnv + Reader>(
     let marks = facts(branch, DOMAIN, env)
         .await
         .map_err(MigrationError::Read)?;
+    let ran = marks.iter().any(|fact| fact.the == relation(DOMAIN, RAN));
     let marks: BTreeSet<Mark> = marks.into_iter().filter_map(Mark::read).collect();
     // What each concept is called, with the relations of its fields.
     let named: Vec<(Mark, BTreeSet<String>)> = held
@@ -120,19 +198,8 @@ pub async fn migrate<E: MigrateEnv + Reader>(
         let Some(begun) = Box::pin(branch.migration().perform(env)).await? else {
             return Ok(None);
         };
-        let old = &held.library;
         let attempt = attempt(
-            branch,
-            begun,
-            &outcomes,
-            &marks,
-            library,
-            old,
-            &held.running,
-            &named,
-            &naming,
-            analyzer,
-            env,
+            branch, begun, &outcomes, &marks, install, ran, &held, &named, &naming, analyzer, env,
         );
         match Box::pin(attempt).await? {
             Attempt::Done(report) => return Ok(Some(*report)),
@@ -174,9 +241,9 @@ async fn attempt<E: MigrateEnv + Reader>(
     begun: Migration,
     outcomes: &[Outcome],
     marks: &BTreeSet<Mark>,
-    library: &[&str],
-    old: &BTreeSet<String>,
-    running: &BTreeSet<String>,
+    install: &Install<'_>,
+    ran: bool,
+    held: &Space,
     named: &[(Mark, BTreeSet<String>)],
     naming: &[(Fact, Fact)],
     analyzer: &Analyzer,
@@ -184,48 +251,99 @@ async fn attempt<E: MigrateEnv + Reader>(
 ) -> Result<Attempt, MigrationError> {
     let mut analyzer = analyzer.clone();
     let Migration { batch, rules, .. } = begun;
+    let old = &held.library;
     let (withdrawn, mut rules): (Vec<StoredRule>, Vec<StoredRule>) = rules
         .into_iter()
         .partition(|rule| old.contains(&rule.entity().to_string()));
+    // One that Dialog has moved is a rule of this release, and is uninstalled
+    // as any other.
+    let mut own: Vec<String> = held.running.intersection(old).cloned().collect();
+    let mut running: BTreeSet<&String> = held.running.difference(old).collect();
+    // A person's change of one of its views is written in that one's place.
+    let changed = outcomes.iter().filter_map(|outcome| {
+        let mark = Mark::changed(&outcome.of, outcome.result.as_ref().ok()?)?;
+        Some((outcome.result.as_ref().ok()?.instead_of.clone()?.0, mark))
+    });
+    let changed: BTreeMap<String, Mark> = changed.collect();
+    if ran {
+        // That one is there from the first run.
+        for mark in changed.values().filter(|mark| !marks.contains(mark)) {
+            let (_, long) = mark.said.split_once(' ').unwrap_or_default();
+            let drawn = deriving(branch, long, env).await;
+            own.extend(drawn.map_err(MigrationError::Read)?);
+        }
+    }
+    let changed: BTreeSet<String> = changed.into_keys().collect();
     let mut transaction = batch.transaction();
     for rule in withdrawn {
         transaction = transaction.retract(rule);
     }
-    // One that Dialog has moved is a rule of this release, and is uninstalled
-    // as any other.
-    let own: Vec<String> = running.intersection(old).cloned().collect();
-    let mut running: BTreeSet<&String> = running.difference(old).collect();
+    let stated = install.withdraw.iter().filter(|fact| !defining(fact));
+    let stated: Vec<&Fact> = stated.filter(|_| !ran).collect();
+    for fact in &stated {
+        transaction = transaction.retract(Naming((*fact).clone()));
+    }
     transaction = Box::pin(uninstalled(branch, transaction, &analyzer, own, env)).await?;
-    // A person's change of one of its views is written in that one's place.
-    let changed: BTreeSet<&str> = outcomes
-        .iter()
-        .filter_map(|outcome| outcome.result.as_ref().ok()?.instead_of.as_deref())
-        .collect();
-    for text in library {
-        let text = without(text, &changed);
+    let mut batch = Box::pin(transaction.commit().perform(env)).await?;
+    let mut entries = Vec::new();
+    let mut said = BTreeSet::new();
+    let mut versions = Vec::new();
+    for library in install.libraries {
+        let text = without(library.text, &changed);
         let checked = Box::pin(check(&analyzer, branch, &text, env)).await?;
         if let Some(said) = refusal(&checked) {
             return Err(MigrationError::Library(said));
         }
-        transaction = match Box::pin(stage(transaction, &analyzer, &checked, env)).await {
-            Ok((transaction, _)) => transaction,
-            Err(error) => return Err(MigrationError::Library(error.to_string())),
-        };
+        if !ran {
+            let staged = stage(batch.transaction(), &analyzer, &checked, env);
+            let mut transaction = match Box::pin(staged).await {
+                Ok((transaction, _)) => transaction,
+                Err(error) => return Err(MigrationError::Library(error.to_string())),
+            };
+            // A route of the old library goes with the page it opens.
+            let declares = |page: &str| {
+                let mut declared = checked.declarations().iter();
+                declared.any(|declaration| match declaration {
+                    Declaration::Claim(claim) => claim.claim.name == page,
+                    _ => false,
+                })
+            };
+            for outcome in outcomes.iter().filter(|outcome| routed(held, &outcome.of)) {
+                let Ok(converted) = &outcome.result else {
+                    continue;
+                };
+                if let Some((page, path)) = route::fact(&converted.text)
+                    && declares(page.to_string().trim_end_matches(':'))
+                {
+                    transaction = transaction.assert(PagePath { page, path });
+                    said.extend(Mark::converted(&outcome.of, &converted.text));
+                    entries.push(Entry {
+                        of: outcome.of.clone(),
+                        became: Ok(Vec::new()),
+                    });
+                }
+            }
+            // One that says nothing new has a version of its own as well.
+            batch = Box::pin(transaction.commit().allow_empty().perform(env)).await?;
+            versions.push((library.source, batch.version()));
+        }
         analyzer.applied(&checked);
     }
 
+    let mut transaction = batch.transaction();
     // The library says the words of its own commands again, under what they
     // are called now.
-    for (was, now) in naming {
+    for (was, now) in naming.iter().filter(|(was, _)| !stated.contains(&was)) {
         transaction = transaction.retract(Naming(was.clone()));
         transaction = transaction.assert(Naming(now.clone()));
     }
 
-    let mut entries = Vec::new();
     let mut unwritten = Vec::new();
-    let mut said = BTreeSet::new();
     for (at, outcome) in outcomes.iter().enumerate() {
         let of = outcome.of.clone();
+        if routed(held, &of) {
+            continue;
+        }
         let (text, converted) = match &outcome.result {
             Ok(converted) => (converted.text.as_str(), converted),
             Err(kept) => {
@@ -300,6 +418,7 @@ async fn attempt<E: MigrateEnv + Reader>(
                     transaction = transaction.retract(rules.remove(at));
                 }
             }
+            said.extend(Mark::changed(&of, converted));
             if !again {
                 transaction = match Box::pin(stage(transaction, &analyzer, &checked, env)).await {
                     Ok((transaction, _)) => transaction,
@@ -338,10 +457,24 @@ async fn attempt<E: MigrateEnv + Reader>(
     {
         transaction = transaction.retract(mark.clone());
     }
+    // Asked once: an attempt that is given up does not come here.
+    for (source, version) in &versions {
+        for record in (install.record)(source, version) {
+            transaction = transaction.assert(Recorded(record));
+        }
+    }
     transaction = transaction.assert(Ran);
     let batch = Box::pin(transaction.commit().perform(env)).await?;
     let migrated = Box::pin(batch.migrate().perform(env)).await?;
     Ok(Attempt::Done(Box::new(Report { entries, migrated })))
+}
+
+/// Whether `of` is a route of the library's own.
+fn routed(held: &Space, of: &Origin) -> bool {
+    let Origin::Route(address) = of else {
+        return false;
+    };
+    held.routes.get(address).is_some_and(|route| route.library)
 }
 
 /// `transaction` with the rules at `addresses` uninstalled.
@@ -366,7 +499,7 @@ async fn uninstalled<E: MigrateEnv + Reader>(
 
 /// The library's `text` without the rules of the views `changed` names, each
 /// by its short name. What declares them stays.
-fn without(text: &str, changed: &BTreeSet<&str>) -> String {
+pub fn without(text: &str, changed: &BTreeSet<String>) -> String {
     let parsed = parse_document(text);
     let defines = |form: &str| {
         let mut words = form.split_whitespace();
@@ -406,6 +539,9 @@ enum Says {
     Without,
     /// Which text it became.
     Converted,
+    /// Which view of the library this one is drawn in place of: its short name
+    /// and its full one.
+    Changed,
     /// What the space called it on 0.5. Dialog points the name of a concept
     /// at the address it has now, where a rule left to it concludes the
     /// concept, and its fields stay under the one it had.
@@ -413,13 +549,20 @@ enum Says {
 }
 
 impl Says {
-    const ALL: [Self; 4] = [Self::Kept, Self::Without, Self::Converted, Self::Named];
+    const ALL: [Self; 5] = [
+        Self::Kept,
+        Self::Without,
+        Self::Converted,
+        Self::Changed,
+        Self::Named,
+    ];
 
     fn name(self) -> &'static str {
         match self {
             Self::Kept => "kept",
             Self::Without => "without",
             Self::Converted => "converted",
+            Self::Changed => "changed",
             Self::Named => "named",
         }
     }
@@ -461,6 +604,11 @@ impl Mark {
 
     fn without(of: &Origin, note: &Note) -> Option<Self> {
         Self::on(of, Says::Without, |part| format!("{part}{note}"))
+    }
+
+    fn changed(of: &Origin, converted: &Converted) -> Option<Self> {
+        let (short, long) = converted.instead_of.as_ref()?;
+        Self::on(of, Says::Changed, |_| format!("{short} {long}"))
     }
 
     fn converted(of: &Origin, text: &str) -> Option<Self> {
@@ -528,6 +676,33 @@ impl Statement for Naming {
     fn retract(self, update: &mut impl Update) {
         let Fact { the, of, is } = self.0;
         update.dissociate(the, of, is);
+    }
+}
+
+/// What the application records of an install.
+struct Recorded(Instruction);
+
+impl Statement for Recorded {
+    fn assert(self, update: &mut impl Update) {
+        match self.0 {
+            Instruction::Assert(Fact { the, of, is }, held) => update.associate(the, of, is, held),
+            Instruction::AssertThrough(Fact { the, of, is }, _) => {
+                update.associate(the, of, is, Cardinality::One);
+            }
+            Instruction::Retract(Fact { the, of, is }) => update.dissociate(the, of, is),
+        }
+    }
+
+    fn retract(self, update: &mut impl Update) {
+        match self.0 {
+            Instruction::Assert(Fact { the, of, is }, _)
+            | Instruction::AssertThrough(Fact { the, of, is }, _) => {
+                update.dissociate(the, of, is);
+            }
+            Instruction::Retract(Fact { the, of, is }) => {
+                update.associate(the, of, is, Cardinality::Many);
+            }
+        }
     }
 }
 

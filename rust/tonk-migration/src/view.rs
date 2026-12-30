@@ -180,7 +180,7 @@ impl<'a> Facet<'a> {
         Ok(Converted {
             text,
             replaces: Vec::new(),
-            instead_of: self.changed.then(|| self.short.to_string()),
+            instead_of: (self.changed).then(|| (self.short.to_string(), self.long.to_string())),
             notes: std::mem::take(&mut self.notes),
         })
     }
