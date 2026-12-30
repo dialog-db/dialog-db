@@ -20,7 +20,7 @@
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
-use anyhow::Result;
+use anyhow::{Context as _, Result};
 use base58::ToBase58 as _;
 use dialog_corpus::tree::APPROVED_WITH;
 use dialog_corpus::{
@@ -1107,6 +1107,14 @@ fn marking_entries() -> Result<InductiveRule> {
     }))?)
 }
 
+/// [`marking_entries`], of the entry `bad` alone.
+fn marking_bad() -> Result<InductiveRule> {
+    let mut rule = serde_json::to_value(marking_entries()?)?;
+    let when = rule["when"].as_array_mut().context("premises")?;
+    when.push(json!({ "assert": "==", "where": { "this": var("mark/key"), "is": "bad" } }));
+    Ok(serde_json::from_value(rule)?)
+}
+
 /// What the primary stores under the entries `bad` and `good` of `log.mark`.
 async fn marks<S: PeerSpace>(branch: &Branch, session: &Peer<S, Session>) -> Result<Vec<String>> {
     let mut marks = stored(branch, session, "log.mark/bad").await?;
@@ -1247,6 +1255,21 @@ async fn succession_evaluation_scenario<S: PeerSpace>(
         why.is_none_or(|why| said[0].contains("succession") && said[0].contains(why)),
         "{said:?}"
     );
+    if why.is_some() {
+        // A match set aside so wrote nothing, and has nothing to end: a rule
+        // that has only such matches is installed over them.
+        let installed = marking_bad()?;
+        stack
+            .transaction()
+            .assert(installed.clone())
+            .commit()
+            .publish()
+            .perform(session)
+            .await?;
+        let said = reasons(&own(&stack), &installed.this());
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(said[0].contains("succession"), "{said:?}");
+    }
     // The commit writes the mark stored, which asks the rules, and then
     // another, which asks none and takes its place.
     for written in ["cmd:1", "cmd:3"] {
@@ -1269,7 +1292,8 @@ async fn succession_evaluation_scenario<S: PeerSpace>(
     Ok(())
 }
 
-/// `cmd.step/<from>` of `n:1` plus one into `cmd.step/<to>`.
+/// `cmd.step/<from>` of `n:1` plus one into `cmd.step/<to>`, where it is not
+/// there.
 fn stepping(from: &str, to: &str) -> Result<InductiveRule> {
     Ok(serde_json::from_value(json!({
         "assert!": { "with": { "next": {
@@ -1283,7 +1307,11 @@ fn stepping(from: &str, to: &str) -> Result<InductiveRule> {
                 "where": { "this": var("this"), "n": var("n") }
             },
             { "assert": "math/sum", "where": { "of": var("n"), "with": 1, "is": var("next") } }
-        ]
+        ],
+        "unless": [{
+            "assert": { "with": { "next": { "the": format!("cmd.step/{to}"), "as": "integer:" } } },
+            "where": { "this": var("this"), "next": var("next") }
+        }]
     }))?)
 }
 

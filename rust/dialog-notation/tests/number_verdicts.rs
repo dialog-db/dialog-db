@@ -547,3 +547,472 @@ async fn it_makes_of_a_sized_number_what_it_makes_of_the_number() -> Result<()> 
     }
     Ok(())
 }
+
+/// All five forms (select, relation-head rule, deduce map, induce, record-head
+/// rule) give one verdict and one answer when a constant is tied to what a
+/// formula makes and another relation reads that variable too (#2163), in every
+/// order of the premises. Without the constant, all five are still refused.
+#[dialog_common::test]
+async fn it_gives_one_verdict_when_constant_ties_made_value_also_read_by_another_relation()
+-> Result<()> {
+    let five_forms = |premises: &[&str]| -> Vec<(String, Option<&'static str>, bool)> {
+        let mut out = Vec::new();
+        for body in orders(premises, true) {
+            if body.starts_with("(?p :z/") {
+                out.push((format!("(select {body})"), None, false));
+            } else if body.starts_with("(?q :z/") {
+                out.push((format!("(select {body})"), None, true));
+            }
+            out.push((
+                format!("(rule (deduce (?p :o/a ?r)) {body})"),
+                Some("(select (?p :o/a ?v))"),
+                false,
+            ));
+            out.push((
+                format!("(deduce {{:when #{{{body}}} :assert #{{(?p :o/a ?r)}}}})"),
+                Some("(select (?p :o/a ?v))"),
+                false,
+            ));
+            out.push((
+                format!("(induce {{:when #{{{body}}} :assert #{{(?p :o/i ?r)}}}})"),
+                Some("(select (?p :o/i ?v))"),
+                false,
+            ));
+            out.push((
+                format!("(rule (deduce (?p :o/c {{:x ?r}})) {body})"),
+                Some("(select (?p :o/c ?v))"),
+                false,
+            ));
+        }
+        out
+    };
+
+    // Test all five operand types with `any` and with `natural8` as the other
+    // relation, for `(?k = 128)`, `(?k = 128.0)`, and `(?k = 201)` (no match).
+    for (op_type, other_type, tie, expect_hit) in [
+        ("natural", "any", "(?k = 128)", true),
+        ("integer", "any", "(?k = 128)", true),
+        ("natural8", "any", "(?k = 128)", true),
+        ("natural16", "any", "(?k = 128)", true),
+        ("integer8", "any", "(?k = 128)", true),
+        ("natural", "any", "(?k = 128.0)", true),
+        ("natural", "natural8", "(?k = 128)", true),
+        ("natural", "any", "(?k = 201)", false),
+    ] {
+        let setup = format!(
+            "(concept :z/op :the app.z/v :as {op_type})
+             (concept :z/raw :the app.z/v :as {other_type})
+             (concept :z/other :the app.z/other :as natural)
+             (concept :o/a :the app.o/a :as any)
+             (concept :o/i :the app.o/i :as any)
+             (concept :o/c :the app.o/c :as {{:x any}})"
+        );
+        let seed_rows = match op_type {
+            "integer8" => {
+                "(assert (x:1 :z/op 127)) (assert (x:2 :z/raw 128)) (assert (x:3 :z/op 100))"
+            }
+            _ => "(assert (x:1 :z/op 127)) (assert (x:2 :z/op 128)) (assert (x:3 :z/op 100))",
+        };
+        let want_p: BTreeSet<String> = if expect_hit {
+            BTreeSet::from(["x:1".to_string()])
+        } else {
+            BTreeSet::new()
+        };
+        let want_q: BTreeSet<String> = if expect_hit {
+            BTreeSet::from(["x:2".to_string()])
+        } else {
+            BTreeSet::new()
+        };
+        let premises = [
+            "(?p :z/op ?r)",
+            "({:of ?r :with 1} math-sum ?k)",
+            "(?q :z/raw ?k)",
+            tie,
+        ];
+        for (form, ask, reports_q) in five_forms(&premises) {
+            let mut notebook = Notebook::open().await?;
+            notebook.submit(&setup).await?;
+            let want = if reports_q { &want_q } else { &want_p };
+            let match_of = |rows: &[String]| -> BTreeSet<String> {
+                ["x:1", "x:2", "x:3"]
+                    .into_iter()
+                    .filter(|of| rows.iter().any(|row| row.contains(&format!("({of} "))))
+                    .map(str::to_string)
+                    .collect()
+            };
+            if form.starts_with("(induce") {
+                notebook.submit(&form).await?;
+                notebook.submit(seed_rows).await?;
+                let (rows, _) = notebook.submit(ask.unwrap()).await?;
+                assert_eq!(
+                    &match_of(&rows),
+                    want,
+                    "op={op_type} other={other_type} tie={tie} form={form}"
+                );
+            } else {
+                notebook.submit(seed_rows).await?;
+                let (mut rows, _) = notebook.submit(&form).await?;
+                if let Some(ask) = ask {
+                    (rows, _) = notebook.submit(ask).await?;
+                }
+                assert_eq!(
+                    &match_of(&rows),
+                    want,
+                    "op={op_type} other={other_type} tie={tie} form={form}"
+                );
+            }
+        }
+    }
+
+    // Also test `math-floor` with `(?k = 128)` and `(?k = 128.0)`.
+    for tie in ["(?k = 128)", "(?k = 128.0)"] {
+        let setup = "(concept :z/op :the app.z/f :as float)
+                     (concept :z/raw :the app.z/raw :as any)
+                     (concept :o/a :the app.o/a :as any)
+                     (concept :o/i :the app.o/i :as any)
+                     (concept :o/c :the app.o/c :as {:x any})";
+        let seed_rows =
+            "(assert (x:1 :z/op 128.4)) (assert (x:2 :z/raw 128)) (assert (x:3 :z/op 10.2))";
+        let want_p = BTreeSet::from(["x:1".to_string()]);
+        let want_q = BTreeSet::from(["x:2".to_string()]);
+        let premises = ["(?p :z/op ?r)", "(?r math-floor ?k)", "(?q :z/raw ?k)", tie];
+        for (form, ask, reports_q) in five_forms(&premises) {
+            let mut notebook = Notebook::open().await?;
+            notebook.submit(setup).await?;
+            let want = if reports_q { &want_q } else { &want_p };
+            let match_of = |rows: &[String]| -> BTreeSet<String> {
+                ["x:1", "x:2", "x:3"]
+                    .into_iter()
+                    .filter(|of| rows.iter().any(|row| row.contains(&format!("({of} "))))
+                    .map(str::to_string)
+                    .collect()
+            };
+            if form.starts_with("(induce") {
+                notebook.submit(&form).await?;
+                notebook.submit(seed_rows).await?;
+                let (rows, _) = notebook.submit(ask.unwrap()).await?;
+                assert_eq!(&match_of(&rows), want, "math-floor tie={tie} form={form}");
+            } else {
+                notebook.submit(seed_rows).await?;
+                let (mut rows, _) = notebook.submit(&form).await?;
+                if let Some(ask) = ask {
+                    (rows, _) = notebook.submit(ask).await?;
+                }
+                assert_eq!(&match_of(&rows), want, "math-floor tie={tie} form={form}");
+            }
+        }
+    }
+
+    // Chained equality tie `(?k = ?j) (?j = 128)` is accepted in all five forms too.
+    {
+        let setup = "(concept :z/op :the app.z/v :as natural)
+                     (concept :z/raw :the app.z/v :as any)
+                     (concept :o/a :the app.o/a :as any)
+                     (concept :o/i :the app.o/i :as any)
+                     (concept :o/c :the app.o/c :as {:x any})";
+        let seed_rows = "(assert (x:1 :z/op 127)) (assert (x:2 :z/op 128))";
+        let body =
+            "(?p :z/op ?r) ({:of ?r :with 1} math-sum ?k) (?q :z/raw ?k) (?k = ?j) (?j = 128)";
+        for (form, ask) in [
+            (format!("(select {body})"), None),
+            (
+                format!("(rule (deduce (?p :o/a ?r)) {body})"),
+                Some("(select (?p :o/a ?v))"),
+            ),
+            (
+                format!("(deduce {{:when #{{{body}}} :assert #{{(?p :o/a ?r)}}}})"),
+                Some("(select (?p :o/a ?v))"),
+            ),
+            (
+                format!("(induce {{:when #{{{body}}} :assert #{{(?p :o/i ?r)}}}})"),
+                Some("(select (?p :o/i ?v))"),
+            ),
+            (
+                format!("(rule (deduce (?p :o/c {{:x ?r}})) {body})"),
+                Some("(select (?p :o/c ?v))"),
+            ),
+        ] {
+            let mut notebook = Notebook::open().await?;
+            notebook.submit(setup).await?;
+            if form.starts_with("(induce") {
+                notebook.submit(&form).await?;
+                notebook.submit(seed_rows).await?;
+                let (rows, _) = notebook.submit(ask.unwrap()).await?;
+                assert!(
+                    rows.iter().any(|r| r.contains("(x:1 ")),
+                    "chained {form}: {rows:?}"
+                );
+            } else {
+                notebook.submit(seed_rows).await?;
+                let (mut rows, _) = notebook.submit(&form).await?;
+                if let Some(ask) = ask {
+                    (rows, _) = notebook.submit(ask).await?;
+                }
+                assert!(
+                    rows.iter().any(|r| r.contains("(x:1 ")),
+                    "chained {form}: {rows:?}"
+                );
+            }
+        }
+    }
+
+    // Without the constant, all five forms are still refused in every order;
+    // and with an impossible constant (`128.5`, `-1`), all five are still refused.
+    let setup = "(concept :z/op :the app.z/v :as natural)
+                 (concept :z/raw :the app.z/v :as any)
+                 (concept :o/a :the app.o/a :as any)
+                 (concept :o/i :the app.o/i :as any)
+                 (concept :o/c :the app.o/c :as {:x any})";
+    let without = [
+        "(?p :z/op ?r)",
+        "({:of ?r :with 1} math-sum ?k)",
+        "(?q :z/raw ?k)",
+    ];
+    for (form, _, _) in five_forms(&without) {
+        let mut notebook = Notebook::open().await?;
+        notebook.submit(setup).await?;
+        let err = notebook
+            .submit(&form)
+            .await
+            .expect_err(&format!("expected refusal without constant: {form}"));
+        let said = format!("{err:#}");
+        assert!(
+            said.contains("no one number type"),
+            "unexpected refusal for {form}: {said}"
+        );
+    }
+    for (bad_tie, why) in [
+        ("(?k = 128.5)", "128.5 is no natural"),
+        ("(?k = -1)", "-1 is no natural"),
+    ] {
+        let bad = [
+            "(?p :z/op ?r)",
+            "({:of ?r :with 1} math-sum ?k)",
+            "(?q :z/raw ?k)",
+            bad_tie,
+        ];
+        for (form, _, _) in five_forms(&bad) {
+            let mut notebook = Notebook::open().await?;
+            notebook.submit(setup).await?;
+            let err = notebook
+                .submit(&form)
+                .await
+                .expect_err(&format!("expected refusal for {bad_tie}: {form}"));
+            let said = format!("{err:#}");
+            assert!(
+                said.contains(why),
+                "unexpected refusal for {bad_tie} {form}: {said}"
+            );
+        }
+    }
+
+    // Two numbers in one class:
+    // - `(?k = 128) (?k = 200)`: contradictory, refused in all five forms.
+    // - `(?k = 128) (?k = 128.0)`: one value, accepted and answers `x:1` in all five forms.
+    // - `(?k = 128) (?k = 128.5)`: contradictory / invalid, refused in all five forms.
+    {
+        let seed_rows = "(assert (x:1 :z/op 127)) (assert (x:2 :z/op 128))";
+        let five_of = |body: &str| -> [(String, Option<&'static str>); 5] {
+            [
+                (format!("(select {body})"), None),
+                (
+                    format!("(rule (deduce (?p :o/a ?r)) {body})"),
+                    Some("(select (?p :o/a ?v))"),
+                ),
+                (
+                    format!("(deduce {{:when #{{{body}}} :assert #{{(?p :o/a ?r)}}}})"),
+                    Some("(select (?p :o/a ?v))"),
+                ),
+                (
+                    format!("(induce {{:when #{{{body}}} :assert #{{(?p :o/i ?r)}}}})"),
+                    Some("(select (?p :o/i ?v))"),
+                ),
+                (
+                    format!("(rule (deduce (?p :o/c {{:x ?r}})) {body})"),
+                    Some("(select (?p :o/c ?v))"),
+                ),
+            ]
+        };
+        let same_val =
+            "(?p :z/op ?r) ({:of ?r :with 1} math-sum ?k) (?q :z/raw ?k) (?k = 128) (?k = 128.0)";
+        for (form, ask) in five_of(same_val) {
+            let mut notebook = Notebook::open().await?;
+            notebook.submit(setup).await?;
+            if form.starts_with("(induce") {
+                notebook.submit(&form).await?;
+                notebook.submit(seed_rows).await?;
+                let (rows, _) = notebook.submit(ask.unwrap()).await?;
+                assert!(
+                    rows.iter().any(|r| r.contains("(x:1 ")),
+                    "128 & 128.0 {form}: {rows:?}"
+                );
+            } else {
+                notebook.submit(seed_rows).await?;
+                let (mut rows, _) = notebook.submit(&form).await?;
+                if let Some(ask) = ask {
+                    (rows, _) = notebook.submit(ask).await?;
+                }
+                assert!(
+                    rows.iter().any(|r| r.contains("(x:1 ")),
+                    "128 & 128.0 {form}: {rows:?}"
+                );
+            }
+        }
+        for bad_pair in [
+            "(?p :z/op ?r) ({:of ?r :with 1} math-sum ?k) (?q :z/raw ?k) (?k = 128) (?k = 200)",
+            "(?p :z/op ?r) ({:of ?r :with 1} math-sum ?k) (?q :z/raw ?k) (?k = 128) (?k = 128.5)",
+        ] {
+            for (form, _) in five_of(bad_pair) {
+                let mut notebook = Notebook::open().await?;
+                notebook.submit(setup).await?;
+                notebook
+                    .submit(&form)
+                    .await
+                    .expect_err(&format!("expected refusal for {bad_pair}: {form}"));
+            }
+        }
+    }
+
+    // Large tied numbers after #2344:
+    // - `9007199254740993` (2^53 + 1, no 64-bit float holds it exactly)
+    // - `18446744073709551616` (2^64, more than 64 bits)
+    // through `natural`, `integer`, `float`, and `any`.
+    for (op_type, other_type, seed_op, seed_raw, tied, expect_hit) in [
+        (
+            "natural",
+            "any",
+            "9007199254740992",
+            "9007199254740993",
+            "9007199254740993",
+            true,
+        ),
+        (
+            "integer",
+            "any",
+            "9007199254740992",
+            "9007199254740993",
+            "9007199254740993",
+            true,
+        ),
+        (
+            "natural",
+            "float",
+            "9007199254740992",
+            "9007199254740994.0",
+            "9007199254740993",
+            false,
+        ),
+        (
+            "float",
+            "any",
+            "9007199254740992.0",
+            "9007199254740993",
+            "9007199254740993",
+            false,
+        ),
+        (
+            "natural",
+            "any",
+            "18446744073709551615",
+            "18446744073709551616",
+            "18446744073709551616",
+            true,
+        ),
+        (
+            "integer",
+            "any",
+            "18446744073709551615",
+            "18446744073709551616",
+            "18446744073709551616",
+            true,
+        ),
+        (
+            "float",
+            "any",
+            "100000000000000000000.0",
+            "100000000000000000000",
+            "100000000000000000000",
+            true,
+        ),
+        (
+            "float",
+            "any",
+            "18446744073709551616.0",
+            "18446744073709551616",
+            "18446744073709551616",
+            false,
+        ),
+    ] {
+        let setup_big = format!(
+            "(concept :z/op :the app.z/big :as {op_type})
+             (concept :z/raw :the app.z/bigraw :as {other_type})
+             (concept :o/a :the app.o/a :as any)
+             (concept :o/i :the app.o/i :as any)
+             (concept :o/c :the app.o/c :as {{:x any}})"
+        );
+        let seed_rows = format!("(assert (x:1 :z/op {seed_op})) (assert (x:2 :z/raw {seed_raw}))");
+        let formula = if op_type == "float" {
+            "(?r math-floor ?k)"
+        } else {
+            "({:of ?r :with 1} math-sum ?k)"
+        };
+        let body = format!("(?p :z/op ?r) {formula} (?q :z/raw ?k) (?k = {tied})");
+        let want: BTreeSet<String> = if expect_hit {
+            BTreeSet::from(["x:1".to_string()])
+        } else {
+            BTreeSet::new()
+        };
+        for (form, ask) in [
+            (format!("(select {body})"), None),
+            (
+                format!("(rule (deduce (?p :o/a ?r)) {body})"),
+                Some("(select (?p :o/a ?v))"),
+            ),
+            (
+                format!("(deduce {{:when #{{{body}}} :assert #{{(?p :o/a ?r)}}}})"),
+                Some("(select (?p :o/a ?v))"),
+            ),
+            (
+                format!("(induce {{:when #{{{body}}} :assert #{{(?p :o/i ?r)}}}})"),
+                Some("(select (?p :o/i ?v))"),
+            ),
+            (
+                format!("(rule (deduce (?p :o/c {{:x ?r}})) {body})"),
+                Some("(select (?p :o/c ?v))"),
+            ),
+        ] {
+            let mut notebook = Notebook::open().await?;
+            notebook.submit(&setup_big).await?;
+            let match_of = |rows: &[String]| -> BTreeSet<String> {
+                ["x:1", "x:2"]
+                    .into_iter()
+                    .filter(|of| rows.iter().any(|row| row.contains(&format!("({of} "))))
+                    .map(str::to_string)
+                    .collect()
+            };
+            if form.starts_with("(induce") {
+                notebook.submit(&form).await?;
+                notebook.submit(&seed_rows).await?;
+                let (rows, _) = notebook.submit(ask.unwrap()).await?;
+                assert_eq!(
+                    match_of(&rows),
+                    want,
+                    "big op={op_type} other={other_type} tied={tied} form={form}"
+                );
+            } else {
+                notebook.submit(&seed_rows).await?;
+                let (mut rows, _) = notebook.submit(&form).await?;
+                if let Some(ask) = ask {
+                    (rows, _) = notebook.submit(ask).await?;
+                }
+                assert_eq!(
+                    match_of(&rows),
+                    want,
+                    "big op={op_type} other={other_type} tied={tied} form={form}"
+                );
+            }
+        }
+    }
+
+    Ok(())
+}

@@ -124,10 +124,12 @@ async fn writes_into_a_named_layer_and_reads_the_layer_back<E: Writer>(
         "(assert (cfg:seen :seen/layer* :memory))
          (assert (cfg:seen :seen/layer* :session))
          (induce {:when   #{(cfg:seen :seen/layer* ?l)
-                            (?t :note/text ?x :in ?l)}
+                            (?t :note/text ?x :in ?l)
+                            (unless (?t :seen/in ?l))}
                   :assert #{(?t :seen/in ?l)}})
          (induce {:when   #{(cfg:seen :seen/layer* ?l)
-                            (?t :draft/text ?x :in ?l)}
+                            (?t :draft/text ?x :in ?l)
+                            (unless (?t :seen/in ?l))}
                   :assert #{(?t :seen/in ?l)}})",
     )
     .await?;
