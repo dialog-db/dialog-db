@@ -1867,6 +1867,25 @@ async fn it_takes_back_a_tick_whose_request_came_to_nothing() -> Result<(), JsVa
     Ok(())
 }
 
+/// Once the host said what a control holds, an event of it from before is
+/// settled: the same text typed again and not sent yet is the person's.
+#[wasm_bindgen_test]
+async fn it_keeps_text_typed_again_after_the_host_said_what_is_held() -> Result<(), JsValue> {
+    let page = Applied::new()?;
+    page.apply(told(200, "7", &[title_of("old")])["json"]["ops"].clone())?;
+    let title: HtmlInputElement = page.at("input")?.dyn_into()?;
+    title.set_value("mine");
+    title.dispatch_event(&plain("change"))?;
+    wasm_bindgen_futures::JsFuture::from(pause(0)).await?;
+    page.apply(serde_json::json!([{ "Set": { "id": 0, "node": title_of("theirs") } }]))?;
+    assert_eq!(title.value(), "theirs");
+    title.set_value("mine");
+    page.apply(told(200, "8", &[title_of("theirs")])["json"]["ops"].clone())?;
+    assert!(title.is_connected());
+    assert_eq!(title.value(), "mine");
+    Ok(())
+}
+
 /// A choice among radios that is refused gives back the one it took away.
 #[wasm_bindgen_test]
 fn it_gives_back_the_radio_that_a_refused_choice_took_away() -> Result<(), JsValue> {
