@@ -1345,7 +1345,7 @@ async fn it_keeps_an_edit_over_what_an_older_effect_wrote() -> Result<()> {
     copy.refresh(&session).await?;
     let label = async || texts(&copy, &session, "app.out/label").await;
     let ann = ("user:ann".to_string(), "Edited".to_string());
-    assert_eq!(label().await?, std::slice::from_ref(&ann));
+    assert_eq!(label().await?, [ann.clone()]);
     let other = Facts(vec![fact("doc/title", "doc:1", text("One"))?]);
     commit(&copy, &session, other).await?;
     assert!(label().await?.contains(&ann), "{:?}", label().await?);
