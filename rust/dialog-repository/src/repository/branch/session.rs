@@ -1068,6 +1068,9 @@ pub(crate) struct QueryEnv<'a> {
     /// reported into [`shared`](Self::shared) as it is found: a rule its
     /// derivation reaches that did not compile (see [`crate::report`]).
     reporting: bool,
+    /// Whether a read here is for a few cells of relations that are mostly
+    /// held ([`sparing`](Self::sparing)).
+    sparing: bool,
     /// The cell this environment shares with its clones, one per query:
     /// every rule-discovery read it made, in order, which a rule set
     /// assembled here is recorded with, so a subscription reusing the
@@ -1281,6 +1284,7 @@ impl<'a> QueryEnv<'a> {
             format: Arc::new(OnceCell::new()),
             demand: None,
             reporting,
+            sparing: false,
             shared,
             fixpoint: None,
             ahead: Arc::default(),
@@ -1596,6 +1600,18 @@ impl<'a> QueryEnv<'a> {
         }) && judged.position(entity).is_none()
     }
 
+    /// This env for reads that look up a few cells of a relation which is
+    /// mostly held, as those that find what one change reaches do. A read of
+    /// one value then fetches the leaves its rows and their cells are in, and
+    /// never the relation whole: that spares a wait only where the cells are
+    /// not held, and here fetches the rest of the relation for nothing.
+    pub(crate) fn sparing(&self) -> Self {
+        Self {
+            sparing: true,
+            ..self.clone()
+        }
+    }
+
     /// This env reading `layers` in place of the ones it holds: over the
     /// same lines and metadata, with nothing kept of what this one read
     /// (which its own layers decided).
@@ -1608,6 +1624,7 @@ impl<'a> QueryEnv<'a> {
             format: Arc::new(OnceCell::new()),
             demand: None,
             reporting: false,
+            sparing: false,
             shared: Report::default(),
             fixpoint: None,
             ahead: self.ahead.clone(),
@@ -2108,6 +2125,7 @@ impl Clone for QueryEnv<'_> {
             demand: self.demand.clone(),
             verdict: self.verdict.clone(),
             reporting: self.reporting,
+            sparing: self.sparing,
             shared: self.shared.clone(),
             fixpoint: self.fixpoint.clone(),
             ahead: self.ahead.clone(),
@@ -2879,11 +2897,12 @@ impl Provider<Estimate> for QueryEnv<'_> {
 }
 
 // The extent of a range, over every line, as the estimate above is. Asked to
-// choose what to fetch, so there is none where nothing can be.
+// choose what to fetch, so there is none where nothing can be, nor where the
+// choice is made already (`QueryEnv::sparing`).
 #[dialog_capability::provider]
 impl Provider<Measure> for QueryEnv<'_> {
     async fn execute(&self, input: Measuring) -> Result<Option<Extent>, DialogCorpusError> {
-        if !self.fetches() {
+        if self.sparing || !self.fetches() {
             return Ok(None);
         }
         let env: &dyn TreeEnv = self.env;
@@ -4892,6 +4911,7 @@ impl QueryEnv<'_> {
             format,
             demand: None,
             reporting: false,
+            sparing: false,
             shared: Report::default(),
             fixpoint: None,
             ahead: Arc::default(),
