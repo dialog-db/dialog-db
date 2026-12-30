@@ -31,7 +31,7 @@ and saying something of it are edits of one thing.
     tools/grid-2657/build.sh ../g06 new /tmp/grid06
     mkdir -p /tmp/two && python3 -I tools/grid-2657/grid.py lines /tmp/two 2
     tools/grid-2657/all.sh /tmp/two /tmp/grid05 /tmp/grid06 int
-    (cd /tmp && python3 -I <here>/per.py two int && python3 -I <here>/ex.py two)
+    (cd /tmp && python3 -I <here>/per.py two int && python3 -I <here>/reach.py two int && python3 -I <here>/ex.py two int)
 
 Three devices: `grid.py lines /tmp/three 3 ref.change,ref.remove,rule.name,rule.remove`.
 It needs root, for a mount of its own, and about 13 minutes for two devices on

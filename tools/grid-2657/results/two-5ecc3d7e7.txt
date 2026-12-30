@@ -82,3 +82,11 @@ rule.uncomment 0.5 sent     14  0.5.1 [A:e:rule.uncomment A:s] 0.6 [B:m A:f:AB] 
 rule.uncomment 0.5 unsent   16  0.5.1 [B:e:rule.uncomment] 0.6 [ A:f:AB]  #91
 rule.uncomment 0.6 e        15  0.5.1 [] 0.6 [B:m B:e:rule.uncomment A:f:AB]  #97
 rule.uncomment 0.6 l         8  0.5.1 [] 0.6 [A:l:rule.uncomment B:m A:f:AB]  #28738
+| rows | | wrong | of them with an edit never sent on 0.5 |
+|---|---|---|---|
+| each device pulls, moves and pushes in one go | 11,428 | 1,944 | 1,944 |
+| each pulled first, but two moves crossed: neither device had the other's | 22,490 | 7,928 | 4,451 |
+| a device moved without pulling what had been sent | 11,564 | 5,683 | 1,672 |
+a save right after a pull, refused due=true: 8,134 rows, 2,122 of them wrong at the end
+a save right after a pull, saved due=false: 8,498 rows, 1,990 of them wrong at the end
+

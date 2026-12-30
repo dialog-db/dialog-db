@@ -198,7 +198,7 @@ def judge(to, names_old, names_new, results):
         for b, n in wrongs.most_common():
             shortest = min(found[(kind, b)], key=lambda r: (len(r[1].split()) + len(r[2].split()), len(r[2]), r[1] + r[2]))
             print(f"{n:8} {b}\n           {shortest[0]}: 0.5.1 [{shortest[1]}] 0.6 [{shortest[2]}]")
-    if results: json.dump({f"{k[0]}|{k[1]}": [r[0] for r in v] for k, v in found.items()}, open(f"{to}/wrong.json", "w"))
+    if results: json.dump({f"{k[0]}|{k[1]}": [r[0] for r in v] for k, v in found.items()}, open(results[0].rsplit(".", 2)[0] + ".wrong.json", "w"))
 
 if sys.argv[1] == "lines": lines(sys.argv[2], int(sys.argv[3]), sys.argv[4].split(",") if len(sys.argv) > 4 else EDITS)
 else: judge(sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5:])

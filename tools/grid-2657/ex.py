@@ -1,6 +1,6 @@
 import json,sys
 d=sys.argv[1]; late={l.split('\t')[0]:l.rstrip('\n').split('\t') for l in open(f'{d}/new.txt')}
-w=json.load(open(f'{d}/wrong.json')); seen={}
+w=json.load(open(f'{d}/{sys.argv[2]}.wrong.json')); seen={}
 for k,ids in w.items():
     for i in ids:
         _,_,_,s,o=late[i]; es=[x for x in o.split()+s.split() if ':e:' in x or ':l:' in x]
