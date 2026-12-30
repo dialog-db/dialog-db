@@ -50,7 +50,7 @@ use crate::pattern::collected::CollectedError;
 use crate::pattern::rest_of;
 use crate::primitive::{LIST, listed};
 use crate::syntax::{Syntax, unwritten};
-use crate::view::shape::spread::is_rows;
+use crate::view::shape::spread::{Gather, is_rows, said};
 
 /// The refusal of each of `premises`, all that must hold together, that
 /// reads what may be missing as if it never were, with its place among them.
@@ -425,6 +425,15 @@ fn omitted(form: &Syntax, written: &Syntax, kind: Option<&Type>, missing: &Missi
     match (Folded::of(written), written) {
         // The member a record is picked by is there in the one that is picked.
         (Some(folded), _) => {
+            if let Some((name, row)) = missing.held(folded.of).zip(folded.row) {
+                refused.push(missing.refused(form, folded.of, name, None, |_| {
+                    let mut marked = row.clone();
+                    if let Syntax::Application(_, operand) = &mut marked {
+                        operand.items[0] = super::apply("option", vec![folded.of.clone()]);
+                    }
+                    (said(row), Way::Row(said(&marked)))
+                }));
+            }
             let ranked = folded.by.and_then(plain).filter(|_| folded.picks);
             refused.extend(omitted(form, folded.of, None, &missing.without(ranked)));
         }
@@ -623,6 +632,8 @@ struct Folded<'a> {
     by: Option<&'a Syntax>,
     /// Whether it is one of them, a `max` or a `min`.
     picks: bool,
+    /// The spread it is, `... (distinct ?x)` or `... {?at ?x}`.
+    row: Option<&'a Syntax>,
 }
 
 impl<'a> Folded<'a> {
@@ -633,6 +644,7 @@ impl<'a> Folded<'a> {
                 of: items.first()?,
                 by: items.get(1),
                 picks: false,
+                row: Gather::of(tree).is_none().then_some(tree),
             });
         }
         let word = tree.applies()?;
@@ -644,7 +656,12 @@ impl<'a> Folded<'a> {
             Some((of, by)) => (of, Some(by)),
             None => (wrapped(tree, word)?, None),
         };
-        Some(Folded { of, by, picks })
+        Some(Folded {
+            of,
+            by,
+            picks,
+            row: None,
+        })
     }
 }
 
@@ -1036,6 +1053,8 @@ pub enum Way {
     Whole(&'static str, String),
     /// The list with the mark on its last part, `[?name (option ?nick)]`.
     Last(String),
+    /// The row after the dots with its mark, `... (distinct (option ?nick))`.
+    Row(String),
     /// No way but to keep the rows that have it: the concept needs it.
     Kept,
 }
@@ -1086,6 +1105,11 @@ impl std::fmt::Display for Omitted {
                 f,
                 "`{written}` holds {variable} as if it always had a value, and only an `(option \
                  …)` reads it: write `{marked}`, which ends before it where there is none{or}"
+            ),
+            Way::Row(marked) => write!(
+                f,
+                "`{written}` lists {variable} as if it always had a value, and only an `(option \
+                 …)` reads it: write `{marked}`, which leaves the row out where there is none{or}"
             ),
             Way::Kept => write!(
                 f,
