@@ -6,7 +6,9 @@ use std::iter;
 use dialog_corpus::history::Version;
 use dialog_corpus::{Cardinality, Entity, Fact, Instruction, Relation, Statement, Update, Value};
 use dialog_notation::live::Reader;
-use dialog_notation::{Analyzer, ApplyError, Checked, Declaration, check, stage};
+use dialog_notation::{
+    Analyzer, ApplyError, Checked, Declaration, Did, DocumentReport, check, stage,
+};
 use dialog_repository::{
     Branch, CommitError, MigrateEnv, Migrated, Migration, StoredRule, Transaction, TransactionBatch,
 };
@@ -286,11 +288,12 @@ fn opened(page: &Entity, path: &Value) -> String {
         .collect()
 }
 
-/// The marks of what else than `outcome` the route it is of became, by the run
-/// of a device that had not seen that a person changed it. Of one that was
-/// converted once there is none, whatever its page is called by now.
+/// The marks of what else than `outcome` the thing it is of became, by the run
+/// of a device that had not seen what a person changed on another: a concept is
+/// called otherwise once a changed one has its name.
+/// Of one that was converted once there is none, whatever it is called by now.
 fn outdated<'a>(outcome: &Outcome, marks: &'a BTreeSet<Mark>) -> Vec<&'a Mark> {
-    let (Origin::Route(_), Ok(converted)) = (&outcome.of, &outcome.result) else {
+    let Ok(converted) = &outcome.result else {
         return Vec::new();
     };
     let Some(now) = Mark::converted(&outcome.of, &converted.text) else {
@@ -299,9 +302,10 @@ fn outdated<'a>(outcome: &Outcome, marks: &'a BTreeSet<Mark>) -> Vec<&'a Mark> {
     if !marks.contains(&now) {
         return Vec::new();
     }
-    let others = marks
-        .iter()
-        .filter(|mark| mark.of == now.of && mark.says == now.says && mark.said != now.said);
+    let others = marks.iter().filter(|mark| {
+        (&mark.of, mark.says, mark.part()) == (&now.of, now.says, now.part())
+            && mark.said != now.said
+    });
     others.collect()
 }
 
@@ -311,11 +315,9 @@ fn before(of: &Origin, marks: &BTreeSet<Mark>) -> Option<Mark> {
         return None;
     }
     let now = Mark::on(of, Says::Converted, str::to_string)?;
-    let part = |said: &str| said.rsplit_once(": ").map(|(part, _)| part.to_string());
     let mut marks = marks.iter();
-    let held = marks.find(|mark| {
-        mark.of == now.of && mark.says == now.says && part(&mark.said) == part(&now.said)
-    });
+    let held =
+        marks.find(|mark| (&mark.of, mark.says, mark.part()) == (&now.of, now.says, now.part()));
     held.cloned()
 }
 
@@ -779,7 +781,13 @@ async fn attempt<E: MigrateEnv + Reader>(
             said.extend(Mark::changed(&of, converted));
             if !again {
                 transaction = match Box::pin(stage(transaction, &analyzer, &checked, env)).await {
-                    Ok((transaction, _)) => transaction,
+                    Ok((transaction, did)) => {
+                        let mark = Mark::converted(&of, text);
+                        if let Some(mark) = mark {
+                            said.extend(installed(&did).map(|this| mark.runs(this)));
+                        }
+                        transaction
+                    }
                     Err(error @ (ApplyError::Evaluation(_) | ApplyError::Commit(_))) => {
                         return Err(MigrationError::Stage(error));
                     }
@@ -829,35 +837,20 @@ async fn attempt<E: MigrateEnv + Reader>(
             transaction = transaction.assert(Naming(now.clone()));
         }
     }
-    // A path leads to the page that was chosen last, and to no other.
-    let known: BTreeSet<Mark> = marks.union(&said).cloned().collect();
-    let routes = outcomes.iter().filter(|outcome| !routed(held, &outcome.of));
-    let routes: Vec<&Outcome> = routes.collect();
-    let outdated = routes.iter().flat_map(|of| outdated(of, &known));
-    let outdated: Vec<&Mark> = outdated.collect();
-    // Another route may lead there still.
-    let leads = routes.iter().filter_map(|of| {
-        let converted = of.result.as_ref().ok()?;
-        Mark::converted(&of.of, &converted.text).map(|mark| mark.said)
-    });
-    let leads: BTreeSet<String> = leads.collect();
-    if !outdated.is_empty() {
-        let paths = facts(branch, route::DOMAIN, env).await;
-        for Fact { the, of, is } in paths.map_err(MigrationError::Read)? {
-            let path = opened(&of, &is);
-            if the == relation(route::DOMAIN, route::PATH)
-                && !leads.contains(&path)
-                && outdated.iter().any(|mark| mark.said == path)
-            {
-                let page = of;
-                transaction = transaction.retract(PagePath { page, path: is });
-            }
-        }
-        for mark in outdated {
-            transaction = transaction.retract(mark.clone());
-            said.remove(mark);
-        }
-    }
+    let own = outcomes.iter().filter(|outcome| !routed(held, &outcome.of));
+    let own: Vec<&Outcome> = own.collect();
+    let said_by = (marks, &said);
+    let rest = superseded(
+        branch,
+        transaction,
+        &analyzer,
+        install.libraries,
+        &own,
+        said_by,
+        env,
+    );
+    let (mut transaction, gone) = Box::pin(rest).await?;
+    said.retain(|mark| !gone.contains(mark));
     // What the space holds values of and nothing declares: a part of tonk's
     // library that came by no install, say, and that no install brings again.
     let texts = install.libraries.iter().map(|library| library.text);
@@ -917,6 +910,100 @@ fn routed(held: &Space, of: &Origin) -> bool {
         return false;
     };
     held.routes.get(address).is_some_and(|route| route.library)
+}
+
+/// `transaction` without what else `outcomes` became by the run of a device that
+/// had not seen what a person changed, and the marks of it, which go with it.
+/// The marks are those on `branch` and the ones that this run writes.
+///
+/// A path leads to the page that was chosen last, and to no other. A view draws
+/// as it was changed last, and a concept is declared once.
+async fn superseded<E: MigrateEnv + Reader>(
+    branch: &Branch,
+    mut transaction: Transaction<TransactionBatch>,
+    analyzer: &Analyzer,
+    libraries: &[Library<'_>],
+    outcomes: &[&Outcome],
+    (marks, said): (&BTreeSet<Mark>, &BTreeSet<Mark>),
+    env: &E,
+) -> Result<(Transaction<TransactionBatch>, BTreeSet<Mark>), MigrationError> {
+    let known: BTreeSet<Mark> = marks.union(said).cloned().collect();
+    let outdated = outcomes.iter().flat_map(|of| outdated(of, &known));
+    let outdated: Vec<&Mark> = outdated.collect();
+    // Another route may lead there still.
+    let leads = outcomes.iter().filter_map(|of| {
+        let converted = of.result.as_ref().ok()?;
+        Mark::converted(&of.of, &converted.text).map(|mark| mark.said)
+    });
+    let leads: BTreeSet<String> = leads.collect();
+    if outdated.is_empty() {
+        return Ok((transaction, BTreeSet::new()));
+    }
+    let paths = facts(branch, route::DOMAIN, env).await;
+    for Fact { the, of, is } in paths.map_err(MigrationError::Read)? {
+        let path = opened(&of, &is);
+        if the == relation(route::DOMAIN, route::PATH)
+            && !leads.contains(&path)
+            && outdated.iter().any(|mark| mark.said == path)
+        {
+            let page = of;
+            transaction = transaction.retract(PagePath { page, path: is });
+        }
+    }
+    let ran = |mark: &&Mark| {
+        let of = |of: &&Mark| {
+            let this = mark.said.strip_prefix(&of.said);
+            of.of == mark.of && this.is_some_and(|this| this.starts_with(' '))
+        };
+        mark.says == Says::Runs && outdated.iter().any(of)
+    };
+    let runs = known.iter().filter(|mark| mark.says == Says::Runs);
+    let (ran, stands): (Vec<&Mark>, Vec<&Mark>) = runs.partition(ran);
+    // What something else is made of as well stays, and the library.
+    let mut stands: BTreeSet<String> = stands.into_iter().filter_map(Mark::this).collect();
+    for library in libraries {
+        let checked = Box::pin(check(analyzer, branch, library.text, env)).await?;
+        if refusal(&checked).is_none() {
+            let staged = stage(branch.transaction(), analyzer, &checked, env);
+            let (_, did) = Box::pin(staged).await.map_err(MigrationError::Stage)?;
+            stands.extend(installed(&did).map(ToString::to_string));
+        }
+    }
+    let gone: BTreeSet<String> = ran.iter().filter_map(|mark| mark.this()).collect();
+    for this in gone.difference(&stands) {
+        // One may have been uninstalled since.
+        let text = format!("(uninstall {this})");
+        let checked = Box::pin(check(analyzer, branch, &text, env)).await?;
+        let asked = stage(branch.transaction(), analyzer, &checked, env);
+        if Box::pin(asked).await.is_ok() {
+            let this = vec![this.clone()];
+            let after = uninstalled(branch, transaction, analyzer, this, env);
+            transaction = Box::pin(after).await?;
+        }
+    }
+    // It has the name that it is called by now.
+    let named = known.iter().filter(|mark| {
+        let now = |now: &Mark| now.says == Says::Became && now.of == mark.of;
+        mark.says == Says::Became && !said.contains(*mark) && said.iter().any(now)
+    });
+    let named: Vec<&Mark> = named.collect();
+    let marks = outdated.into_iter().chain(ran).chain(named);
+    let marks: BTreeSet<Mark> = marks.cloned().collect();
+    for mark in &marks {
+        transaction = transaction.retract(mark.clone());
+    }
+    Ok((transaction, marks))
+}
+
+/// The rules and the claims that staging a text installed, or found.
+fn installed(report: &DocumentReport) -> impl Iterator<Item = &Entity> {
+    let did = report.forms.iter().flat_map(|form| &form.did);
+    did.filter_map(|did| match did {
+        Did::Installed(_, rule) => rule.as_ref(),
+        Did::Stored(_, rule) => Some(rule),
+        Did::Claimed(claim) => Some(&claim.this),
+        _ => None,
+    })
 }
 
 /// `transaction` with the rules at `addresses` uninstalled.
@@ -1005,10 +1092,12 @@ enum Says {
     Became,
     /// How old what a run wrote over a person's value is: see [`text`].
     Aged,
+    /// A rule or a claim that a thing is stored as, after which text it became.
+    Runs,
 }
 
 impl Says {
-    const ALL: [Self; 7] = [
+    const ALL: [Self; 8] = [
         Self::Kept,
         Self::Without,
         Self::Converted,
@@ -1016,6 +1105,7 @@ impl Says {
         Self::Named,
         Self::Became,
         Self::Aged,
+        Self::Runs,
     ];
 
     fn name(self) -> &'static str {
@@ -1027,6 +1117,7 @@ impl Says {
             Self::Named => "named",
             Self::Became => "became",
             Self::Aged => "aged",
+            Self::Runs => "runs",
         }
     }
 }
@@ -1043,6 +1134,25 @@ impl Mark {
             says,
             said,
         })
+    }
+
+    /// The part of its entity that it is of, a view's.
+    fn part(&self) -> Option<&str> {
+        self.said.rsplit_once(": ").map(|(part, _)| part)
+    }
+
+    /// That what is converted as `self` says is stored as `this`.
+    fn runs(&self, this: &Entity) -> Self {
+        Self {
+            of: self.of.clone(),
+            says: Says::Runs,
+            said: format!("{} {this}", self.said),
+        }
+    }
+
+    /// The address of what a mark that [`Self::runs`] made is of.
+    fn this(&self) -> Option<String> {
+        self.said.rsplit_once(' ').map(|(_, this)| this.to_string())
     }
 
     /// How old what `fact` was made of is.

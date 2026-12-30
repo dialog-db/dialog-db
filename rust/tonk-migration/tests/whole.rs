@@ -45,6 +45,12 @@ const OWN: &[u8] = include_bytes!("stores/own.json.zst");
 /// The branch of `OWN` as it was before a person wrote in the first notebook.
 const SEEDED: &str = "restore-3-6bfb9f58cb72d789";
 
+/// The space `stores/late.sh` makes: a concept and a view that a person changed.
+const LATE: &[u8] = include_bytes!("stores/late.json.zst");
+
+/// The branch of `LATE` as it was before the change.
+const UNCHANGED: &str = "restore-2-5ab9ec5c05609193";
+
 /// The first notebook as tonk's new library seeds it.
 const NOTEBOOK: &str = r##"
     (concept :notebook/title :the xyz.tonk.notebook/title :as text)
@@ -2120,5 +2126,56 @@ async fn it_sees_what_comes_after_it_was_asked() -> Result<()> {
     batch.publish().perform(&garden.session).await?;
     main.refresh(&garden.session).await?;
     assert_eq!(garden.asks(&main).await?, Standing::Late);
+    Ok(())
+}
+
+/// One device moves the space while another, still on 0.5, gives a concept a
+/// field and draws a view otherwise. The concept is declared once and reads
+/// with its field, and the view draws once, as it was changed.
+#[tokio::test]
+async fn it_reads_a_definition_that_was_changed_on_another_device() -> Result<()> {
+    let mut more = LIBRARY.to_vec();
+    more.resize(14, "(concept :app/more :the app.example/more :as text)");
+    for (both, other) in [(false, false), (true, false), (true, true)] {
+        let garden = Garden::of(LATE).await?;
+        let first = garden.branch(UNCHANGED).await?;
+        let main = garden.branch("main").await?;
+        garden.migrate(&first, &more).await?.context("a report")?;
+        if both {
+            garden.migrate(&main, LIBRARY).await?.context("a report")?;
+        }
+        let (one, two) = match other {
+            true => (&main, &first),
+            false => (&first, &main),
+        };
+        garden.pull(one, two).await?;
+        garden.migrate(one, LIBRARY).await?;
+        garden.pull(two, one).await?;
+        garden.migrate(two, LIBRARY).await?;
+        garden.pull(one, two).await?;
+        for device in [&first, &main] {
+            let case = format!("{both} {other} {}", device.name());
+            let plants = garden.says(device, "(select (?p :late/plant ?is))").await?;
+            assert!(
+                plants.len() == 1 && plants[0].contains(":size \"big\""),
+                "{case} {plants:?}"
+            );
+            // The rule that reads the concept of before answers still.
+            let tall = garden.says(device, "(select (?p :late/tall ?is))").await?;
+            assert!(
+                tall.len() == 1 && tall[0].contains("Rose"),
+                "{case} {tall:?}"
+            );
+            let views = "(select (?r :syntax `(view/html (_ :pot-view/ui _) ... _)))";
+            let drawn = garden.says(device, views).await?;
+            assert!(
+                drawn.len() == 1 && drawn[0].contains("second"),
+                "{case} {drawn:?}"
+            );
+            assert!(!needed(device, &garden.session).await?, "{case}");
+        }
+        let again = garden.migrate(&first, LIBRARY).await?;
+        assert!(again.is_none(), "{both} {other}");
+    }
     Ok(())
 }

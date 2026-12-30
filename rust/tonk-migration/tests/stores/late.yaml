@@ -1,0 +1,28 @@
+concept!: &plant
+  with:
+    name: { description: "n", the: xyz.late.plant/name, as: text }
+---
+concept!: &pot
+  with:
+    label: { description: "n", the: xyz.late.pot/label, as: text }
+---
+concept!: &tall
+  with:
+    label: { description: "n", the: xyz.late.tall/label, as: text }
+---
+view!:
+  this: pot
+  show:
+    ui: |
+      <p class="first">{label}</p>
+---
+rule!:
+  description: tall ones
+  assert: tall
+  when:
+    - assert: plant
+      where: { this: ?this, name: ?label }
+---
+plant!: { this: id:plant/1, name: "Rose" }
+---
+pot!: { this: id:pot/1, label: "Clay" }

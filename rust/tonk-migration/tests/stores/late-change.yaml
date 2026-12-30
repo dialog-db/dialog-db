@@ -1,0 +1,12 @@
+concept!: &plant
+  with:
+    name: { description: "n", the: xyz.late.plant/name, as: text }
+    size: { description: "s", the: xyz.late.plant/size, as: text }
+---
+view!:
+  this: pot
+  show:
+    ui: |
+      <p class="second">{label}</p>
+---
+plant!: { this: id:plant/1, name: "Rose", size: "big" }
