@@ -412,8 +412,10 @@ async fn it_answers_a_page_of_many_lists_in_the_trips_of_the_slowest() -> Result
 
 /// Whichever GET a link drops, once, no select fails of it: those that wait
 /// for its block are read again, and only that block is asked for twice.
-/// `requests` can count one more: a read that fails drops the GET it has in
-/// flight beside, which is issued and brings nothing.
+/// `requests` can count one more for each read of a view: one that fails drops
+/// the GET it has in flight beside, which is issued and brings nothing. A view
+/// asks for its rules beside what is stored, and all of them wait for the block
+/// their rules are listed in.
 #[tokio::test(start_paused = true)]
 async fn it_answers_every_select_where_one_request_is_dropped() -> Result<()> {
     let _alone = simulation::counting().await;
@@ -434,11 +436,15 @@ async fn it_answers_every_select_where_one_request_is_dropped() -> Result<()> {
                     cost.answered,
                     whole.answered + 1
                 );
+                let dropped = match kind {
+                    Kind::Plain => 1,
+                    _ => selects as u64,
+                };
                 assert!(
-                    cost.requests <= whole.requests + 2,
+                    cost.requests <= whole.requests + 1 + dropped,
                     "{} requests, not {}: {said}",
                     cost.requests,
-                    whole.requests + 2
+                    whole.requests + 1 + dropped
                 );
             }
             assert_eq!(whole.failed, 0, "{kind:?}, {layers} layers");

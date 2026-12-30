@@ -1106,17 +1106,10 @@ impl ConceptQuery {
             };
             // Its rules are the same whatever the first row is.
             let rules = || Provider::<SelectRules>::execute(env, query.predicate.clone());
-            let (first, mut asked) = asking(selection.next(), rules).await;
+            let (first, asked) = asking(selection.next(), rules).await;
             let Some(first) = first else {
                 return;
             };
-            // The read may be made again where it failed: what it asked for is
-            // waited for, and not asked for twice.
-            if first.is_err()
-                && let Some(asked) = &mut asked
-            {
-                asked.as_mut().await;
-            }
             let first = first?;
             // The rules may be a round trip away, and what is stored is read
             // whichever they are: it is set out on meanwhile.
@@ -1130,12 +1123,7 @@ impl ConceptQuery {
                 rules().await
             };
             let stored = || query.stored(&first, ranges.as_deref(), narrowing.as_deref(), env);
-            let (rules, mut under_way) = setting_out(rules, stored).await;
-            if rules.is_err()
-                && let Some(read) = &mut under_way
-            {
-                let _ = read.next().await;
-            }
+            let (rules, under_way) = setting_out(rules, stored).await;
             let mut rules = rules?;
             let Some(query) = app.as_ref() else {
                 return;
