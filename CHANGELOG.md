@@ -2875,8 +2875,9 @@ What this changes for you:
 - A file goes in beside what the branch holds and takes nothing out, as one
   imported by itself does. A person's title and the file's are then both stored,
   and a read of one gives the file's, as the newer.
-- An attribute the branch holds revoked stays revoked, though the file declares
-  it. A `declare` or `revoke` after the file, in one transaction, wins over it.
+- A revocation the branch holds stays stored, but where the file declares the
+  attribute it is in force again, and effects fired on it run. A file imported
+  by itself does the same. A `declare` or `revoke` after the file, in one transaction, wins over it.
 - A file made by another revision of Dialog-DB goes in quietly. Make it with the
   revision you ship, and compare it with what the text gives in a test.
 

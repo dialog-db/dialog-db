@@ -762,8 +762,9 @@ impl<L: Line> Transaction<L> {
     /// of the text it was made from would only where the branch holds nothing
     /// that the file speaks of. Where a person has set a title and the file has
     /// another, both are stored and a read of one title gives the newer, the
-    /// file's; an attribute they revoked and the file declares is both. Nothing
-    /// tells the caller, who has to know what the branch holds.
+    /// file's. An attribute they revoked and the file declares is both, and so in
+    /// force again: effects fired on it run. Nothing tells the caller, who has to
+    /// know what the branch holds.
     ///
     /// **A file made by another revision of Dialog-DB goes in quietly.** Its
     /// rules may have another name or body than the same text gives here, and
