@@ -314,6 +314,26 @@ What this changes for you:
 
 Why: what a sync uploads should follow what changed, not how large the space is.
 
+### The first save into a shared layer takes a round trip less on some spaces
+
+[#2474](https://github.com/dialog-db/dialog-db/pull/2474), for [#2416](https://github.com/dialog-db/dialog-db/issues/2416).
+
+A commit writes the facts it derives itself after the application's, in the same
+batch. For those it looked up what its own version had recorded already, in the
+stored tree too, which cannot hold anything of a new version. On half of the
+spaces measured that was a round trip of its own. It now looks in the batch
+alone.
+
+What this changes for you:
+
+- The first save after opening a space of 2,000 notes over a shared layer took 5
+  or 6 trips, by how the space's keys fell, and takes 5. The first after a pull
+  took 1 or 2, and takes 1.
+- `Stamp` has a new variant, `Continue`, for further writes of a batch that opened
+  under a version of its own. `Stamp::Amend` is as it was.
+
+Why: no everyday step should take more round trips than in 0.5.1.
+
 ### A command invoked again after another one is the one that holds
 
 [#2382](https://github.com/dialog-db/dialog-db/pull/2382), for [#1278](https://github.com/dialog-db/dialog-db/issues/1278).
