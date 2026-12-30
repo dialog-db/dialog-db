@@ -493,7 +493,7 @@ impl Staged {
     }
 
     /// Whether the rules written are ones the line holds already, rewritten
-    /// by [`Branch::upgrade_rules`](crate::Branch::upgrade_rules): what they
+    /// by [`Branch::migrate`](crate::Branch::migrate): what they
     /// amount to together was there before the commit, which is not judged
     /// for it.
     pub(crate) fn restates(&self) -> bool {
@@ -642,7 +642,7 @@ pub(crate) fn squash(cell: Vec<Change>, held: &dyn Fn(&Value) -> bool) -> Vec<Ch
     for change in cell {
         let last = out
             .iter()
-            .rposition(|prior| prior.value() == change.value());
+            .rposition(|prior| prior.value().same_number(change.value()));
         match (&change, last.map(|at| &out[at])) {
             (Change::Assert(_, cardinality), Some(Change::Assert(_, prior)))
                 if cardinality == prior => {}
@@ -651,7 +651,7 @@ pub(crate) fn squash(cell: Vec<Change>, held: &dyn Fn(&Value) -> bool) -> Vec<Ch
                 out.remove(last.expect("a prior write"));
                 let before = out
                     .iter()
-                    .rposition(|prior| prior.value() == change.value());
+                    .rposition(|prior| prior.value().same_number(change.value()));
                 let retracted = matches!(before.map(|at| &out[at]), Some(Change::Retract(_)));
                 if !retracted && held(value) {
                     out.push(change);

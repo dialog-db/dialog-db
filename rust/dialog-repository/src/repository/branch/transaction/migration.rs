@@ -7,7 +7,7 @@
 //! not this release's encoding of the same rules.
 //!
 //! A rule the previous release stored sits under the hash of its bytes
-//! and is inert here until [`Branch::upgrade_rules`] re-installs it
+//! and is inert here until [`Branch::migrate`] re-installs it
 //! under its identity. Every attribute and concept identity changed
 //! too; the upgrade moves the transient markers keyed by the old ones,
 //! and [`dialog_query::migration`] reproduces the old identities for
@@ -122,7 +122,7 @@ async fn install(
 
 /// Run the rule upgrade, then reopen the branch at its new head.
 async fn upgrade(branch: &Branch, operator: &Operator) -> Result<crate::RulesUpgraded> {
-    let upgraded = branch.upgrade_rules().perform(operator).await?;
+    let upgraded = branch.migrate().perform(operator).await?.rules;
     branch.refresh(operator).await?;
     Ok(upgraded)
 }

@@ -200,7 +200,7 @@ async fn it_narrows_a_read_of_any_to_the_field_it_is_sent_into() -> Result<()> {
 async fn it_narrows_a_read_of_any_to_the_head_it_concludes() -> Result<()> {
     for (rule, read, expected) in [
         (
-            "(induce {:when   #{(?p :got/v ?v)}
+            "(induce {:when   #{(?p :got/v ?v) (unless (?p :board/txt _))}
                       :assert #{(?p :board/txt ?v)}})",
             "(select (?p :board/txt ?v))",
             vec![r#"(x:1 :board/txt "hello")"#],
@@ -216,7 +216,7 @@ async fn it_narrows_a_read_of_any_to_the_head_it_concludes() -> Result<()> {
             vec!["(x:2 :board/num 5)", "(x:4 :board/num 2)"],
         ),
         (
-            "(induce {:when   #{(?p :got/v ?v)}
+            "(induce {:when   #{(?p :got/v ?v) (unless (?p :board/flt _))}
                       :assert #{(?p :board/flt ?v)}})",
             "(select (?p :board/flt ?v))",
             vec![
@@ -303,7 +303,8 @@ async fn it_narrows_a_read_of_any_through_every_renaming() -> Result<()> {
         (
             "(induce {:when   #{(?p :got/v ?v)
                                 (?v = ?u)
-                                (?w = ?u)}
+                                (?w = ?u)
+                                (unless (?p :board/txt _))}
                       :assert #{(?p :board/txt ?w)}})",
             "(select (?p :board/txt ?v))",
             vec![r#"(x:1 :board/txt "hello")"#],
@@ -537,7 +538,9 @@ async fn it_judges_a_fallback_only_where_the_source_is_missing() -> Result<()> {
             let body = format!("{read} {coalesce}");
             for rule in [
                 format!("(deduce {{:when #{{{body}}} :assert #{{{write}}}}})"),
-                format!("(induce {{:when #{{{body}}} :assert #{{{write}}}}})"),
+                format!(
+                    "(induce {{:when #{{{body} (unless (?x :out/t* _))}} :assert #{{{write}}}}})"
+                ),
                 format!(
                     "(rule (_ :do/copy! {{:on ?x}}) @name :demo.do/run {body} (assert {write}))"
                 ),
@@ -617,9 +620,11 @@ async fn it_reads_a_number_a_fallback_gives_as_one_read_alone() -> Result<()> {
                    (assert (x:3 :any/one* 2.5)) (assert (x:4 :any/one* "t"))
                    (assert (x:5 :any/one* :kw)) (assert (x:6 :any/one* {{:a 1}}))
                    (assert (x:7 :any/one* 0.1))
-                   (induce {{:when #{{(?x :any/one* ?f)}} :assert #{{(?x :out/a* ?f)}}}})
+                   (induce {{:when #{{(?x :any/one* ?f) (unless (?x :out/a* _))}}
+                            :assert #{{(?x :out/a* ?f)}}}})
                    (induce {{:when #{{(?x :any/one* ?f) (?x :no/o (option ?u))
-                                    ({{:source ?u :fallback ?f}} coalesce ?a)}}
+                                    ({{:source ?u :fallback ?f}} coalesce ?a)
+                                    (unless (?x :out/b* _))}}
                             :assert #{{(?x :out/b* ?a)}}}})"#
             ))
             .await?;
@@ -870,9 +875,10 @@ async fn it_leaves_a_rule_stored_before_beside_the_one_written_again() -> Result
             if upgrade {
                 let upgraded = notebook
                     .branch
-                    .upgrade_rules()
+                    .migrate()
                     .perform(&notebook.operator)
-                    .await?;
+                    .await?
+                    .rules;
                 assert!(upgraded.reinstalled.is_empty(), "{upgraded:?}");
             }
             if retract {

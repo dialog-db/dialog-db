@@ -405,7 +405,7 @@ variable again (`optional_bound_again`), and an inductive rule binding it
 once (`optional_bound_once_induced`). `main-853c04c-optional.json` is
 what `main` at `853c04c`, after #893 and before the optional-field fix,
 stores for the first and the third: a body that blanks the variable.
-`../optional_field_tests.rs` replays both through `Branch::upgrade_rules`.
+`../optional_field_tests.rs` replays both through `Branch::migrate`.
 
 Each was produced by a test added to `rust/dialog-query/src` of a
 checkout of that revision, with `facts` and `value` as above (an
@@ -473,7 +473,7 @@ the comparisons and equalities `main` reads untyped, and a
 `boolean/not`. Each record holds the body `main` stored, the entity it
 stored it under, and the rows (each value's `Debug`, sorted) the rule
 derived on `main` from the values `../../rule_type_corpus_tests.rs`
-lists. Each record also has a `class`: what `Branch::upgrade_rules` on this
+lists. Each record also has a `class`: what `Branch::migrate` on this
 release does with it (`moved` under its identity, `kept` where it is,
 or `undecodable`). The conclusion entity is the same for every rule, as
 are its indexes (`dialog.rule/derives` `on:demo.t/kept`,
@@ -496,24 +496,140 @@ operator, plus the rules a review found failing the upgrade
 of each kind (`int <= inf`, `float < inf`, `uint? <= inf`, which move,
 and `float >= inf`, `float > inf`, which do not), 111 in all.
 
-## `v0.5.0-replica.json.zst`
+# Replicas `v0.5.0` wrote
 
-A replica on disk, every file of its directory by its path, in hex, as
-JSON, zstd-compressed. An unmodified `v0.5.0` (`875cc7f15`) wrote it, through
-the filesystem provider: a peer kept at `Location` `peer` of the directory,
-its keys in a `CredentialStore` there, and its space `replica`, whose branch
-`main` took these commits, each published on its own:
+`v0.5.0-devices.json.zst`, `v0.5.0-layered.json.zst`, `v0.5.0-counted.json.zst`
+and `v0.5.0-crossed.json.zst` are each a replica on disk: every file of its directory by its path, in hex, as JSON,
+zstd-compressed. An unmodified `v0.5.0` (`875cc7f15`) wrote them, through the
+filesystem provider: a peer kept at `Location` `peer` of the directory, its
+keys in a `CredentialStore` there, and its space `replica`. They hold what no
+fact on a branch does: the cell in which 0.5.0 kept how far its rules had run.
+`../../migrate_once_tests.rs` migrates them.
 
-1. install `labels` (`out/label` from `user/name`), `forgets` (withdraws
-   `user/nick` of whoever has a name), `alias` (derives `user/alias` from
-   `user/name`) and `echoes` (`out/echo` from `user/alias`);
-2. `user:ann` is named `Ann`, with a nick, which `forgets` withdraws;
-3. install `later` (`out/later` from `user/name`);
-4. `user:bob` is named `Bob`;
-5. a person writes `user:ann`'s label `Edited`, later `Kept` and echo `Mine`.
+The rules in them, each over text:
 
-It holds what no fact on a branch does: the cell in which 0.5.0 kept how far
-its rules had run. `../../upgrade_firing_tests.rs` upgrades it.
+| name | what it says |
+|---|---|
+| `labels` | asserts `app.out/label` from `app.user/name` |
+| `later` | asserts `app.out/later` from `app.user/name` |
+| `noted` | asserts `app.out/noted` from `app.user/name` |
+| `titled` | asserts `app.out/label` from `app.user/title` |
+| `forgets` | withdraws `app.user/nick` of whoever has a name |
+| `alias` | derives `app.user/alias` from `app.user/name` |
+| `echoes` | asserts `app.out/echo` from `app.user/alias` |
+| `sees-names` | derives `app.see/name` from `app.user/name` |
+| `tags`, `tag` | assert `app.out/tag` and `app.out/last` from `app.user/tag`, read and written as many values and as one |
+| `sees-tags`, `sees-tag` | derive `app.see/tag` and `app.see/last` from it, the same two ways |
+
+## `v0.5.0-devices.json.zst`
+
+One branch for each device of a space. Each step is a commit or a pull.
+
+1. `main` writes a note. `third` and `fourth` pull it, and nothing after it
+   from `main`.
+2. `main` installs `labels`, `later`, `forgets`, `alias` and `echoes`, and
+   names `user:ann` `Ann`. `other` pulls it and writes a note.
+3. On `main` a person writes `user:ann`'s label `Edited`, later `Kept`, echo
+   `Mine` and a nick, and a view of their own, `id:view`, that names the
+   concept `alias` concludes.
+4. `other` pulls that and writes another note.
+5. `third` names `user:bob` `Bob`, with a nick, and `main` pulls it. No rule of
+   `main` ran over it.
+6. `late` pulls `main`, names `user:dan` `Dan`, drops `labels` and installs
+   `titled`, `noted` and `sees-names`.
+7. `fourth` names `user:eve` `Eve`, and `late` pulls it. No rule of `late` ran
+   over it.
+
+## `v0.5.0-layered.json.zst`
+
+1. `main` names `user:ann` `Ann`.
+2. The layer `memory:notes`, which `main` points at, takes `alias` and
+   `labels`.
+3. The stack of the two names `user:bob` `Bob`.
+4. `main` installs `later`.
+
+## `v0.5.0-counted.json.zst`
+
+1. `main` and `apart` each name `user:ann`, unknown to each other, `Ann` and
+   `Anna`, and `apart` names `user:bob` `Bob`. `main` pulls `apart`.
+2. `main` installs `tags`, `tag`, `sees-tags`, `sees-tag` and `sees-names`.
+3. It tags `user:ann` `red` and `blue` and `user:bob` `green`, and in a second
+   commit `user:ann` `amber`, all as one of many values.
+4. `apart` tags `user:bob` `gold`, and `main` pulls it. No rule of `main` ran
+   over it.
+
+## `v0.5.0-crossed.json.zst`
+
+1. `main` installs `alias` and names `user:ann` `Ann`. `other` pulls it and
+   writes three notes.
+2. On `main` a person writes a view of their own, `id:view`, that names the
+   concept `alias` concludes. On `other`, which has not seen it, another writes
+   the text `mine` in the same cell, at a later edition.
+3. `main` pulls `other`. It holds both, and a read of one value gives `mine`.
+
+`../../migrate_once_tests/passed_on.rs` migrates it.
+
+## `v0.5.0-returned.json.zst`
+
+The one store that `v0.5.0` wrote, this release migrated, and `v0.5.0` opened and
+wrote again. All on `main`:
+
+1. 0.5.0 writes a note, installs `labels` and `alias`, and names `user:ann`
+   `Ann`.
+2. This release, as #2156 leaves it, migrates the branch, installs `later`,
+   and writes `app.kept/list` `["a", "b"]` and `app.kept/map` `{"k": "v"}` of
+   `id:one`.
+3. 0.5.0 installs `noted`, which fires for Ann, and names `user:bob` `Bob`.
+
+## `tonk-v0.6.17-v0.9.5.json.zst` and `tonk-v0.7.0-v0.9.5.json.zst`
+
+Two spaces an application wrote with one release and went on with in the next:
+tonk v0.6.17 or v0.7.0, and then v0.9.5, which holds dialog `v0.5.0`. No later
+release opened them. Each is a device's home directory of which the space, the
+peer's own space and the peer's key are kept, under the paths the stores above
+have; no content is changed. The names and items were made up for this and the
+keys were made for it alone.
+
+1. The first release writes the concepts, the rules `big-item` (derived, of an
+   item over ten) and `rename`, and the items Alpha, Beta and Gamma.
+2. The rule that an item starts "open" is installed, and a person sets Alpha to
+   "done": both by v0.6.17 in the first store, and by v0.9.5 in the second.
+3. v0.9.5 writes the item Delta.
+
+In the first store v0.9.5's own upgrade has put Alpha back to "open".
+`../../migrate_once_tests/chained.rs` migrates them.
+
+## `tonk-v0.6.17.json.zst`
+
+A space tonk v0.6.17 wrote and no later release opened, in the format above. Its
+27 rules, 24 of the application's library and 3 a person wrote, have a body with
+no `format` key and types named `Text` and `Entity`. v0.9.5 installed each anew
+at its first read. The names and items were made up for this. The space's key
+was not kept: the one here, and the peer beside it, are those of
+`tonk-v0.6.17-v0.9.5.json.zst`.
+
+It holds the items Alpha (4, red), Beta (12.5, blue) and Gamma (40, blue), and
+the rules `big-item` (derived, of an item over ten), `loud` (derived, of an item
+that is not big) and `rename` (an effect on a command). The same file of tests
+migrates it.
+
+## `v0.5.0-shared-20.json.zst` and `v0.5.0-shared-1000.json.zst`
+
+The directory a space is shared in, as `v0.5.0` pushed to it
+through its filesystem remote. The key of the space is the Ed25519 key of 32
+bytes `7`. One device wrote it:
+
+1. It holds `app.in/r0` `zero`, `app.in/r1` `one` and `plain/note` `first`, of
+   `id:one`.
+2. It installs a library of 20 rules, or of 1000, in one commit. The rule `n`
+   takes `app.in/r<n>` to `app.out/r<n>`: an even one derives it, an odd one
+   asserts it.
+3. It writes `app.out/r1` `Edited`, and pushes.
+
+The files under `site/` are that directory. The fixture of 20 rules holds beside
+it, by their own paths, the files of the device that wrote it.
+
+`../../migrate_once_tests/joined.rs` joins it and migrates it.
 
 # Fixtures of rules over a sized float
 

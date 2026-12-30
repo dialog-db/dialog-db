@@ -1,4 +1,4 @@
-//! `Branch::upgrade_rules` carries the rules and effects 0.5.0 stored over a
+//! `Branch::migrate` carries the rules and effects 0.5.0 stored over a
 //! whole keyed collection (#2453). Before, one that held several values to
 //! an entry was left as no rule, and what it derived was gone. Each branch is
 //! compared with one where the same rules were written by this release.
@@ -173,7 +173,7 @@ async fn upgrade<S: PeerSpace>(
     session: &Peer<S, Session>,
 ) -> Result<RulesUpgraded> {
     branch.refresh(session).await?;
-    let upgraded = branch.upgrade_rules().perform(session).await?;
+    let upgraded = branch.migrate().perform(session).await?.rules;
     branch.refresh(session).await?;
     Ok(upgraded)
 }

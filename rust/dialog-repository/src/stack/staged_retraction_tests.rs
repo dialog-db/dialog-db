@@ -220,7 +220,7 @@ async fn stored<S: PeerSpace>(
 }
 
 /// A rule copying the `doc/title` `session:a` holds into `doc/copy` in
-/// the primary.
+/// the primary where it is not there.
 fn copy_rule() -> Result<InductiveRule> {
     Ok(serde_json::from_value(json!({
         "assert!": { "with": { "copy": {
@@ -233,6 +233,13 @@ fn copy_rule() -> Result<InductiveRule> {
             "where": {
                 "this": { "?": { "name": "this" } },
                 "title": { "?": { "name": "copy" } }
+            }
+        }],
+        "unless": [{
+            "assert": { "with": { "copy": { "the": "doc/copy", "as": "text:" } } },
+            "where": {
+                "this": { "?": { "name": "this" } },
+                "copy": { "?": { "name": "copy" } }
             }
         }]
     }))?)

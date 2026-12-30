@@ -184,9 +184,10 @@ async fn it_leaves_a_rule_stored_unguarded_until_it_is_retracted() -> Result<()>
         if upgrade {
             let upgraded = notebook
                 .branch
-                .upgrade_rules()
+                .migrate()
                 .perform(&notebook.operator)
-                .await?;
+                .await?
+                .rules;
             assert!(upgraded.reinstalled.is_empty(), "{upgraded:?}");
         }
         notebook.reopen(&[sources])?;

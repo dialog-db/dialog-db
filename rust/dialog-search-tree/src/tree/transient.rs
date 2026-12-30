@@ -2720,7 +2720,7 @@ where
 /// the new rank is lower. (Punched levels form the range `1..=rank - 2`, so
 /// a drop from any rank of 3 or more removes cuts; a rise only adds them,
 /// which the local regroup realizes as a split without neighbor content.)
-fn seam_cut_dissolves<D>(
+pub(crate) fn seam_cut_dissolves<D>(
     old_separator: Hashed<'_>,
     new_separator: Hashed<'_>,
     manifest: &Manifest,

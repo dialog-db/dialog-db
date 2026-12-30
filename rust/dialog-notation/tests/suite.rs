@@ -220,6 +220,8 @@ mod handlers;
 mod head_constants;
 #[path = "head_fold_names.rs"]
 mod head_fold_names;
+#[path = "induce_kept_edits.rs"]
+mod induce_kept_edits;
 #[path = "inert_rule.rs"]
 mod inert_rule;
 #[path = "inferred.rs"]
@@ -360,6 +362,8 @@ mod numbers;
 mod numbers_as_written;
 #[path = "older_reports.rs"]
 mod older_reports;
+#[path = "older_store.rs"]
+mod older_store;
 #[path = "one_answer.rs"]
 mod one_answer;
 #[path = "one_identity.rs"]

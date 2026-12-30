@@ -263,6 +263,12 @@ impl<'a> View<'a> {
         }
     }
 
+    /// Whether the heads minted on this view await no migration
+    /// ([`Snapshot::migrates`]).
+    pub(crate) fn migrates(&self) -> bool {
+        matches!(self.live, Live::Snapshot(snapshot) if snapshot.migrates())
+    }
+
     /// The session overlay of this view's line, read live (see
     /// [`Live::overlay`]).
     pub(crate) fn overlay(&self) -> &'a Ephemeral {

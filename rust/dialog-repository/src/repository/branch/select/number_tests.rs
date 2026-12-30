@@ -1619,7 +1619,7 @@ async fn it_migrates_a_branch_holding_every_edge_number_losslessly() -> Result<(
 
     let migrated = branch.migrate().perform(&operator).await?;
     branch.refresh(&operator).await?;
-    assert!(migrated.storage.is_some(), "the storage is rewritten");
+    assert!(migrated.revision.is_some(), "the storage is rewritten");
     assert!(!branch.needs_migration(&operator).await?);
     assert_eq!(branch.storage_encoding(&operator).await?, Some(NUMBER_BAND));
     assert_eq!(
@@ -1631,7 +1631,7 @@ async fn it_migrates_a_branch_holding_every_edge_number_losslessly() -> Result<(
 
     let again = branch.migrate().perform(&operator).await?;
     assert!(
-        again.storage.is_none(),
+        again.revision.is_none(),
         "a second run finds nothing: {again:?}"
     );
 
@@ -1769,7 +1769,7 @@ async fn it_pulls_a_numeric_heavy_upstream_an_earlier_release_wrote() -> Result<
 
     let migrated = feature.migrate().perform(&operator).await?;
     feature.refresh(&operator).await?;
-    assert!(migrated.storage.is_some());
+    assert!(migrated.revision.is_some());
     assert_eq!(
         feature.storage_encoding(&operator).await?,
         Some(NUMBER_BAND)

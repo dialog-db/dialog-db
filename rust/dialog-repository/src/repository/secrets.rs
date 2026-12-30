@@ -10,8 +10,8 @@
 //! key.
 //!
 //! A principal whose key is held, such as a space, is recorded two ways.
-//! Its [`SecretPrincipal`] row names the one holder the account-level
-//! operations act on: handing an account over or rotating it moves the row
+//! Its [`SecretPrincipal`] row names the one holder the persona-level
+//! operations act on: handing a persona over or rotating it moves the row
 //! of every principal held for it. Every other holder the principal is
 //! shared with keeps a copy of its key, a [`SealedKey`] recorded by
 //! [`grant`] and read by [`keys_of`], as a vault's members do; a peer's
@@ -510,6 +510,66 @@ pub async fn replace_root<Env: RegistryEnv>(
     }
     .assert(&mut changes);
     Ok(apply(state, changes, env).await?)
+}
+
+/// The name the top-level vault of the persona a peer acts for is recorded
+/// by.
+pub const PERSONA: &str = "persona";
+
+/// The name releases before 0.6 recorded that vault by. Nothing acts for a
+/// vault of this name: [`rename_root`] moves it to [`PERSONA`].
+pub const LEGACY_PERSONA: &str = "account";
+
+/// Record the top-level vaults `state` holds as `from` under the name `to`
+/// instead. Their DIDs, and so what they were delegated and what is sealed
+/// to them, stay as they are.
+///
+/// Writes nothing where no vault is recorded as `from`, so doing it again
+/// is harmless, and nothing where one is recorded as `to` already: two
+/// vaults would then compete for the name.
+pub async fn rename_root<Env: RegistryEnv>(
+    state: &Branch,
+    from: &str,
+    to: &str,
+    env: &Env,
+) -> Result<(), SecretError> {
+    let mut changes = Changes::new();
+    renamed_root(state, from, to, &mut changes, env).await?;
+    Ok(apply(state, changes, env).await?)
+}
+
+/// What [`rename_root`] writes, added to `changes` for a caller that
+/// commits it with more.
+pub(crate) async fn renamed_root<Env: RegistryEnv>(
+    state: &Branch,
+    from: &str,
+    to: &str,
+    changes: &mut Changes,
+    env: &Env,
+) -> Result<(), SecretError> {
+    if root(state, to, env).await?.is_some() {
+        return Ok(());
+    }
+    let rows: Vec<RootVault> = Box::pin(
+        state
+            .query()
+            .select(Query::<RootVault> {
+                this: Term::var("this"),
+                name: from.to_string().into(),
+            })
+            .perform(env)
+            .try_vec(),
+    )
+    .await?;
+    for row in rows {
+        let renamed = RootVault {
+            this: row.this.clone(),
+            name: vault::Name(to.to_string()),
+        };
+        row.retract(changes);
+        renamed.assert(changes);
+    }
+    Ok(())
 }
 
 /// The members of `vault`: every principal a copy of its key is sealed to.

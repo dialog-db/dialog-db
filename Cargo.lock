@@ -1709,6 +1709,7 @@ dependencies = [
  "futures-util",
  "ipld-core",
  "merkle-reference",
+ "ruzstd",
  "serde",
  "serde_ipld_dagcbor",
  "serde_json",

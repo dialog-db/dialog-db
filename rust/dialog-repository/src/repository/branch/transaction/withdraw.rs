@@ -8,7 +8,7 @@
 //! entity or under the one its identity was then: a rule naming a layer,
 //! or typing a variable, has another identity now than it had. Left
 //! behind, such a body is what
-//! [`Branch::upgrade_rules`](crate::Branch::upgrade_rules) reads and
+//! [`Branch::migrate`](crate::Branch::migrate) reads and
 //! installs again, so a rule a user retracted would come back.
 //!
 //! What a commit promises, once every write is in, its rules' firings
@@ -34,7 +34,7 @@
 //! in a layer under one entity, and retracting one of them there took the
 //! index they shared. A peer can write one under any entity. It stays, and
 //! finding it would mean reading every body stored on each commit that
-//! retracts a rule. `upgrade_rules` reads every body, and withdraws it where
+//! retracts a rule. A migration reads every body, and withdraws it where
 //! the rule was uninstalled, which its own body says. Where the rule was
 //! retracted nothing says so, and it installs the rule again from it: that is
 //! a known limit. A body that reads as another rule is
@@ -51,7 +51,7 @@
 //! and a body left beside it is inert, as nothing upgrades a layer.
 //!
 //! An uninstall takes a rule's index facts and leaves its body
-//! ([`uninstalled_rules`]). A body that `upgrade_rules` would install again is
+//! ([`uninstalled_rules`]). A body that a migration would install again is
 //! withdrawn with them: one stored for the rule under another entity, one in an
 //! earlier format, and one that is not of the entity uninstalled. The body of
 //! another rule goes from the entity uninstalled alone: that rule's own entity
@@ -144,7 +144,7 @@ fn belongs(change: &Change, entity: &Entity) -> bool {
 
 /// Withdraw, beside what `changes` takes from each of `entities`
 /// (see [`uninstalled_rules`]) that is left with no fact a rule is installed
-/// by ([`INDEXING`]), every body `upgrade_rules` would install a rule of again:
+/// by ([`INDEXING`]), every body a migration would install a rule of again:
 /// one under the entity that is not the rule's own as this release writes it,
 /// and one stored for the entity's rule elsewhere. Answers the entities left
 /// with none, for [`settle_retracted_rules`].
@@ -638,7 +638,7 @@ async fn settle_at(
     let mut written: Vec<((Relation, Value), bool)> = Vec::new();
     // A fact under `dialog.rule/` that is no rule's storage, a peer's
     // `dialog.rule/x`, is no index of a rule: a commit does not withdraw
-    // it. What retires the entity whole, `Branch::upgrade_rules`,
+    // it. What retires the entity whole, `Branch::migrate`,
     // withdraws it as machinery.
     let index = |the: &Relation| is_rule_storage(the.as_str());
     for (of, the, change) in changes.iter() {

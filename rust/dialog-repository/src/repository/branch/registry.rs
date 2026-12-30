@@ -350,7 +350,7 @@ const MOVED_HEAD_RETRIES: usize = 4;
 /// own upgrade writes here when it opens: without this, an open of a
 /// repository an earlier release left fails on every attempt. A registry
 /// holds facts only, so the storage rewrite is the whole move: it has no
-/// rules for [`Branch::upgrade_rules`] to re-install.
+/// rules for [`Branch::migrate`] to re-install.
 pub(crate) async fn apply<Env: RegistryEnv>(
     registry: &Branch,
     changes: Changes,

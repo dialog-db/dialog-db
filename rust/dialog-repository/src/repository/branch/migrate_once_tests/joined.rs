@@ -1,0 +1,368 @@
+//! A device that joins a space 0.5.0 wrote holds the head and what it has read
+//! of it. It migrates all of the space or nothing, and what that costs is
+//! counted. The space is what a device on 0.5.0 pushed.
+
+use dialog_capability::Provider;
+use dialog_common::Blake3Hash as NodeHash;
+use dialog_corpus::{FetchBudget, Speculation};
+use dialog_credentials::{Ed25519Signer, SignerCredential};
+use dialog_effects::storage::Location;
+use dialog_peer::helpers::Seed;
+use dialog_remote_fs::FsAddress;
+use dialog_storage::provider::storage::VolatileSpace;
+use futures_util::future::try_join;
+use std::collections::HashSet;
+use tempfile::TempDir;
+
+use super::replica::unpack;
+use super::*;
+use crate::SiteAddress;
+use crate::helpers::{Counting, Failing, Fault, Order, connect};
+use crate::repository::branch::cold_lookup_tests::replica_of;
+
+const SHARED: [(usize, &[u8]); 2] = [
+    (
+        20,
+        include_bytes!("../transaction/fixtures/v0.5.0-shared-20.json.zst"),
+    ),
+    (
+        1000,
+        include_bytes!("../transaction/fixtures/v0.5.0-shared-1000.json.zst"),
+    ),
+];
+
+type Env = Counting<Peer<VolatileSpace, Session>>;
+
+/// The space, by the key the device on 0.5.0 made it with.
+async fn owner() -> Result<Repository<SignerCredential>> {
+    let owner = Ed25519Signer::import(&[7; 32]).await?;
+    Ok(SignerCredential::from(owner).into())
+}
+
+/// A device of this release that has joined a space and read none of it, and
+/// the directory the space is shared in.
+struct Joined {
+    branch: Branch,
+    env: Env,
+    shared: TempDir,
+}
+
+impl Joined {
+    async fn open(packed: &[u8]) -> Result<Self> {
+        let shared = tempfile::tempdir()?;
+        unpack(packed, shared.path())?;
+        Self::join(shared).await
+    }
+
+    async fn join(shared: TempDir) -> Result<Self> {
+        let site = shared.path().join("site");
+        let keys = Seed::new(2036);
+        let (session, peer) = keys.session_with_peer().await;
+        Provider::<Speculation>::execute(&session, ())
+            .await
+            .set_budget(FetchBudget::ZERO);
+        let owner = owner().await?;
+        let grant = owner.access().claim(&owner).delegate(peer.did());
+        let grant = grant.perform(&session).await?;
+        peer.access().save(grant).perform(&session).await?;
+        let replica = peer
+            .space(keys.name("replica"))
+            .create()
+            .with_credential(keys.signer("replica").await?)
+            .perform(&session)
+            .await?;
+        let address = FsAddress::new(Location::at(site.to_string_lossy().to_string()));
+        let address = SiteAddress::Fs(address);
+        let origin = connect("origin", address, owner.did(), &session).await?;
+        let branch = replica.branch("main").open().perform(&session).await?;
+        let tracked = origin.branch("main").open().perform(&session).await?;
+        branch.set_upstream(tracked).perform(&session).await?;
+        let env = Counting::new(session);
+        let pulled = branch.pull(Download::MinimalRanges).perform(&env).await?;
+        assert!(pulled.is_some(), "the device adopts the head");
+        env.reset();
+        Ok(Self {
+            branch,
+            env,
+            shared,
+        })
+    }
+
+    async fn holds(&self, the: &str, is: &[&str]) -> Result<()> {
+        let of = Selector::new().of("id:one".parse()?).the(the.parse()?);
+        let facts = self.branch.claims().select(of).to_owned();
+        let facts: Vec<Fact> = facts.perform(&self.env).await?.try_collect().await?;
+        let held: Vec<Value> = facts.into_iter().map(|fact| fact.is).collect();
+        let is: Vec<Value> = is.iter().map(|is| text(is)).collect();
+        assert_eq!(held, is, "{the}");
+        Ok(())
+    }
+
+    async fn writes(&self, the: &str, is: &str) -> Result<(), CommitError> {
+        let mut changes = Changes::new();
+        changes.associate(the.parse()?, "id:one".parse()?, text(is), Cardinality::One);
+        let written = self.branch.transaction().assert(changes).commit();
+        written.publish().perform(&self.env).await?;
+        self.branch.refresh(&self.env).await?;
+        Ok(())
+    }
+
+    async fn derives(&self, the: &str) -> Result<Vec<String>> {
+        let mut terms = Parameters::new();
+        for name in ["this", "out"] {
+            terms.insert(name.to_string(), Term::var(name));
+        }
+        let predicate = counted(the, "one")?;
+        let rows = self.branch.select(ConceptQuery { predicate, terms });
+        let rows = rows.perform(&self.env).try_vec().await?;
+        rows.iter()
+            .map(|row| Ok(row.get::<String>("out")?))
+            .collect()
+    }
+}
+
+/// A device that holds a part of the space migrates all of it: every rule, those
+/// it had never read among them, and a person's edit stands.
+#[dialog_common::test]
+async fn it_migrates_the_whole_of_a_space_it_holds_a_part_of() -> Result<()> {
+    for (rules, packed) in SHARED {
+        let device = Joined::open(packed).await?;
+        let refused = device.writes("plain/note", "second").await;
+        assert!(
+            matches!(refused, Err(CommitError::NeedsMigration(_))),
+            "{refused:?}"
+        );
+        let migrated = device.branch.migrate().perform(&device.env).await?;
+        assert_eq!(migrated.stored.len(), rules, "each is listed");
+        assert_eq!(migrated.rules.reinstalled.len(), rules, "and converted");
+        device.branch.refresh(&device.env).await?;
+        assert!(!device.branch.needs_migration(&device.env).await?);
+        device.holds("app.out/r1", &["Edited"]).await?;
+        assert_eq!(device.derives("app.out/r0").await?, ["zero"]);
+
+        // The last rule of each kind, of which it had read nothing.
+        let (deduces, writes) = (rules - 2, rules - 1);
+        device.writes(&format!("app.in/r{deduces}"), "a").await?;
+        device.writes(&format!("app.in/r{writes}"), "b").await?;
+        let derived = device.derives(&format!("app.out/r{deduces}")).await?;
+        assert_eq!(derived, ["a"]);
+        device.holds(&format!("app.out/r{writes}"), &["b"]).await?;
+    }
+    Ok(())
+}
+
+/// Whichever block of the space a device lacks, one that cannot fetch it
+/// migrates nothing. Where the remote does not answer the error says that the
+/// migration may go through later, which it does; where what comes is not the
+/// block, the error says no such thing. Either way a commit is refused as
+/// before, and what the device holds reads as before.
+#[dialog_common::test]
+async fn it_migrates_nothing_where_a_block_does_not_come() -> Result<()> {
+    let (rules, packed) = SHARED[0];
+    // The blocks a migration reads, and those a read of a note does.
+    let read = async |migrates: bool| -> Result<HashSet<NodeHash>> {
+        let device = Joined::open(packed).await?;
+        let env = Failing::new(device.env.clone());
+        match migrates {
+            true => drop(device.branch.migrate().perform(&env).await?),
+            false => note(&device.branch, &env).await?,
+        }
+        Ok(env.asked())
+    };
+    let (needed, held) = (read(true).await?, read(false).await?);
+    let mut lacked = 0;
+    for block in needed.difference(&held) {
+        for fault in [Fault::Away, Fault::Tampered] {
+            let device = Joined::open(packed).await?;
+            let env = Failing::new(device.env.clone());
+            note(&device.branch, &env).await?;
+            let head = device.branch.revision();
+            env.fault(block.clone(), fault);
+            let failed = device.branch.migrate().perform(&env).await;
+            if env.failed() == 0 {
+                // A block another run minted.
+                continue;
+            }
+            lacked += 1;
+            let Err(error) = failed else {
+                panic!("a block the migration reads is lacking");
+            };
+            assert_eq!(
+                error.unfetched(),
+                fault == Fault::Away,
+                "{fault:?}: {error:?}"
+            );
+            device.branch.refresh(&env).await?;
+            assert_eq!(device.branch.revision(), head, "nothing is written");
+            assert!(device.branch.needs_migration(&env).await?);
+            // Said also where what a commit reads first is what is lacking.
+            let mut change = Changes::new();
+            let (the, of) = ("app.in/r1".parse()?, "id:one".parse()?);
+            change.associate(the, of, text("second"), Cardinality::One);
+            let refused = device.branch.transaction().assert(change).commit();
+            let refused = refused.publish().perform(&env).await;
+            assert!(
+                matches!(refused, Err(CommitError::NeedsMigration(_))),
+                "{fault:?}: {refused:?}"
+            );
+            note(&device.branch, &env).await?;
+            let refused = device.writes("plain/note", "second").await;
+            assert!(
+                matches!(refused, Err(CommitError::NeedsMigration(_))),
+                "{refused:?}"
+            );
+
+            env.heal();
+            let migrated = device.branch.migrate().perform(&env).await?;
+            assert_eq!(migrated.rules.reinstalled.len(), rules);
+        }
+    }
+    assert!(lacked > 0, "the device lacked something");
+    Ok(())
+}
+
+/// Reads the note, and with it the blocks it is in.
+async fn note(branch: &Branch, env: &Failing<Env>) -> Result<()> {
+    let of = Selector::new()
+        .of("id:one".parse()?)
+        .the("plain/note".parse()?);
+    let facts = branch.claims().select(of).to_owned().perform(env).await?;
+    let facts: Vec<Fact> = facts.try_collect().await?;
+    assert_eq!(facts.len(), 1);
+    assert_eq!(facts[0].is, text("first"));
+    Ok(())
+}
+
+/// Asking whether a migration is needed fetches nothing. The migration itself
+/// waits for the space a number of times that the rules do not set: their
+/// bodies are asked for together.
+#[dialog_common::test]
+async fn it_migrates_in_as_few_round_trips_whatever_the_rules() -> Result<()> {
+    for ((rules, packed), most) in SHARED.into_iter().zip(TRIPS) {
+        for order in Order::ALL {
+            let device = Joined::open(packed).await?;
+            let question = device.branch.needs_migration(&device.env);
+            let (needed, waits) = device.env.rounds(order, question).await;
+            assert!(needed?);
+            assert!(waits.is_empty(), "{rules} rules: the question");
+            let migrate = device.branch.migrate().perform(&device.env);
+            let (migrated, waits) = device.env.rounds(order, migrate).await;
+            assert_eq!(migrated?.rules.reinstalled.len(), rules);
+            assert!(waits.len() <= most, "{rules} rules, {order:?}: {waits:?}");
+        }
+    }
+    Ok(())
+}
+
+/// The most a cold device waits for the space of each fixture to migrate it.
+///
+/// The tree of the second is as deep as that of the first, but its rules lie in
+/// many leaves, which are found first, and are written to many more.
+const TRIPS: [usize; 2] = [2, 6];
+
+/// On a space this release wrote the question costs no wait: it reads the
+/// block at the top of the tree, which every read of the branch starts at.
+/// Asked before the first read, beside it or after it, both together wait as
+/// often as the read alone, and fetch the same blocks.
+#[dialog_common::test]
+async fn it_asks_a_space_of_this_release_at_no_wait_of_its_own() -> Result<()> {
+    let written = async |upstream: &Branch, session: &_| {
+        let mut changes = Changes::new();
+        for at in 0..4000 {
+            let (the, of) = ("plain/note".parse()?, format!("id:{at}").parse()?);
+            changes.associate(the, of, text("first"), Cardinality::One);
+        }
+        let written = upstream.transaction().assert(changes).commit();
+        written.publish().perform(session).await?;
+        Ok(upstream.refresh(session).await?)
+    };
+    let mut alone = None;
+    for asked in ["not", "before", "beside", "after"] {
+        let (env, branch) = replica_of(&Seed::new(2036), written).await?;
+        let question = async || -> Result<()> {
+            assert!(!branch.needs_migration(&env).await?);
+            Ok(())
+        };
+        let read = async || -> Result<()> {
+            let note = Selector::new().of("id:7".parse()?);
+            let note = note.the("plain/note".parse()?);
+            let facts = branch.claims().select(note).to_owned().perform(&env);
+            let facts: Vec<Fact> = facts.await?.try_collect().await?;
+            assert_eq!(facts.len(), 1);
+            Ok(())
+        };
+        let work = async {
+            match asked {
+                "before" => {
+                    question().await?;
+                    assert_eq!(env.fetched_blocks().0, 1, "the top of the tree");
+                    read().await?;
+                }
+                "beside" => drop(try_join(question(), read()).await?),
+                "after" => {
+                    read().await?;
+                    question().await?;
+                }
+                _ => read().await?,
+            }
+            anyhow::Ok(())
+        };
+        let (worked, waits) = env.rounds(Order::Together, work).await;
+        worked?;
+        let cost = (waits.len(), env.fetched_blocks());
+        let alone = alone.get_or_insert(cost);
+        assert!(alone.0 > 1, "the tree has levels");
+        assert_eq!(cost, *alone, "asked {asked}");
+    }
+    Ok(())
+}
+
+/// A device that joined migrates and pushes, while the device that wrote the
+/// space on 0.5.0 migrates its whole copy by itself. Once they sync, both hold
+/// one tree: the same rules under the same identities, and the person's edit.
+#[dialog_common::test]
+async fn it_agrees_with_the_device_that_wrote_the_space() -> Result<()> {
+    let (rules, packed) = SHARED[0];
+    let device = Joined::open(packed).await?;
+    let wrote = Replica::open(packed).await?;
+    let session = &wrote.session;
+    let space = wrote.peer.space(SPACE).open().perform(session).await?;
+    let copy = space.branch("main").open().perform(session).await?;
+    assert_eq!(copy.revision(), device.branch.revision(), "one head");
+
+    device.branch.migrate().perform(&device.env).await?;
+    device.branch.refresh(&device.env).await?;
+    device.branch.push().perform(&device.env).await?;
+    let migrated = copy.migrate().perform(session).await?;
+    assert_eq!(migrated.rules.reinstalled.len(), rules);
+    copy.refresh(session).await?;
+
+    // Where the space is shared now, not where 0.5.0 left it.
+    let site = device.shared.path().join("site");
+    let site = FsAddress::new(Location::at(site.to_string_lossy().to_string()));
+    let origin = connect(
+        "shared",
+        SiteAddress::Fs(site),
+        owner().await?.did(),
+        session,
+    )
+    .await?;
+    let tracked = origin.branch("main").open().perform(session).await?;
+    let pull = copy.pull(Download::MinimalRanges).from(&tracked);
+    pull.perform(session).await?;
+    copy.refresh(session).await?;
+    copy.push().to(&tracked).perform(session).await?;
+    let pull = device.branch.pull(Download::MinimalRanges);
+    pull.perform(&device.env).await?;
+    device.branch.refresh(&device.env).await?;
+
+    assert!(!copy.needs_migration(session).await?);
+    assert!(!device.branch.needs_migration(&device.env).await?);
+    let trees = [&copy, &device.branch].map(|branch| branch.revision().expect("a head").tree);
+    assert_eq!(trees[0], trees[1]);
+    device.holds("app.out/r1", &["Edited"]).await?;
+    assert_eq!(device.derives("app.out/r0").await?, ["zero"]);
+    device.writes("app.in/r3", "three").await?;
+    device.holds("app.out/r3", &["three"]).await?;
+    Ok(())
+}

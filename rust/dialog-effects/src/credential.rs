@@ -270,6 +270,14 @@ pub enum CredentialError {
     /// by its owner.
     #[error("Credential withheld: {0}")]
     Withheld(String),
+
+    /// The space holds what was asked for as an earlier release recorded
+    /// it, and has not been migrated since. This is not [`NotFound`]: what
+    /// was asked for exists, so nothing is to be created in its place.
+    ///
+    /// [`NotFound`]: CredentialError::NotFound
+    #[error("The space needs migration: {0}")]
+    NeedsMigration(String),
 }
 
 impl From<StorageError> for CredentialError {

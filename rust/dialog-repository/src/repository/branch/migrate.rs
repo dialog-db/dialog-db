@@ -17,50 +17,265 @@
 //! versions and a history record its claim, and neither depends on the
 //! band.
 //!
-//! [`Branch::migrate`] is the whole move for a branch an earlier release
-//! wrote: the storage rewrite, then [`Branch::upgrade_rules`], which
-//! re-installs rules under the identities this release gives them.
+//! # Once, from an earlier release
+//!
+//! A rule an earlier release stored is inert here: its body, or the entity it
+//! is under, is not what this release gives it. [`Branch::migrate`] is the
+//! whole move for a branch such a release wrote, and until it ran a commit on
+//! the branch is refused with [`CommitError::NeedsMigration`], while reads and
+//! pulls go on, and a push of it is refused as well
+//! ([`PushError::NeedsMigration`](crate::PushError::NeedsMigration)). Whether it has to run is said by this replica's own record of
+//! where its rules last ran, and of a pull that brought what such a release
+//! wrote since: the migration runs again then, over what came.
+//!
+//! So ask [`Branch::needs_migration`] when a branch is opened and after every
+//! pull, and never remember that a branch is migrated. It fetches one block at
+//! most, which every read of the branch needs.
+//!
+//! Pull before migrating, where the branch has a remote. Another device may
+//! have migrated already, and there is then nothing left to do, or have
+//! withdrawn a rule or edited what this one holds: a migration after the pull
+//! brings back no such rule and writes over no such edit. Where the remote does
+//! not answer, wait with it, and go on reading. Where there is none, or it
+//! refuses the device, migrate what the device holds. A device that holds a
+//! part of the branch fetches the rest of its rules to migrate, and where it
+//! cannot reach them it migrates nothing.
+//!
+//! An application that brings rules of its own begins it with
+//! [`Branch::migration`] and adds its commits: it withdraws the rules it
+//! stored on the earlier release and installs those that take their place. The
+//! rules left are a person's, and are converted. Then every rule runs once,
+//! over what had arrived since the earlier release last ran its rules, and all
+//! of it is published as one move of the head. A rule fires for nothing that
+//! was there before, one the application installs in the migration included, so
+//! what a person wrote since stands. A rule that is to fire over what holds is
+//! installed in a commit after it.
+//!
+//! What had arrived may have come with an edit of what a rule writes for it, or
+//! have been run over by a device that migrated before. So a rule written with
+//! no trigger, as an earlier release stores every one, replaces no value there
+//! and takes none back: a match that would is left, whole, and
+//! `dialog.rule/set-aside` says so. One written with a trigger says in an
+//! `unless` what it leaves. After the migration both fire as any rule does. What
+//! a person took back on a device that migrated before is not told from what
+//! was never written, and is written again.
+//!
+//! What is stored in a durable layer is another tree, and stays as it is:
+//! [`Migrated::layers`] reports the rules there that are inert.
 
 use dialog_capability::{Fork, Provider};
 use dialog_common::Blake3Hash as NodeHash;
 use dialog_common::{ConditionalSync, Holds};
 use dialog_corpus::tree::CorpusNode;
+use dialog_corpus::tree::META_NAME;
+use dialog_corpus::tree::is_reserved;
 use dialog_corpus::tree::rekey::rekey_tree;
-use dialog_corpus::{ArchiveDelta, DialogCorpusError, NUMBER_BAND};
+use dialog_corpus::{
+    ArchiveDelta, Cardinality, Changes, DialogCorpusError, Entity, Fact, FactView, Instruction,
+    NUMBER_BAND, Relation, Selector, Statement, Update, Value,
+};
 use dialog_effects::archive::Load as ArchiveLoad;
+use dialog_effects::archive::prelude::ArchiveScope;
 use dialog_effects::archive::{Get, Import, Put};
-use dialog_effects::authority::{Attest, Identify};
+use dialog_effects::authority::{Attest, Identify, OperatorExt as _};
 use dialog_effects::blob::Import as BlobImport;
 use dialog_effects::blob::Load as BlobLoad;
 use dialog_effects::blob::Read as BlobRead;
 use dialog_effects::blob::Size as BlobSize;
 use dialog_effects::memory::{Publish, Resolve};
+use dialog_query::attribute::The;
+use dialog_query::attribute::declaration::{Declaration, identifier_attr};
+use dialog_query::rule::statement::name_attr;
 use dialog_search_tree::Manifest;
 use dialog_search_tree::nodes;
-use futures_util::stream;
+use futures_util::future::{join, try_join_all, try_join3};
+use futures_util::{TryStreamExt as _, stream};
+use std::collections::{BTreeMap, BTreeSet};
+use std::mem::take;
 
+use crate::placement::{Declared, branch_tree_attr, declared, layer_type_attr};
 use crate::repository::archive::persist;
 use crate::repository::archive::{TreeEnv, erased};
-use crate::{Branch, CommitError, Index, RemoteSite, Revision, RulesUpgraded};
+use crate::repository::branch::commit::Commit;
+use crate::repository::branch::context::begin_successor;
+use crate::repository::branch::induction::MarkError;
+use crate::repository::branch::transaction::awaits_migration;
+use crate::repository::branch::upgrade::{Decoded, Read, convert};
+use crate::repository::secrets::{LEGACY_PERSONA, PERSONA, SecretError, renamed_root};
+use crate::repository::snapshot::Snapshot;
+use crate::rules::{is_rule_attribute, source_attr};
+use crate::stack::durable::{claims, facts_of, on_entity, tree_named};
+use crate::untyped::Untyped;
+use crate::{
+    Branch, CommitError, Entry, Index, PublishError, RemoteSite, Report, Revision, RulesUpgraded,
+    TransactionBatch, TreeReference,
+};
 
-/// What [`Branch::migrate`] did.
+/// What a migration runs with: every capability a commit needs.
+pub trait MigrateEnv:
+    Provider<BlobSize>
+    + Provider<BlobImport>
+    + Provider<BlobRead>
+    + Provider<BlobLoad>
+    + Provider<Get>
+    + Provider<Put>
+    + Provider<Import>
+    + Provider<ArchiveLoad>
+    + Provider<nodes::Read<CorpusNode>>
+    + Provider<nodes::Preload<CorpusNode>>
+    + Provider<nodes::Write<CorpusNode>>
+    + Provider<Resolve>
+    + Provider<Publish>
+    + Provider<Identify>
+    + Provider<Attest>
+    + Provider<dialog_corpus::Preload>
+    + Provider<dialog_corpus::Speculation>
+    + Provider<Fork<RemoteSite, Resolve>>
+    + Holds
+    + ConditionalSync
+    + 'static
+{
+}
+
+impl<Env> MigrateEnv for Env where
+    Env: Provider<BlobSize>
+        + Provider<BlobImport>
+        + Provider<BlobRead>
+        + Provider<BlobLoad>
+        + Provider<Get>
+        + Provider<Put>
+        + Provider<Import>
+        + Provider<ArchiveLoad>
+        + Provider<nodes::Read<CorpusNode>>
+        + Provider<nodes::Preload<CorpusNode>>
+        + Provider<nodes::Write<CorpusNode>>
+        + Provider<Resolve>
+        + Provider<Publish>
+        + Provider<Identify>
+        + Provider<Attest>
+        + Provider<dialog_corpus::Preload>
+        + Provider<dialog_corpus::Speculation>
+        + Provider<Fork<RemoteSite, Resolve>>
+        + Holds
+        + ConditionalSync
+        + 'static
+{
+}
+
+/// What a migration did: [`Branch::migrate`] or
+/// [`TransactionBatch::migrate`].
 #[derive(Debug, Clone, Default)]
 pub struct Migrated {
-    /// The revision the storage rewrite published, or `None` when the
-    /// head's tree was already laid out the way this release writes.
-    pub storage: Option<Revision>,
-    /// What the rule upgrade did.
+    /// What became of the rules, each by the entity it was stored under.
     pub rules: RulesUpgraded,
+    /// The rules an earlier release stored on the branch, with their names:
+    /// empty where the application began the migration itself, which
+    /// [`Migration::rules`] told.
+    pub stored: Vec<StoredRule>,
+    /// The rules an earlier release stored in durable layers, which a
+    /// migration of the branch does not move.
+    pub layers: Vec<LayerRules>,
+    /// What the rules did not do as they ran over what had arrived: a match
+    /// left out, or a rule. Those the application installed in this migration
+    /// come first, then by rule and reason. The branch says the same of each
+    /// under `dialog.rule/set-aside`, until it is opened again.
+    pub set_aside: Vec<RuleSetAside>,
+    /// The head the migration published, or `None` where it wrote nothing.
+    pub revision: Option<Revision>,
+}
+
+/// A rule that was set aside as a migration ran it, whole or for a match.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RuleSetAside {
+    /// The rule's entity.
+    pub rule: Entity,
+    /// Whether the application installed it in this migration. Its author has
+    /// something to change then: an effect that says nothing to end it, most
+    /// often. Any other rule was the branch's, and left what it would have
+    /// undone.
+    pub installed: bool,
+    /// Why, as `dialog.rule/set-aside` says it.
+    pub reason: String,
 }
 
 impl Migrated {
-    /// Whether anything moved.
+    /// Whether it wrote nothing.
     pub fn is_empty(&self) -> bool {
-        self.storage.is_none()
-            && self.rules.reinstalled.is_empty()
-            && self.rules.rewritten.is_empty()
-            && self.rules.remarked.is_empty()
+        self.revision.is_none()
     }
+}
+
+/// A migration that has begun: a chain of commits no one else sees, and what
+/// the application may want to decide on before it is published.
+///
+/// The application adds its commits to [`batch`](Self::batch), withdrawing its
+/// old library and installing the new one, say. No rule runs in them.
+/// [`TransactionBatch::migrate`] then converts what is left, runs the rules
+/// once over what had arrived before the migration, and publishes all of it as
+/// one move of the head.
+pub struct Migration {
+    /// The chain, for the application to add to.
+    pub batch: TransactionBatch,
+    /// The rules an earlier release stored on the branch, which are inert
+    /// here. One the application does not withdraw is converted.
+    pub rules: Vec<StoredRule>,
+    /// Those in the branch's durable layers, which stay as they are.
+    pub layers: Vec<LayerRules>,
+}
+
+/// A rule an earlier release stored.
+///
+/// Retracting it in the migration withdraws it, with its indexes and its name:
+/// the only way to, as an application can neither build the rule that release
+/// stored nor write what a rule is stored as. One of a layer
+/// ([`LayerRules`]) is not stored on the branch, and retracting it there takes
+/// nothing.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StoredRule {
+    entity: Entity,
+    names: Vec<Value>,
+    concludes: Vec<The>,
+    facts: Vec<Fact>,
+}
+
+impl StoredRule {
+    /// The entity it is stored under.
+    pub fn entity(&self) -> &Entity {
+        &self.entity
+    }
+
+    /// What it was named, `dialog.rule/name` and `dialog.meta/name`.
+    pub fn names(&self) -> &[Value] {
+        &self.names
+    }
+
+    /// The relations it concludes, or none where its body does not read.
+    pub fn concludes(&self) -> &[The] {
+        &self.concludes
+    }
+}
+
+impl Statement for StoredRule {
+    fn assert(self, update: &mut impl Update) {
+        for Fact { the, of, is } in self.facts {
+            update.record(the, of, is, Cardinality::Many);
+        }
+    }
+
+    fn retract(self, update: &mut impl Update) {
+        for Fact { the, of, is } in self.facts {
+            update.unrecord(the, of, is);
+        }
+    }
+}
+
+/// The rules an earlier release stored in a durable layer.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LayerRules {
+    /// The layer.
+    pub layer: Entity,
+    /// Its rules that are inert here, or why the layer does not read.
+    pub rules: Result<Vec<StoredRule>, String>,
 }
 
 impl Branch {
@@ -96,9 +311,17 @@ impl Branch {
         Ok(Some(manifest.value_encoding))
     }
 
-    /// Whether the head's tree is laid out the way an earlier release
-    /// wrote, so that a write fails with [`CommitError::NeedsMigration`]
-    /// until [`migrate`](Self::migrate) runs.
+    /// Whether a write fails with [`CommitError::NeedsMigration`] until
+    /// [`migrate`](Self::migrate) or a [`migration`](Self::migration) runs:
+    /// where this replica's rules last ran on the release before this one, or
+    /// never ran and that release wrote the head, or where a pull brought a
+    /// head that release wrote since they ran, or where the head's tree is laid
+    /// out as a release before that wrote it.
+    ///
+    /// So a device still on the earlier release that pushes after this one
+    /// migrated brings the refusal back, and the same migration runs again over
+    /// what it brought. Once a migrated head is pushed that release can neither
+    /// pull nor push, and it is over.
     pub async fn needs_migration<Env>(&self, env: &Env) -> Result<bool, CommitError>
     where
         Env: Provider<Get>
@@ -116,10 +339,31 @@ impl Branch {
             + ConditionalSync
             + 'static,
     {
+        let Some(head) = self.revision() else {
+            return Ok(false);
+        };
+        if self.rules_await_migration(&head, env).await? {
+            return Ok(true);
+        }
         Ok(self
             .storage_encoding(env)
             .await?
             .is_some_and(|encoding| encoding != NUMBER_BAND))
+    }
+
+    /// Whether the rules an earlier release stored on this branch have yet to
+    /// be migrated, by this replica's own record alone.
+    pub(crate) async fn rules_await_migration<Env>(
+        &self,
+        head: &Revision,
+        env: &Env,
+    ) -> Result<bool, MarkError>
+    where
+        Env: Provider<Resolve> + ConditionalSync,
+    {
+        let mark = self.owed().beside(self.induction_cell(), Some(head), env);
+        let mark = mark.await?.map(|(mark, _)| mark);
+        Ok(awaits_migration(mark.as_ref(), head))
     }
 
     /// Rewrite the head's tree under `value_encoding` and publish the
@@ -141,11 +385,61 @@ impl Branch {
         self.rekey_storage(NUMBER_BAND)
     }
 
-    /// Move everything an earlier release stored on this branch to the
-    /// shape this release reads and writes: the storage rewrite, then
-    /// the rule upgrade. See the [module documentation](self).
+    /// Move what an earlier release wrote on this branch to what this release
+    /// reads and writes, in one publish: a migration to which the application
+    /// adds nothing. See the [module documentation](self).
+    ///
+    /// Where another process (a second tab) moves the branch meanwhile, this
+    /// goes on from the head that one left, and writes nothing if that one has
+    /// migrated it. It gives up after eight heads, with
+    /// [`PublishError::VersionMismatch`](crate::PublishError::VersionMismatch)
+    /// under [`CommitError::Publish`], having moved nothing: call it again.
+    ///
+    /// A [`migration`](Self::migration) holds commits of the application's, so
+    /// it is not run again by itself: it fails so the first time. Ask
+    /// [`needs_migration`](Self::needs_migration), and begin another if it
+    /// says so.
     pub fn migrate(&self) -> Migrate<'_> {
         Migrate { branch: self }
+    }
+
+    /// Begin a migration the application adds its own commits to: see
+    /// [`Migration`].
+    ///
+    /// An effect installed in it needs what ends it, as in any commit: an
+    /// `unless` on what it writes, say. An ordinary commit that installs one
+    /// without is refused. A migration goes on, as no fact that happened to
+    /// arrive is to keep a device from saving: what the effect wrote for the
+    /// fact is left out, here and in every commit after, and
+    /// [`Migrated::set_aside`] names it. So an application's test of its
+    /// migration, over a store with a fact each effect fires for, asserts that
+    /// none it installed is there:
+    ///
+    /// ```no_run
+    /// # use dialog_query::InductiveRule;
+    /// # use dialog_repository::{Branch, CommitError, MigrateEnv};
+    /// # async fn example<Env: MigrateEnv>(
+    /// #     branch: Branch,
+    /// #     label: InductiveRule,
+    /// #     env: &Env,
+    /// # ) -> Result<(), CommitError> {
+    /// if let Some(migration) = branch.migration().perform(env).await? {
+    ///     let mut transaction = migration.batch.transaction();
+    ///     for rule in migration.rules {
+    ///         transaction = transaction.retract(rule);
+    ///     }
+    ///     // (rule (?user :user/name ?name)
+    ///     //   (unless (?user :user/label _))
+    ///     //   (assert (?user :user/label ?name)))
+    ///     let batch = transaction.assert(label).commit().perform(env).await?;
+    ///     let migrated = batch.migrate().perform(env).await?;
+    ///     assert!(!migrated.set_aside.iter().any(|aside| aside.installed));
+    /// }
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn migration(&self) -> BeginMigration<'_> {
+        BeginMigration { branch: self }
     }
 }
 
@@ -220,45 +514,536 @@ impl RekeyStorage<'_> {
     }
 }
 
+/// How many heads [`Branch::migrate`] starts from before it gives up on a
+/// branch that others keep moving.
+const ATTEMPTS: usize = 8;
+
 /// Command created by [`Branch::migrate`].
 pub struct Migrate<'a> {
     branch: &'a Branch,
 }
 
 impl Migrate<'_> {
-    /// Rewrite the storage, then upgrade the rules, and publish both.
-    pub async fn perform<Env>(self, env: &Env) -> Result<Migrated, CommitError>
-    where
-        Env: Provider<BlobSize>
-            + Provider<BlobImport>
-            + Provider<Get>
-            + Provider<BlobRead>
-            + Provider<Put>
-            + Provider<Import>
-            + Provider<nodes::Write<CorpusNode>>
-            + ConditionalSync
-            + Provider<Resolve>
-            + Provider<Publish>
-            + Provider<Identify>
-            + Provider<Attest>
-            + Provider<ArchiveLoad>
-            + Provider<nodes::Write<CorpusNode>>
-            + ConditionalSync
-            + Provider<nodes::Read<CorpusNode>>
-            + Provider<nodes::Preload<CorpusNode>>
-            + ConditionalSync
-            + Provider<BlobLoad>
-            + Provider<dialog_corpus::Preload>
-            + Provider<dialog_corpus::Speculation>
-            + Provider<Fork<RemoteSite, Resolve>>
-            + Holds
-            + ConditionalSync
-            + 'static,
-    {
-        let storage = Box::pin(self.branch.migrate_storage().perform(env)).await?;
-        let rules = Box::pin(self.branch.upgrade_rules().perform(env)).await?;
-        Ok(Migrated { storage, rules })
+    /// Migrate the branch and publish. Writes nothing where nothing is left to
+    /// migrate.
+    ///
+    /// Where another writer moved the head meanwhile it goes on from that head:
+    /// see [`Branch::migrate`].
+    pub async fn perform<Env: MigrateEnv>(self, env: &Env) -> Result<Migrated, CommitError> {
+        for _ in 1..ATTEMPTS {
+            match self.attempt(env).await {
+                Err(CommitError::Publish(PublishError::VersionMismatch { .. })) => {
+                    self.branch.catch_up(env).await?;
+                }
+                done => return done,
+            }
+        }
+        self.attempt(env).await
     }
+
+    async fn attempt<Env: MigrateEnv>(&self, env: &Env) -> Result<Migrated, CommitError> {
+        let begun = Box::pin(self.branch.migration().perform(env)).await?;
+        let Some(Migration {
+            batch,
+            rules,
+            layers,
+        }) = begun
+        else {
+            return Ok(Migrated::default());
+        };
+        let migrated = Box::pin(batch.migrate().perform(env)).await?;
+        Ok(Migrated {
+            stored: rules,
+            layers,
+            ..migrated
+        })
+    }
+}
+
+/// Command created by [`Branch::migration`].
+pub struct BeginMigration<'a> {
+    branch: &'a Branch,
+}
+
+impl BeginMigration<'_> {
+    /// Read what there is to migrate, and stage a tree of an older layout
+    /// anew. `None` where the branch has no head. Publishes nothing.
+    pub async fn perform<Env: MigrateEnv>(
+        self,
+        env: &Env,
+    ) -> Result<Option<Migration>, CommitError> {
+        let step: Untyped<'_, _> = Box::pin(self.begin(env));
+        step.await
+    }
+
+    async fn begin<Env: MigrateEnv>(self, env: &Env) -> Result<Option<Migration>, CommitError> {
+        let branch = self.branch;
+        let head = branch.revision();
+        let operator = Identify.perform(env).await?;
+        let Some(mut batch) = Box::pin(TransactionBatch::migrating(branch, env)).await? else {
+            return Ok(None);
+        };
+        let store = erased(env);
+        let subject = branch.subject();
+        let tree = Index::at(
+            subject.clone(),
+            NodeHash::from(*batch.revision().tree.hash()),
+        );
+        let manifest = tree
+            .manifest(&store)
+            .await
+            .map_err(DialogCorpusError::from)?;
+        if manifest.value_encoding != NUMBER_BAND {
+            let target = Manifest {
+                value_encoding: NUMBER_BAND,
+                ..manifest
+            };
+            let mut delta = ArchiveDelta::zero();
+            let rewritten = rekey_tree(&tree, &store, &mut delta, target).await?;
+            persist(&subject, &mut delta, env).await?;
+            Box::pin(
+                Commit::new(batch.staged_view(), stream::empty())
+                    .rebuilding(rewritten)
+                    .allow_empty()
+                    .perform(env),
+            )
+            .await?;
+            batch.adopt();
+        }
+        let archive = ArchiveScope::new(subject);
+        let root = batch.revision().tree;
+        // What the first commit of the migration needs beside its rules, and
+        // waits for nothing in them.
+        let count = async {
+            if let Some(head) = &head {
+                let (_, origin) = branch.commit_identity(operator.profile(), &operator.did());
+                begin_successor(head, &origin, &branch.contexts(), &branch.subject(), &store).await;
+            }
+        };
+        let read = try_join3(
+            stored_rules(&archive, &root, store),
+            layer_rules(&archive, &root, store),
+            persona(branch, env),
+        );
+        let (read, ()) = join(read, count).await;
+        let (rules, layers, persona) = read?;
+        if let Some(migrating) = &mut batch.migrating {
+            migrating.persona = persona;
+        }
+        Ok(Some(Migration {
+            batch,
+            rules,
+            layers,
+        }))
+    }
+}
+
+/// What moves the vault a peer acts for, on the branch that keeps its state, to
+/// the name this release knows it by. Nothing on any other branch.
+async fn persona<Env: MigrateEnv>(
+    branch: &Branch,
+    env: &Env,
+) -> Result<Vec<Instruction>, CommitError> {
+    let mut changes = Changes::new();
+    match renamed_root(branch, LEGACY_PERSONA, PERSONA, &mut changes, env).await {
+        // A vault recorded under an entity that is no DID is a peer's doing,
+        // and holds the name: nobody acts for it, and nothing is moved.
+        Ok(()) | Err(SecretError::Encoding(_)) => Ok(changes.into_instructions()),
+        Err(SecretError::Query(error)) => Err(error.into()),
+        Err(SecretError::Commit(error)) => Err(error),
+    }
+}
+
+/// The rules the tree at `root` stores that are inert here: under an entity
+/// that is not the rule's, or in a body that does not read.
+async fn stored_rules(
+    archive: &ArchiveScope,
+    root: &TreeReference,
+    store: &dyn TreeEnv,
+) -> Result<Vec<StoredRule>, CommitError> {
+    let mut rules: Vec<StoredRule> = Vec::new();
+    // What a rule of this release keeps under an entity that holds an earlier
+    // one's body as well: withdrawing that one leaves it.
+    let mut kept: BTreeMap<Entity, Vec<(Relation, Value)>> = BTreeMap::new();
+    for (entity, body, _) in claims(archive, root, &source_attr(), None, store).await? {
+        let Value::Bytes(bytes) = &body else {
+            continue;
+        };
+        let concludes = match Decoded::read(bytes) {
+            Read::Rule(rule) if rule.identity() == entity => {
+                let kept = kept.entry(entity).or_default();
+                kept.push((source_attr(), body.clone()));
+                kept.extend(written_by(&rule));
+                continue;
+            }
+            Read::Rule(rule) => rule.concludes(),
+            Read::Unmapped(_) | Read::Undecodable(_) => Vec::new(),
+        };
+        match rules.iter_mut().find(|rule| rule.entity == entity) {
+            Some(held) => held.concludes.extend(concludes),
+            None => rules.push(StoredRule {
+                entity,
+                names: Vec::new(),
+                concludes,
+                facts: Vec::new(),
+            }),
+        }
+    }
+    let name: Relation = META_NAME.parse()?;
+    let named = name_attr();
+    try_join_all(rules.iter_mut().map(async |rule| {
+        let mut facts = facts_of(archive, root, &rule.entity, store).await?;
+        // Anything else said of it is a person's.
+        facts.retain(|fact| fact.the == name || is_rule_attribute(&fact.the));
+        if let Some(kept) = kept.get(&rule.entity) {
+            facts.retain(|fact| {
+                !kept
+                    .iter()
+                    .any(|(the, is)| *the == fact.the && *is == fact.is)
+            });
+        }
+        let names = |the: &Relation| {
+            let facts = facts.iter().filter(|fact| fact.the == *the);
+            facts.map(|fact| fact.is.clone()).collect::<Vec<_>>()
+        };
+        rule.names = [names(&named), names(&name)].concat();
+        rule.facts = facts;
+        Ok::<_, CommitError>(())
+    }))
+    .await?;
+    Ok(rules)
+}
+
+/// What installing `rule` writes under its identity.
+fn written_by(rule: &Decoded) -> Vec<(Relation, Value)> {
+    let mut changes = Changes::new();
+    match rule {
+        Decoded::Deductive(rule) => rule.assert(&mut changes),
+        Decoded::Inductive(rule) => rule.assert(&mut changes),
+    }
+    let instructions = changes.into_instructions().into_iter();
+    instructions
+        .map(|instruction| instruction.fact().clone())
+        .map(|fact| (fact.the, fact.is))
+        .collect()
+}
+
+/// The rules each durable layer the primary declares stores that are inert
+/// here. A layer is another tree, a peer's it may be: one that does not read
+/// is said to be so, and stops nothing.
+async fn layer_rules(
+    archive: &ArchiveScope,
+    root: &TreeReference,
+    store: &dyn TreeEnv,
+) -> Result<Vec<LayerRules>, CommitError> {
+    let declared_layers = claims(archive, root, &layer_type_attr(), None, store).await?;
+    let mut layers: Vec<Entity> = declared_layers
+        .into_iter()
+        .filter(|(layer, kind, _)| matches!(declared(layer, kind), Declared::Layer(_)))
+        .map(|(layer, _, _)| layer)
+        .collect();
+    layers.sort();
+    layers.dedup();
+    let pointer = branch_tree_attr();
+    let read = layers.into_iter().map(async |layer| {
+        let trees = on_entity(archive, root, &pointer, &layer, store).await?;
+        let mut rules: Result<Vec<StoredRule>, String> = Ok(Vec::new());
+        for tree in trees.iter().filter_map(tree_named) {
+            match (&mut rules, stored_rules(archive, &tree, store).await) {
+                (Ok(rules), Ok(found)) => {
+                    for rule in found {
+                        if !rules.contains(&rule) {
+                            rules.push(rule);
+                        }
+                    }
+                }
+                (Ok(_), Err(error)) => rules = Err(error.to_string()),
+                (Err(_), _) => {}
+            }
+        }
+        Ok::<_, CommitError>(LayerRules { layer, rules })
+    });
+    let mut layers = try_join_all(read).await?;
+    layers.retain(|found| !matches!(&found.rules, Ok(rules) if rules.is_empty()));
+    Ok(layers)
+}
+
+impl TransactionBatch {
+    /// Say that what an earlier release called `from`, a concept or an
+    /// attribute, is `to` now: a fact whose value is `from` when this
+    /// migration ends, a view a person wrote over it, say, names `to` instead.
+    /// A chain that is no migration takes no notice of it.
+    pub fn rename(mut self, from: Entity, to: Entity) -> Self {
+        if let Some(migrating) = &mut self.migrating {
+            migrating.renamed.push((from, to));
+        }
+        self
+    }
+
+    /// End a migration: see [`Migration`].
+    pub fn migrate(self) -> EndMigration {
+        EndMigration { batch: self }
+    }
+}
+
+/// Command created by [`TransactionBatch::migrate`].
+pub struct EndMigration {
+    batch: TransactionBatch,
+}
+
+impl EndMigration {
+    /// Convert the rules that are left, run the rules once over what had
+    /// arrived before the migration, and publish the chain.
+    pub async fn perform<Env: MigrateEnv>(self, env: &Env) -> Result<Migrated, CommitError> {
+        let step: Untyped<'_, _> = Box::pin(self.end(env));
+        step.await
+    }
+
+    async fn end<Env: MigrateEnv>(self, env: &Env) -> Result<Migrated, CommitError> {
+        let Self { batch } = self;
+        if batch.migrating.is_none() {
+            return Err(CommitError::NeedsMigration(
+                "this chain is no migration: begin one with `Branch::migration`".to_string(),
+            ));
+        }
+        // What the application's own commits installed, before the conversion
+        // writes the rules that are left.
+        let wrote = batch.migrating.iter().flat_map(|held| held.touched.iter());
+        let own = wrote.filter(|(the, _)| *the == source_attr());
+        let own: BTreeSet<Entity> = own.map(|(_, of)| of.clone()).collect();
+        let (mut batch, mut rules, concepts) = Box::pin(convert(batch, env)).await?;
+        let persona = batch
+            .migrating
+            .iter_mut()
+            .map(|held| take(&mut held.persona));
+        let persona: Vec<Instruction> = persona.flatten().collect();
+        if !persona.is_empty() {
+            let commit = Commit::new(batch.staged_view(), stream::iter(persona));
+            Box::pin(commit.machinery().perform(env)).await?;
+            batch.adopt();
+        }
+        let said = batch.migrating.iter().flat_map(|held| held.renamed.iter());
+        // A rule whose entity held several names none of them by itself: what
+        // names that entity is left as it is.
+        let moved = rules.reinstalled.iter().filter(|(from, _)| {
+            let same = rules.reinstalled.iter().filter(|(of, _)| of == from);
+            same.count() == 1
+        });
+        let names = moved.chain(concepts.iter()).chain(said);
+        let renamed: BTreeMap<Entity, Entity> = names.cloned().collect();
+        let batch = Box::pin(carry_names(batch, &renamed, env)).await?;
+        let (mut batch, needed, rows) = Box::pin(arrived(batch, &renamed, env)).await?;
+        if let Some(migrating) = &mut batch.migrating {
+            migrating.runs = Some(rows);
+        }
+        // A migration of a store that held nothing to convert still leaves a
+        // head of this release for the mark to stand at.
+        let empty = needed && batch.is_unchanged();
+        let report = Report::default();
+        let mut last = batch.transaction().restating().reporting(&report).commit();
+        if empty {
+            last = last.allow_empty();
+        }
+        let mut batch = Box::pin(last.perform(env)).await?;
+        let aside = batch.migrating.take().unwrap_or_default().aside;
+        let aside = aside.into_iter().map(|(rule, reason)| RuleSetAside {
+            installed: own.contains(&rule),
+            rule,
+            reason,
+        });
+        let mut set_aside: Vec<RuleSetAside> = aside.collect();
+        // Stable: by rule and reason within each kind.
+        set_aside.sort_by_key(|aside| !aside.installed);
+        let unchanged = batch.is_unchanged();
+        let revision = Box::pin(batch.publish().perform(env)).await?;
+        let revision = (!unchanged).then_some(revision);
+        rules.revision = revision.clone();
+        rules.unsettled = report
+            .entries()
+            .into_iter()
+            .filter_map(|entry| match entry {
+                Entry::Unsettled { rule } => Some(rule),
+                _ => None,
+            })
+            .collect();
+        Ok(Migrated {
+            rules,
+            stored: Vec::new(),
+            layers: Vec::new(),
+            set_aside,
+            revision,
+        })
+    }
+}
+
+/// Write each fact that names a concept or a rule by what an earlier release
+/// called it under the name it has now, by `renamed`: those the application
+/// says ([`rename`]), the concepts a rule concludes, and the rules converted. A
+/// rule converted by an earlier run is among them: a device on that release may
+/// have named its concept since.
+///
+/// A fact is carried where a read still gives it. One that a later edit of its
+/// cell stands over is left as it is: written anew it would stand over the
+/// edit, which may have come from another device.
+///
+/// [`rename`]: TransactionBatch::rename
+async fn carry_names<Env: MigrateEnv>(
+    batch: TransactionBatch,
+    renamed: &BTreeMap<Entity, Entity>,
+    env: &Env,
+) -> Result<TransactionBatch, CommitError> {
+    let view = batch.staged_view().clone();
+    let named = renamed.iter().map(async |(from, to)| {
+        let facts: Vec<Fact> = view
+            .claims()
+            .select(Selector::new().is(Value::Entity(from.clone())))
+            .to_owned()
+            .perform(env)
+            .await?
+            .try_collect()
+            .await?;
+        // What Dialog keeps under `dialog.` names a rule's concepts for
+        // itself, and the conversion wrote it. What an application writes
+        // there, a page's parameter say, is carried as anything else is.
+        let facts = facts.into_iter();
+        let facts = facts.filter(|fact| !is_reserved(fact.the.as_str()));
+        Ok::<_, CommitError>(facts.map(|fact| (fact, to)).collect::<Vec<_>>())
+    });
+    let named = try_join_all(named).await?.into_iter().flatten();
+    // Which cells hold them is known only now, so these reads wait for those.
+    let stands = named.map(async |(fact, to)| {
+        let stands = stands(&view, &fact, env).await?;
+        Ok::<_, CommitError>(stands.then_some((fact, to)))
+    });
+    let mut transaction = batch.transaction();
+    for (fact, to) in try_join_all(stands).await?.into_iter().flatten() {
+        let (the, of) = (fact.the.clone(), fact.of.clone());
+        transaction = transaction.retract(Said(fact)).assert(Said(Fact {
+            the,
+            of,
+            is: Value::Entity(to.clone()),
+        }));
+    }
+    Box::pin(transaction.commit().perform(env)).await
+}
+
+/// Whether a read of its cell gives `fact`: no later revision wrote another
+/// value there, or the attribute is declared to hold many. Where it is not
+/// declared, a later value is taken for an edit.
+async fn stands<Env: MigrateEnv>(
+    view: &Snapshot,
+    fact: &Fact,
+    env: &Env,
+) -> Result<bool, CommitError> {
+    let cell = Selector::new().the(fact.the.clone()).of(fact.of.clone());
+    let rows = view.claims().select(cell).perform(env).await?;
+    let rows: Vec<FactView> = rows.try_collect().await?;
+    let mut own = None;
+    let mut latest = None;
+    for row in &rows {
+        let standing = row.standing();
+        if row.to_owned()?.is == fact.is {
+            own = standing;
+        }
+        latest = latest.max(standing);
+    }
+    if own == latest {
+        return Ok(true);
+    }
+    let declared = Selector::new()
+        .the(identifier_attr())
+        .is(Value::String(fact.the.to_string()));
+    let declared = view.claims().select(declared).to_owned().perform(env);
+    let declared: Vec<Fact> = declared.await?.try_collect().await?;
+    for Fact { of, .. } in declared {
+        let facts = view.claims().select(Selector::new().of(of.clone()));
+        let facts: Vec<Fact> = facts.to_owned().perform(env).await?.try_collect().await?;
+        let facts = facts.iter().map(|fact| (&fact.the, &fact.is));
+        if let Ok(read) = Declaration::read(&of, facts)
+            && read.attribute.cardinality() == Cardinality::Many
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// A fact a person wrote, written beside what else its cell holds.
+struct Said(Fact);
+
+impl Statement for Said {
+    fn assert(self, update: &mut impl Update) {
+        update.associate(self.0.the, self.0.of, self.0.is, Cardinality::Many);
+    }
+
+    fn retract(self, update: &mut impl Update) {
+        update.dissociate(self.0.the, self.0.of, self.0.is);
+    }
+}
+
+/// What the rules run over at the end of a migration, and whether the
+/// replica needed one: what had arrived, as the migration leaves it.
+///
+/// Every rule counts as one that was there at the mark, so no rule's own facts
+/// are among them. Where the replica needed no migration, a rule that arrived
+/// is new here as ever.
+async fn arrived<Env: MigrateEnv>(
+    mut batch: TransactionBatch,
+    renamed: &BTreeMap<Entity, Entity>,
+    env: &Env,
+) -> Result<(TransactionBatch, bool, Vec<Instruction>), CommitError> {
+    let Some(migrating) = &mut batch.migrating else {
+        return Ok((batch, false, Vec::new()));
+    };
+    let needed = migrating.needed;
+    let touched = take(&mut migrating.touched);
+    let mut rows = take(&mut migrating.arrived);
+    rows.retain(|row| !needed || !is_rule_attribute(&row.fact().the));
+    // A cell the migration wrote is read again: what a person's view named
+    // there has another name now, and what the application withdrew is gone.
+    // What else the cell holds was there before, and fires nothing.
+    let mut again: BTreeMap<(Relation, Entity), (Cardinality, Vec<Value>)> = BTreeMap::new();
+    rows.retain(|row| {
+        let (Instruction::Assert(fact, _) | Instruction::AssertThrough(fact, _)) = row else {
+            return true;
+        };
+        let cell = (fact.the.clone(), fact.of.clone());
+        let wrote = touched.contains(&cell);
+        if wrote {
+            let held = match row {
+                Instruction::Assert(_, held) => *held,
+                _ => Cardinality::One,
+            };
+            let (_, came) = again.entry(cell).or_insert((held, Vec::new()));
+            if let Value::Entity(from) = &fact.is
+                && let Some(to) = renamed.get(from)
+            {
+                came.push(Value::Entity(to.clone()));
+            }
+            came.push(fact.is.clone());
+        }
+        !wrote
+    });
+    let view = batch.staged_view();
+    let held = again
+        .into_iter()
+        .map(async |((the, of), (cardinality, came))| {
+            let mut facts: Vec<Fact> = view
+                .claims()
+                .select(Selector::new().the(the).of(of))
+                .to_owned()
+                .perform(env)
+                .await?
+                .try_collect()
+                .await?;
+            facts.retain(|fact| came.contains(&fact.is));
+            Ok::<_, CommitError>((facts, cardinality))
+        });
+    for (facts, cardinality) in try_join_all(held).await? {
+        let facts = facts.into_iter();
+        rows.extend(facts.map(|fact| Instruction::Assert(fact, cardinality)));
+    }
+    Ok((batch, needed, rows))
 }
 
 /// `tree`, laid out in the band this release writes: the tree itself when
@@ -509,7 +1294,7 @@ mod tests {
 
         let migrated = branch.migrate().perform(&operator).await?;
         branch.refresh(&operator).await?;
-        assert!(migrated.storage.is_some(), "the storage is rewritten");
+        assert!(migrated.revision.is_some(), "the storage is rewritten");
         assert!(!branch.needs_migration(&operator).await?);
         assert_eq!(branch.storage_encoding(&operator).await?, Some(NUMBER_BAND));
         assert_eq!(
@@ -519,7 +1304,7 @@ mod tests {
         );
         assert_eq!(
             branch.revision().map(|revision| revision.version()),
-            migrated.storage.map(|revision| revision.version()),
+            migrated.revision.map(|revision| revision.version()),
             "the migration is the head"
         );
 
