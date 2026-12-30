@@ -24,8 +24,10 @@ pub mod rules;
 mod turn;
 
 pub use plan_cache::{PLAN_CACHE_CAPACITY, PlanCache};
-pub use rules::{ConceptRules, Exact, Installed};
+pub use rules::{ConceptRules, Exact, Installed, RuleSource};
+use rules::{Rank, Ranks, newer_ranked};
 
+use std::cmp::Ordering;
 use std::fmt;
 use std::iter;
 
@@ -1969,6 +1971,7 @@ impl ConceptQuery {
                 let standing = result.stand_derived(&derived);
                 groups.entry(key).or_default().push(Entry {
                     standing,
+                    installed: Rank::STORED,
                     value,
                     identity,
                     joined: false,
@@ -2141,6 +2144,14 @@ impl ConceptQuery {
                 .filter(|rule| rule.reduce().is_empty())
                 .map(HeadLayer::of)
                 .collect();
+            // Since when each of them is in force, in that order.
+            let installs: Vec<Rank> = rules
+                .installed()
+                .iter()
+                .zip(rules.ranks())
+                .filter(|(rule, _)| rule.reduce().is_empty())
+                .map(|(_, rank)| *rank)
+                .collect();
             let layers = LayersRead::of(&app.predicate, Some(&app.terms));
             let slot = reads.as_ref().and_then(|reads| reads.slot.as_deref());
             let declared = declared(&app.predicate);
@@ -2303,6 +2314,7 @@ impl ConceptQuery {
                 // stored scan.
                 for (at, conjunction, found) in alternatives {
                     let head = at.map(|at| &heads[at]);
+                    let installed = at.and_then(|at| installs.get(at).copied());
                     #[cfg(test)]
                     let before = candidates.len();
                     #[cfg(test)]
@@ -2356,6 +2368,7 @@ impl ConceptQuery {
                                     value,
                                     key,
                                     standing,
+                                    installed: installed.unwrap_or(Rank::STORED),
                                     deduced: true,
                                     layer,
                                     met: true,
@@ -2398,6 +2411,7 @@ impl ConceptQuery {
                                     value,
                                     key,
                                     standing,
+                                    installed: installed.unwrap_or(Rank::STORED),
                                     deduced: head.is_some(),
                                     layer,
                                     met: true,
@@ -2437,6 +2451,7 @@ impl ConceptQuery {
                         // as the row it chose; one that computed a
                         // value, as the newest of those it folded.
                         standing: folded.standing.clone(),
+                        installed: rules.ranked().rank(folded.installed.as_ref()),
                         deduced: true,
                         layer: Some(layer),
                         met: true,
@@ -3572,6 +3587,9 @@ struct Candidate {
     value: Value,
     key: Option<Value>,
     standing: Option<Standing>,
+    /// Where the rule that deduced it ranks among the rules of its
+    /// relation, [`Rank::STORED`] of a stored one.
+    installed: Rank,
     /// Whether a rule deduced it, rather than a write storing it.
     deduced: bool,
     /// The layer it is in: of one deduced always, of a stored one where the
@@ -3719,6 +3737,9 @@ type Carried = (Match, Arc<Match>, Option<Box<(Value, bool)>>);
 /// and whatever the caller keeps of it.
 struct Entry<T> {
     standing: Option<Standing>,
+    /// Where the rule that gave it ranks among those the election may
+    /// meet, [`Rank::STORED`] where none did.
+    installed: Rank,
     /// Whether it stands as several derivations of its value do together,
     /// and not as the carrier alone.
     joined: bool,
@@ -3740,6 +3761,11 @@ trait Derivation {
     fn stand(&mut self, standing: Standing);
     /// What tells the fact it derives from every other the read finds.
     fn fact(&self) -> Result<Vec<u8>, EvaluationError>;
+    /// Where the rule that gave it ranks, [`Rank::STORED`] of what is
+    /// stored.
+    fn installed(&self) -> Rank;
+    /// Count as given by `installed`.
+    fn install(&mut self, installed: Rank);
 }
 
 impl<T> Derivation for Entry<T> {
@@ -3759,6 +3785,14 @@ impl<T> Derivation for Entry<T> {
     fn fact(&self) -> Result<Vec<u8>, EvaluationError> {
         Ok(cell(&encode_value(&self.value)?, &self.identity))
     }
+
+    fn installed(&self) -> Rank {
+        self.installed
+    }
+
+    fn install(&mut self, installed: Rank) {
+        self.installed = installed;
+    }
 }
 
 impl Derivation for Candidate {
@@ -3776,6 +3810,14 @@ impl Derivation for Candidate {
 
     fn fact(&self) -> Result<Vec<u8>, EvaluationError> {
         Ok(cell(&self.entity, &encode_value(&self.value)?))
+    }
+
+    fn installed(&self) -> Rank {
+        self.installed
+    }
+
+    fn install(&mut self, installed: Rank) {
+        self.installed = installed;
     }
 }
 
@@ -3806,6 +3848,17 @@ fn join_derivations<T: Derivation>(derivations: Vec<T>) -> Result<Vec<T>, Evalua
                 let mut standing = together.take().or_else(|| held.standing().cloned());
                 fixpoint::raise(&mut standing, derivation.standing());
                 *together = standing;
+                // A fact several derivations give counts as given by the
+                // source of the newest, and of those that stand equal by
+                // the one that ranks first: what an election between them
+                // would keep.
+                let source = match newer_ranked(
+                    (derivation.standing(), derivation.installed()),
+                    (held.standing(), held.installed()),
+                ) {
+                    true => derivation.installed(),
+                    false => held.installed(),
+                };
                 let (one, other) = (
                     (derivation.value(), derivation.standing()),
                     (held.value(), held.standing()),
@@ -3813,6 +3866,7 @@ fn join_derivations<T: Derivation>(derivations: Vec<T>) -> Result<Vec<T>, Evalua
                 if Cardinality::newer(one, other) || (one.0 == other.0 && one.1 > other.1) {
                     *held = derivation;
                 }
+                held.install(source);
             }
         }
     }
@@ -3870,6 +3924,19 @@ impl Election {
         let mut best: Option<Entry<T>> = None;
         for entry in entries {
             best = Some(match best {
+                // Two that stand equal: where they come from decides before
+                // the hash of the value does, also between two sources of one
+                // value, so that the one kept is the same in whatever order
+                // the candidates are met.
+                Some(incumbent)
+                    if entry.standing.cmp(&incumbent.standing) == Ordering::Equal
+                        && entry.installed != incumbent.installed =>
+                {
+                    match entry.installed.cmp(&incumbent.installed) {
+                        Ordering::Greater => entry,
+                        _ => incumbent,
+                    }
+                }
                 Some(incumbent)
                     if !Cardinality::newer(
                         (&entry.value, entry.standing.as_ref()),
@@ -3949,6 +4016,9 @@ impl Election {
         let key_operand = The::key_operand(field);
         let mut order: Vec<Vec<u8>> = Vec::new();
         let mut groups: HashMap<Vec<u8>, Vec<Entry<fixpoint::Answer>>> = HashMap::new();
+        // The rows' own sources ranked among themselves, each held once:
+        // nothing is allocated where every row is stored.
+        let ranks = Ranks::of(rows.iter().filter_map(|answer| answer.installed.clone()));
         for answer in rows {
             let row = &answer.row;
             let (Some(this), Some(value)) = (row.get("this"), row.get(field)) else {
@@ -3968,6 +4038,7 @@ impl Election {
             }
             let entry = Entry {
                 standing: answer.standing.clone(),
+                installed: ranks.rank(answer.installed.as_ref()),
                 joined: false,
                 value,
                 identity,
@@ -3990,6 +4061,11 @@ impl Election {
 /// candidates, in the order the entities were first seen. Where they hold
 /// their numbers as stored, `declared` is the type that reads them to be
 /// ranked.
+///
+/// A pick (`last`, `max`, `min`) goes by the standing and then the hash of
+/// the value, whatever gave each: where two stand equal it does not ask
+/// their sources, as [`Election::resolve`] does for a relation of one value
+/// (#2426).
 fn pick(candidates: Vec<Candidate>, ranking: &Ranking, declared: Option<&Kind>) -> Vec<Candidate> {
     // Where each entity's candidate lies among `candidates`, in the order
     // the entities were first seen. An entity is hashed once a candidate,
@@ -4101,6 +4177,7 @@ fn elect(
         }
         groups.entry(key).or_default().push(Entry {
             standing: candidate.standing.clone(),
+            installed: candidate.installed,
             joined: false,
             value: candidate.value.clone(),
             identity,
@@ -4116,6 +4193,7 @@ fn elect(
                 .into_iter()
                 .map(|entry| Candidate {
                     standing: entry.standing,
+                    installed: entry.installed,
                     ..entry.carrier
                 }),
         );
@@ -4345,11 +4423,20 @@ where
         }
     }
     let head = HeadLayer::of(rule);
+    // Since when the rule is in force, for a row of it that stands equal
+    // with another's.
+    let this = rule.this();
+    let at = rules
+        .installed()
+        .iter()
+        .position(|held| held.this() == this);
+    let installed = at.and_then(|at| rules.sources().get(at).cloned());
     let answers = folded
         .iter()
         .filter_map(|matched| {
             let row = fixpoint::project_complete(rule.conclusion(), &operands, matched)?;
-            let answer = fixpoint::Answer::new(row, matched.standing());
+            let mut answer = fixpoint::Answer::new(row, matched.standing());
+            answer.installed = installed.clone();
             match own {
                 true => Some(answer),
                 false => Some(answer.in_layer(head.at(matched)?)),
@@ -4405,6 +4492,9 @@ fn entry_key() -> &'static str {
 }
 
 #[cfg(test)]
+mod tie_tests;
+
+#[cfg(test)]
 mod tests {
     use crate::premise::reading;
     use crate::query::Application as _;
@@ -4424,6 +4514,7 @@ mod tests {
                 value: Value::UnsignedInt(value),
                 key: None,
                 standing: None,
+                installed: super::super::Rank::STORED,
                 deduced: false,
                 met: false,
                 source: Source::Owned(Match::new()),

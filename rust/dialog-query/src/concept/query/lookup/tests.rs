@@ -63,7 +63,8 @@ fn given(kind: Option<&str>, cardinality: &str) -> [(&'static str, Vec<Json>); 3
     );
     [
         ("one rule", vec![copy("v/raw")]),
-        ("two rules", vec![copy("v/raw"), copy("v/other")]),
+        // Where both conclude for a thing under one, the later rule's stands.
+        ("two rules", vec![copy("v/other"), copy("v/raw")]),
         ("a recursion", vec![copy("v/raw"), step]),
     ]
 }
