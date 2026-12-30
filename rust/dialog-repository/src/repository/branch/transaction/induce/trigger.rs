@@ -1067,6 +1067,8 @@ async fn matches_at(
         let plan = Planner::with_types(body(), Arc::clone(types))
             .plan(&scope)
             .map_err(|error| Unread::Planning(error.to_string()))?;
+        // As the whole rule's plan does ([`InductiveRule::plan`]).
+        let plan = plan.as_planned();
         let maker = || Maker::new([rule.this()], body(), Arc::clone(types));
         let plan = plan.made_by(|| match within.and_then(|(read, _)| read.of.name()) {
             Some(name) => maker().about(name),
