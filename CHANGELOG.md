@@ -3279,6 +3279,39 @@ What this changes for you:
 Why: how long a rule is, is its writer's choice, and every replica the rule is synced
 to compiles it.
 
+### A rule may read a relation under another type than its loop concludes it
+
+For [#1630](https://github.com/dialog-db/dialog-db/issues/1630).
+
+Where rules lead back to themselves, a rule that reads `x/v` as `text:` while
+the loop concludes it as `integer:` was refused, or set aside when a peer sent
+it. It is saved now, and reads what it reads outside a loop: the values its type
+admits, a number through the type.
+
+What this changes for you:
+
+- Such a rule is accepted, in any order of saving, and answers. What still is
+  set aside with `QuarantineReason::TypedRecursion` is a loop in which two heads
+  conclude one relation under two types.
+- A rule that takes the greatest or the least of what its own loop concludes is
+  refused where it is saved, and set aside where a peer sent it, whichever way
+  it is written.
+- A rule that tests under `unless` for what it concludes itself is set aside and
+  reported, as any other loop through an `unless`. Written with a concept it was
+  refused, by `TypeError::SelfNegation`. That variant and
+  `AnalysisError::SelfNegation` are gone.
+- A rule that counts up from the one value it reads answers where the count
+  ends, `(rule (deduce (?p :k/a ?u)) (?p :p/up ?q) (?q :k/a ?t) ({:of ?t :with 1} math-sum ?u))`
+  over a chain that does. One that never ends is left out of what is read, and
+  reported.
+
+Why: a stored rule reads each relation as a concept does, and a read's type says
+which rows it takes. It says nothing of what the loop concludes.
+
+Compatibility and migration: nothing stored changes. 0.5.1 saves such a rule and
+answers it with values of the other type too: the integer `1` for a rule that
+reads `text:`.
+
 ### Breaking: a rule is stored as its definition, and named by it
 
 [#2496](https://github.com/dialog-db/dialog-db/pull/2496), for [#1630](https://github.com/dialog-db/dialog-db/issues/1630) and [#1664](https://github.com/dialog-db/dialog-db/issues/1664).
