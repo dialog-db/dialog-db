@@ -1,0 +1,31 @@
+concept!: &photo
+  with:
+    title: { description: What it says, the: xyz.album.photo/title, as: text }
+  maybe:
+    picture: { description: Its picture, the: xyz.album.photo/picture, as: entity }
+---
+command!: &photo/show
+  with:
+    photo: { description: Which one, the: xyz.album.photo.show/photo, as: entity }
+    picture: { description: The picture, the: xyz.album.photo.show/picture, as: entity }
+---
+event!: &on/photo
+  type: "tonk-upload"
+  where: { photo: "{this}", picture: .detail.blob }
+---
+rule!:
+  description: A photo shows what was uploaded to it
+  assert!: photo
+  when:
+    - assert: photo/show
+      where: { photo: ?this, picture: ?picture }
+    - assert: photo
+      where: { this: ?this, title: ?title }
+---
+view!:
+  this: photo
+  show:
+    ui: |
+      <div><b>{title}</b><p class="shown"><tonk-display with="main@KEY" entity={picture} model="tonk:blob"></tonk-display></p><tonk-upload with="main@KEY" accept="image/*" on:photo=photo/show></tonk-upload></div>
+---
+photo!: { this: id:photo/1, title: "Sea" }

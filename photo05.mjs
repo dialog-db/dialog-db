@@ -1,0 +1,17 @@
+import fs from 'node:fs';
+import { device, say, browser, origin, plain } from './mvlib.mjs';
+import { pictures, upload } from './photolib.mjs';
+const a = await device('A');
+await a.page.goto(origin); await a.page.waitForTimeout(5000);
+await a.ev('profile:tonk', 'space/create!:\n  name: "Photo"\n  open: "true"\n');
+await a.page.waitForURL(/\/space\/did/, { timeout: 40000 }); await a.page.waitForTimeout(8000);
+const key = decodeURIComponent(a.page.url()).split('/space/')[1].split('/')[0];
+say('doc', plain(await a.ev(key, fs.readFileSync('docs/photo.yaml', 'utf8').replaceAll('KEY', key))).slice(0, 300));
+await a.page.goto(origin + '/space/' + key + '/id:photo/1@photo'); await a.page.waitForTimeout(8000);
+say('before', await pictures(a)); say(await upload(a, 'red.png')); say('red', await pictures(a));
+await a.page.reload(); await a.page.waitForTimeout(9000);
+say('red after a reload', await pictures(a), plain(JSON.stringify(await a.texts())).slice(0, 200)); await a.page.screenshot({ path: 'ph-05.png' });
+say('sync', plain(await a.api('POST', `/api/repository/${key}/branch/main/sync`)).slice(0, 160)); await a.page.waitForTimeout(4000);
+const inv = JSON.parse((await a.api('POST', `/api/repository/${key}/invite`, '{}', { 'content-type': 'application/json' })).slice(4));
+fs.writeFileSync('ph.json', JSON.stringify({ key, url: inv.url || inv.invite?.url || inv.link }));
+await browser.close();

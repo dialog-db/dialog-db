@@ -1,0 +1,25 @@
+concept!: &memo
+  description: A memo
+  with:
+    title: { description: Its title, the: app.memo/title, as: text }
+
+command!: &memo-name
+  with:
+    subject: { description: The memo, the: app.memo-name/subject, as: entity }
+    value: { description: Its title, the: app.memo-name/value, as: text }
+
+rule!:
+  assert!: memo
+  when:
+    - assert: memo-name
+      where: { subject: ?this, value: ?title }
+
+view!:
+  this: memo
+  show:
+    ui: |
+      <p>Memo: <b>{title}</b> <input value={title} on:change=memo-name></p>
+
+memo!:
+  this: id:memo-one
+  title: "First memo"

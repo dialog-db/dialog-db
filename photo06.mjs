@@ -1,0 +1,15 @@
+import fs from 'node:fs';
+import { device, say, browser, origin, plain } from './mvlib.mjs';
+import { pictures, upload } from './photolib.mjs';
+const { key, url } = JSON.parse(fs.readFileSync('ph.json', 'utf8'));
+const b = await device('B');
+await b.page.goto(url.replace(new URL(url).origin, origin));
+for (let i = 0; i < 60 && !(await b.find('button', /Convert/)); i++) await b.page.waitForTimeout(500);
+await (await b.find('button', /Convert/)).click(); await b.page.waitForTimeout(12000);
+await b.page.goto(origin + '/space/' + key + '/id:photo/1@photo'); await b.page.waitForTimeout(10000);
+say('moved', await pictures(b), plain(JSON.stringify(await b.texts())).slice(0, 300)); await b.page.screenshot({ path: 'ph-06a.png' });
+say(await upload(b, 'blue.png')); say('blue', await pictures(b));
+await b.page.reload(); await b.page.waitForTimeout(10000);
+say('blue after a reload', await pictures(b)); await b.page.screenshot({ path: 'ph-06b.png' });
+say('left', plain(await b.ev(key, '(select (?x :migration/kept* ?why))', '?transact=false')).slice(0, 400));
+await browser.close();

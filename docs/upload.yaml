@@ -1,0 +1,60 @@
+# A page that keeps the picture that was uploaded to it, one whose command is
+# sent by a list of the pictures there are as well, and a rule for each.
+concept!: &card
+  with:
+    title: { description: What it says, the: xyz.album.card/title, as: text }
+  maybe:
+    picture: { description: Its picture, the: xyz.album.card/picture, as: entity }
+    cover: { description: Its cover, the: xyz.album.card/cover, as: entity }
+---
+command!: &card/show
+  with:
+    card: { description: Which card, the: xyz.album.show/card, as: entity }
+    picture: { description: The picture, the: xyz.album.show/picture, as: entity }
+---
+command!: &card/wrap
+  with:
+    card: { description: Which card, the: xyz.album.wrap/card, as: entity }
+    cover: { description: The picture, the: xyz.album.wrap/cover, as: entity }
+---
+event!: &on/uploaded
+  type: "tonk-upload"
+  where: { card: "{this}", picture: .detail.blob }
+---
+event!: &on/wrapped
+  type: "tonk-upload"
+  where: { card: "{this}", cover: .detail.blob }
+---
+event!: &on/same
+  type: "click"
+  where: { card: "{this}", cover: "{picture}" }
+---
+rule!:
+  description: A card shows what was uploaded to it
+  assert!: card
+  when:
+    - assert: card/show
+      where: { card: ?this, picture: ?picture }
+    - assert: card
+      where: { this: ?this, title: ?title }
+---
+rule!:
+  description: A card is wrapped in what was uploaded to it
+  assert!: card
+  when:
+    - assert: card/wrap
+      where: { card: ?this, cover: ?cover }
+    - assert: card
+      where: { this: ?this, title: ?title }
+---
+view!:
+  this: card
+  show:
+    ui: |
+      <div><b>{title}</b><tonk-upload accept="image/*" on:uploaded=card/show></tonk-upload></div>
+    wrap: |
+      <div><tonk-upload on:wrapped=card/wrap></tonk-upload></div>
+    same: |
+      <button on:same=card/wrap>As the picture</button>
+---
+card!: { this: id:card/1, title: "Sea" }
