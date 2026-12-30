@@ -1092,16 +1092,20 @@ impl Body {
     /// rows a rule and the facts written give alike, and which a cycle of rules
     /// and an effect ask by what changed. What such a concept does not say, that
     /// the fact may be absent or whether a rule gave it, is asked of the
-    /// relation itself.
+    /// relation itself. So is which of its values comes first in an order: a
+    /// concept that ranks a field is a relation of its own, and a rule reading
+    /// it inside the cycle of the one it ranks was not known to ask what no row
+    /// of a cycle keeps.
     ///
     /// An entry's concept is of its whole collection. To deny one entry through
     /// it would deny them all where the rule concludes another, and it ranks no
     /// entry's values, so both are asked of the entry.
     fn fact(&mut self, fact: &Fact) -> Result<Proposition, LowerError> {
         self.counts(fact);
+        let ranked = picked(fact.pick).1.is_some();
         let whole = match fact.the {
-            The::Relation(_) => true,
-            The::Entry { .. } => !self.negated && picked(fact.pick).1.is_none(),
+            The::Relation(_) => !ranked,
+            The::Entry { .. } => !self.negated && !ranked,
         };
         if whole && fact.deduced.is_none() && !matches!(fact.is, Shape::Optional(_)) {
             return concept_of(entity(&fact.of)?, vec![self.field(fact)?]);

@@ -8,7 +8,7 @@
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::Result;
-use dialog_corpus::{Changes, Entity, Update as _, Value};
+use dialog_corpus::{Changes, Entity, Statement as _, Update as _, Value};
 use dialog_peer::helpers::test_session_with_peer;
 use dialog_peer::{Peer, PeerSpace, Session};
 use dialog_query::attribute::Relation;
@@ -23,8 +23,8 @@ use serde_json::{Value as Json, json};
 
 #[cfg(not(target_arch = "wasm32"))]
 use crate::helpers::filesystem_session_with_peer;
-use crate::helpers::test_repo;
-use crate::{Branch, Download};
+use crate::helpers::{arrive, test_repo};
+use crate::{Branch, CommitError, Download, RuleError};
 
 const FIELDS: [&str; 3] = ["mark", "value", "side"];
 
@@ -492,9 +492,10 @@ async fn pull_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>)
 }
 
 /// A field that picks folds its relation, which a cycle through that
-/// relation cannot: the rule that concludes the concept from itself is set
-/// aside and reported, and the concept answers one row, the claim picked of
-/// those stored and derived, as it does with no such rule.
+/// relation cannot: the rule that concludes the concept from itself is
+/// refused, and nothing of it is written. From a peer it is set aside and
+/// reported, and the concept answers one row, the claim picked of those
+/// stored and derived, as it does with no such rule.
 async fn pick_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
     use Write::Assert;
     for (pick, picked) in [("max", 9), ("min", 3)] {
@@ -516,15 +517,27 @@ async fn pick_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>)
         )?;
         let repository = test_repo(session, peer).await;
         let branch = repository.branch("main").open().perform(session).await?;
-        for rule in [copying("copied/value", "cell/value")?, rule] {
-            branch
-                .transaction()
-                .assert(&rule)
-                .commit()
-                .publish()
-                .perform(session)
-                .await?;
-        }
+        let copied = branch
+            .transaction()
+            .assert(&copying("copied/value", "cell/value")?);
+        copied.commit().publish().perform(session).await?;
+        let before = branch.revision();
+        let refused = branch.transaction().assert(&rule).commit().publish();
+        let refused = refused.perform(session).await;
+        assert!(
+            matches!(
+                &refused,
+                Err(CommitError::InvalidRule {
+                    rule: named,
+                    reason: RuleError::Unkept { .. },
+                }) if *named == rule.this()
+            ),
+            "{pick}: {refused:?}"
+        );
+        assert_eq!(branch.revision(), before, "{pick}: nothing is written");
+        let mut theirs = Changes::new();
+        rule.assert(&mut theirs);
+        arrive(&branch, session, theirs).await?;
         let next = Value::Entity(entity("a:1"));
         let writes = vec![
             Assert(the!("mark/value"), "a:1", text("mark")),
