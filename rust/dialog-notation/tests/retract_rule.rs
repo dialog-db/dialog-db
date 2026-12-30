@@ -483,7 +483,7 @@ fn in_format_4(rule: &dialog_query::DeductiveRule) -> Result<Vec<u8>> {
 /// and still the engine's retraction of the rule withdraws every body
 /// stored for it, the earlier one too, so nothing is left behind, as
 /// this pins. Uninstalled by `(uninstall rule:…)`, the earlier body goes too,
-/// and the rule stays out of force over `Branch::upgrade_rules`.
+/// and the rule stays out of force over `Branch::migrate`.
 async fn retracts_a_rule_stored_in_an_earlier_format<E: Writer>(
     branch: &Branch,
     operator: &E,
@@ -594,7 +594,7 @@ async fn retracts_a_rule_stored_in_an_earlier_format<E: Writer>(
         matches!(held.as_slice(), [one] if one.starts_with("source:")),
         "{held:?}"
     );
-    let upgraded = branch.upgrade_rules().perform(operator).await?;
+    let upgraded = branch.migrate().perform(operator).await?.rules;
     assert!(
         upgraded.rewritten.is_empty() && upgraded.reinstalled.is_empty(),
         "{upgraded:?}"

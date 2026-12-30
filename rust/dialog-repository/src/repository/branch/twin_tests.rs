@@ -142,7 +142,7 @@ pub(super) fn note(of: &str) -> Result<Instruction> {
 }
 
 /// The note `of`, for a transaction.
-fn noted(of: &str) -> Result<Changes> {
+pub(super) fn noted(of: &str) -> Result<Changes> {
     let mut changes = Changes::new();
     let (note, body) = (format!("note:{of}"), Value::String(of.into()));
     let many = Cardinality::Many;

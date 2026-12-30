@@ -125,7 +125,7 @@ async fn it_moves_the_rules_over_a_collection() -> Result<()> {
         arrive(&branch, &operator, facts(installed, Cardinality::Many)?).await?;
         branch.refresh(&operator).await?;
 
-        let upgraded = branch.upgrade_rules().perform(&operator).await?;
+        let upgraded = branch.migrate().perform(&operator).await?.rules;
         branch.refresh(&operator).await?;
         let now = identity(&case["rule"])?;
         assert_eq!(upgraded.reinstalled, [(was, now)], "{name}: {upgraded:?}");
@@ -162,7 +162,7 @@ async fn it_moves_the_rules_over_a_collection() -> Result<()> {
             "{name}"
         );
 
-        let again = branch.upgrade_rules().perform(&operator).await?;
+        let again = branch.migrate().perform(&operator).await?.rules;
         assert!(again.reinstalled.is_empty(), "{name}: {again:?}");
         assert!(again.rewritten.is_empty(), "{name}: {again:?}");
         assert!(again.undecodable.is_empty(), "{name}: {again:?}");

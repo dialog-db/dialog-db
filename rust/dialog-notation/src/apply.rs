@@ -55,7 +55,7 @@ use dialog_query::error::EvaluationError;
 use dialog_query::{Cardinality, ConceptConclusion};
 use dialog_repository::{
     Branch, CommitError, Retraction, RetractionOutcome, Retractions, Revision, SESSION,
-    StackTransaction, Transaction, Transient,
+    StackTransaction, Transaction, TransactionBatch, Transient,
 };
 
 use crate::claimed::Owed;
@@ -195,12 +195,16 @@ mod sealed {
     /// What only the crate implements [`Stage`](super::Stage) for.
     pub trait Sealed {}
     impl Sealed for dialog_repository::Transaction<&dialog_repository::Branch> {}
+    impl Sealed for dialog_repository::Transaction<dialog_repository::TransactionBatch> {}
     impl Sealed for dialog_repository::StackTransaction<&dialog_repository::Branch> {}
 }
 
 /// What a document is staged into: a transaction the caller builds, on a
-/// branch or through a stack. Implemented for [`Transaction`] and
-/// [`StackTransaction`] on a branch, and for nothing else. What is staged
+/// branch, through a stack, or of a chain of commits, which is how an
+/// application stores its rules anew in a migration
+/// ([`Branch::migration`]). Implemented for [`Transaction`] and
+/// [`StackTransaction`] on a branch and for a [`Transaction`] of a
+/// [`TransactionBatch`], and for nothing else. What is staged
 /// is read back through [`Read`], which both implement: a stage that
 /// cannot read what is staged in it could not read a write's premises.
 pub trait Stage: sealed::Sealed + Sized {
@@ -215,6 +219,21 @@ pub trait Stage: sealed::Sealed + Sized {
 }
 
 impl Stage for Transaction<&Branch> {
+    fn assert<S: Statement>(self, statement: S) -> Self {
+        Transaction::assert(self, statement)
+    }
+    fn retract<S: Statement>(self, statement: S) -> Self {
+        Transaction::retract(self, statement)
+    }
+    fn dispatch<S: Statement>(self, statement: S) -> Self {
+        Transaction::dispatch(self, statement)
+    }
+    fn is_empty(&self) -> bool {
+        Transaction::is_empty(self)
+    }
+}
+
+impl Stage for Transaction<TransactionBatch> {
     fn assert<S: Statement>(self, statement: S) -> Self {
         Transaction::assert(self, statement)
     }
