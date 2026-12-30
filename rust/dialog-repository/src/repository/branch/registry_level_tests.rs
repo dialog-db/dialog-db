@@ -15,6 +15,8 @@ use dialog_peer::{Peer, PeerSpace, Session};
 #[cfg(not(target_arch = "wasm32"))]
 use super::migrate_once_tests::{DEVICES, Store};
 #[cfg(not(target_arch = "wasm32"))]
+use crate::CommitError;
+#[cfg(not(target_arch = "wasm32"))]
 use crate::helpers::filesystem_session_with_peer;
 use crate::helpers::test_repo;
 use crate::registry::{apply, forget, list, record, switch};
@@ -133,6 +135,66 @@ async fn it_leaves_the_registry_of_the_release_before_at_level_0() -> Result<()>
     let written = main.revision().context("a head")?;
     assert_eq!(written.format.level()?, MINTS);
     assert_eq!(level(&main, env).await?, 0);
+    Ok(())
+}
+
+/// An application on 0.5.0 wrote records of its own into the registry in a
+/// transaction, which runs rules and leaves the mark that they ran. It is then
+/// a branch like any other: it takes no transaction until it is migrated, and
+/// moves on with that, before the branch it lists or after it. What it lists
+/// stays, and is written on by both ways of writing.
+///
+/// Native only, as the replica is. The mark is written here as 0.5.0 leaves it.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_migrates_a_registry_the_rules_of_the_release_before_ran_on() -> Result<()> {
+    for registry_first in [false, true] {
+        let store = Store::open(DEVICES).await?;
+        let (main, env) = (store.branch("main").await?, &store.session);
+        let identity = Identify.perform(env).await?;
+        let names = async || {
+            let held = registry(&main, env).await?;
+            let listed = list(&held, &identity, env).await?;
+            let mut names: Vec<_> = listed.into_iter().map(|branch| branch.name.0).collect();
+            names.sort();
+            anyhow::Ok(names)
+        };
+        record(&registry(&main, env).await?, &identity, "beside", env).await?;
+        let held = registry(&main, env).await?;
+        let before = held.revision().context("a head")?;
+        assert_eq!(before.format.level()?, 0);
+        assert!(!held.needs_migration(env).await?, "no rule ran on it");
+        let cell = held.induction_cell();
+        cell.resolve().perform(env).await?;
+        cell.publish(before.clone()).perform(env).await?;
+
+        let held = registry(&main, env).await?;
+        assert!(held.needs_migration(env).await?);
+        let listed = names().await?;
+        let refused = write(&held, env).await.expect_err("refused");
+        assert!(
+            matches!(refused.downcast_ref(), Some(CommitError::NeedsMigration(_))),
+            "{refused:?}"
+        );
+        assert_eq!(registry(&main, env).await?.revision(), Some(before));
+
+        let order = match registry_first {
+            true => [&held, &main],
+            false => [&main, &held],
+        };
+        for branch in order {
+            branch.migrate().perform(env).await?;
+            branch.refresh(env).await?;
+            assert!(!branch.needs_migration(env).await?);
+            write(branch, env).await?;
+        }
+        assert_eq!(level(&main, env).await?, MINTS);
+        assert_eq!(names().await?, listed);
+        record(&registry(&main, env).await?, &identity, "other", env).await?;
+        assert!(names().await?.contains(&"other".to_string()));
+        assert_eq!(level(&main, env).await?, MINTS, "and never back");
+        write(&registry(&main, env).await?, env).await?;
+    }
     Ok(())
 }
 
