@@ -68,13 +68,15 @@ function focused(element) {
 
 /**
  * An applier of ops to `root`, calling `fire` with `{binding, data}` when
- * a bound event fires.
+ * a bound event fires. The binding's number is of the stream applied then:
+ * a `fire` that sends it later says which stream that was, as `connect` does.
  *
  * A stream that starts over, as a host's does once it was restarted, keeps
- * the page where its first ops draw what already stands there: what someone
- * is typing, their selection and focus, and what an element holds of its own.
- * Where anything differs the page is drawn anew. No op says which row a node
- * is of, so what was typed in one could end up in another.
+ * the page where its first ops draw what already stands there, of the same
+ * rows: what someone is typing, their selection and focus, and what an element
+ * holds of its own. Where anything differs the page is drawn anew. Two rows
+ * may be drawn alike, so the markup alone never tells: what was typed for one
+ * would end up in another.
  */
 export function mount(root, fire) {
   // What stands on the page, each node with what the host last said it is.
@@ -117,7 +119,8 @@ export function mount(root, fire) {
         if (binding.stop_propagation) event.stopPropagation();
         // A binding that posts nothing only prevents or stops the event.
         if (!binding.posts) return;
-        const entry = { sent: held(element) };
+        const { target } = event;
+        const entry = { sent: held(element), target, had: held(target) };
         answering.set(element, [...(answering.get(element) || []), entry]);
         const answered = fire({
           binding: binding.binding,
@@ -171,9 +174,11 @@ export function mount(root, fire) {
 
   /**
    * The node standing for each new one, where what `staged` holds is what
-   * the page already shows, and none where anything differs. A page holds
-   * more than the host said (what was typed, what an element drew inside
-   * itself), so what was said is compared.
+   * the page already shows, of the same rows, and none where anything
+   * differs. A page holds more than the host said (what was typed, what an
+   * element drew inside itself), so what was said is compared. What stands
+   * directly under the root is a row's: one that doesn't say which is told
+   * from no other.
    */
   function standing(before) {
     const ids = (map) => new Map([...map].map(([id, node]) => [node, id]));
@@ -184,29 +189,68 @@ export function mount(root, fire) {
       return olds.length === news.length && olds.every((node, at) => {
         const [was, is] = [old.get(node), now.get(news[at])];
         pairs.set(is, node);
-        return before.told.get(was).said === told.get(is).said && same(node, news[at]);
+        const [said, says] = [before.told.get(was), told.get(is)];
+        if (said.row !== says.row || (left === root && !says.row)) return false;
+        return said.said === says.said && same(node, news[at]);
       });
     };
     return same(root, staged) ? pairs : undefined;
   }
 
+  /** Take off every listener of the stream `before`. */
+  function hush(before) {
+    for (const [id, bound] of before.listeners) {
+      const node = before.nodes.get(id);
+      for (const [kind, listener] of bound) node.removeEventListener(kind, listener);
+    }
+  }
+
   /** Show what a stream that started over drew. */
   function show(before) {
     const kept = standing(before);
+    // Numbers start again with the stream: an element of the one before that
+    // still hears an event would send another binding's.
+    hush(before);
     if (kept) {
-      for (const [id, bound] of before.listeners) {
-        const node = before.nodes.get(id);
-        for (const [kind, listener] of bound) node.removeEventListener(kind, listener);
-      }
+      const drawn = new Map([...kept].map(([id, node]) => [node, nodes.get(id)]));
       for (const [id, node] of kept) {
         nodes.set(id, node);
         bind(id, node, told.get(id).events);
       }
+      refuse(drawn);
     } else {
       root.replaceChildren();
       for (const node of [...staged.childNodes]) root.insertBefore(node, null);
     }
+    answering.clear();
     staged = null;
+  }
+
+  /**
+   * An event of the stream before that wasn't answered never will be: the
+   * host refuses it. Where the page is kept, its control is given what the one
+   * just `drawn` for it holds, so no tick or text looks saved that is not. What
+   * was typed after the event is the person's, and stays.
+   */
+  function refuse(drawn) {
+    for (const [element, entries] of answering) {
+      for (const { sent, target, had } of entries) {
+        for (const [control, then] of [[element, sent], [target, had]]) {
+          const now = held(control);
+          const fresh = drawn.get(control);
+          if (!fresh || then.value !== now.value || then.checked !== now.checked) continue;
+          if (control.tagName === "SELECT") {
+            [...control.options].forEach((option, at) => {
+              const is = fresh.options[at];
+              if (is) option.selected = is.selected;
+            });
+          } else if (control.tagName === "INPUT" || control.tagName === "TEXTAREA") {
+            control.value = fresh.value;
+            if (control.tagName === "INPUT") control.checked = fresh.checked;
+          }
+        }
+      }
+    }
   }
 
   /** What the host says `node` is, apart from the events it hears. */
@@ -216,8 +260,8 @@ export function mount(root, fire) {
     return { said: JSON.stringify([tag, namespace, given]), events };
   }
 
-  function create(id, node) {
-    told.set(id, saying(node));
+  function create(id, node, row) {
+    told.set(id, { ...saying(node), row });
     if ("Text" in node) {
       nodes.set(id, root.ownerDocument.createTextNode(node.Text));
       return;
@@ -234,7 +278,7 @@ export function mount(root, fire) {
   function set(id, node) {
     const held = nodes.get(id);
     if (!held) throw new Error(`no node ${id} to set`);
-    told.set(id, saying(node));
+    told.set(id, { ...saying(node), row: told.get(id).row });
     if ("Text" in node) {
       held.textContent = node.Text;
       return;
@@ -269,6 +313,7 @@ export function mount(root, fire) {
     const node = nodes.get(id);
     if (node) node.remove();
     for (const gone of dropped) {
+      if (listeners.has(gone)) bind(gone, nodes.get(gone), []);
       nodes.delete(gone);
       told.delete(gone);
       listeners.delete(gone);
@@ -285,10 +330,18 @@ export function mount(root, fire) {
     try {
       for (const op of ops) before = each(op, before);
     } catch (error) {
-      // What was drawn before is gone from the maps: the page is asked for
-      // again, and starts empty.
-      if (staged) root.replaceChildren();
-      staged = null;
+      // What a stream that starts over drew so far is no page, and what it
+      // was to replace is no longer known by its numbers: the page starts
+      // empty, and is asked for again.
+      if (before) {
+        hush(before);
+        root.replaceChildren();
+        nodes = new Map();
+        told = new Map();
+        listeners = new Map();
+        answering.clear();
+        staged = null;
+      }
       throw error;
     }
     if (before) show(before);
@@ -301,10 +354,9 @@ export function mount(root, fire) {
       nodes = new Map();
       told = new Map();
       listeners = new Map();
-      answering.clear();
       staged = root.ownerDocument.createDocumentFragment();
     } else if ("Create" in op) {
-      create(op.Create.id, op.Create.node);
+      create(op.Create.id, op.Create.node, op.Create.row);
     } else if ("Set" in op) {
       set(op.Set.id, op.Set.node);
     } else if ("Place" in op) {
@@ -398,6 +450,9 @@ export function connect(root, transport, said) {
     return serial(async () => answer(await transport("/ops", { nonce, after })));
   }
 
-  const page = mount(root, (fired) => post("/fired", { fired }));
+  // An event is of the stream it was fired under, and may wait here while
+  // another one starts, in which its binding's number is another binding's.
+  // It is sent under its own nonce, so the host refuses it then.
+  const page = mount(root, (fired) => post("/fired", { nonce, fired }));
   return { post, poll, settled: () => queue, at: () => ({ nonce, after }) };
 }

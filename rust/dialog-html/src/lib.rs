@@ -184,6 +184,18 @@ pub trait HtmlHost {
     type Node: Clone;
     /// Create a detached node.
     fn create(&mut self, value: HtmlNode) -> Result<Self::Node, HtmlError>;
+    /// [`create`](Self::create) of the outermost node of a row, which its
+    /// repeat's `chain` and its `key` tell from every other row under the
+    /// same one: for a host whose page outlives it, and has to know again
+    /// whose row it shows.
+    fn create_row(
+        &mut self,
+        value: HtmlNode,
+        _chain: &str,
+        _key: &RowKey,
+    ) -> Result<Self::Node, HtmlError> {
+        self.create(value)
+    }
     /// Change local content without replacing the node or its children.
     /// `value` lists the same attribute names as the node's `create`, a
     /// template's names being fixed: set each that has a value, remove
@@ -603,7 +615,14 @@ impl<H: HtmlHost> HtmlMount<H> {
                 id
             })
             .collect();
-        let node = self.host.create(local(element, &row.holes, &ids)?)?;
+        let value = local(element, &row.holes, &ids)?;
+        // The row's outermost element says whose row it is.
+        let step = path.last().filter(|_| at.is_empty());
+        let chain = step.and_then(|step| Some((self.places.chains().get(step.chain)?, &step.key)));
+        let node = match chain {
+            Some((chain, key)) => self.host.create_row(value, &chain.id, key)?,
+            None => self.host.create(value)?,
+        };
         row.bindings.insert(at.clone(), ids);
         for (index, child) in element.children.iter().enumerate() {
             if cut

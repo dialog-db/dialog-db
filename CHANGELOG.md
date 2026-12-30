@@ -994,6 +994,29 @@ Why: what a page says in one place does not depend on what stands beside it.
   stored one. What an unreleased build of 0.6 stored answers as it did until its
   text is applied again.
 
+### An event that waited is sent as one of the stream it was fired under
+
+[#2530](https://github.com/dialog-db/dialog-db/pull/2530), for [#2529](https://github.com/dialog-db/dialog-db/issues/2529).
+
+A page sends its events one at a time. One that waited while the host's stream started
+over was sent as an event of the new stream, where its binding's number is another
+binding's: it could invoke the command of another record. Now the host is told which
+stream it was fired under, and refuses it.
+
+What this changes for you:
+
+- Such an event is refused as one of another stream, the page shows why, and the
+  control shows what the data holds. Nothing is written.
+- An embedder that uses `mount` of `applier.js` with a queue of its own has to send each
+  event under the nonce that stood when `fire` was called. `connect` does.
+
+Why: a command must only ever land on the record whose control was used.
+
+#### Compatibility and migration
+
+- Nothing stored or synced changes, nor does the wire. A page gets this with the
+  `applier.js` it loads.
+
 ### An element that shows a missing value is left out however the value is read
 
 [#2189](https://github.com/dialog-db/dialog-db/pull/2189), for [#2118](https://github.com/dialog-db/dialog-db/issues/2118)

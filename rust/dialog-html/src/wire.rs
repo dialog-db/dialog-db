@@ -15,8 +15,16 @@
 //!
 //! - **`Begin { version }`**: forget every node, and empty the mount
 //!   root. An applier may keep what stands there where the ops that
-//!   follow draw exactly that, giving each node its new `id` and events.
-//! - **`Create { id, node }`**: make a detached node under `id`. A text
+//!   follow draw exactly that, of the same rows, giving each node its new
+//!   `id` and events. A control whose event was not answered by then is
+//!   given what the stream draws it with, unless somebody typed after it:
+//!   an event of the stream before is refused.
+//! - **`Create { id, node, row }`**: make a detached node under `id`. `row`,
+//!   on the outermost node of each row, says which row under the one above it
+//!   this is, alike in every stream of one view: two rows may be drawn the
+//!   same, and nothing somebody typed for one may be kept for another. It
+//!   means nothing else, and an applier that keeps nothing over a `Begin`
+//!   ignores it. A text
 //!   node's text is set as text; an element is made by its tag, in the
 //!   SVG namespace where its `namespace` is `Svg` (`createElementNS`) and
 //!   as a page's own element otherwise, each
@@ -59,6 +67,10 @@
 //! `undefined` or `null` as `Absent`, anything else, a number that is not
 //! finite included, as `Unreadable`. It
 //! calls `preventDefault` and `stopPropagation` where the binding says.
+//! A binding's id is of the stream it was given in, and the next stream
+//! gives the same ids to others: an event is sent as one of the stream it
+//! was fired under, however long it waited, and a host refuses it once
+//! that stream is gone.
 //! A `Set` gives an element's bindings again: take the listeners it had
 //! off first. A binding's id stays the same while its element is drawn,
 //! and ends with it. The page is given no command, no field name and no
@@ -84,6 +96,8 @@
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
+
+use dialog_notation::view::mount::RowKey;
 
 use super::{HtmlError, HtmlHost, HtmlNode};
 
@@ -170,6 +184,11 @@ pub enum WireOp {
         id: u32,
         /// What it is.
         node: HtmlNode,
+        /// Of the outermost node of a row, which row it is: a digest of
+        /// its repeat's chain and its key, the same from every host of the
+        /// view. None of a node within a row.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        row: Option<String>,
     },
     /// Give a node new content, not its children.
     Set {
@@ -194,6 +213,16 @@ pub enum WireOp {
         /// Every id to forget: `id`'s and each node's under it.
         dropped: Vec<u32>,
     },
+}
+
+/// Which row `key` is of the repeat `chain`, in 32 characters that say
+/// nothing of its values.
+fn digest(chain: &str, key: &RowKey) -> String {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(&(chain.len() as u64).to_le_bytes());
+    hasher.update(chain.as_bytes());
+    hasher.update(key.bytes());
+    hasher.finalize().to_hex()[..32].to_string()
 }
 
 /// A host whose nodes are numbers and whose operations are ops to send.
@@ -260,7 +289,19 @@ impl HtmlHost for WireHost {
             .next
             .checked_add(1)
             .ok_or_else(|| HtmlError::Host("number a node past u32::MAX".into()))?;
-        self.ops.push(WireOp::Create { id, node: value });
+        self.ops.push(WireOp::Create {
+            id,
+            node: value,
+            row: None,
+        });
+        Ok(id)
+    }
+
+    fn create_row(&mut self, value: HtmlNode, chain: &str, key: &RowKey) -> Result<u32, HtmlError> {
+        let id = self.create(value)?;
+        if let Some(WireOp::Create { row, .. }) = self.ops.last_mut() {
+            *row = Some(digest(chain, key));
+        }
         Ok(id)
     }
 
