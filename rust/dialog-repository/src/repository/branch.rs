@@ -17,7 +17,9 @@ use dialog_capability::{Capability, Did, Subject};
 use dialog_corpus::Changes;
 use dialog_corpus::DialogCorpusError;
 use dialog_corpus::Entity;
-use dialog_corpus::history::{CausalityCache, ContextCache, RevisionRecord, TreeHistory, Version};
+use dialog_corpus::history::{
+    CausalityCache, ContextCache, RecordCache, RevisionRecord, TreeHistory, Version,
+};
 use dialog_corpus::history::{HistoryError, Origin};
 use dialog_corpus::tree::{CorpusCache, SpillCache};
 use dialog_corpus::{Exporter, Importer};
@@ -124,7 +126,7 @@ use shown::Shown;
 pub(crate) mod transaction;
 
 pub(crate) mod repair;
-mod twin;
+pub(crate) mod twin;
 pub use transaction::*;
 
 pub(crate) mod upstream;
@@ -253,6 +255,8 @@ mod lookup_by_value_tests;
 mod malformed_tests;
 #[cfg(test)]
 mod many_negated_tests;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod migrate_once_tests;
 #[cfg(test)]
 mod missed_cycle_race_tests;
 #[cfg(test)]
@@ -320,6 +324,8 @@ mod review_port_a_tests;
 pub(crate) mod rewritten_fact_tests;
 #[cfg(test)]
 mod rival_write_tests;
+#[cfg(test)]
+mod rule_arrival_tests;
 #[cfg(test)]
 mod rule_cause_layer_tests;
 #[cfg(test)]
@@ -390,8 +396,6 @@ mod unparsed_key_tests;
 mod unread_record_tests;
 #[cfg(test)]
 mod untriggered_effect_tests;
-#[cfg(test)]
-mod upgrade_firing_tests;
 #[cfg(test)]
 mod upgrade_keyed_tests;
 #[cfg(test)]
@@ -493,7 +497,7 @@ pub struct Branch {
     /// hit spares the tree read, the decode, and the Ed25519
     /// verification that otherwise run on every ancestry step (skip
     /// extension, context walks, causality).
-    record_cache: dialog_search_tree::Cache<Version, RevisionRecord>,
+    record_cache: RecordCache,
     /// Shared memo of trees rewritten under the band this release writes
     /// (see `branch::migrate::aligned`), keyed by the root of the tree
     /// an earlier release laid out, holding the root of its rewrite. A
@@ -1221,7 +1225,7 @@ impl Branch {
     }
 
     /// A shared handle to this branch's verified-record memo.
-    pub(crate) fn records(&self) -> dialog_search_tree::Cache<Version, RevisionRecord> {
+    pub(crate) fn records(&self) -> RecordCache {
         self.record_cache.clone()
     }
 

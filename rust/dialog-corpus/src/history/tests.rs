@@ -2,6 +2,7 @@
 
 use dialog_effects::archive::prelude::ArchiveScope;
 use dialog_search_tree::helpers::{canonical, test_subject};
+use std::collections::BTreeMap;
 use std::str::FromStr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -10,6 +11,7 @@ use anyhow::Result;
 use dialog_search_tree::helpers::Blocks;
 use ed25519_dalek::SigningKey;
 use futures_util::TryStreamExt as _;
+use ipld_core::ipld::Ipld;
 
 use crate::tree::{Corpus, CorpusExt as _, SpillCache};
 use crate::{DialogCorpusError, Entity, Fact, Instruction, Relation, Value, encode_bytes};
@@ -918,7 +920,7 @@ async fn it_selects_records_whose_values_spilled() -> Result<()> {
 /// record at a time. Over a hydrating store every spilled value is its own
 /// round trip, and the history region is exactly what a freshly joined
 /// device does not hold locally, so a version scan that awaited each
-/// record's block in turn read an account's install provenance one round
+/// record's block in turn read a persona's install provenance one round
 /// trip per claim, in sequence, on every sign-in. The records still come
 /// out whole and in key order.
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test)]
@@ -1156,7 +1158,7 @@ async fn it_never_leaps_over_a_merge() -> Result<()> {
     let mut history = MemoryHistory::default();
     let extend = async |history: &mut MemoryHistory,
                         parents: &[&Revision],
-                        key: &ed25519_dalek::SigningKey|
+                        key: &SigningKey|
            -> Result<Revision> {
         let skips = match parents {
             [parent] => extend_skips(&*history, &parent.version()).await?,
@@ -1939,6 +1941,7 @@ async fn it_verifies_signed_revision_records() -> Result<()> {
         parents: vec![parent],
         skips: vec![parent],
         signature: Vec::new(),
+        rest: BTreeMap::new(),
     };
     record.signature = key.sign(&record.payload()?).to_bytes().to_vec();
 
@@ -2008,6 +2011,7 @@ async fn it_refuses_forged_revision_records_in_the_tree() -> Result<()> {
         parents: Vec::new(),
         skips: Vec::new(),
         signature: Vec::new(),
+        rest: BTreeMap::new(),
     };
     let forged = RevisionRecord {
         branch: Entity::new()?,
@@ -2048,6 +2052,167 @@ async fn it_refuses_forged_revision_records_in_the_tree() -> Result<()> {
     Ok(())
 }
 
+/// A record as a later release writes it: the bytes of one of `version`
+/// `edit`ed, and signed by `key` over all it holds then.
+fn later_record(
+    record: &RevisionRecord,
+    key: &SigningKey,
+    edit: impl FnOnce(&mut BTreeMap<String, Ipld>),
+) -> Result<Vec<u8>> {
+    use ed25519_dalek::Signer as _;
+
+    let mut fields: BTreeMap<String, Ipld> = serde_ipld_dagcbor::from_slice(&record.to_bytes()?)?;
+    edit(&mut fields);
+    fields.insert("signature".into(), Ipld::Bytes(Vec::new()));
+    let mut payload = super::RECORD_SIGNING_DOMAIN.to_vec();
+    payload.extend(serde_ipld_dagcbor::to_vec(&fields)?);
+    let signature = key.sign(&payload).to_bytes().to_vec();
+    fields.insert("signature".into(), Ipld::Bytes(signature));
+    Ok(serde_ipld_dagcbor::to_vec(&fields)?)
+}
+
+/// A record of `key`, not signed yet.
+fn unsigned_record(key: &SigningKey) -> Result<RevisionRecord> {
+    use base58::ToBase58 as _;
+
+    let mut bytes = vec![0xed, 0x01];
+    bytes.extend_from_slice(key.verifying_key().as_bytes());
+    Ok(RevisionRecord {
+        format: super::REVISION_RECORD_FORMAT,
+        branch: Entity::new()?,
+        issuer: format!("did:key:z{}", bytes.to_base58()),
+        authority: "did:web:example.com".to_string(),
+        parents: vec![Version::new(Origin::from([3; 32]), Edition::new(3))],
+        skips: Vec::new(),
+        signature: Vec::new(),
+        rest: BTreeMap::new(),
+    })
+}
+
+/// A record signed with a field this release does not know verifies, reads as
+/// it does without the field, and is written back byte for byte, whatever the
+/// field holds and wherever its name sorts. A changed, removed or added field
+/// is a forgery.
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), tokio::test)]
+async fn it_reads_a_record_signed_with_a_field_added_later() -> Result<()> {
+    let key = signing_key(7);
+    let known = unsigned_record(&key)?;
+    let version = known.version();
+    let nested = Ipld::Map(BTreeMap::from([
+        ("a longer name".to_string(), Ipld::Float(1.5)),
+        (
+            "b".to_string(),
+            Ipld::List(vec![Ipld::Null, Ipld::Bool(true)]),
+        ),
+    ]));
+    let values = [
+        Ipld::Bytes(vec![7; 32]),
+        Ipld::Integer(-1),
+        Ipld::Integer(i128::from(u64::MAX)),
+        Ipld::String("text".into()),
+        nested,
+    ];
+    for name in ["a", "digest", "zz", "a name longer than every other"] {
+        for value in &values {
+            let case = format!("{name}: {value:?}");
+            let add = |fields: &mut BTreeMap<String, Ipld>| {
+                fields.insert(name.into(), value.clone());
+            };
+            let bytes = later_record(&known, &key, add)?;
+            let record = RevisionRecord::read(&bytes, &version)?;
+            assert_eq!(record.to_bytes()?, bytes, "{case}");
+            assert_eq!(record.rest, [(name.to_string(), value.clone())].into());
+            let same = RevisionRecord {
+                signature: Vec::new(),
+                rest: BTreeMap::new(),
+                ..record.clone()
+            };
+            assert_eq!(same, known, "{case}");
+
+            let mut changed = record.clone();
+            changed.rest.insert(name.into(), Ipld::Integer(2));
+            let mut removed = record.clone();
+            removed.rest.clear();
+            let mut added = record;
+            added.rest.insert("another".into(), Ipld::Null);
+            for forged in [changed, removed, added] {
+                let read = RevisionRecord::read(&forged.to_bytes()?, &version);
+                assert!(
+                    matches!(read, Err(DialogCorpusError::InvalidSignature(_))),
+                    "{case}: {read:?}"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A record of a later format is another release's, also where its signature
+/// holds or it does not decode: this release does not know what it says.
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), tokio::test)]
+async fn it_refuses_a_record_of_a_later_format() -> Result<()> {
+    let key = signing_key(7);
+    let known = unsigned_record(&key)?;
+    let version = known.version();
+    for format in [1, 255, 256, i128::from(u64::MAX)] {
+        for without in [None, Some("skips")] {
+            let bytes = later_record(&known, &key, |fields| {
+                fields.insert("format".into(), Ipld::Integer(format));
+                without.map(|field| fields.remove(field));
+            })?;
+            let read = RevisionRecord::read(&bytes, &version);
+            assert!(
+                matches!(read, Err(DialogCorpusError::OtherRelease(_))),
+                "{format}, without {without:?}: {read:?}"
+            );
+            if let Ok(record) = RevisionRecord::try_from_bytes(&bytes) {
+                let verified = record.verify(&version);
+                assert!(
+                    matches!(verified, Err(DialogCorpusError::OtherRelease(_))),
+                    "{format}: {verified:?}"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A peer can put anything in a field this release does not know. Values
+/// nested however deep are refused, and do not exhaust the stack.
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), tokio::test)]
+async fn it_refuses_a_record_with_a_field_nested_without_end() -> Result<()> {
+    let key = signing_key(7);
+    let known = unsigned_record(&key)?;
+    let version = known.version();
+    let bytes = later_record(&known, &key, |fields| {
+        fields.insert("deep".into(), Ipld::Null);
+    })?;
+    let name = b"\x64deep";
+    let at = bytes.windows(name.len()).position(|window| window == name);
+    let at = at.expect("the field is there") + name.len();
+    // A list of one, a map of one, a tag.
+    for (open, close) in [
+        (&b"\x81"[..], 0xf6),
+        (&b"\xa1\x61a"[..], 0xf6),
+        (&b"\xd8\x2a"[..], 0xf6),
+    ] {
+        let mut deep = bytes[..at].to_vec();
+        deep.extend(open.repeat(1_000_000));
+        deep.push(close);
+        deep.extend(&bytes[at + 1..]);
+        let read = RevisionRecord::read(&deep, &version);
+        assert!(
+            matches!(read, Err(DialogCorpusError::InvalidValue(_))),
+            "{open:?}: {:?}",
+            read.err()
+        );
+    }
+    Ok(())
+}
+
 /// Anyone can plant a second record at a revision's slot. One whose value
 /// spilled to a block nobody holds is passed over there: the genuine record
 /// beside it is read, and alone it reads as no record.
@@ -2072,6 +2237,7 @@ async fn it_passes_over_a_revision_record_whose_value_is_held_nowhere() -> Resul
         parents: Vec::new(),
         skips: Vec::new(),
         signature: Vec::new(),
+        rest: BTreeMap::new(),
     };
     let version = genuine.version();
     for (beside, before) in [(false, false), (true, false), (true, true)] {
@@ -2178,6 +2344,7 @@ async fn it_reads_a_revision_record_under_its_older_name() -> Result<()> {
         parents: Vec::new(),
         skips: Vec::new(),
         signature: Vec::new(),
+        rest: BTreeMap::new(),
     };
     signed.signature = key.sign(&signed.payload()?).to_bytes().to_vec();
     let version = signed.version();
@@ -2235,6 +2402,7 @@ async fn it_reads_a_spilled_revision_record_back() -> Result<()> {
         parents: Vec::new(),
         skips: Vec::new(),
         signature: Vec::new(),
+        rest: BTreeMap::new(),
     };
     record.signature = key.sign(&record.payload()?).to_bytes().to_vec();
 
@@ -2763,6 +2931,7 @@ async fn it_reads_past_a_buffered_record_that_does_not_verify() -> Result<()> {
             parents: Vec::new(),
             skips: Vec::new(),
             signature: Vec::new(),
+            rest: BTreeMap::new(),
         };
         record.signature = key.sign(&record.payload()?).to_bytes().to_vec();
         Ok(record)

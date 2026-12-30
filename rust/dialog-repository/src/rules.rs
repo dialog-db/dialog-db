@@ -29,7 +29,7 @@
 //! - `dialog.rule/conclusion` `of` rule-entity `is` the concept entity the
 //!   rule was written against. It is kept for tooling; resolution does
 //!   not read it, and a rule installed without the `derives` index is
-//!   inert until [`Branch::upgrade_rules`](crate::Branch::upgrade_rules).
+//!   inert until [`Branch::migrate`](crate::Branch::migrate).
 //! - `dialog.rule/reads` `of` rule-entity `is` `on:<domain>/<name>`, one
 //!   claim per attribute the rule's body names: the reverse index
 //!   commit-time dispatch closes its trigger footprint over.

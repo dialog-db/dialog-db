@@ -2860,7 +2860,7 @@ where
 /// the new rank is lower. (Punched levels form the range `1..=rank - 2`, so
 /// a drop from any rank of 3 or more removes cuts; a rise only adds them,
 /// which the local regroup realizes as a split without neighbor content.)
-fn seam_cut_dissolves<D>(
+pub(crate) fn seam_cut_dissolves<D>(
     old_separator: Hashed<'_>,
     new_separator: Hashed<'_>,
     manifest: &Manifest,
@@ -13315,7 +13315,7 @@ mod buffer_edit_interaction_tests {
         Ok(())
     }
 
-    /// A seeded device replaying its seed onto an account it has never
+    /// A seeded device replaying its seed onto a persona it has never
     /// synced: thousands of changes in key order, over a tree whose
     /// leaves hold hundreds of entries each. A window of a fixed number
     /// of changes then lands in one or two leaves, so every window's

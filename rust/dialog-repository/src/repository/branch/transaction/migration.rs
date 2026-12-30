@@ -7,7 +7,7 @@
 //! not this release's encoding of the same rules.
 //!
 //! A rule the previous release stored sits under the hash of its bytes
-//! and is inert here until [`Branch::upgrade_rules`] re-installs it
+//! and is inert here until [`Branch::migrate`] re-installs it
 //! under its identity. Every attribute and concept identity changed
 //! too; the upgrade moves the transient markers keyed by the old ones,
 //! and [`dialog_query::migration`] reproduces the old identities for
@@ -122,7 +122,7 @@ async fn install(
 
 /// Run the rule upgrade, then reopen the branch at its new head.
 async fn upgrade(branch: &Branch, operator: &Operator) -> Result<crate::RulesUpgraded> {
-    let upgraded = branch.upgrade_rules().perform(operator).await?;
+    let upgraded = branch.migrate().perform(operator).await?.rules;
     branch.refresh(operator).await?;
     Ok(upgraded)
 }
@@ -560,6 +560,94 @@ async fn an_upgrade_installs_no_rule_uninstalled_before_it() -> Result<()> {
         let read = salary(&branch, &operator, &alice, "many").await?;
         assert_eq!(read, Vec::<u64>::new(), "{at}");
     }
+    Ok(())
+}
+
+/// The facts of `rule` as a release that stores no `dialog.rule/conclusion`
+/// (#2358) writes them under `of`.
+fn without_conclusion(rule: &DeductiveRule, of: &Entity) -> Vec<AttributeStatement> {
+    use dialog_corpus::{Changes, Statement as _};
+    let mut facts = Changes::new();
+    rule.assert(&mut facts);
+    let facts = facts.iter();
+    let facts = facts.filter(|(_, the, _)| the.as_str() != "dialog.rule/conclusion");
+    facts
+        .map(|(_, the, change)| statement(the.as_str(), of, change.value().clone()))
+        .collect()
+}
+
+/// A rule from a release that stores no `dialog.rule/conclusion` is a rule here
+/// as any other: it answers where it is stored under its entity, moves there
+/// where that release named it otherwise, and stays out of force once it is
+/// uninstalled, wherever it was stored and whatever upgrade follows.
+#[dialog_common::test]
+async fn a_rule_stored_without_its_conclusion_is_as_any_other() -> Result<()> {
+    let (operator, profile) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &profile).await;
+    let name = "salary_from_bonus";
+    let rule = DeductiveRule::decode(&source_from_main(name)).map_err(anyhow::Error::msg)?;
+    let (own, elsewhere) = (rule.this(), stored_by_main(name));
+    assert_ne!(own, elsewhere);
+    let alice: Entity = "id:alice".parse()?;
+    let body = "dialog.rule/source";
+    for (at, places, uninstalled) in [
+        ("own", vec![&own], &own),
+        ("elsewhere", vec![&elsewhere], &elsewhere),
+        ("both", vec![&own, &elsewhere], &own),
+    ] {
+        let branch = repo.branch(at).open().perform(&operator).await?;
+        let bonus = unsigned("org/bonus", &alice, 500, Cardinality::Many);
+        commit(&branch, &operator, bonus).await?;
+        for place in &places {
+            install(&branch, &operator, without_conclusion(&rule, place)).await?;
+        }
+        let read = salary(&branch, &operator, &alice, "many").await?;
+        let answers = places.contains(&&own);
+        assert_eq!(read, if answers { vec![500] } else { vec![] }, "{at}");
+
+        // On a branch of its own, as the uninstall below is of the rule before.
+        let moved = repo.branch(format!("{at}-moved")).open();
+        let moved = moved.perform(&operator).await?;
+        for place in &places {
+            install(&moved, &operator, without_conclusion(&rule, place)).await?;
+        }
+        let bonus = unsigned("org/bonus", &alice, 500, Cardinality::Many);
+        commit(&moved, &operator, bonus).await?;
+        let upgraded = upgrade(&moved, &operator).await?;
+        assert_eq!(upgraded.reinstalled.is_empty(), at == "own", "{at}");
+        assert!(upgraded.uninstalled.is_empty(), "{at}");
+        assert_eq!(salary(&moved, &operator, &alice, "many").await?, [500]);
+        assert!(
+            stored(&moved, &operator, body, &elsewhere)
+                .await?
+                .is_empty()
+        );
+
+        uninstall(&branch, &operator, uninstalled).await?;
+        let left = stored(&branch, &operator, body, &elsewhere).await?;
+        assert!(left.is_empty(), "{at}: {left:?}");
+        for upgraded in [false, true] {
+            if upgraded {
+                let upgraded = upgrade(&branch, &operator).await?;
+                assert!(upgraded.reinstalled.is_empty(), "{at}");
+            }
+            let read = salary(&branch, &operator, &alice, "many").await?;
+            assert_eq!(read, Vec::<u64>::new(), "{at}, upgraded {upgraded}");
+        }
+    }
+
+    // One in force elsewhere for the release that wrote it moves, and is not
+    // taken for a copy an uninstall of the rule here could not find.
+    let branch = repo.branch("later").open().perform(&operator).await?;
+    install(&branch, &operator, without_conclusion(&rule, &own)).await?;
+    uninstall(&branch, &operator, &own).await?;
+    install(&branch, &operator, without_conclusion(&rule, &elsewhere)).await?;
+    let upgraded = upgrade(&branch, &operator).await?;
+    assert_eq!(upgraded.reinstalled.len(), 1);
+    assert!(upgraded.uninstalled.is_empty());
+    let bonus = unsigned("org/bonus", &alice, 500, Cardinality::Many);
+    commit(&branch, &operator, bonus).await?;
+    assert_eq!(salary(&branch, &operator, &alice, "many").await?, [500]);
     Ok(())
 }
 

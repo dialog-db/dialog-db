@@ -725,6 +725,7 @@ impl ConceptRules {
             checks: None,
             conclusions: None,
             repeats: false,
+            others: None,
         }
     }
 }

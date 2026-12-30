@@ -662,19 +662,18 @@ fn rewrites(rule: &DeductiveRule, query: &ConceptQuery) -> bool {
     // numbered anew, so one name in both need not be one variable.
     let origin = rule.origin();
     let key = The::key_operand(name);
-    let written = |operand: &str| {
-        origin.and_then(|origin| match operand {
-            "this" => Some(&origin.entity),
-            ConceptDescriptor::VALUE => Some(&origin.value),
-            _ => origin.key.as_ref(),
-        })
+    let concluded = rule.concluded_key();
+    let written = |operand: &str| match operand {
+        "this" => origin.map(|origin| &origin.entity),
+        ConceptDescriptor::VALUE => origin.map(|origin| &origin.value),
+        _ => concluded.as_ref(),
     };
     let called = |variable: &str| {
         ["this", ConceptDescriptor::VALUE]
             .into_iter()
             .find(|operand| written(operand).and_then(Term::name) == Some(variable))
     };
-    let same = |operand: &str| match (query.terms.get(operand), written(operand)) {
+    let same = |operand: &str, read: Option<&Term<Any>>| match (read, written(operand)) {
         (Some(Term::Constant(read)), Some(Term::Constant(head))) => read.same_number(head),
         (Some(read), head) => {
             let head = head.map_or(Some(operand), |head| {
@@ -684,7 +683,13 @@ fn rewrites(rule: &DeductiveRule, query: &ConceptQuery) -> bool {
         }
         (None, head) => head.is_none(),
     };
-    same("this") && same(&key)
+    // A stored rule names the key it reads and the one it concludes by
+    // variables a premise equates.
+    let at_key = || match query.terms.get(&key) {
+        Some(at) => (rule.equated(at).into_iter()).any(|read| same(&key, Some(read))),
+        None => same(&key, None),
+    };
+    same("this", query.terms.get("this")) && at_key()
 }
 
 /// Whether `rule` decides on the value `term` binds in its premise
@@ -1454,9 +1459,9 @@ impl Entries {
         if implicit || whole != *node {
             return Node::Concept(node.clone());
         }
-        let key = rule.origin().and_then(|origin| origin.key.as_ref());
+        let key = rule.concluded_key();
         let (entries, any) = self.concluded.entry(whole.clone()).or_default();
-        match Self::entry(rule.conclusion(), key) {
+        match Self::entry(rule.conclusion(), key.as_ref()) {
             Some(entry) => {
                 entries.insert(entry.clone());
                 Node::Entry {
@@ -4184,6 +4189,91 @@ mod tests {
         );
         assert!(analysis.quarantined().is_empty());
         assert!(!analysis.is_recursive(&whole));
+    }
+
+    /// A long rule whose keys are tied to one another by its premises is
+    /// analysed in a time that follows the square of its length at most: four
+    /// times as long takes nearer the sixteen of that than the sixty-four a
+    /// pass over every premise for every key of every read takes. A peer
+    /// writes such a rule, and a plain query waits for it.
+    ///
+    /// Native only: it reads the clock, which a browser's worker answers
+    /// coarsely. The web run of
+    /// `it_keeps_a_rule_that_rewrites_an_entry_it_names_by_a_premise` covers
+    /// what equated keys mean there.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn it_analyses_a_long_rule_of_equated_keys_in_little_time() {
+        use dialog_common::time::Instant;
+
+        let list = serde_json::json!({
+            "with": { "is": { "the": { "domain": "app.list", "keyed": "dictionary" }, "as": "text:" } }
+        });
+        let named = |name: &str, at: usize| var(&format!("{name}{at}"));
+        let analysed = |count: usize| {
+            let reads = (0..count).map(|at| {
+                serde_json::json!({ "assert": list, "where": { "this": var("this"), "is": named("v", at), "is/key": named("k", at) } })
+            });
+            let ties = (0..count).map(|at| {
+                let next = if at + 1 == count { var("is/key") } else { named("k", at + 1) };
+                serde_json::json!({ "assert": "==", "where": { "this": named("k", at), "is": next } })
+            });
+            let head = serde_json::json!({ "assert": "==", "where": { "this": var("is"), "is": var("v0") } });
+            let when: Vec<_> = reads.chain(ties).chain([head]).collect();
+            let rule = serde_json::json!({ "deduce": list, "when": when });
+            let rule = serde_json::from_value::<DeductiveRuleDescriptor>(rule).expect("a rule");
+            let rule = rule.compile().expect("compiles");
+            (0..3)
+                .map(|_| {
+                    let mut registry = RuleRegistry::new();
+                    registry.register(rule.clone()).expect("registered");
+                    let start = Instant::now();
+                    registry.analysis().expect("analysed");
+                    start.elapsed()
+                })
+                .min()
+                .expect("a time")
+        };
+        let (few, many) = (analysed(50), analysed(200));
+        assert!(many < few * 32, "50 in {few:?}, 200 in {many:?}");
+    }
+
+    /// A rule that rewrites the entry it reads is kept however it says which
+    /// entry that is, in its head and in its read: by the text, or by a
+    /// variable a premise equates with the text.
+    #[dialog_common::test]
+    fn it_keeps_a_rule_that_rewrites_an_entry_it_names_by_a_premise() {
+        let list = serde_json::json!({
+            "with": { "is": { "the": { "domain": "app.list", "keyed": "dictionary" }, "as": "text:" } }
+        });
+        let equal = |this: &str, is: serde_json::Value| serde_json::json!({ "assert": "==", "where": { "this": var(this), "is": is } });
+        for (key, is) in [
+            (text("a"), text("a")),
+            (var("is/key"), text("a")),
+            (var("other"), text("a")),
+            (var("k"), var("k")),
+            (var("k"), var("other")),
+        ] {
+            let rule = serde_json::json!({
+                "deduce": list,
+                "when": [
+                    { "assert": list, "where": { "this": var("this"), "is": text("open"), "is/key": key } },
+                    equal("is", text("shut")),
+                    equal("is/key", is.clone()),
+                    equal("other", if is == var("other") { key.clone() } else { text("a") })
+                ]
+            });
+            let rule = serde_json::from_value::<DeductiveRuleDescriptor>(rule).expect("a rule");
+            let mut registry = RuleRegistry::new();
+            registry
+                .register(rule.compile().expect("compiles"))
+                .expect("registered");
+            let analysis = registry.analysis().expect("analysed");
+            assert!(
+                analysis.quarantined().is_empty(),
+                "read at {key}, concluded at {is}"
+            );
+        }
     }
 
     /// A rule of the collection concluding the entry under `"a"` from the

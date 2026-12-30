@@ -65,7 +65,7 @@ use std::fmt;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use dialog_common::{Blake3Hash, Holds, held_key};
-use dialog_corpus::history::{CausalityCache, ContextCache, RevisionRecord, Version};
+use dialog_corpus::history::{CausalityCache, ContextCache, RecordCache};
 use dialog_corpus::tree::{CorpusCache, SPILL_CACHE_BUDGET, SpillCache};
 use dialog_corpus::{SpineSlot, WeakSpineSlot};
 use dialog_query::concept::query::{PLAN_CACHE_CAPACITY, PlanCache};
@@ -234,7 +234,7 @@ type Lane = (
 struct Repository {
     causality: CausalityCache,
     contexts: ContextCache,
-    records: Cache<Version, RevisionRecord>,
+    records: RecordCache,
     /// Trees rewritten under the current number band, by the root of the
     /// tree they rewrite. The rewrite's blocks land in this repository's
     /// archive, so an entry answers only for it.

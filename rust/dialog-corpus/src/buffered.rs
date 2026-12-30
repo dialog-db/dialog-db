@@ -604,7 +604,9 @@ impl BufferedBatch {
             .as_ref()
             .and_then(|slot| slot.take(tree.root()))
             .unwrap_or_else(|| HitchhikerTree::open(tree));
-        let (buffered, changed) = write_instructions_telling(
+        // Boxed, once for the batch: the pass is a large future, and each of
+        // those above it is otherwise as large and copied whole.
+        let (buffered, changed) = Box::pin(write_instructions_telling(
             spine,
             &storage,
             &mut staged,
@@ -614,7 +616,7 @@ impl BufferedBatch {
             scope,
             told,
             &mut replaced,
-        )
+        ))
         .await?;
         Ok(Self {
             tree: buffered,
@@ -636,6 +638,9 @@ impl BufferedBatch {
     /// application's own instructions, which stay under
     /// [`Application`](WriteScope::Application) scope. The batch counts as
     /// changed when either stream changed the indexes.
+    ///
+    /// `stamp` is [`Stamp::Continue`] where the batch opened under a version of
+    /// its own, and [`Stamp::Amend`] where it amends one.
     pub async fn then_apply<S, I>(
         self,
         store: &S,
@@ -920,11 +925,13 @@ mod tests {
     use std::task::Poll;
 
     use crate::ArchiveDelta;
-    use dialog_search_tree::helpers::{Blocks, Holding, ObservingBlocks};
+    use dialog_search_tree::helpers::{Blocks, Holding, ObservingBlocks, ReadEvent};
 
     use futures_util::{StreamExt as _, stream};
 
-    use super::{BufferedBatch, CorpusNode, HitchhikerTree, Told, WriteScope, apply_buffered};
+    use super::{
+        BufferedBatch, CorpusNode, HitchhikerTree, SpineSlot, Told, WriteScope, apply_buffered,
+    };
     use crate::history::{Edition, Origin, Version};
     use crate::key::FromKey as _;
     use crate::tree::{Corpus, CorpusExt as _};
@@ -967,6 +974,43 @@ mod tests {
             of: entity.parse().unwrap(),
             is: Value::String(value.to_string()),
         })
+    }
+
+    /// Writing and sealing a batch hold no room for what most batches do not
+    /// run: rebuilding a tree from the ground, planting one, and replaying
+    /// writes into the leaves. The size of a future is copied with every
+    /// move of it and of each future above it, so a branch that takes much
+    /// room is boxed where it starts, or it makes every commit dearer.
+    ///
+    /// The bound is on the shape and not a budget to use up. Where a change
+    /// passes it, look for the branch that is held in place.
+    #[dialog_common::test]
+    async fn it_holds_no_room_for_what_most_batches_do_not_run() -> Result<()> {
+        const ROOM: usize = 4096;
+
+        let store = store();
+        let tree = Corpus::empty_in(test_subject());
+        let slot = SpineSlot::new();
+        let writing = BufferedBatch::apply_telling(
+            &slot,
+            &tree,
+            &store,
+            Stamp::Fresh(Version::new(Origin::from([7u8; 32]), Edition::new(1))),
+            Replaced::default(),
+            stream::iter(vec![assert_of("user:1", "resident")]),
+            WriteScope::Application,
+            Told::default(),
+        );
+        let room = mem::size_of_val(&writing);
+        assert!(room < ROOM, "writing a batch takes {room} bytes");
+        let batch = writing.await?;
+
+        let mut delta = ArchiveDelta::zero();
+        let sealing = batch.seal(&store, &mut delta, false);
+        let room = mem::size_of_val(&sealing);
+        assert!(room < ROOM, "sealing a batch takes {room} bytes");
+        sealing.await?;
+        Ok(())
     }
 
     /// A batch asked to tell what it found of the facts it retracts tells
@@ -1242,6 +1286,25 @@ mod tests {
             }
             assert_eq!(roots[0], roots[1], "seed {seed}, over one spine");
             assert_eq!(roots[0], roots[2], "seed {seed}, over a spine each");
+
+            let [first, rest @ ..] = passes;
+            let scope = WriteScope::Application;
+            let first = stream::iter(first);
+            let mut batch =
+                BufferedBatch::apply(&base, &store, Some(version(4)), first, scope).await?;
+            for pass in rest {
+                let stamp = Stamp::Continue(version(4));
+                batch = batch
+                    .then_apply(&store, stamp, stream::iter(pass), scope)
+                    .await?;
+            }
+            let mut delta = ArchiveDelta::zero();
+            let tree = batch.seal(&store, &mut delta, false).await?;
+            store.flush(delta.nodes());
+            let canonical = HitchhikerTree::open(&tree)
+                .canonicalize(&store, &mut dialog_search_tree::Delta::zero())
+                .await?;
+            assert_eq!(&roots[0], canonical.root(), "seed {seed}, in one batch");
         }
         Ok(())
     }
@@ -1740,6 +1803,52 @@ mod tests {
         Ok(())
     }
 
+    /// Further writes of a batch look for what the batch recorded under its
+    /// version in the batch alone, also where that is more than the buffers
+    /// hold. So a second write to a claim reads no node, of a tree of which
+    /// the replica held nothing before the batch, and leaves the root that one
+    /// pass with all of the writes leaves.
+    #[dialog_common::test]
+    async fn it_continues_a_batch_without_reading_the_history() -> Result<()> {
+        let blocks = ObservingBlocks::new();
+        let mut tree = Corpus::empty_in(test_subject());
+        for edition in 1..4 {
+            let held = (0..2_000).map(|at| assert_of(&format!("user:{edition}/{at}"), "red"));
+            commit(&mut tree, &blocks, edition, stream::iter(held)).await?;
+        }
+        let version = Version::new(Origin::from([7u8; 32]), Edition::new(4));
+        let scope = WriteScope::Application;
+        let last = || replace_of("user:1/0", "green");
+        for many in [1, 1_000] {
+            let first: Vec<_> = (0..many)
+                .map(|at| replace_of(&format!("user:1/{at}"), "blue"))
+                .collect();
+            let mut made = Vec::new();
+            for stamp in [None, Some(Stamp::Continue(version))] {
+                let storage = Replica::cold(&blocks);
+                let mut writes = first.clone();
+                if stamp.is_none() {
+                    writes.push(last());
+                }
+                let writes = stream::iter(writes);
+                let mut batch =
+                    BufferedBatch::apply(&tree, &storage, Some(version), writes, scope).await?;
+                blocks.reset();
+                if let Some(stamp) = stamp {
+                    let last = stream::iter([last()]);
+                    batch = batch.then_apply(&storage, stamp, last, scope).await?;
+                }
+                assert!(blocks.read_log().is_empty(), "after {many}");
+                let sealed = batch
+                    .seal(&storage, &mut ArchiveDelta::zero(), false)
+                    .await?;
+                made.push(sealed.root().clone());
+            }
+            assert_eq!(made[0], made[1], "after {many}");
+        }
+        Ok(())
+    }
+
     /// The instructions may come from a stream that may not be asked again
     /// once it has ended.
     #[dialog_common::test]
@@ -1819,6 +1928,22 @@ mod tests {
             (Corpus::empty_in(test_subject()), ObservingBlocks::new()),
             (Corpus::empty_in(test_subject()), ObservingBlocks::new()),
         ];
+        // How often a commit waits for reads with none already under way: over
+        // a remote, its round trips.
+        let waits_of = |blocks: &ObservingBlocks| {
+            let (mut waits, mut open) = (0, 0);
+            for (_, event) in blocks.events() {
+                match event {
+                    ReadEvent::Requested => {
+                        waits += usize::from(open == 0);
+                        open += 1;
+                    }
+                    ReadEvent::Completed => open -= 1,
+                }
+            }
+            waits
+        };
+        let mut waits = Vec::new();
         let mut alone_for = Vec::new();
         for (edition, (writes, entities)) in [
             (2_000, 1_500),
@@ -1870,7 +1995,14 @@ mod tests {
                 in_turn.len()
             );
             alone_for.push((ahead.longest_solo_run(), single.longest_solo_run()));
+            waits.push((waits_of(ahead), waits_of(single)));
         }
+        let ahead: Vec<_> = waits.iter().map(|(ahead, _)| *ahead).collect();
+        let most = [0, 3, 3, 2, 4];
+        assert!(
+            ahead.iter().zip(most).all(|(waits, most)| *waits <= most),
+            "a round trip more, reading ahead and one by one: {waits:?}"
+        );
         let (ahead, single) = alone_for[1];
         assert!(ahead <= 3 && single >= 8, "waits one by one: {alone_for:?}");
         Ok(())
@@ -2082,7 +2214,7 @@ mod tests {
         let batch = batch
             .then_apply(
                 &store,
-                Stamp::Amend(asset_version()),
+                Stamp::Continue(asset_version()),
                 stream::iter(vec![Instruction::Assert(
                     asset.fact()?,
                     crate::Cardinality::Many,

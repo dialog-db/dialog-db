@@ -502,7 +502,7 @@ async fn upgrading_scenario<S: PeerSpace>(
         )
         .await?;
         let upgraded = match name {
-            "upgrade" => branch.upgrade_rules().perform(operator).await?,
+            "upgrade" => branch.migrate().perform(operator).await?.rules,
             _ => branch.migrate().perform(operator).await?.rules,
         };
         assert_eq!(upgraded.reinstalled.len(), 5, "{name}: {upgraded:?}");
@@ -512,7 +512,7 @@ async fn upgrading_scenario<S: PeerSpace>(
             vec![row(&alice, "text:m")],
             "{name}: the unrelated rule answers"
         );
-        let again = branch.upgrade_rules().perform(operator).await?;
+        let again = branch.migrate().perform(operator).await?.rules;
         assert_eq!(again.revision, None, "{name}: {again:?}");
     }
     Ok(())
