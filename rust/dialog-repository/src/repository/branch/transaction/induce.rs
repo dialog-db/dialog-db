@@ -1588,6 +1588,13 @@ where
                 // full where its trigger changed derivedly or is read
                 // directly; no other premise decides it. In full, only the
                 // matches of a trigger row the round touched are written.
+                // A record every commit writes has moved for each match of a
+                // rule that reads it, and no row of the round says so: a fact
+                // beside it that the round touched wakes them all.
+                let beside_records = || {
+                    let mut facts = touched.iter().filter(|a| !is_record(a));
+                    reads_records(&rule) && facts.any(|a| positive.iter().any(|p| p.overlaps(a)))
+                };
                 let full = match &trigger {
                     Some(trigger) => wakes && trigger.in_full(&direct, &expanded),
                     None => {
@@ -1596,6 +1603,7 @@ where
                                 positive.iter().chain(unless.iter()).any(|p| p.overlaps(a))
                             })
                             || touched.iter().any(|a| direct.iter().any(|d| d.overlaps(a)))
+                            || beside_records()
                             || retract_attrs
                                 .iter()
                                 .any(|a| unless.iter().any(|u| u.covers(a)))
@@ -4133,7 +4141,12 @@ fn reads_records(rule: &InductiveRule) -> bool {
         direct,
     } = premise_reach(rule);
     let mut reads = positive.iter().chain(&unless).chain(&direct);
-    reads.any(|read| matches!(read, Reach::Relation(the) if induction_ignores(the.as_str())))
+    reads.any(is_record)
+}
+
+/// Whether `reach` is one of the records that wake no rule.
+fn is_record(reach: &Reach) -> bool {
+    matches!(reach, Reach::Relation(the) if induction_ignores(the.as_str()))
 }
 
 /// The facts `matched` rests on: each relation a premise names, with the entity

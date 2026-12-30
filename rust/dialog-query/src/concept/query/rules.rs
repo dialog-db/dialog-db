@@ -403,9 +403,16 @@ impl ConceptRules {
         self
     }
 
+    /// Whether the concept is one relation read through the keyed collection
+    /// it is an entry of, which rules conclude entries of.
+    pub fn reads_an_entry(&self) -> bool {
+        self.selecting && self.implicit.conclusion().attribute_field().is_some()
+    }
+
     /// Whether a rule derives what the concept reads.
     pub(crate) fn derive(&self) -> bool {
         !self.installed().is_empty()
+            || self.reads_an_entry()
             || self.recursion().is_some()
             || self.reducing().next().is_some()
             || self.exact().is_some()

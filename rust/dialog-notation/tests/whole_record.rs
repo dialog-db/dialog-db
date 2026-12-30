@@ -921,15 +921,15 @@ fn it_keeps_the_identity_of_a_rule_it_takes() -> Result<()> {
     for (rule, expected) in [
         (
             "(rule (deduce (?t :out/r* ?v)) (?t :in/same* ?v :in _))",
-            "deduce:1:2JPD71LW2zkgMkHhwcv1S4SZM5UMGzpvbZqSBEBX9tXm",
+            "deduce:1:FXSXv3NRWU8LFBMur4txvom2q8kkU3tJXYpmtLJtXGtp",
         ),
         (
             "(rule (deduce (?t :out/may* ?v)) (?t :in/more* ?v :in _))",
-            "deduce:1:wRXYwNb1eP4dx1UDBCW2Qsrrd5eR6ir3uRpG9Cvo8PT",
+            "deduce:1:8AAbcaunY5J1Bu2F82hAVWoVStMBUNkRLhkodZSuK3vp",
         ),
         (
             "(induce {:when #{(?t :in/same* ?v)} :assert #{(?t :out/r* ?v)}})",
-            "induce:1:7TDwkb1nxNHZoVGJoM4SHanfL3BR5rKM887StUz7hr8p",
+            "induce:1:8Yx8qqU7BDunKs577GUvas48Pa29W8LBEuX1cxLbaHNH",
         ),
     ] {
         let checked = check(&Analyzer::new()?, &format!("{CLAIMS} {rule}"));

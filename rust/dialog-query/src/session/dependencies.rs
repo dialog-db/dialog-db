@@ -389,18 +389,20 @@ enum By {
     Concept,
     /// The key it reads a keyed collection's entry at ([`read_key`]).
     Key(Term<Any>),
-    /// An attribute premise naming the relation. Where some rule concludes
-    /// the relation and some rule entries of the collection it is an entry
-    /// of, it reads the collection when none of the relation's rules is in
-    /// force ([`AttributeQuery::evaluate`](crate::AttributeQuery)).
-    Attribute,
+    /// The one relation it names, as an attribute premise or as a concept of
+    /// one field. Where some rule concludes the relation and some rule
+    /// entries of the collection it is an entry of, it reads the collection
+    /// when none of the relation's rules is in force
+    /// ([`AttributeQuery::evaluate`](crate::AttributeQuery),
+    /// [`ConceptRules::reads_an_entry`]).
+    Relation,
 }
 
 impl By {
     fn key(&self) -> Option<&Term<Any>> {
         match self {
             By::Key(key) => Some(key),
-            By::Concept | By::Attribute => None,
+            By::Concept | By::Relation => None,
         }
     }
 }
@@ -523,7 +525,7 @@ fn attribute_edges(read: &crate::AttributeQuery, polarity: Polarity) -> [Option<
         } else {
             Polarity::Unkept
         };
-        (query.predicate, By::Attribute, polarity)
+        (query.predicate, By::Relation, polarity)
     });
     let collection = read
         .unrewritten_collection_read()
@@ -570,14 +572,19 @@ fn unkept(rule: &DeductiveRule) -> Vec<(Node, FactDetail)> {
 
 /// The key a read of a keyed collection's attribute concept binds its
 /// entry's key to: a text constant where it reads one entry, a variable
-/// where it reads any. [`By::Concept`] for a read of any other concept.
+/// where it reads any. [`By::Relation`] for a read of one relation, and
+/// [`By::Concept`] for a read of any other concept.
 fn read_key(query: &ConceptQuery) -> By {
-    let key = query
-        .predicate
-        .attribute_field()
-        .filter(|(_, field)| matches!(field.the(), The::Collection { .. }))
-        .and_then(|(name, _)| query.terms.get(&The::key_operand(name)));
-    key.cloned().map_or(By::Concept, By::Key)
+    let Some((name, field)) = query.predicate.attribute_field() else {
+        return By::Concept;
+    };
+    match field.the() {
+        The::Relation(_) => By::Relation,
+        The::Collection { .. } => {
+            let key = query.terms.get(&The::key_operand(name));
+            key.cloned().map_or(By::Concept, By::Key)
+        }
+    }
 }
 
 /// Whether `rule` decides on the value its premise `index`, a read of
@@ -1467,16 +1474,11 @@ impl Entries {
     /// entry and the any node of the collection where `key` is a text
     /// constant, else the node of `target`.
     ///
-    /// A read of a plain relation `domain/key` runs none of the rules
-    /// concluding entries of a collection over the domain: an attribute
-    /// premise that reads them is rewritten to read the collection before
-    /// it is analysed, or, left as it is where the relation has rules held,
-    /// reads the collection when none of those is in force
-    /// ([`By::Attribute`]). Such a premise is drawn to both: whether a rule
-    /// is in force is decided by what the graph is drawn for.
-    /// That a concept read of the relation leaves those rules out is a
-    /// fault (#1082) this draws as it stands: the read that runs them
-    /// brings the edge with it.
+    /// A read of a plain relation `domain/key` ([`By::Relation`]) reads the
+    /// collection where no rule of the relation is in force, so it is drawn
+    /// to both: whether a rule is in force is decided by what the graph is
+    /// drawn for, and a rule that is written or withdrawn later is not to
+    /// change what a cycle was judged by.
     /// But the entry under its name is the same relation. Where `Draw` is
     /// [`Named`](Draw::Named), the read is drawn to that entry (or the
     /// collection whole, once folded) too, and to the relation's own rules
@@ -1499,13 +1501,13 @@ impl Entries {
             self.push_entry_reads(whole, entry, polarity, out);
             return;
         }
-        let attribute = matches!(by, By::Attribute);
-        if (attribute || own_rules.is_some())
+        let relation = matches!(by, By::Relation);
+        if (relation || own_rules.is_some())
             && let Some(whole) = self.named_entry(target)
         {
             // A relation with rules of its own runs them when read, and the
             // entry under its name is the same relation: it reads both.
-            let own = attribute || own_rules.is_some_and(|own| own.contains(&node));
+            let own = relation || own_rules.is_some_and(|own| own.contains(&node));
             if own {
                 out.push((Node::Concept(node.clone()), polarity));
             }
@@ -2413,9 +2415,9 @@ impl<'a> Edges<'a> {
                         if !named && !heads.reach(&target) {
                             continue;
                         }
-                        // An attribute premise is drawn to the entry in
+                        // A read of one relation is drawn to the entry in
                         // every graph.
-                        has_named = has_named || !matches!(by, By::Attribute) && named;
+                        has_named = has_named || !matches!(by, By::Relation) && named;
                         let own_rules = own_rules.as_ref();
                         entries.push_reads(&target, &by, own_rules, polarity, &mut out);
                         pending.push_back((Node::Concept(target_node), target));

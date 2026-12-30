@@ -6914,7 +6914,32 @@ impl<'a> QueryEnv<'a> {
                 // concept, so a recursion through the collection is one
                 // the analysis sees and a subscription follows.
                 // Only the keys the body's own reads name are asked.
-                let rules = self.resolve_rules(Index::Deriving, &on, skipped).await?;
+                let (rules, collection) = try_join(
+                    self.resolve_rules(Index::Deriving, &on, skipped),
+                    self.collection_of(field),
+                )
+                .await?;
+                // An entry of a keyed collection that no rule in force
+                // concludes by its own name is read through the collection.
+                if rules.is_empty()
+                    && builtins.is_empty()
+                    && let Some(collection) = collection
+                {
+                    let entry = field
+                        .descriptor()
+                        .clone()
+                        .plain()
+                        .from_entries_of(collection);
+                    let derived =
+                        HashSet::from([relation_concept(&ConceptFieldDescriptor::required(entry))]);
+                    let bundle = match self.selecting(&canonical, &derived, None)? {
+                        Some(selecting) => {
+                            ConceptRules::with_implicit(selecting.rule, true, plan_cache)
+                        }
+                        None => bundle,
+                    };
+                    return Ok((bundle, None));
+                }
                 for (rule, installed) in rules {
                     let reads = ProgramAnalysis::reads_relations(&rule);
                     let Some(heads) = self.head_for(&rule, &on, skipped) else {
@@ -7046,7 +7071,21 @@ impl<'a> QueryEnv<'a> {
             // it: a rule concluding the relation under another type
             // concludes another attribute.
             for on in keys {
-                let resolved = self.resolve_rules(Index::Deriving, &on, skipped).await?;
+                let (resolved, collection) = try_join(
+                    self.resolve_rules(Index::Deriving, &on, skipped),
+                    self.collection_of(field),
+                )
+                .await?;
+                // An entry of a keyed collection that no rule in force
+                // concludes by its own name is read through the collection.
+                if resolved.is_empty()
+                    && !from_builtin
+                    && let Some(collection) = collection
+                {
+                    let entry = field.descriptor().clone().from_entries_of(collection);
+                    derived.insert(relation_concept(&ConceptFieldDescriptor::required(entry)));
+                    sole = Some(None);
+                }
                 rules.reserve(resolved.len());
                 for (rule, _) in resolved {
                     // The rule's own conclusion answers first, which
@@ -7113,59 +7152,10 @@ impl<'a> QueryEnv<'a> {
         let bundle = if derived.is_empty() {
             ConceptRules::with_plan_cache(descriptor, plan_cache)
         } else {
-            // The selecting rule and the covering rule are functions of
-            // the concept, the derived attributes and the sole source:
-            // built once per branch and kept.
-            let cache = self
-                .sources
-                .first()
-                .map(|source| source.as_view().rule_cache());
-            let mut derived_key: Vec<Entity> = derived.iter().cloned().collect();
-            derived_key.sort();
             // A verdict evaluates nothing, so it asks for no covering rule.
             let sole = sole.flatten().filter(|_| self.verdict_on().is_none());
-            let sole_key = sole.as_ref().and_then(|(rule, _)| rule.compiled_identity());
-            let selecting = match cache
-                .as_ref()
-                .and_then(|cache| cache.selecting(descriptor, &derived_key, &sole_key))
-            {
-                Some(selecting) => selecting,
-                None => {
-                    let rule = match DeductiveRule::selecting(descriptor, &|field| {
-                        derived.contains(&relation_concept(field))
-                    }) {
-                        Ok(rule) => rule,
-                        // A concept no read answers reads nothing.
-                        Err(_) if self.verdict_on().is_some() => {
-                            return Ok((
-                                ConceptRules::with_plan_cache(descriptor, plan_cache),
-                                None,
-                            ));
-                        }
-                        Err(error) => {
-                            return Err(EvaluationError::Store(format!("selecting rule: {error}")));
-                        }
-                    };
-                    let exact = match sole {
-                        Some((source, attributes)) => {
-                            source.covering(descriptor).map(|rule| Exact {
-                                rule,
-                                attributes,
-                                source: source.compiled_identity().into_iter().collect(),
-                            })
-                        }
-                        None => None,
-                    };
-                    let selecting = Selecting {
-                        descriptor: descriptor.clone(),
-                        rule,
-                        exact,
-                    };
-                    if let Some(cache) = cache {
-                        cache.record_selecting(derived_key, sole_key, selecting.clone());
-                    }
-                    selecting
-                }
+            let Some(selecting) = self.selecting(descriptor, &derived, sole)? else {
+                return Ok((ConceptRules::with_plan_cache(descriptor, plan_cache), None));
             };
             let bundle = ConceptRules::with_implicit(selecting.rule, true, plan_cache);
             match selecting.exact {
@@ -7174,6 +7164,119 @@ impl<'a> QueryEnv<'a> {
             }
         };
         Ok((bundle, None))
+    }
+
+    /// Queue the keyed collection that the relation `descriptor` reads is an
+    /// entry of, where rules conclude the relation by its own name, which
+    /// `bundle` holds, and others entries of the collection. A read runs the
+    /// first alone, and the analysis draws it to both, so that a cycle is
+    /// judged alike whether the relation has a rule in force or not.
+    async fn beside(
+        &self,
+        descriptor: &ConceptDescriptor,
+        bundle: &ConceptRules,
+        queue: &mut Vec<ConceptDescriptor>,
+    ) -> Result<(), EvaluationError> {
+        let Some((_, field)) = descriptor.attribute_field() else {
+            return Ok(());
+        };
+        if bundle.installed().is_empty() {
+            return Ok(());
+        }
+        if let Some(collection) = self.collection_of(field).await? {
+            let entry = field.descriptor().clone().from_entries_of(collection);
+            queue.push(ConceptDescriptor::of_attribute(
+                &ConceptFieldDescriptor::required(entry),
+            ));
+        }
+        Ok(())
+    }
+
+    /// The keyed collection `field`'s relation is an entry of, where a rule
+    /// in force concludes entries of it. The first such rule changes what a
+    /// read of the field answers, so the collection's key is rule demand
+    /// either way. A rule of it that is left out is reported by the read of
+    /// the collection.
+    async fn collection_of(
+        &self,
+        field: &ConceptFieldDescriptor,
+    ) -> Result<Option<The>, EvaluationError> {
+        let held = field.the().attribute().as_ref().and_then(The::holding);
+        let Some((collection, _)) = held else {
+            return Ok(None);
+        };
+        let Some(on) = Reach::of(&collection).on_entity() else {
+            return Ok(None);
+        };
+        let rules = self
+            .resolve_rules(Index::Deriving, &on, &mut Vec::new())
+            .await?;
+        Ok((!rules.is_empty()).then_some(collection))
+    }
+
+    /// The rule `descriptor` selects its rows by, each field read through
+    /// what `derived` holds of it: the concept of its relation, or that of
+    /// the keyed collection the relation is an entry of. The covering rule is
+    /// beside it where `sole` is the one source of all that is derived.
+    ///
+    /// Both are functions of these three: built once per branch and kept.
+    /// `None` for a verdict on a concept that no read answers.
+    fn selecting(
+        &self,
+        descriptor: &ConceptDescriptor,
+        derived: &HashSet<Entity>,
+        sole: Option<(DeductiveRule, Vec<dialog_corpus::Relation>)>,
+    ) -> Result<Option<Selecting>, EvaluationError> {
+        let cache = self
+            .sources
+            .first()
+            .map(|source| source.as_view().rule_cache());
+        let mut derived_key: Vec<Entity> = derived.iter().cloned().collect();
+        derived_key.sort();
+        let sole_key = sole.as_ref().and_then(|(rule, _)| rule.compiled_identity());
+        if let Some(selecting) = cache
+            .as_ref()
+            .and_then(|cache| cache.selecting(descriptor, &derived_key, &sole_key))
+        {
+            return Ok(Some(selecting));
+        }
+        let through = |field: &ConceptFieldDescriptor| {
+            if derived.contains(&relation_concept(field)) {
+                return Some(field.the().clone());
+            }
+            let (collection, _) = The::holding(&field.the().attribute()?)?;
+            let entry = field
+                .descriptor()
+                .clone()
+                .from_entries_of(collection.clone());
+            derived
+                .contains(&relation_concept(&ConceptFieldDescriptor::required(entry)))
+                .then_some(collection)
+        };
+        let rule = match DeductiveRule::selecting(descriptor, &through) {
+            Ok(rule) => rule,
+            // A concept no read answers reads nothing.
+            Err(_) if self.verdict_on().is_some() => return Ok(None),
+            Err(error) => {
+                return Err(EvaluationError::Store(format!("selecting rule: {error}")));
+            }
+        };
+        let exact = sole.and_then(|(source, attributes)| {
+            source.covering(descriptor).map(|rule| Exact {
+                rule,
+                attributes,
+                source: source.compiled_identity().into_iter().collect(),
+            })
+        });
+        let selecting = Selecting {
+            descriptor: descriptor.clone(),
+            rule,
+            exact,
+        };
+        if let Some(cache) = cache {
+            cache.record_selecting(derived_key, sole_key, selecting.clone());
+        }
+        Ok(Some(selecting))
     }
 
     /// The attribute concepts to analyse from to learn whether `rules`,
@@ -7993,8 +8096,9 @@ impl<'a> QueryEnv<'a> {
             .unwrap_or_default();
 
         seen.extend(entries.iter().map(|(node, _, _)| node.clone()));
-        for (_, _, bundle) in &entries {
+        for (_, descriptor, bundle) in &entries {
             referenced(self, &seen, bundle, &mut queue).await?;
+            self.beside(descriptor, bundle, &mut queue).await?;
         }
 
         // Level by level: everything a frontier references is known
@@ -8030,6 +8134,7 @@ impl<'a> QueryEnv<'a> {
             .await?;
             for (entity, descriptor, bundle) in resolved {
                 referenced(self, &seen, &bundle, &mut queue).await?;
+                self.beside(&descriptor, &bundle, &mut queue).await?;
                 entries.push((entity, descriptor, bundle));
             }
         }
@@ -8103,7 +8208,7 @@ impl Program {
             .filter_map(|(node, descriptor, bundle)| {
                 descriptor.attribute_field()?;
                 let source = match (bundle.exact(), bundle.installed()) {
-                    (None, []) => FactSource::Written,
+                    (None, []) if !bundle.reads_an_entry() => FactSource::Written,
                     (Some(_), [head, ..]) => {
                         FactSource::Rule(Box::new(head.origin()?.rule.clone()))
                     }
