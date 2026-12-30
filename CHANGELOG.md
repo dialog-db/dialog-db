@@ -7883,8 +7883,10 @@ Why: the same save was kept in one layer and lost in another.
 
 #### Compatibility and migration
 
-- Nothing stored is rewritten, and replicas of either release read what the
-  other writes.
+- Nothing stored is rewritten and there is nothing to run. The stored form of
+  a fact is the same, so an older release reads what this one writes, and this
+  one what an older release wrote.
+- A save an older release dropped is not in the store, and does not come back.
 
 ### Breaking: a value saved again is read back where one of another type was written since
 
