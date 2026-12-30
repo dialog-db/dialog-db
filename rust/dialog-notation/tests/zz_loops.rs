@@ -1117,3 +1117,29 @@ async fn zz_beside_relations() -> Result<()> {
     }
     Ok(())
 }
+
+/// A rule that decides on a one-valued read of its own relation: what it is
+/// reported as, and what the same answers with another spelling.
+#[tokio::test(flavor = "multi_thread")]
+async fn zz_decides_reason() -> Result<()> {
+    for (name, rules) in [
+        ("one value", vec!["(rule (deduce (?p :x/ok \"yes\")) (?p :x/up ?u) (?u :x/ok \"yes\"))"]),
+        ("every value", vec!["(rule (deduce (?p :x/ok \"yes\")) (?p :x/up ?u) (?u :x/ok* \"yes\"))"]),
+        ("another relation", vec!["(rule (deduce (?p :x/given ?v)) (?p :x/ok ?v))", "(rule (deduce (?p :x/given \"yes\")) (?p :x/up ?u) (?u :x/given* \"yes\"))"]),
+        ("effect", vec!["(rule (induce (?p :x/ok \"yes\")) (?p :x/up ?u) (?u :x/ok \"yes\"))"]),
+        ("passed along", vec!["(rule (deduce (?p :x/ok ?v)) (?p :x/up ?u) (?u :x/ok ?v))"]),
+    ] {
+        let mut book = opened(false).await?;
+        book.submit("(concept :x/up :the app.x/up :as entity) (concept :x/ok :the app.x/ok :as text) (concept :x/given :the app.x/given :as text) (concept :rule/quarantined :the dialog.rule/quarantined :as entity) (concept :rule/invalid :the dialog.rule/invalid :as any)").await?;
+        for fact in ["(assert (p:1 :x/up p:0))", "(assert (p:2 :x/up p:1))", "(assert (p:0 :x/ok \"yes\"))"] {
+            book.submit(fact).await?;
+        }
+        for rule in rules {
+            println!("ZZW {name}: {rule} {:?}", book.submit(rule).await.map(|_| "saved").map_err(|e| e.to_string()));
+        }
+        for select in ["(select (?p :x/ok ?v))", "(select (?p :x/given ?v))", "(select (?r :rule/quarantined* ?e))", "(select (?r :rule/invalid ?e))"] {
+            println!("ZZW   {select} {:?}", book.submit(select).await.map(|found| found.0).map_err(|e| e.to_string()));
+        }
+    }
+    Ok(())
+}
