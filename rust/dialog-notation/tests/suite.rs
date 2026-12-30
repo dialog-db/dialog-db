@@ -144,6 +144,12 @@ mod elected_shapes;
 mod election;
 #[path = "engine_rules.rs"]
 mod engine_rules;
+#[path = "entry_elections.rs"]
+mod entry_elections;
+#[path = "entry_restated.rs"]
+mod entry_restated;
+#[path = "entry_trips.rs"]
+mod entry_trips;
 #[path = "equalities.rs"]
 mod equalities;
 #[path = "evaluation_trips.rs"]
@@ -348,6 +354,8 @@ mod number_meet;
 mod number_verdicts;
 #[path = "numbers.rs"]
 mod numbers;
+#[path = "numbers_apart.rs"]
+mod numbers_apart;
 #[path = "numbers_as_written.rs"]
 mod numbers_as_written;
 #[path = "older_reports.rs"]

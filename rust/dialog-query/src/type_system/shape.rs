@@ -104,6 +104,13 @@ impl ValueShape {
         self.blanks.unify(value, &mut Match::new()).unwrap_or(true)
     }
 
+    /// `value` with each part as the type this shape has there reads it, or
+    /// `None` where that type reads nothing of a part. A value taken apart
+    /// otherwise is as it was, and [`Self::admits`] tells.
+    pub(crate) fn reading(&self, value: &Value) -> Option<Value> {
+        self.blanks.viewed(value)
+    }
+
     fn digest(&self) -> &Reference {
         self.digest
             .get_or_init(|| Value::String(format!("{:?}", self.blanks)).reference())

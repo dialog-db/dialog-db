@@ -975,6 +975,10 @@ fn wanted(trees: &[Syntax]) -> BTreeMap<String, Option<usize>> {
                     let items = operand.items.as_slice();
                     if let Some(name) = operator.as_label() {
                         used(name);
+                        // `(:note/page :page/path "/notes")` is a fact of a
+                        // keyword, where `(:todo/add! {…})` sends a command.
+                        let names = items.iter().step_by(2).filter_map(Syntax::as_label);
+                        names.filter(|name| name.contains('/')).for_each(&mut used);
                     } else if let Syntax::Reference(_) = &**operator {
                         // A word given a relation by its name, `(retract
                         // (rule :todo/toggle! …))`.
