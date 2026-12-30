@@ -95,6 +95,12 @@ is read in both formats until the last of them is.
 
 #### Compatibility and migration
 
+- A rule with one fact of several relations under `unless`
+  ([#1615](https://github.com/dialog-db/dialog-db/pull/1615)): no release takes
+  the spelling, so no released replica holds one, and nothing is rewritten. A
+  branch written by a pre-release may hold such a rule, stored as an `unless`
+  for each relation, and it goes on answering so. Written again it is another
+  rule beside the first, so retract the first one.
 - Nothing stored is rewritten, and there is nothing to run. An older release
   reading such a mix still answers as it did.
 ### Another view's markup is refused as an attribute's value
@@ -443,12 +449,12 @@ What this changes for you:
   in a rule of its own and to read that under `unless`.
 - In the `unless` of a select, each relation of such a fact is asked for by
   itself, all at once. A named concept of several required fields is read so
-  there too: it answers what it did, in fewer round trips. In a rule both are
-  read as a concept under `unless` was.
-- From 16 subjects on a select reads such a fact in more than one way at a time, and
-  the first to end answers: up to 128 rows of each relation for each subject
-  beside looking the subjects up, and, where the storage is waited for, the
-  relations joined as before.
+  there too: it answers what it did, in as many round trips or fewer. In a
+  rule both are read as a concept under `unless` was.
+- From 16 subjects on a select reads such a fact in more than one way at a
+  time, and the first to end answers: up to 128 rows of each relation for each
+  subject beside looking the subjects up, and, where the storage is waited for,
+  the relations joined as before.
 - A relation of one value written twice in it with two values is refused,
   `Error::Refused`, as it could never leave anything out.
 - `(?def :syntax ?form)` answers such an `unless` of a stored rule as the one
