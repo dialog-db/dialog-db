@@ -639,6 +639,30 @@ What this changes for you:
 
 Why: a rule is compiled on every replica that reads it, and nothing there reads the text.
 
+### A credential that is saved is not lost to a change given up before it
+
+[#2419](https://github.com/dialog-db/dialog-db/pull/2419), for [#2409](https://github.com/dialog-db/dialog-db/issues/2409).
+
+An app may give up a save while it runs, by a timeout for one. In the file store
+such a save, or a removal, could still land later and replace or remove a
+credential, a site's secret or a delegation that was saved in the meantime. A
+delegation that was forgotten could come back that way. A
+change of one of these now either has not begun when it is given up, and does
+nothing, or it is done before the next one begins.
+
+What this changes for you:
+
+- Nothing to change.
+- It takes a slow disk to meet. 0.5.0 has the same loss.
+- This is the store of files, and in the browser's private file system the public
+  identity of a directory. The browser's database was not affected.
+- Two processes that save the same credential are not ordered, as before: the
+  save that lands last stands, whole.
+
+Compatibility and migration: nothing stored changes, and no lock file is added.
+
+Why: a lost key can be lost data.
+
 ### An `unless` over many rows asks for nothing the replica holds
 
 [#2312](https://github.com/dialog-db/dialog-db/pull/2312), for [#1441](https://github.com/dialog-db/dialog-db/issues/1441).
