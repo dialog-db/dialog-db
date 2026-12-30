@@ -36,8 +36,8 @@ fn read(the: &str, holds: &str, is: &str) -> Json {
 
 fn read_of(the: &str, holds: &str, of: &str, is: &str) -> Json {
     json!({
-        "assert": { "the": { "symbol:": the }, "cardinality": holds },
-        "where": { "of": var(of), "is": var(is) }
+        "assert": { "with": { "v": { "the": the, "cardinality": holds } } },
+        "where": { "this": var(of), "v": var(is) }
     })
 }
 

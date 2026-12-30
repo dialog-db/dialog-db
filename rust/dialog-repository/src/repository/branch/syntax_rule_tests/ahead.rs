@@ -213,6 +213,81 @@ async fn it_asks_for_the_block_of_a_rule_beside_its_body() -> Result<()> {
     Ok(())
 }
 
+#[dialog_common::test]
+async fn zz_trips() -> Result<()> {
+    let var = |name: &str| json!({ "?": { "name": name } });
+    let read = |the: &str, is: &str| {
+        json!({
+            "assert": { "the": { "symbol:": the }, "cardinality": "many" },
+            "where": { "of": var("a"), "is": var(is) }
+        })
+    };
+    let count = |when: serde_json::Value| -> Result<DeductiveRule> {
+        let rule: DeduceDescriptor = serde_json::from_value(json!({
+            "deduce": [{
+                "attribute": { "the": "n/count", "cardinality": "many" },
+                "of": var("a"),
+                "is": var("n")
+            }],
+            "when": when
+        }))?;
+        Ok(rule.compile()?)
+    };
+    let next = json!({
+        "assert": "math/sum",
+        "where": { "of": var("m"), "with": { "natural:": 1 }, "is": var("n") }
+    });
+    let rules = [
+        count(json!([read("n/start", "n")]))?,
+        count(json!([read("n/count", "m"), next, read("n/more", "m")]))?,
+    ];
+    for scheme in ["thing", "doc", "id", "zed"] {
+    let mut counts = std::collections::BTreeMap::new();
+    let (mut trips, mut blocks) = (0, 0);
+    for salt in 0..40 {
+    let mut facts: Facts = Vec::new();
+    for person in 0..100 {
+        let of = format!("person:{person}").parse()?;
+        facts.push(("user/name".parse()?, of, text(&format!("{person}"))));
+    }
+    for thing in 0..THINGS {
+        for the in ["n/start", "n/more"] {
+            let of = format!("{scheme}:{salt}.{thing}").parse()?;
+            facts.push((the.parse()?, of, Value::from(0u128)));
+        }
+    }
+    let mut terms = Parameters::new();
+    terms.insert("this".into(), Term::var("this"));
+    terms.insert("n".into(), Term::var("n"));
+    let predicate = serde_json::from_value(json!({
+        "with": { "n": { "the": "n/count", "cardinality": "many" } }
+    }))?;
+    let asked = ConceptQuery { predicate, terms };
+    for order in [Order::Together] {
+        let (env, branch) = replica_of(&Seed::new(REPLICA), async |upstream, session| {
+            for rule in &rules {
+                commit(upstream, session, rule.clone()).await?;
+            }
+            commit(upstream, session, Recorded(facts.clone())).await?;
+            Ok(())
+        })
+        .await?;
+        let queue = Provider::<Speculation>::execute(&env, ()).await;
+        queue.set_budget(FetchBudget::default());
+        let query = branch.query();
+        let read = query.select(asked.clone()).perform(&env);
+        let (rows, rounds) = env.rounds(order, read.try_collect::<Vec<_>>()).await;
+        assert_eq!(rows?.len(), 2 * THINGS);
+        *counts.entry(rounds.len()).or_insert(0) += 1;
+        trips += rounds.len();
+        blocks += rounds.iter().sum::<usize>();
+    }
+    }
+    println!("ZZTRIPS {scheme} {counts:?} trips {trips} blocks {blocks}");
+    }
+    Ok(())
+}
+
 /// The bodies are read by the beginning of an entity's name. A peer that
 /// stores a rule's body under a name that only begins as the rule's stores
 /// no rule there, and leaves what the indexes name without one.

@@ -95,8 +95,11 @@ fn every(the: &str, kind: Option<&str>) -> Result<ConceptQuery> {
     Ok(ConceptQuery { predicate, terms })
 }
 
+thread_local! { static ZZSCHEME: std::cell::RefCell<String> = std::cell::RefCell::new("f".into()); }
+
 fn thing(at: usize) -> Entity {
-    format!("f:{at}").parse().expect("an entity")
+    let scheme = ZZSCHEME.with(|held| held.borrow().clone());
+    format!("{scheme}:{at}").parse().expect("an entity")
 }
 
 fn installed(rules: impl IntoIterator<Item = Json>) -> Result<Changes> {
@@ -314,6 +317,61 @@ async fn trips(kinds: usize, stored: bool, asking: usize, order: Order) -> Resul
     Ok(rounds.len())
 }
 
+/// The round trips of `f/hit` on a replica that holds none of its facts, with
+/// `asking` lookups, in the order `order` answers blocks in.
+async fn zz_count(held: usize, kinds: usize, stored: bool, asking: usize, order: Order) -> Result<usize> {
+    let (env, branch) = replica_of(&Seed::new(REPLICA), async |upstream, operator| {
+        let mut changes = installed(given(kinds).into_iter().chain([hit()]))?;
+        for at in 0..held {
+            let value = || Value::Entity(thing(10_000 + at));
+            let mut facts = vec![("f/raw", at), ("f/other", held + at)];
+            if stored {
+                facts.push(("f/big", 2 * held + at));
+            }
+            if at < asking {
+                facts.push(("f/ask", 3 * held + at));
+            }
+            for (the, of) in facts {
+                changes.associate(the.parse()?, thing(of), value(), Cardinality::Many);
+            }
+        }
+        arrive(upstream, operator, changes).await?;
+        Ok(())
+    })
+    .await?;
+    let source = branch.query();
+    let read = source.select(every("f/hit", ENTITY)?).perform(&env);
+    let (rows, rounds) = env.rounds(order, read.try_collect::<Vec<_>>()).await;
+    let each = 1 + usize::from(kinds == 1) + usize::from(stored);
+    assert_eq!(rows?.len(), asking * each);
+    Ok(rounds.len())
+}
+
+
+#[dialog_common::test]
+async fn zz_one() -> Result<()> {
+    println!("ZZB total {}", zz_count(1400, 0, false, 1, Order::Together).await?);
+    println!("ZZB total {}", zz_count(1413, 0, false, 1, Order::Together).await?);
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn zz_trips_by_value() -> Result<()> {
+    for (kinds, stored) in [(0, false), (0, true), (1, false), (1, true), (2, false)] {
+        for asking in [1, 400] {
+            let mut counts = std::collections::BTreeMap::new();
+            let mut total = 0;
+            for salt in 0..16 {
+                let trips = zz_count(1400 + 13 * salt, kinds, stored, asking, Order::Together).await?;
+                *counts.entry(trips).or_insert(0) += 1;
+                total += trips;
+            }
+            println!("ZZVALUE rules {kinds} stored {stored} asking {asking} {counts:?} total {total}");
+        }
+    }
+    Ok(())
+}
+
 /// Lookups by value cost no round trip of their own: a read takes those of its
 /// premises, each read whole, whether the relation is all derived or some of
 /// it is stored, and in whatever order the blocks are answered. More lookups
@@ -334,6 +392,27 @@ async fn it_fetches_what_its_premises_hold_and_no_more() -> Result<()> {
                 assert_eq!(trips, expected, "{place}");
             }
         }
+    }
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn zz_layout() -> Result<()> {
+    for (kinds, stored, asking) in [(0, false, 1), (0, true, 1), (0, false, 400), (0, true, 400), (1, false, 1), (1, true, 400)] {
+        let mut all = 0;
+        for scheme in ["b", "f", "m", "s", "z"] {
+            ZZSCHEME.with(|held| *held.borrow_mut() = scheme.to_string());
+            let mut counts = std::collections::BTreeMap::new();
+            let mut total = 0;
+            for salt in 0..24 {
+                let trips = zz_count(1400 + 37 * salt, kinds, stored, asking, Order::Together).await?;
+                *counts.entry(trips).or_insert(0) += 1;
+                total += trips;
+            }
+            all += total;
+            println!("ZZL rules {kinds} stored {stored} asking {asking} {scheme} {counts:?} total {total}");
+        }
+        println!("ZZL rules {kinds} stored {stored} asking {asking} ALL {all}");
     }
     Ok(())
 }
