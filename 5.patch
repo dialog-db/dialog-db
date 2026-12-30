@@ -1,0 +1,180 @@
+From b7d9cdd34579ace73526272528e00632de73db73 Mon Sep 17 00:00:00 2001
+From: "R. Daneel Olivaw" <rdaneel@gozala.io>
+Date: Wed, 30 Dec 2026 14:06:46 +0000
+Subject: [PATCH] feat(hub): the worker reads a space's library while the
+ person names the space
+
+The first space a worker made took 1.5 s longer than each later one. The form
+sends `space/prepare` as it opens, which writes nothing.
+Refs dialog-db/dialog-db#2604
+---
+ rust/tonk-core/assets/library/profile.clj     |  4 +++
+ .../library/profile/space-create/open.js      |  7 ++++
+ rust/tonk-schema/src/command.rs               |  9 +++++
+ rust/tonk-worker/src/router/command.rs        | 28 +++++++++++++++
+ rust/tonk-worker/src/router/repository.rs     | 34 ++++++++++++++-----
+ 5 files changed, 74 insertions(+), 8 deletions(-)
+
+diff --git a/rust/tonk-core/assets/library/profile.clj b/rust/tonk-core/assets/library/profile.clj
+index a9c555c..89a28bb 100644
+--- a/rust/tonk-core/assets/library/profile.clj
++++ b/rust/tonk-core/assets/library/profile.clj
+@@ -95,6 +95,10 @@
+ ;   :remote - The server the space syncs with, where it isn't the account's.
+ (concept :space/create :the xyz.tonk.space/create :as {:name text :open (option text) :description (option text) :copy-from (option entity) :template (option text) :seed (option text) :remote (option text)})
+ 
++; Read what a new space starts with, because one is about to be made. It writes nothing.
++;   :at - When the form for a space opened.
++(concept :space/prepare :the xyz.tonk.space/prepare :as {:at natural})
++
+ ; How `space/create` went: "created" or "failed". A session fact on the command's own entity.
+ (concept :space-creation/status :the xyz.tonk.space-creation/status :as text)
+ 
+diff --git a/rust/tonk-core/assets/library/profile/space-create/open.js b/rust/tonk-core/assets/library/profile/space-create/open.js
+index bbf0c89..e6464d4 100644
+--- a/rust/tonk-core/assets/library/profile/space-create/open.js
++++ b/rust/tonk-core/assets/library/profile/space-create/open.js
+@@ -1,6 +1,13 @@
+ (self) => {
+   const form = self.querySelector('form[data-space-create-form]');
+   const error = self.querySelector('[data-space-create-error]');
++  // The worker reads what a space starts with while the person names it. A
++  // create that comes sooner waits for that, and reads it itself if it failed.
++  if (!self.hasAttribute('data-space-duplicate')) {
++    Promise.resolve(window.tonk.ready)
++      .then(() => window.tonk.invoke(':space/prepare', { at: Date.now() }))
++      .catch(() => {});
++  }
+   if (self.hasAttribute('data-inline')) {
+     // The new space row, under the line. Focus goes to its name,
+     // except on a touch screen, where a keyboard would cover it.
+diff --git a/rust/tonk-schema/src/command.rs b/rust/tonk-schema/src/command.rs
+index f26a203..25544b6 100644
+--- a/rust/tonk-schema/src/command.rs
++++ b/rust/tonk-schema/src/command.rs
+@@ -629,6 +629,15 @@ commands! {
+         space: Entity,
+     }
+ 
++    /// `space/prepare`: read what a new space starts with, because one is about
++    /// to be made: the Hub sends it as the form for a space opens. It writes
++    /// nothing, and a create that comes before it is done waits for it.
++    "xyz.tonk.space/prepare", Never =>
++    PrepareSpace {
++        /// When the form opened, so each time it does is a new command.
++        at: u64,
++    }
++
+     /// `space/create-branch`: give a space a branch it does not have yet.
+     ///
+     /// Fired from the panel the space chrome shows when a page asks for a
+diff --git a/rust/tonk-worker/src/router/command.rs b/rust/tonk-worker/src/router/command.rs
+index 3ccecf4..554403e 100644
+--- a/rust/tonk-worker/src/router/command.rs
++++ b/rust/tonk-worker/src/router/command.rs
+@@ -727,6 +727,7 @@ pub fn command_providers() -> CommandProviders {
+     use Surface::{Both, Profile, Space};
+     CommandProviders::new()
+         .command::<tonk_schema::command::CreateSpace>(Profile)
++        .command::<tonk_schema::command::PrepareSpace>(Profile)
+         // A space may request an invite FOR ITSELF: the space view's
+         // blank-canvas share (and the seeded `tonk:invite` descriptor)
+         // dispatches on the space's own branch, and the refusal flow
+@@ -1569,6 +1570,33 @@ pub(crate) mod tests {
+             }
+         }
+ 
++        /// Preparing for a space makes none and saves nothing in the profile.
++        /// One asked for meanwhile is made all the same.
++        #[dialog_common::test]
++        async fn it_prepares_for_a_space_and_writes_nothing() {
++            async fn saved(state: &AppState) -> String {
++                let tonk = state.read().await;
++                let profile = tonk.reactor.profile_repository();
++                let branch = profile.branch(&tonk.active_branch);
++                let branch = branch.acquire(&tonk.operator).await.unwrap();
++                format!("{:?}", branch.handle().revision())
++            }
++            let state = test_state().await;
++            let before = saved(&state).await;
++            let record = json!({ "at": 1 });
++            let sent = sends(":space/prepare", record.clone());
++            invoke_commands(&state, origin("did:key:zSomeSpace"), sent).await;
++            from_hub(&state, ":space/prepare", record.clone()).await;
++            assert_eq!(saved(&state).await, before);
++            assert!(space_subjects(&state).await.is_empty());
++
++            let prepare = from_hub(&state, ":space/prepare", record);
++            let create = from_hub(&state, ":space/create", json!({ "name": "Garden" }));
++            futures_util::join!(prepare, create);
++            assert_eq!(space_subjects(&state).await.len(), 1);
++            assert_ne!(saved(&state).await, before);
++        }
++
+         #[dialog_common::test]
+         async fn it_makes_and_removes_a_space() {
+             let state = test_state().await;
+diff --git a/rust/tonk-worker/src/router/repository.rs b/rust/tonk-worker/src/router/repository.rs
+index 6136d2e..c2a0bfe 100644
+--- a/rust/tonk-worker/src/router/repository.rs
++++ b/rust/tonk-worker/src/router/repository.rs
+@@ -6857,20 +6857,35 @@ async fn space_library(tonk: &TonkState) -> Result<dialog_repository::Branch, Re
+ 
+ /// What a space's `library` says, [read](says) once and kept while this worker
+ /// runs: it is the same for every space, and reading it is most of the time it
+-/// takes to make one. Only the last library read is kept.
++/// takes to make one. Whoever asks while it is being read waits for that
++/// reading.
+ async fn space_says(tonk: &TonkState, library: &str) -> Result<Says, RepositoryError> {
+-    static READ: std::sync::Mutex<Option<(String, Says)>> = std::sync::Mutex::new(None);
+-    let kept = || READ.lock().unwrap_or_else(|held| held.into_inner());
++    static READ: tokio::sync::Mutex<Option<(String, Says)>> = tokio::sync::Mutex::const_new(None);
+     let version = library::version(library);
+-    let read = kept().as_ref().filter(|(of, _)| *of == version).cloned();
+-    if let Some((_, says)) = read {
+-        return Ok(says);
++    let mut kept = READ.lock().await;
++    if let Some((of, says)) = &*kept
++        && *of == version
++    {
++        return Ok(says.clone());
+     }
+     let says = says(tonk, library).await?;
+-    *kept() = Some((version, says.clone()));
++    *kept = Some((version, says.clone()));
+     Ok(says)
+ }
+ 
++/// Run `space/prepare`: read what a space starts with, before one is made.
++#[dialog_capability::provider]
++impl dialog_capability::Provider<tonk_schema::command::PrepareSpace> for crate::router::CommandEnv {
++    async fn execute(&self, _command: tonk_schema::command::PrepareSpace) -> Outcome {
++        let failed =
++            |error: RepositoryError| Failure::new(format!("couldn't read the library: {error}"));
++        let library = shipped(library::SPACE).await.map_err(failed)?;
++        let tonk = self.state().read().await;
++        space_says(&tonk, &library).await.map_err(failed)?;
++        Done::nothing()
++    }
++}
++
+ /// What installing `library`, fetched from `source`, writes. A component is
+ /// read after the space's library, whose definitions it relies on, and what
+ /// that says too is the space's: taking the component back leaves it.
+@@ -6879,9 +6894,12 @@ async fn install_claims_for(
+     source: &str,
+     library: &str,
+ ) -> Result<Says, RepositoryError> {
+-    if !library::is_component_url(source) {
++    if source == library::SPACE {
+         return space_says(tonk, library).await;
+     }
++    if !library::is_component_url(source) {
++        return says(tonk, library).await;
++    }
+     says_over(tonk, &space_library(tonk).await?, library).await
+ }
+ 
+-- 
+2.43.0
+
