@@ -817,7 +817,7 @@ async fn it_stops_a_rule_on_a_peer_that_pulls_its_retraction(
 }
 
 /// A concept's claim is its own and outlives the concept's rules: a claim of
-/// the name under another attribute is refused, `Error::Supplants`, while a
+/// the name under another attribute is refused, `Error::Overlapping`, while a
 /// definition stands, in the text that retracts it and after, and the
 /// concept is read as before until then.
 #[dialog_common::test]
@@ -849,7 +849,7 @@ async fn it_keeps_the_claim_of_a_concept_the_text_retracts() -> Result<()> {
     ] {
         let refused = notebook.submit(&text).await.expect_err("the claim stands");
         assert!(
-            matches!(refused.downcast_ref(), Some(Error::Supplants(_, _, false))),
+            matches!(refused.downcast_ref(), Some(Error::Overlapping(..))),
             "{text}: {refused:?}"
         );
         assert_eq!(notebook.submit(select).await?.0, ["(c:1 :k/a {:x 1})"]);
@@ -1025,7 +1025,7 @@ async fn it_refuses_a_claim_a_views_value_fits_too() -> Result<()> {
         match notebook.submit(claim).await {
             Ok(_) => assert!(!refused, "{claim}"),
             Err(error) => assert!(
-                refused && matches!(error.downcast_ref(), Some(Error::Supplants(_, _, true))),
+                refused && matches!(error.downcast_ref(), Some(Error::Supplants(..))),
                 "{claim}: {error:?}"
             ),
         }
