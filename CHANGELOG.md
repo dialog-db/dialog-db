@@ -8597,14 +8597,22 @@ What this changes for you:
 
 - On a device that holds none of the database, such a join waits for fewer round
   trips where one value is far rarer: 3 for a pair of texts over 16,000 things,
-  where it was 11 or 12. Of 1,832 joins counted none waits for more. Together they
-  take 3,068 trips where they took 5,144, and 21,481 blocks where they took 48,692.
+  where it was 11 or 12.
+- What a join looks up for each thing it has found so far is asked for side by
+  side in more joins: past a relation that an earlier part of the join reads, and
+  in a relation of one value read by what it holds. Over 8,000 things
+  `(select (?p :a/v* 4) (?p :b/v* 7) (?p :e/n ?n) (?q :e/n ?n))` waits for 7
+  trips where it was 58.
+- Of 388 joins, chains and recursions over 2,000 things, in one layer and in
+  three, none waits for more trips. Together they take 2,398 where they took
+  2,734.
 - It begins as before unless it learns in time that another value saves
   something: that nothing has it, or that far fewer things have it than the first,
   which more than 256 have. So a join of two rare values is as it was, and so is
   one where both are about as common.
-- To learn it, a few blocks are read of the values it does not begin with. Of
-  the joins that wait as long as before, one in five fetches 1 to 3 blocks more.
+- To learn it, a few blocks are read of the values it does not begin with. In
+  one layer a read fetches at most 2 blocks more, and in three at most 14. All
+  those reads together fetch fewer.
 - The rows are the same, and in the same order. It is decided each time the
   query runs, so a rule, its identity and the order it is written in stay out of
   it. Only what is stored is compared: a join with a relation that a rule

@@ -56,7 +56,7 @@ use std::ptr;
 use std::slice;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering as AtomicOrdering};
-use std::sync::{Arc, LazyLock};
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use std::task::Poll;
 use tokio::sync::OnceCell;
 
@@ -1128,8 +1128,12 @@ pub(crate) struct Ahead {
     /// in ([`Likelihood::Needed`]). They are the query's own: no other evaluation drives them, and they end
     /// with it. Made for the first of them, as most queries hold none.
     needed: OnceLock<Box<PreloadQueue>>,
-    /// How many rows the query's premises hold ahead between them.
-    held: AtomicUsize,
+    /// How many rows each of the query's premises says it holds ahead
+    /// ([`Holding`]), by its [place](Outlook::place). One that holds none is
+    /// not listed.
+    held: Mutex<BTreeMap<usize, usize>>,
+    /// How many premises have a place.
+    places: AtomicUsize,
     /// The rules each line stores, by the line's place, once a read of
     /// every rule has read them whole ([`QueryEnv::read_every_rule`]). The
     /// environments sharing this read the same lines at the same heads.
@@ -2995,11 +2999,18 @@ impl Provider<Preload> for QueryEnv<'_> {
 impl Provider<Lookahead> for QueryEnv<'_> {
     async fn execute(&self, holding: Holding) -> Outlook {
         let ahead = &self.ahead;
-        let held = &ahead.held;
-        held.fetch_add(holding.now, AtomicOrdering::Relaxed);
-        let before = held.fetch_sub(holding.before, AtomicOrdering::Relaxed);
+        let place =
+            (holding.place).unwrap_or_else(|| ahead.places.fetch_add(1, AtomicOrdering::Relaxed));
+        let mut held = ahead.held.lock().unwrap_or_else(PoisonError::into_inner);
+        match holding.now {
+            0 => held.remove(&place),
+            rows => held.insert(place, rows),
+        };
+        let after = held.range(place + 1..).map(|(_, rows)| rows).sum();
+        drop(held);
         let mut outlook = Outlook {
-            held: before - holding.before,
+            place,
+            held: after,
             ..Outlook::default()
         };
         let Some(ambient) = ahead.ambient.get() else {
