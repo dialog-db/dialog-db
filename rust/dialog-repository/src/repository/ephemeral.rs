@@ -433,14 +433,10 @@ impl Facts {
     }
 
     /// The held rows of the cell of `fact` a write of it under
-    /// cardinality one is weighed against: those of its value's stratum.
-    /// A claim of another is a claim of another relation, which the write
-    /// succeeds none of.
+    /// cardinality one is weighed against, of every kind of value
+    /// ([`Cardinality::settle`]).
     fn rivals(&self, fact: &Fact) -> Vec<Row> {
-        let stratum = fact.is.stratum();
-        let mut cell = self.cell(&fact.of, &fact.the);
-        cell.retain(|row| row.fact.is.stratum() == stratum);
-        cell
+        self.cell(&fact.of, &fact.the)
     }
 
     /// The facts a selector matches, in the store's own key order.
@@ -870,6 +866,9 @@ impl Frozen {
                     // written over a held 4.3: nothing is written, as in the
                     // tree, and the row keeps its number.
                     Settled::Held(_) => return,
+                    Settled::Outranked(held) => {
+                        self.remove(&rivals[held].fact, delta);
+                    }
                     Settled::Succeeds(newest) => {
                         if let Some(newest) = newest {
                             self.remove(&rivals[newest].fact, delta);

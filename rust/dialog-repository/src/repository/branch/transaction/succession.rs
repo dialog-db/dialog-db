@@ -1636,15 +1636,12 @@ impl Cell {
     /// The cell's own claim, if any, by which a read of those claims alone,
     /// through the type `change` is written through, gives the value written.
     fn held(&self, change: &Change) -> Option<&Candidate> {
-        let value = change.asserted()?;
-        let stratum = value.stratum();
+        change.asserted()?;
         let own = self.live.iter().filter(|claim| claim.claim);
-        let own: Vec<&Candidate> = own
-            .filter(|claim| claim.value.stratum() == stratum)
-            .collect();
+        let own: Vec<&Candidate> = own.collect();
         match settle_among(&own, change) {
             Settled::Held(index) => Some(own[index]),
-            Settled::Succeeds(_) => None,
+            Settled::Outranked(_) | Settled::Succeeds(_) => None,
         }
     }
 
@@ -1654,15 +1651,12 @@ impl Cell {
         if !concluded.raised.is_empty() {
             return Returned::Unknown;
         }
-        let stratum = change.value().stratum();
         let pool = self.live.iter().chain(&concluded.candidates);
-        let pool: Vec<&Candidate> = pool
-            .filter(|candidate| candidate.value.stratum() == stratum)
-            .collect();
+        let pool: Vec<&Candidate> = pool.collect();
         match settle_among(&pool, change) {
             Settled::Held(index) if pool[index].claim => Returned::Claim,
             Settled::Held(_) => Returned::Beside,
-            Settled::Succeeds(_) => Returned::Other,
+            Settled::Outranked(_) | Settled::Succeeds(_) => Returned::Other,
         }
     }
 

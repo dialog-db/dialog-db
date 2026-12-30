@@ -28,7 +28,7 @@ use serde_json::json;
 use crate::helpers::filesystem_session_with_peer;
 use crate::helpers::test_repo;
 use crate::stack::Subscriber;
-use crate::{LayerDeclaration, LayerType, Stack};
+use crate::{Download, LayerDeclaration, LayerType, Stack};
 
 /// The layers beside the primary, which answer as it does.
 const LAYERS: [&str; 3] = ["memory:notes", "session:", "session:state"];
@@ -172,10 +172,10 @@ fn programs() -> Vec<(Vec<Write>, [Vec<Value>; 5])> {
                 vec![int(-5)],
             ],
         ),
-        // A number the cell reads as already is written again: nothing is,
-        // so the text added since is still the last. Another number beside
-        // it, near enough that the written one's type reads it as that, is
-        // no holder of it (#1145).
+        // A number the cell holds already is written again after a text: it
+        // is the last (#1542). Another number beside it, near enough that
+        // the written one's type reads it as that, is no holder of it
+        // (#1145).
         (
             vec![Add(float(4.3)), Add(int(4)), Add(text("w")), Put(int(4))],
             [
@@ -183,7 +183,48 @@ fn programs() -> Vec<(Vec<Write>, [Vec<Value>; 5])> {
                 vec![int(4)],
                 vec![float(4.0)],
                 none(),
-                vec![text("w")],
+                vec![int(4)],
+            ],
+        ),
+        // So is any value written again after one of another type.
+        (
+            vec![Put(int(-7)), Put(text("v")), Put(int(-7))],
+            [
+                vec![text("v")],
+                vec![int(-7)],
+                vec![float(-7.0)],
+                none(),
+                vec![int(-7)],
+            ],
+        ),
+        (
+            vec![Put(text("v")), Put(int(-7)), Put(text("v"))],
+            [
+                vec![text("v")],
+                vec![int(-7)],
+                vec![float(-7.0)],
+                none(),
+                vec![text("v")],
+            ],
+        ),
+        (
+            vec![Put(case("case:a")), Put(text("v")), Put(case("case:a"))],
+            [
+                vec![text("v")],
+                none(),
+                none(),
+                vec![case("case:a")],
+                vec![case("case:a")],
+            ],
+        ),
+        (
+            vec![Put(int(-7)), Put(text("v")), Put(int(-7)), Put(text("v"))],
+            [
+                vec![text("v")],
+                vec![int(-7)],
+                vec![float(-7.0)],
+                none(),
+                vec![text("v")],
             ],
         ),
     ];
@@ -203,7 +244,7 @@ fn programs() -> Vec<(Vec<Write>, [Vec<Value>; 5])> {
                     vec![int(4)],
                     vec![float(4.0)],
                     none(),
-                    vec![text("w")],
+                    vec![int(4)],
                 ],
             ));
         }
@@ -229,8 +270,10 @@ fn programs() -> Vec<(Vec<Write>, [Vec<Value>; 5])> {
 
 /// What `program` leaves where a rule makes its writes, which says the type
 /// it writes through: an integer reads the -4.5 as -5 already, so a -5
-/// written through it changes nothing (#1510). A commit's own write says
-/// none, and leaves what [`programs`] says.
+/// written through it changes nothing (#1510), and nor does a number its type
+/// reads already under a newer text, which it does not see. A commit's own
+/// write says none, and leaves what [`programs`] says. So does a rule's write
+/// of a text or an entity: a type is kept with a number alone.
 fn by_rule(program: &[Write]) -> Option<[Vec<Value>; 5]> {
     let int = |number: i64| Value::SignedInt(number.into());
     match program {
@@ -240,6 +283,28 @@ fn by_rule(program: &[Write]) -> Option<[Vec<Value>; 5]> {
             vec![Value::Float(-4.5)],
             Vec::new(),
             vec![Value::Float(-4.5)],
+        ]),
+        [
+            Put(held @ Value::SignedInt(_)),
+            Put(over @ Value::String(_)),
+            Put(number),
+        ] if held == number => Some([
+            vec![over.clone()],
+            vec![int(-7)],
+            vec![Value::Float(-7.0)],
+            Vec::new(),
+            vec![over.clone()],
+        ]),
+        [
+            ..,
+            Add(over @ Value::String(_)),
+            Put(Value::SignedInt(_) | Value::Float(_)),
+        ] => Some([
+            vec![over.clone()],
+            vec![int(4)],
+            vec![Value::Float(4.0)],
+            Vec::new(),
+            vec![over.clone()],
         ]),
         _ => None,
     }
@@ -684,8 +749,10 @@ async fn reads_across_held_cells<S: PeerSpace>(
                         .iter()
                         .rposition(|(_, held)| is_text(held) == is_text(value))
                         .filter(|_| matches!(write, Put(_)));
-                    // What the layer reads already is not written.
-                    if newest.is_none_or(|at| rows[at].1 != *value) {
+                    // What the layer reads already is not written. Under a
+                    // newer value of another type it does not read it.
+                    let last = rows.len();
+                    if newest.is_none_or(|at| rows[at].1 != *value || at + 1 != last) {
                         newest.map(|at| rows.remove(at));
                         rows.retain(|(_, held)| held != value);
                         rows.push((at, value.clone()));
@@ -789,6 +856,49 @@ async fn writes_at_once<S: PeerSpace>(peers: &(Peer<S, Session>, Peer<S>)) -> Re
     let reversed = programs().into_iter().rev().collect();
     futures_util::try_join!(run(programs()), run(reversed))?;
     Ok(())
+}
+
+/// A value saved again over one of another type that a peer wrote in between
+/// and a pull brought is what each of them reads next (#1542).
+async fn writes_over_a_peers<S: PeerSpace>(peers: &(Peer<S, Session>, Peer<S>)) -> Result<()> {
+    let env = &peers.0;
+    let seven = Value::SignedInt((-7i64).into());
+    for (one, other) in [
+        (seven.clone(), text("v")),
+        (text("v"), seven),
+        (Value::Entity(entity("case:a")), text("v")),
+    ] {
+        let repo = test_repo(env, &peers.1).await;
+        let theirs = repo.branch("theirs").open().perform(env).await?;
+        let ours = repo.branch("ours").open().perform(env).await?;
+        ours.set_upstream(&theirs).perform(env).await?;
+        for (branch, value) in [(&theirs, &one), (&theirs, &other), (&ours, &one)] {
+            ours.pull(Download::MinimalRanges).perform(env).await?;
+            let mut changes = Changes::new();
+            put(&mut changes, &Put(value.clone()), "memory:")?;
+            branch
+                .transaction()
+                .assert(changes)
+                .commit()
+                .publish()
+                .perform(env)
+                .await?;
+            branch.refresh(env).await?;
+        }
+        ours.push().perform(env).await?;
+        theirs.refresh(env).await?;
+        for branch in [&ours, &theirs] {
+            let query = branch.query().select(read("any", None)?);
+            let rows: Vec<PremiseRow> = query.perform(env).try_vec().await?;
+            assert_eq!(values(&rows), from_ref(&one), "over {other:?}");
+        }
+    }
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_writes_a_value_again_over_one_of_another_type_a_peer_wrote() -> Result<()> {
+    writes_over_a_peers(&test_session_with_peer().await).await
 }
 
 /// Two links of one chain are two commits: what the second writes is the
@@ -989,5 +1099,6 @@ async fn it_replaces_a_value_of_the_written_type_alone_on_the_filesystem() -> Re
     reads_across_held_cells(&peers, 10).await?;
     reads_the_last_across_layers(&peers).await?;
     writes_at_once(&peers).await?;
+    writes_over_a_peers(&peers).await?;
     overlays_alike(&peers).await
 }
