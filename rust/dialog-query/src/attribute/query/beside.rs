@@ -271,6 +271,7 @@ mod tests {
     use anyhow::Result;
     use futures_util::TryStreamExt as _;
     use futures_util::future::join;
+    use std::future::Ready;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use tokio::sync::oneshot;
     use tokio::task::yield_now;
@@ -345,7 +346,7 @@ mod tests {
     /// work that is done at once.
     #[dialog_common::test]
     async fn it_begins_nothing_beside_what_is_there_at_once() {
-        let ask = || -> std::future::Ready<()> { panic!("nothing is asked") };
+        let ask = || -> Ready<()> { panic!("nothing is asked") };
         let (given, asked) = asking(async { 1 }, ask).await;
         assert_eq!(given, 1);
         assert!(asked.is_none());
