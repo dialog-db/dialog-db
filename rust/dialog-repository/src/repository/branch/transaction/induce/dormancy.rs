@@ -197,7 +197,7 @@ async fn revoked<Env: RuleEnv>(
 /// there or the head was scanned before, else scanned once and recorded.
 /// The scan reads what the head holds, so it also drops what declarations
 /// lifted since the set was last scanned.
-async fn revocations<Env: RuleEnv>(
+pub(super) async fn revocations<Env: RuleEnv>(
     view: &View<'_>,
     env: &Env,
 ) -> Result<Arc<BTreeSet<String>>, CommitError> {

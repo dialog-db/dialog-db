@@ -2698,12 +2698,12 @@ mod plan_ordering {
                     } } },
                     "where": {
                         "this": var("list"),
-                        "log": { "the": var("key"), "is": var("message") }
+                        "log": { "the": var("key"), "is": var("this") }
                     }
                 },
                 compare(">=", "b"),
                 compare("<", "c"),
-                read("body", "text:", "message", var("body"))
+                read("body", "text:", "this", var("body"))
             ]
         }))
         .expect("the window rule reads");

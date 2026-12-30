@@ -107,7 +107,7 @@ use dialog_query::{
 use futures_util::future::{self, Either, join, join_all, try_join, try_join_all, try_join3};
 use futures_util::{FutureExt as _, StreamExt as _, TryStreamExt};
 
-use super::batch::beside;
+use super::batch::{self, beside};
 use super::succession::{self, Derives, cells_ahead, replace};
 use super::{DurableLayer, StackContext};
 use crate::Ephemeral;
@@ -129,7 +129,7 @@ use crate::rules::{
 use crate::stack::durable::{Durables, Local, Unread, claims, corrupt, judge, read_failure};
 use crate::stack::effect::invoked;
 use crate::{CommitError, Entry, RemoteSite, Report, Revision, Staged};
-use dormancy::Dormancy;
+use dormancy::{Dormancy, revocations};
 use held::HeldClaims;
 use lag::{Arrivals, Install, Turn, arrivals, upgraded};
 use std::fmt::Display;
@@ -1191,9 +1191,24 @@ where
             // Close the touched set over derivation: a base-fact write
             // reaches inductive rules premised on the derived concepts it
             // (transitively) supports through deductive rules.
-            dispatch
-                .expand_through_deduction(&mut touched, &mut derived, &overlay, env)
-                .await?;
+            //
+            // What the branch holds revoked is asked for beside it, and beside
+            // the rules found, where a rule fires on what the round touched: it
+            // decides whether that one sleeps, and waits for none of them.
+            let watched = dispatch.files_on(&touched, &overlay);
+            let mut revoked = pin!(
+                async {
+                    if watched {
+                        // One that fails is asked again, and says so, where a
+                        // rule needs it.
+                        let _ = Box::pin(revocations(&dispatch.view, env)).await;
+                    }
+                }
+                .fuse()
+            );
+            let expanding =
+                dispatch.expand_through_deduction(&mut touched, &mut derived, &overlay, env);
+            batch::beside(pin!(expanding), &mut revoked).await?;
 
             // Trigger-indexed discovery: footprint gate, then one
             // `dialog.rule/on` lookup (head-cached) per surviving attribute.
@@ -1232,7 +1247,8 @@ where
                 Ok::<_, CommitError>(filed.then_some((holder, rule)))
             }));
             let saves = try_join3(try_join_all(saves), alone, whole);
-            let (filed, (saves, alone, whole)) = try_join(filed, saves).await?;
+            let (filed, (saves, alone, whole)) =
+                batch::beside(pin!(try_join(filed, saves)), &mut revoked).await?;
             for (holder, rule) in whole.into_iter().flatten() {
                 installed.insert(rule.clone());
                 let layer = holder.clone().unwrap_or_else(memory_layer);
@@ -1304,7 +1320,8 @@ where
                 if unsettled.contains(&entity) {
                     continue;
                 }
-                let Some(rule) = dispatch.load(&entity, &named, &overlay, env).await? else {
+                let loading = dispatch.load(&entity, &named, &overlay, env);
+                let Some(rule) = batch::beside(pin!(loading), &mut revoked).await? else {
                     continue;
                 };
                 // An effect fires on its trigger alone, whatever else its body
@@ -2583,6 +2600,21 @@ impl<'a> Dispatch<'a> {
             layers: Vec::new(),
             held: OverlayTriggers::default(),
         })
+    }
+
+    /// Whether a rule is filed under what `touched` changes, as far as the
+    /// footprints say, which are read already. Whether it has a trigger, and
+    /// is not withdrawn, is known once it is loaded.
+    fn files_on(&self, touched: &BTreeSet<Reach>, overlay: &OverlayTriggers) -> bool {
+        let filed = |key: &Entity| {
+            self.held.on.contains_key(key)
+                || overlay.on.contains_key(key)
+                || (self.lines()).any(|(_, line)| line.footprint.on.contains(key))
+        };
+        touched
+            .iter()
+            .flat_map(Reach::probes)
+            .any(|key| filed(&key))
     }
 
     /// The rule entities `index` files under any of `keys`, each with its

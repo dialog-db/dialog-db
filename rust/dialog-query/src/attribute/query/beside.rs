@@ -341,6 +341,69 @@ mod tests {
         Ok(())
     }
 
+    /// No work is begun beside a row that is there at once, and no read beside
+    /// work that is done at once.
+    #[dialog_common::test]
+    async fn it_begins_nothing_beside_what_is_there_at_once() {
+        let ask = || -> std::future::Ready<()> { panic!("nothing is asked") };
+        let (given, asked) = asking(async { 1 }, ask).await;
+        assert_eq!(given, 1);
+        assert!(asked.is_none());
+
+        let read = || -> Option<Rows<'static>> { panic!("no read sets out") };
+        let (done, under_way) = setting_out(async { 2 }, read).await;
+        assert_eq!(done, 2);
+        assert!(under_way.is_none());
+    }
+
+    /// What is asked while a row is waited for is under way before the row is
+    /// there, and is waited for by whoever wants it.
+    #[dialog_common::test]
+    async fn it_asks_while_it_waits_for_the_next_row() {
+        let begun = AtomicUsize::new(0);
+        let (give, row) = oneshot::channel();
+        let ask = || async {
+            begun.fetch_add(1, Ordering::SeqCst);
+            yield_now().await;
+            "rules"
+        };
+        let ((row, asked), ()) = join(asking(row, ask), async {
+            yield_now().await;
+            assert_eq!(begun.load(Ordering::SeqCst), 1);
+            give.send(3).expect("the row is waited for");
+        })
+        .await;
+        assert_eq!(row, Ok(3));
+        let mut asked = asked.expect("the row was waited for");
+        asked.as_mut().await;
+        assert_eq!(asked.as_mut().take_output(), Some("rules"));
+        assert_eq!(begun.load(Ordering::SeqCst), 1);
+    }
+
+    /// A read that sets out beside pending work takes its first row and no
+    /// more, and is handed on where it still waits for that one.
+    #[dialog_common::test]
+    async fn it_reads_the_first_row_while_the_work_is_pending() {
+        for waiting in [false, true] {
+            let taken = Arc::new(AtomicUsize::new(0));
+            let (finish, work) = oneshot::channel();
+            let read = || -> Option<Rows<'_>> {
+                match waiting {
+                    true => Some(Box::pin(stream::pending())),
+                    false => Some(Box::pin(rows(5, &taken))),
+                }
+            };
+            let ((done, under_way), ()) = join(setting_out(work, read), async {
+                yield_now().await;
+                finish.send(()).expect("the work is waited for");
+            })
+            .await;
+            assert_eq!(done, Ok(()));
+            assert_eq!(under_way.is_some(), waiting);
+            assert_eq!(taken.load(Ordering::SeqCst), usize::from(!waiting));
+        }
+    }
+
     /// `answer`, once a read beside it has been polled: the question is polled
     /// twice before the read is.
     async fn pending(answer: Result<bool, EvaluationError>) -> Result<bool, EvaluationError> {
