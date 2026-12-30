@@ -1042,50 +1042,60 @@ async fn saves_again<S: PeerSpace>(peers: &(Peer<S, Session>, Peer<S>)) -> Resul
     Ok(())
 }
 
-/// Two replicas hold a form, and each edits one field of it at once: one
-/// saves that field alone, the other the whole form. Both edits are read by
-/// their type once they have synced, whichever wins a read of any.
+/// Two replicas hold a form, and each edits other fields of it at once: one
+/// saves its fields by themselves, the other the whole form. Every edit is
+/// read by its type once they have synced, and after a sync more, whichever
+/// of them saves the form, whichever syncs first, and whichever wins a read
+/// of any.
 async fn edits_two_fields_at_once<S: PeerSpace>(peers: &(Peer<S, Session>, Peer<S>)) -> Result<()> {
     let env = &peers.0;
+    let land = async |branch: &Branch, form: &Form| -> Result<()> {
+        let write = branch.transaction().assert(save(form, "memory:")?);
+        write.commit().publish().perform(env).await?;
+        Ok(())
+    };
     for form in forms() {
-        for edited in ["b", "x", "y", "z"] {
-            let repo = test_repo(env, &peers.1).await;
-            let theirs = repo.branch("theirs").open().perform(env).await?;
-            let ours = repo.branch("ours").open().perform(env).await?;
-            let land = async |branch: &Branch, form: &Form| -> Result<()> {
-                let write = branch.transaction().assert(save(form, "memory:")?);
-                write.commit().publish().perform(env).await?;
-                Ok(())
-            };
-            land(&theirs, &form).await?;
-            ours.set_upstream(&theirs).perform(env).await?;
-            ours.pull(Download::MinimalRanges).perform(env).await?;
-            // The other fields are theirs to edit, each by itself.
-            let mut fields = Vec::new();
-            for (value, lens) in &form[1..] {
-                let other = match value {
+        for edited in ["x", "y", "z"] {
+            // The form as edited in its text, and the other fields' edits.
+            let mut whole = form.clone();
+            whole[0].0 = text(edited);
+            let mut fields: Form = form[1..].to_vec();
+            for (value, _) in &mut fields {
+                *value = match value {
                     Value::Entity(_) => Value::Entity(entity("e:7")),
                     _ => Value::UnsignedInt(5),
                 };
-                land(&theirs, &vec![(other.clone(), *lens)]).await?;
-                fields.push(other);
             }
-            let mut ours_edits = form.clone();
-            ours_edits[0].0 = text(edited);
-            if ours_edits == form {
-                continue;
-            }
-            land(&ours, &ours_edits).await?;
-            fields.push(text(edited));
-            ours.pull(Download::MinimalRanges).perform(env).await?;
-            ours.push().perform(env).await?;
-            theirs.refresh(env).await?;
-            for branch in [&ours, &theirs] {
-                let stack = branch.clone().stack().perform(env).await?;
-                let answers = answers(&stack, env, None).await?;
+            for flip in [false, true] {
+                let repo = test_repo(env, &peers.1).await;
+                let theirs = repo.branch("theirs").open().perform(env).await?;
+                let ours = repo.branch("ours").open().perform(env).await?;
+                land(&theirs, &form).await?;
+                ours.set_upstream(&theirs).perform(env).await?;
+                ours.pull(Download::MinimalRanges).perform(env).await?;
+                let (saves, edits) = match flip {
+                    false => (&ours, &theirs),
+                    true => (&theirs, &ours),
+                };
+                land(saves, &whole).await?;
                 for field in &fields {
-                    let context = format!("{form:?}, {field} on {}", branch.name());
-                    assert!(typed(&answers, field), "{context}: {answers:?}");
+                    land(edits, &vec![field.clone()]).await?;
+                }
+                for sync in 0..2 {
+                    ours.pull(Download::MinimalRanges).perform(env).await?;
+                    ours.push().perform(env).await?;
+                    theirs.refresh(env).await?;
+                    for branch in [&ours, &theirs] {
+                        let stack = branch.clone().stack().perform(env).await?;
+                        let answers = answers(&stack, env, None).await?;
+                        for (field, _) in whole[..1].iter().chain(&fields) {
+                            assert!(
+                                typed(&answers, field),
+                                "{form:?}, {field:?} on {}, flip {flip}, sync {sync}: {answers:?}",
+                                branch.name()
+                            );
+                        }
+                    }
                 }
             }
         }
