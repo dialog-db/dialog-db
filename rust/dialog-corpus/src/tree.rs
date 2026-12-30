@@ -2836,7 +2836,7 @@ where
                 });
             }
             let named = naming.settle(!record.is_assertion());
-            if let Some((key, mut entry)) = record.coverage_entry(version) {
+            if let Some((key, mut entry)) = record.coverage_entry(version, manifest) {
                 if let State::Added(datum) = &mut entry {
                     datum.set_named(named);
                 }
