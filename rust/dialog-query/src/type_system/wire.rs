@@ -39,7 +39,8 @@
 //! Every refinement has a slot: a prefix is `domain` when it ends at the
 //! name boundary and `starts-with` otherwise, a name shape is `name`,
 //! sized number types are `views`, conformance is `as`, a listing is
-//! `among`, an object keyed by the entities it lists, and an interval
+//! `among`, an object keyed by the entities it lists, the records it
+//! states are `records`, each a list of `[key, type]`, and an interval
 //! is its bounds, `>=`/`>` and `<=`/`<`, each the literal it came from.
 //! A literal is written bare when a bare JSON value reads back as that
 //! very value (a natural, a negative integer, a float, text, a boolean)
@@ -75,7 +76,8 @@ use crate::formula::number::Numeric;
 use crate::rule::body;
 
 use super::{
-    Among, ConceptRef, Interval, IntervalBound, NameShape, Primitive, Refinement, Type, Views,
+    Among, ConceptRef, Interval, IntervalBound, NameShape, Primitive, Refinement, Type, ValueShape,
+    Views,
 };
 
 /// The wire name for each admissible type, and the `Primitive` bit it
@@ -221,8 +223,9 @@ impl<'de> Deserialize<'de> for Type {
     }
 }
 
-/// Write a [`Type`] as the named wire form. The shapes a rule's premises take
-/// a value apart by are said by those premises, and not written.
+/// Write a [`Type`] as the named wire form. A record the type states is
+/// written; the shapes a rule's premises take a value apart by are said by
+/// those premises, and are not.
 pub fn encode(kind: &Type) -> Json {
     let mut out = Map::new();
     out.insert("type".into(), encode_set(kind.primitive_part()));
@@ -287,6 +290,19 @@ fn encode_refinement(primitive: Primitive, refinement: &Refinement, out: &mut Ma
             .map(|entity| (entity.to_string(), Json::Object(Map::new())))
             .collect();
         out.insert("among".into(), Json::Object(listed));
+    }
+    if let Some(Among::Shapes(shapes)) = refinement.among.as_deref() {
+        let mut records: Vec<Json> = shapes
+            .iter()
+            .filter(|shape| !shape.stated().is_empty())
+            .map(|shape| encode_record(shape))
+            .collect();
+        // By what is written, so that the order says nothing of how a shape
+        // is told from another here.
+        records.sort_by_cached_key(Json::to_string);
+        if !records.is_empty() {
+            out.insert("records".into(), Json::Array(records));
+        }
     }
     if !refinement.conforms.is_empty() {
         let targets = refinement
@@ -607,6 +623,40 @@ fn value_to_json(value: &Value) -> Option<Json> {
     Some(Json::Object(tagged))
 }
 
+/// A record a type states: each member a pair of its key and its type, in
+/// the order a map holds the keys.
+fn encode_record(shape: &ValueShape) -> Json {
+    let member = |(key, kind): &(Value, Type)| {
+        Json::Array(vec![value_to_json(key).unwrap_or(Json::Null), encode(kind)])
+    };
+    Json::Array(shape.stated().iter().map(member).collect())
+}
+
+/// The records of a `records` slot, every one of which a value is, each a
+/// list of `[key, type]` with at least one.
+fn decode_records(
+    json: &Json,
+    member: impl Fn(&Json) -> Result<Type, WireError>,
+) -> Result<Arc<Among>, WireError> {
+    const MALFORMED: WireError = WireError::Malformed("records: a list of lists of `[key, type]`");
+    let records = json.as_array().filter(|records| !records.is_empty());
+    let shapes = records.ok_or(MALFORMED)?.iter().map(|record| {
+        let members = record.as_array().filter(|members| !members.is_empty());
+        let members = members.ok_or(MALFORMED)?.iter().map(|written| {
+            let Some([key, kind]) = written.as_array().map(Vec::as_slice) else {
+                return Err(MALFORMED);
+            };
+            Ok((bound_value(key).map_err(|_| MALFORMED)?, member(kind)?))
+        });
+        let members = members.collect::<Result<Vec<_>, WireError>>()?;
+        let shape = ValueShape::record(members).map_err(|_| MALFORMED)?;
+        Ok(Arc::new(shape))
+    });
+    Ok(Arc::new(Among::Shapes(
+        shapes.collect::<Result<_, WireError>>()?,
+    )))
+}
+
 /// The entities of an `among` slot, `{"todo:done": {}}`: each key is an
 /// entity as it is written, with nothing beside it.
 fn decode_among(json: &Json) -> Result<BTreeSet<Entity>, WireError> {
@@ -684,6 +734,9 @@ pub fn decode(json: &Json) -> Result<Type, WireError> {
             "among" => kind
                 .with_among(decode_among(value)?)
                 .ok_or(WireError::Uninhabited("among"))?,
+            "records" => kind
+                .with_shapes(&decode_records(value, decode)?)
+                .ok_or(WireError::Uninhabited("records"))?,
             ">=" | ">" | "<=" | "<" => {
                 let bound = bound_value(value).map_err(|reason| WireError::Bound {
                     slot: slot.clone(),
@@ -778,6 +831,14 @@ pub fn read(json: &Json) -> Result<Type, WireError> {
                     return Err(WireError::Uninhabited("among"));
                 }
                 refinement.among = Some(Arc::new(Among::Entities(listed)));
+            }
+            "records" => {
+                let records = decode_records(value, read)?;
+                if refinement.among.is_some() || !admits(primitive, Primitive::from(ValueType::Map))
+                {
+                    return Err(WireError::Uninhabited("records"));
+                }
+                refinement.among = Some(records);
             }
             ">=" | ">" | "<=" | "<" => {
                 let bound = bound_value(value).map_err(|reason| WireError::Bound {
@@ -1193,6 +1254,63 @@ mod tests {
         assert!(kind.admits(&Value::Entity("case:done".parse().unwrap())));
         assert!(!kind.admits(&Value::Entity("case:huge".parse().unwrap())));
         assert!(!kind.admits(&Value::String("case:done".into())));
+    }
+
+    /// A record is written once, whatever order its members are given in,
+    /// and reads back as the type it was by both readers.
+    #[dialog_common::test]
+    fn it_writes_a_record_whatever_its_order() {
+        let text = |text: &str| Value::String(text.into());
+        let members = [
+            (text("x"), Type::from(ValueType::String)),
+            (text("y"), Type::from(ValueType::UnsignedInt).optional()),
+        ];
+        let record = |members: Vec<(Value, Type)>| {
+            Type::from(Primitive::ALL)
+                .with_shape(Arc::new(ValueShape::record(members).unwrap()))
+                .unwrap()
+        };
+        let kind = record(members.to_vec());
+        assert_eq!(kind, record(members.iter().rev().cloned().collect()));
+        let written = encode(&kind);
+        assert_eq!(
+            written,
+            serde_json::json!({
+                "type": { "map": {} },
+                "records": [[
+                    ["x", { "type": { "text": {} } }],
+                    ["y", { "type": { "uint": {}, "option": {} } }],
+                ]],
+            })
+        );
+        assert_eq!(read(&written), Ok(kind.clone()));
+        assert_eq!(decode(&written), Ok(kind));
+    }
+
+    /// A record that is none, as a peer may write it, is refused with its
+    /// reason, and none of it panics.
+    #[dialog_common::test]
+    fn it_refuses_records_that_are_none() {
+        let text = serde_json::json!({ "type": { "text": {} } });
+        for written in [
+            serde_json::json!({}),
+            serde_json::json!([]),
+            serde_json::json!([[]]),
+            serde_json::json!([[["x"]]]),
+            serde_json::json!([[["x", text, text]]]),
+            serde_json::json!([[["x", text], ["x", text]]]),
+        ] {
+            let kind = serde_json::json!({ "type": { "map": {} }, "records": written });
+            for refused in [read(&kind), decode(&kind)] {
+                assert!(
+                    matches!(refused, Err(WireError::Malformed(_))),
+                    "{kind}: {refused:?}"
+                );
+            }
+        }
+        let kind = serde_json::json!({ "type": { "text": {} }, "records": [[["x", text]]] });
+        assert_eq!(read(&kind), Err(WireError::Uninhabited("records")));
+        assert_eq!(decode(&kind), Err(WireError::Uninhabited("records")));
     }
 
     /// Two listings met are what both list, and none at all where they

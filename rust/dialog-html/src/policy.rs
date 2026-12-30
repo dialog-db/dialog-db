@@ -36,11 +36,15 @@ pub(crate) mod svg;
 ///
 /// It takes a hyphenated attribute that is not `data-…`, `aria-…` or
 /// HTML's own only on the custom element the page lists it for
-/// ([`Html::listing`]). The default lists none.
+/// ([`Html::listing`]), or on one that is not the page's, where it says
+/// which are ([`Html::owning`]). The default lists none and says nothing.
 #[derive(Clone, Debug, Default)]
 pub struct Html {
     /// The hyphenated attributes each custom element takes.
     listed: BTreeMap<String, BTreeSet<String>>,
+    /// How the names of the page's own custom elements begin, beside those
+    /// listed, where it says so.
+    owned: Option<BTreeSet<String>>,
 }
 
 impl Html {
@@ -100,11 +104,7 @@ impl Html {
                      as any element's is",
                 ));
             }
-            if name
-                .split('-')
-                .next()
-                .is_some_and(|first| LIBRARIES.contains(&first))
-            {
+            if directive(name) {
                 return Err(refused(
                     "a script library reads a name that starts so as code, on any element",
                 ));
@@ -114,11 +114,65 @@ impl Html {
         Ok(self)
     }
 
-    /// Whether the page lists the attribute `name` for the element `tag`.
+    /// This policy, for a page that shows elements other people define too.
+    /// Its own custom elements are those listed ([`Html::listing`], with no
+    /// attributes where they take none) and those whose name begins with
+    /// one of `prefixes`, `tonk-`: they take the hyphenated attributes
+    /// listed and no other. Every other custom element takes any, except the
+    /// names no list opens, so that `:start-at` of somebody's `my-card` needs
+    /// nobody's list.
+    ///
+    /// ```no_run
+    /// # fn main() -> Result<(), dialog_notation::Error> {
+    /// use dialog_html::Html;
+    ///
+    /// let html = Html::default()
+    ///     .owning(["tonk-", "wa-"])?
+    ///     .listing("wa-copy-button", ["copy-label"])?
+    ///     .listing("blob-media", ["content-type"])?
+    ///     .listing("prose-editor", [])?;
+    /// # let _ = html;
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
+    /// An element the page defines and does not name here is taken for
+    /// somebody else's. A value written into another's attribute is text, as
+    /// it is in one with no hyphen: what the element does with it is its
+    /// author's to answer for.
+    ///
+    /// Refused as `Error::Refused`: a prefix that is not lowercase letters,
+    /// digits and hyphens, starting with a letter and ending with a `-`.
+    pub fn owning<'a>(
+        mut self,
+        prefixes: impl IntoIterator<Item = &'a str>,
+    ) -> Result<Self, Error> {
+        let owned = self.owned.get_or_insert_default();
+        for prefix in prefixes {
+            if !prefix.ends_with('-') || !custom(prefix) {
+                return Err(Error::Refused(format!(
+                    "{prefix} begins no custom element's name as a page's own: write it with its \
+                     hyphen, `tonk-`"
+                )));
+            }
+            owned.insert(prefix.to_string());
+        }
+        Ok(self)
+    }
+
+    /// Whether the hyphenated attribute `name` is taken on the element `tag`:
+    /// the page lists it there, or the element is somebody else's and no
+    /// script library reads a name that starts so.
     fn lists(&self, tag: &str, name: &str) -> bool {
-        self.listed
-            .get(&tag.trim().to_ascii_lowercase())
-            .is_some_and(|names| names.contains(name))
+        let tag = tag.trim().to_ascii_lowercase();
+        if let Some(names) = self.listed.get(&tag) {
+            return names.contains(name);
+        }
+        self.owned.as_ref().is_some_and(|owned| {
+            custom(&tag)
+                && !owned.iter().any(|prefix| tag.starts_with(prefix.as_str()))
+                && !directive(name)
+        })
     }
 }
 
@@ -126,6 +180,12 @@ impl Html {
 /// Alpine's `x-init`, htmx's `hx-get`, Vue's `v-html` and AngularJS's
 /// `ng-click`. No list opens them.
 const LIBRARIES: [&str; 4] = ["x", "hx", "v", "ng"];
+
+/// Whether `name` starts as the directives of [`LIBRARIES`] do.
+fn directive(name: &str) -> bool {
+    let first = name.split('-').next().unwrap_or_default();
+    LIBRARIES.contains(&first)
+}
 
 impl Policy for Html {
     /// A view makes HTML's elements and SVG's, each by its own list.
@@ -587,7 +647,8 @@ fn safe(tag: &str, name: &str, attribute: &Attribute, listed: bool) -> Result<()
 /// analyzer that checks views a page draws is given:
 /// `Analyzer::new()?.with_policies(dialog_html::policies())`. A page whose
 /// custom elements take hyphenated attributes gives its own list,
-/// [`Html::listing`].
+/// [`Html::listing`], and one that shows other people's elements says which
+/// are its own, [`Html::owning`].
 pub fn policies() -> Policies {
     Policies::new().with(UI, Html::default())
 }
@@ -831,6 +892,66 @@ mod tests {
             assert!(
                 matches!(refused, Err(Error::Unsafe(_))),
                 "{text}: {refused:?}"
+            );
+        }
+    }
+
+    /// Where the page says which elements are its own, any other custom
+    /// element takes a hyphenated attribute that nobody lists. The page's own
+    /// take what is listed alone, one with no list and one named by its
+    /// prefix among them, and so does an HTML element.
+    #[test]
+    fn it_takes_any_hyphenated_attribute_on_an_element_that_is_not_the_pages() -> Result<(), Error>
+    {
+        let html = Html::default()
+            .owning(["tonk-", "wa-"])?
+            .listing("wa-copy-button", ["copy-label"])?
+            .listing("prose-editor", [])?;
+        let owned = Policies::new().with(UI, html);
+        let read = |text: &str| template(&dialog_notation::parse(text)?.remove(0), UI, &owned);
+        for text in [
+            "[:my-card {:start-at ?v}]",
+            "[:div [:my-card {:start-at \"one\" :end-at [\"two \" ?v]}]]",
+            "[:wa-copy-button {:copy-label ?v}]",
+            "[:tonkish-card {:start-at ?v}]",
+        ] {
+            assert!(read(text).is_ok(), "{text}: {:?}", read(text));
+        }
+        for text in [
+            "[:tonk-forgotten {:start-at ?v}]",
+            "[:wa-button {:copy-label ?v}]",
+            "[:wa-copy-button {:start-at ?v}]",
+            "[:prose-editor {:auto-focus ?v}]",
+            "[:div {:start-at ?v}]",
+            "[:my-card {:x-init ?v}]",
+            "[:my-card {:hx-get ?v}]",
+            "[:my-card {:v-html ?v}]",
+            "[:my-card {:ng-click ?v}]",
+            "[:my-card {:on-click ?v}]",
+            "[:my-card {:up-on-loaded ?v}]",
+            "[:my-card {:onclick \"go()\"}]",
+            "[:my-card {:href ?v}]",
+            "[:my-card {:style ?v}]",
+            "[:my-card {:srcdoc ?v}]",
+        ] {
+            let refused = read(text);
+            assert!(
+                matches!(refused, Err(Error::Unsafe(_))),
+                "{text}: {refused:?}"
+            );
+        }
+        Ok(())
+    }
+
+    /// A prefix is written with its hyphen and as a custom element's name
+    /// begins, so that `tonk` does not take `tonkish-card` for the page's.
+    #[test]
+    fn it_refuses_a_prefix_that_begins_no_custom_elements_name() {
+        for prefix in ["", "-", "tonk", "Tonk-", "tonk*-", "1-"] {
+            let refused = Html::default().owning([prefix]);
+            assert!(
+                matches!(refused, Err(Error::Refused(_))),
+                "{prefix}: {refused:?}"
             );
         }
     }

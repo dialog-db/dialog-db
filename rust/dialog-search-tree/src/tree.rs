@@ -19,8 +19,8 @@ use rkyv::{
 use crate::nodes::{Preload, Read};
 use crate::{
     Change, DialogSearchTreeError, Differential, Distribution, Entry, Geometric, Key, Manifest,
-    NodeBody, NoveltyOp, PersistentNode, Prefetch, Reading, Relevance, SearchOptions, SearchResult,
-    TreeDifference, TreeWalker, Value, Wanted, into_owned,
+    NodeBody, NoveltyOp, PersistentNode, Prefetch, RangeExtent, Reading, Relevance, SearchOptions,
+    SearchResult, TreeDifference, TreeWalker, Value, Wanted, into_owned,
 };
 use dialog_capability::{Provider, Subject};
 
@@ -501,6 +501,13 @@ where
         Ok(Some(total))
     }
 
+    /// The key range `[lower, upper)` of this tree, to be told apart from
+    /// others by how many entries it holds ([`Extents`](crate::Extents)).
+    /// Nothing is read of it yet.
+    pub fn range_extent(&self, lower: Vec<u8>, upper: Vec<u8>) -> RangeExtent {
+        RangeExtent::new(self.stored_root(), self.reading.clone(), lower, upper)
+    }
+
     /// How many entries of `node` between `lower` and `upper` can be told
     /// from the node alone: each of a leaf, and of an index node the scales
     /// of the children the range covers whole. The children an edge cuts
@@ -554,12 +561,15 @@ where
     /// waits for nothing the reads would not: it goes down one node at a
     /// time as they do, and they go on, side by side, from where it stops.
     /// Nothing is read of an empty tree.
+    ///
+    /// Answers whether the two part above their leaf: `false` where one leaf
+    /// is the place of both, and for an empty tree.
     pub async fn read_shared_route<Env>(
         &self,
         one: &[u8],
         other: &[u8],
         storage: &Env,
-    ) -> Result<(), DialogSearchTreeError>
+    ) -> Result<bool, DialogSearchTreeError>
     where
         Env: Provider<Read<PersistentNode<Key, Value>>>
             + Provider<Preload<PersistentNode<Key, Value>>>
@@ -571,15 +581,15 @@ where
             next = match node.as_index() {
                 Ok(index) => {
                     let at = index.route(one)?;
-                    match at == index.route(other)? {
-                        true => Some(index.hash_at(at)?.clone()),
-                        false => None,
+                    if at != index.route(other)? {
+                        return Ok(true);
                     }
+                    Some(index.hash_at(at)?.clone())
                 }
                 Err(_) => None,
             };
         }
-        Ok(())
+        Ok(false)
     }
 
     /// The first answer `accept` gives to an op still buffered on the route
@@ -757,7 +767,8 @@ where
     /// [`stream_range`](Self::stream_range) in reverse: the entries within
     /// `range`, the greatest key first. A reader that stops after a few
     /// entries reads about the leaves that hold them, from the end of the
-    /// range down: one path of the tree, no read-ahead.
+    /// range down: one path of the tree while it is in the first leaf. Past
+    /// that, the walk asks ahead for as many leaves as it has read.
     pub fn stream_range_reverse<R, Env>(
         &self,
         range: R,
@@ -1200,8 +1211,9 @@ mod tests {
             let holding = Holding::new(&storage);
             let (one, other) = (one.to_be_bytes(), other.to_be_bytes());
             storage.clear_journal();
-            tree.read_shared_route(&one, &other, &holding).await?;
+            let part = tree.read_shared_route(&one, &other, &holding).await?;
             assert_eq!(storage.get_reads(), shared);
+            assert_eq!(part, shared.len() < first.len());
 
             let (found, beside) = futures_util::future::try_join(
                 tree.get(&one, &holding),

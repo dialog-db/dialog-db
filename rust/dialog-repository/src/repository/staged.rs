@@ -42,7 +42,7 @@ use dialog_search_tree::Manifest;
 use super::ephemeral::{EphemeralRevision, Facts, Window};
 use crate::repository::branch::ReadSettlement;
 use crate::repository::branch::attributes::Declarations;
-use crate::rules::{conclusion_attr, is_rule_attribute};
+use crate::rules::{derives_attr, is_rule_attribute, on_attr};
 use crate::{Report, Revision};
 
 mod electing;
@@ -148,6 +148,9 @@ pub(crate) struct CellSettlement {
     /// wrote back: the staged row replaces the line's, so only the
     /// line's is hidden.
     pub(crate) replaced: Vec<Fact>,
+    /// The line's claims a write asserts again in place of what it wrote:
+    /// rows the staged store does not hold, which stand as its rows do.
+    pub(crate) renewed: Vec<Fact>,
 }
 
 /// What a read settlement observed: the lines it settled against and
@@ -602,11 +605,16 @@ impl Staged {
         });
     }
 
-    /// Whether this store holds any rule, for any concept.
+    /// Whether this store holds any deduction, of any relation. It is asked by
+    /// the fact that resolution finds one by: a later release may store none of
+    /// `dialog.rule/conclusion` (#2358).
     pub(crate) fn holds_rules(&self) -> bool {
-        !self
-            .scan(&Selector::new().the(conclusion_attr()))
-            .is_empty()
+        !self.scan(&Selector::new().the(derives_attr())).is_empty()
+    }
+
+    /// Whether this store files an effect under a trigger.
+    pub(crate) fn holds_effects(&self) -> bool {
+        !self.scan(&Selector::new().the(on_attr())).is_empty()
     }
 }
 
@@ -868,6 +876,21 @@ mod tests {
         apply(&mut staged, Instruction::Retract(rule));
         assert_ne!(staged.rules(), named, "a rule write moves it");
         assert_ne!(staged.rules(), None, "a retracted rule fact still names");
+    }
+
+    #[dialog_common::test]
+    fn it_holds_a_rule_stored_without_its_conclusion() {
+        let mut staged = Staged::default();
+        for plain in [
+            fact("id:a", "person/name", "A"),
+            fact("id:effect", "dialog.rule/on", "on:person/name"),
+        ] {
+            apply(&mut staged, Instruction::Assert(plain, Cardinality::Many));
+        }
+        assert!(!staged.holds_rules(), "an effect derives nothing");
+        let derives = fact("id:rule", "dialog.rule/derives", "on:person/name");
+        apply(&mut staged, Instruction::Assert(derives, Cardinality::Many));
+        assert!(staged.holds_rules());
     }
 
     #[dialog_common::test]

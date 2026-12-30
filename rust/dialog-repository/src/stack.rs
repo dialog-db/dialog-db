@@ -768,7 +768,7 @@ impl Stack {
         Ok(durables
             .lines(&pinned)
             .iter()
-            .map(|line| (line.layer.clone(), line.source()))
+            .map(|line| (line.layer.clone(), line.read()))
             .collect())
     }
 
@@ -1050,6 +1050,12 @@ mod withdrawn_layers_tests;
 
 #[cfg(test)]
 mod layer_change_tests;
+
+#[cfg(test)]
+mod derived_entry_tests;
+
+#[cfg(test)]
+mod own_layer_tests;
 
 #[cfg(test)]
 mod typed_write_tests;

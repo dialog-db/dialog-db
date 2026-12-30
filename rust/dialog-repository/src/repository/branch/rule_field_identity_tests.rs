@@ -39,8 +39,10 @@ const ENTITY_BEFORE: &str = "rule:8o28babUbUxfXrtPyusJ93JF35SXbJvtEaBAcWj18eBC";
 
 /// The entity this release stores it under: its head hashed as the set
 /// of writes it makes. (Spelled with its head as a concept, as #974
-/// spelled it, it was `rule:5uba3rKQvxednDzW9aipRmU6HMy4SY9fPZjujgsfBYCj`.)
-const ENTITY: &str = "rule:2HGEEs1nBSq5zRPdB4f4gpNVn9ibKuN57aaoHiKepz3T";
+/// spelled it, it was `rule:5uba3rKQvxednDzW9aipRmU6HMy4SY9fPZjujgsfBYCj`;
+/// its two alike variables numbered by trying each in the whole rule, as
+/// before #2249, `rule:2HGEEs1nBSq5zRPdB4f4gpNVn9ibKuN57aaoHiKepz3T`.)
+const ENTITY: &str = "rule:A2ouSxN5R8Dpa6s5bZdEj1Anfo7oUQxWZDFTGMzgsapY";
 
 /// The body `main` at `11a13275` stored.
 const BODY_BEFORE: &str = "a26472756c65a2647768656e83a2657768657265a2622330a1613fa1646e616d65627e326474686973a1613fa1646e616d65627e3066617373657274a16477697468a1622330a262617367656e746974793a6374686563702f6ba2657768657265a2622330a1613fa1646e616d65627e326474686973a1613fa1646e616d65627e3166617373657274a16477697468a1622330a262617367656e746974793a6374686563702f6ba2657768657265a3622330a1613fa1646e616d65627e31622331a1613fa1646e616d65627e306474686973a1613fa1646e616d65647468697366617373657274a16477697468a2622330a262617367656e746974793a6374686563702f63622331a262617367656e746974793a6374686563702f6366646564756365a16477697468a1627e32a262617367656e746974793a63746865656c6f672f7866666f726d617404";
@@ -1688,15 +1690,11 @@ async fn it_withdraws_the_indexes_a_sibling_body_kept_once_a_commit_retracts_it_
     Ok(())
 }
 
-/// A known limit, pinned as it is. `main` stored the rule reading `c` in
-/// `channel:` under another entity than its identity here, and only its
-/// body arrived, without the indexes stored beside it (a sync cut short).
-/// Retracting the rule on this release before `upgrade_rules` runs finds
-/// no body: a retraction looks for an earlier body under the rule's
-/// entity and under each entity indexed as concluding what it concludes,
-/// and this one is indexed nowhere. The body stays, and the upgrade
-/// installs the retracted rule again under its identity, with every
-/// index. Running `upgrade_rules` before retracting avoids it.
+/// `main` stored the rule reading `c` in `channel:` under another entity than
+/// its identity here, and only its body arrived, without the indexes stored
+/// beside it (a sync cut short). Retracting the rule on this release before
+/// `upgrade_rules` runs finds the body by what it is, and nothing is left for
+/// the upgrade to install again.
 async fn body_without_indexes_scenario<S: PeerSpace>(
     session: &Peer<S, Session>,
     peer: &Peer<S>,
@@ -1721,26 +1719,24 @@ async fn body_without_indexes_scenario<S: PeerSpace>(
     let branch = repo.branch("main").load().perform(session).await?;
     assert_eq!(
         sources(&repo, session, &elsewhere).await?,
-        vec![Value::Bytes(rule.encode())],
-        "the body indexed nowhere is not found, and stays"
+        Vec::<Value>::new(),
+        "the body indexed nowhere is found, and goes"
     );
     let upgraded = branch.upgrade_rules().perform(session).await?;
-    assert_eq!(
-        upgraded.reinstalled,
-        vec![(elsewhere.clone(), rule.this())],
-        "the upgrade installs the retracted rule again: {upgraded:?}"
+    assert!(
+        upgraded.reinstalled.is_empty(),
+        "the upgrade leaves the retracted rule out: {upgraded:?}"
     );
     let branch = repo.branch("main").load().perform(session).await?;
-    assert_eq!(
-        rule_facts(&branch, session, &rule.this()).await?,
-        rule.installed(&repo, session).await?,
-        "installed as an install writes it, with every index"
+    assert!(
+        rule_facts(&branch, session, &rule.this()).await?.is_empty(),
+        "nothing of the rule is left"
     );
     Ok(())
 }
 
 #[dialog_common::test]
-async fn it_installs_again_a_moved_rule_retracted_before_its_indexes_arrive_on_a_volatile_branch()
+async fn it_withdraws_a_moved_rule_retracted_before_its_indexes_arrive_on_a_volatile_branch()
 -> Result<()> {
     for inductive in [false, true] {
         let (session, peer) = test_session_with_peer().await;
@@ -1750,11 +1746,11 @@ async fn it_installs_again_a_moved_rule_retracted_before_its_indexes_arrive_on_a
 }
 
 /// Native only: the filesystem provider is the native one. The web run
-/// of `it_installs_again_a_moved_rule_retracted_before_its_indexes_arrive_on_a_volatile_branch`
+/// of `it_withdraws_a_moved_rule_retracted_before_its_indexes_arrive_on_a_volatile_branch`
 /// pins the same scenario there.
 #[cfg(not(target_arch = "wasm32"))]
 #[dialog_common::test]
-async fn it_installs_again_a_moved_rule_retracted_before_its_indexes_arrive_on_a_filesystem_branch()
+async fn it_withdraws_a_moved_rule_retracted_before_its_indexes_arrive_on_a_filesystem_branch()
 -> Result<()> {
     for inductive in [false, true] {
         let root = tempfile::tempdir()?;
