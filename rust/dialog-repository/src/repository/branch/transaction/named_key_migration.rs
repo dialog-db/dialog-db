@@ -123,7 +123,7 @@ async fn it_keeps_the_rules_that_conclude_an_entry_by_name() -> Result<()> {
             branch.refresh(&operator).await?;
         }
 
-        let upgraded = branch.upgrade_rules().perform(&operator).await?;
+        let upgraded = branch.migrate().perform(&operator).await?.rules;
         branch.refresh(&operator).await?;
         assert_eq!(
             upgraded.reinstalled.len(),

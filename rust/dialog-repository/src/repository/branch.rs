@@ -253,6 +253,8 @@ mod lookup_by_value_tests;
 mod malformed_tests;
 #[cfg(test)]
 mod many_negated_tests;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod migrate_once_tests;
 #[cfg(test)]
 mod missed_cycle_race_tests;
 #[cfg(test)]
@@ -320,6 +322,8 @@ mod review_port_a_tests;
 pub(crate) mod rewritten_fact_tests;
 #[cfg(test)]
 mod rival_write_tests;
+#[cfg(test)]
+mod rule_arrival_tests;
 #[cfg(test)]
 mod rule_cause_layer_tests;
 #[cfg(test)]
@@ -390,8 +394,6 @@ mod unparsed_key_tests;
 mod unread_record_tests;
 #[cfg(test)]
 mod untriggered_effect_tests;
-#[cfg(test)]
-mod upgrade_firing_tests;
 #[cfg(test)]
 mod upgrade_keyed_tests;
 #[cfg(test)]

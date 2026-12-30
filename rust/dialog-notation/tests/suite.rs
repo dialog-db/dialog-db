@@ -375,6 +375,8 @@ mod numbers_apart;
 mod numbers_as_written;
 #[path = "older_reports.rs"]
 mod older_reports;
+#[path = "older_store.rs"]
+mod older_store;
 #[path = "one_answer.rs"]
 mod one_answer;
 #[path = "one_identity.rs"]

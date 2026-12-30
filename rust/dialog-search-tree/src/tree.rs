@@ -93,20 +93,7 @@ where
             NoveltyOp::Retract => None,
         });
     }
-    // A leaf probed once streams the front-coded keys (decode paid only as
-    // far as the probe); a leaf probed repeatedly, by a hot key or a join
-    // landing on the same leaf per outer row, flips to the memoized flat
-    // decode and binary-searches it.
-    let segment = found.leaf.as_segment()?;
-    let at = if found.leaf.should_memoize_keys() {
-        found.leaf.memoized_keys()?.binary_search(key.as_ref())
-    } else {
-        segment.find::<Key>(key.as_ref())?
-    };
-    match at {
-        Some(at) => into_owned(segment.value_at(at)?).map(Some),
-        None => Ok(None),
-    }
+    value_in(&found.leaf, key)
 }
 
 /// A key-value store backed by a ranked probabilistic search tree with content-addressed
@@ -1082,6 +1069,36 @@ where
         TreeWalker::new(self.stored_root().cloned())
             .search(key, storage, &self.reading, options)
             .await
+    }
+}
+
+/// The value the leaf `leaf` holds at `key`, if any.
+pub(crate) fn value_in<Key, Value>(
+    leaf: &PersistentNode<Key, Value>,
+    key: &Key,
+) -> Result<Option<Value>, DialogSearchTreeError>
+where
+    Key: self::Key + 'static,
+    Value: self::Value + ConditionalSync + 'static,
+    Value::Archived: for<'a> CheckBytes<
+            Strategy<Validator<ArchiveValidator<'a>, SharedValidator>, rkyv::rancor::Error>,
+        > + Deserialize<Value, Strategy<Pool, rkyv::rancor::Error>>
+        + ConditionalSync,
+{
+    let segment = leaf.as_segment()?;
+    // A leaf probed once streams the front-coded keys (decode paid
+    // only as far as the probe); a leaf probed repeatedly — a hot key
+    // or a join landing on the same leaf per outer row — flips to the
+    // memoized flat decode and binary-searches it.
+    let at = if leaf.should_memoize_keys() {
+        leaf.memoized_keys()?.binary_search(key.as_ref())
+    } else {
+        segment.find::<Key>(key.as_ref())?
+    };
+    if let Some(at) = at {
+        into_owned(segment.value_at(at)?).map(Some)
+    } else {
+        Ok(None)
     }
 }
 
