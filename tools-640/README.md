@@ -2,9 +2,9 @@
 
 `rust/dialog-notation/tests/zz_named.rs`, `zz_layers`. A line is `ZZ|layout|read|ahead|text|rows|trips|blocks|bytes`; the two files here were written before the bytes were printed. Run:
 
-    RUST_MIN_STACK=67108864 cargo test --release -p dialog-notation --test zz_named zz_layers -- --nocapture
+    RUST_MIN_STACK=67108864 cargo test --release -p dialog-notation --test suite zz_layers -- --nocapture
 
-`ZZ_SEEDS` (80) is how many reads, `ZL` (3) how many layers.
+The counts were taken with the program as a test target of its own; the notation tests are one target, `suite`, since. `ZZ_SEEDS` (80) is how many reads, `ZL` (3) how many layers.
 
 ## The 22 that take more trips with f270e2c89 than on e20d3e633
 

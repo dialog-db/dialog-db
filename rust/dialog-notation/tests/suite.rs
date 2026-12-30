@@ -593,6 +593,7 @@ mod written_number_heads;
 mod written_through;
 #[path = "written_types.rs"]
 mod written_types;
+mod zz_named;
 
 /// Each file of `tests` is a module above.
 #[cfg(not(target_arch = "wasm32"))]

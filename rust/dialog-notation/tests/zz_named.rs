@@ -7,6 +7,7 @@
 //! remote, which the browser has none of. What the reads answer on either
 //! platform is pinned in `dialog-query` (`attribute/query/only/way_tests.rs`).
 #![cfg(not(target_arch = "wasm32"))]
+#![allow(unused_crate_dependencies)]
 
 use anyhow::{Context as _, Result};
 use dialog_capability::Provider;
