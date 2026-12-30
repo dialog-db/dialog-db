@@ -2296,6 +2296,7 @@ impl DurableLayer {
             canonicalize: false,
             amend: None,
             told,
+            deferred: None,
             rebuild: None,
             entry: None,
         }
