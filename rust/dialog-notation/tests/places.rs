@@ -102,6 +102,16 @@ fn landed(repeat: &Repeat, element: &[usize], lands: &Lands) -> Option<String> {
             },
             _ => None,
         },
+        Lands::Style(property) => match attribute("style")? {
+            Attribute::Style(properties) => {
+                let (_, value) = properties.iter().find(|(held, _)| held == property)?;
+                match value.shown() {
+                    Attribute::Variable(variable) => Some(variable.clone()),
+                    _ => None,
+                }
+            }
+            _ => None,
+        },
         Lands::Event { kind, field } => element
             .events
             .iter()
