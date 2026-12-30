@@ -27,7 +27,9 @@ What this changes for you:
 - A command is refused with `CommitError::CommandUnanswered`, and nothing is
   written, where a rule that reads it writes under a key its collection cannot
   hold or into a layer there is none of. The error names the rule, and its
-  `reason` is the error for the key or the layer.
+  `reason` is the error for the key or the layer. From the notation it is
+  `ApplyError::Unanswered`, which says the `(uninstall rule:…)` that takes the
+  rule out.
 - The same holds for a command that a rule makes of yours, and for a rule that
   reads what a deduction concludes of either.
 - A plain save lands as before, with what a rule could not write set aside and

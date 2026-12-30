@@ -15,6 +15,7 @@ use dialog_peer::{Peer, PeerSpace, Session};
 use dialog_query::{DeductiveRule, InductiveRule};
 use futures_util::StreamExt as _;
 use serde_json::{Value as Json, json};
+use std::slice::from_ref;
 
 #[cfg(not(target_arch = "wasm32"))]
 use crate::helpers::filesystem_session_with_peer;
@@ -413,7 +414,7 @@ async fn lands<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Resu
         Ok(())
     };
 
-    let branch = open(session, peer, &[rule.clone()]).await?;
+    let branch = open(session, peer, from_ref(&rule)).await?;
     save(&branch, session, asks("todo.note", "note:1", text("zz"))?).await?;
     kept(&branch, "note:1").await?;
 

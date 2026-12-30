@@ -19,7 +19,8 @@
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::Result;
-use dialog_notation::Error;
+use dialog_notation::{ApplyError, Error};
+use dialog_repository::CommitError;
 
 #[path = "support/session.rs"]
 mod session;
@@ -643,7 +644,9 @@ async fn it_writes_an_induce_keyed_by_a_constant_its_listing_holds() -> Result<(
 /// A key only the data gives is judged as the rule fires: a match whose
 /// text the listing cannot hold is set aside whole and reported in
 /// `:session`, naming the key, the commit lands, and the rule's other
-/// match is written. Whatever carries the text to the key.
+/// match is written. Whatever carries the text to the key. A command is
+/// not set aside in part: what sends one is refused, naming the key and how
+/// to take the rule out, and nothing of the document is stored.
 #[dialog_common::test]
 async fn it_reports_a_match_keyed_by_a_text_its_listing_cannot_hold() -> Result<()> {
     for (listing, bad, good) in [(":l/at*", "zz", "N1"), (":l/named*", "a b", "a")] {
@@ -663,12 +666,15 @@ async fn it_reports_a_match_keyed_by_a_text_its_listing_cannot_hold() -> Result<
                      (rule (deduce (?t :r/keyed {{:k ?k}})) (?t :r/key ?k))
                      (assert (t:1 :r/key {bad:?}))
                      (assert (t:2 :r/key {good:?}))
+                     (concept :e/added :the xyz.e/added :as entity)
+                     (induce {{:when #{{(_ :e/added ?t) {read}}}
+                               :assert #{{(l:1 {listing} {{?k ?t}}) (l:1 :l/seen* ?t)}}}})
                      (induce {{:when #{{(_ :e/add! {{:item ?t}}) {read}}}
-                               :assert #{{(l:1 {listing} {{?k ?t}}) (l:1 :l/seen* ?t)}}}})"
+                               :assert #{{(l:2 {listing} {{?k ?t}}) (l:2 :l/seen* ?t)}}}})"
                 ))
                 .await?;
             notebook
-                .submit("(assert (e:1 :e/add! {:item t:1})) (assert (e:2 :e/add! {:item t:2}))")
+                .submit("(assert (e:1 :e/added t:1)) (assert (e:2 :e/added t:2))")
                 .await?;
             assert_eq!(
                 report(
@@ -694,6 +700,36 @@ async fn it_reports_a_match_keyed_by_a_text_its_listing_cannot_hold() -> Result<
                 aside[0].contains(bad) && aside[0].contains("a key its collection cannot hold"),
                 "{read}: {aside:?}"
             );
+
+            let sent = "(assert (e:3 :e/add! {:item t:1})) (assert (e:4 :e/add! {:item t:2}))";
+            let error = notebook.submit(sent).await.expect_err("the command");
+            let Some(ApplyError::Unanswered { rule, reason }) = error.downcast_ref() else {
+                panic!("{read}: {error:?}");
+            };
+            assert!(
+                matches!(&**reason, CommitError::Key { rule: by, .. } if by == rule),
+                "{read}: {reason:?}"
+            );
+            let (said, out) = (error.to_string(), format!("(uninstall {rule})"));
+            assert!(
+                said.contains(&format!("{bad:?}")) && said.contains(&out),
+                "{read}: {said}"
+            );
+            let none: [&str; 0] = [];
+            let entries = format!("(select (l:2 {listing} {{?k ?t}}))");
+            let seen = "(select (l:2 :l/seen* ?t))";
+            assert_eq!(report(&mut notebook, &entries).await?, none, "{read}");
+            assert_eq!(report(&mut notebook, seen).await?, none, "{read}");
+            notebook
+                .submit("(assert (e:4 :e/add! {:item t:2}))")
+                .await?;
+            assert_eq!(
+                report(&mut notebook, &entries).await?,
+                [format!("(l:2 {listing} {{{good:?} t:2}})")],
+                "{read}"
+            );
+            notebook.submit(&out).await?;
+            notebook.submit(sent).await?;
         }
     }
     Ok(())
