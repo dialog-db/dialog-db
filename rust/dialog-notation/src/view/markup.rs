@@ -457,18 +457,13 @@ fn node(
 /// The name of the attribute a key of an element's map writes: `:title`,
 /// read as the name `title`, or one named as a type is, `:entity` or
 /// `:text`, read as the keyword, as a record's member of that name is
-<<<<<<< 9dd3766879c57c7a3d0f4af1bcab3a8225a6fdcc
-/// ([`crate::phase::member`]). Any other keyword or value names none.
-pub(crate) fn attribute_name(key: &Syntax) -> Option<&str> {
-=======
 /// ([`crate::phase::member`]).
 ///
 /// SVG spells some with capitals, `:viewBox`. A form that is stored keeps the
 /// name as text, and only a lowercase one is read back as a name, so one with
 /// capitals comes from the branch, or from what a rule about syntax makes, as
 /// that text. Any other keyword or value names none.
-fn attribute_name(key: &Syntax) -> Option<&str> {
->>>>>>> 7dff60ea2
+pub(crate) fn attribute_name(key: &Syntax) -> Option<&str> {
     match key {
         Syntax::Reference(name) => Some(name),
         Syntax::Constant(Value::String(name))

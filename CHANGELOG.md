@@ -14,7 +14,6 @@ says how to cut a release.
 
 ## Unreleased
 
-<<<<<<< 9dd3766879c57c7a3d0f4af1bcab3a8225a6fdcc
 ### Two revisions of a layer that each claim the other no longer stop a sync
 
 [#2485](https://github.com/dialog-db/dialog-db/pull/2485), for [#2408](https://github.com/dialog-db/dialog-db/issues/2408).
@@ -163,7 +162,6 @@ an element through a name with no hyphen already. The names refused are those a
 script library reads as code, and no list opens them.
 
 Compatibility and migration: nothing is stored or rewritten.
-=======
 ### A stored view that holds a drawing is drawn when the app is opened again
 
 [#PR](https://github.com/dialog-db/dialog-db/pull/PR), for [#2513](https://github.com/dialog-db/dialog-db/issues/2513).
@@ -181,7 +179,6 @@ What this changes for you:
 
 Why: a stored form keeps the name of an attribute as text, and only a lowercase
 one was read back as a name.
->>>>>>> 7dff60ea2
 
 ### In a loop of rules, a head that names a type concludes that type alone
 
