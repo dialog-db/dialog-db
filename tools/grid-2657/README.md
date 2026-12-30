@@ -39,3 +39,10 @@ four cores. In a row, `B:e:ref.change` is an edit, `s` a sync, `m` a move, `l` a
 edit right after a pull, `f:AB` the last rounds.
 
 `results/` has what integration 5ecc3d7e7 gave.
+
+`GRID_OVER=1` on `all.sh` gives the space, besides, a value a person stored over
+a rule's (#2669): `meet/label`, concluded from a nick and a model that names a
+concept, and as a control `meet/tag`, from the nick alone. Both are stored by
+hand after. Its rows: `grid.py lines /tmp/over 2
+label.change,label.remove,tag.change,tag.remove,text.change`, 6,125 of them.
+Two runs at a time need directories of their own, the number `ns.sh` is given.

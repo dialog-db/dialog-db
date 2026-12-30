@@ -78,6 +78,29 @@ fn rule(the: &str) -> Result<DeductiveRule> {
     }))?)
 }
 
+/// Whether the space also holds what a person stored over a rule's value (#2669).
+fn over() -> bool {
+    std::env::var("GRID_OVER").is_ok()
+}
+
+/// `meet/label` of a thing from its nick and its model, which names a concept,
+/// and `meet/tag` from its nick alone.
+fn over_rules() -> Result<[DeductiveRule; 2]> {
+    let var = |name: &str| json!({ "?": { "name": name } });
+    let one = |field: &str, the: &str, kind: &str| json!({ "with": { field: { "the": the, "as": kind } } });
+    let nick = json!({
+        "assert": one("out", "meet/nick", "text:"),
+        "where": { "this": var("this"), "out": var("out") }
+    });
+    let model = json!({
+        "assert": one("model", "meet/model", "entity:"),
+        "where": { "this": var("this"), "model": var("model") }
+    });
+    let label = json!({ "deduce": one("out", "meet/label", "text:"), "when": [nick.clone(), model] });
+    let tag = json!({ "deduce": one("out", "meet/tag", "text:"), "when": [nick] });
+    Ok([serde_json::from_value(label)?, serde_json::from_value(tag)?])
+}
+
 fn concept(the: &str, kind: &str) -> Result<ConceptQuery> {
     let field = json!({ "the": the, "as": kind });
     query(json!({ "with": { "out": field } }), &["this", "out"])
@@ -206,6 +229,10 @@ impl Device {
             }
             "text.change" => set("plain/text", "id:text", text(&format!("text-{who}")))?,
             "text.remove" => clear.push(("plain/text", "id:text".into())),
+            "label.change" => set("meet/label", "id:item", text(&format!("label-{who}")))?,
+            "label.remove" => clear.push(("meet/label", "id:item".into())),
+            "tag.change" => set("meet/tag", "id:item", text(&format!("tag-{who}")))?,
+            "tag.remove" => clear.push(("meet/tag", "id:item".into())),
             "text.add" => set("plain/text", &format!("id:text-{who}"), text("added"))?,
             other => bail!("no edit {other}"),
         }
@@ -293,7 +320,14 @@ impl Device {
             let rows = self.one(&format!("app.user/{the}"), "text:").await?;
             derived.insert(the, rows.len());
         }
+        let mut over_it = BTreeMap::new();
+        if over() {
+            for the in ["label", "tag"] {
+                over_it.insert(the, self.one(&format!("meet/{the}"), "text:").await?);
+            }
+        }
         Ok(json!({
+            "over": over_it,
             "ref": self.one(REF, "entity:").await?,
             "text": self.one("plain/text", "text:").await?,
             "name": self.one(NAME, "text:").await?,
@@ -325,7 +359,23 @@ impl Device {
             let the: Relation = format!("app.list/{at}").parse()?;
             ver::set(&mut changes, the, "id:list".parse()?, is);
         }
-        self.commit(changes, None, None).await
+        self.commit(changes, None, None).await?;
+        if over() {
+            let (item, model) = ("id:item", ver::concept_of(&rule("app.user/alias")?));
+            let mut changes = Changes::new();
+            ver::set(&mut changes, "meet/nick".parse()?, item.parse()?, text("the rule's"));
+            ver::set(&mut changes, "meet/model".parse()?, item.parse()?, Value::Entity(model));
+            self.commit(changes, None, None).await?;
+            for rule in over_rules()? {
+                self.commit(Changes::new(), Some(rule), None).await?;
+            }
+            let mut changes = Changes::new();
+            for the in ["meet/label", "meet/tag"] {
+                ver::set(&mut changes, the.parse()?, item.parse()?, text("by hand"));
+            }
+            self.commit(changes, None, None).await?;
+        }
+        Ok(())
     }
 }
 

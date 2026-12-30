@@ -1,0 +1,41 @@
+    1060 a save between a pull and its move: refused, then made after it
+    1120 a save between a pull and its move: taken
+    5282 no edit contradicted
+    2759 no edit contradicted: wrong
+      10 nobody edited
+      10 nobody edited: wrong
+     833 two people changed the same thing
+     544 two people changed the same thing: wrong
+rounds until nothing changes: {0: 12, 1: 3264, 2: 2849}  rows with no result: 0
+
+nobody edited:
+      10 what nobody touched changed: label, -, reads the rule's
+           0: 0.5.1 [] 0.6 [ A:f:AB]
+
+no edit contradicted:
+    1843 what nobody touched changed: label, -, reads the rule's
+           2603: 0.5.1 [A:e:tag.change] 0.6 [ A:f:AB]
+     916 an edit is lost: label, label.change, reads the rule's
+           255: 0.5.1 [A:e:label.change] 0.6 [ A:f:AB]
+
+two people changed the same thing:
+     476 what nobody touched changed: label, -, reads the rule's
+           2628: 0.5.1 [A:e:tag.change B:e:tag.change] 0.6 [ A:f:AB]
+      68 an edit is lost: label, label.change, reads the rule's
+           258: 0.5.1 [A:e:label.change B:e:label.change] 0.6 [ A:f:AB]
+
+| edit | on 0.5, unsent | on 0.5, sent | 0.6, after the move | 0.6, right after a pull |
+|---|---|---|---|---|
+| text.change | 0 of 432 | 0 of 664 | 0 of 508 | 0 of 400 |
+| label.change | 354 of 354 | 508 of 508 | 42 of 434 | 12 of 364 |
+| label.remove | 0 of 426 | 0 of 582 | 0 of 502 | 0 of 388 |
+| tag.change | 0 of 354 | 0 of 508 | 0 of 434 | 0 of 364 |
+| tag.remove | 0 of 426 | 0 of 582 | 0 of 502 | 0 of 388 |
+
+| rows | | wrong | of them with an edit never sent on 0.5 |
+|---|---|---|---|
+| each device pulls, moves and pushes in one go | 1,564 | 865 | 444 |
+| each pulled first, but two moves crossed: neither device had the other's | 3,041 | 1,560 | 736 |
+| a device moved without pulling what had been sent | 1,520 | 888 | 224 |
+a save right after a pull, refused due=true: 1,060 rows, 479 of them wrong at the end
+a save right after a pull, saved due=false: 1,120 rows, 485 of them wrong at the end

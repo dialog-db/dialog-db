@@ -89,8 +89,12 @@ def effect(e, w):
         "rule.add": {f"rule {w}": "on", f"name {w}": f"added-{w}"},
         "text.change": {"text id:text": f"text-{w}"}, "text.remove": {"text id:text": None},
         "text.add": {f"text id:text-{w}": "added"},
+        # What is taken back leaves the rule's value to be read.
+        "label.change": {"label id:item": f"label-{w}"}, "label.remove": {"label id:item": "the rule's"},
+        "tag.change": {"tag id:item": f"tag-{w}"}, "tag.remove": {"tag id:item": "the rule's"},
     }[e]
 
+OVER = {"label id:item": "by hand", "tag id:item": "by hand"}
 BASE = {"ref id:view": "X", "list N1": "X", "list N2": "note:two", "rule": "on", "name": "old name",
         "comment": "old comment", "text id:text": "old text"}
 
@@ -130,6 +134,8 @@ def cells_of(read, now, old):
     for of, v in read["ref"].items(): put(f"ref {of}", v)
     for of, v in read["list"].items(): put(f"list {of}", v)
     for of, v in read["text"].items(): put(f"text {of}", v)
+    for the, held in read.get("over", {}).items():
+        for of, v in held.items(): put(f"{the} {of}", v)
     for key, tag in (("alias", ""), ("nick-a", " A"), ("nick-b", " B"), ("nick-c", " C")):
         of = now[f"rule {key}"]
         stored, on = of in read["rules"], read["derived"][key]
@@ -152,6 +158,7 @@ def judge(to, names_old, names_new, results):
         for l in open(path):
             i, said = l.split("\t", 1); said = json.loads(said); unread.discard(i)
             o, s = late[i]
+            if said.get("reads") and said["reads"][0].get("over"): BASE.update(OVER)
             cells, torn, edits = expect(o, s)
             fought = torn or any(len({v for v, _ in vs}) > 1 for vs in cells.values())
             kind = "two people changed the same thing" if fought else ("nobody edited" if not edits else "no edit contradicted")

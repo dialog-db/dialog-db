@@ -1,8 +1,8 @@
 """per.py <dir> <prefix>: of each edit nobody contradicted, how many ends keep it, by when it was made."""
-import os, sys, json, collections, runpy, glob, io, contextlib
+import sys, json, collections, runpy, glob, io, contextlib
 d, p = sys.argv[1:3]
 sys.argv = ["grid.py", "judge", d, f"{d}/names-old.json", f"{d}/{p}.names.json"]
-with contextlib.redirect_stdout(io.StringIO()): g = runpy.run_path(os.path.join(os.path.dirname(os.path.abspath(__file__)), "grid.py"))
+with contextlib.redirect_stdout(io.StringIO()): g = runpy.run_path("grid.py")
 old, now = json.load(open(f"{d}/names-old.json")), json.load(open(f"{d}/{p}.names.json"))
 late = {}
 for l in open(f"{d}/new.txt"):
@@ -33,5 +33,5 @@ for path in glob.glob(f"{d}/{p}.?.out"):
             kept[e][when] += 1; kept[e][when + " lost"] += not ok
 W = ["on 0.5, unsent", "on 0.5, sent", "0.6, after the move", "0.6, right after a pull"]
 print("| edit | " + " | ".join(W) + " |\n|---|" + "---|" * len(W))
-for e in g["EDITS"]:
+for e in g["EDITS"] + ["label.change", "label.remove", "tag.change", "tag.remove"]:
     if e in kept: print(f"| {e} | " + " | ".join(f"{kept[e][w+' lost']} of {kept[e][w]}" for w in W) + " |")
