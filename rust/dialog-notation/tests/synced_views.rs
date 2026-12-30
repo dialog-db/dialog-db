@@ -31,7 +31,7 @@ use dialog_query::DeductiveRule;
 use dialog_query::rule::statement::{derives_attr, on_entity, source_attr};
 use dialog_query::stream::TryStreamExt as _;
 use dialog_remote_fs::{FsAddress, simulation};
-use dialog_repository::helpers::{Counting, Order, arrive, fail_recursion};
+use dialog_repository::helpers::{Counting, Order, arrive, fail_recursion, levels};
 use dialog_repository::{
     Branch, ConnectedReplica, Download, Repository, RepositoryExt as _, SiteAddress, contact,
 };
@@ -1813,8 +1813,13 @@ async fn it_draws_what_a_read_answers_where_a_plain_rule_closes_a_circle() -> Re
 }
 
 /// A page opened on a replica that holds nothing waits for few trips before its
-/// first draw: the engine is asked which rules answer beside the walk from view
-/// to view, and what it reads for that the rows are answered by too.
+/// first draw: one for each level of the tree, one for the rules' texts, one
+/// for each view behind a view, and one for the facts, which lie together. The
+/// engine is asked which rules answer beside the walk from view to view, so that
+/// takes none.
+///
+/// How many levels the tree has follows from the keys drawn for this run, so
+/// the trips are counted from there, and each run waits for just as many.
 #[dialog_common::test]
 async fn it_draws_a_page_in_few_trips() -> Result<()> {
     let several = "
@@ -1827,12 +1832,15 @@ async fn it_draws_a_page_in_few_trips() -> Result<()> {
         (view/html (?l :part/c [:h3 ?n]) (?l :list/name ?n))
         (view/html (?l :part/d [:div ?a ?b]) (?l :part/a {:html ?a}) (?l :part/b {:html ?b}))
         (view/html (?l :list/view [:section ?c ?d]) (?l :part/c {:html ?c}) (?l :part/d {:html ?d}))";
-    for (views, trips) in [(HEADED, 4), (several, 5), (VIEWS, 4)] {
+    for (views, below) in [(HEADED, 2), (several, 4), (VIEWS, 3)] {
         let origin = Origin::new().await?;
         let mut author = Program::open(&origin.branch, &origin.writer).await?;
         let knows = author.analyzer.clone();
         author.write(FACTS).await?;
         // Rules and facts enough that what a page reads is in blocks apart.
+        // The list and its items lie amid the facts, half of them named before
+        // `i:` and half after `l:`: beside the rules, they shared a block with one
+        // in most runs and not in all.
         let rules: String = (0..150)
             .map(|at| {
                 format!(
@@ -1845,9 +1853,10 @@ async fn it_draws_a_page_in_few_trips() -> Result<()> {
         author.write(&rules).await?;
         let mut changes = Changes::new();
         for at in 0..6000 {
+            let side = if at < 3000 { "h" } else { "m" };
             Meta {
                 the: format!("app.x{}/a", at % 150).parse()?,
-                of: format!("x:{at}").parse()?,
+                of: format!("{side}:{at}").parse()?,
                 is: Value::String(format!("a text that takes some room {at}")),
             }
             .assert(&mut changes);
@@ -1868,8 +1877,12 @@ async fn it_draws_a_page_in_few_trips() -> Result<()> {
         let mut page = page?;
         let (did, drawn) = env.rounds(Order::Together, page.poll(&env)).await;
         assert_eq!(did?, Did::Drawn, "{views}");
-        let took = opened.len() + drawn.len();
-        assert!(took <= trips, "{opened:?} then {drawn:?}: {views}");
+        let levels = levels(&origin.branch, &origin.writer).await?;
+        assert_eq!(
+            opened.len() + drawn.len(),
+            levels + below,
+            "{opened:?} then {drawn:?}, {levels} levels: {views}"
+        );
     }
     Ok(())
 }
