@@ -107,10 +107,7 @@ mod native {
     /// Where a page stands, as its request says: a page that says nothing
     /// holds nothing.
     fn at(input: &HashMap<String, JsonValue>) -> At {
-        At {
-            leaving: input.get("leaving").and_then(JsonValue::as_bool) == Some(true),
-            ..At::of(input.get("nonce"), input.get("after"))
-        }
+        At::of(input.get("nonce"), input.get("after"))
     }
 
     async fn ops(

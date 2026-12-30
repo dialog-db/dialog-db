@@ -58,8 +58,7 @@ use crate::{
     Requirement, Schema, Term, try_stream,
 };
 use dialog_capability::Provider;
-use dialog_corpus::selector::Constrained;
-use dialog_corpus::{Holding, LayerId, Lookahead, Selector, encode_value_owned};
+use dialog_corpus::{Holding, LayerId, Lookahead, encode_value_owned};
 use exit::{Exit, Exiting};
 use futures_util::future::{Either, FutureExt, try_join};
 use futures_util::{Stream, StreamExt, TryStreamExt, stream};
@@ -1537,47 +1536,6 @@ impl ConceptQuery {
     /// and scans that entry alone.
     pub(crate) fn reads_one_entry(&self) -> bool {
         !self.entry_bounds().is_empty()
-    }
-
-    /// The one range of stored facts that answers this read of an attribute
-    /// for `row`, or `None` where there is not one: some rule derives the
-    /// attribute, or the read is none of a single relation.
-    pub(crate) async fn stored_range<'a, Env>(
-        &self,
-        row: &Match,
-        ranges: Option<&Ranges>,
-        narrowing: Option<&ConceptNarrowing>,
-        env: &'a Env,
-    ) -> Option<Selector<Constrained>>
-    where
-        Env: crate::Scope<'a>,
-    {
-        self.predicate.attribute_field()?;
-        if self.widens() || self.predicate.picked_relation().is_some() {
-            return None;
-        }
-        let read = self.clone().canonical();
-        let rules = Provider::<SelectRules>::execute(env, read.predicate.clone())
-            .await
-            .ok()?;
-        let derived = !rules.installed().is_empty()
-            || rules.recursion().is_some()
-            || rules.reducing().next().is_some()
-            || rules.exact().is_some();
-        if derived {
-            return None;
-        }
-        let seeds = read.seeds(false);
-        let bounds = read.proved_bounds(row, ranges, true);
-        let plan = read.ranged_plan(&rules, &seeds, row, &bounds, narrowing);
-        let [only] = plan.conjunctions()[..] else {
-            return None;
-        };
-        let [Plan::Scan(_, scan)] = &only.steps[..] else {
-            return None;
-        };
-        let row = extract_parameters(row, &seeds).ok()?;
-        scan.resolved_selector(&row).ok()
     }
 
     /// The rows of this read for each of `rows`, each read by a plan of its

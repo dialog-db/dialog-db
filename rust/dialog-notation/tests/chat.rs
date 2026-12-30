@@ -620,7 +620,6 @@ async fn it_draws_a_channel_item_and_opens_the_channel_through_its_handler() -> 
     let command = list.html.fired(&Fired {
         binding: events[1].binding,
         data: Vec::new(),
-        command: None,
     })?;
     let (_, said) = notebook.submit(&command.text()?).await?;
     assert!(said.is_empty(), "{said:?}");
@@ -840,7 +839,6 @@ async fn it_keeps_a_member_named_as_a_type_word_in_every_place() -> Result<()> {
             .fired(&Fired {
                 binding: binding.binding,
                 data: Vec::new(),
-                command: None,
             })?
             .text()?;
         assert!(send.contains(&format!(r#":{word} "hi""#)), "{word}: {send}");

@@ -148,7 +148,6 @@ impl BrowserHost {
                 fired.borrow_mut().push(Fired {
                     binding: binding.binding,
                     data,
-                    command: None,
                 });
                 wake();
             });

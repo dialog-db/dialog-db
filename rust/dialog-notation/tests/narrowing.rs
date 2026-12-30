@@ -9,10 +9,9 @@
 //! (`dialog_query::Type::view`): a natural read as a float is that float,
 //! a fraction read as a natural or an integer is floored, and a negative is
 //! no natural. Two writes that ask types no value is of both are refused,
-//! `Error::Mistyped`, naming both; two conclusions of a `deduce` are not, and
-//! each takes the values of its own type (`each_conclusion.rs`). Before, the
-//! read was untyped: every value was sent, and the post refused, or the head
-//! stored a value of another type than its claim's.
+//! `Error::Mistyped`, naming both. Before, the read was untyped: every
+//! value was sent, and the post refused, or the head stored a value of
+//! another type than its claim's.
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
@@ -163,7 +162,6 @@ async fn it_narrows_a_read_of_any_to_the_field_it_is_sent_into() -> Result<()> {
                 .fired(&dialog_html::Fired {
                     binding: 0,
                     data: Vec::new(),
-                    command: None,
                 })?
                 .text()?;
             assert_eq!(&sent, expected, "{send} at {subject}");
@@ -246,9 +244,7 @@ async fn it_narrows_a_read_of_any_to_the_head_it_concludes() -> Result<()> {
 /// One variable read from the `any` relation and asked to be of two types
 /// no value is of both, text and a natural, or a natural and a float, is
 /// refused at the check, `Error::Mistyped`, naming both; a natural and an
-/// integer are both asked of a natural, and accepted. An effect with two such
-/// writes is refused so, where a `deduce` gives each its own rows
-/// (`each_conclusion.rs`).
+/// integer are both asked of a natural, and accepted.
 #[dialog_common::test]
 fn it_refuses_two_demands_no_value_meets() {
     let two = |first: &str, second: &str| {
@@ -269,7 +265,7 @@ fn it_refuses_two_demands_no_value_meets() {
             "natural",
         ),
         (
-            "(induce {:when #{(?p :got/v ?v)} :assert #{(?p :board/txt ?v) (?p :board/num ?v)}})"
+            "(deduce {:when #{(?p :got/v ?v)} :assert #{(?p :board/txt ?v) (?p :board/num ?v)}})"
                 .to_string(),
             "",
             "",
@@ -339,7 +335,7 @@ async fn it_narrows_a_read_of_any_through_every_renaming() -> Result<()> {
         "only the text is drawn: {rows:?}"
     );
     let refused = refusals(
-        "(induce {:when #{(?p :got/v ?v) (?w = ?v)} :assert #{(?p :board/txt ?v) (?p :board/num ?w)}})",
+        "(deduce {:when #{(?p :got/v ?v) (?w = ?v)} :assert #{(?p :board/txt ?v) (?p :board/num ?w)}})",
     );
     assert!(
         matches!(refused.as_slice(), [Error::Mistyped(_)]),
@@ -680,55 +676,33 @@ fn it_types_what_a_coalesce_gives_only_where_its_fallback_may_not_fit() -> Resul
     Ok(())
 }
 
-/// A member a pattern takes out of a value of `any` is narrowed alike where the
-/// record it is given to is written out in the head and where an equality ties
-/// it (#1576).
+/// A record written whole is not narrowed: a rule that gives one a member a
+/// pattern took out of a value of `any` is refused where the record is tied by
+/// an equality, and taken where it is written out, as each member is narrowed
+/// there.
 #[dialog_common::test]
-async fn it_narrows_the_members_of_a_record_tied_by_an_equality() -> Result<()> {
-    let mut wrong = Vec::new();
-    for read in [
-        "(?x :any/v* {:a ?a})",
-        "(?x :any/v* ?w) (?w = {:a ?a})",
-        "(?x :any/v* ?w) ({:a ?a} = ?w)",
-    ] {
-        let mut first = None;
-        let typed = read.replace("?a", "(text ?a)");
-        for rule in [
-            format!("(rule (deduce (?x :out/t* {{:v ?a}})) {read})"),
-            // The type written by the author, as a refusal says to.
-            format!("(rule (deduce (?x :out/t* ?r)) {typed} (?r = {{:v ?a}}))"),
-            format!("(rule (deduce (?x :out/t* ?r)) {read} (?r = {{:v ?a}}))"),
-            format!("(rule (deduce (?x :out/t* ?r)) ({{:v ?a}} = ?r) {read})"),
-        ] {
-            let mut notebook = Notebook::open().await?;
-            notebook.submit(RECORDS).await?;
-            if let Err(error) = notebook.submit(&rule).await {
-                wrong.push(format!("{rule}: {error:#}"));
-                continue;
-            }
-            let (rows, _) = notebook.submit("(select (?x :out/t* ?v))").await?;
-            let texts = !rows.is_empty() && rows.iter().all(|row| row.contains("{:v \""));
-            if !texts || *first.get_or_insert_with(|| rows.clone()) != rows {
-                wrong.push(format!("{rule}: {rows:?}"));
-            }
-        }
+async fn it_narrows_the_members_of_a_record_written_out_alone() -> Result<()> {
+    for read in ["(?x :any/v* {:a ?a})", "(?x :any/v* ?w) (?w = {:a ?a})"] {
+        let mut notebook = Notebook::open().await?;
+        notebook.submit(RECORDS).await?;
+        let tied = format!("(rule (deduce (?x :out/t* ?r)) {read} (?r = {{:v ?a}}))");
+        let error = notebook.submit(&tied).await.expect_err(&tied);
+        assert!(
+            matches!(
+                error.downcast_ref::<dialog_notation::Error>(),
+                Some(dialog_notation::Error::Mistyped(_))
+            ),
+            "{tied}: {error:#}"
+        );
+        notebook
+            .submit(&format!("(rule (deduce (?x :out/t* {{:v ?a}})) {read})"))
+            .await?;
+        let (rows, _) = notebook.submit("(select (?x :out/t* ?v))").await?;
+        assert!(
+            !rows.is_empty() && rows.iter().all(|row| row.contains("{:v \"")),
+            "{read}: {rows:?}"
+        );
     }
-    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
-    // What is taken out with a wider type already is not narrowed.
-    let mut notebook = Notebook::open().await?;
-    notebook.submit(RECORDS).await?;
-    notebook
-        .submit("(concept :ty/n :the demo.ty/n :as {:a integer}) (concept :out/n8 :the demo.out/n8 :as {:v natural})")
-        .await?;
-    let rule = "(rule (deduce (?x :out/n8* ?r)) (?x :ty/n* ?w) (?w = {:a ?a}) (?r = {:v ?a}))";
-    let error = notebook.submit(rule).await.expect_err(rule);
-    assert!(
-        matches!(
-            error.downcast_ref::<dialog_notation::Error>(),
-            Some(dialog_notation::Error::Mistyped(_))
-        ),
-        "{error:#}"
-    );
     Ok(())
 }
 
@@ -876,8 +850,8 @@ async fn it_leaves_a_rule_stored_before_beside_the_one_written_again() -> Result
         "(concept :any/odd :the demo.any/odd :as any) (concept :do/copy :the demo.do/copy :as {:on entity})
          (assert (x:1 :any/odd* {:a 1})) (assert (x:1 :any/odd* {:a \"t\"}))";
     let (one, both) = (
-        vec![r#"(x:1 :out/every* {:v "t"})"#],
-        vec![r#"(x:1 :out/every* {:v "t"})"#, "(x:1 :out/every* {:v 1})"],
+        vec![r#"(x:1 :out/t* {:v "t"})"#],
+        vec![r#"(x:1 :out/t* {:v "t"})"#, "(x:1 :out/t* {:v 1})"],
     );
     for rule in [effect, deduce] {
         for (upgrade, retract, expected) in [
@@ -914,12 +888,7 @@ async fn it_leaves_a_rule_stored_before_beside_the_one_written_again() -> Result
             notebook
                 .submit("(assert (x:1 :do/copy! {:on x:1}))")
                 .await?;
-            // What both conclude is read through a concept that takes any
-            // value: the one written says a text.
-            notebook
-                .submit("(concept :out/every :the demo.out/t :as any)")
-                .await?;
-            let (mut rows, _) = notebook.submit("(select (x:1 :out/every* ?v))").await?;
+            let (mut rows, _) = notebook.submit("(select (x:1 :out/t* ?v))").await?;
             rows.sort();
             assert_eq!(rows, *expected, "{rule} {upgrade} {retract}");
         }

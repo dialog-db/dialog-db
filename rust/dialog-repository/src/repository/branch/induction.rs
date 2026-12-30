@@ -63,7 +63,6 @@ use serde::{Deserialize, Serialize};
 
 use super::reference::BranchReference;
 use crate::placement::memory_layer;
-use crate::stack::durable::Unread;
 use crate::{Cell, CommitError, PublishError, PullError, ResolveError, Revision, TreeReference};
 
 /// What is owed at each mark a writer may leave the branch at.
@@ -499,16 +498,6 @@ pub(crate) struct Outstanding {
     /// twice.
     pub(crate) woke: bool,
     pub(crate) alone: Alone,
-    /// The trees of durable layers whose blocks no store answered an effect.
-    pub(crate) missed: Vec<Missed>,
-}
-
-/// A tree of a durable layer that an effect's read missed a block of.
-#[derive(Debug, Clone)]
-pub(crate) struct Missed {
-    pub(crate) tree: TreeReference,
-    pub(crate) missing: Missing,
-    pub(crate) why: Unread,
 }
 
 /// What a commit does to the effects known to have met no layer.

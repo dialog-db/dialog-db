@@ -25,17 +25,16 @@
 //! A retraction of a body that reads as the rule belonging under its
 //! entity withdraws every body stored for that rule, unless the commit
 //! writes a body of the rule there again. Such a body is looked for under
-//! the rule's entity, under every entity that holds the body this release
-//! writes, whatever else it holds, and under every entity indexed as
-//! concluding what the rule concludes (`dialog.rule/conclusion`, or
-//! `dialog.rule/induces` for an inductive rule), by the name the concept has
-//! now or had in an earlier release, which is where an earlier release stored
-//! it with its indexes. A body in the bytes of an earlier release, without
-//! them, is not found. An honest replica leaves one: 0.5.0 stored rules that
-//! differ only in a layer under one entity, and retracting one of them there
-//! took the index they shared. A peer can write one under any entity. It
-//! stays, and finding it would mean reading every body stored on each commit
-//! that retracts a rule. `upgrade_rules` reads every body, and withdraws it where
+//! the rule's entity and under every entity indexed as concluding what
+//! the rule concludes (`dialog.rule/conclusion`, or `dialog.rule/induces`
+//! for an inductive rule), by the name the concept has now or had in an
+//! earlier release, which is where an earlier release stored it
+//! with its indexes. A body without them is indexed nowhere and is not
+//! found. An honest replica leaves one: 0.5.0 stored rules that differ only
+//! in a layer under one entity, and retracting one of them there took the
+//! index they shared. A peer can write one under any entity. It stays, and
+//! finding it would mean reading every body stored on each commit that
+//! retracts a rule. `upgrade_rules` reads every body, and withdraws it where
 //! the rule was uninstalled, which its own body says. Where the rule was
 //! retracted nothing says so, and it installs the rule again from it: that is
 //! a known limit. A body that reads as another rule is
@@ -220,48 +219,27 @@ fn installs(changes: &Changes, entity: &Entity) -> bool {
     })
 }
 
-/// Where `rule` is stored: its entity, each entity that holds the body this
-/// release writes, and each indexed as concluding what it concludes
-/// ([`concludes`]) that holds another body of it. What it derives finds none
-/// more of these, and the bodies of the other rules that derive it, which may
-/// be many, would be read for it.
+/// Where `rule` may be stored: its entity, and each entity indexed as
+/// concluding what it concludes, by the name its concept has now or had in an
+/// earlier release.
 async fn places(
     source: &Source,
     env: &Erased<'_>,
     rule: &Decoded,
 ) -> Result<Vec<Entity>, CommitError> {
-    let identity = rule.identity();
-    let mut probes = concludes(rule);
-    probes.retain(|(the, _)| *the != derives_attr());
-    probes.push((SOURCE.clone(), Value::Bytes(rule.encode())));
+    let mut places = vec![rule.identity()];
+    let probes = concludes(rule);
     let found = try_join_all(
         probes
             .into_iter()
             .map(|(the, is)| stored(source, env, Selector::new().the(the).is(is))),
     )
     .await?;
-    let mut others: Vec<Entity> = Vec::new();
     for (_, of, _) in found.into_iter().flatten() {
-        if of != identity && !others.contains(&of) {
-            others.push(of);
+        if !places.contains(&of) {
+            places.push(of);
         }
     }
-    // Every rule that concludes the concept is among them, so their bodies are
-    // read together, and those that hold another rule are left out.
-    let bodies = try_join_all(others.iter().map(|of| {
-        let bodies = Selector::new().the(SOURCE.clone()).of(of.clone());
-        stored(source, env, bodies)
-    }))
-    .await?;
-    let of_it = |bodies: Vec<(Relation, Entity, Value)>| {
-        bodies.iter().any(|(_, _, is)| {
-            matches!(is, Value::Bytes(bytes)
-                if matches!(Decoded::read(bytes), Read::Rule(held) if held.identity() == identity))
-        })
-    };
-    let mut places = vec![identity.clone()];
-    let held = others.into_iter().zip(bodies);
-    places.extend(held.filter_map(|(of, bodies)| of_it(bodies).then_some(of)));
     Ok(places)
 }
 
@@ -272,22 +250,15 @@ pub(crate) fn installs_by(the: &Relation) -> bool {
 }
 
 /// The index facts, each its relation and its value, that say what `rule`
-/// concludes: each relation it derives, and the concept it was written
-/// against, by the name that has now or had in an earlier release. A rule may
-/// be stored with either alone: a release before `dialog.rule/derives` wrote
-/// the concept, and one to come may write no more than the relations (#2358).
-/// An entity that holds a body of it and none of these holds the rule
-/// uninstalled.
+/// concludes, by the name its concept has now or had in an earlier release.
+/// An entity that holds a body of it and none of these is not found by what
+/// uninstalls the rule.
 pub(crate) fn concludes(rule: &Decoded) -> Vec<(Relation, Value)> {
     let mut facts = Changes::new();
     rule.assert_into(&mut facts);
     let (conclusion, induces) = (conclusion_attr(), induces_attr());
-    let derives = derives_attr();
     let mut probes: Vec<(Relation, Value)> = Vec::new();
     for (_, the, change) in facts.iter() {
-        if *the == derives {
-            probes.push((the.clone(), change.value().clone()));
-        }
         if *the != conclusion && *the != induces {
             continue;
         }

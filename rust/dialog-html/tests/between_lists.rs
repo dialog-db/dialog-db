@@ -156,7 +156,6 @@ fn held(drawing: &Drawing) -> Result<(String, Vec<Command>)> {
             Ok(drawing.html.fired(&Fired {
                 binding: binding.binding,
                 data: vec![Datum::Text("read".into()); binding.reads.len()],
-                command: None,
             })?)
         })
         .collect::<Result<_>>()?;
