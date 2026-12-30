@@ -3738,9 +3738,17 @@ impl ProgramAnalysis {
         })
     }
 
+    /// Whether some keyed collection is taken apart by its entries.
+    pub(crate) fn takes_apart(&self) -> bool {
+        !self.loops.is_empty()
+    }
+
     /// The node of the entries `rule` concludes, and the cycles of their
     /// collection, where it concludes entries of one that is on some.
     fn entry_of(&self, rule: &DeductiveRule) -> Option<(&EntryLoops, Node)> {
+        if !self.takes_apart() {
+            return None;
+        }
         let collection = Entries::keyed(rule.conclusion())?;
         let loops = self.loops.get(&collection)?;
         let key = rule.origin().and_then(|origin| origin.key.as_ref());
