@@ -1,0 +1,11 @@
+box!: { this: b:1, label: "A" }
+thing!: { this: t:1, name: "One", best: 9 }
+thing!: { this: t:2, name: "Two", best: 3 }
+offer!: { this: o:1, price: 2.5, bid: 4 }
+offer!: { this: o:2, price: 7.5 }
+task!: { this: k:1, title: "Sweep", state: case:open }
+task!: { this: k:2, title: "Cook", state: case:waiting }
+size!: { this: s:1, size: "large" }
+switch!: { this: l:1, on: true, broken: true }
+switch!: { this: l:2, on: true, broken: false }
+switch!: { this: l:3, on: false, broken: false }

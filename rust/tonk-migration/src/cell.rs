@@ -13,7 +13,7 @@
 use std::collections::BTreeMap;
 
 use crate::concept::{own, quoted};
-use crate::names::{Field, Names, Record};
+use crate::names::{Field, Names, Pick, Record};
 use crate::view::constant;
 use crate::{Converted, Kept, Origin, Outcome, Space};
 
@@ -386,15 +386,11 @@ fn claimed(names: &Names, field: &Field, value: &str, this: &str) -> Result<Stri
         .ok_or_else(|| Kept::Missing {
             name: field.relation.clone(),
         })?;
-    let star = match claim.keyed || field.many {
-        true => "*",
-        false => "",
-    };
     let value = match claim.keyed {
         true => format!("{{_ {value}}}"),
         false => value.to_string(),
     };
-    Ok(format!("({this} :{}{star} {value} :in _)", claim.short))
+    Ok(claim.read(this, field.pick, &value, " :in _"))
 }
 
 /// A value as it is written there: a variable, a text in quotes, a number, a
@@ -441,7 +437,7 @@ fn term(space: &Space, names: &Names, value: &str, kind: Option<&str>) -> Result
                 kind => kind.into(),
             },
             optional: false,
-            many: false,
+            pick: Pick::Last,
         };
         return constant(value.trim_start_matches('+'), &field);
     }

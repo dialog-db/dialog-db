@@ -228,7 +228,7 @@ impl<'a> Facet<'a> {
     fn many(&self, field: &str) -> bool {
         self.record.fields.get(field).is_some_and(|held| {
             let claim = self.names.claims.get(&held.relation);
-            held.many || claim.is_some_and(|claim| claim.keyed)
+            held.many() || claim.is_some_and(|claim| claim.keyed)
         })
     }
 
@@ -703,14 +703,10 @@ impl<'a> Facet<'a> {
             let value = match (claim.keyed, self.keys.contains(label)) {
                 (true, true) => format!("{{?{}-key {value}}}", own(label)),
                 (true, false) => format!("{{_ {value}}}"),
-                (false, _) if read && field.optional && !field.many => {
+                (false, _) if read && field.optional && !field.many() => {
                     format!("(option {value})")
                 }
                 (false, _) => value,
-            };
-            let star = match claim.keyed || field.many {
-                true => "*",
-                false => "",
             };
             // A row for each value stands inside a repeat, and what is there
             // for the entity itself is asked outside of it.
@@ -719,9 +715,11 @@ impl<'a> Facet<'a> {
                     true => "{_ _}",
                     false => "_",
                 };
-                out += &format!("\n  (?this :{}{star} {there} :in _)", claim.short);
+                out += "\n  ";
+                out += &claim.read("?this", field.pick, there, " :in _");
             }
-            out += &format!("\n  (?this :{}{star} {value} :in _)", claim.short);
+            out += "\n  ";
+            out += &claim.read("?this", field.pick, &value, " :in _");
         }
         for name in &self.held {
             let name = own(name);

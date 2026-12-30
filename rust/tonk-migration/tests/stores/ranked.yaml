@@ -1,0 +1,118 @@
+concept!: &thing
+  description: "A thing with a best score"
+  with:
+    name: { description: "What it is called", the: app.ranked.thing/name, as: text }
+    best: { description: "Its best score", the: app.ranked.thing/best, pick: :max, as: natural }
+
+concept!: &offer
+  description: "What it costs at least, and the highest bid if there is one"
+  with:
+    price: { description: "The least price", the: app.ranked.offer/price, pick: :min, as: float }
+  maybe:
+    bid: { description: "The highest bid", the: app.ranked.offer/bid, pick: :max, as: natural }
+
+concept!: &task
+  description: "A task in a state that people set"
+  with:
+    title: { description: "What to do", the: app.ranked.task/title, as: text }
+    state: { description: "How far it is", the: app.ranked.task/state, as: ["case:open", "case:doing", "case:done"] }
+
+concept!: &size
+  description: "A size, the last that was set"
+  with:
+    size: { description: "How large", the: app.ranked.size/size, pick: :last, as: ["large", "small"] }
+
+concept!: &switch
+  description: "What a lamp is told"
+  with:
+    on: { description: "Whether it is on", the: app.ranked.lamp/on, as: boolean }
+    broken: { description: "Whether it is broken", the: app.ranked.lamp/broken, as: boolean }
+
+concept!: &lamp
+  description: "The light of a lamp, which rules conclude"
+  with:
+    light: { description: "The first that holds", the: app.ranked.lamp/light, as: ["case:broken", "case:on", "case:known"] }
+
+concept!: &champion
+  description: "Whoever has the best score of nine"
+  with:
+    of: { description: "The score", the: app.ranked.champion/of, as: natural }
+
+concept!: &box
+  description: "A box, which has nothing to do with any of it"
+  with:
+    label: { description: "What it says", the: app.ranked.box/label, as: text }
+
+command!: &finish
+  description: "Say that a task is done"
+  with:
+    task: { description: "Which", the: app.ranked.finish/task, as: entity }
+
+concept!: &task-state
+  description: "The state of a task alone"
+  with:
+    state: { description: "How far it is", the: app.ranked.task/state, as: ["case:open", "case:doing", "case:done"] }
+
+rule!:
+  assert!: task-state
+  when:
+    - assert: finish
+      where: { task: ?this }
+    - assert: ==
+      where: { this: ?state, is: case:done }
+
+rule!:
+  description: "Any lamp is known"
+  assert: lamp
+  when:
+    - assert: switch
+      where: { this: ?this }
+    - assert: ==
+      where: { this: ?light, is: case:known }
+
+rule!:
+  description: "A lamp that is on"
+  assert: lamp
+  when:
+    - assert: switch
+      where: { this: ?this, on: true }
+    - assert: ==
+      where: { this: ?light, is: case:on }
+
+rule!:
+  description: "A broken lamp"
+  assert: lamp
+  when:
+    - assert: switch
+      where: { this: ?this, broken: true }
+    - assert: ==
+      where: { this: ?light, is: case:broken }
+
+rule!:
+  description: "The best score, where it is nine"
+  assert: champion
+  when:
+    - assert: thing
+      where: { this: ?this, best: 9 }
+    - assert: ==
+      where: { this: ?of, is: 9 }
+
+concept!: &cheered
+  description: "Whether it was cheered"
+  with:
+    cheered: { description: "Whether it was", the: app.ranked.cheered/cheered, as: boolean }
+
+command!: &cheer
+  description: "Cheer for a thing, if nine is its best"
+  with:
+    thing: { description: "Which", the: app.ranked.cheer/thing, as: entity }
+
+rule!:
+  assert!: cheered
+  when:
+    - assert: cheer
+      where: { thing: ?this }
+    - assert: thing
+      where: { this: ?this, best: 9 }
+    - assert: ==
+      where: { this: ?cheered, is: true }

@@ -84,12 +84,13 @@ pub struct Attribute {
     pub id: String,
     /// `db.attribute/as`: `text:`, `float:64`.
     pub kind: String,
-    /// `db.attribute/pick`: `last:`, `all:`, `top:`.
+    /// `db.attribute/pick`: `last:`, `all:`, `max:`, `min:`, `top:`.
     pub pick: String,
     /// `db.meta/description`.
     pub description: Option<String>,
-    /// `db.attribute/among` of a `top:`: the values in the order of their
-    /// rank, the first that is there being the one read.
+    /// `db.attribute/among`, the values it lists, whatever the pick. Under
+    /// `top:` they are in the order of their rank, the first that is there
+    /// being the one read. One that is not listed is taken too.
     pub among: Vec<String>,
 }
 
