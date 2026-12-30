@@ -7,7 +7,7 @@ use dialog_corpus::history::Version;
 use dialog_corpus::{Cardinality, Entity, Fact, Instruction, Relation, Statement, Update, Value};
 use dialog_notation::live::Reader;
 use dialog_notation::{
-    Analyzer, ApplyError, Checked, Declaration, Did, DocumentReport, check, stage,
+    Analyzer, ApplyError, Checked, Declaration, Did, DocumentReport, FormReport, check, stage,
 };
 use dialog_repository::{
     Branch, CommitError, MigrateEnv, Migrated, Migration, StoredRule, Transaction, TransactionBatch,
@@ -185,11 +185,12 @@ pub async fn standing<E: MigrateEnv + Reader>(
     let mut named = BTreeSet::new();
     if defines {
         let outcomes = convert(&held);
+        let names = moved(&held);
         let mut all = outcomes.iter();
         if !all.all(|outcome| {
             matches!(outcome.of, Origin::Cell(_))
                 || routed(&held, &outcome.of)
-                || settled(outcome, &marks) && outdated(outcome, &marks).is_empty()
+                || settled(outcome, &marks) && outdated(outcome, &names, &marks).is_empty()
         }) {
             return Ok(Standing::Late);
         }
@@ -292,7 +293,16 @@ fn opened(page: &Entity, path: &Value) -> String {
 /// of a device that had not seen what a person changed on another: a concept is
 /// called otherwise once a changed one has its name.
 /// Of one that was converted once there is none, whatever it is called by now.
-fn outdated<'a>(outcome: &Outcome, marks: &'a BTreeSet<Mark>) -> Vec<&'a Mark> {
+///
+/// The text of a concept or a command says more than what a person changed: a
+/// move takes away the rules that it converts, and the text of a command is
+/// without them on the next device. So there it is the name, of `names`, that
+/// tells.
+fn outdated<'a>(
+    outcome: &Outcome,
+    names: &BTreeMap<String, String>,
+    marks: &'a BTreeSet<Mark>,
+) -> Vec<&'a Mark> {
     let Ok(converted) = &outcome.result else {
         return Vec::new();
     };
@@ -301,6 +311,20 @@ fn outdated<'a>(outcome: &Outcome, marks: &'a BTreeSet<Mark>) -> Vec<&'a Mark> {
     };
     if !marks.contains(&now) {
         return Vec::new();
+    }
+    match &outcome.of {
+        Origin::View(..) | Origin::Route(_) => {}
+        Origin::Concept(address) | Origin::Command(address) => {
+            let name = names.get(address).map(|name| name.trim_start_matches(':'));
+            let mut others = marks.iter();
+            let renamed = others.any(|mark| {
+                mark.of == now.of && mark.says == Says::Became && Some(mark.said.as_str()) != name
+            });
+            if name.is_none() || !renamed {
+                return Vec::new();
+            }
+        }
+        _ => return Vec::new(),
     }
     let others = marks.iter().filter(|mark| {
         (&mark.of, mark.says, mark.part()) == (&now.of, now.says, now.part())
@@ -784,7 +808,13 @@ async fn attempt<E: MigrateEnv + Reader>(
                     Ok((transaction, did)) => {
                         let mark = Mark::converted(&of, text);
                         if let Some(mark) = mark {
-                            said.extend(installed(&did).map(|this| mark.runs(this)));
+                            let alone = alone(&of, &became, &checked);
+                            let parts = installed(&did);
+                            let parts = parts.map(|(form, this)| match alone(form) {
+                                true => mark.runs(this),
+                                false => mark.with(this),
+                            });
+                            said.extend(parts);
                         }
                         transaction
                     }
@@ -845,7 +875,7 @@ async fn attempt<E: MigrateEnv + Reader>(
         transaction,
         &analyzer,
         install.libraries,
-        &own,
+        (&own, &became),
         said_by,
         env,
     );
@@ -923,12 +953,12 @@ async fn superseded<E: MigrateEnv + Reader>(
     mut transaction: Transaction<TransactionBatch>,
     analyzer: &Analyzer,
     libraries: &[Library<'_>],
-    outcomes: &[&Outcome],
+    (outcomes, names): (&[&Outcome], &BTreeMap<String, String>),
     (marks, said): (&BTreeSet<Mark>, &BTreeSet<Mark>),
     env: &E,
 ) -> Result<(Transaction<TransactionBatch>, BTreeSet<Mark>), MigrationError> {
     let known: BTreeSet<Mark> = marks.union(said).cloned().collect();
-    let outdated = outcomes.iter().flat_map(|of| outdated(of, &known));
+    let outdated = outcomes.iter().flat_map(|of| outdated(of, names, &known));
     let outdated: Vec<&Mark> = outdated.collect();
     // Another route may lead there still.
     let leads = outcomes.iter().filter_map(|of| {
@@ -955,7 +985,7 @@ async fn superseded<E: MigrateEnv + Reader>(
             let this = mark.said.strip_prefix(&of.said);
             of.of == mark.of && this.is_some_and(|this| this.starts_with(' '))
         };
-        mark.says == Says::Runs && outdated.iter().any(of)
+        mark.says == Says::Runs && !mark.stays() && outdated.iter().any(of)
     };
     let runs = known.iter().filter(|mark| mark.says == Says::Runs);
     let (ran, stands): (Vec<&Mark>, Vec<&Mark>) = runs.partition(ran);
@@ -966,7 +996,7 @@ async fn superseded<E: MigrateEnv + Reader>(
         if refusal(&checked).is_none() {
             let staged = stage(branch.transaction(), analyzer, &checked, env);
             let (_, did) = Box::pin(staged).await.map_err(MigrationError::Stage)?;
-            stands.extend(installed(&did).map(ToString::to_string));
+            stands.extend(installed(&did).map(|(_, this)| this.to_string()));
         }
     }
     let gone: BTreeSet<String> = ran.iter().filter_map(|mark| mark.this()).collect();
@@ -995,15 +1025,51 @@ async fn superseded<E: MigrateEnv + Reader>(
     Ok((transaction, marks))
 }
 
-/// The rules and the claims that staging a text installed, or found.
-fn installed(report: &DocumentReport) -> impl Iterator<Item = &Entity> {
-    let did = report.forms.iter().flat_map(|form| &form.did);
-    did.filter_map(|did| match did {
-        Did::Installed(_, rule) => rule.as_ref(),
-        Did::Stored(_, rule) => Some(rule),
-        Did::Claimed(claim) => Some(&claim.this),
-        _ => None,
+/// The rules and the claims that staging a text installed, or found, each with
+/// the number of its form.
+fn installed(report: &DocumentReport) -> impl Iterator<Item = (usize, &Entity)> {
+    let did = |form: &'_ FormReport| form.form;
+    let forms = report.forms.iter();
+    forms.flat_map(move |form| {
+        let at = did(form);
+        form.did.iter().filter_map(move |did| match did {
+            Did::Installed(_, rule) => Some((at, rule.as_ref()?)),
+            Did::Stored(_, rule) => Some((at, rule)),
+            Did::Claimed(claim) => Some((at, &claim.this)),
+            _ => None,
+        })
     })
+}
+
+/// Which forms of the text of `of` are of nothing else. Of a concept or a
+/// command, called as `names` says, that is its own declaration, and the rule
+/// that concludes a concept. Its fields and the rules that read a command may
+/// be read by others, and the next text may be without them.
+fn alone(
+    of: &Origin,
+    names: &BTreeMap<String, String>,
+    checked: &Checked,
+) -> impl Fn(usize) -> bool + use<> {
+    let name = match of {
+        Origin::Concept(address) | Origin::Command(address) => names.get(address),
+        _ => None,
+    };
+    let name = name.map(|name| name.trim_start_matches(':'));
+    let mut declared = checked.declarations().iter();
+    let declared = declared.find_map(|declaration| match declaration {
+        Declaration::Claim(claim) if Some(claim.claim.the.as_str()) == name => {
+            Some(claim.source.index)
+        }
+        _ => None,
+    });
+    let (whole, rule) = match of {
+        Origin::Concept(_) => (false, true),
+        Origin::Command(_) => (false, false),
+        _ => (true, false),
+    };
+    move |form| {
+        whole || declared.is_some_and(|declared| form == declared || rule && form == declared + 1)
+    }
 }
 
 /// `transaction` with the rules at `addresses` uninstalled.
@@ -1148,6 +1214,18 @@ impl Mark {
             says: Says::Runs,
             said: format!("{} {this}", self.said),
         }
+    }
+
+    /// That `this` came with what is converted as `self` says, and stays.
+    fn with(&self, this: &Entity) -> Self {
+        let mut mark = self.runs(this);
+        mark.said = format!("{} with {this}", self.said);
+        mark
+    }
+
+    /// Whether [`Self::with`] made it.
+    fn stays(&self) -> bool {
+        self.said.contains(" with ")
     }
 
     /// The address of what a mark that [`Self::runs`] made is of.

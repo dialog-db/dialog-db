@@ -2233,3 +2233,49 @@ async fn it_keeps_the_picture_that_was_uploaded() -> Result<()> {
     assert_eq!(read, ["(id:card/1 :card/cover blob:one)"]);
     Ok(())
 }
+
+/// A device still on 0.5, with a definition of its own that is new, takes in a
+/// space that was moved. The move had taken away the rule of 0.5 behind a
+/// command, and the one that it became still runs on both.
+#[tokio::test]
+async fn it_keeps_the_rule_of_a_command_on_a_device_that_moves_later() -> Result<()> {
+    for both in [false, true] {
+        let garden = Garden::open().await?;
+        let first = garden.device("first").await?;
+        let later = garden.branch("main").await?;
+        garden.migrate(&first, LIBRARY).await?.context("a report")?;
+        let relations = [
+            "dialog.rule/source",
+            "dialog.rule/on",
+            "dialog.rule/induces",
+            "dialog.rule/derives",
+        ];
+        let mut before = Vec::new();
+        for the in relations {
+            before.push(garden.facts(&first, the).await?);
+        }
+        if both {
+            garden.migrate(&later, LIBRARY).await?.context("a report")?;
+        }
+        garden.pull(&later, &first).await?;
+        let report = garden.migrate(&later, LIBRARY).await?;
+        assert!(both || report.is_some());
+        garden.pull(&first, &later).await?;
+        garden.migrate(&first, LIBRARY).await?;
+        for device in [&first, &later] {
+            for (the, before) in relations.iter().zip(&before) {
+                let held = garden.facts(device, the).await?;
+                let lost: Vec<_> = before.difference(&held).collect();
+                assert!(lost.is_empty(), "{both} {} {the} {lost:?}", device.name());
+            }
+            let meals = "(select (?bowl :bowl/meals ?meals))";
+            let was = garden.says(device, meals).await?;
+            let bowl = was.first().context("a bowl")?.split(' ').next();
+            let bowl = bowl.context("a bowl")?.trim_start_matches('(');
+            let feed = format!("(assert (sent:one :pets/feed! {{:bowl {bowl} :food \"fish\"}}))");
+            garden.says(device, &feed).await?;
+            assert_ne!(garden.says(device, meals).await?, was, "{both}");
+        }
+    }
+    Ok(())
+}
