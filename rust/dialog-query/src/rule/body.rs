@@ -3,7 +3,7 @@
 //! descriptor in an envelope that names the format it is written in.
 //!
 //! Nothing stores a rule in it now. A replica may hold rules that an earlier
-//! release stored so. `Branch::upgrade_rules` reads them here and stores each
+//! release stored so. `Branch::migrate` reads them here and stores each
 //! again as its definition, and until then they are inert. What follows tells
 //! the formats apart as they were.
 //!

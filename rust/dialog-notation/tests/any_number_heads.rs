@@ -178,9 +178,10 @@ async fn it_names_a_rule_of_an_earlier_release_as_one_written_anew() -> Result<(
         notebook.branch.refresh(&notebook.operator).await?;
         let upgraded = notebook
             .branch
-            .upgrade_rules()
+            .migrate()
             .perform(&notebook.operator)
-            .await?;
+            .await?
+            .rules;
         let anew = rule(&claims("any"), &spellings("1")[0])?;
         assert_eq!(
             upgraded.reinstalled,
