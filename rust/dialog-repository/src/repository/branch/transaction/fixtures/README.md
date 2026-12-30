@@ -544,11 +544,11 @@ checkout of `v0.5.1`, by a test that commits both and reads the rows back.
 
 # Fixtures of rules that conclude one entry of a collection
 
-`v0.5.1-named-keys.json` is five small programs of rules over the entries of
+`v0.5.1-named-keys.json` is fifteen small programs of rules over the entries of
 one dictionary, as 0.5.1 (`fae15ac10`) stores them: the rules as they were
 written (`rules`), the facts beside them (`facts`), the `dialog.rule/` facts of
 each rule (`installed`), what 0.5.1 answered (`answered`), and what the rules
-conclude with the facts (`answers`). They are five of 3,000 random programs
+conclude with the facts (`answers`). They are fifteen of 3,000 random programs
 that a test on a checkout of `v0.5.1` saved and read back.
 
 # Fixtures of rules whose head names a layer
