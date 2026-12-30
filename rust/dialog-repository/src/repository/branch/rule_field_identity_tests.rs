@@ -965,7 +965,6 @@ impl Alike {
                         is: x,
                         cardinality: Some(Cardinality::Many),
                     };
-                    let branch = repo.branch("main").load().perform(session).await?;
                     let transaction = branch.transaction().retract(held);
                     transaction.commit().publish().perform(session).await?;
                 }

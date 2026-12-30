@@ -96,7 +96,7 @@ struct Together<'a> {
     facts: Vec<(usize, Fact<'a>)>,
 }
 
-impl Together<'_> {
+impl<'a> Together<'a> {
     /// The one premise that reads them all, in place of theirs in `premises`.
     ///
     /// Where one rule derives them it answers it as it answers each: every fact
@@ -137,49 +137,136 @@ impl Together<'_> {
         (self.facts.iter()).all(|(_, fact)| fact.field.cardinality() == Cardinality::One)
     }
 
-    /// Whether one of `premises` compares the values of some of these and not of
-    /// all. It can leave few of those facts: the others are looked up for these
-    /// alone, where a read of them together reads them for every entity.
+    /// Whether a comparison among `premises` can leave few of some of these and
+    /// says nothing of another. The other is then looked up for these alone,
+    /// where a read of them together reads it for every entity.
+    ///
+    /// A comparison with what is read only once these are cannot.
     fn is_filtered(&self, premises: &[Premise]) -> bool {
+        let own = self.values();
+        let after = self.after(premises);
         premises.iter().any(|premise| {
             let Premise::Assert(Proposition::Constraint(_)) = premise else {
                 return false;
             };
             let compared = variables(slice::from_ref(premise));
-            let is_compared = |(_, fact): &(usize, Fact<'_>)| {
-                (fact.query.terms.get(fact.name).and_then(Term::name))
-                    .is_some_and(|name| compared.contains(name))
-            };
-            let one = self.facts.iter().any(is_compared);
-            one && !self.facts.iter().all(is_compared)
+            let is_compared =
+                |name: &Option<&str>| name.is_some_and(|name| compared.contains(name));
+            let some = own.iter().any(is_compared) && !own.iter().all(is_compared);
+            some && !(compared.iter())
+                .any(|name| !own.contains(&Some(name)) && after.contains(name.as_str()))
         })
     }
 
-    /// Whether another of `premises` reads facts by a value of one of these, or
-    /// reads the entity they are of as a value.
+    /// Whether another of `premises` may have to be read before one of these and
+    /// after another: it reads facts by a value of one, or the entity they are
+    /// of as a value.
+    ///
+    /// Facts of an entity that is a value of these are looked up once these are
+    /// read, unless something else tells which of them there are.
     fn is_joined(&self, premises: &[Premise]) -> bool {
         let of = self.facts.first().and_then(|(_, fact)| fact.of.name());
         // Of an entity that is known each is a look-up.
         if of.is_none() {
             return false;
         }
-        let own: BTreeSet<String> = (self.facts.iter())
-            .flat_map(|(at, _)| variables(slice::from_ref(&premises[*at])))
-            .collect();
+        let own = self.own(premises);
         premises.iter().enumerate().any(|(at, premise)| {
-            let entity = match premise {
-                Premise::Assert(Proposition::Concept(query)) => {
-                    query.terms.get("this").and_then(Term::name)
-                }
-                Premise::Assert(Proposition::Attribute(query)) => query.of().name(),
-                Premise::Assert(Proposition::Constraint(_)) | Premise::Unless(_) => return false,
-                Premise::Assert(_) => None,
-            };
-            let entity = entity.filter(|name| Some(*name) == of);
+            if matches!(
+                premise,
+                Premise::Assert(Proposition::Constraint(_)) | Premise::Unless(_)
+            ) {
+                return false;
+            }
+            let entity = entity(premise).filter(|name| Some(*name) == of);
             self.facts.iter().all(|(own, _)| *own != at)
+                && !self.is_after(at, premises)
                 && (variables(slice::from_ref(premise)).iter())
                     .any(|name| own.contains(name) && Some(name.as_str()) != entity)
         })
+    }
+
+    /// The variables of these.
+    fn own(&self, premises: &[Premise]) -> BTreeSet<String> {
+        (self.facts.iter())
+            .flat_map(|(at, _)| variables(slice::from_ref(&premises[*at])))
+            .collect()
+    }
+
+    /// What each of these calls its value, where that is a variable.
+    fn values(&self) -> Vec<Option<&str>> {
+        let value = |(_, fact): &(usize, Fact<'a>)| fact.query.terms.get(fact.name);
+        (self.facts.iter())
+            .map(|fact| value(fact).and_then(Term::name))
+            .collect()
+    }
+
+    /// The variables that the premises read after these bind.
+    fn after(&self, premises: &[Premise]) -> BTreeSet<String> {
+        let after = (0..premises.len()).filter(|at| self.is_after(*at, premises));
+        let mut bound: BTreeSet<String> = after
+            .flat_map(|at| variables(slice::from_ref(&premises[at])))
+            .collect();
+        let own = self.own(premises);
+        bound.retain(|name| !own.contains(name));
+        bound
+    }
+
+    /// Whether the premise at `at` reads facts of an entity that is a value of
+    /// these, and nothing else in the body tells which: neither it nor a premise
+    /// it leads to, but through these, names anything.
+    fn is_after(&self, at: usize, premises: &[Premise]) -> bool {
+        let is_own = |at: usize| self.facts.iter().any(|(own, _)| *own == at);
+        if is_own(at) || !entity(&premises[at]).is_some_and(|it| self.values().contains(&Some(it)))
+        {
+            return false;
+        }
+        let own = self.own(premises);
+        let mut reached = BTreeSet::from([at]);
+        let mut next = vec![at];
+        while let Some(from) = next.pop() {
+            if names_something(&premises[from]) {
+                return false;
+            }
+            let shared = variables(slice::from_ref(&premises[from]));
+            for (to, premise) in premises.iter().enumerate() {
+                let leads = !is_own(to)
+                    && (variables(slice::from_ref(premise)).iter())
+                        .any(|name| shared.contains(name) && !own.contains(name));
+                if leads && reached.insert(to) {
+                    next.push(to);
+                }
+            }
+        }
+        true
+    }
+}
+
+/// What `premise` calls the entity whose facts it reads.
+fn entity(premise: &Premise) -> Option<&str> {
+    match premise {
+        Premise::Assert(Proposition::Concept(query)) => {
+            query.terms.get("this").and_then(Term::name)
+        }
+        Premise::Assert(Proposition::Attribute(query)) => query.of().name(),
+        _ => None,
+    }
+}
+
+/// Whether a constant in `premise` tells some of what it reads apart: all but a
+/// read of facts whose terms are variables, and a comparison of variables.
+fn names_something(premise: &Premise) -> bool {
+    match premise {
+        Premise::Assert(Proposition::Concept(query)) => {
+            query.terms.iter().any(|(_, term)| term.is_constant())
+        }
+        Premise::Assert(Proposition::Attribute(query)) => {
+            query.of().is_constant() || query.is().is_constant()
+        }
+        Premise::Assert(Proposition::Constraint(_)) => {
+            variables(slice::from_ref(premise)).len() < 2
+        }
+        _ => true,
     }
 }
 
@@ -490,8 +577,29 @@ mod tests {
         ];
         let compared = format!("{} (?1 dialog/> ?2)", texts.join(" "));
         assert_eq!(together(&rule(&compared)), Some(vec![both.clone()]));
-        for joined in [read("s/c", "?2", "_"), read("s/c", "?3", "?0")] {
-            assert_eq!(together(&rule(&format!("{two} {joined}"))), None);
+        // What is read of an entity these lead to is read after them, whatever
+        // it is compared with, but where something names it.
+        let within = format!(
+            "{} (?1 dialog/> ?3)",
+            [read("s/c", "?2", "(text ?3)")].join(" ")
+        );
+        for after in [read("s/c", "?2", "_"), within] {
+            let body = format!("{two} {after}");
+            let read = vec![both.clone(), vec!["s/c".into()]];
+            assert_eq!(together(&rule(&body)), Some(read), "{body}");
+        }
+        let named = [
+            read("s/c", "?2", "\"a\""),
+            format!("{} (?3 dialog/> \"a\")", read("s/c", "?2", "(text ?3)")),
+            [read("s/c", "?2", "?3"), read("s/d", "?3", "\"a\"")].join(" "),
+            read("s/c", "?3", "?0"),
+        ];
+        for joined in named {
+            assert_eq!(
+                together(&rule(&format!("{two} {joined}"))),
+                None,
+                "{joined}"
+            );
         }
         // A fact of many values is read by itself.
         let many = two.replace("claim-one {:the :s/b", "claim-many {:the :s/b");

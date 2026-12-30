@@ -10,7 +10,7 @@
 use std::future::{Future, poll_fn};
 use std::pin::{Pin, pin};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::task::{Context, Poll};
+use std::task::{Context, Poll, ready};
 
 use dialog_common::ConditionalSend;
 use futures_util::future::{Either, MaybeDone, maybe_done, select};
@@ -45,11 +45,28 @@ pub(super) enum Answered<'a, M> {
 pub(crate) struct Beside<'a, R = Rows<'a>> {
     rows: R,
     under_way: Option<Rows<'a>>,
+    /// Whether the rows wait for the read that set out.
+    after: bool,
 }
 
 impl<'a, R> Beside<'a, R> {
     pub(crate) fn new(rows: R, under_way: Option<Rows<'a>>) -> Self {
-        Self { rows, under_way }
+        Self {
+            rows,
+            under_way,
+            after: false,
+        }
+    }
+
+    /// The rows of a read that is the same as the one under way: that one is
+    /// driven to its first row, and then these are read, of blocks that are
+    /// held. Driven side by side, the two would ask for each block once each.
+    pub(crate) fn after(rows: R, under_way: Option<Rows<'a>>) -> Self {
+        Self {
+            rows,
+            under_way,
+            after: true,
+        }
     }
 }
 
@@ -60,6 +77,12 @@ where
     type Item = Row;
 
     fn poll_next(mut self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Option<Row>> {
+        if self.after
+            && let Some(read) = &mut self.under_way
+        {
+            ready!(read.as_mut().poll_next(context));
+            self.under_way = None;
+        }
         let next = self.rows.poll_next_unpin(context);
         if next.is_pending()
             && let Some(read) = &mut self.under_way
@@ -168,6 +191,20 @@ where
     match select(work, rows.next()).await {
         Either::Left((done, _)) => (done, Some(rows)),
         Either::Right((_, work)) => (work.await, None),
+    }
+}
+
+/// Whether `selection` has ended, as far as can be told without waiting, and
+/// the row taken to find out, which is to be read before the rest.
+pub(crate) async fn at_end<M>(selection: &mut Fuse<M>) -> (bool, Option<Row>)
+where
+    M: Selection + Unpin,
+{
+    let next = poll_fn(|context| Poll::Ready(selection.poll_next_unpin(context))).await;
+    match next {
+        Poll::Ready(None) => (true, None),
+        Poll::Ready(row) => (false, row),
+        Poll::Pending => (false, None),
     }
 }
 
@@ -402,6 +439,51 @@ mod tests {
             assert_eq!(done, Ok(()));
             assert_eq!(under_way.is_some(), waiting);
             assert_eq!(taken.load(Ordering::SeqCst), usize::from(!waiting));
+        }
+    }
+
+    /// A selection has ended where it says so at once. A row it gives instead
+    /// is handed back, and one that has to be waited for is left to it.
+    #[dialog_common::test]
+    async fn it_tells_the_end_of_a_selection_and_loses_no_row() {
+        for count in [0, 1, 3] {
+            let mut selection = rows(count, &Arc::default()).fuse();
+            let (ended, row) = at_end(&mut selection).await;
+            assert_eq!(ended, count == 0);
+            assert_eq!(usize::from(row.is_some()) + selection.count().await, count);
+        }
+        let (arrive, waited) = oneshot::channel::<()>();
+        let waiting = Box::pin(stream::once(async move {
+            let _ = waited.await;
+            Ok(Match::new())
+        }));
+        let mut selection = waiting.fuse();
+        assert!(matches!(at_end(&mut selection).await, (false, None)));
+        let _ = arrive.send(());
+        assert_eq!(selection.count().await, 1);
+    }
+
+    /// The rows of the same read wait for the one under way, and those of
+    /// another do not.
+    #[dialog_common::test]
+    async fn it_reads_after_the_same_read_that_is_under_way() {
+        for after in [false, true] {
+            let taken = Arc::new(AtomicUsize::new(0));
+            let (arrive, block) = oneshot::channel::<()>();
+            let under_way: Rows<'_> = Box::pin(stream::once(async move {
+                let _ = block.await;
+                Ok(Match::new())
+            }));
+            let rows: Rows<'_> = Box::pin(rows(2, &taken));
+            let mut read = match after {
+                true => Beside::after(rows, Some(under_way)),
+                false => Beside::new(rows, Some(under_way)),
+            };
+            let first = poll_fn(|context| Poll::Ready(read.poll_next_unpin(context))).await;
+            assert_eq!(first.is_pending(), after);
+            assert_eq!(taken.load(Ordering::SeqCst), usize::from(!after));
+            let _ = arrive.send(());
+            assert_eq!(read.count().await, 1 + usize::from(after));
         }
     }
 

@@ -1,5 +1,10 @@
 # What the engine cannot say of a rule about syntax yet
 
+This is the record of the work as it went. Since rules are stored as their
+definitions (#1630), a rule's entity is `deduce:1:…` where the text says `rule:…`,
+and `collection-partition` is no word an author can write: a pattern over a set
+or a map says it.
+
 ## Where it stands (2026-12-26)
 
 **The engine evaluates every rule about syntax.** `Eval::Engine` is the

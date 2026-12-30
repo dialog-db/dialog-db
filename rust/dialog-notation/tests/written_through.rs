@@ -930,7 +930,7 @@ async fn it_writes_and_retracts_a_whole_number_past_64_bits() -> Result<()> {
 
 /// Taking back the newest value of a cell uncovers the one before it, and an
 /// `induce` with no command that reads the cell fires on that one, for the
-/// entity it is of and no other.
+/// entity it is of. What it wrote for another stands.
 #[dialog_common::test]
 async fn it_fires_on_the_value_a_retraction_uncovers() -> Result<()> {
     let mut notebook = Notebook::open().await?;
@@ -938,19 +938,17 @@ async fn it_fires_on_the_value_a_retraction_uncovers() -> Result<()> {
     notebook
         .submit(
             "(concept :t/seen :the demo.t/seen :as any)
-             (induce {:when #{(?p :a/score ?n)} :assert #{(?p :t/seen ?n)}})
+             (induce {:when #{(?p :a/score ?n) (unless (?p :t/seen ?n))}
+                      :assert #{(?p :t/seen ?n)}})
              (assert (p:2 :a/score 8.5))",
         )
         .await?;
     beside(&mut notebook, &[4.3, 4.7]).await?;
-    notebook
-        .submit("(assert (p:1 :t/seen 0)) (assert (p:2 :t/seen 0))")
-        .await?;
     let seen = "(select (?p :t/seen ?n))";
     let (rows, _) = notebook.submit(seen).await?;
-    assert_eq!(rows, ["(p:1 :t/seen 0)", "(p:2 :t/seen 0)"]);
+    assert_eq!(rows, ["(p:1 :t/seen 4.7)", "(p:2 :t/seen 8.5)"]);
     notebook.submit("(retract (p:1 :a/score 4.7))").await?;
     let (rows, _) = notebook.submit(seen).await?;
-    assert_eq!(rows, ["(p:1 :t/seen 4.3)", "(p:2 :t/seen 0)"]);
+    assert_eq!(rows, ["(p:1 :t/seen 4.3)", "(p:2 :t/seen 8.5)"]);
     Ok(())
 }

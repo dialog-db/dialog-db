@@ -89,7 +89,7 @@ async fn fetched(s3: &S3Address, endless: bool, the: &str) -> Result<[(u64, usiz
     }
     counts(Json::Array(when))?.assert(&mut held);
     for thing in 0..THINGS {
-        let of: Entity = format!("doc:{thing}").parse()?;
+        let of: Entity = format!("b:{thing}").parse()?;
         let mut put = |the: &str, of: &Entity, is: Value| -> Result<()> {
             held.associate(the.parse()?, of.clone(), is, Cardinality::Many);
             Ok(())
@@ -130,7 +130,7 @@ async fn fetched(s3: &S3Address, endless: bool, the: &str) -> Result<[(u64, usiz
             let mut typed = Changes::new();
             typed.associate(
                 "n/typed".parse()?,
-                "doc:1".parse()?,
+                "b:1".parse()?,
                 Value::from(1u128),
                 Cardinality::Many,
             );

@@ -1955,7 +1955,7 @@ async fn it_draws_a_page_in_few_trips() -> Result<()> {
         (view/html (?l :part/c [:h3 ?n]) (?l :list/name ?n))
         (view/html (?l :part/d [:div ?a ?b]) (?l :part/a {:html ?a}) (?l :part/b {:html ?b}))
         (view/html (?l :list/view [:section ?c ?d]) (?l :part/c {:html ?c}) (?l :part/d {:html ?d}))";
-    for (views, below) in [(HEADED, 2), (several, 4), (VIEWS, 3)] {
+    for (views, below) in [(HEADED, 2), (several, 3), (VIEWS, 3)] {
         let origin = Origin::new().await?;
         let mut author = Program::open(&origin.branch, &origin.writer).await?;
         let knows = author.analyzer.clone();
