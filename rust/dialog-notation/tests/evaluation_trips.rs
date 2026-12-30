@@ -617,7 +617,7 @@ const WAITS: [(&str, [[u128; 3]; 2]); 10] = [
     ("every fact of one name", [[2, 3, 3], [5, 6, 6]]),
     ("every fact of 16 names", [[2, 3, 4], [5, 6, 7]]),
     ("a rule that reads a name", [[3, 4, 4], [6, 7, 7]]),
-    ("rule and effect", [[5, 6, 7], [7, 8, 9]]),
+    ("rule and effect", [[5, 6, 7], [8, 9, 9]]),
     ("a stored word and a name", [[3, 3, 7], [6, 6, 10]]),
 ];
 
@@ -713,9 +713,10 @@ async fn it_pulls_a_space_in_one_trip_however_many_claims_it_stores() -> Result<
 async fn it_waits_no_longer_for_names_looked_up_before() -> Result<()> {
     let _alone = simulation::counting().await;
     let mut dearer = dearer(Before::Names, documents()).await?;
-    // Told its name, this one waits for its rule and its claims at once.
-    // Looked up, the rule waits for the name, as it always did.
-    dearer.retain(|(_, name, more)| (*name, *more) != ("a rule that reads a name", 1));
+    // Told their names, these wait for their rule and their claims at once.
+    // Looked up, the rule waits for the name.
+    let of_rules = ["a rule that reads a name", "rule and effect"];
+    dearer.retain(|(_, name, more)| !of_rules.contains(name) || *more != 1);
     assert_eq!(dearer, []);
     Ok(())
 }
@@ -739,12 +740,12 @@ const RELATION_WAITS: [(&str, RelationWaits); 8] = [
     ),
     (
         "one relation written, one name read",
-        [[[4, 7], [7, 10]], [[2, 4], [2, 4]]],
+        [[[4, 7], [7, 10]], [[3, 4], [3, 4]]],
     ),
     ("a primitive rule", [[[8, 9], [10, 11]], [[6, 7], [5, 6]]]),
     (
         "a primitive rule and a name",
-        [[[8, 12], [11, 14]], [[6, 9], [5, 8]]],
+        [[[8, 12], [11, 14]], [[6, 9], [6, 8]]],
     ),
     (
         "a relation that no claim is of",
@@ -756,7 +757,8 @@ const RELATION_WAITS: [(&str, RelationWaits); 8] = [
 /// looked up beside what its evaluation reads first, so it waits no longer
 /// than it did when nothing was looked up for it (#1296), and one round trip
 /// more at most than where they are known. Evaluated again it waits for
-/// nothing.
+/// nothing, but where the first time ended before what it had asked for ahead
+/// was there: a rule and a name, over one layer.
 #[tokio::test(start_paused = true)]
 async fn it_waits_no_longer_for_the_claims_of_a_relation() -> Result<()> {
     let _alone = simulation::counting().await;
@@ -781,7 +783,7 @@ async fn it_waits_no_longer_for_the_claims_of_a_relation() -> Result<()> {
                 );
                 let sooner = ahead && layers == 1 && name.starts_with("a primitive rule");
                 let expected = match expected {
-                    0 => 0,
+                    0 => u128::from(sooner && name.ends_with("and a name")),
                     expected => expected - u128::from(sooner),
                 };
                 if stored.trips != expected || stored.trips > told.trips + 1 {
