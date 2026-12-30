@@ -652,8 +652,8 @@ fn decides(rule: &DeductiveRule, index: usize, query: &ConceptQuery) -> bool {
 fn rewrites(rule: &DeductiveRule, query: &ConceptQuery) -> bool {
     let node = ProgramAnalysis::node(&query.predicate);
     let own = (rule.conclusion().with().iter())
-        .any(|(_, field)| ProgramAnalysis::node(&ConceptDescriptor::of_attribute(field)) == node);
-    let Some((name, _)) = query.predicate.attribute_field().filter(|_| own) else {
+        .find(|(_, field)| ProgramAnalysis::node(&ConceptDescriptor::of_attribute(field)) == node);
+    let (Some((own, _)), Some((name, _))) = (own, query.predicate.attribute_field()) else {
         return false;
     };
     // What the rule was split from says what its head writes there: a
@@ -661,7 +661,8 @@ fn rewrites(rule: &DeductiveRule, query: &ConceptQuery) -> bool {
     // body to the first operand it stands for, and the body's others are
     // numbered anew, so one name in both need not be one variable.
     let origin = rule.origin();
-    let key = The::key_operand(name);
+    // The head and the read may name the relation's field each its own way.
+    let (own, key) = (The::key_operand(own), The::key_operand(name));
     let written = |operand: &str| {
         origin.and_then(|origin| match operand {
             "this" => Some(&origin.entity),
@@ -674,17 +675,17 @@ fn rewrites(rule: &DeductiveRule, query: &ConceptQuery) -> bool {
             .into_iter()
             .find(|operand| written(operand).and_then(Term::name) == Some(variable))
     };
-    let same = |operand: &str| match (query.terms.get(operand), written(operand)) {
+    let same = |operand: &str, concluded: &str| match (query.terms.get(operand), written(operand)) {
         (Some(Term::Constant(read)), Some(Term::Constant(head))) => read.same_number(head),
         (Some(read), head) => {
-            let head = head.map_or(Some(operand), |head| {
-                head.name().map(|name| called(name).unwrap_or(operand))
+            let head = head.map_or(Some(concluded), |head| {
+                head.name().map(|name| called(name).unwrap_or(concluded))
             });
             read.name().is_some() && read.name() == head
         }
         (None, head) => head.is_none(),
     };
-    same("this") && same(&key)
+    same("this", "this") && same(&key, &own)
 }
 
 /// Whether `rule` decides on the value `term` binds in its premise
