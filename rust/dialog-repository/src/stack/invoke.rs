@@ -539,7 +539,7 @@ async fn publish<Env: StackEnv>(
         transients.merge(take_dispatched(&mut changes));
         let transaction = transaction.assert(changes).dispatch(transients);
         let outcome = match Box::pin(transaction.commit().stage_to_publish(env)).await {
-            Ok(batch) => InvocationReport::publish(stack.clone(), batch, env).await,
+            Ok(batch) => Box::pin(InvocationReport::publish(stack.clone(), batch, env)).await,
             Err(error) => Err(error),
         };
         match outcome {

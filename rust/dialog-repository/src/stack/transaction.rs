@@ -429,7 +429,7 @@ impl StackBatchPublish {
         Env: Provider<Publish> + Provider<Resolve> + ConditionalSync,
     {
         let StackBatch { batch, stack } = self.batch;
-        InvocationReport::publish(stack, batch, env).await
+        Box::pin(InvocationReport::publish(stack, batch, env)).await
     }
 }
 

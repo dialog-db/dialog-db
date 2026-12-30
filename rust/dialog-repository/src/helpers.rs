@@ -20,6 +20,8 @@ use dialog_common::time::sleep;
 use dialog_common::{Blake3Hash, Buffer, ConditionalSend, ConditionalSync};
 use dialog_effects::archive::prelude::ArchiveScope;
 use dialog_effects::archive::{Get, Import};
+#[cfg(test)]
+use dialog_effects::storage::Directory;
 use dialog_search_tree::{NodeBody, PersistentNode};
 use parking_lot::Mutex;
 use std::collections::{HashMap, HashSet};
@@ -62,23 +64,58 @@ pub async fn test_repo<S: PeerSpace, M: Mode>(
 /// repositories with on a machine of its own.
 ///
 /// Native only: the filesystem provider is the native one. In the browser
-/// a peer is kept in IndexedDB and OPFS.
+/// a peer is kept in IndexedDB and OPFS, which
+/// [`durable_session_with_peer`] opens there.
 #[cfg(all(test, not(target_arch = "wasm32")))]
 pub async fn filesystem_session_with_peer(
     root: &Path,
 ) -> anyhow::Result<(Peer<NativeSpace, Session>, Peer<NativeSpace>)> {
+    kept_session_with_peer(Directory::At(root.to_string_lossy().into_owned())).await
+}
+
+/// A session on a fresh peer kept in the platform's durable storage, the peer,
+/// and what holds the storage: a directory of its own natively, and the
+/// browser's IndexedDB and OPFS there.
+#[cfg(all(test, not(target_arch = "wasm32")))]
+pub async fn durable_session_with_peer() -> anyhow::Result<(
+    tempfile::TempDir,
+    (Peer<NativeSpace, Session>, Peer<NativeSpace>),
+)> {
+    let root = tempfile::tempdir()?;
+    let opened = filesystem_session_with_peer(root.path()).await?;
+    Ok((root, opened))
+}
+
+/// A session on a fresh peer kept in the platform's durable storage, the peer,
+/// and what holds the storage: a directory of its own natively, and the
+/// browser's IndexedDB and OPFS there.
+#[cfg(all(test, target_arch = "wasm32"))]
+pub async fn durable_session_with_peer()
+-> anyhow::Result<((), (Peer<WebSpace, Session>, Peer<WebSpace>))> {
+    Ok(((), kept_session_with_peer(Directory::Temp).await?))
+}
+
+/// The space a peer is kept in where it is to last.
+#[cfg(all(test, not(target_arch = "wasm32")))]
+type DurableSpace = NativeSpace;
+#[cfg(all(test, target_arch = "wasm32"))]
+type DurableSpace = WebSpace;
+
+#[cfg(test)]
+async fn kept_session_with_peer(
+    base: Directory,
+) -> anyhow::Result<(Peer<DurableSpace, Session>, Peer<DurableSpace>)> {
     use dialog_capability::Subject;
-    use dialog_effects::storage::{Directory, Location};
+    use dialog_effects::storage::Location;
     use dialog_peer::helpers::{onboard, test_grant, test_state, test_system, unique_name};
     use dialog_storage::provider::storage::CredentialStore;
     use dialog_varsig::Principal as _;
 
-    let base = Directory::At(root.to_string_lossy().into_owned());
     let name = unique_name("peer");
-    let storage = Storage::<NativeSpace>::default().owned_by(test_system().await.did());
+    let storage = Storage::<DurableSpace>::default().owned_by(test_system().await.did());
     let credential = dialog_peer::OpenCredential::open(name.clone())
         .at(base.clone())
-        .perform(&CredentialStore::<NativeSpace>::default())
+        .perform(&CredentialStore::<DurableSpace>::default())
         .await?;
     let peer = Peer::new(credential.clone())
         .at(Location::new(base.clone(), name))
@@ -149,6 +186,8 @@ use dialog_storage::provider::storage::NativeSpace;
 use dialog_storage::provider::storage::Storage;
 #[cfg(test)]
 use dialog_storage::provider::storage::VolatileSpace;
+#[cfg(all(test, target_arch = "wasm32"))]
+use dialog_storage::provider::storage::WebSpace;
 #[cfg(test)]
 use dialog_storage::provider::{Space, Volatile};
 #[cfg(test)]

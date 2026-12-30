@@ -508,6 +508,10 @@ pub(crate) struct Bases {
     /// The claims pulls set aside, kept as `aside` is.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     claims: Vec<ClaimSetAside>,
+    /// A copy of what the line cell holds (see `line::Line`), for where that
+    /// is gone. An older release leaves it out of what it writes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    line: Option<Entity>,
 }
 
 /// What a head says it has seen of a writer who has not written that far, as
@@ -582,6 +586,19 @@ impl Bases {
     /// How far each writer is known to have written.
     pub(super) fn checked(&self) -> Context {
         self.checked.iter().copied().collect()
+    }
+
+    /// The bases of a branch without any, made to mint on `line`.
+    pub(crate) fn of_line(line: Entity) -> Self {
+        Self {
+            line: Some(line),
+            ..Self::default()
+        }
+    }
+
+    /// The copy of what the line cell holds.
+    pub(crate) fn line(&self) -> Option<&Entity> {
+        self.line.as_ref()
     }
 
     /// The records of dropped merges.

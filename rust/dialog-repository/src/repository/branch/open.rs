@@ -1,5 +1,6 @@
 use std::sync::{Arc, Mutex};
 
+use super::line::OwnLine;
 use super::shown::Shown;
 use crate::repository::archive::routes;
 use crate::repository::branch::induction::OwedCell;
@@ -58,7 +59,8 @@ impl OpenBranch {
         tracking.resolve().perform(env).await?;
 
         let bases = self.branch.bases();
-        bases.resolve().perform(env).await?;
+        let line = OwnLine::of(&self.branch, bases.clone());
+        line.resolve(env).await?;
 
         let induction = self.branch.induction();
         induction.resolve().perform(env).await?;
@@ -72,6 +74,7 @@ impl OpenBranch {
             revision,
             tracking,
             bases,
+            line,
             induction,
             node_cache: caches.nodes,
             spill_cache: caches.spills,

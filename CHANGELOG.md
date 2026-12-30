@@ -2451,6 +2451,51 @@ no reason for it to be true of fewer.
   under the same entity on every replica. It does not read the notation, so it
   makes no two of one.
 
+### A branch made again under the name of a deleted one loses no writes
+
+[#2433](https://github.com/dialog-db/dialog-db/pull/2433), for
+[#2402](https://github.com/dialog-db/dialog-db/issues/2402)
+
+A commit is known by its writer and a number, and the writer was worked out from
+the branch's name. A branch made again under the name of a deleted one counted
+on for the same writer, so two different commits were known by one name. Merged
+on the device, the second one's writes were dropped without an error. Pushed, the
+branch never synced again. Deleting a branch now leaves a random name for the
+writer of the next branch called that.
+
+What this changes for you:
+
+- A branch can be deleted and made again under its name, from any revision, and
+  its commits merge and sync as those of any other branch.
+- The `branch` of a revision made on such a branch is that random entity, and
+  not the one `branch_of` gives. A query that joins `dialog.revision/branch` with
+  the branch's own entity does not find those revisions.
+- A transaction or a pull through a `Branch` opened before the branch was deleted
+  and made again fails with `PublishError::VersionMismatch`, also where the new
+  branch begins at the head that `Branch` holds. Refresh it and try again.
+  `Branch::commit` does so itself.
+- Deleting a branch also takes away what its rules still owed the layers and the
+  record of its last syncs. A later branch of the same name used to start with
+  them.
+
+Why: a replica takes a commit it has seen for the same commit, so no name for one
+may be given out twice.
+
+#### Compatibility and migration
+
+- A branch that was never deleted keeps its writer, also after an upgrade from
+  0.5, and nothing is written for it. Nothing stored is rewritten.
+- A peer of 0.5 reads the revisions of a branch made again as those of one more
+  writer.
+- A branch that 0.5 deleted is told by the list of branches, which remembers that
+  it was there: made again by this release, it gets a new writer as well. Two
+  cases are left as they were in 0.5, and another name avoids both. A branch that
+  was only opened and written, and never made with the `create` command, was never
+  in that list. And 0.5 itself still counts on for the old writer when it makes
+  the branch again. The list's history is never cut, and moves with it into a new
+  layout. It is not synced: a device set up anew has none, and has a key of its
+  own, so it is another writer anyway.
+
 ### A page keeps what someone is typing when its host starts over
 
 [#2537](https://github.com/dialog-db/dialog-db/pull/2537), for tonk's `<tonk-display>` ([#2389](https://github.com/dialog-db/dialog-db/issues/2389)).

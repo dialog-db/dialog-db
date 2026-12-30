@@ -29,7 +29,7 @@ use dialog_effects::blob::Load as BlobLoad;
 use dialog_effects::blob::Read as BlobRead;
 use dialog_effects::memory::{Current, Publish, Resolve};
 use dialog_search_tree::nodes;
-use futures_util::future::try_join;
+use futures_util::future::{try_join, try_join3};
 #[cfg(feature = "helpers")]
 use futures_util::stream::{Empty, empty};
 use futures_util::{Stream, StreamExt as _, TryFutureExt as _, stream};
@@ -447,7 +447,18 @@ where
         // Beside the mint: which head it builds on is known, and what is said
         // of that one holds whether or not this commit lands.
         let owed = branch.owed();
-        let (minted, ()) = try_join(
+        // And beside it, whether the line it is minted on is still this
+        // name's. The head does not tell: a branch made again may begin at
+        // the very head a handle holds from before the delete.
+        let line = branch.own_line().entity();
+        let stands = async {
+            branch
+                .own_line()
+                .stands(line.as_ref(), env)
+                .await
+                .map_err(CommitError::from)
+        };
+        let (minted, (), stands) = try_join3(
             Mint {
                 view: View::at(Live::Branch(branch), base_revision.as_ref()),
                 changes,
@@ -468,8 +479,16 @@ where
             }),
             owed.settle(branch.induction_cell(), built_on.as_ref(), env)
                 .map_err(CommitError::from),
+            stands,
         )
         .await?;
+        if !stands {
+            return Err(PublishError::VersionMismatch {
+                expected: base_version,
+                current: Current::Unknown,
+            }
+            .into());
+        }
 
         let Minted {
             revision,
@@ -489,6 +508,7 @@ where
                 super::resolve_readable(&branch.revision, branch.shown(), env).await?;
                 let actual = branch.revision.edition().map(|edition| edition.version);
                 if actual != base_version {
+                    branch.own_line().resolve(env).await?;
                     return Err(PublishError::VersionMismatch {
                         expected: base_version,
                         current: Current::Unknown,

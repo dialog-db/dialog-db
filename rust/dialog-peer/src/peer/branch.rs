@@ -30,7 +30,9 @@ use dialog_effects::blob::{Import as BlobImport, Read as BlobRead};
 use dialog_effects::branch::{self as branch_fx, BranchError, BranchRecord};
 use dialog_effects::memory::{MemoryError, Publish, Resolve, Retract};
 use dialog_effects::method;
-use dialog_repository::registry::{SwitchError, active, forget, list, record, switch};
+use dialog_repository::registry::{
+    SwitchError, active, forget, list, once_deleted, record, switch,
+};
 use dialog_repository::schema::{Branch as BranchConcept, Replica};
 use dialog_repository::{
     Branch, LEGACY_EMPTY_ROOT, PublishError, REGISTRY, RemoteSite, RepositoryMemoryExt,
@@ -145,6 +147,23 @@ where
             });
         }
 
+        let registry = self.registry(&subject).await?;
+        let operator = self.build_authority(subject.clone());
+
+        // A branch of this name that an earlier release deleted left no line
+        // for this one to mint on (see `BranchReference::renew`), but the
+        // registry still tells that it was there.
+        let reference = Subject::from(subject.clone()).branch(name.as_str());
+        let head = reference.revision();
+        head.resolve().perform(self).await.map_err(failed)?;
+        if head.content().is_none()
+            && once_deleted(&registry, &operator, name.as_str(), self)
+                .await
+                .map_err(failed)?
+        {
+            reference.renew_unheaded(self).await.map_err(failed)?;
+        }
+
         // The branch itself goes first: its cell is the truth, and the
         // registry fact only describes it. A crash after the publish
         // leaves a branch that exists but does not list, which a repeated
@@ -215,8 +234,6 @@ where
         // registry, which writes under the machinery scope:
         // `dialog.branch/*` is reserved, and an application write of it
         // is refused.
-        let registry = self.registry(&subject).await?;
-        let operator = self.build_authority(subject);
         record(&registry, &operator, name.as_str(), self)
             .await
             .map_err(failed)?;
@@ -311,6 +328,11 @@ where
                 }
             }
             Some(head) if Some(&head) == expected.as_ref() => {
+                // The next branch of this name mints on a line of its own:
+                // on this one's it would give out versions that this one has
+                // used. Written first, so that no name is ever without a
+                // head while its line is used up.
+                reference.renew(self).await.map_err(failed)?;
                 // The retraction names the version just read, so a commit
                 // that lands between the check above and this point is
                 // refused by the store rather than destroyed.
@@ -326,17 +348,7 @@ where
             Some(_) => return Err(moved()),
         }
 
-        let tracking = reference.tracking();
-        tracking.resolve().perform(self).await.map_err(failed)?;
-        if tracking.content().is_some() {
-            tracking.retract().perform(self).await.map_err(failed)?;
-        }
-
-        let induction = reference.induction();
-        induction.resolve().perform(self).await.map_err(failed)?;
-        if induction.content().is_some() {
-            induction.retract().perform(self).await.map_err(failed)?;
-        }
+        reference.clear(self).await.map_err(failed)?;
 
         // And the fact goes last: the branch is gone before it stops
         // being listed, never the other way around.

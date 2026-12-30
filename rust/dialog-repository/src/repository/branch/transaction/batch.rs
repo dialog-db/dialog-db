@@ -47,6 +47,7 @@ use crate::repository::branch::commit::{Amended, Mint, Minted, Outcome};
 use crate::repository::branch::induction::{
     Alone, Asleep, Before, CellBeside, NameHead, Outstanding, OwedCell,
 };
+use crate::repository::branch::line::OwnLine;
 use crate::repository::branch::resolve_readable;
 use crate::repository::branch::session::{Composite, Erased, QueryEnv, leaves, shared_metadata};
 use crate::repository::branch::shown::Shown;
@@ -100,7 +101,7 @@ use dialog_query::rule::statement::operator_attr;
 use dialog_query::{AttributeQuery, Cardinality, DeductiveRule, Relation, Term};
 use dialog_search_tree::Cache;
 use dialog_search_tree::nodes;
-use futures_util::future::{Either, FusedFuture, OptionFuture, select, try_join3};
+use futures_util::future::{Either, FusedFuture, OptionFuture, select, try_join4};
 use futures_util::{FutureExt as _, StreamExt as _, TryFutureExt as _, stream};
 use std::collections::BTreeSet;
 use std::iter::once;
@@ -164,6 +165,9 @@ pub struct TransactionBatch {
     owing: Outstanding,
     /// The branch's bases cell, which keeps the records of dropped merges.
     bases: Cell<Bases>,
+    /// The line the branch mints on, and the entity of it the chain was
+    /// minted under.
+    line: (OwnLine, Option<Entity>),
     /// The staged links in chain order, for seeding the branch's
     /// verified-record memo once the head has actually advanced.
     chain: Vec<(Version, RevisionRecord)>,
@@ -818,6 +822,7 @@ impl BatchPublish {
             owed,
             mut owing,
             bases,
+            line: (line, minted_on),
             chain,
             context,
             replaced: _,
@@ -940,6 +945,7 @@ impl BatchPublish {
             resolve_readable(&cell, &shown, env).await?;
             let actual = cell.edition().map(|edition| edition.version);
             if actual != base_version {
+                line.resolve(env).await?;
                 return Err(PublishError::VersionMismatch {
                     expected: base_version,
                     current: Current::Unknown,
@@ -987,11 +993,24 @@ impl BatchPublish {
         // its blocks, and writes nothing here.
         let mark = induction.content();
         let standing = mark.map(|mark| mark.edition);
-        try_join3(
+        // A chain is refused where the name got another line meanwhile: what
+        // it was minted on may be used up. The head does not tell, since a
+        // branch made again may begin at the one this handle holds.
+        let stands = async {
+            match line.stands(minted_on.as_ref(), env).await? {
+                true => Ok(()),
+                false => Err(CommitError::from(PublishError::VersionMismatch {
+                    expected: base_version.clone(),
+                    current: Current::Unknown,
+                })),
+            }
+        };
+        try_join4(
             dropped.save::<_, CommitError>(&bases, env),
             owed.record(standing, &tip, owing, woke, env)
                 .map_err(CommitError::from),
             owed.note(Alone::installing(alone.installed.clone()), env),
+            stands,
         )
         .await?;
         let write = shown.wait(tip.clone(), Box::new(show));
@@ -1462,6 +1481,7 @@ impl TransactionCommit<&Branch> {
         // derived once here (memoized) so the batch's snapshot can carry
         // it for the links that follow.
         let authority = Identify.perform(env).await?;
+        let held = branch.own_line().entity();
         let (line, _) = branch.commit_identity(authority.profile(), &authority.did());
         let overlay = branch.overlay().clone();
 
@@ -1546,6 +1566,7 @@ impl TransactionCommit<&Branch> {
                 owed: branch.owed().clone(),
                 owing,
                 bases: branch.bases().clone(),
+                line: (branch.own_line().clone(), held.clone()),
                 chain: Vec::new(),
                 context: None,
                 replaced: Replaced::default(),
@@ -1594,6 +1615,7 @@ impl TransactionCommit<&Branch> {
                     owed: branch.owed().clone(),
                     owing,
                     bases: branch.bases().clone(),
+                    line: (branch.own_line().clone(), held.clone()),
                     chain: vec![(version, record)],
                     context,
                     replaced,
