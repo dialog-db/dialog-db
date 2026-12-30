@@ -1455,9 +1455,9 @@ fn both(this: &Pattern, other: &Pattern) -> Option<Pattern> {
                 }
             }
             differ.then(|| {
-                Pattern::List(super::ListPattern {
-                    tuple: this.is_tuple(),
-                    ..super::ListPattern::new(items)
+                Pattern::List(match this.is_tuple() {
+                    true => super::ListPattern::tuple(items),
+                    false => super::ListPattern::new(items),
                 })
             })
         }

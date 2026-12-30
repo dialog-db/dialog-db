@@ -64,6 +64,8 @@ use crate::phase::{self, apply, keyword, member, option};
 use crate::primitive::{self, LIST, QUASIQUOTE};
 use crate::syntax::{Syntax, tagged};
 
+#[cfg(feature = "repository")]
+use super::kept;
 use super::shape::spread::Gather;
 use super::shape::{self, Part, Shape, Shaped};
 
@@ -232,7 +234,12 @@ impl Body {
 /// `rule`, which a branch is to hold: what no replica reads back is refused
 /// where it is written, before the commit would.
 fn readable(rule: DeductiveRule) -> Result<DeductiveRule, Error> {
-    match DeductiveRule::decode(&rule.encode()) {
+    let bytes = rule.encode();
+    #[cfg(feature = "repository")]
+    if kept::was_read(&rule.this(), &bytes) {
+        return Ok(rule);
+    }
+    match DeductiveRule::decode(&bytes) {
         Ok(_) => Ok(rule),
         Err(error) => Err(Error::Refused(format!(
             "the value is nested too deep for a replica to read its rule back: conclude a part of \
