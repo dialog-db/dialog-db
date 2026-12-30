@@ -191,3 +191,7 @@ At d44e73aad against integration 966dd9d67. `2477/zz_ahead_tests.rs` goes to `ru
 `1831/full-{base,fix,b11}.txt.gz`: the same reads with all 120 seeds, on integration e269e27da, 9c d9c649ac9 and `wip/batch-11` d906884cc. Unzip and `python3 1831/split.py BEFORE AFTER`, which keeps the two budgets apart.
 
 `saves/`: saves and live queries of a cold replica; see its own README. Found the longer save of #2439.
+
+### For #2629
+
+`2629/`: the ranges a live query watches, before (1c8fb4927) and after (da8f67e63), in a crate of its own. `cargo run --release -- SEEDS STEPS` compares every answer over random additions and removals; `cargo run --release -- 0 200000` times both.
