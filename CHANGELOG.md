@@ -13232,7 +13232,8 @@ What this changes for you:
 - **Rust:** a number given to a concept's field is met by what the field reads:
   `4` of a field declared `natural:` finds a stored `4.3`, and `4.3` finds
   nothing. A number that a `float:` field does not hold is read as the float
-  nearest it: `9007199254740993` finds the one stored.
+  nearest it: `9007199254740993` finds the one stored. A decimal given with its
+  places goes by those under every type, as before.
 - **A member of a record** goes by the size of its type. Under a sized one,
   `natural8` say, `(?p :a/r {:n 4})` finds a record that holds a `4.3` now, as a
   variable in the member does. Under `integer` and `natural` it finds none, as
