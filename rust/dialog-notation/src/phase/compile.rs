@@ -1073,6 +1073,22 @@ fn reported(held: &Syntax) -> Option<Syntax> {
     }
 }
 
+/// The variables a `coalesce` of `given`, `{:source ?a :fallback ?b}`, reads
+/// as its source and its fallback, where both are variables.
+pub(crate) fn coalesced_of(given: &Syntax) -> Option<(&String, &String)> {
+    let Syntax::Map(entries) = given else {
+        return None;
+    };
+    let cell = |cell: &str| {
+        let mut parts = entries.iter();
+        match parts.find(|(key, _)| member(key) == Some(cell)) {
+            Some((_, Syntax::Variable(name))) => Some(name),
+            _ => None,
+        }
+    };
+    Some((cell("source")?, cell("fallback")?))
+}
+
 /// A formula, a constraint or a type as the engine reads one:
 /// `(?d boolean-not ?f)` is `(:boolean-not {:of ?d :is ?f})`.
 pub(crate) fn engine_premise(premise: &Premise) -> Result<Syntax, Error> {
@@ -1116,6 +1132,11 @@ pub(crate) fn engine_premise(premise: &Premise) -> Result<Syntax, Error> {
                     let cases = cases.into_iter().map(keyword).collect();
                     terms.insert("as".into(), Syntax::Reference("entity".into()));
                     terms.insert("cases".into(), Syntax::Tuple(cases));
+                }
+                if let Some((source, fallback)) = coalesced_of(left)
+                    && source == fallback
+                {
+                    return Err(Error::OwnFallback(tree.to_string(), source.clone()));
                 }
                 for (key, part) in entries {
                     match member(key) {
