@@ -18,6 +18,23 @@ impl FileSystem {
     }
 }
 
+impl FileSystemHandle {
+    /// Keep a block under the name of its content, which this handle is.
+    ///
+    /// A file that is there holds the same bytes, and is left, unless it is
+    /// damaged: a power cut can leave a file without its content, empty or
+    /// of its length and all zeros. So it is read and compared, and replaced
+    /// where it differs.
+    async fn keep_block(&self, content: &[u8]) -> Result<(), FileSystemError> {
+        if self.size().await? == Some(content.len() as u64)
+            && self.read_optional().await?.as_deref() == Some(content)
+        {
+            return Ok(());
+        }
+        self.write_atomic(content).await
+    }
+}
+
 impl From<FileSystemError> for ArchiveError {
     fn from(e: FileSystemError) -> Self {
         ArchiveError::Storage(e.to_string())
@@ -49,14 +66,7 @@ impl Provider<Put> for FileSystem {
         let key = digest.as_bytes().to_base58();
         let handle = self.archive()?.resolve(catalog)?.resolve(&key)?;
 
-        // Content-addressed storage is idempotent: if the blob already exists
-        // its bytes are identical, so there is nothing to rewrite.
-        if handle.exists().await {
-            return Ok(());
-        }
-
-        handle.write_atomic(content).await?;
-        Ok(())
+        Ok(handle.keep_block(content).await?)
     }
 }
 
@@ -80,13 +90,7 @@ impl Provider<Import> for FileSystem {
                 let key = buffer.blake3_hash().as_bytes().to_base58();
                 let handle = destination.resolve(&key)?;
 
-                // Content-addressed storage is idempotent: an existing blob has
-                // identical bytes, so there is nothing to rewrite.
-                if handle.exists().await {
-                    return Ok(());
-                }
-
-                handle.write_atomic(buffer.as_ref()).await?;
+                handle.keep_block(buffer.as_ref()).await?;
                 Ok(()) as Result<(), ArchiveError>
             }
         }))
@@ -366,6 +370,38 @@ mod tests {
             assert_eq!(content, Some(vec![i as u8; 64]));
         }
 
+        Ok(())
+    }
+
+    /// A file a power cut left without its content, empty or of zeros, does
+    /// not stand in the way of the block: a put and an import replace it.
+    #[dialog_common::test]
+    async fn it_replaces_a_block_whose_file_is_damaged() -> anyhow::Result<()> {
+        let name = unique_name("fs-it_replaces_a_block_whose_file_is_damaged");
+        let provider = FileSystem::open(&StorageLocation::new(Directory::Temp, name)).await?;
+        let subject = dialog_capability::Subject::from(unique_did().await);
+        let index = dialog_effects::archive::prelude::ArchiveScope::new(subject).index();
+        let block = Buffer::from(b"what the block holds".to_vec());
+        let digest = block.blake3_hash().clone();
+        let kept = provider.archive()?.resolve("index")?;
+        let kept = kept.resolve(&digest.as_bytes().to_base58())?;
+        for damage in [vec![], vec![0; block.as_ref().len()]] {
+            for import in [false, true] {
+                kept.write(&damage).await?;
+                match import {
+                    true => {
+                        index
+                            .clone()
+                            .import([block.clone()])
+                            .perform(&provider)
+                            .await?
+                    }
+                    false => index.clone().put(block.clone()).perform(&provider).await?,
+                }
+                let held = index.clone().get(digest.clone()).perform(&provider).await?;
+                assert_eq!(held.as_deref(), Some(block.as_ref()), "{damage:?} {import}");
+            }
+        }
         Ok(())
     }
 }
