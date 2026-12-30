@@ -282,14 +282,30 @@ async fn it_toggles_an_item_through_the_event_dialog_html_posts_for_its_row() ->
         .await?;
     notebook.frame(&mut page).await?;
     let ops = page.html.host_mut().take();
+    // What the box posts is said by its digest, the same after a `Set`.
+    let posts = ops.iter().find_map(|op| match op {
+        WireOp::Create {
+            node: HtmlNode::Element { events, .. },
+            ..
+        } => events.first()?.command.clone(),
+        _ => None,
+    });
+    assert!(posts.is_some(), "{ops:?}");
     let change = Binding {
         kind: "change".into(),
         binding: 0,
         reads: Vec::new(),
         posts: true,
+        command: posts.clone(),
         prevent_default: false,
         stop_propagation: false,
     };
+    // The row's outermost node alone says which row it is.
+    let whose = ops.iter().find_map(|op| match op {
+        WireOp::Create { id: 0, row, .. } => row.clone(),
+        _ => None,
+    });
+    assert!(whose.is_some(), "{ops:?}");
     assert_eq!(
         ops,
         [
@@ -302,6 +318,7 @@ async fn it_toggles_an_item_through_the_event_dialog_html_posts_for_its_row() ->
                     attributes: Vec::new(),
                     events: Vec::new(),
                 },
+                row: whose,
             },
             WireOp::Create {
                 id: 1,
@@ -314,6 +331,7 @@ async fn it_toggles_an_item_through_the_event_dialog_html_posts_for_its_row() ->
                     ],
                     events: vec![change],
                 },
+                row: None,
             },
             WireOp::Place {
                 id: 1,
@@ -323,6 +341,7 @@ async fn it_toggles_an_item_through_the_event_dialog_html_posts_for_its_row() ->
             WireOp::Create {
                 id: 2,
                 node: HtmlNode::Text("milk".into()),
+                row: None,
             },
             WireOp::Place {
                 id: 2,
@@ -375,6 +394,7 @@ async fn it_toggles_an_item_through_the_event_dialog_html_posts_for_its_row() ->
                     binding: 0,
                     reads: Vec::new(),
                     posts: true,
+                    command: posts,
                     prevent_default: false,
                     stop_propagation: false,
                 }],

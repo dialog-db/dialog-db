@@ -185,6 +185,18 @@ pub trait HtmlHost {
     type Node: Clone;
     /// Create a detached node.
     fn create(&mut self, value: HtmlNode) -> Result<Self::Node, HtmlError>;
+    /// [`create`](Self::create) of the outermost node of a row, which its
+    /// repeat's `chain` and its `key` tell from every other row under the
+    /// same one: for a host whose page outlives it, and has to know again
+    /// whose row it shows.
+    fn create_row(
+        &mut self,
+        value: HtmlNode,
+        _chain: &str,
+        _key: &RowKey,
+    ) -> Result<Self::Node, HtmlError> {
+        self.create(value)
+    }
     /// Change local content without replacing the node or its children.
     /// `value` lists the same attribute names as the node's `create`, a
     /// template's names being fixed: set each that has a value, remove
@@ -467,11 +479,13 @@ fn local(element: &Element, holes: &Holes, ids: &[u32]) -> Result<(HtmlNode, boo
                         _ => None,
                     })
                     .collect::<Result<_, _>>()?;
+                let posts = event.command.is_some() && there(&event.sends, holes);
                 Ok(Binding {
                     kind: event.kind.clone(),
                     binding: *id,
                     reads,
-                    posts: event.command.is_some() && there(&event.sends, holes),
+                    posts,
+                    command: posts.then(|| event::posts(event, holes)).flatten(),
                     prevent_default: event.prevent_default,
                     stop_propagation: event.stop_propagation,
                 })
@@ -699,7 +713,13 @@ impl<H: HtmlHost> HtmlMount<H> {
         if left {
             row.left.insert(at.clone());
         }
-        let node = self.host.create(drawn)?;
+        // The row's outermost element says whose row it is.
+        let step = path.last().filter(|_| at.is_empty());
+        let chain = step.and_then(|step| Some((self.places.chains().get(step.chain)?, &step.key)));
+        let node = match chain {
+            Some((chain, key)) => self.host.create_row(drawn, &chain.id, key)?,
+            None => self.host.create(drawn)?,
+        };
         row.bindings.insert(at.clone(), ids);
         for (index, child) in element.children.iter().enumerate() {
             if cut
