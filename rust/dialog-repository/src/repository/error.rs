@@ -840,9 +840,10 @@ pub enum CommitError {
     /// An inductive rule fired with the layer one of its head fields is
     /// written in (`in: ?layer`) bound to no entity: text naming a
     /// layer, a number, or nothing. A layer is an entity, so there is
-    /// no layer to write the field into. What a rule derives never fails
-    /// a commit: the firing is set aside and reported under
-    /// `dialog.rule/set-aside`, and this is the reason it gives.
+    /// no layer to write the field into. The firing is set aside and reported
+    /// under `dialog.rule/set-aside`, and this is the reason it gives, but one
+    /// that answers a command refuses the commit
+    /// ([`CommandUnanswered`](Self::CommandUnanswered)).
     #[error(
         "Rule {rule} writes {attribute} into the layer its body bound to {value}, which is no entity"
     )]
@@ -857,9 +858,10 @@ pub enum CommitError {
 
     /// An inductive rule fired with the key of a keyed head entry bound to
     /// a value of no text type: a key is the name half of the attribute
-    /// the entry is written under, and a number names none. What a rule
-    /// derives never fails a commit: the firing is set aside and reported
-    /// under `dialog.rule/set-aside`, and this is the reason it gives.
+    /// the entry is written under, and a number names none. The
+    /// firing is set aside and reported under `dialog.rule/set-aside`, and this
+    /// is the reason it gives, but one that answers a command refuses the
+    /// commit ([`CommandUnanswered`](Self::CommandUnanswered)).
     #[error("Rule {rule} writes an entry of {attribute} keyed by {value}, and a key is text")]
     HeadKeyNotText {
         /// The rule that fired.
@@ -868,6 +870,26 @@ pub enum CommitError {
         attribute: String,
         /// What the body bound the key to.
         value: String,
+    },
+
+    /// A rule that answers a command the commit sends cannot write what it
+    /// answers it with: a key its collection cannot hold, or a layer there
+    /// is none of, that the command gives or the rule writes out. Another rule
+    /// may take away for the same command what this one was to put elsewhere,
+    /// so nothing of the commit is written. Without a command, or for a key or
+    /// a layer that a stored fact gives, which may be a peer's, a rule that
+    /// cannot write is set aside instead, and reported under
+    /// `dialog.rule/set-aside`.
+    #[error("nothing of the command was written, as the rule {rule} cannot answer it: {reason}")]
+    CommandUnanswered {
+        /// The rule that fired.
+        rule: Entity,
+        /// Why it cannot write: [`Key`](Self::Key),
+        /// [`HeadKeyNotText`](Self::HeadKeyNotText),
+        /// [`HeadLayerNotEntity`](Self::HeadLayerNotEntity) or
+        /// [`UnboundLayer`](Self::UnboundLayer).
+        #[source]
+        reason: Box<CommitError>,
     },
 
     /// A [`Backup`](crate::Backup) restored on a branch other than the

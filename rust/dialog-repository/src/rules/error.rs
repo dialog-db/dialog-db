@@ -1539,8 +1539,7 @@ pub(crate) fn set_aside_cell(
         None => crate::MEMORY.to_string(),
     };
     if let (Some(layer), Some(held)) = (layer, held)
-        && !held.layers.contains(layer)
-        && !(held.creates && (is_session(layer) || is_channel(layer)))
+        && !held.lands(layer)
     {
         let holder = if held.creates {
             "this stack"
@@ -1606,6 +1605,13 @@ pub(crate) struct Held<'a> {
     /// The durable layers of `layers`. What a rule asserts into one is
     /// noted ([`Derived`]), since the commit may turn out to withdraw it.
     pub(crate) durable: &'a [Entity],
+}
+
+impl Held<'_> {
+    /// Whether a write named for `layer` lands in one, or creates it.
+    pub(crate) fn lands(&self, layer: &Entity) -> bool {
+        self.layers.contains(layer) || self.creates && (is_session(layer) || is_channel(layer))
+    }
 }
 
 /// An assertion a rule derived into a durable layer.

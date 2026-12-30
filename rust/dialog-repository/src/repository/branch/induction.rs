@@ -1035,9 +1035,11 @@ impl OwedCell {
         Env: Provider<Publish> + Provider<Resolve>,
     {
         let name = name || !owes.is_empty();
-        // Written unread it would be refused where another handle wrote it.
+        // Written unread it is refused where another handle wrote it. Where no
+        // rule ever ran nobody has, but for one that comes first now, and that
+        // save need not wait for a read that finds nothing.
         let unread = name && self.0.cell.read(|_| ()).is_none();
-        let readable = !unread || self.resolve(env).await?;
+        let readable = !unread || standing.is_none() || self.resolve(env).await?;
         let due = || self.naming(tip, |named| *named != owes).unwrap_or(name);
         while readable && due() {
             let held = self.0.cell.read(|owed| {
