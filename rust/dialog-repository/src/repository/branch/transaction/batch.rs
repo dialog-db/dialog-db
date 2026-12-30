@@ -77,7 +77,9 @@ use dialog_capability::{Capability, Did, Fork, Provider};
 use dialog_common::time::{Duration, sleep};
 use dialog_common::{ConditionalSync, Holds};
 use dialog_corpus::Instruction;
-use dialog_corpus::history::{CausalityCache, Context, ContextCache, RevisionRecord, Version};
+use dialog_corpus::history::{
+    CausalityCache, Context, ContextCache, RecordCache, RevisionRecord, Version,
+};
 use dialog_corpus::tree::CorpusNode;
 use dialog_corpus::tree::{Replaced, WriteScope};
 use dialog_corpus::{
@@ -170,7 +172,7 @@ pub struct TransactionBatch {
     /// What the chain tip replaced, for a link that amends it.
     replaced: Replaced,
     /// The branch's shared memos, seeded at publish.
-    records: Cache<Version, RevisionRecord>,
+    records: RecordCache,
     contexts: ContextCache,
     /// The transients rule heads emitted while inducing the staged
     /// links, across every round of every link. See
@@ -362,7 +364,7 @@ impl TransactionBatch {
         let caches = self.snapshot.caches();
         if let Some(record) = caches.records.get_cached(&version) {
             self.context = None;
-            self.chain.push((version, record));
+            self.chain.push((version, record.as_ref().clone()));
             self.commits.push(0);
         }
     }
@@ -1012,7 +1014,7 @@ impl BatchPublish {
         // keyed by version, and until the CAS settled, a competing
         // writer could have owned these editions.
         for (version, record) in chain {
-            records.insert(version, record);
+            records.insert(version, Arc::new(record));
         }
         if let Some(context) = context {
             contexts.insert(tip.version(), context);
@@ -1575,7 +1577,10 @@ impl TransactionCommit<&Branch> {
                 } = *minted;
                 let snapshot = Snapshot::staged(branch.subject(), revision.clone(), caches, line);
                 let version = revision.version();
-                snapshot.caches().records.insert(version, record.clone());
+                snapshot
+                    .caches()
+                    .records
+                    .insert(version, Arc::new(record.clone()));
                 if let Some(context) = &context {
                     snapshot.caches().contexts.insert(version, context.clone());
                 }
@@ -1752,7 +1757,7 @@ impl TransactionCommit<TransactionBatch> {
                 .snapshot
                 .caches()
                 .records
-                .insert(version, record.clone());
+                .insert(version, Arc::new(record.clone()));
             if let Some(context) = &context {
                 batch
                     .snapshot
@@ -2383,8 +2388,6 @@ where
     };
     // The rules the link writes, by the names they lead from and to.
     let mut own_rules: Option<RuleGraph> = None;
-    // The rules about syntax it writes that the line holds.
-    let mut standing: Vec<Entity> = Vec::new();
     // Every rule body the link writes is checked before its shares are
     // routed: one written into a layer as well as one into the primary.
     // A deductive rule is refused, too, where with the rules beneath it
@@ -2417,7 +2420,7 @@ where
             (typed, syntax)
         };
         if let Some(syntax) = syntax {
-            standing = syntax.await?;
+            syntax.await?;
         }
         if let Some(typed) = typed {
             // Where the look waits for a remote, what the commit reads
@@ -2597,10 +2600,6 @@ where
         env,
     ))
     .await?;
-    // One the line holds keeps the claim it has, and its age with it.
-    for rule in &standing {
-        changes.take_cell(&source_attr(), rule);
-    }
     // Beside everything the commit waits for from the first round to the
     // write: what is read ahead may hold what a read of the commit waits for,
     // so once begun it is run on, to its end and past the write. Dropped with a

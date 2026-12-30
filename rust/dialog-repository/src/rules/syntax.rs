@@ -301,8 +301,8 @@ impl SyntaxRules {
 
     /// Takes `written`, rules a commit is about to write, beside those of the
     /// branch, and reads what each leads on to. One the branch does not store
-    /// is the newest. One it stores keeps the place it has there: a document
-    /// that is applied again says nothing new. One of them that cannot be used
+    /// is the newest. One it stores keeps the place it has there: a rule
+    /// saved again says nothing new. One of them that cannot be used
     /// beside the older ones is set aside ([`set_aside`]), and the commit is
     /// refused.
     ///
@@ -593,7 +593,7 @@ impl SyntaxRules {
             let mut facts = Vec::with_capacity(rows.len());
             for row in rows {
                 match row.to_owned() {
-                    Ok(fact) => facts.push((fact, Standing::new(row.standing()))),
+                    Ok(fact) => facts.push((fact, Standing::new(row.first_standing()))),
                     Err(DialogCorpusError::CorruptEntry(reason)) => {
                         pass_over(row.key(), reason);
                     }
@@ -612,16 +612,15 @@ impl SyntaxRules {
 /// beside them ([`RuleError::ReadsGathered`]): a peer's is set aside,
 /// and the commit's own is refused where its author can act.
 ///
-/// Gives those of `written` that `at` holds already. A rule is as old as the
-/// claim that stores it, so the commit writes no claim of these: one written
-/// again would become the newest, and be set aside for a rule it was older
-/// than.
+/// A rule counts from the first write of its body that still stands, so one
+/// written again is no newer for it. Uninstalling one keeps its body, so one
+/// installed again counts from before that.
 pub(crate) async fn refuse_joint<Env>(
     at: Source,
     written: Vec<SyntaxRule>,
     withdrawn: BTreeSet<Entity>,
     env: &Env,
-) -> Result<Vec<Entity>, CommitError>
+) -> Result<(), CommitError>
 where
     Env: Provider<Get>
         + Provider<ArchiveLoad>
@@ -644,8 +643,6 @@ where
         .map(|(entity, reason)| (entity.clone(), reason.clone()));
     match refused {
         Some((rule, reason)) => Err(CommitError::InvalidRule { rule, reason }),
-        None => Ok((own.into_iter())
-            .filter(|entity| rules.installed.contains_key(entity))
-            .collect()),
+        None => Ok(()),
     }
 }

@@ -61,6 +61,137 @@ What this changes for you:
   third argument.
 
 Why: a form that was refused could be sent again only by typing it all again.
+### Breaking: a head that claims to have seen commits nobody made hides none
+
+[#2398](https://github.com/dialog-db/dialog-db/pull/2398), for [#1890](https://github.com/dialog-db/dialog-db/issues/1890).
+
+A head says how far it has seen each writer, and only the writer of the head
+signs that. A peer could say that it had seen commits Bob had yet to make. Whoever
+followed or merged that head took the claim over, counted Bob's next commits as
+seen, and left them out without an error. The next push took them from the remote,
+and Bob's own next pull took them from Bob.
+
+A pull that merges now believes such a claim as far as Bob's signed revision
+records go. It asks the tree of the head that makes the claim for the record of the
+last commit claimed, once for each writer it has not checked that far, and all of
+them beside what the merge reads.
+
+What this changes for you:
+
+- Commits that a peer claimed before they were made are read by every replica
+  that pulls them, also where a replica had already taken the claim over. The head
+  the merge mints no longer makes the claim.
+- `Branch::claims_set_aside()` lists what was not believed: the upstream pulled
+  from, the head and who signed it, the commit claimed, and the last one believed.
+  It is cleared by a pull that merges a head without the claim, or a push. A
+  warning is logged too.
+- A push is refused as `PushError::NonFastForward` where this branch's head only
+  claims to have seen the head at the remote, and does not hold its record.
+- A pull that merges a head which descends from a revision record of a later
+  format, or of a writer whose kind of key this release does not know, fails with
+  `DialogCorpusError::OtherRelease`. Following such a head goes on.
+- A pull that only follows an upstream checks nothing. It takes no round trip more,
+  and reads at most one path of blocks more, beside the others, where the context of
+  its own head is not in memory. The first merge after it checks what the followed
+  head claims.
+- Every replica that merges has to have this. One of an older release still
+  believes such a claim, and can still take the commits from the remote.
+- What this replica retracted stays retracted when the claim it saw the retracted
+  commit by is given up, in that merge and in every later one.
+- What a head holds of a commit whose record is missing, or not signed by its
+  writer, is merged all the same: nobody else may have it. The merge only believes
+  less of what the head has seen.
+- Commits that a peer made up in Bob's name go once Bob's own reach the replica that
+  took them in. Where Bob built on them before anybody noticed, a later sync can be
+  refused as two replicas writing with one key. It was before this too.
+- Not covered: a head that carries a copy of a record Bob published, and leaves
+  out what that commit wrote. Telling that needs a digest of the commit in the
+  record.
+
+Compatibility and migration: nothing stored or synced is rewritten, and a commit
+signs nothing new. Each replica keeps beside its sync bases how far each writer was
+checked, about 56 bytes a writer, and the claims set aside. An older release leaves
+both out of what it writes, and the next pull that merges asks again. Only a head
+that gave a claim up says so in what it has seen: one entry for each writer it gave
+up, until it has seen that writer so far, under an origin nobody writes by
+(`Context::give_up`). An older release passes that on like any writer, and goes by it
+no more than it did before.
+
+Why: a commit that was reported as written and pushed must not go away because of
+what somebody else says.
+
+### A read that goes on to a second remote is not told by another read's miss at the first
+
+[#2398](https://github.com/dialog-db/dialog-db/pull/2398).
+
+Reads of one block that run at the same time share one request. They shared it also
+where they asked different remotes, so a read that had gone on to its second remote
+could be handed the answer of another read's first one, "not here", as its own last
+word.
+
+What this changes for you:
+
+- A read or a pull over several remotes no longer fails now and then with `Block not
+  found` for a block that one of them holds.
+- `dialog_network::hydrate` shares a request by `Hydration`, the remote and its
+  subject beside the hash.
+
+Why: whether a block is there is a question about one remote.
+
+### Breaking: a revision record can gain fields, and this release still reads it
+
+[#2398](https://github.com/dialog-db/dialog-db/pull/2398), for [#1890](https://github.com/dialog-db/dialog-db/issues/1890).
+
+Every commit signs a record of itself. A reader left out a field it did not know
+and then found the signature wrong, so a later release could not have added one
+without shutting this release out. A reader now checks the signature over every
+field it read.
+
+What this changes for you:
+
+- A record signed with a field this release does not know is read for what this
+  release knows, and written back byte for byte. A changed, added or removed field
+  is `InvalidSignature`.
+- A record of a later `format` is refused as `DialogCorpusError::OtherRelease`,
+  also where its signature holds. So a later release raises the format for what a
+  reader has to know, and adds a field for what it may pass over.
+- `RevisionRecord` has a public field `rest` with the unknown fields. Code that
+  builds one field by field sets it to an empty map, or uses
+  `RevisionRecord::create`.
+- `TreeHistory::with_record_cache` takes a `RecordCache`, which holds each record in
+  an `Arc`.
+
+Compatibility and migration: today's records are the same bytes, and older
+releases read them. A field added by a later release is read from this release on.
+
+Why: what a record should say about its commit, such as a digest of what it wrote,
+can then be added without breaking the replicas that run this release.
+### A filter most of a list passes reads the list as without the filter
+
+[#2495](https://github.com/dialog-db/dialog-db/pull/2495), for [#2265](https://github.com/dialog-db/dialog-db/issues/2265).
+
+A comparison with a constant on one field of a concept, such as `(?price <
+4000)`, was always read by the range of the field's values. The rows then come
+in the order of the values, so the concept's other fields were looked up for
+one batch of rows after another, each a round trip. Where the range leaves
+many rows, the fields are now read side by side, and the comparison filters
+them.
+
+What this changes for you:
+
+- On a replica that holds nothing yet, 16,000 of 20,000 things that pass such a
+  filter take 5 round trips where they took 42 (0.5.1 took 5).
+- Such a filter may ask for more blocks than before, in fewer round trips: 316
+  requests for 221 in one case, with blocks fetched ahead.
+- A filter that few things pass is still read by its range.
+- Two separate reads with such a filter are read as before.
+- Which answers a query gives does not change. Rows may come in another order.
+
+Why: 0.5.1 read every such list whole, and one with a loose filter opened
+much slower than there.
+
+Compatibility and migration: nothing stored changes, and no API does. A replica
+of either release reads what the other stores.
 
 ### Two revisions of a layer that each claim the other no longer stop a sync
 
@@ -290,6 +421,45 @@ it once it was replaced. Nothing was lost, and the next try went through.
 
 Compatibility and migration: nothing stored changes. 0.5.1 still fails such a
 read.
+### Breaking: one fact of several relations under `unless` leaves out what holds all of them
+
+[#1615](https://github.com/dialog-db/dialog-db/pull/1615), for [#1516](https://github.com/dialog-db/dialog-db/issues/1516).
+
+`(unless (?t :m/a 5 :m/c 3))` is one fact, and leaves out a `?t` that holds
+both. It was read as two, `(unless (?t :m/a 5)) (unless (?t :m/c 3))`, which
+leaves out a `?t` that holds either.
+
+What this changes for you:
+
+- A select, a rule, a concept and an `induce` with such an `unless`
+  answer more: what holds one of its relations and not all is kept. For the
+  former answer write an `unless` for each.
+- `:in …` and `:deduced false` on such a fact are refused, `Error::Modified`,
+  as each says something of one relation. The error says to conclude the fact
+  in a rule of its own and to read that under `unless`.
+- In the `unless` of a select, each relation of such a fact is asked for by
+  itself, all at once. A named concept of several required fields is read so
+  there too: it answers what it did, in as many round trips or fewer. In a
+  rule both are read as a concept under `unless` was.
+- From 16 subjects on a select reads such a fact in more than one way at a
+  time, and the first to end answers: up to 128 rows of each relation for each
+  subject beside looking the subjects up, and, where the storage is waited for,
+  the relations joined as before.
+- A relation of one value written twice in it with two values is refused,
+  `Error::Refused`, as it could never leave anything out.
+- `(?def :syntax ?form)` answers such an `unless` of a stored rule as the one
+  fact it is, and a pattern there finds it, whatever the order of its relations.
+  The primitive form is `(unless #{fact fact})`.
+
+Why: a fact means the same wherever it is written, and outside `unless` its
+relations are all to hold.
+
+Compatibility: an `unless` of one relation, and several of them, keep their
+stored form and their identity. A rule of this spelling gets another identity
+when it is written again. No release takes the spelling, but a branch written by
+a pre-release may hold such a rule: it goes on answering as two `unless` until
+it is retracted, so retract it before writing it again.
+
 ### Breaking: a keyed list of a record's member is the same whatever list stands beside it
 
 [#2458](https://github.com/dialog-db/dialog-db/pull/2458), for [#2276](https://github.com/dialog-db/dialog-db/issues/2276).
@@ -362,6 +532,26 @@ What this changes for you:
 
 Why: what a sync uploads should follow what changed, not how large the space is.
 
+### The first save into a shared layer takes a round trip less on some spaces
+
+[#2474](https://github.com/dialog-db/dialog-db/pull/2474), for [#2416](https://github.com/dialog-db/dialog-db/issues/2416).
+
+A commit writes the facts it derives itself after the application's, in the same
+batch. For those it looked up what its own version had recorded already, in the
+stored tree too, which cannot hold anything of a new version. On half of the
+spaces measured that was a round trip of its own. It now looks in the batch
+alone.
+
+What this changes for you:
+
+- The first save after opening a space of 2,000 notes over a shared layer took 5
+  or 6 trips, by how the space's keys fell, and takes 5. The first after a pull
+  took 1 or 2, and takes 1.
+- `Stamp` has a new variant, `Continue`, for further writes of a batch that opened
+  under a version of its own. `Stamp::Amend` is as it was.
+
+Why: no everyday step should take more round trips than in 0.5.1.
+
 ### A command invoked again after another one is the one that holds
 
 [#2382](https://github.com/dialog-db/dialog-db/pull/2382), for [#1278](https://github.com/dialog-db/dialog-db/issues/1278).
@@ -391,45 +581,6 @@ Nothing stored or synced changes its form.
 
 Why: a repeat was told by its form alone, whatever came between, so the
 answer was the one before last with nothing said.
-
-### Breaking: one fact of several relations under `unless` leaves out what holds all of them
-
-[#1615](https://github.com/dialog-db/dialog-db/pull/1615), for [#1516](https://github.com/dialog-db/dialog-db/issues/1516).
-
-`(unless (?t :m/a 5 :m/c 3))` is one fact, and leaves out a `?t` that holds
-both. It was read as two, `(unless (?t :m/a 5)) (unless (?t :m/c 3))`, which
-leaves out a `?t` that holds either.
-
-What this changes for you:
-
-- A select, a rule, a concept and an `induce` with such an `unless`
-  answer more: what holds one of its relations and not all is kept. For the
-  former answer write an `unless` for each.
-- `:in …` and `:deduced false` on such a fact are refused, `Error::Modified`,
-  as each says something of one relation. The error says to conclude the fact
-  in a rule of its own and to read that under `unless`.
-- In the `unless` of a select, each relation of such a fact is asked for by
-  itself, all at once. A named concept of several required fields is read so
-  there too: it answers what it did, in as many round trips or fewer. In a
-  rule both are read as a concept under `unless` was.
-- From 16 subjects on a select reads such a fact in more than one way at a
-  time, and the first to end answers: up to 128 rows of each relation for each
-  subject beside looking the subjects up, and, where the storage is waited for,
-  the relations joined as before.
-- A relation of one value written twice in it with two values is refused,
-  `Error::Refused`, as it could never leave anything out.
-- `(?def :syntax ?form)` answers such an `unless` of a stored rule as the one
-  fact it is, and a pattern there finds it, whatever the order of its relations.
-  The primitive form is `(unless #{fact fact})`.
-
-Why: a fact means the same wherever it is written, and outside `unless` its
-relations are all to hold.
-
-Compatibility: an `unless` of one relation, and several of them, keep their
-stored form and their identity. A rule of this spelling gets another identity
-when it is written again. No release takes the spelling, but a branch written by
-a pre-release may hold such a rule: it goes on answering as two `unless` until
-it is retracted, so retract it before writing it again.
 
 ### Breaking: a list says `(option ?x)` of a last part that may be missing, and ends before it
 
@@ -1783,6 +1934,43 @@ variable is no part of it.
   stored one. What an unreleased build of 0.6 stored answers as it did until its
   text is applied again.
 
+### A macro saved again stands whole beside a retraction it did not see
+
+[#2406](https://github.com/dialog-db/dialog-db/pull/2406), for
+[#2165](https://github.com/dialog-db/dialog-db/issues/2165).
+
+A program that saves a rule about syntax through the Rust API writes it each
+time, and now writes it whole, as it writes every other rule. It used to leave
+out the body when it held the rule already, so where another device had retracted
+all of the rule meanwhile, as older releases do, the two came together as a rule
+with no body, which answers nothing.
+
+What this changes for you:
+
+- A macro saved again from Rust on one device while another uninstalls it, or
+  retracts all of its facts, stands on both after they sync, and expands. A text
+  applied again unchanged saves nothing
+  ([#2368](https://github.com/dialog-db/dialog-db/pull/2368)), so there the
+  retraction holds.
+- A macro counts from the first write of its body that still stands, so saving
+  it again makes it no newer than it was. Uninstalling a macro keeps its body,
+  so one installed again after that counts from before it was uninstalled.
+- Saving a stored macro again from Rust writes one more fact than it did.
+
+Why: a retraction takes out only what it saw. What the save adds has to be
+enough for the rule to stand on.
+
+#### Compatibility and migration
+
+- Nothing is rewritten, and an older build of 0.6 reads the macros this one
+  saves. It counts the age of a macro from its last save, and this one from the
+  first. So of two macros that cannot stand together, one of them saved more than
+  once, the two builds may set aside different ones until both are upgraded.
+- An older build that saves a macro again still leaves out its body, so what it
+  saves can still lose it to a retraction elsewhere until it is upgraded.
+- A macro that already lost its body gives nothing until a program that has it
+  saves it again.
+
 ### A row that is a quoted form is answered alike by every program
 
 [#2268](https://github.com/dialog-db/dialog-db/pull/2268), for [#2226](https://github.com/dialog-db/dialog-db/issues/2226).
@@ -1908,6 +2096,38 @@ What this changes for you:
   a quoted form, `'(count ?t)`, stays the form that is written.
 
 Why: a fold that nothing works out was shown as its own text.
+
+### One rule text is one stored rule, whatever the program knows
+
+[#2406](https://github.com/dialog-db/dialog-db/pull/2406), for
+[#2415](https://github.com/dialog-db/dialog-db/issues/2415).
+
+A rule that places what another rule builds, `{:got ?v}` of a `?v` that is a
+list, was stored in one form by a program that knew the other rule and in another
+by a program that did not. So the same text, submitted again by a program started
+again or on another device, left two rules, and to uninstall one left the answer
+of the other. Both programs now store it as the ordinary rule it is.
+
+What this changes for you:
+
+- A rule with no list, set or count of its own is stored the same whichever rules
+  the program has seen. So is one that holds one, or a page, and reads a form
+  after a backtick that another rule builds.
+- Any other rule that holds a list, a set or a count is stored as before.
+- `(rule (deduce (_ :list/read {:got ?v})) …)`, a rule that concludes of no
+  entity and builds no list, set, count or page of its own, is refused by every
+  program. One that knew the rule it reads took it.
+
+Why: a rule's identity follows from its text and the concepts in scope, so that
+one rule is one everywhere.
+
+#### Compatibility and migration
+
+- No release has stored the other form. One that an unreleased build stored goes
+  on answering beside the new one: uninstall it by its own `rule:…` name.
+- A page stored by an unreleased build that hands on another rule's markup,
+  `{:html ?h}`, or reads a form after a backtick, is answered whole on other
+  devices and not drawn, until its text is submitted again.
 
 ### A count on a page counts what a list beside it finds no value for
 
@@ -5816,9 +6036,8 @@ What this changes for you:
   `DialogCorpusError::OtherRelease` when it has a key or a field this release
   does not know, or its context is malformed and a revision record it rests on
   is another release's.
-- A revision record of a later format, or with a field this release does not
-  know, that does not verify is `DialogCorpusError::OtherRelease`. It was
-  `InvalidSignature` or `InvalidValue`. A commit on a head with such a record
+- A revision record of a later format is `DialogCorpusError::OtherRelease`. It
+  was `InvalidSignature` or `InvalidValue`. A commit on a head with such a record
   lands without skip links, as with any record that cannot be read.
 - A branch of the same replica is never set aside. A pull from one, and a push
   to one, goes by the records there are, as the branch itself does.
@@ -10576,6 +10795,7 @@ What this changes for you:
   query runs, so a rule, its identity and the order it is written in stay out of
   it. Only what is stored is compared: a join with a relation that a rule
   derives begins as before. So does one with a relation whose rule reads itself.
+  So does the body of an effect, which a save waits for.
 
 Why: each thing looked up on a device that holds nothing is fetched over the
 network.

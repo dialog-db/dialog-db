@@ -16,14 +16,14 @@ use dialog_capability::{Provider, Subject};
 use dialog_common::Blake3Hash as NodeHash;
 use dialog_common::{ConditionalSend, ConditionalSync, Holds};
 use dialog_corpus::history::{
-    Context, ContextCache, Held, History, Origin, RevisionRecord, TreeHistory, Version, Watermark,
-    context_of, region_entry, region_in, region_writes,
+    Context, ContextCache, Held, History, Origin, RecordCache, RevisionRecord, TreeHistory,
+    Version, Watermark, context_of, region_entry, region_in, region_writes,
 };
 use dialog_corpus::merge::history_scope;
 use dialog_corpus::{Datum, DialogCorpusError, Key, State, context_entry, context_key};
 use dialog_effects::archive::Load as ArchiveLoad;
 use dialog_effects::blob::Load as BlobLoad;
-use dialog_search_tree::{Cache, Change, Prefetch, Wanted};
+use dialog_search_tree::{Change, Prefetch, Wanted};
 use futures_util::future::join;
 use futures_util::{StreamExt as _, pin_mut};
 use tracing::warn;
@@ -279,7 +279,7 @@ pub(crate) async fn head_observes<S>(
     head: &Revision,
     version: &Version,
     contexts: &ContextCache,
-    records: &Cache<Version, RevisionRecord>,
+    records: &RecordCache,
     subject: &Subject,
     store: &S,
 ) -> Result<Option<bool>, DialogCorpusError>
