@@ -98,15 +98,23 @@ export function mount(root, fire) {
   // so it never makes a later Set clobber typing.
   const answering = new Map();
 
+  // What a control held when an event of it, or of what it stands in, was
+  // sent, until the host says what the control holds. The event may be
+  // answered and still not be known to have done anything: the request
+  // failed, or the host stopped before it kept what it did.
+  const unseen = new Map();
+
   /** What a control holds now, as an answering Set compares it. */
   function held(element) {
     return { value: element.value, checked: element.checked };
   }
 
   function forget(element, entry) {
-    const left = (answering.get(element) || []).filter((each) => each !== entry);
+    const sent = answering.get(element) || [];
+    const left = sent.filter((each) => each !== entry);
     if (left.length > 0) answering.set(element, left);
     else answering.delete(element);
+    return left.length < sent.length;
   }
 
   function bind(id, element, events) {
@@ -130,7 +138,12 @@ export function mount(root, fire) {
         // The page's `fire` gives back what settles once the event's
         // answer was applied; one that gives back nothing is answered at
         // once, by the ops that follow in this turn or none.
-        const done = () => forget(element, entry);
+        const done = () => {
+          // Told anew since, it is what the host says by now.
+          if (!forget(element, entry)) return;
+          unseen.set(target, entry.had);
+          unseen.set(element, entry.sent);
+        };
         Promise.resolve(answered).then(done, done);
       };
       element.addEventListener(binding.kind, listener);
@@ -226,34 +239,48 @@ export function mount(root, fire) {
       for (const node of [...staged.childNodes]) root.insertBefore(node, null);
     }
     answering.clear();
+    unseen.clear();
     staged = null;
   }
 
   /**
    * An event of the stream before that wasn't answered never will be: the
-   * host refuses it. Where the page is kept, its control is given what the one
-   * just `drawn` for it holds, so no tick or text looks saved that is not. What
-   * was typed after the event is the person's, and stays.
+   * host refuses it. One that was answered may have come to nothing. Where the
+   * page is kept, the control of each is given what the one just `drawn` for
+   * it holds, so no tick or text looks saved that is not. What was typed after
+   * the event is the person's, and stays.
    */
   function refuse(drawn) {
-    for (const [element, entries] of answering) {
-      for (const { sent, target, had } of entries) {
-        for (const [control, then] of [[element, sent], [target, had]]) {
-          const now = held(control);
-          const fresh = drawn.get(control);
-          if (!fresh || then.value !== now.value || then.checked !== now.checked) continue;
-          if (control.tagName === "SELECT") {
-            [...control.options].forEach((option, at) => {
-              const is = fresh.options[at];
-              if (is) option.selected = is.selected;
-            });
-          } else if (control.tagName === "INPUT" || control.tagName === "TEXTAREA") {
-            control.value = fresh.value;
-            if (control.tagName === "INPUT") control.checked = fresh.checked;
-          }
+    const entries = [...answering.values()].flat();
+    const fired = [...answering].flatMap(([element, sent]) => sent.map((each) => [element, each.sent]));
+    const within = entries.map(({ target, had }) => [target, had]);
+    for (const [control, then] of [...unseen, ...within, ...fired]) {
+      const now = held(control);
+      if (then.value !== now.value || then.checked !== now.checked) continue;
+      for (const [each, fresh] of group(control, drawn)) {
+        if (each.tagName === "SELECT") {
+          [...each.options].forEach((option, at) => {
+            const is = fresh.options[at];
+            if (is) option.selected = is.selected;
+          });
+        } else if (each.tagName === "INPUT" || each.tagName === "TEXTAREA") {
+          each.value = fresh.value;
+          if (each.tagName === "INPUT") each.checked = fresh.checked;
         }
       }
     }
+  }
+
+  /**
+   * `control` with the one `drawn` for it, and of a radio each of its group: a
+   * choice of one took back another's.
+   */
+  function group(control, drawn) {
+    const alike = (each) => each === control || (
+      control.type === "radio" && control.name !== "" && each.type === "radio" &&
+      each.name === control.name && each.form === control.form
+    );
+    return [...drawn].filter(([each]) => alike(each));
   }
 
   /** What the host says `node` is, apart from the numbers of its events. */
@@ -294,6 +321,7 @@ export function mount(root, fire) {
       throw new Error(`node ${id} is not in the namespace its Set says`);
     }
     attributes(held, node.Element.attributes);
+    unseen.delete(held);
     bind(id, held, node.Element.events);
   }
 
@@ -318,6 +346,7 @@ export function mount(root, fire) {
     if (node) node.remove();
     for (const gone of dropped) {
       if (listeners.has(gone)) bind(gone, nodes.get(gone), []);
+      unseen.delete(nodes.get(gone));
       nodes.delete(gone);
       told.delete(gone);
       listeners.delete(gone);
@@ -344,6 +373,7 @@ export function mount(root, fire) {
         told = new Map();
         listeners = new Map();
         answering.clear();
+        unseen.clear();
         staged = null;
       }
       throw error;
@@ -403,6 +433,12 @@ export function connect(root, transport, said) {
   function take(since) {
     // Ops that start the stream again put the page back; others only where
     // they follow what it applied. Older or other ops are never applied.
+    if (since.from === 0 && since.nonce === nonce && after > 0) {
+      // The stream it is at, told whole: every event of the one before that
+      // waited is refused with it. What is applied already stays, and with it
+      // what someone did since.
+      since = { ...since, from: after, ops: since.ops.slice(after) };
+    }
     if (since.from === 0) {
       nonce = since.nonce;
       after = 0;

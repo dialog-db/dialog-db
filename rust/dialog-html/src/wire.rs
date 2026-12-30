@@ -16,18 +16,18 @@
 //! - **`Begin { version }`**: forget every node, and empty the mount
 //!   root. An applier may keep what stands there where the ops that
 //!   follow draw exactly that, of the same rows and with events that post
-//!   the same, giving each node its new `id` and events. A control whose event was not answered by then is
-//!   given what the stream draws it with, unless somebody typed after it:
-//!   an event of the stream before is refused.
+//!   the same, giving each node its new `id` and events. A control whose
+//!   event isn't known to have done anything by then is given what the
+//!   stream draws it with, unless somebody typed after it: an event of the
+//!   stream before is refused.
 //! - **`Create { id, node, row }`**: make a detached node under `id`. `row`,
 //!   on the outermost node of each row, says which row under the one above it
 //!   this is, alike in every stream of one view: two rows may be drawn the
 //!   same, and nothing somebody typed for one may be kept for another. It
 //!   means nothing else, and an applier that keeps nothing over a `Begin`
-//!   ignores it. A text
-//!   node's text is set as text; an element is made by its tag, in the
-//!   SVG namespace where its `namespace` is `Svg` (`createElementNS`) and
-//!   as a page's own element otherwise, each
+//!   ignores it. A text node's text is set as text; an element is made by
+//!   its tag, in the SVG namespace where its `namespace` is `Svg`
+//!   (`createElementNS`) and as a page's own element otherwise, each
 //!   attribute with a value set with `setAttribute`, never written as
 //!   markup, one with none (`null`) left out, and each of its `events`
 //!   attached as below.
