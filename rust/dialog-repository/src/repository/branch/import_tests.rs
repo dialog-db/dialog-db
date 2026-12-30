@@ -118,6 +118,16 @@ fn inducing(to: &str, from: &str) -> Result<InductiveRule> {
     }))?)
 }
 
+/// [`inducing`], ended by what it writes: a commit that brings its facts with it
+/// takes it.
+fn inducing_once(to: &str, from: &str) -> Result<InductiveRule> {
+    Ok(serde_json::from_value(json!({
+        "assert!": { "with": { "text": { "the": to, "as": "text:" } } },
+        "when": [read(from, "text")],
+        "unless": [read(to, "text")]
+    }))?)
+}
+
 fn fact(the: &str, of: &str, is: Value) -> Result<Fact> {
     Ok(Fact {
         the: the.parse()?,
@@ -292,7 +302,10 @@ async fn round_trip<S: PeerSpace>(
 ) -> Result<()> {
     let (space, copy) = spaces(session, peer).await?;
     let deduced = deducing("doc/label", "doc/title")?;
-    let effect = inducing("doc/copied", "doc/title")?;
+    let effect = match goes {
+        Goes::Alone => inducing("doc/copied", "doc/title")?,
+        _ => inducing_once("doc/copied", "doc/title")?,
+    };
     let command: Entity = "concept:ping".parse()?;
     let photo = Value::Bytes((0..1_000).map(|at| (at % 251) as u8).collect());
     let titled = AttributeDescriptor::new(
@@ -478,6 +491,35 @@ async fn it_writes_nothing_of_a_file_whose_record_is_refused() -> Result<()> {
     );
     copy.refresh(&session).await?;
     assert_eq!(copy.revision(), None);
+    Ok(())
+}
+
+/// An effect that nothing ends goes in by itself, where it does not run. Staged
+/// with the facts it matches it is refused, as a commit that installs it over
+/// them is, and nothing of the file is written.
+#[dialog_common::test]
+async fn it_refuses_a_staged_effect_that_does_not_end() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    let (_, copy) = spaces(&session, &peer).await?;
+    let mut facts = stored(inducing("doc/copied", "doc/title")?);
+    facts.push(fact("doc/title", "doc:1", text("One"))?);
+    let rows = || stream::iter(facts.clone().into_iter().map(Ok::<_, DialogCorpusError>));
+    let read = copy.import(rows()).read().await?;
+    assert!(read.left_out().is_empty(), "{:?}", read.left_out());
+    let staged = copy.transaction().import(read);
+    let refused = staged.commit().publish().perform(&session).await;
+    assert!(
+        matches!(refused, Err(CommitError::EffectHolds { .. })),
+        "{refused:?}"
+    );
+    copy.refresh(&session).await?;
+    assert_eq!(copy.revision(), None);
+
+    let imported = copy.import(rows()).perform(&session).await?;
+    assert!(imported.left_out.is_empty(), "{:?}", imported.left_out);
+    copy.refresh(&session).await?;
+    assert_eq!(texts(&copy, &session, "doc/title").await?.len(), 1);
+    assert!(texts(&copy, &session, "doc/copied").await?.is_empty());
     Ok(())
 }
 

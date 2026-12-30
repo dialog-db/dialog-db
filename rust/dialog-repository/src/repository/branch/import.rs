@@ -380,7 +380,10 @@ impl<I: Importer + Unpin + ConditionalSend> Import<'_, I> {
     ///
     /// A staged import is a write like any other: its commit runs the effects,
     /// those of the file among them, over what it writes, where
-    /// [`perform`](Self::perform) takes the file as it stands and runs none.
+    /// [`perform`](Self::perform) takes the file as it stands and runs none. An
+    /// effect that would go on matching a fact of the file is refused there
+    /// ([`CommitError::EffectHolds`]), though the space the file came from took
+    /// it before it held the fact.
     /// Each value goes in beside what the branch holds and takes the place of
     /// none, so only on an empty branch is it sure to leave what a commit of
     /// the text the file was made from would.
