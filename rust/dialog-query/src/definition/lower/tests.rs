@@ -757,7 +757,9 @@ async fn it_divides_as_floats_and_by_no_zero() -> anyhow::Result<()> {
 
 /// A whole float past 64 bits is a rule's constant, as written and as read
 /// back, though a whole number so large is none that a stored rule holds. One
-/// that no float is stays refused.
+/// that no float is stands as a decimal of its digits, as the notation gives
+/// the engine one: it was refused here, so a rule holding one was saved by a
+/// text and was no rule once read back.
 #[dialog_common::test]
 fn it_lowers_a_whole_float_past_64_bits() {
     let writing = |large: Value| {
@@ -776,13 +778,16 @@ fn it_lowers_a_whole_float_past_64_bits() {
         let back = Definition::read(&stored).expect("a definition");
         assert_eq!(rule(&written).this(), rule(&back).this(), "{large}");
     }
-    let refused = writing(Value::UnsignedInt(u128::from(u64::MAX) + 2)).lower();
+    // One that no float is goes to the engine by its digits.
+    let past = Value::UnsignedInt(u128::from(u64::MAX) + 2);
+    let written = writing(past.clone());
+    let back = Definition::read(&written.write().expect("a form")).expect("a definition");
+    assert_eq!(rule(&written).this(), rule(&back).this());
+    let lowered = rule(&written);
+    let concluded = lowered.writes().expect("a head").assert[0].value();
     assert!(
-        matches!(
-            refused,
-            Err(LowerError::Rule(TypeError::UnencodableConstant { .. }))
-        ),
-        "{refused:?}"
+        matches!(concluded, EngineTerm::Constant(value) if value.same_number(&past)),
+        "{concluded:?}"
     );
 }
 

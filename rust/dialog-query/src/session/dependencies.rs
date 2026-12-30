@@ -278,10 +278,11 @@ pub enum QuarantineReason {
         /// aside over: which rule tests what, and how.
         tested: Option<Tested>,
     },
-    /// The rule concludes or reads a relation on a cycle of rules that
-    /// the cycle concludes or reads under two types. A cycle's rules are
-    /// evaluated together, one table a relation, so a relation on a
-    /// cycle takes one type. The rules are taken in the order they were
+    /// The rule concludes a relation on a cycle of rules that the cycle
+    /// concludes under two types. A cycle's rules are evaluated together,
+    /// one table a relation, so a relation on a cycle takes one type. A
+    /// premise that reads it under another gives it none: it takes the
+    /// values of the table its type reads. The rules are taken in the order they were
     /// installed ([`Installed`]), those of one install in the order of
     /// their identities, and each that gives such a relation a second type
     /// beside those kept before it is set aside: a rule that answered is
@@ -290,10 +291,7 @@ pub enum QuarantineReason {
     /// rules sets aside the same ones, whatever order they arrived in.
     ///
     /// The limit counts every rule concluding into the cycle's relation,
-    /// one reading nothing on the cycle included: the fixpoint's join
-    /// binds a member table's rows without checking their type, so a row
-    /// of another type would reach a read of this one unconverted. Issue
-    /// #1200 (type-check the recursive fixpoint's join) lifts it.
+    /// one reading nothing on the cycle included. Issue #1200 is to lift it.
     TypedRecursion {
         /// The relation the cycle types twice.
         relation: Entity,
@@ -501,33 +499,6 @@ fn rule_edges(rule: &DeductiveRule) -> Vec<Edge> {
         .collect()
 }
 
-/// The concepts the edges of `rule` lead to ([`rule_edges`]) that a premise
-/// reads under a type, each with the type.
-fn typed_reads(rule: &DeductiveRule) -> Vec<(Entity, Type)> {
-    let mut reads = Vec::new();
-    let mut read = |target: &ConceptDescriptor| {
-        if let Some(kind) = read_type(target) {
-            reads.push((ProgramAnalysis::node(target), kind));
-        }
-    };
-    for premise in rule.analysis().premises() {
-        let query = match premise {
-            Premise::Assert(Proposition::Concept(query))
-            | Premise::Unless(Negation(Proposition::Concept(query))) => {
-                read(&query.predicate);
-                continue;
-            }
-            Premise::Assert(Proposition::Attribute(query))
-            | Premise::Unless(Negation(Proposition::Attribute(query))) => query,
-            Premise::Assert(Proposition::OptionalAttribute(query)) => query.query(),
-            _ => continue,
-        };
-        let edges = attribute_edges(query, Polarity::Positive);
-        edges.iter().flatten().for_each(|(target, ..)| read(target));
-    }
-    reads
-}
-
 /// The edges of an attribute premise, read under `polarity`: one to its
 /// relation's attribute concept where it names a relation, which the
 /// read gathers derived candidates of as that concept does, and one to
@@ -652,8 +623,8 @@ fn decides(rule: &DeductiveRule, index: usize, query: &ConceptQuery) -> bool {
 fn rewrites(rule: &DeductiveRule, query: &ConceptQuery) -> bool {
     let node = ProgramAnalysis::node(&query.predicate);
     let own = (rule.conclusion().with().iter())
-        .any(|(_, field)| ProgramAnalysis::node(&ConceptDescriptor::of_attribute(field)) == node);
-    let Some((name, _)) = query.predicate.attribute_field().filter(|_| own) else {
+        .find(|(_, field)| ProgramAnalysis::node(&ConceptDescriptor::of_attribute(field)) == node);
+    let (Some((own, _)), Some((name, _))) = (own, query.predicate.attribute_field()) else {
         return false;
     };
     // What the rule was split from says what its head writes there: a
@@ -661,7 +632,8 @@ fn rewrites(rule: &DeductiveRule, query: &ConceptQuery) -> bool {
     // body to the first operand it stands for, and the body's others are
     // numbered anew, so one name in both need not be one variable.
     let origin = rule.origin();
-    let key = The::key_operand(name);
+    // The head and the read may name the relation's field each its own way.
+    let (own, key) = (The::key_operand(own), The::key_operand(name));
     let written = |operand: &str| {
         origin.and_then(|origin| match operand {
             "this" => Some(&origin.entity),
@@ -674,17 +646,17 @@ fn rewrites(rule: &DeductiveRule, query: &ConceptQuery) -> bool {
             .into_iter()
             .find(|operand| written(operand).and_then(Term::name) == Some(variable))
     };
-    let same = |operand: &str| match (query.terms.get(operand), written(operand)) {
+    let same = |operand: &str, concluded: &str| match (query.terms.get(operand), written(operand)) {
         (Some(Term::Constant(read)), Some(Term::Constant(head))) => read.same_number(head),
         (Some(read), head) => {
-            let head = head.map_or(Some(operand), |head| {
-                head.name().map(|name| called(name).unwrap_or(operand))
+            let head = head.map_or(Some(concluded), |head| {
+                head.name().map(|name| called(name).unwrap_or(concluded))
             });
             read.name().is_some() && read.name() == head
         }
         (None, head) => head.is_none(),
     };
-    same("this") && same(&key)
+    same("this", "this") && same(&key, &own)
 }
 
 /// Whether `rule` decides on the value `term` binds in its premise
@@ -1272,12 +1244,10 @@ struct RuleEdges<'a> {
     /// or the keyed collection whose entry `concept` is.
     bundle: Entity,
     edges: Vec<(Node, Polarity)>,
-    /// The rule itself, where the edges are one rule's: what it
-    /// concludes and reads under a type is read from it where its node
-    /// is on a cycle ([`Graph::typed_recursion`]).
+    /// The rule itself, where the edges are one rule's: the type it
+    /// concludes under is read from it where its node is on a cycle
+    /// ([`Graph::typed_recursion`]).
     source: Option<&'a DeductiveRule>,
-    /// What [`read_types`](RuleEdges::read_types) answers, once asked.
-    read_under: OnceCell<Vec<(Node, Type)>>,
 }
 
 impl RuleEdges<'_> {
@@ -1300,24 +1270,6 @@ impl RuleEdges<'_> {
         self.source
             .and_then(concluded_type)
             .filter(|_| self.rule().is_some())
-    }
-
-    /// Each relation the rule reads under a type, with the type. A read
-    /// whose edge is left out of the graph is none here.
-    fn read_types(&self) -> &[(Node, Type)] {
-        self.read_under.get_or_init(|| {
-            let Some(source) = self.source else {
-                return Vec::new();
-            };
-            typed_reads(source)
-                .into_iter()
-                .filter_map(|(target, kind)| {
-                    let node = Node::Concept(target);
-                    let drawn = self.edges.iter().any(|(read, _)| *read == node);
-                    drawn.then_some((node, kind))
-                })
-                .collect()
-        })
     }
 }
 
@@ -1571,7 +1523,6 @@ impl Entries {
             .map(|(whole, (entries, any))| RuleEdges {
                 of_installed: false,
                 identity: OnceCell::new(),
-                read_under: OnceCell::new(),
                 installed: Installed::Builtin,
                 held: &[],
                 concept: Node::Concept(whole.clone()),
@@ -1850,14 +1801,11 @@ impl Graph {
                 let index = self.index_of.get(node).copied();
                 index.filter(|index| self.component[*index] == component)
             };
-            let typed = rule.read_types().iter();
             let added = Added {
                 concludes,
                 under: rule.concluded_type(),
                 reads: rule.edges.iter().filter_map(|(to, _)| near(to)).collect(),
-                typed: typed
-                    .filter_map(|(to, kind)| Some((near(to)?, *kind)))
-                    .collect(),
+                typed: Vec::new(),
             };
             match place(rule, rules, &first) {
                 Some(place) => taken.entry(place).or_default().push(added),
@@ -1986,10 +1934,10 @@ impl Graph {
     }
 
     /// Each type a relation on a cycle is given, by the place of its node:
-    /// by each rule concluding it under one, and
-    /// by each premise reading it under one in a rule, or a concept's
-    /// selecting read, on the same cycle. A rule `set_aside` names is left
-    /// out.
+    /// by each rule concluding it under one, and by a concept's selecting
+    /// read on the same cycle. A premise reading it under a type gives it
+    /// none: the cycle holds each value as it was concluded, and the premise
+    /// takes those its type reads. A rule `set_aside` names is left out.
     fn given_on_cycles(
         &self,
         rules: &[RuleEdges<'_>],
@@ -2013,15 +1961,8 @@ impl Graph {
             if !cyclic(at) || set_aside(rule) {
                 continue;
             }
-            let component = self.component[at];
             if let Some(kind) = rule.concluded_type() {
                 given.entry(at).or_default().push(kind);
-            }
-            for (node, kind) in rule.read_types() {
-                let to = self.index_of.get(node).copied();
-                if let Some(to) = to.filter(|to| self.component[*to] == component) {
-                    given.entry(to).or_default().push(*kind);
-                }
             }
         }
         for (from, target, kind) in selecting_typed {
@@ -2484,7 +2425,6 @@ impl<'a> Edges<'a> {
                     rules.push(RuleEdges {
                         of_installed: position >= implicit,
                         identity: OnceCell::new(),
-                        read_under: OnceCell::new(),
                         installed,
                         held,
                         concept: node,
@@ -2529,7 +2469,6 @@ impl<'a> Edges<'a> {
                     rules.push(RuleEdges {
                         of_installed: position >= implicit,
                         identity: OnceCell::new(),
-                        read_under: OnceCell::new(),
                         installed,
                         held,
                         concept: node.clone(),
@@ -5162,8 +5101,8 @@ mod tests {
 
     /// Program (a): `x/v` an integer from `x/n` (I1) and from `y/w` (I2),
     /// `y/w` from `x/v` as an integer (R), `x/v` as text from `x/s` (T),
-    /// `y/w` from `x/v` as text (R2). Its cycle types `x/v` twice: in
-    /// whatever order the rules are registered, those that give the
+    /// `y/w` from `x/v` as text (R2). Its cycle concludes `x/v` under two
+    /// types: in whatever order the rules are registered, those that give the
     /// relation a second type beside the ones registered before are set
     /// aside, each as `TypedRecursion` naming `x/v` and its two types, and
     /// every other rule is kept. Without R2 and T it is one type, and
@@ -5187,15 +5126,15 @@ mod tests {
         };
         for (order, last) in [
             // The cycle is of integers before a rule of text comes.
-            (vec![&i1, &i2, &r, &t, &r2], vec![&t, &r2]),
-            (vec![&i2, &r, &r2, &i1, &t], vec![&r2, &t]),
+            (vec![&i1, &i2, &r, &t, &r2], vec![&t]),
+            (vec![&i2, &r, &r2, &i1, &t], vec![&t]),
             // R closes the cycle over both T and I2, and I1 is no more
             // than I2: without R they type no cycle.
             (vec![&t, &i1, &i2, &r], vec![&r]),
-            // The cycle R2 and I2 would close has both types; without R2
-            // it is R's, of integers, and then T is one too many.
-            (vec![&i2, &r2, &r, &i1, &t], vec![&r2, &t]),
-            // T, then the cycle: R2 closes none, and R is the first to.
+            // R2 closes a cycle that concludes integers alone: that it reads
+            // texts gives the relation no second type, and T does.
+            (vec![&i2, &r2, &r, &i1, &t], vec![&t]),
+            // T, then the cycle: I2 closes it, through R2 and through R.
             (vec![&r2, &t, &r, &i1, &i2], vec![&i2]),
         ] {
             let quarantined = set_aside(&order);
@@ -5222,11 +5161,14 @@ mod tests {
         let words = copy("z/b", None, "x/v", Some("text:"));
         assert!(set_aside(&[&i1, &t, &numbers, &words]).is_empty());
 
-        // An integer and a float on one cycle are two types.
+        // What a premise reads gives the relation no type.
         let float = copy("y/w", None, "x/v", Some("float:"));
-        let quarantined = set_aside(&[&i2, &r, &float]);
+        assert!(set_aside(&[&i2, &r, &r2, &float]).is_empty());
+        // An integer and a float on one cycle are two types.
+        let floats = copy("x/v", Some("float:"), "x/f", Some("float:"));
+        let quarantined = set_aside(&[&i2, &r, &floats]);
         let found: Vec<Entity> = quarantined.iter().map(|q| q.rule.clone()).collect();
-        assert_eq!(found, vec![float.this()]);
+        assert_eq!(found, vec![floats.this()]);
         assert!(
             quarantined.iter().any(|q| matches!(
                 &q.reason,

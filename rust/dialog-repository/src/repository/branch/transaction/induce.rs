@@ -979,6 +979,7 @@ where
             // a seed cannot express).
             let mut assert_rows: Vec<Fact> = Vec::new();
             let mut retract_attrs: BTreeSet<Relation> = BTreeSet::new();
+            let mut retract_rows: Vec<&Fact> = Vec::new();
             let mut replace_attrs: BTreeSet<Relation> = BTreeSet::new();
             for instruction in &stimulus.rows {
                 match instruction {
@@ -994,6 +995,7 @@ where
                     }
                     Instruction::Retract(a) => {
                         retract_attrs.insert(a.the.clone());
+                        retract_rows.push(a);
                     }
                 }
             }
@@ -1459,7 +1461,8 @@ where
                 // Delta restriction: bind stimulus rows into the premises
                 // they match and evaluate with those bindings fixed, so
                 // cost follows the delta's join fan-out rather than
-                // relation size. The full-body fallback covers what a
+                // relation size. What a retraction uncovers is read at the
+                // entity it is of. The full-body fallback covers what a
                 // seed cannot express: enabling by removal (`unless` over
                 // a retracted or superseded fact), premises that changed
                 // derivedly through the deductive closure, and a touched
@@ -1588,7 +1591,24 @@ where
                         .await
                     }
                     (false, None) => {
-                        fire_seeded(&rule, transient_head, &assert_rows, &view, &mut emits).await
+                        match fire_seeded(&rule, transient_head, &assert_rows, &view, &mut emits)
+                            .await
+                        {
+                            Ok(()) => {
+                                // Boxed, so a commit that takes no fact back
+                                // does not carry it.
+                                let retracted = (&retract_rows[..], &assert_rows[..]);
+                                Box::pin(fire_uncovered(
+                                    &rule,
+                                    transient_head,
+                                    retracted,
+                                    &view,
+                                    &mut emits,
+                                ))
+                                .await
+                            }
+                            failed => failed,
+                        }
                     }
                     // A guard alone woke it, and is seen to below.
                     (false, Some(_)) if !wakes => Ok(()),
@@ -3704,6 +3724,75 @@ async fn fire_seeded<'a>(
     Ok(())
 }
 
+/// Fire `rule`, an effect with no trigger, for what the facts `retracted`
+/// uncovered: a premise that reads the one value of a cell reads the next one
+/// once the newest is taken back, and that one is as new to the rule as a row
+/// asserted. Each such premise is read at the entity of the fact, whatever
+/// value stands there now, and at no other. A cell one of the rows `asserted`
+/// is of was seeded by it.
+async fn fire_uncovered(
+    rule: &InductiveRule,
+    transient_head: bool,
+    (retracted, asserted): (&[&Fact], &[Fact]),
+    view: &QueryEnv<'_>,
+    emits: &mut Emits<'_>,
+) -> Result<(), CommitError> {
+    if retracted.is_empty() {
+        return Ok(());
+    }
+    let mut matches: Vec<Match> = Vec::new();
+    for (at, premise) in rule.analysis().premises.iter().enumerate() {
+        let Premise::Assert(Proposition::Concept(query)) = premise else {
+            continue;
+        };
+        let uncovers = |row: &Fact| {
+            query.predicate.with().iter().any(|(_, field)| {
+                field.cardinality() == dialog_query::Cardinality::One
+                    && Reach::of(field.descriptor().the()).covers(&row.the)
+            })
+        };
+        let entities: BTreeSet<&Entity> = retracted
+            .iter()
+            .filter(|row| uncovers(row))
+            .filter(|row| {
+                !asserted
+                    .iter()
+                    .any(|it| it.of == row.of && it.the == row.the)
+            })
+            .map(|row| &row.of)
+            .collect();
+        if entities.is_empty() {
+            continue;
+        }
+        let named = subject_named(rule, at);
+        let (query, premises) = match &named {
+            Some((premises, query)) => (query, Some(premises.as_slice())),
+            None => (query, None),
+        };
+        for of in entities {
+            let seeded = || {
+                let (mut matched, mut scope) = (Match::new(), Environment::new());
+                let this = (query.terms.get("this"), Value::Entity(of.clone()));
+                bind_seed(&mut matched, &mut scope, this.0, this.1).then_some((matched, scope))
+            };
+            match evaluate_seeded(rule, premises, seeded, view).await {
+                Ok(found) => matches.extend(found),
+                Err(failed) => {
+                    let what = format!("its firing for a fact of {of} taken back");
+                    emits.aside.push(match failed {
+                        Seeded::Evaluation(error) => evaluation(rule, &what, error)?,
+                        Seeded::Planning(error) => planning(rule, &what, error),
+                    });
+                }
+            }
+        }
+    }
+    if matches.is_empty() {
+        return Ok(());
+    }
+    emit_matches(rule, transient_head, matches, view, emits).await
+}
+
 /// How [`seeded_matches`] binds a premise's rows.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Seeding {
@@ -3819,10 +3908,7 @@ async fn seeded_matches<'a>(
 }
 
 /// Evaluates `rule` with `rows` bound into `query` (see [`seed`]); no
-/// matches when the rows do not bind it. `premises` are the rule's with
-/// the subject of `query` named, when the rule leaves it unnamed
-/// ([`subject_named`]); they are planned under the types the rule was
-/// analyzed to, which say nothing of the one variable added.
+/// matches when the rows do not bind it.
 async fn evaluate_seed<'a, 'r>(
     rule: &InductiveRule,
     premises: Option<&[Premise]>,
@@ -3830,8 +3916,22 @@ async fn evaluate_seed<'a, 'r>(
     rows: impl IntoIterator<Item = &'r Fact> + Clone,
     view: &QueryEnv<'a>,
 ) -> Result<Vec<Match>, Seeded> {
+    evaluate_seeded(rule, premises, || seed(query, rows.clone()), view).await
+}
+
+/// Evaluates `rule` with what `seeded` binds fixed; no matches where it binds
+/// nothing. `premises` are the rule's with the subject of the premise seeded
+/// named, when the rule leaves it unnamed ([`subject_named`]); they are planned
+/// under the types the rule was analyzed to, which say nothing of the one
+/// variable added.
+async fn evaluate_seeded(
+    rule: &InductiveRule,
+    premises: Option<&[Premise]>,
+    seeded: impl Fn() -> Option<(Match, Environment)>,
+    view: &QueryEnv<'_>,
+) -> Result<Vec<Match>, Seeded> {
     let planned = || {
-        let Some((matched, scope)) = seed(query, rows.clone()) else {
+        let Some((matched, scope)) = seeded() else {
             return Ok(None);
         };
         let analysis = rule.analysis();
