@@ -4,6 +4,7 @@ use dialog_corpus::history::{
 use std::collections::BTreeSet;
 use std::mem;
 use std::pin::Pin;
+use std::slice;
 use std::sync::{Arc, Mutex};
 use std::task::Poll;
 
@@ -16,6 +17,7 @@ use dialog_corpus::history::{Context, ContextCache, Held, History as _, region_w
 use dialog_corpus::merge;
 use dialog_corpus::tree::{CorpusExt as _, CorpusNode};
 use dialog_corpus::{Datum, DialogCorpusError, Entity, Key, State};
+use dialog_effects::archive::Get;
 use dialog_effects::archive::prelude::ArchiveScope;
 use dialog_effects::authority::{Attest, AuthorityError, Identify, OperatorExt};
 use dialog_effects::blob::Read as BlobRead;
@@ -34,6 +36,7 @@ use super::context::{
     Known, Whose, full_context, head_observes, held, own_count, published_context, recalled, rival,
 };
 use super::fetch::examine_one;
+use super::held_nowhere::{Answers, Found, HeldNowhere};
 use super::migrate::aligned;
 use super::repair::repaired;
 use super::resolve::resolve;
@@ -47,7 +50,7 @@ use crate::{
     Branch, Checkpoint, Download, DownloadBranch, Index, PublishError, PullError, Revision,
     TreeReference, Upstream, UpstreamBranch,
 };
-use crate::{RemoteSite, ResolveEnv};
+use crate::{RemoteFallback, RemoteSite, ResolveEnv};
 
 /// Below this divergence mass (summed edition excess, roughly commits),
 /// a merge routes to the direct replay or screen instead of the graft:
@@ -101,10 +104,17 @@ pub(crate) fn lost_publish(error: &PullError) -> bool {
 
 /// The environment a pull runs against: what resolving its upstreams and
 /// merging them needs ([`ResolveEnv`]), and reading a blob from the
-/// upstream's site, which a [`Download`] that brings blobs along does.
-pub trait PullEnv: ResolveEnv + Provider<Fork<RemoteSite, BlobRead>> {}
+/// upstream's site, which a [`Download`] that brings blobs along does, and a
+/// block, which asking again for a value held nowhere does.
+pub trait PullEnv:
+    ResolveEnv + Provider<Fork<RemoteSite, BlobRead>> + Provider<Fork<RemoteSite, Get>>
+{
+}
 
-impl<T: ResolveEnv + Provider<Fork<RemoteSite, BlobRead>>> PullEnv for T {}
+impl<T> PullEnv for T where
+    T: ResolveEnv + Provider<Fork<RemoteSite, BlobRead>> + Provider<Fork<RemoteSite, Get>>
+{
+}
 
 /// Command struct for pulling from upstream (auto-dispatches local/remote).
 #[derive(Clone)]
@@ -198,6 +208,17 @@ impl<'a> Pull<'a> {
     }
 }
 
+/// What a pull that says so answers. See [`Pull::report`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct Pulled {
+    /// The merged head, or `None` when no upstream brought anything new.
+    pub revision: Option<Revision>,
+    /// What the head the branch stands on names and none of its remotes
+    /// holds: each is passed over by reads, and asked for again by the next
+    /// pull. See [`Branch::held_nowhere`].
+    pub held_nowhere: Vec<HeldNowhere>,
+}
+
 impl Branch {
     /// Pull from every branch this one pulls from, bringing local what
     /// `download` names of each head it would adopt before the head
@@ -211,6 +232,9 @@ impl Branch {
     /// bring whole regions. A download that fails, offline included,
     /// fails the pull and leaves the head where it was: the branch never
     /// points at blocks the download was asked for and the store lacks.
+    /// But a spilled value or a blob that every remote was asked for and
+    /// none holds fails nothing: it is set aside, and
+    /// [`held_nowhere`](Self::held_nowhere) says of which facts.
     ///
     /// A branch with durable layers syncs with [`Stack::sync`]: a pull merges
     /// no layer, so one that both sides moved is read on its newer side alone
@@ -261,6 +285,55 @@ impl<'a> Pull<'a> {
         }
     }
 
+    /// Execute the pull as [`perform`](Self::perform) does, and answer with
+    /// the head what of it is held nowhere: what this pull set aside, and
+    /// what an earlier one did that this one asked for again and did not get.
+    pub async fn report<Env>(self, env: &Env) -> Result<Pulled, PullError>
+    where
+        Env: PullEnv,
+    {
+        let branch = self.branch;
+        Ok(Pulled {
+            revision: self.perform(env).await?,
+            held_nowhere: branch.held_nowhere().perform(env).await?,
+        })
+    }
+
+    /// Make the pull `pulling`, of `upstreams`, and ask those again for what is
+    /// held nowhere, beside the pull's first request: where the pull asks a
+    /// remote for its head at once, at once, and else once it asks one for a
+    /// block. A pull that asks nothing asks for this neither. What came is off
+    /// the list then; what the pull itself prepared is to heed the answers too.
+    async fn asking<Env, T>(
+        &self,
+        upstreams: &[Upstream],
+        pulling: impl Future<Output = T>,
+        env: &Env,
+    ) -> Result<(T, Answers), PullError>
+    where
+        Env: PullEnv,
+    {
+        let branch = self.branch;
+        let asked = crate::Routes::of(env).asked();
+        let mut pulling = Box::pin(pulling);
+        if branch.writer().held_nowhere().is_empty() {
+            return Ok((pulling.await, Answers::default()));
+        }
+        let remote = |upstream: &Upstream| matches!(upstream.fallback(), RemoteFallback::Remote(_));
+        if !self.confirm_upstream || !upstreams.iter().any(remote) {
+            pulling = match select(pulling, Box::pin(asked)).await {
+                Either::Left((pulled, _)) => return Ok((pulled, Answers::default())),
+                Either::Right(((), pulling)) => pulling,
+            };
+        }
+        let asking = Box::pin(branch.ask_again(upstreams, env));
+        let (pulled, answers) = join(pulling, asking).await;
+        branch
+            .settle_held_nowhere::<_, PullError>(None, &answers, env)
+            .await?;
+        Ok((pulled, answers))
+    }
+
     /// One attempt of [`perform`](Self::perform): prepare and land every
     /// upstream once.
     async fn attempt<Env>(&self, env: &Env) -> Result<Option<Revision>, PullError>
@@ -270,15 +343,18 @@ impl<'a> Pull<'a> {
         if self.from.is_some() {
             let upstream = self.upstream(env).await?;
             let confirm = self.confirm_upstream;
-            let prepared = Box::pin(prepare_downloaded(
+            let preparing = prepare_downloaded(
                 self.branch,
                 upstream.clone(),
                 confirm,
                 &self.download,
                 &self.pointing,
                 env,
-            ))
-            .await?;
+            );
+            let asking = self.asking(slice::from_ref(&upstream), preparing, env);
+            let (prepared, answers) = Box::pin(asking).await?;
+            let mut prepared = prepared?;
+            prepared.heed(&answers);
             return land(self.branch, upstream, prepared, false, confirm, env).await;
         }
 
@@ -302,7 +378,7 @@ impl<'a> Pull<'a> {
         // whose merge cannot land does not keep the others from landing,
         // nor hide what landed before it: the pull lands what it can and
         // reports the rest, with the head the landed ones left.
-        let prepared = join_all(upstreams.iter().map(|upstream| {
+        let preparing = join_all(upstreams.iter().map(|upstream| {
             Box::pin(prepare_downloaded(
                 branch,
                 upstream.clone(),
@@ -311,8 +387,11 @@ impl<'a> Pull<'a> {
                 &self.pointing,
                 env,
             ))
-        }))
-        .await;
+        }));
+        let (mut prepared, answers) = Box::pin(self.asking(&upstreams, preparing, env)).await?;
+        for prepared in prepared.iter_mut().flatten() {
+            prepared.heed(&answers);
+        }
         let total = upstreams.len();
         let mut unreached = Vec::new();
         // Like a single pull, answer the merged head, or `None` when no
@@ -344,7 +423,9 @@ impl<'a> Pull<'a> {
     }
 
     /// Phase one: fetch the upstream, rebase local changes onto it, and persist
-    /// the merged tree's blocks — **without** writing any branch cell.
+    /// the merged tree's blocks — **without** moving the branch's head. What
+    /// it lists is held nowhere (see [`Branch::held_nowhere`]) is asked for
+    /// again, and leaves that list if it came.
     ///
     /// All the network and CPU work lives here (resolve/fetch upstream,
     /// differentiate, integrate, import), and it runs concurrently with
@@ -358,15 +439,19 @@ impl<'a> Pull<'a> {
     {
         let branch = self.branch;
         let upstream = self.upstream(env).await?;
-        Box::pin(prepare_downloaded(
+        let preparing = prepare_downloaded(
             branch,
-            upstream,
+            upstream.clone(),
             self.confirm_upstream,
             &self.download,
             &self.pointing,
             env,
-        ))
-        .await
+        );
+        let asking = self.asking(slice::from_ref(&upstream), preparing, env);
+        let (prepared, answers) = Box::pin(asking).await?;
+        let mut prepared = prepared?;
+        prepared.heed(&answers);
+        Ok(prepared)
     }
 
     /// The upstream this pull takes from: the one given, or else the
@@ -425,37 +510,45 @@ async fn prepare_downloaded<'a, Env: PullEnv>(
     pointing: &[Entity],
     env: &Env,
 ) -> Result<PreparedPull<'a>, PullError> {
-    let prepared = Box::pin(prepare_upstream(
+    let mut prepared = Box::pin(prepare_upstream(
         branch,
         upstream.clone(),
         confirm_upstream,
         env,
     ))
     .await?;
+    let mut found = None;
     if let Some(revision) = prepared.revision() {
-        DownloadBranch::prepared(branch, upstream.clone(), revision.clone(), download.clone())
-            .perform(env)
-            .await?;
+        found =
+            DownloadBranch::prepared(branch, upstream.clone(), revision.clone(), download.clone())
+                .fetch(env)
+                .await?;
         if *download != Download::MinimalRanges && !pointing.is_empty() {
             for (layer, tree, held) in
                 pointed_trees(branch, &upstream, revision, pointing, env).await?
             {
-                DownloadBranch::prepared(
+                let beside = DownloadBranch::prepared(
                     branch,
                     upstream.clone(),
                     revision.clone(),
                     download.clone(),
                 )
-                .tree(tree.clone(), held)
-                .perform(env)
+                .tree(layer.clone(), tree.clone(), held)
+                .fetch(env)
                 .await
                 .map_err(|error| PullError::Unbrought {
-                    layer,
+                    layer: layer.clone(),
                     tree,
                     reason: Box::new(error),
                 })?;
+                if let (Some(found), Some(beside)) = (&mut found, beside) {
+                    found.beside(layer, beside);
+                }
             }
         }
+    }
+    if let PreparedPull::Merged(merged) = &mut prepared {
+        merged.found = found;
     }
     Ok(prepared)
 }
@@ -516,18 +609,24 @@ async fn land<'a, Env: ResolveEnv>(
 ) -> Result<Option<Revision>, PullError> {
     let writer = branch.writer();
     let _landing = writer.lock().await;
+    let found = match &prepared {
+        PreparedPull::Merged(merged) if moved => merged.found.clone(),
+        _ => None,
+    };
     match prepared.advance(env).await {
         Err(PullError::Publish(PublishError::VersionMismatch { .. })) if moved => {
             let tree = branch.tracked().tree(&upstream.target());
-            Box::pin(prepare_upstream(
+            let mut prepared = Box::pin(prepare_upstream(
                 branch,
                 upstream.with_tree(tree),
                 confirm_upstream,
                 env,
             ))
-            .await?
-            .advance(env)
-            .await
+            .await?;
+            if let PreparedPull::Merged(merged) = &mut prepared {
+                merged.found = found.map(Found::in_part);
+            }
+            prepared.advance(env).await
         }
         result => result,
     }
@@ -562,7 +661,9 @@ pub(crate) async fn prepare_upstream<'a, Env: ResolveEnv>(
 
         // No release can use the head. Anyone who may write to the remote can
         // put such a head there, so it must not stop this branch: the
-        // pull goes on as if the upstream had not moved, and says so.
+        // pull goes on as if the upstream had not moved, and says so. One that
+        // has never held a head of the upstream has nothing to go on from.
+        let unheld = upstream.tree().is_none();
         let set_aside = |upstream: Target, version, damage, reason: String| {
             warn!(
                 ?upstream,
@@ -580,6 +681,7 @@ pub(crate) async fn prepare_upstream<'a, Env: ResolveEnv>(
                     reason,
                 }),
                 mended: None,
+                unheld,
             }))
         };
         let (upstream_revision, version) = match examined {
@@ -626,6 +728,7 @@ pub(crate) async fn prepare_upstream<'a, Env: ResolveEnv>(
                 upstream: target,
                 aside: None,
                 mended: None,
+                unheld,
             })));
         }
         Ok(prepared)
@@ -885,6 +988,7 @@ async fn reconcile<'a, Env: ResolveEnv>(
                 base,
                 dropped: None,
                 doubts: None,
+                found: None,
             })));
         }
 
@@ -972,6 +1076,7 @@ async fn reconcile<'a, Env: ResolveEnv>(
                 base,
                 dropped: None,
                 doubts: doubted.and_then(|doubted| doubted.theirs),
+                found: None,
             })));
         }
 
@@ -1030,6 +1135,7 @@ async fn reconcile<'a, Env: ResolveEnv>(
                     base,
                     dropped: None,
                     doubts: None,
+                    found: None,
                 })));
             }
         }
@@ -1194,6 +1300,7 @@ async fn reconcile<'a, Env: ResolveEnv>(
                     base,
                     dropped: None,
                     doubts: None,
+                    found: None,
                 })));
             }
         }
@@ -1266,6 +1373,7 @@ async fn reconcile<'a, Env: ResolveEnv>(
                 base,
                 dropped,
                 doubts: None,
+                found: None,
             })));
         }
 
@@ -1486,6 +1594,7 @@ async fn reconcile<'a, Env: ResolveEnv>(
                         base,
                         dropped: None,
                         doubts: None,
+                        found: None,
                     })));
                 }
                 if merged_tree == local.tree {
@@ -1499,6 +1608,7 @@ async fn reconcile<'a, Env: ResolveEnv>(
                         base,
                         dropped: None,
                         doubts: None,
+                        found: None,
                     })));
                 }
 
@@ -1552,6 +1662,7 @@ async fn reconcile<'a, Env: ResolveEnv>(
                     base,
                     dropped: None,
                     doubts: None,
+                    found: None,
                 })));
             }
             // Reverse replay, for first contact when we are the smaller
@@ -1665,6 +1776,7 @@ async fn reconcile<'a, Env: ResolveEnv>(
                         base,
                         dropped: None,
                         doubts: None,
+                        found: None,
                     })));
                 }
                 if merged_tree == local.tree {
@@ -1678,6 +1790,7 @@ async fn reconcile<'a, Env: ResolveEnv>(
                         base,
                         dropped: None,
                         doubts: None,
+                        found: None,
                     })));
                 }
 
@@ -1732,6 +1845,7 @@ async fn reconcile<'a, Env: ResolveEnv>(
                     base,
                     dropped: None,
                     doubts: None,
+                    found: None,
                 })));
             }
         }
@@ -1886,6 +2000,7 @@ async fn reconcile<'a, Env: ResolveEnv>(
             base,
             dropped: None,
             doubts: None,
+            found: None,
         })))
     }
 }
@@ -2327,7 +2442,9 @@ pub enum PreparedPull<'a> {
     /// The upstream's head is one this release cannot use, so nothing is
     /// pulled: `commit` notes it on the branch
     /// ([`Branch::heads_set_aside`]) and returns `Ok(None)`, or this branch's
-    /// head where that had to be mended. Or a sound head
+    /// head where that had to be mended. Where this branch never held a sound
+    /// head of the upstream, `commit` notes it too and fails with
+    /// [`PullError::DamagedHead`]. Or a sound head
     /// that brings nothing stands where one was set aside, and `commit`
     /// clears the note.
     Aside(Box<Aside<'a>>),
@@ -2342,6 +2459,8 @@ pub struct Aside<'a> {
     /// The head this branch goes on under, where its own was no sounder than
     /// the one set aside.
     mended: Option<Mended>,
+    /// Whether this branch never synced with a sound head of the upstream.
+    unheld: bool,
 }
 
 /// A head minted on top of one whose context is malformed, with a sound one.
@@ -2398,6 +2517,9 @@ pub struct Merged<'a> {
     /// What was not believed of the upstream head, and is not to be of the
     /// sync base it becomes.
     doubts: Option<Doubts>,
+    /// What of the new head its download found held nowhere: `None` where
+    /// none looked.
+    found: Option<Found>,
 }
 
 impl Merged<'_> {
@@ -2451,6 +2573,16 @@ impl Merged<'_> {
 }
 
 impl PreparedPull<'_> {
+    /// Take note of what the remotes said to what was asked for beside this
+    /// (see [`Pull::asking`]): what came is not held nowhere.
+    fn heed(&mut self, answers: &Answers) {
+        if let PreparedPull::Merged(merged) = self
+            && let Some(found) = &mut merged.found
+        {
+            found.heed(answers);
+        }
+    }
+
     /// The revision [`commit`](Self::commit) will publish, if any — the
     /// merged head a caller can materialize locally BEFORE advancing the
     /// cells, so the branch never points at blocks the store lacks.
@@ -2579,6 +2711,7 @@ impl PreparedPull<'_> {
             base,
             dropped,
             doubts,
+            found,
         } = match self {
             PreparedPull::NoOp => return Ok(None),
             PreparedPull::Aside(note) => {
@@ -2587,10 +2720,22 @@ impl PreparedPull<'_> {
                     upstream,
                     aside,
                     mended,
+                    unheld,
                 } = *note;
+                let refused = match &aside {
+                    Some(aside) if unheld && mended.is_none() => Some(PullError::DamagedHead {
+                        branch: branch.name().to_string(),
+                        upstream: upstream.clone(),
+                        reason: aside.reason.clone(),
+                    }),
+                    _ => None,
+                };
                 branch
                     .record_aside::<_, PullError>(&upstream, aside, env)
                     .await?;
+                if let Some(refused) = refused {
+                    return Err(refused);
+                }
                 let Some(Mended {
                     head,
                     revision,
@@ -2632,11 +2777,19 @@ impl PreparedPull<'_> {
             let doubting = branch.doubt_base::<_, PullError>(&target, tree, doubts, env);
             Box::pin(doubting).await?;
         }
+        if let Some(found) = &found {
+            Box::pin(branch.list_held_nowhere::<_, PullError>(found, env)).await?;
+        }
         if branch.revision().as_ref() != Some(&new_revision) {
             move_head(branch, head, &new_revision, env).await?;
         }
         if let Some(context) = context {
             branch.contexts().insert(new_revision.version(), context);
+        }
+        if let Some(found) = &found {
+            let nothing = Answers::default();
+            let settling = branch.settle_held_nowhere::<_, PullError>(Some(found), &nothing, env);
+            Box::pin(settling).await?;
         }
 
         // Advance the pulled upstream's recorded sync base to the tree we

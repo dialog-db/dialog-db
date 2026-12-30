@@ -63,6 +63,9 @@ pub use export::*;
 mod fetch;
 pub use fetch::*;
 
+mod held_nowhere;
+pub use held_nowhere::*;
+
 mod import;
 pub use import::*;
 
@@ -215,6 +218,8 @@ mod handles_tests;
 #[cfg(test)]
 mod head_type_tests;
 #[cfg(test)]
+mod held_nowhere_tests;
+#[cfg(test)]
 mod import_tests;
 #[cfg(test)]
 mod isolation_tests;
@@ -291,6 +296,8 @@ mod premise_maintenance_tests;
 mod read_amplification;
 #[cfg(test)]
 mod read_deduced_tests;
+#[cfg(test)]
+mod registry_level_tests;
 #[cfg(test)]
 mod repeated_term_tests;
 #[cfg(test)]
@@ -389,6 +396,8 @@ mod unread_record_tests;
 mod untriggered_effect_tests;
 #[cfg(test)]
 mod upgrade_firing_tests;
+#[cfg(test)]
+mod upgrade_keyed_tests;
 #[cfg(test)]
 mod upgrade_unsettled_tests;
 #[cfg(test)]
@@ -657,6 +666,11 @@ pub(crate) struct Writer {
     /// from the issuer alone that such a head is its own writer's doing;
     /// this record can.
     adopted: Mutex<Option<Version>>,
+    /// What the branch's head names and none of its remotes holds, as the
+    /// bases cell was last read or written through any handle: each handle
+    /// caches the cell for itself, and a value one of them set aside is set
+    /// aside for all.
+    held_nowhere: Mutex<Arc<Listed>>,
     /// Where the branch's blocks come from, as any handle last learned it.
     tracked: Tracked,
 }
@@ -666,6 +680,7 @@ impl Writer {
         Self {
             lock: AsyncMutex::new(()),
             adopted: Mutex::new(None),
+            held_nowhere: Mutex::default(),
             tracked: Tracked::default(),
         }
     }
@@ -702,6 +717,22 @@ impl Writer {
     /// must not take it again.
     pub(crate) async fn lock(&self) -> AsyncMutexGuard<'_, ()> {
         self.lock.lock().await
+    }
+
+    /// What the branch's head names and none of its remotes holds.
+    pub(crate) fn held_nowhere(&self) -> Arc<Listed> {
+        self.held_nowhere
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .clone()
+    }
+
+    /// Take `list` for what is held nowhere.
+    pub(crate) fn list_held_nowhere(&self, list: &[SetAside]) {
+        *self
+            .held_nowhere
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner()) = Arc::new(Listed::from(list));
     }
 
     /// The head the writer's last pull landed, if any.
@@ -1008,6 +1039,7 @@ impl Branch {
         self.tracking.resolve().perform(env).await?;
         self.line.resolve(env).await?;
         self.load_dropped();
+        self.load_held_nowhere();
         Ok(())
     }
 
@@ -1025,6 +1057,7 @@ impl Branch {
         resolve_readable(&self.revision, &self.shown, env).await?;
         self.line.resolve(env).await?;
         self.load_dropped();
+        self.load_held_nowhere();
         Ok(())
     }
 
