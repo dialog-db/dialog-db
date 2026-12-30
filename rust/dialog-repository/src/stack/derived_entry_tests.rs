@@ -2700,11 +2700,13 @@ async fn it_yields_a_save_that_changes_nothing_on_the_filesystem() -> Result<()>
 }
 
 /// A stored value written again under one a rule concludes is a change once.
-/// The write makes it the newest, and an effect that reads the relation fires
-/// once, on each of two replicas that both make the write. Written a hundred
-/// times more it makes no revision and fires nothing, so what the relation
-/// stores does not grow with how often it is written. (That a sync which
-/// brings the other replica's write fires the effect again is #1439.)
+/// The write makes it the newest, on each of two replicas that both make it. An
+/// effect that reads the relation runs where that changes what a read returns,
+/// from the value concluded to the one written, and not where the rule concludes
+/// the value written. Written a hundred times more it makes no revision and runs
+/// nothing, so what the relation stores does not grow with how often it is
+/// written. (That a sync which brings the other replica's write runs the effect
+/// again is #1439.)
 async fn rewrites_once<S: PeerSpace>(peers: (Peer<S, Session>, Peer<S>)) -> Result<()> {
     let env = &peers.0;
     let out: Entity = "channel:out".parse()?;
@@ -2746,12 +2748,13 @@ async fn rewrites_once<S: PeerSpace>(peers: (Peer<S, Session>, Peer<S>)) -> Resu
         }
         for (name, stack) in ["ours", "theirs"].iter().zip(&replicas) {
             let context = format!("{name}, a rule concludes {concluded}");
+            let runs = u64::from(concluded != "w");
             let channel = stack.channel(&out)?;
             let (told, held) = (channel.sequence(), stack.primary().revision());
             stack.assert(one("doc/tag", "w")?).perform(env).await?;
             let landed = stack.primary().revision();
             assert_ne!(landed, held, "{context}: the write is a change");
-            assert_eq!(channel.sequence(), told + 1, "{context}: it fires once");
+            assert_eq!(channel.sequence(), told + runs, "{context}: it runs");
             for _ in 0..100 {
                 stack.assert(one("doc/tag", "w")?).perform(env).await?;
             }
@@ -2760,7 +2763,7 @@ async fn rewrites_once<S: PeerSpace>(peers: (Peer<S, Session>, Peer<S>)) -> Resu
                 landed,
                 "{context}: written again"
             );
-            assert_eq!(channel.sequence(), told + 1, "{context}: fires no more");
+            assert_eq!(channel.sequence(), told + runs, "{context}: runs no more");
             let line = Line::Stack(stack.clone());
             assert_eq!(
                 line.read(env, Cell::Attribute).await?,
