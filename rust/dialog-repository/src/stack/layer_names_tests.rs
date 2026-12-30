@@ -1914,9 +1914,14 @@ async fn control_rename_scenario<S: PeerSpace>(
                     Some((row.entity().clone(), row.source().value_of("text")?.clone()))
                 })
                 .collect();
+            // Neither the name nor the channel it is now called says a
+            // deduction, and which of the two is said depends on the format.
             assert!(
                 matches!(reported.as_slice(), [(rule, Value::String(reason))]
-                    if *rule == marked && reason.contains("control: is no layer")),
+                    if *rule == marked
+                        && ["control: is no layer", "in a channel"]
+                            .iter()
+                            .any(|why| reason.contains(why))),
                 "format 3 {format_3}: {attribute} reports the set-aside rule alone: {reported:?}"
             );
         }

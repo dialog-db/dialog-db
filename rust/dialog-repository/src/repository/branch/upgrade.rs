@@ -431,14 +431,15 @@ impl Decoded {
             Ok(rule) => return Read::Rule(Decoded::Deductive(rule)),
             Err(error) => error,
         };
-        match InductiveRule::read(bytes) {
-            Ok(rule) => Read::Rule(Decoded::Inductive(rule)),
-            // Of the kind the body is, the reason it is no rule here.
-            Err(BodyError::IllTyped(why)) => Read::Undecodable(why),
-            Err(BodyError::Undecodable(_)) => Read::Undecodable(match deductive {
-                BodyError::IllTyped(why) | BodyError::Undecodable(why) => why,
-            }),
-        }
+        let inductive = match InductiveRule::read(bytes) {
+            Ok(rule) => return Read::Rule(Decoded::Inductive(rule)),
+            Err(error) => error,
+        };
+        // The kind that decodes and does not compile is the one it is.
+        Read::Undecodable(match (deductive, inductive) {
+            (BodyError::IllTyped(why), _) | (_, BodyError::IllTyped(why)) => why,
+            (BodyError::Undecodable(why), _) => why,
+        })
     }
 
     /// The rule `body` is: of this release, a definition, or of an earlier

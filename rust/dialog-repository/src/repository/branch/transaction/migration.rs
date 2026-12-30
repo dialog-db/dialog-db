@@ -858,30 +858,15 @@ async fn a_body_in_an_earlier_format_is_rewritten() -> Result<()> {
         "format": 2,
         "rule": serde_json::to_value(rule.descriptor())?,
     }))?;
-    branch
-        .transaction()
-        .assert(&rule)
-        .commit()
-        .publish()
-        .perform(&operator)
-        .await?;
-    branch.refresh(&operator).await?;
-    // The rule in format 2 under its earlier name, as the earlier release's
-    // engine wrote it: no application writes a rule's storage (R39).
-    let body = |of: &Entity, is: Value| RuleFact {
-        the: "dialog.rule/source".parse().expect("an attribute"),
-        of: of.clone(),
-        is,
+    // The rule in format 2 under its earlier name, as it arrives from a
+    // replica of the earlier release: a commit here refuses to write one.
+    let body = AttributeStatement {
+        the: "dialog.rule/source".parse()?,
+        of: before.clone(),
+        is: Value::Bytes(format2.clone()),
+        cardinality: Some(Cardinality::Many),
     };
-    branch
-        .transaction()
-        .retract(body(&identity, rule.stored()))
-        .assert(body(&before, Value::Bytes(format2.clone())))
-        .commit()
-        .publish()
-        .perform(&operator)
-        .await?;
-    branch.refresh(&operator).await?;
+    install(&branch, &operator, vec![body]).await?;
     assert_eq!(
         stored(&branch, &operator, "dialog.rule/source", &before).await?,
         vec![Value::Bytes(format2)]
