@@ -567,6 +567,44 @@ pub enum FetchError {
     Upstreams(#[from] ResolveUpstreamsError),
 }
 
+/// A commit whose rules did not settle, by the rule it installs that keeps them
+/// firing. Its text names none of them: whoever wrote the rule wrote no
+/// identity.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Divergence {
+    /// How many rounds ran.
+    pub rounds: u32,
+    /// The rule the commit installs, where it is known which.
+    pub rule: Option<Entity>,
+    /// The rules it keeps firing and that keep firing it, a peer's among
+    /// them. None where it fires itself.
+    pub beside: Vec<Entity>,
+}
+
+impl fmt::Display for Divergence {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "Inductive rules did not settle within {} rounds",
+            self.rounds
+        )?;
+        f.write_str(match (&self.rule, self.beside.len()) {
+            (Some(_), 1) => {
+                ": a rule this commit installs and another keep firing one another. One of them \
+                 has to let what the other wrote stand"
+            }
+            (Some(_), 2..) => {
+                ": a rule this commit installs and others keep firing one another. One of them has \
+                 to let what the others wrote stand"
+            }
+            _ => {
+                ". A rule that writes a new value over one it reads, as one that counts by adding \
+                 one, has to read a command, or be a rule that counts"
+            }
+        })
+    }
+}
+
 /// Errors specific to a commit operation.
 #[derive(Error, Debug)]
 pub enum CommitError {
@@ -616,12 +654,8 @@ pub enum CommitError {
     /// itself. A rule an earlier commit installed, this replica's or a
     /// peer's, is set aside instead and reported under
     /// `dialog.rule/set-aside`, and the commit lands.
-    #[error(
-        "Inductive rules did not settle within {0} rounds. A rule that writes a new value \
-         over one it reads, as one that counts by adding one, has to read a command, or be a \
-         rule that counts"
-    )]
-    InductionDivergence(u32),
+    #[error("{0}")]
+    InductionDivergence(Box<Divergence>),
 
     /// An effect the commit installs acted on facts that meet it still, with
     /// the same values, once the commit has settled: it would act on them

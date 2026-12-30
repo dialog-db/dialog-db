@@ -67,13 +67,8 @@ impl Conclusion {
             }
             Err(_) => return Ok(true),
         };
-        let value = match value.data_type().is_number() {
-            true => match self.kind.view(value) {
-                Some(value) => value,
-                None => return Ok(false),
-            },
-            false if self.kind.primitive_part().contains(value.data_type()) => value,
-            false => return Ok(false),
+        let Some(value) = self.kind.concluding(value) else {
+            return Ok(false);
         };
         if self.field == self.held {
             row.rebind(&self.field, value);

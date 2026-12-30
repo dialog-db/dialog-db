@@ -768,7 +768,7 @@ impl Stack {
         Ok(durables
             .lines(&pinned)
             .iter()
-            .map(|line| (line.layer.clone(), line.source()))
+            .map(|line| (line.layer.clone(), line.read()))
             .collect())
     }
 
