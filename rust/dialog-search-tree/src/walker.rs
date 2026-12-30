@@ -525,8 +525,8 @@ where
     /// ([`PersistentNode::keys_by_position`]), whichever way the node is
     /// held. A reader of the greatest keys stops after a few of them, so it
     /// asks ahead for no leaf before its reader wants more than the first.
-    /// Then, where it comes to a leaf that was not asked for, it asks for as
-    /// many before it as it has read: one, three, seven.
+    /// Then, at each leaf it is not still waiting for, it asks for those
+    /// before it, as many as it has read, that are not on their way already.
     fn stream_scan_reverse<R, Env, Out, Sought>(
         self,
         range: R,

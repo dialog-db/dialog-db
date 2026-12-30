@@ -665,7 +665,8 @@ where
     /// [`stream_range`](Self::stream_range) in reverse: the entries within
     /// `range`, the greatest key first. A reader that stops after a few
     /// entries reads about the leaves that hold them, from the end of the
-    /// range down: one path of the tree, no read-ahead.
+    /// range down: one path of the tree while it is in the first leaf. Past
+    /// that, the walk asks ahead for as many leaves as it has read.
     pub fn stream_range_reverse<R, Env>(
         &self,
         range: R,

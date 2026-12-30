@@ -21367,7 +21367,7 @@ in, and the narrowest type is what the band itself reads the number as.
 
 [#2493](https://github.com/dialog-db/dialog-db/pull/2493), for [#2187](https://github.com/dialog-db/dialog-db/issues/2187).
 
-A read from the end of a range, such as one of the newest messages of a list, waited for each block of the tree by itself. It also read the block before the range, only to find that the range had ended. It now ends where the range starts, reads two neighbouring blocks together as a read forward does, and past the first block asks for as many more as it has read: one, then three, then seven.
+A read from the end of a range, such as one of the newest messages of a list, waited for each block of the tree by itself. It also read the block before the range, only to find that the range had ended. It now ends where the range starts, reads two neighbouring blocks together as a read forward does, and past the first block asks for as many more as it has read so far.
 
 What this changes for you:
 
