@@ -1,0 +1,640 @@
+ZZ|0|0|false|(select (?x :c/a* ?w) (?x :m/far ?y) (?y :c/a* ?a :in memory:layer-1))|222|5|34
+ZZ|0|0|true|(select (?x :c/a* ?w) (?x :m/far ?y) (?y :c/a* ?a :in memory:layer-1))|222|4|33
+ZZ|0|1|false|(select (?x :c/a* ?w) (?x :m/far ?y))|667|4|9
+ZZ|0|1|true|(select (?x :c/a* ?w) (?x :m/far ?y))|667|3|8
+ZZ|0|2|false|(select (?x :c/a* ?w) (?x :m/far ?y) (?y :c/a* ?a))|223|4|18
+ZZ|0|2|true|(select (?x :c/a* ?w) (?x :m/far ?y) (?y :c/a* ?a))|223|3|17
+ZZ|0|3|false|(select (?y :m/a* ?a :in memory:layer-1) (?x :c/far ?y) (?x :c/t ?t))|0|6|44
+ZZ|0|3|true|(select (?y :m/a* ?a :in memory:layer-1) (?x :c/far ?y) (?x :c/t ?t))|0|6|43
+ZZ|0|4|false|(select (?x :c/far ?y) (?x :c/t ?t))|667|2|11
+ZZ|0|4|true|(select (?x :c/far ?y) (?x :c/t ?t))|667|2|12
+ZZ|0|5|false|(select (?x :c/t ?t) (?x :m/far ?y) (?y :m/small ?a :in memory:layer-1) (?x :m/top ?b))|0|8|43
+ZZ|0|5|true|(select (?x :c/t ?t) (?x :m/far ?y) (?y :m/small ?a :in memory:layer-1) (?x :m/top ?b))|0|7|38
+ZZ|0|6|false|(select (?x :c/t ?t) (?x :m/far ?y) (?x :m/top ?b))|667|5|14
+ZZ|0|6|true|(select (?x :c/t ?t) (?x :m/far ?y) (?x :m/top ?b))|667|3|12
+ZZ|0|7|false|(select (?x :c/far ?y) (?y :m/a* ?a :in ?l) (?x :c/t ?t :in ?l))|223|15|44
+ZZ|0|7|true|(select (?x :c/far ?y) (?y :m/a* ?a :in ?l) (?x :c/t ?t :in ?l))|223|8|45
+ZZ|0|8|false|(select (?x :c/far ?y) (?y :m/p* ?a :in memory:))|223|12|18
+ZZ|0|8|true|(select (?x :c/far ?y) (?y :m/p* ?a :in memory:))|223|12|19
+ZZ|0|9|false|(select (?x :c/far ?y) (?y :c/b* ?a :in memory:))|223|2|20
+ZZ|0|9|true|(select (?x :c/far ?y) (?y :c/b* ?a :in memory:))|223|2|21
+ZZ|0|10|false|(select (?x :c/a* ?w) (?x :c/far ?y) (?y :m/p* ?a :in memory:))|223|12|19
+ZZ|0|10|true|(select (?x :c/a* ?w) (?x :c/far ?y) (?y :m/p* ?a :in memory:))|223|12|19
+ZZ|0|11|false|(select (?x :c/k ?k) (?k < 200) (?x :m/a* ?a :in memory:layer-1))|0|6|17
+ZZ|0|11|true|(select (?x :c/k ?k) (?k < 200) (?x :m/a* ?a :in memory:layer-1))|0|5|17
+ZZ|0|12|false|(select (?x :c/k ?k) (?k < 700) (?x :m/far ?y) (?y :c/a* ?a))|76|5|26
+ZZ|0|12|true|(select (?x :c/k ?k) (?k < 700) (?x :m/far ?y) (?y :c/a* ?a))|76|4|25
+ZZ|0|13|false|(select (?x :c/far ?y) (?y :c/a* ?a :in memory:layer-1))|222|4|42
+ZZ|0|13|true|(select (?x :c/far ?y) (?y :c/a* ?a :in memory:layer-1))|222|3|35
+ZZ|0|14|false|(select (?y :c/t ?v2) (?x :m/far* ?y :in memory:) (?x :m/small* ?v0 :in memory:) (?x :c/t ?v1 :in memory:))|97|7|39
+ZZ|0|14|true|(select (?y :c/t ?v2) (?x :m/far* ?y :in memory:) (?x :m/small* ?v0 :in memory:) (?x :c/t ?v1 :in memory:))|97|6|39
+ZZ|0|15|false|(select (?y :m/a* ?v1 :in memory:layer-1) (?x :c/k ?n) (?n < 300) (?x :m/far ?y :in memory:layer-2) (?y :m/a* ?v0))|0|7|21
+ZZ|0|15|true|(select (?y :m/a* ?v1 :in memory:layer-1) (?x :c/k ?n) (?n < 300) (?x :m/far ?y :in memory:layer-2) (?y :m/a* ?v0))|0|6|20
+ZZ|0|16|false|(select (?x :c/far ?y :in _) (?y :m/a* ?v0 :in memory:layer-2))|0|8|46
+ZZ|0|16|true|(select (?x :c/far ?y :in _) (?y :m/a* ?v0 :in memory:layer-2))|0|5|47
+ZZ|0|17|false|(select (?x :m/one ?v0) (?y :m/a* ?v1 :in memory:layer-2) (?x :m/far* ?y))|0|7|40
+ZZ|0|17|true|(select (?x :m/one ?v0) (?y :m/a* ?v1 :in memory:layer-2) (?x :m/far* ?y))|0|6|40
+ZZ|0|18|false|(select (?y :m/a* ?v2) (?x :m/far ?y) (?x :m/a* ?v0 :in ?l) (?y :c/t ?v1))|223|6|43
+ZZ|0|18|true|(select (?y :m/a* ?v2) (?x :m/far ?y) (?x :m/a* ?v0 :in ?l) (?y :c/t ?v1))|223|5|43
+ZZ|0|19|false|(select (?x :m/far ?y :in ?l) (?y :m/a* ?v0 :in memory:layer-1) (?y :m/a* ?v1) (?y :m/a* ?v2 :in memory:))|0|14|30
+ZZ|0|19|true|(select (?x :m/far ?y :in ?l) (?y :m/a* ?v0 :in memory:layer-1) (?y :m/a* ?v1) (?y :m/a* ?v2 :in memory:))|0|14|30
+ZZ|0|20|false|(select (?y :m/p* ?v2) (?x :m/far* ?y :in memory:) (?y :c/k ?v0 :in memory:layer-1) (?y :c/a* ?v1 :in memory:))|0|6|25
+ZZ|0|20|true|(select (?y :m/p* ?v2) (?x :m/far* ?y :in memory:) (?y :c/k ?v0 :in memory:layer-1) (?y :c/a* ?v1 :in memory:))|0|4|22
+ZZ|0|21|false|(select (?y :m/a* ?v0) (?x :m/far* ?y :in ?l))|223|5|10
+ZZ|0|21|true|(select (?y :m/a* ?v0) (?x :m/far* ?y :in ?l))|223|3|8
+ZZ|0|22|false|(select (?y :m/one ?v0 :in ?l) (?x :m/one ?v1) (?x :m/far ?y :in ?l))|223|34|40
+ZZ|0|22|true|(select (?y :m/one ?v0 :in ?l) (?x :m/one ?v1) (?x :m/far ?y :in ?l))|223|34|40
+ZZ|0|23|false|(select (?y :m/p* ?v2 :in memory:layer-1) (?x :c/k ?n) (?n < 300) (?x :m/far* ?y :in ?l) (?x :c/t ?v0) (?y :m/p* ?v1 :in ?l))|0|8|47
+ZZ|0|23|true|(select (?y :m/p* ?v2 :in memory:layer-1) (?x :c/k ?n) (?n < 300) (?x :m/far* ?y :in ?l) (?x :c/t ?v0) (?y :m/p* ?v1 :in ?l))|0|6|40
+ZZ|0|24|false|(select (?x :m/far* ?y :in memory:layer-1) (?y :c/b* ?v0))|0|6|20
+ZZ|0|24|true|(select (?x :m/far* ?y :in memory:layer-1) (?y :c/b* ?v0))|0|5|20
+ZZ|0|25|false|(select (?x :m/far ?y :in memory:layer-2) (?x :m/a* ?v0 :in ?l))|0|4|8
+ZZ|0|25|true|(select (?x :m/far ?y :in memory:layer-2) (?x :m/a* ?v0 :in ?l))|0|2|6
+ZZ|0|26|false|(select (?x :c/far ?y :in memory:layer-1) (?y :m/top ?v0 :in memory:layer-1) (?x :c/b* ?v1))|0|5|41
+ZZ|0|26|true|(select (?x :c/far ?y :in memory:layer-1) (?y :m/top ?v0 :in memory:layer-1) (?x :c/b* ?v1))|0|3|33
+ZZ|0|27|false|(select (?y :m/one ?v2) (?x :m/far ?y) (?y :c/a* ?v0 :in memory:layer-1) (?y :m/a* ?v1 :in ?l))|0|27|41
+ZZ|0|27|true|(select (?y :m/one ?v2) (?x :m/far ?y) (?y :c/a* ?v0 :in memory:layer-1) (?y :m/a* ?v1 :in ?l))|0|27|40
+ZZ|0|28|false|(select (?x :c/k ?n) (?n < 300) (?x :c/far ?y) (?x :m/top ?v0 :in memory:layer-2) (?y :m/p* ?v1) (?y :m/small* ?v2 :in _))|0|7|24
+ZZ|0|28|true|(select (?x :c/k ?n) (?n < 300) (?x :c/far ?y) (?x :m/top ?v0 :in memory:layer-2) (?y :m/p* ?v1) (?y :m/small* ?v2 :in _))|0|6|23
+ZZ|0|29|false|(select (?x :c/far ?y) (?y :c/b* ?v0 :in _))|667|5|43
+ZZ|0|29|true|(select (?x :c/far ?y) (?y :c/b* ?v0 :in _))|667|4|44
+ZZ|0|30|false|(select (?y :c/b* ?v1 :in ?l) (?x :m/far* ?y :in memory:layer-1) (?y :c/a* ?v0))|0|6|22
+ZZ|0|30|true|(select (?y :c/b* ?v1 :in ?l) (?x :m/far* ?y :in memory:layer-1) (?y :c/a* ?v0))|0|5|21
+ZZ|0|31|false|(select (?y :m/p* ?v0) (?x :m/one ?v1 :in memory:layer-1) (?y :c/b* ?v2 :in memory:layer-2) (?x :m/far* ?y :in ?l))|0|2|9
+ZZ|0|31|true|(select (?y :m/p* ?v0) (?x :m/one ?v1 :in memory:layer-1) (?y :c/b* ?v2 :in memory:layer-2) (?x :m/far* ?y :in ?l))|0|1|4
+ZZ|0|32|false|(select (?y :c/k ?v0 :in _) (?x :c/far ?y))|667|5|43
+ZZ|0|32|true|(select (?y :c/k ?v0 :in _) (?x :c/far ?y))|667|4|44
+ZZ|0|33|false|(select (?x :m/far ?y) (?y :m/one ?v0) (?x :m/small* ?v1 :in memory:layer-1) (?x :c/k ?n) (?n < 300))|0|13|27
+ZZ|0|33|true|(select (?x :m/far ?y) (?y :m/one ?v0) (?x :m/small* ?v1 :in memory:layer-1) (?x :c/k ?n) (?n < 300))|0|11|28
+ZZ|0|34|false|(select (?x :c/far ?y :in ?l) (?y :m/p* ?v0 :in _))|667|24|46
+ZZ|0|34|true|(select (?x :c/far ?y :in ?l) (?y :m/p* ?v0 :in _))|667|23|47
+ZZ|0|35|false|(select (?x :m/far* ?y :in memory:layer-2) (?y :c/b* ?v0) (?x :c/k ?n) (?n < 300))|0|7|24
+ZZ|0|35|true|(select (?x :m/far* ?y :in memory:layer-2) (?y :c/b* ?v0) (?x :c/k ?n) (?n < 300))|0|6|24
+ZZ|0|36|false|(select (?y :c/b* ?v0) (?y :c/b* ?v1 :in memory:layer-1) (?x :c/k ?n) (?n < 300) (?x :c/far ?y :in _))|0|7|48
+ZZ|0|36|true|(select (?y :c/b* ?v0) (?y :c/b* ?v1 :in memory:layer-1) (?x :c/k ?n) (?n < 300) (?x :c/far ?y :in _))|0|6|42
+ZZ|0|37|false|(select (?y :c/t ?v2 :in ?l) (?x :m/far ?y :in ?l) (?y :c/b* ?v0 :in _) (?y :c/a* ?v1 :in memory:layer-1))|0|5|36
+ZZ|0|37|true|(select (?y :c/t ?v2 :in ?l) (?x :m/far ?y :in ?l) (?y :c/b* ?v0 :in _) (?y :c/a* ?v1 :in memory:layer-1))|0|4|35
+ZZ|0|38|false|(select (?x :m/top ?v0 :in memory:) (?x :m/one ?v1) (?x :c/k ?n) (?n < 300) (?x :m/far ?y :in memory:))|100|7|23
+ZZ|0|38|true|(select (?x :m/top ?v0 :in memory:) (?x :m/one ?v1) (?x :c/k ?n) (?n < 300) (?x :m/far ?y :in memory:))|100|4|17
+ZZ|0|39|false|(select (?x :c/far ?y :in memory:layer-1) (?x :m/a* ?v0 :in memory:layer-1) (?y :c/b* ?v1) (?y :c/t ?v2 :in memory:))|0|5|46
+ZZ|0|39|true|(select (?x :c/far ?y :in memory:layer-1) (?x :m/a* ?v0 :in memory:layer-1) (?y :c/b* ?v1) (?y :c/t ?v2 :in memory:))|0|3|37
+ZZ|0|40|false|(select (?x :c/far ?y :in memory:) (?x :m/one ?v0) (?x :m/top ?v1 :in _) (?y :c/b* ?v2 :in ?l))|667|11|45
+ZZ|0|40|true|(select (?x :c/far ?y :in memory:) (?x :m/one ?v0) (?x :m/top ?v1 :in _) (?y :c/b* ?v2 :in ?l))|667|7|45
+ZZ|0|41|false|(select (?x :m/far* ?y :in memory:layer-1) (?y :c/b* ?v0 :in memory:layer-1))|0|6|21
+ZZ|0|41|true|(select (?x :m/far* ?y :in memory:layer-1) (?y :c/b* ?v0 :in memory:layer-1))|0|5|21
+ZZ|0|42|false|(select (?x :m/far* ?y :in memory:) (?y :m/one ?v0 :in ?l))|223|4|8
+ZZ|0|42|true|(select (?x :m/far* ?y :in memory:) (?y :m/one ?v0 :in ?l))|223|3|7
+ZZ|0|43|false|(select (?y :c/b* ?v0 :in memory:layer-2) (?x :c/far ?y :in memory:))|222|5|43
+ZZ|0|43|true|(select (?y :c/b* ?v0 :in memory:layer-2) (?x :c/far ?y :in memory:))|222|4|44
+ZZ|0|44|false|(select (?x :m/far* ?y :in memory:layer-1) (?y :m/a* ?v0 :in memory:layer-1) (?y :m/top ?v1 :in memory:layer-1))|0|2|5
+ZZ|0|44|true|(select (?x :m/far* ?y :in memory:layer-1) (?y :m/a* ?v0 :in memory:layer-1) (?y :m/top ?v1 :in memory:layer-1))|0|1|4
+ZZ|0|45|false|(select (?x :m/far ?y :in ?l) (?y :m/small* ?v0 :in memory:layer-2) (?x :c/k ?n) (?n < 300))|0|9|44
+ZZ|0|45|true|(select (?x :m/far ?y :in ?l) (?y :m/small* ?v0 :in memory:layer-2) (?x :c/k ?n) (?n < 300))|0|7|44
+ZZ|0|46|false|(select (?x :m/far ?y) (?y :c/t ?v0 :in ?l) (?y :m/small* ?v1 :in ?l) (?y :c/b* ?v2 :in _))|97|6|46
+ZZ|0|46|true|(select (?x :m/far ?y) (?y :c/t ?v0 :in ?l) (?y :m/small* ?v1 :in ?l) (?y :c/b* ?v2 :in _))|97|5|46
+ZZ|0|47|false|(select (?y :m/one ?v2 :in memory:layer-1) (?x :c/k ?n) (?n < 300) (?x :c/far ?y) (?x :c/a* ?v0) (?y :m/top ?v1 :in memory:layer-1))|0|6|39
+ZZ|0|47|true|(select (?y :m/one ?v2 :in memory:layer-1) (?x :c/k ?n) (?n < 300) (?x :c/far ?y) (?x :c/a* ?v0) (?y :m/top ?v1 :in memory:layer-1))|0|5|40
+ZZ|0|48|false|(select (?y :m/small* ?v1 :in ?l) (?x :m/far* ?y :in memory:) (?y :m/a* ?v0 :in ?l))|97|21|40
+ZZ|0|48|true|(select (?y :m/small* ?v1 :in ?l) (?x :m/far* ?y :in memory:) (?y :m/a* ?v0 :in ?l))|97|20|40
+ZZ|0|49|false|(select (?x :m/far* ?y :in ?l) (?y :c/b* ?v0))|223|3|9
+ZZ|0|49|true|(select (?x :m/far* ?y :in ?l) (?y :c/b* ?v0))|223|2|9
+ZZ|0|50|false|(select (?x :c/far ?y :in _) (?x :m/small* ?v0 :in memory:layer-2))|0|2|8
+ZZ|0|50|true|(select (?x :c/far ?y :in _) (?x :m/small* ?v0 :in memory:layer-2))|0|1|7
+ZZ|0|51|false|(select (?x :c/k ?n) (?n < 300) (?x :c/far ?y) (?y :m/one ?v0))|34|12|28
+ZZ|0|51|true|(select (?x :c/k ?n) (?n < 300) (?x :c/far ?y) (?y :m/one ?v0))|34|11|31
+ZZ|0|52|false|(select (?y :c/b* ?v0) (?x :c/far ?y :in memory:layer-1))|222|4|43
+ZZ|0|52|true|(select (?y :c/b* ?v0) (?x :c/far ?y :in memory:layer-1))|222|3|35
+ZZ|0|53|false|(select (?y :c/t ?v0) (?x :m/far ?y :in ?l))|223|4|20
+ZZ|0|53|true|(select (?y :c/t ?v0) (?x :m/far ?y :in ?l))|223|3|20
+ZZ|0|54|false|(select (?x :m/small* ?v1 :in memory:layer-1) (?x :c/far ?y :in memory:layer-1) (?y :m/top ?v0 :in ?l))|0|20|46
+ZZ|0|54|true|(select (?x :m/small* ?v1 :in memory:layer-1) (?x :c/far ?y :in memory:layer-1) (?y :m/top ?v0 :in ?l))|0|18|45
+ZZ|0|55|false|(select (?x :c/far ?y) (?x :m/small* ?v0 :in ?l) (?y :c/k ?v1 :in memory:layer-2) (?y :m/small* ?v2 :in _))|0|6|44
+ZZ|0|55|true|(select (?x :c/far ?y) (?x :m/small* ?v0 :in ?l) (?y :c/k ?v1 :in memory:layer-2) (?y :m/small* ?v2 :in _))|0|4|44
+ZZ|0|56|false|(select (?y :c/t ?v0 :in ?l) (?y :m/p* ?v1 :in memory:) (?x :m/p* ?v2 :in ?l) (?x :c/far ?y :in ?l))|223|7|48
+ZZ|0|56|true|(select (?y :c/t ?v0 :in ?l) (?y :m/p* ?v1 :in memory:) (?x :m/p* ?v2 :in ?l) (?x :c/far ?y :in ?l))|223|4|49
+ZZ|0|57|false|(select (?y :m/p* ?v2 :in memory:layer-1) (?x :c/far ?y :in ?l) (?x :m/small* ?v0 :in memory:) (?y :m/p* ?v1 :in ?l))|0|9|46
+ZZ|0|57|true|(select (?y :m/p* ?v2 :in memory:layer-1) (?x :c/far ?y :in ?l) (?x :m/small* ?v0 :in memory:) (?y :m/p* ?v1 :in ?l))|0|6|46
+ZZ|0|58|false|(select (?x :m/far ?y :in memory:) (?y :m/small* ?v0 :in memory:layer-2) (?y :m/p* ?v1 :in memory:layer-1) (?x :c/t ?v2))|0|6|42
+ZZ|0|58|true|(select (?x :m/far ?y :in memory:) (?y :m/small* ?v0 :in memory:layer-2) (?y :m/p* ?v1 :in memory:layer-1) (?x :c/t ?v2))|0|4|33
+ZZ|0|59|false|(select (?x :m/far* ?y :in ?l) (?x :c/k ?v0 :in ?l) (?x :c/k ?n) (?n < 300))|100|7|20
+ZZ|0|59|true|(select (?x :m/far* ?y :in ?l) (?x :c/k ?v0 :in ?l) (?x :c/k ?n) (?n < 300))|100|6|20
+ZZ|0|60|false|(select (?x :m/far ?y :in memory:) (?x :m/small* ?v0 :in ?l) (?y :m/a* ?v1 :in memory:))|97|34|40
+ZZ|0|60|true|(select (?x :m/far ?y :in memory:) (?x :m/small* ?v0 :in ?l) (?y :m/a* ?v1 :in memory:))|97|34|40
+ZZ|0|61|false|(select (?x :m/far ?y :in ?l) (?y :m/a* ?v0 :in memory:) (?x :m/one ?v1))|223|34|40
+ZZ|0|61|true|(select (?x :m/far ?y :in ?l) (?y :m/a* ?v0 :in memory:) (?x :m/one ?v1))|223|34|40
+ZZ|0|62|false|(select (?x :c/far ?y :in memory:layer-1) (?y :m/a* ?v0 :in memory:layer-1))|0|5|39
+ZZ|0|62|true|(select (?x :c/far ?y :in memory:layer-1) (?y :m/a* ?v0 :in memory:layer-1))|0|3|31
+ZZ|0|63|false|(select (?y :m/top ?v0 :in memory:) (?x :c/k ?n) (?n < 300) (?x :c/far ?y :in memory:layer-2))|0|7|23
+ZZ|0|63|true|(select (?y :m/top ?v0 :in memory:) (?x :c/k ?n) (?n < 300) (?x :c/far ?y :in memory:layer-2))|0|6|23
+ZZ|0|64|false|(select (?x :c/far ?y :in memory:layer-1) (?y :c/b* ?v0 :in memory:layer-1) (?x :m/one ?v1))|0|8|43
+ZZ|0|64|true|(select (?x :c/far ?y :in memory:layer-1) (?y :c/b* ?v0 :in memory:layer-1) (?x :m/one ?v1))|0|6|44
+ZZ|0|65|false|(select (?y :m/a* ?v0 :in memory:) (?x :m/far* ?y :in memory:layer-2))|0|8|20
+ZZ|0|65|true|(select (?y :m/a* ?v0 :in memory:) (?x :m/far* ?y :in memory:layer-2))|0|6|18
+ZZ|0|66|false|(select (?y :m/a* ?v1) (?x :c/far ?y :in memory:layer-1) (?x :m/one ?v0 :in _))|0|9|42
+ZZ|0|66|true|(select (?y :m/a* ?v1) (?x :c/far ?y :in memory:layer-1) (?x :m/one ?v0 :in _))|0|7|43
+ZZ|0|67|false|(select (?y :m/a* ?v0) (?y :c/k ?v1) (?x :m/far ?y :in ?l))|223|4|20
+ZZ|0|67|true|(select (?y :m/a* ?v0) (?y :c/k ?v1) (?x :m/far ?y :in ?l))|223|3|19
+ZZ|0|68|false|(select (?x :c/far ?y) (?y :m/a* ?v0 :in _))|223|20|41
+ZZ|0|68|true|(select (?x :c/far ?y) (?y :m/a* ?v0 :in _))|223|19|42
+ZZ|0|69|false|(select (?y :c/b* ?v2 :in memory:layer-1) (?x :m/far* ?y :in memory:) (?y :c/t ?v0 :in _) (?y :c/k ?v1 :in memory:layer-1))|222|10|50
+ZZ|0|69|true|(select (?y :c/b* ?v2 :in memory:layer-1) (?x :m/far* ?y :in memory:) (?y :c/t ?v0 :in _) (?y :c/k ?v1 :in memory:layer-1))|222|7|50
+ZZ|0|70|false|(select (?y :m/a* ?v0) (?y :c/a* ?v1) (?x :m/far ?y :in ?l))|223|4|19
+ZZ|0|70|true|(select (?y :m/a* ?v0) (?y :c/a* ?v1) (?x :m/far ?y :in ?l))|223|3|17
+ZZ|0|71|false|(select (?x :m/far ?y :in memory:) (?x :c/t ?v0 :in ?l) (?x :m/top ?v1 :in ?l))|667|5|20
+ZZ|0|71|true|(select (?x :m/far ?y :in memory:) (?x :c/t ?v0 :in ?l) (?x :m/top ?v1 :in ?l))|667|3|18
+ZZ|0|72|false|(select (?x :c/k ?v0) (?x :c/far ?y :in ?l))|667|3|14
+ZZ|0|72|true|(select (?x :c/k ?v0) (?x :c/far ?y :in ?l))|667|3|15
+ZZ|0|73|false|(select (?x :m/a* ?v0 :in memory:) (?y :c/k ?v1 :in ?l) (?x :m/far ?y))|667|6|42
+ZZ|0|73|true|(select (?x :m/a* ?v0 :in memory:) (?y :c/k ?v1 :in ?l) (?x :m/far ?y))|667|5|42
+ZZ|0|74|false|(select (?y :m/a* ?v1 :in _) (?x :m/far ?y) (?x :m/a* ?v0 :in ?l))|223|21|40
+ZZ|0|74|true|(select (?y :m/a* ?v1 :in _) (?x :m/far ?y) (?x :m/a* ?v0 :in ?l))|223|20|40
+ZZ|0|75|false|(select (?y :m/p* ?v0) (?x :c/k ?n) (?n < 300) (?x :c/far ?y :in memory:layer-1))|0|6|22
+ZZ|0|75|true|(select (?y :m/p* ?v0) (?x :c/k ?n) (?n < 300) (?x :c/far ?y :in memory:layer-1))|0|5|22
+ZZ|0|76|false|(select (?y :m/one ?v0 :in memory:layer-1) (?x :m/far* ?y :in memory:layer-2))|0|2|5
+ZZ|0|76|true|(select (?y :m/one ?v0 :in memory:layer-1) (?x :m/far* ?y :in memory:layer-2))|0|1|4
+ZZ|0|77|false|(select (?y :c/k ?v0 :in memory:layer-2) (?y :c/t ?v1 :in memory:layer-1) (?y :m/a* ?v2) (?x :m/far* ?y))|0|9|47
+ZZ|0|77|true|(select (?y :c/k ?v0 :in memory:layer-2) (?y :c/t ?v1 :in memory:layer-1) (?y :m/a* ?v2) (?x :m/far* ?y))|0|7|47
+ZZ|0|78|false|(select (?y :c/b* ?v0 :in memory:layer-2) (?y :m/p* ?v1) (?y :m/a* ?v2) (?x :c/k ?n) (?n < 300) (?x :m/far* ?y :in _))|0|16|47
+ZZ|0|78|true|(select (?y :c/b* ?v0 :in memory:layer-2) (?y :m/p* ?v1) (?y :m/a* ?v2) (?x :c/k ?n) (?n < 300) (?x :m/far* ?y :in _))|0|14|47
+ZZ|0|79|false|(select (?y :m/top ?v1 :in ?l) (?y :m/a* ?v2 :in memory:layer-1) (?x :m/far* ?y) (?y :c/k ?v0 :in ?l))|0|39|54
+ZZ|0|79|true|(select (?y :m/top ?v1 :in ?l) (?y :m/a* ?v2 :in memory:layer-1) (?x :m/far* ?y) (?y :c/k ?v0 :in ?l))|0|38|53
+ZZ|1|0|false|(select (?x :c/a* ?w) (?x :m/far ?y) (?y :c/a* ?a :in memory:layer-1))|50|5|40
+ZZ|1|0|true|(select (?x :c/a* ?w) (?x :m/far ?y) (?y :c/a* ?a :in memory:layer-1))|50|4|39
+ZZ|1|1|false|(select (?x :c/a* ?w) (?x :m/far ?y))|2000|5|16
+ZZ|1|1|true|(select (?x :c/a* ?w) (?x :m/far ?y))|2000|4|15
+ZZ|1|2|false|(select (?x :c/a* ?w) (?x :m/far ?y) (?y :c/a* ?a))|2000|8|43
+ZZ|1|2|true|(select (?x :c/a* ?w) (?x :m/far ?y) (?y :c/a* ?a))|2000|6|42
+ZZ|1|3|false|(select (?y :m/a* ?a :in memory:layer-1) (?x :c/far ?y) (?x :c/t ?t))|0|6|46
+ZZ|1|3|true|(select (?y :m/a* ?a :in memory:layer-1) (?x :c/far ?y) (?x :c/t ?t))|0|5|47
+ZZ|1|4|false|(select (?x :c/far ?y) (?x :c/t ?t))|2000|3|21
+ZZ|1|4|true|(select (?x :c/far ?y) (?x :c/t ?t))|2000|3|22
+ZZ|1|5|false|(select (?x :c/t ?t) (?x :m/far ?y) (?y :m/small ?a :in memory:layer-1) (?x :m/top ?b))|0|8|42
+ZZ|1|5|true|(select (?x :c/t ?t) (?x :m/far ?y) (?y :m/small ?a :in memory:layer-1) (?x :m/top ?b))|0|5|41
+ZZ|1|6|false|(select (?x :c/t ?t) (?x :m/far ?y) (?x :m/top ?b))|2000|5|28
+ZZ|1|6|true|(select (?x :c/t ?t) (?x :m/far ?y) (?x :m/top ?b))|2000|4|26
+ZZ|1|7|false|(select (?x :c/far ?y) (?y :m/a* ?a :in ?l) (?x :c/t ?t :in ?l))|2000|25|43
+ZZ|1|7|true|(select (?x :c/far ?y) (?y :m/a* ?a :in ?l) (?x :c/t ?t :in ?l))|2000|25|44
+ZZ|1|8|false|(select (?x :c/far ?y) (?y :m/p* ?a :in memory:))|2000|32|42
+ZZ|1|8|true|(select (?x :c/far ?y) (?y :m/p* ?a :in memory:))|2000|32|43
+ZZ|1|9|false|(select (?x :c/far ?y) (?y :c/b* ?a :in memory:))|2000|5|43
+ZZ|1|9|true|(select (?x :c/far ?y) (?y :c/b* ?a :in memory:))|2000|4|44
+ZZ|1|10|false|(select (?x :c/a* ?w) (?x :c/far ?y) (?y :m/p* ?a :in memory:))|2000|32|43
+ZZ|1|10|true|(select (?x :c/a* ?w) (?x :c/far ?y) (?y :m/p* ?a :in memory:))|2000|32|43
+ZZ|1|11|false|(select (?x :c/k ?k) (?k < 200) (?x :m/a* ?a :in memory:layer-1))|0|7|20
+ZZ|1|11|true|(select (?x :c/k ?k) (?k < 200) (?x :m/a* ?a :in memory:layer-1))|0|4|20
+ZZ|1|12|false|(select (?x :c/k ?k) (?k < 700) (?x :m/far ?y) (?y :c/a* ?a))|700|12|53
+ZZ|1|12|true|(select (?x :c/k ?k) (?k < 700) (?x :m/far ?y) (?y :c/a* ?a))|700|6|52
+ZZ|1|13|false|(select (?x :c/far ?y) (?y :c/a* ?a :in memory:layer-1))|50|2|39
+ZZ|1|13|true|(select (?x :c/far ?y) (?y :c/a* ?a :in memory:layer-1))|50|2|39
+ZZ|1|14|false|(select (?y :c/t ?v2) (?x :m/far* ?y :in memory:) (?x :m/small* ?v0 :in memory:) (?x :c/t ?v1 :in memory:))|858|12|46
+ZZ|1|14|true|(select (?y :c/t ?v2) (?x :m/far* ?y :in memory:) (?x :m/small* ?v0 :in memory:) (?x :c/t ?v1 :in memory:))|858|10|46
+ZZ|1|15|false|(select (?y :m/a* ?v1 :in memory:layer-1) (?x :c/k ?n) (?n < 300) (?x :m/far ?y :in memory:layer-2) (?y :m/a* ?v0))|0|7|25
+ZZ|1|15|true|(select (?y :m/a* ?v1 :in memory:layer-1) (?x :c/k ?n) (?n < 300) (?x :m/far ?y :in memory:layer-2) (?y :m/a* ?v0))|0|5|24
+ZZ|1|16|false|(select (?x :c/far ?y :in _) (?y :m/a* ?v0 :in memory:layer-2))|0|3|38
+ZZ|1|16|true|(select (?x :c/far ?y :in _) (?y :m/a* ?v0 :in memory:layer-2))|0|2|39
+ZZ|1|17|false|(select (?x :m/one ?v0) (?y :m/a* ?v1 :in memory:layer-2) (?x :m/far* ?y))|0|9|41
+ZZ|1|17|true|(select (?x :m/one ?v0) (?y :m/a* ?v1 :in memory:layer-2) (?x :m/far* ?y))|0|8|41
+ZZ|1|18|false|(select (?y :m/a* ?v2) (?x :m/far ?y) (?x :m/a* ?v0 :in ?l) (?y :c/t ?v1))|2000|9|44
+ZZ|1|18|true|(select (?y :m/a* ?v2) (?x :m/far ?y) (?x :m/a* ?v0 :in ?l) (?y :c/t ?v1))|2000|7|44
+ZZ|1|19|false|(select (?x :m/far ?y :in ?l) (?y :m/a* ?v0 :in memory:layer-1) (?y :m/a* ?v1) (?y :m/a* ?v2 :in memory:))|0|34|42
+ZZ|1|19|true|(select (?x :m/far ?y :in ?l) (?y :m/a* ?v0 :in memory:layer-1) (?y :m/a* ?v1) (?y :m/a* ?v2 :in memory:))|0|34|42
+ZZ|1|20|false|(select (?y :m/p* ?v2) (?x :m/far* ?y :in memory:) (?y :c/k ?v0 :in memory:layer-1) (?y :c/a* ?v1 :in memory:))|50|6|36
+ZZ|1|20|true|(select (?y :m/p* ?v2) (?x :m/far* ?y :in memory:) (?y :c/k ?v0 :in memory:layer-1) (?y :c/a* ?v1 :in memory:))|50|4|35
+ZZ|1|21|false|(select (?y :m/a* ?v0) (?x :m/far* ?y :in ?l))|2000|6|17
+ZZ|1|21|true|(select (?y :m/a* ?v0) (?x :m/far* ?y :in ?l))|2000|4|15
+ZZ|1|22|false|(select (?y :m/one ?v0 :in ?l) (?x :m/one ?v1) (?x :m/far ?y :in ?l))|2000|34|41
+ZZ|1|22|true|(select (?y :m/one ?v0 :in ?l) (?x :m/one ?v1) (?x :m/far ?y :in ?l))|2000|34|41
+ZZ|1|23|false|(select (?y :m/p* ?v2 :in memory:layer-1) (?x :c/k ?n) (?n < 300) (?x :m/far* ?y :in ?l) (?x :c/t ?v0) (?y :m/p* ?v1 :in ?l))|0|7|44
+ZZ|1|23|true|(select (?y :m/p* ?v2 :in memory:layer-1) (?x :c/k ?n) (?n < 300) (?x :m/far* ?y :in ?l) (?x :c/t ?v0) (?y :m/p* ?v1 :in ?l))|0|5|45
+ZZ|1|24|false|(select (?x :m/far* ?y :in memory:layer-1) (?y :c/b* ?v0))|0|3|12
+ZZ|1|24|true|(select (?x :m/far* ?y :in memory:layer-1) (?y :c/b* ?v0))|0|2|12
+ZZ|1|25|false|(select (?x :m/far ?y :in memory:layer-2) (?x :m/a* ?v0 :in ?l))|0|4|10
+ZZ|1|25|true|(select (?x :m/far ?y :in memory:layer-2) (?x :m/a* ?v0 :in ?l))|0|2|8
+ZZ|1|26|false|(select (?x :c/far ?y :in memory:layer-1) (?y :m/top ?v0 :in memory:layer-1) (?x :c/b* ?v1))|0|2|7
+ZZ|1|26|true|(select (?x :c/far ?y :in memory:layer-1) (?y :m/top ?v0 :in memory:layer-1) (?x :c/b* ?v1))|0|1|4
+ZZ|1|27|false|(select (?y :m/one ?v2) (?x :m/far ?y) (?y :c/a* ?v0 :in memory:layer-1) (?y :m/a* ?v1 :in ?l))|50|34|43
+ZZ|1|27|true|(select (?y :m/one ?v2) (?x :m/far ?y) (?y :c/a* ?v0 :in memory:layer-1) (?y :m/a* ?v1 :in ?l))|50|34|42
+ZZ|1|28|false|(select (?x :c/k ?n) (?n < 300) (?x :c/far ?y) (?x :m/top ?v0 :in memory:layer-2) (?y :m/p* ?v1) (?y :m/small* ?v2 :in _))|0|7|26
+ZZ|1|28|true|(select (?x :c/k ?n) (?n < 300) (?x :c/far ?y) (?x :m/top ?v0 :in memory:layer-2) (?y :m/p* ?v1) (?y :m/small* ?v2 :in _))|0|5|25
+ZZ|1|29|false|(select (?x :c/far ?y) (?y :c/b* ?v0 :in _))|2000|5|43
+ZZ|1|29|true|(select (?x :c/far ?y) (?y :c/b* ?v0 :in _))|2000|4|44
+ZZ|1|30|false|(select (?y :c/b* ?v1 :in ?l) (?x :m/far* ?y :in memory:layer-1) (?y :c/a* ?v0))|0|3|11
+ZZ|1|30|true|(select (?y :c/b* ?v1 :in ?l) (?x :m/far* ?y :in memory:layer-1) (?y :c/a* ?v0))|0|2|10
+ZZ|1|31|false|(select (?y :m/p* ?v0) (?x :m/one ?v1 :in memory:layer-1) (?y :c/b* ?v2 :in memory:layer-2) (?x :m/far* ?y :in ?l))|0|2|6
+ZZ|1|31|true|(select (?y :m/p* ?v0) (?x :m/one ?v1 :in memory:layer-1) (?y :c/b* ?v2 :in memory:layer-2) (?x :m/far* ?y :in ?l))|0|1|4
+ZZ|1|32|false|(select (?y :c/k ?v0 :in _) (?x :c/far ?y))|2000|5|42
+ZZ|1|32|true|(select (?y :c/k ?v0 :in _) (?x :c/far ?y))|2000|4|43
+ZZ|1|33|false|(select (?x :m/far ?y) (?y :m/one ?v0) (?x :m/small* ?v1 :in memory:layer-1) (?x :c/k ?n) (?n < 300))|0|31|45
+ZZ|1|33|true|(select (?x :m/far ?y) (?y :m/one ?v0) (?x :m/small* ?v1 :in memory:layer-1) (?x :c/k ?n) (?n < 300))|0|26|45
+ZZ|1|34|false|(select (?x :c/far ?y :in ?l) (?y :m/p* ?v0 :in _))|2000|32|42
+ZZ|1|34|true|(select (?x :c/far ?y :in ?l) (?y :m/p* ?v0 :in _))|2000|32|43
+ZZ|1|35|false|(select (?x :m/far* ?y :in memory:layer-2) (?y :c/b* ?v0) (?x :c/k ?n) (?n < 300))|0|7|25
+ZZ|1|35|true|(select (?x :m/far* ?y :in memory:layer-2) (?y :c/b* ?v0) (?x :c/k ?n) (?n < 300))|0|5|25
+ZZ|1|36|false|(select (?y :c/b* ?v0) (?y :c/b* ?v1 :in memory:layer-1) (?x :c/k ?n) (?n < 300) (?x :c/far ?y :in _))|7|6|44
+ZZ|1|36|true|(select (?y :c/b* ?v0) (?y :c/b* ?v1 :in memory:layer-1) (?x :c/k ?n) (?n < 300) (?x :c/far ?y :in _))|7|5|47
+ZZ|1|37|false|(select (?y :c/t ?v2 :in ?l) (?x :m/far ?y :in ?l) (?y :c/b* ?v0 :in _) (?y :c/a* ?v1 :in memory:layer-1))|50|8|46
+ZZ|1|37|true|(select (?y :c/t ?v2 :in ?l) (?x :m/far ?y :in ?l) (?y :c/b* ?v0 :in _) (?y :c/a* ?v1 :in memory:layer-1))|50|6|45
+ZZ|1|38|false|(select (?x :m/top ?v0 :in memory:) (?x :m/one ?v1) (?x :c/k ?n) (?n < 300) (?x :m/far ?y :in memory:))|300|8|30
+ZZ|1|38|true|(select (?x :m/top ?v0 :in memory:) (?x :m/one ?v1) (?x :c/k ?n) (?n < 300) (?x :m/far ?y :in memory:))|300|6|28
+ZZ|1|39|false|(select (?x :c/far ?y :in memory:layer-1) (?x :m/a* ?v0 :in memory:layer-1) (?y :c/b* ?v1) (?y :c/t ?v2 :in memory:))|0|5|30
+ZZ|1|39|true|(select (?x :c/far ?y :in memory:layer-1) (?x :m/a* ?v0 :in memory:layer-1) (?y :c/b* ?v1) (?y :c/t ?v2 :in memory:))|0|2|31
+ZZ|1|40|false|(select (?x :c/far ?y :in memory:) (?x :m/one ?v0) (?x :m/top ?v1 :in _) (?y :c/b* ?v2 :in ?l))|2000|13|45
+ZZ|1|40|true|(select (?x :c/far ?y :in memory:) (?x :m/one ?v0) (?x :m/top ?v1 :in _) (?y :c/b* ?v2 :in ?l))|2000|8|45
+ZZ|1|41|false|(select (?x :m/far* ?y :in memory:layer-1) (?y :c/b* ?v0 :in memory:layer-1))|0|2|5
+ZZ|1|41|true|(select (?x :m/far* ?y :in memory:layer-1) (?y :c/b* ?v0 :in memory:layer-1))|0|1|4
+ZZ|1|42|false|(select (?x :m/far* ?y :in memory:) (?y :m/one ?v0 :in ?l))|2000|5|17
+ZZ|1|42|true|(select (?x :m/far* ?y :in memory:) (?y :m/one ?v0 :in ?l))|2000|4|16
+ZZ|1|43|false|(select (?y :c/b* ?v0 :in memory:layer-2) (?x :c/far ?y :in memory:))|50|2|39
+ZZ|1|43|true|(select (?y :c/b* ?v0 :in memory:layer-2) (?x :c/far ?y :in memory:))|50|2|40
+ZZ|1|44|false|(select (?x :m/far* ?y :in memory:layer-1) (?y :m/a* ?v0 :in memory:layer-1) (?y :m/top ?v1 :in memory:layer-1))|0|2|5
+ZZ|1|44|true|(select (?x :m/far* ?y :in memory:layer-1) (?y :m/a* ?v0 :in memory:layer-1) (?y :m/top ?v1 :in memory:layer-1))|0|1|4
+ZZ|1|45|false|(select (?x :m/far ?y :in ?l) (?y :m/small* ?v0 :in memory:layer-2) (?x :c/k ?n) (?n < 300))|0|7|43
+ZZ|1|45|true|(select (?x :m/far ?y :in ?l) (?y :m/small* ?v0 :in memory:layer-2) (?x :c/k ?n) (?n < 300))|0|5|44
+ZZ|1|46|false|(select (?x :m/far ?y) (?y :c/t ?v0 :in ?l) (?y :m/small* ?v1 :in ?l) (?y :c/b* ?v2 :in _))|858|9|45
+ZZ|1|46|true|(select (?x :m/far ?y) (?y :c/t ?v0 :in ?l) (?y :m/small* ?v1 :in ?l) (?y :c/b* ?v2 :in _))|858|7|45
+ZZ|1|47|false|(select (?y :m/one ?v2 :in memory:layer-1) (?x :c/k ?n) (?n < 300) (?x :c/far ?y) (?x :c/a* ?v0) (?y :m/top ?v1 :in memory:layer-1))|0|7|44
+ZZ|1|47|true|(select (?y :m/one ?v2 :in memory:layer-1) (?x :c/k ?n) (?n < 300) (?x :c/far ?y) (?x :c/a* ?v0) (?y :m/top ?v1 :in memory:layer-1))|0|5|45
+ZZ|1|48|false|(select (?y :m/small* ?v1 :in ?l) (?x :m/far* ?y :in memory:) (?y :m/a* ?v0 :in ?l))|858|34|42
+ZZ|1|48|true|(select (?y :m/small* ?v1 :in ?l) (?x :m/far* ?y :in memory:) (?y :m/a* ?v0 :in ?l))|858|34|42
+ZZ|1|49|false|(select (?x :m/far* ?y :in ?l) (?y :c/b* ?v0))|2000|5|16
+ZZ|1|49|true|(select (?x :m/far* ?y :in ?l) (?y :c/b* ?v0))|2000|4|16
+ZZ|1|50|false|(select (?x :c/far ?y :in _) (?x :m/small* ?v0 :in memory:layer-2))|0|2|6
+ZZ|1|50|true|(select (?x :c/far ?y :in _) (?x :m/small* ?v0 :in memory:layer-2))|0|1|6
+ZZ|1|51|false|(select (?x :c/k ?n) (?n < 300) (?x :c/far ?y) (?y :m/one ?v0))|300|28|45
+ZZ|1|51|true|(select (?x :c/k ?n) (?n < 300) (?x :c/far ?y) (?y :m/one ?v0))|300|25|46
+ZZ|1|52|false|(select (?y :c/b* ?v0) (?x :c/far ?y :in memory:layer-1))|50|3|29
+ZZ|1|52|true|(select (?y :c/b* ?v0) (?x :c/far ?y :in memory:layer-1))|50|2|30
+ZZ|1|53|false|(select (?y :c/t ?v0) (?x :m/far ?y :in ?l))|2000|8|44
+ZZ|1|53|true|(select (?y :c/t ?v0) (?x :m/far ?y :in ?l))|2000|6|44
+ZZ|1|54|false|(select (?x :m/small* ?v1 :in memory:layer-1) (?x :c/far ?y :in memory:layer-1) (?y :m/top ?v0 :in ?l))|0|22|34
+ZZ|1|54|true|(select (?x :m/small* ?v1 :in memory:layer-1) (?x :c/far ?y :in memory:layer-1) (?y :m/top ?v0 :in ?l))|0|22|33
+ZZ|1|55|false|(select (?x :c/far ?y) (?x :m/small* ?v0 :in ?l) (?y :c/k ?v1 :in memory:layer-2) (?y :m/small* ?v2 :in _))|11|3|39
+ZZ|1|55|true|(select (?x :c/far ?y) (?x :m/small* ?v0 :in ?l) (?y :c/k ?v1 :in memory:layer-2) (?y :m/small* ?v2 :in _))|11|2|39
+ZZ|1|56|false|(select (?y :c/t ?v0 :in ?l) (?y :m/p* ?v1 :in memory:) (?x :m/p* ?v2 :in ?l) (?x :c/far ?y :in ?l))|2000|7|43
+ZZ|1|56|true|(select (?y :c/t ?v0 :in ?l) (?y :m/p* ?v1 :in memory:) (?x :m/p* ?v2 :in ?l) (?x :c/far ?y :in ?l))|2000|5|44
+ZZ|1|57|false|(select (?y :m/p* ?v2 :in memory:layer-1) (?x :c/far ?y :in ?l) (?x :m/small* ?v0 :in memory:) (?y :m/p* ?v1 :in ?l))|0|10|43
+ZZ|1|57|true|(select (?y :m/p* ?v2 :in memory:layer-1) (?x :c/far ?y :in ?l) (?x :m/small* ?v0 :in memory:) (?y :m/p* ?v1 :in ?l))|0|9|43
+ZZ|1|58|false|(select (?x :m/far ?y :in memory:) (?y :m/small* ?v0 :in memory:layer-2) (?y :m/p* ?v1 :in memory:layer-1) (?x :c/t ?v2))|0|8|46
+ZZ|1|58|true|(select (?x :m/far ?y :in memory:) (?y :m/small* ?v0 :in memory:layer-2) (?y :m/p* ?v1 :in memory:layer-1) (?x :c/t ?v2))|0|7|46
+ZZ|1|59|false|(select (?x :m/far* ?y :in ?l) (?x :c/k ?v0 :in ?l) (?x :c/k ?n) (?n < 300))|300|7|24
+ZZ|1|59|true|(select (?x :m/far* ?y :in ?l) (?x :c/k ?v0 :in ?l) (?x :c/k ?n) (?n < 300))|300|5|24
+ZZ|1|60|false|(select (?x :m/far ?y :in memory:) (?x :m/small* ?v0 :in ?l) (?y :m/a* ?v1 :in memory:))|858|34|42
+ZZ|1|60|true|(select (?x :m/far ?y :in memory:) (?x :m/small* ?v0 :in ?l) (?y :m/a* ?v1 :in memory:))|858|34|42
+ZZ|1|61|false|(select (?x :m/far ?y :in ?l) (?y :m/a* ?v0 :in memory:) (?x :m/one ?v1))|2000|34|41
+ZZ|1|61|true|(select (?x :m/far ?y :in ?l) (?y :m/a* ?v0 :in memory:) (?x :m/one ?v1))|2000|34|41
+ZZ|1|62|false|(select (?x :c/far ?y :in memory:layer-1) (?y :m/a* ?v0 :in memory:layer-1))|0|2|6
+ZZ|1|62|true|(select (?x :c/far ?y :in memory:layer-1) (?y :m/a* ?v0 :in memory:layer-1))|0|1|4
+ZZ|1|63|false|(select (?y :m/top ?v0 :in memory:) (?x :c/k ?n) (?n < 300) (?x :c/far ?y :in memory:layer-2))|8|14|37
+ZZ|1|63|true|(select (?y :m/top ?v0 :in memory:) (?x :c/k ?n) (?n < 300) (?x :c/far ?y :in memory:layer-2))|8|12|36
+ZZ|1|64|false|(select (?x :c/far ?y :in memory:layer-1) (?y :c/b* ?v0 :in memory:layer-1) (?x :m/one ?v1))|0|3|11
+ZZ|1|64|true|(select (?x :c/far ?y :in memory:layer-1) (?y :c/b* ?v0 :in memory:layer-1) (?x :m/one ?v1))|0|2|11
+ZZ|1|65|false|(select (?y :m/a* ?v0 :in memory:) (?x :m/far* ?y :in memory:layer-2))|0|4|10
+ZZ|1|65|true|(select (?y :m/a* ?v0 :in memory:) (?x :m/far* ?y :in memory:layer-2))|0|2|8
+ZZ|1|66|false|(select (?y :m/a* ?v1) (?x :c/far ?y :in memory:layer-1) (?x :m/one ?v0 :in _))|50|16|41
+ZZ|1|66|true|(select (?y :m/a* ?v1) (?x :c/far ?y :in memory:layer-1) (?x :m/one ?v0 :in _))|50|16|42
+ZZ|1|67|false|(select (?y :m/a* ?v0) (?y :c/k ?v1) (?x :m/far ?y :in ?l))|2000|8|43
+ZZ|1|67|true|(select (?y :m/a* ?v0) (?y :c/k ?v1) (?x :m/far ?y :in ?l))|2000|6|43
+ZZ|1|68|false|(select (?x :c/far ?y) (?y :m/a* ?v0 :in _))|2000|32|42
+ZZ|1|68|true|(select (?x :c/far ?y) (?y :m/a* ?v0 :in _))|2000|32|43
+ZZ|1|69|false|(select (?y :c/b* ?v2 :in memory:layer-1) (?x :m/far* ?y :in memory:) (?y :c/t ?v0 :in _) (?y :c/k ?v1 :in memory:layer-1))|50|7|37
+ZZ|1|69|true|(select (?y :c/b* ?v2 :in memory:layer-1) (?x :m/far* ?y :in memory:) (?y :c/t ?v0 :in _) (?y :c/k ?v1 :in memory:layer-1))|50|4|37
+ZZ|1|70|false|(select (?y :m/a* ?v0) (?y :c/a* ?v1) (?x :m/far ?y :in ?l))|2000|8|43
+ZZ|1|70|true|(select (?y :m/a* ?v0) (?y :c/a* ?v1) (?x :m/far ?y :in ?l))|2000|6|42
+ZZ|1|71|false|(select (?x :m/far ?y :in memory:) (?x :c/t ?v0 :in ?l) (?x :m/top ?v1 :in ?l))|2000|5|28
+ZZ|1|71|true|(select (?x :m/far ?y :in memory:) (?x :c/t ?v0 :in ?l) (?x :m/top ?v1 :in ?l))|2000|4|26
+ZZ|1|72|false|(select (?x :c/k ?v0) (?x :c/far ?y :in ?l))|2000|3|20
+ZZ|1|72|true|(select (?x :c/k ?v0) (?x :c/far ?y :in ?l))|2000|3|21
+ZZ|1|73|false|(select (?x :m/a* ?v0 :in memory:) (?y :c/k ?v1 :in ?l) (?x :m/far ?y))|2000|8|43
+ZZ|1|73|true|(select (?x :m/a* ?v0 :in memory:) (?y :c/k ?v1 :in ?l) (?x :m/far ?y))|2000|6|43
+ZZ|1|74|false|(select (?y :m/a* ?v1 :in _) (?x :m/far ?y) (?x :m/a* ?v0 :in ?l))|2000|34|42
+ZZ|1|74|true|(select (?y :m/a* ?v1 :in _) (?x :m/far ?y) (?x :m/a* ?v0 :in ?l))|2000|34|42
+ZZ|1|75|false|(select (?y :m/p* ?v0) (?x :c/k ?n) (?n < 300) (?x :c/far ?y :in memory:layer-1))|8|12|33
+ZZ|1|75|true|(select (?y :m/p* ?v0) (?x :c/k ?n) (?n < 300) (?x :c/far ?y :in memory:layer-1))|8|11|33
+ZZ|1|76|false|(select (?y :m/one ?v0 :in memory:layer-1) (?x :m/far* ?y :in memory:layer-2))|0|2|5
+ZZ|1|76|true|(select (?y :m/one ?v0 :in memory:layer-1) (?x :m/far* ?y :in memory:layer-2))|0|1|4
+ZZ|1|77|false|(select (?y :c/k ?v0 :in memory:layer-2) (?y :c/t ?v1 :in memory:layer-1) (?y :m/a* ?v2) (?x :m/far* ?y))|0|2|8
+ZZ|1|77|true|(select (?y :c/k ?v0 :in memory:layer-2) (?y :c/t ?v1 :in memory:layer-1) (?y :m/a* ?v2) (?x :m/far* ?y))|0|1|4
+ZZ|1|78|false|(select (?y :c/b* ?v0 :in memory:layer-2) (?y :m/p* ?v1) (?y :m/a* ?v2) (?x :c/k ?n) (?n < 300) (?x :m/far* ?y :in _))|7|31|46
+ZZ|1|78|true|(select (?y :c/b* ?v0 :in memory:layer-2) (?y :m/p* ?v1) (?y :m/a* ?v2) (?x :c/k ?n) (?n < 300) (?x :m/far* ?y :in _))|7|26|46
+ZZ|1|79|false|(select (?y :m/top ?v1 :in ?l) (?y :m/a* ?v2 :in memory:layer-1) (?x :m/far* ?y) (?y :c/k ?v0 :in ?l))|0|37|57
+ZZ|1|79|true|(select (?y :m/top ?v1 :in ?l) (?y :m/a* ?v2 :in memory:layer-1) (?x :m/far* ?y) (?y :c/k ?v0 :in ?l))|0|36|56
+ZZ|2|0|false|(select (?x :c/a* ?w) (?x :m/far ?y) (?y :c/a* ?a :in memory:layer-1))|2000|11|102
+ZZ|2|0|true|(select (?x :c/a* ?w) (?x :m/far ?y) (?y :c/a* ?a :in memory:layer-1))|2000|8|101
+ZZ|2|1|false|(select (?x :c/a* ?w) (?x :m/far ?y))|2000|5|16
+ZZ|2|1|true|(select (?x :c/a* ?w) (?x :m/far ?y))|2000|4|15
+ZZ|2|2|false|(select (?x :c/a* ?w) (?x :m/far ?y) (?y :c/a* ?a))|2000|9|100
+ZZ|2|2|true|(select (?x :c/a* ?w) (?x :m/far ?y) (?y :c/a* ?a))|2000|7|98
+ZZ|2|3|false|(select (?y :m/a* ?a :in memory:layer-1) (?x :c/far ?y) (?x :c/t ?t))|0|13|105
+ZZ|2|3|true|(select (?y :m/a* ?a :in memory:layer-1) (?x :c/far ?y) (?x :c/t ?t))|0|9|106
+ZZ|2|4|false|(select (?x :c/far ?y) (?x :c/t ?t))|2000|3|24
+ZZ|2|4|true|(select (?x :c/far ?y) (?x :c/t ?t))|2000|3|25
+ZZ|2|5|false|(select (?x :c/t ?t) (?x :m/far ?y) (?y :m/small ?a :in memory:layer-1) (?x :m/top ?b))|0|15|99
+ZZ|2|5|true|(select (?x :c/t ?t) (?x :m/far ?y) (?y :m/small ?a :in memory:layer-1) (?x :m/top ?b))|0|10|99
+ZZ|2|6|false|(select (?x :c/t ?t) (?x :m/far ?y) (?x :m/top ?b))|2000|5|29
+ZZ|2|6|true|(select (?x :c/t ?t) (?x :m/far ?y) (?x :m/top ?b))|2000|4|27
+ZZ|2|7|false|(select (?x :c/far ?y) (?y :m/a* ?a :in ?l) (?x :c/t ?t :in ?l))|2000|68|106
+ZZ|2|7|true|(select (?x :c/far ?y) (?y :m/a* ?a :in ?l) (?x :c/t ?t :in ?l))|2000|68|107
+ZZ|2|8|false|(select (?x :c/far ?y) (?y :m/p* ?a :in memory:))|2000|32|43
+ZZ|2|8|true|(select (?x :c/far ?y) (?y :m/p* ?a :in memory:))|2000|32|44
+ZZ|2|9|false|(select (?x :c/far ?y) (?y :c/b* ?a :in memory:))|2000|6|102
+ZZ|2|9|true|(select (?x :c/far ?y) (?y :c/b* ?a :in memory:))|2000|5|102
+ZZ|2|10|false|(select (?x :c/a* ?w) (?x :c/far ?y) (?y :m/p* ?a :in memory:))|2000|32|66
+ZZ|2|10|true|(select (?x :c/a* ?w) (?x :c/far ?y) (?y :m/p* ?a :in memory:))|2000|32|66
+ZZ|2|11|false|(select (?x :c/k ?k) (?k < 200) (?x :m/a* ?a :in memory:layer-1))|0|9|28
+ZZ|2|11|true|(select (?x :c/k ?k) (?k < 200) (?x :m/a* ?a :in memory:layer-1))|0|5|26
+ZZ|2|12|false|(select (?x :c/k ?k) (?k < 700) (?x :m/far ?y) (?y :c/a* ?a))|700|13|107
+ZZ|2|12|true|(select (?x :c/k ?k) (?k < 700) (?x :m/far ?y) (?y :c/a* ?a))|700|10|108
+ZZ|2|13|false|(select (?x :c/far ?y) (?y :c/a* ?a :in memory:layer-1))|2000|8|103
+ZZ|2|13|true|(select (?x :c/far ?y) (?y :c/a* ?a :in memory:layer-1))|2000|7|103
+ZZ|2|14|false|(select (?y :c/t ?v2) (?x :m/far* ?y :in memory:) (?x :m/small* ?v0 :in memory:) (?x :c/t ?v1 :in memory:))|858|12|101
+ZZ|2|14|true|(select (?y :c/t ?v2) (?x :m/far* ?y :in memory:) (?x :m/small* ?v0 :in memory:) (?x :c/t ?v1 :in memory:))|858|10|101
+ZZ|2|15|false|(select (?y :m/a* ?v1 :in memory:layer-1) (?x :c/k ?n) (?n < 300) (?x :m/far ?y :in memory:layer-2) (?y :m/a* ?v0))|0|10|40
+ZZ|2|15|true|(select (?y :m/a* ?v1 :in memory:layer-1) (?x :c/k ?n) (?n < 300) (?x :m/far ?y :in memory:layer-2) (?y :m/a* ?v0))|0|7|39
+ZZ|2|16|false|(select (?x :c/far ?y :in _) (?y :m/a* ?v0 :in memory:layer-2))|0|12|115
+ZZ|2|16|true|(select (?x :c/far ?y :in _) (?y :m/a* ?v0 :in memory:layer-2))|0|8|116
+ZZ|2|17|false|(select (?x :m/one ?v0) (?y :m/a* ?v1 :in memory:layer-2) (?x :m/far* ?y))|0|18|101
+ZZ|2|17|true|(select (?x :m/one ?v0) (?y :m/a* ?v1 :in memory:layer-2) (?x :m/far* ?y))|0|14|101
+ZZ|2|18|false|(select (?y :m/a* ?v2) (?x :m/far ?y) (?x :m/a* ?v0 :in ?l) (?y :c/t ?v1))|2000|13|105
+ZZ|2|18|true|(select (?y :m/a* ?v2) (?x :m/far ?y) (?x :m/a* ?v0 :in ?l) (?y :c/t ?v1))|2000|10|105
+ZZ|2|19|false|(select (?x :m/far ?y :in ?l) (?y :m/a* ?v0 :in memory:layer-1) (?y :m/a* ?v1) (?y :m/a* ?v2 :in memory:))|0|35|100
+ZZ|2|19|true|(select (?x :m/far ?y :in ?l) (?y :m/a* ?v0 :in memory:layer-1) (?y :m/a* ?v1) (?y :m/a* ?v2 :in memory:))|0|35|100
+ZZ|2|20|false|(select (?y :m/p* ?v2) (?x :m/far* ?y :in memory:) (?y :c/k ?v0 :in memory:layer-1) (?y :c/a* ?v1 :in memory:))|2000|22|111
+ZZ|2|20|true|(select (?y :m/p* ?v2) (?x :m/far* ?y :in memory:) (?y :c/k ?v0 :in memory:layer-1) (?y :c/a* ?v1 :in memory:))|2000|21|112
+ZZ|2|21|false|(select (?y :m/a* ?v0) (?x :m/far* ?y :in ?l))|2000|6|17
+ZZ|2|21|true|(select (?y :m/a* ?v0) (?x :m/far* ?y :in ?l))|2000|4|15
+ZZ|2|22|false|(select (?y :m/one ?v0 :in ?l) (?x :m/one ?v1) (?x :m/far ?y :in ?l))|2000|61|101
+ZZ|2|22|true|(select (?y :m/one ?v0 :in ?l) (?x :m/one ?v1) (?x :m/far ?y :in ?l))|2000|61|101
+ZZ|2|23|false|(select (?y :m/p* ?v2 :in memory:layer-1) (?x :c/k ?n) (?n < 300) (?x :m/far* ?y :in ?l) (?x :c/t ?v0) (?y :m/p* ?v1 :in ?l))|0|15|99
+ZZ|2|23|true|(select (?y :m/p* ?v2 :in memory:layer-1) (?x :c/k ?n) (?n < 300) (?x :m/far* ?y :in ?l) (?x :c/t ?v0) (?y :m/p* ?v1 :in ?l))|0|8|81
+ZZ|2|24|false|(select (?x :m/far* ?y :in memory:layer-1) (?y :c/b* ?v0))|0|12|49
+ZZ|2|24|true|(select (?x :m/far* ?y :in memory:layer-1) (?y :c/b* ?v0))|0|11|49
+ZZ|2|25|false|(select (?x :m/far ?y :in memory:layer-2) (?x :m/a* ?v0 :in ?l))|0|4|10
+ZZ|2|25|true|(select (?x :m/far ?y :in memory:layer-2) (?x :m/a* ?v0 :in ?l))|0|2|8
+ZZ|2|26|false|(select (?x :c/far ?y :in memory:layer-1) (?y :m/top ?v0 :in memory:layer-1) (?x :c/b* ?v1))|0|10|105
+ZZ|2|26|true|(select (?x :c/far ?y :in memory:layer-1) (?y :m/top ?v0 :in memory:layer-1) (?x :c/b* ?v1))|0|7|106
+ZZ|2|27|false|(select (?y :m/one ?v2) (?x :m/far ?y) (?y :c/a* ?v0 :in memory:layer-1) (?y :m/a* ?v1 :in ?l))|2000|63|103
+ZZ|2|27|true|(select (?y :m/one ?v2) (?x :m/far ?y) (?y :c/a* ?v0 :in memory:layer-1) (?y :m/a* ?v1 :in ?l))|2000|63|102
+ZZ|2|28|false|(select (?x :c/k ?n) (?n < 300) (?x :c/far ?y) (?x :m/top ?v0 :in memory:layer-2) (?y :m/p* ?v1) (?y :m/small* ?v2 :in _))|0|10|43
+ZZ|2|28|true|(select (?x :c/k ?n) (?n < 300) (?x :c/far ?y) (?x :m/top ?v0 :in memory:layer-2) (?y :m/p* ?v1) (?y :m/small* ?v2 :in _))|0|7|42
+ZZ|2|29|false|(select (?x :c/far ?y) (?y :c/b* ?v0 :in _))|2000|11|106
+ZZ|2|29|true|(select (?x :c/far ?y) (?y :c/b* ?v0 :in _))|2000|8|107
+ZZ|2|30|false|(select (?y :c/b* ?v1 :in ?l) (?x :m/far* ?y :in memory:layer-1) (?y :c/a* ?v0))|0|12|48
+ZZ|2|30|true|(select (?y :c/b* ?v1 :in ?l) (?x :m/far* ?y :in memory:layer-1) (?y :c/a* ?v0))|0|11|47
+ZZ|2|31|false|(select (?y :m/p* ?v0) (?x :m/one ?v1 :in memory:layer-1) (?y :c/b* ?v2 :in memory:layer-2) (?x :m/far* ?y :in ?l))|0|2|8
+ZZ|2|31|true|(select (?y :m/p* ?v0) (?x :m/one ?v1 :in memory:layer-1) (?y :c/b* ?v2 :in memory:layer-2) (?x :m/far* ?y :in ?l))|0|1|4
+ZZ|2|32|false|(select (?y :c/k ?v0 :in _) (?x :c/far ?y))|2000|11|105
+ZZ|2|32|true|(select (?y :c/k ?v0 :in _) (?x :c/far ?y))|2000|8|106
+ZZ|2|33|false|(select (?x :m/far ?y) (?y :m/one ?v0) (?x :m/small* ?v1 :in memory:layer-1) (?x :c/k ?n) (?n < 300))|0|31|60
+ZZ|2|33|true|(select (?x :m/far ?y) (?y :m/one ?v0) (?x :m/small* ?v1 :in memory:layer-1) (?x :c/k ?n) (?n < 300))|0|26|60
+ZZ|2|34|false|(select (?x :c/far ?y :in ?l) (?y :m/p* ?v0 :in _))|2000|34|115
+ZZ|2|34|true|(select (?x :c/far ?y :in ?l) (?y :m/p* ?v0 :in _))|2000|34|116
+ZZ|2|35|false|(select (?x :m/far* ?y :in memory:layer-2) (?y :c/b* ?v0) (?x :c/k ?n) (?n < 300))|0|10|42
+ZZ|2|35|true|(select (?x :m/far* ?y :in memory:layer-2) (?y :c/b* ?v0) (?x :c/k ?n) (?n < 300))|0|7|42
+ZZ|2|36|false|(select (?y :c/b* ?v0) (?y :c/b* ?v1 :in memory:layer-1) (?x :c/k ?n) (?n < 300) (?x :c/far ?y :in _))|300|15|104
+ZZ|2|36|true|(select (?y :c/b* ?v0) (?y :c/b* ?v1 :in memory:layer-1) (?x :c/k ?n) (?n < 300) (?x :c/far ?y :in _))|300|8|88
+ZZ|2|37|false|(select (?y :c/t ?v2 :in ?l) (?x :m/far ?y :in ?l) (?y :c/b* ?v0 :in _) (?y :c/a* ?v1 :in memory:layer-1))|2000|14|109
+ZZ|2|37|true|(select (?y :c/t ?v2 :in ?l) (?x :m/far ?y :in ?l) (?y :c/b* ?v0 :in _) (?y :c/a* ?v1 :in memory:layer-1))|2000|10|108
+ZZ|2|38|false|(select (?x :m/top ?v0 :in memory:) (?x :m/one ?v1) (?x :c/k ?n) (?n < 300) (?x :m/far ?y :in memory:))|300|8|33
+ZZ|2|38|true|(select (?x :m/top ?v0 :in memory:) (?x :m/one ?v1) (?x :c/k ?n) (?n < 300) (?x :m/far ?y :in memory:))|300|6|41
+ZZ|2|39|false|(select (?x :c/far ?y :in memory:layer-1) (?x :m/a* ?v0 :in memory:layer-1) (?y :c/b* ?v1) (?y :c/t ?v2 :in memory:))|0|9|105
+ZZ|2|39|true|(select (?x :c/far ?y :in memory:layer-1) (?x :m/a* ?v0 :in memory:layer-1) (?y :c/b* ?v1) (?y :c/t ?v2 :in memory:))|0|6|109
+ZZ|2|40|false|(select (?x :c/far ?y :in memory:) (?x :m/one ?v0) (?x :m/top ?v1 :in _) (?y :c/b* ?v2 :in ?l))|2000|19|108
+ZZ|2|40|true|(select (?x :c/far ?y :in memory:) (?x :m/one ?v0) (?x :m/top ?v1 :in _) (?y :c/b* ?v2 :in ?l))|2000|11|108
+ZZ|2|41|false|(select (?x :m/far* ?y :in memory:layer-1) (?y :c/b* ?v0 :in memory:layer-1))|0|12|49
+ZZ|2|41|true|(select (?x :m/far* ?y :in memory:layer-1) (?y :c/b* ?v0 :in memory:layer-1))|0|11|49
+ZZ|2|42|false|(select (?x :m/far* ?y :in memory:) (?y :m/one ?v0 :in ?l))|2000|5|17
+ZZ|2|42|true|(select (?x :m/far* ?y :in memory:) (?y :m/one ?v0 :in ?l))|2000|4|16
+ZZ|2|43|false|(select (?y :c/b* ?v0 :in memory:layer-2) (?x :c/far ?y :in memory:))|2000|11|106
+ZZ|2|43|true|(select (?y :c/b* ?v0 :in memory:layer-2) (?x :c/far ?y :in memory:))|2000|8|107
+ZZ|2|44|false|(select (?x :m/far* ?y :in memory:layer-1) (?y :m/a* ?v0 :in memory:layer-1) (?y :m/top ?v1 :in memory:layer-1))|0|2|5
+ZZ|2|44|true|(select (?x :m/far* ?y :in memory:layer-1) (?y :m/a* ?v0 :in memory:layer-1) (?y :m/top ?v1 :in memory:layer-1))|0|1|4
+ZZ|2|45|false|(select (?x :m/far ?y :in ?l) (?y :m/small* ?v0 :in memory:layer-2) (?x :c/k ?n) (?n < 300))|0|18|96
+ZZ|2|45|true|(select (?x :m/far ?y :in ?l) (?y :m/small* ?v0 :in memory:layer-2) (?x :c/k ?n) (?n < 300))|0|9|97
+ZZ|2|46|false|(select (?x :m/far ?y) (?y :c/t ?v0 :in ?l) (?y :m/small* ?v1 :in ?l) (?y :c/b* ?v2 :in _))|858|14|108
+ZZ|2|46|true|(select (?x :m/far ?y) (?y :c/t ?v0 :in ?l) (?y :m/small* ?v1 :in ?l) (?y :c/b* ?v2 :in _))|858|12|108
+ZZ|2|47|false|(select (?y :m/one ?v2 :in memory:layer-1) (?x :c/k ?n) (?n < 300) (?x :c/far ?y) (?x :c/a* ?v0) (?y :m/top ?v1 :in memory:layer-1))|0|14|99
+ZZ|2|47|true|(select (?y :m/one ?v2 :in memory:layer-1) (?x :c/k ?n) (?n < 300) (?x :c/far ?y) (?x :c/a* ?v0) (?y :m/top ?v1 :in memory:layer-1))|0|8|80
+ZZ|2|48|false|(select (?y :m/small* ?v1 :in ?l) (?x :m/far* ?y :in memory:) (?y :m/a* ?v0 :in ?l))|858|36|102
+ZZ|2|48|true|(select (?y :m/small* ?v1 :in ?l) (?x :m/far* ?y :in memory:) (?y :m/a* ?v0 :in ?l))|858|36|102
+ZZ|2|49|false|(select (?x :m/far* ?y :in ?l) (?y :c/b* ?v0))|2000|5|18
+ZZ|2|49|true|(select (?x :m/far* ?y :in ?l) (?y :c/b* ?v0))|2000|4|18
+ZZ|2|50|false|(select (?x :c/far ?y :in _) (?x :m/small* ?v0 :in memory:layer-2))|0|2|7
+ZZ|2|50|true|(select (?x :c/far ?y :in _) (?x :m/small* ?v0 :in memory:layer-2))|0|1|7
+ZZ|2|51|false|(select (?x :c/k ?n) (?n < 300) (?x :c/far ?y) (?y :m/one ?v0))|300|28|62
+ZZ|2|51|true|(select (?x :c/k ?n) (?n < 300) (?x :c/far ?y) (?y :m/one ?v0))|300|25|63
+ZZ|2|52|false|(select (?y :c/b* ?v0) (?x :c/far ?y :in memory:layer-1))|2000|6|102
+ZZ|2|52|true|(select (?y :c/b* ?v0) (?x :c/far ?y :in memory:layer-1))|2000|5|102
+ZZ|2|53|false|(select (?y :c/t ?v0) (?x :m/far ?y :in ?l))|2000|9|100
+ZZ|2|53|true|(select (?y :c/t ?v0) (?x :m/far ?y :in ?l))|2000|7|99
+ZZ|2|54|false|(select (?x :m/small* ?v1 :in memory:layer-1) (?x :c/far ?y :in memory:layer-1) (?y :m/top ?v0 :in ?l))|0|34|109
+ZZ|2|54|true|(select (?x :m/small* ?v1 :in memory:layer-1) (?x :c/far ?y :in memory:layer-1) (?y :m/top ?v0 :in ?l))|0|33|108
+ZZ|2|55|false|(select (?x :c/far ?y) (?x :m/small* ?v0 :in ?l) (?y :c/k ?v1 :in memory:layer-2) (?y :m/small* ?v2 :in _))|366|12|106
+ZZ|2|55|true|(select (?x :c/far ?y) (?x :m/small* ?v0 :in ?l) (?y :c/k ?v1 :in memory:layer-2) (?y :m/small* ?v2 :in _))|366|8|106
+ZZ|2|56|false|(select (?y :c/t ?v0 :in ?l) (?y :m/p* ?v1 :in memory:) (?x :m/p* ?v2 :in ?l) (?x :c/far ?y :in ?l))|2000|22|118
+ZZ|2|56|true|(select (?y :c/t ?v0 :in ?l) (?y :m/p* ?v1 :in memory:) (?x :m/p* ?v2 :in ?l) (?x :c/far ?y :in ?l))|2000|18|119
+ZZ|2|57|false|(select (?y :m/p* ?v2 :in memory:layer-1) (?x :c/far ?y :in ?l) (?x :m/small* ?v0 :in memory:) (?y :m/p* ?v1 :in ?l))|0|16|112
+ZZ|2|57|true|(select (?y :m/p* ?v2 :in memory:layer-1) (?x :c/far ?y :in ?l) (?x :m/small* ?v0 :in memory:) (?y :m/p* ?v1 :in ?l))|0|12|112
+ZZ|2|58|false|(select (?x :m/far ?y :in memory:) (?y :m/small* ?v0 :in memory:layer-2) (?y :m/p* ?v1 :in memory:layer-1) (?x :c/t ?v2))|0|14|105
+ZZ|2|58|true|(select (?x :m/far ?y :in memory:) (?y :m/small* ?v0 :in memory:layer-2) (?y :m/p* ?v1 :in memory:layer-1) (?x :c/t ?v2))|0|10|105
+ZZ|2|59|false|(select (?x :m/far* ?y :in ?l) (?x :c/k ?v0 :in ?l) (?x :c/k ?n) (?n < 300))|300|10|39
+ZZ|2|59|true|(select (?x :m/far* ?y :in ?l) (?x :c/k ?v0 :in ?l) (?x :c/k ?n) (?n < 300))|300|7|39
+ZZ|2|60|false|(select (?x :m/far ?y :in memory:) (?x :m/small* ?v0 :in ?l) (?y :m/a* ?v1 :in memory:))|858|58|102
+ZZ|2|60|true|(select (?x :m/far ?y :in memory:) (?x :m/small* ?v0 :in ?l) (?y :m/a* ?v1 :in memory:))|858|58|102
+ZZ|2|61|false|(select (?x :m/far ?y :in ?l) (?y :m/a* ?v0 :in memory:) (?x :m/one ?v1))|2000|62|101
+ZZ|2|61|true|(select (?x :m/far ?y :in ?l) (?y :m/a* ?v0 :in memory:) (?x :m/one ?v1))|2000|62|101
+ZZ|2|62|false|(select (?x :c/far ?y :in memory:layer-1) (?y :m/a* ?v0 :in memory:layer-1))|0|10|102
+ZZ|2|62|true|(select (?x :c/far ?y :in memory:layer-1) (?y :m/a* ?v0 :in memory:layer-1))|0|7|103
+ZZ|2|63|false|(select (?y :m/top ?v0 :in memory:) (?x :c/k ?n) (?n < 300) (?x :c/far ?y :in memory:layer-2))|300|30|66
+ZZ|2|63|true|(select (?y :m/top ?v0 :in memory:) (?x :c/k ?n) (?n < 300) (?x :c/far ?y :in memory:layer-2))|300|26|66
+ZZ|2|64|false|(select (?x :c/far ?y :in memory:layer-1) (?y :c/b* ?v0 :in memory:layer-1) (?x :m/one ?v1))|2000|15|103
+ZZ|2|64|true|(select (?x :c/far ?y :in memory:layer-1) (?y :c/b* ?v0 :in memory:layer-1) (?x :m/one ?v1))|2000|9|102
+ZZ|2|65|false|(select (?y :m/a* ?v0 :in memory:) (?x :m/far* ?y :in memory:layer-2))|0|14|48
+ZZ|2|65|true|(select (?y :m/a* ?v0 :in memory:) (?x :m/far* ?y :in memory:layer-2))|0|12|46
+ZZ|2|66|false|(select (?y :m/a* ?v1) (?x :c/far ?y :in memory:layer-1) (?x :m/one ?v0 :in _))|2000|34|101
+ZZ|2|66|true|(select (?y :m/a* ?v1) (?x :c/far ?y :in memory:layer-1) (?x :m/one ?v0 :in _))|2000|34|102
+ZZ|2|67|false|(select (?y :m/a* ?v0) (?y :c/k ?v1) (?x :m/far ?y :in ?l))|2000|9|99
+ZZ|2|67|true|(select (?y :m/a* ?v0) (?y :c/k ?v1) (?x :m/far ?y :in ?l))|2000|7|98
+ZZ|2|68|false|(select (?x :c/far ?y) (?y :m/a* ?v0 :in _))|2000|34|103
+ZZ|2|68|true|(select (?x :c/far ?y) (?y :m/a* ?v0 :in _))|2000|34|104
+ZZ|2|69|false|(select (?y :c/b* ?v2 :in memory:layer-1) (?x :m/far* ?y :in memory:) (?y :c/t ?v0 :in _) (?y :c/k ?v1 :in memory:layer-1))|2000|22|119
+ZZ|2|69|true|(select (?y :c/b* ?v2 :in memory:layer-1) (?x :m/far* ?y :in memory:) (?y :c/t ?v0 :in _) (?y :c/k ?v1 :in memory:layer-1))|2000|20|119
+ZZ|2|70|false|(select (?y :m/a* ?v0) (?y :c/a* ?v1) (?x :m/far ?y :in ?l))|2000|8|98
+ZZ|2|70|true|(select (?y :m/a* ?v0) (?y :c/a* ?v1) (?x :m/far ?y :in ?l))|2000|7|98
+ZZ|2|71|false|(select (?x :m/far ?y :in memory:) (?x :c/t ?v0 :in ?l) (?x :m/top ?v1 :in ?l))|2000|5|47
+ZZ|2|71|true|(select (?x :m/far ?y :in memory:) (?x :c/t ?v0 :in ?l) (?x :m/top ?v1 :in ?l))|2000|4|45
+ZZ|2|72|false|(select (?x :c/k ?v0) (?x :c/far ?y :in ?l))|2000|3|33
+ZZ|2|72|true|(select (?x :c/k ?v0) (?x :c/far ?y :in ?l))|2000|3|34
+ZZ|2|73|false|(select (?x :m/a* ?v0 :in memory:) (?y :c/k ?v1 :in ?l) (?x :m/far ?y))|2000|12|104
+ZZ|2|73|true|(select (?x :m/a* ?v0 :in memory:) (?y :c/k ?v1 :in ?l) (?x :m/far ?y))|2000|10|104
+ZZ|2|74|false|(select (?y :m/a* ?v1 :in _) (?x :m/far ?y) (?x :m/a* ?v0 :in ?l))|2000|35|102
+ZZ|2|74|true|(select (?y :m/a* ?v1 :in _) (?x :m/far ?y) (?x :m/a* ?v0 :in ?l))|2000|35|102
+ZZ|2|75|false|(select (?y :m/p* ?v0) (?x :c/k ?n) (?n < 300) (?x :c/far ?y :in memory:layer-1))|300|29|62
+ZZ|2|75|true|(select (?y :m/p* ?v0) (?x :c/k ?n) (?n < 300) (?x :c/far ?y :in memory:layer-1))|300|26|63
+ZZ|2|76|false|(select (?y :m/one ?v0 :in memory:layer-1) (?x :m/far* ?y :in memory:layer-2))|0|2|5
+ZZ|2|76|true|(select (?y :m/one ?v0 :in memory:layer-1) (?x :m/far* ?y :in memory:layer-2))|0|1|4
+ZZ|2|77|false|(select (?y :c/k ?v0 :in memory:layer-2) (?y :c/t ?v1 :in memory:layer-1) (?y :m/a* ?v2) (?x :m/far* ?y))|2000|23|116
+ZZ|2|77|true|(select (?y :c/k ?v0 :in memory:layer-2) (?y :c/t ?v1 :in memory:layer-1) (?y :m/a* ?v2) (?x :m/far* ?y))|2000|20|116
+ZZ|2|78|false|(select (?y :c/b* ?v0 :in memory:layer-2) (?y :m/p* ?v1) (?y :m/a* ?v2) (?x :c/k ?n) (?n < 300) (?x :m/far* ?y :in _))|300|38|103
+ZZ|2|78|true|(select (?y :c/b* ?v0 :in memory:layer-2) (?y :m/p* ?v1) (?y :m/a* ?v2) (?x :c/k ?n) (?n < 300) (?x :m/far* ?y :in _))|300|29|103
+ZZ|2|79|false|(select (?y :m/top ?v1 :in ?l) (?y :m/a* ?v2 :in memory:layer-1) (?x :m/far* ?y) (?y :c/k ?v0 :in ?l))|0|97|136
+ZZ|2|79|true|(select (?y :m/top ?v1 :in ?l) (?y :m/a* ?v2 :in memory:layer-1) (?x :m/far* ?y) (?y :c/k ?v0 :in ?l))|0|96|135
+ZZ|3|0|false|(select (?x :c/a* ?w) (?x :m/far ?y) (?y :c/a* ?a :in memory:layer-1))|0|7|59
+ZZ|3|0|true|(select (?x :c/a* ?w) (?x :m/far ?y) (?y :c/a* ?a :in memory:layer-1))|0|5|57
+ZZ|3|1|false|(select (?x :c/a* ?w) (?x :m/far ?y))|2000|5|18
+ZZ|3|1|true|(select (?x :c/a* ?w) (?x :m/far ?y))|2000|4|17
+ZZ|3|2|false|(select (?x :c/a* ?w) (?x :m/far ?y) (?y :c/a* ?a))|2000|9|77
+ZZ|3|2|true|(select (?x :c/a* ?w) (?x :m/far ?y) (?y :c/a* ?a))|2000|7|76
+ZZ|3|3|false|(select (?y :m/a* ?a :in memory:layer-1) (?x :c/far ?y) (?x :c/t ?t))|0|9|84
+ZZ|3|3|true|(select (?y :m/a* ?a :in memory:layer-1) (?x :c/far ?y) (?x :c/t ?t))|0|8|86
+ZZ|3|4|false|(select (?x :c/far ?y) (?x :c/t ?t))|2000|3|22
+ZZ|3|4|true|(select (?x :c/far ?y) (?x :c/t ?t))|2000|3|23
+ZZ|3|5|false|(select (?x :c/t ?t) (?x :m/far ?y) (?y :m/small ?a :in memory:layer-1) (?x :m/top ?b))|0|11|79
+ZZ|3|5|true|(select (?x :c/t ?t) (?x :m/far ?y) (?y :m/small ?a :in memory:layer-1) (?x :m/top ?b))|0|9|78
+ZZ|3|6|false|(select (?x :c/t ?t) (?x :m/far ?y) (?x :m/top ?b))|2000|5|29
+ZZ|3|6|true|(select (?x :c/t ?t) (?x :m/far ?y) (?x :m/top ?b))|2000|4|27
+ZZ|3|7|false|(select (?x :c/far ?y) (?y :m/a* ?a :in ?l) (?x :c/t ?t :in ?l))|2000|32|84
+ZZ|3|7|true|(select (?x :c/far ?y) (?y :m/a* ?a :in ?l) (?x :c/t ?t :in ?l))|2000|32|85
+ZZ|3|8|false|(select (?x :c/far ?y) (?y :m/p* ?a :in memory:))|2000|32|43
+ZZ|3|8|true|(select (?x :c/far ?y) (?y :m/p* ?a :in memory:))|2000|32|44
+ZZ|3|9|false|(select (?x :c/far ?y) (?y :c/b* ?a :in memory:))|2000|6|82
+ZZ|3|9|true|(select (?x :c/far ?y) (?y :c/b* ?a :in memory:))|2000|5|80
+ZZ|3|10|false|(select (?x :c/a* ?w) (?x :c/far ?y) (?y :m/p* ?a :in memory:))|2000|32|55
+ZZ|3|10|true|(select (?x :c/a* ?w) (?x :c/far ?y) (?y :m/p* ?a :in memory:))|2000|32|55
+ZZ|3|11|false|(select (?x :c/k ?k) (?k < 200) (?x :m/a* ?a :in memory:layer-1))|0|8|25
+ZZ|3|11|true|(select (?x :c/k ?k) (?k < 200) (?x :m/a* ?a :in memory:layer-1))|0|5|24
+ZZ|3|12|false|(select (?x :c/k ?k) (?k < 700) (?x :m/far ?y) (?y :c/a* ?a))|700|13|90
+ZZ|3|12|true|(select (?x :c/k ?k) (?k < 700) (?x :m/far ?y) (?y :c/a* ?a))|700|10|89
+ZZ|3|13|false|(select (?x :c/far ?y) (?y :c/a* ?a :in memory:layer-1))|0|5|66
+ZZ|3|13|true|(select (?x :c/far ?y) (?y :c/a* ?a :in memory:layer-1))|0|3|56
+ZZ|3|14|false|(select (?y :c/t ?v2) (?x :m/far* ?y :in memory:) (?x :m/small* ?v0 :in memory:) (?x :c/t ?v1 :in memory:))|858|12|82
+ZZ|3|14|true|(select (?y :c/t ?v2) (?x :m/far* ?y :in memory:) (?x :m/small* ?v0 :in memory:) (?x :c/t ?v1 :in memory:))|858|10|82
+ZZ|3|15|false|(select (?y :m/a* ?v1 :in memory:layer-1) (?x :c/k ?n) (?n < 300) (?x :m/far ?y :in memory:layer-2) (?y :m/a* ?v0))|0|10|34
+ZZ|3|15|true|(select (?y :m/a* ?v1 :in memory:layer-1) (?x :c/k ?n) (?n < 300) (?x :m/far ?y :in memory:layer-2) (?y :m/a* ?v0))|0|7|33
+ZZ|3|16|false|(select (?x :c/far ?y :in _) (?y :m/a* ?v0 :in memory:layer-2))|0|11|83
+ZZ|3|16|true|(select (?x :c/far ?y :in _) (?y :m/a* ?v0 :in memory:layer-2))|0|7|84
+ZZ|3|17|false|(select (?x :m/one ?v0) (?y :m/a* ?v1 :in memory:layer-2) (?x :m/far* ?y))|0|14|83
+ZZ|3|17|true|(select (?x :m/one ?v0) (?y :m/a* ?v1 :in memory:layer-2) (?x :m/far* ?y))|0|11|83
+ZZ|3|18|false|(select (?y :m/a* ?v2) (?x :m/far ?y) (?x :m/a* ?v0 :in ?l) (?y :c/t ?v1))|2000|13|85
+ZZ|3|18|true|(select (?y :m/a* ?v2) (?x :m/far ?y) (?x :m/a* ?v0 :in ?l) (?y :c/t ?v1))|2000|10|85
+ZZ|3|19|false|(select (?x :m/far ?y :in ?l) (?y :m/a* ?v0 :in memory:layer-1) (?y :m/a* ?v1) (?y :m/a* ?v2 :in memory:))|0|35|83
+ZZ|3|19|true|(select (?x :m/far ?y :in ?l) (?y :m/a* ?v0 :in memory:layer-1) (?y :m/a* ?v1) (?y :m/a* ?v2 :in memory:))|0|35|83
+ZZ|3|20|false|(select (?y :m/p* ?v2) (?x :m/far* ?y :in memory:) (?y :c/k ?v0 :in memory:layer-1) (?y :c/a* ?v1 :in memory:))|0|2|9
+ZZ|3|20|true|(select (?y :m/p* ?v2) (?x :m/far* ?y :in memory:) (?y :c/k ?v0 :in memory:layer-1) (?y :c/a* ?v1 :in memory:))|0|1|5
+ZZ|3|21|false|(select (?y :m/a* ?v0) (?x :m/far* ?y :in ?l))|2000|6|19
+ZZ|3|21|true|(select (?y :m/a* ?v0) (?x :m/far* ?y :in ?l))|2000|4|17
+ZZ|3|22|false|(select (?y :m/one ?v0 :in ?l) (?x :m/one ?v1) (?x :m/far ?y :in ?l))|2000|53|83
+ZZ|3|22|true|(select (?y :m/one ?v0 :in ?l) (?x :m/one ?v1) (?x :m/far ?y :in ?l))|2000|53|83
+ZZ|3|23|false|(select (?y :m/p* ?v2 :in memory:layer-1) (?x :c/k ?n) (?n < 300) (?x :m/far* ?y :in ?l) (?x :c/t ?v0) (?y :m/p* ?v1 :in ?l))|800|13|80
+ZZ|3|23|true|(select (?y :m/p* ?v2 :in memory:layer-1) (?x :c/k ?n) (?n < 300) (?x :m/far* ?y :in ?l) (?x :c/t ?v0) (?y :m/p* ?v1 :in ?l))|800|8|69
+ZZ|3|24|false|(select (?x :m/far* ?y :in memory:layer-1) (?y :c/b* ?v0))|0|3|14
+ZZ|3|24|true|(select (?x :m/far* ?y :in memory:layer-1) (?y :c/b* ?v0))|0|2|14
+ZZ|3|25|false|(select (?x :m/far ?y :in memory:layer-2) (?x :m/a* ?v0 :in ?l))|0|4|12
+ZZ|3|25|true|(select (?x :m/far ?y :in memory:layer-2) (?x :m/a* ?v0 :in ?l))|0|2|10
+ZZ|3|26|false|(select (?x :c/far ?y :in memory:layer-1) (?y :m/top ?v0 :in memory:layer-1) (?x :c/b* ?v1))|0|2|8
+ZZ|3|26|true|(select (?x :c/far ?y :in memory:layer-1) (?y :m/top ?v0 :in memory:layer-1) (?x :c/b* ?v1))|0|1|5
+ZZ|3|27|false|(select (?y :m/one ?v2) (?x :m/far ?y) (?y :c/a* ?v0 :in memory:layer-1) (?y :m/a* ?v1 :in ?l))|0|54|85
+ZZ|3|27|true|(select (?y :m/one ?v2) (?x :m/far ?y) (?y :c/a* ?v0 :in memory:layer-1) (?y :m/a* ?v1 :in ?l))|0|54|84
+ZZ|3|28|false|(select (?x :c/k ?n) (?n < 300) (?x :c/far ?y) (?x :m/top ?v0 :in memory:layer-2) (?y :m/p* ?v1) (?y :m/small* ?v2 :in _))|0|9|35
+ZZ|3|28|true|(select (?x :c/k ?n) (?n < 300) (?x :c/far ?y) (?x :m/top ?v0 :in memory:layer-2) (?y :m/p* ?v1) (?y :m/small* ?v2 :in _))|0|7|34
+ZZ|3|29|false|(select (?x :c/far ?y) (?y :c/b* ?v0 :in _))|2000|11|86
+ZZ|3|29|true|(select (?x :c/far ?y) (?y :c/b* ?v0 :in _))|2000|8|87
+ZZ|3|30|false|(select (?y :c/b* ?v1 :in ?l) (?x :m/far* ?y :in memory:layer-1) (?y :c/a* ?v0))|0|3|13
+ZZ|3|30|true|(select (?y :c/b* ?v1 :in ?l) (?x :m/far* ?y :in memory:layer-1) (?y :c/a* ?v0))|0|2|12
+ZZ|3|31|false|(select (?y :m/p* ?v0) (?x :m/one ?v1 :in memory:layer-1) (?y :c/b* ?v2 :in memory:layer-2) (?x :m/far* ?y :in ?l))|0|2|8
+ZZ|3|31|true|(select (?y :m/p* ?v0) (?x :m/one ?v1 :in memory:layer-1) (?y :c/b* ?v2 :in memory:layer-2) (?x :m/far* ?y :in ?l))|0|1|5
+ZZ|3|32|false|(select (?y :c/k ?v0 :in _) (?x :c/far ?y))|2000|11|83
+ZZ|3|32|true|(select (?y :c/k ?v0 :in _) (?x :c/far ?y))|2000|8|84
+ZZ|3|33|false|(select (?x :m/far ?y) (?y :m/one ?v0) (?x :m/small* ?v1 :in memory:layer-1) (?x :c/k ?n) (?n < 300))|0|31|54
+ZZ|3|33|true|(select (?x :m/far ?y) (?y :m/one ?v0) (?x :m/small* ?v1 :in memory:layer-1) (?x :c/k ?n) (?n < 300))|0|26|54
+ZZ|3|34|false|(select (?x :c/far ?y :in ?l) (?y :m/p* ?v0 :in _))|2000|40|85
+ZZ|3|34|true|(select (?x :c/far ?y :in ?l) (?y :m/p* ?v0 :in _))|2000|40|86
+ZZ|3|35|false|(select (?x :m/far* ?y :in memory:layer-2) (?y :c/b* ?v0) (?x :c/k ?n) (?n < 300))|0|10|34
+ZZ|3|35|true|(select (?x :m/far* ?y :in memory:layer-2) (?y :c/b* ?v0) (?x :c/k ?n) (?n < 300))|0|7|34
+ZZ|3|36|false|(select (?y :c/b* ?v0) (?y :c/b* ?v1 :in memory:layer-1) (?x :c/k ?n) (?n < 300) (?x :c/far ?y :in _))|8|12|81
+ZZ|3|36|true|(select (?y :c/b* ?v0) (?y :c/b* ?v1 :in memory:layer-1) (?x :c/k ?n) (?n < 300) (?x :c/far ?y :in _))|8|8|70
+ZZ|3|37|false|(select (?y :c/t ?v2 :in ?l) (?x :m/far ?y :in ?l) (?y :c/b* ?v0 :in _) (?y :c/a* ?v1 :in memory:layer-1))|0|9|85
+ZZ|3|37|true|(select (?y :c/t ?v2 :in ?l) (?x :m/far ?y :in ?l) (?y :c/b* ?v0 :in _) (?y :c/a* ?v1 :in memory:layer-1))|0|8|84
+ZZ|3|38|false|(select (?x :m/top ?v0 :in memory:) (?x :m/one ?v1) (?x :c/k ?n) (?n < 300) (?x :m/far ?y :in memory:))|300|8|33
+ZZ|3|38|true|(select (?x :m/top ?v0 :in memory:) (?x :m/one ?v1) (?x :c/k ?n) (?n < 300) (?x :m/far ?y :in memory:))|300|6|35
+ZZ|3|39|false|(select (?x :c/far ?y :in memory:layer-1) (?x :m/a* ?v0 :in memory:layer-1) (?y :c/b* ?v1) (?y :c/t ?v2 :in memory:))|0|2|9
+ZZ|3|39|true|(select (?x :c/far ?y :in memory:layer-1) (?x :m/a* ?v0 :in memory:layer-1) (?y :c/b* ?v1) (?y :c/t ?v2 :in memory:))|0|1|5
+ZZ|3|40|false|(select (?x :c/far ?y :in memory:) (?x :m/one ?v0) (?x :m/top ?v1 :in _) (?y :c/b* ?v2 :in ?l))|2000|19|88
+ZZ|3|40|true|(select (?x :c/far ?y :in memory:) (?x :m/one ?v0) (?x :m/top ?v1 :in _) (?y :c/b* ?v2 :in ?l))|2000|11|88
+ZZ|3|41|false|(select (?x :m/far* ?y :in memory:layer-1) (?y :c/b* ?v0 :in memory:layer-1))|0|3|23
+ZZ|3|41|true|(select (?x :m/far* ?y :in memory:layer-1) (?y :c/b* ?v0 :in memory:layer-1))|0|2|23
+ZZ|3|42|false|(select (?x :m/far* ?y :in memory:) (?y :m/one ?v0 :in ?l))|2000|5|19
+ZZ|3|42|true|(select (?x :m/far* ?y :in memory:) (?y :m/one ?v0 :in ?l))|2000|4|18
+ZZ|3|43|false|(select (?y :c/b* ?v0 :in memory:layer-2) (?x :c/far ?y :in memory:))|5000|11|86
+ZZ|3|43|true|(select (?y :c/b* ?v0 :in memory:layer-2) (?x :c/far ?y :in memory:))|5000|8|87
+ZZ|3|44|false|(select (?x :m/far* ?y :in memory:layer-1) (?y :m/a* ?v0 :in memory:layer-1) (?y :m/top ?v1 :in memory:layer-1))|0|2|7
+ZZ|3|44|true|(select (?x :m/far* ?y :in memory:layer-1) (?y :m/a* ?v0 :in memory:layer-1) (?y :m/top ?v1 :in memory:layer-1))|0|1|4
+ZZ|3|45|false|(select (?x :m/far ?y :in ?l) (?y :m/small* ?v0 :in memory:layer-2) (?x :c/k ?n) (?n < 300))|0|13|77
+ZZ|3|45|true|(select (?x :m/far ?y :in ?l) (?y :m/small* ?v0 :in memory:layer-2) (?x :c/k ?n) (?n < 300))|0|8|79
+ZZ|3|46|false|(select (?x :m/far ?y) (?y :c/t ?v0 :in ?l) (?y :m/small* ?v1 :in ?l) (?y :c/b* ?v2 :in _))|858|13|88
+ZZ|3|46|true|(select (?x :m/far ?y) (?y :c/t ?v0 :in ?l) (?y :m/small* ?v1 :in ?l) (?y :c/b* ?v2 :in _))|858|11|88
+ZZ|3|47|false|(select (?y :m/one ?v2 :in memory:layer-1) (?x :c/k ?n) (?n < 300) (?x :c/far ?y) (?x :c/a* ?v0) (?y :m/top ?v1 :in memory:layer-1))|0|10|73
+ZZ|3|47|true|(select (?y :m/one ?v2 :in memory:layer-1) (?x :c/k ?n) (?n < 300) (?x :c/far ?y) (?x :c/a* ?v0) (?y :m/top ?v1 :in memory:layer-1))|0|8|67
+ZZ|3|48|false|(select (?y :m/small* ?v1 :in ?l) (?x :m/far* ?y :in memory:) (?y :m/a* ?v0 :in ?l))|858|41|84
+ZZ|3|48|true|(select (?y :m/small* ?v1 :in ?l) (?x :m/far* ?y :in memory:) (?y :m/a* ?v0 :in ?l))|858|41|84
+ZZ|3|49|false|(select (?x :m/far* ?y :in ?l) (?y :c/b* ?v0))|2000|5|18
+ZZ|3|49|true|(select (?x :m/far* ?y :in ?l) (?y :c/b* ?v0))|2000|4|18
+ZZ|3|50|false|(select (?x :c/far ?y :in _) (?x :m/small* ?v0 :in memory:layer-2))|0|2|7
+ZZ|3|50|true|(select (?x :c/far ?y :in _) (?x :m/small* ?v0 :in memory:layer-2))|0|1|7
+ZZ|3|51|false|(select (?x :c/k ?n) (?n < 300) (?x :c/far ?y) (?y :m/one ?v0))|300|28|54
+ZZ|3|51|true|(select (?x :c/k ?n) (?n < 300) (?x :c/far ?y) (?y :m/one ?v0))|300|25|55
+ZZ|3|52|false|(select (?y :c/b* ?v0) (?x :c/far ?y :in memory:layer-1))|0|1|4
+ZZ|3|52|true|(select (?y :c/b* ?v0) (?x :c/far ?y :in memory:layer-1))|0|1|5
+ZZ|3|53|false|(select (?y :c/t ?v0) (?x :m/far ?y :in ?l))|2000|9|83
+ZZ|3|53|true|(select (?y :c/t ?v0) (?x :m/far ?y :in ?l))|2000|7|80
+ZZ|3|54|false|(select (?x :m/small* ?v1 :in memory:layer-1) (?x :c/far ?y :in memory:layer-1) (?y :m/top ?v0 :in ?l))|0|2|8
+ZZ|3|54|true|(select (?x :m/small* ?v1 :in memory:layer-1) (?x :c/far ?y :in memory:layer-1) (?y :m/top ?v0 :in ?l))|0|1|5
+ZZ|3|55|false|(select (?x :c/far ?y) (?x :m/small* ?v0 :in ?l) (?y :c/k ?v1 :in memory:layer-2) (?y :m/small* ?v2 :in _))|0|11|84
+ZZ|3|55|true|(select (?x :c/far ?y) (?x :m/small* ?v0 :in ?l) (?y :c/k ?v1 :in memory:layer-2) (?y :m/small* ?v2 :in _))|0|7|84
+ZZ|3|56|false|(select (?y :c/t ?v0 :in ?l) (?y :m/p* ?v1 :in memory:) (?x :m/p* ?v2 :in ?l) (?x :c/far ?y :in ?l))|2000|8|82
+ZZ|3|56|true|(select (?y :c/t ?v0 :in ?l) (?y :m/p* ?v1 :in memory:) (?x :m/p* ?v2 :in ?l) (?x :c/far ?y :in ?l))|2000|6|83
+ZZ|3|57|false|(select (?y :m/p* ?v2 :in memory:layer-1) (?x :c/far ?y :in ?l) (?x :m/small* ?v0 :in memory:) (?y :m/p* ?v1 :in ?l))|2200|13|80
+ZZ|3|57|true|(select (?y :m/p* ?v2 :in memory:layer-1) (?x :c/far ?y :in ?l) (?x :m/small* ?v0 :in memory:) (?y :m/p* ?v1 :in ?l))|2200|9|80
+ZZ|3|58|false|(select (?x :m/far ?y :in memory:) (?y :m/small* ?v0 :in memory:layer-2) (?y :m/p* ?v1 :in memory:layer-1) (?x :c/t ?v2))|0|12|87
+ZZ|3|58|true|(select (?x :m/far ?y :in memory:) (?y :m/small* ?v0 :in memory:layer-2) (?y :m/p* ?v1 :in memory:layer-1) (?x :c/t ?v2))|0|8|87
+ZZ|3|59|false|(select (?x :m/far* ?y :in ?l) (?x :c/k ?v0 :in ?l) (?x :c/k ?n) (?n < 300))|300|10|33
+ZZ|3|59|true|(select (?x :m/far* ?y :in ?l) (?x :c/k ?v0 :in ?l) (?x :c/k ?n) (?n < 300))|300|7|33
+ZZ|3|60|false|(select (?x :m/far ?y :in memory:) (?x :m/small* ?v0 :in ?l) (?y :m/a* ?v1 :in memory:))|858|49|76
+ZZ|3|60|true|(select (?x :m/far ?y :in memory:) (?x :m/small* ?v0 :in ?l) (?y :m/a* ?v1 :in memory:))|858|49|76
+ZZ|3|61|false|(select (?x :m/far ?y :in ?l) (?y :m/a* ?v0 :in memory:) (?x :m/one ?v1))|2000|53|83
+ZZ|3|61|true|(select (?x :m/far ?y :in ?l) (?y :m/a* ?v0 :in memory:) (?x :m/one ?v1))|2000|53|83
+ZZ|3|62|false|(select (?x :c/far ?y :in memory:layer-1) (?y :m/a* ?v0 :in memory:layer-1))|0|2|7
+ZZ|3|62|true|(select (?x :c/far ?y :in memory:layer-1) (?y :m/a* ?v0 :in memory:layer-1))|0|1|5
+ZZ|3|63|false|(select (?y :m/top ?v0 :in memory:) (?x :c/k ?n) (?n < 300) (?x :c/far ?y :in memory:layer-2))|0|10|34
+ZZ|3|63|true|(select (?y :m/top ?v0 :in memory:) (?x :c/k ?n) (?n < 300) (?x :c/far ?y :in memory:layer-2))|0|7|34
+ZZ|3|64|false|(select (?x :c/far ?y :in memory:layer-1) (?y :c/b* ?v0 :in memory:layer-1) (?x :m/one ?v1))|0|17|80
+ZZ|3|64|true|(select (?x :c/far ?y :in memory:layer-1) (?y :c/b* ?v0 :in memory:layer-1) (?x :m/one ?v1))|0|15|80
+ZZ|3|65|false|(select (?y :m/a* ?v0 :in memory:) (?x :m/far* ?y :in memory:layer-2))|0|4|12
+ZZ|3|65|true|(select (?y :m/a* ?v0 :in memory:) (?x :m/far* ?y :in memory:layer-2))|0|2|10
+ZZ|3|66|false|(select (?y :m/a* ?v1) (?x :c/far ?y :in memory:layer-1) (?x :m/one ?v0 :in _))|0|18|80
+ZZ|3|66|true|(select (?y :m/a* ?v1) (?x :c/far ?y :in memory:layer-1) (?x :m/one ?v0 :in _))|0|16|80
+ZZ|3|67|false|(select (?y :m/a* ?v0) (?y :c/k ?v1) (?x :m/far ?y :in ?l))|2000|9|82
+ZZ|3|67|true|(select (?y :m/a* ?v0) (?y :c/k ?v1) (?x :m/far ?y :in ?l))|2000|7|79
+ZZ|3|68|false|(select (?x :c/far ?y) (?y :m/a* ?v0 :in _))|2000|39|83
+ZZ|3|68|true|(select (?x :c/far ?y) (?y :m/a* ?v0 :in _))|2000|39|84
+ZZ|3|69|false|(select (?y :c/b* ?v2 :in memory:layer-1) (?x :m/far* ?y :in memory:) (?y :c/t ?v0 :in _) (?y :c/k ?v1 :in memory:layer-1))|0|2|9
+ZZ|3|69|true|(select (?y :c/b* ?v2 :in memory:layer-1) (?x :m/far* ?y :in memory:) (?y :c/t ?v0 :in _) (?y :c/k ?v1 :in memory:layer-1))|0|1|5
+ZZ|3|70|false|(select (?y :m/a* ?v0) (?y :c/a* ?v1) (?x :m/far ?y :in ?l))|2000|8|77
+ZZ|3|70|true|(select (?y :m/a* ?v0) (?y :c/a* ?v1) (?x :m/far ?y :in ?l))|2000|7|76
+ZZ|3|71|false|(select (?x :m/far ?y :in memory:) (?x :c/t ?v0 :in ?l) (?x :m/top ?v1 :in ?l))|2000|5|29
+ZZ|3|71|true|(select (?x :m/far ?y :in memory:) (?x :c/t ?v0 :in ?l) (?x :m/top ?v1 :in ?l))|2000|4|27
+ZZ|3|72|false|(select (?x :c/k ?v0) (?x :c/far ?y :in ?l))|2000|3|21
+ZZ|3|72|true|(select (?x :c/k ?v0) (?x :c/far ?y :in ?l))|2000|3|22
+ZZ|3|73|false|(select (?x :m/a* ?v0 :in memory:) (?y :c/k ?v1 :in ?l) (?x :m/far ?y))|2000|12|84
+ZZ|3|73|true|(select (?x :m/a* ?v0 :in memory:) (?y :c/k ?v1 :in ?l) (?x :m/far ?y))|2000|10|84
+ZZ|3|74|false|(select (?y :m/a* ?v1 :in _) (?x :m/far ?y) (?x :m/a* ?v0 :in ?l))|2000|41|84
+ZZ|3|74|true|(select (?y :m/a* ?v1 :in _) (?x :m/far ?y) (?x :m/a* ?v0 :in ?l))|2000|41|84
+ZZ|3|75|false|(select (?y :m/p* ?v0) (?x :c/k ?n) (?n < 300) (?x :c/far ?y :in memory:layer-1))|0|9|32
+ZZ|3|75|true|(select (?y :m/p* ?v0) (?x :c/k ?n) (?n < 300) (?x :c/far ?y :in memory:layer-1))|0|6|33
+ZZ|3|76|false|(select (?y :m/one ?v0 :in memory:layer-1) (?x :m/far* ?y :in memory:layer-2))|0|2|7
+ZZ|3|76|true|(select (?y :m/one ?v0 :in memory:layer-1) (?x :m/far* ?y :in memory:layer-2))|0|1|5
+ZZ|3|77|false|(select (?y :c/k ?v0 :in memory:layer-2) (?y :c/t ?v1 :in memory:layer-1) (?y :m/a* ?v2) (?x :m/far* ?y))|0|2|9
+ZZ|3|77|true|(select (?y :c/k ?v0 :in memory:layer-2) (?y :c/t ?v1 :in memory:layer-1) (?y :m/a* ?v2) (?x :m/far* ?y))|0|1|5
+ZZ|3|78|false|(select (?y :c/b* ?v0 :in memory:layer-2) (?y :m/p* ?v1) (?y :m/a* ?v2) (?x :c/k ?n) (?n < 300) (?x :m/far* ?y :in _))|800|32|81
+ZZ|3|78|true|(select (?y :c/b* ?v0 :in memory:layer-2) (?y :m/p* ?v1) (?y :m/a* ?v2) (?x :c/k ?n) (?n < 300) (?x :m/far* ?y :in _))|800|27|81
+ZZ|3|79|false|(select (?y :m/top ?v1 :in ?l) (?y :m/a* ?v2 :in memory:layer-1) (?x :m/far* ?y) (?y :c/k ?v0 :in ?l))|0|38|97
+ZZ|3|79|true|(select (?y :m/top ?v1 :in ?l) (?y :m/a* ?v2 :in memory:layer-1) (?x :m/far* ?y) (?y :c/k ?v0 :in ?l))|0|36|97
