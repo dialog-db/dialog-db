@@ -325,7 +325,7 @@ by type.
 | `OperatorBuilder::access_branch(name)` (#526) | `PeerBuilder::branch(name)`; `.using(BranchReference)` adds layers later |
 | `Directory::Current` base + `space::Load` by name | registry lookup: name → subject → address; physical placement keyed by subject DID |
 | `remote/{name}/address`, `RemoteAddress`, `Upstream::Remote { remote }` | `Peer`/`PeerAddress`/`Replica` facts; `Upstream::Remote { peer, subject }` |
-| `Network` as composite site | address dispatch under a peer; invocation audience = peer DID |
+| `Network` as composite site | address dispatch under a peer; invocation audience = the subject, never the peer |
 | `credential().site(id).save(secret)` | sealed facts in the device layer |
 | `profile.save(chain)` / operator `Retain` | `branch.delegations().retain(chain)` |
 | `AccountBoundOperator` | a worker `.using(account_branch)` |
@@ -393,7 +393,7 @@ Each step is one PR and leaves tonk compiling.
 4. Registry facts (`Peer`, `PeerAddress`, `Replica`) in the peer's branch;
    `connect`; `Upstream::Remote { peer, subject }`; replace the remote
    cells and tonk's registry and meta-branch mirror.
-5. `session.connect(peer)` returning a bound env; invocation audience = peer DID;
+5. `session.connect(peer)` returning a bound env; invocation audience = the subject;
    `Connect` capability on the peer subject; pull/push/hydrate rewritten
    as effects against two envs.
 6. **Partly done.** Space keys and site secrets are sealed facts held by
