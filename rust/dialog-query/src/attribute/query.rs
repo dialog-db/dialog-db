@@ -318,7 +318,7 @@ where
     /// scan, so none was taken from a premise before it, and a thousand of them
     /// would keep the premises after it from looking ahead for as many rows.
     async fn says(&mut self, rows: usize) {
-        if self.counted && self.rows.is_none() {
+        if self.counted && self.rows.is_none() && rows != self.held.rows {
             self.held.hold(rows).await;
         }
     }
@@ -352,7 +352,9 @@ where
                 Some(Ok(candidate)) => candidate,
                 ended => {
                     self.ended = Some(ended.map_or(Ok(()), |row| row.map(|_| ())));
-                    self.says(self.window.len()).await;
+                    if likelihood == Likelihood::Needed {
+                        self.says(self.window.len()).await;
+                    }
                     return;
                 }
             };
@@ -376,7 +378,9 @@ where
 
     /// The end of the rows, or the error that ended them.
     async fn end(&mut self) -> Result<Option<Match>, EvaluationError> {
-        self.held.hold(0).await;
+        if self.held.rows > 0 {
+            self.held.hold(0).await;
+        }
         self.ended.replace(Ok(())).unwrap_or(Ok(())).map(|()| None)
     }
 }
