@@ -140,7 +140,6 @@ async fn save(apart: usize) -> Result<(u64, u64)> {
 /// and what that rule reads would be read first. It took 81 requests.
 #[test]
 fn it_begins_with_no_derived_relation_for_the_few_facts_stored_of_it() -> Result<()> {
-    let _counting = crate::COUNTING.blocking_lock();
     // What the save took before the first read of a join was chosen by count.
     let before = [(0, (5, 9)), (2, (6, 11)), (20, (8, 15)), (60, (6, 12))];
     for (apart, (most_trips, most_requests)) in before {

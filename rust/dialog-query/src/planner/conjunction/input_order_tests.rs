@@ -756,6 +756,74 @@ async fn it_merges_a_range_of_numbers_with_reads_out_of_order() -> Result<()> {
     Ok(())
 }
 
+/// Two reads of one entity each merge on their value. Numbers are joined by
+/// what they are, whatever type each is stored as or read through, the first
+/// read or the second as the float, and one value held of each or several.
+#[dialog_common::test]
+async fn it_merges_on_a_number_stored_as_several_types() -> Result<()> {
+    let (operator, profile) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &profile).await;
+    let branch = repo.branch("main").open().perform(&operator).await?;
+    // Every third number is in both. Each relation holds enough of them that a
+    // merge is chosen, stored as integers, naturals and floats in turn.
+    let mut transaction = branch.transaction();
+    for number in 0..600i32 {
+        let (whole, float) = (the!("many/whole").of(thing(0)), the!("many/float"));
+        transaction = match number % 2 {
+            0 => transaction.assert(whole.is(i64::from(-number))),
+            _ => transaction.assert(whole.is(u64::from(number.unsigned_abs()))),
+        };
+        let signed = match number % 2 {
+            0 => -number,
+            _ => number,
+        };
+        transaction = match (number % 3, number % 5) {
+            (0, 0) => transaction.assert(float.of(thing(1)).is(i64::from(signed))),
+            (0, _) => transaction.assert(float.of(thing(1)).is(f64::from(signed))),
+            _ => transaction.assert(float.of(thing(1)).is(f64::from(signed) + 0.5)),
+        };
+    }
+    transaction = transaction
+        .assert(the!("one/whole").of(thing(0)).is(3i64))
+        .assert(the!("one/float").of(thing(1)).is(3.0));
+    transaction.commit().publish().perform(&operator).await?;
+    let source = TestEnv::new(&branch, &operator, RuleRegistry::new());
+
+    let of = |the: Relation, at: usize, kind: Option<Type>, cardinality| {
+        let is = match kind {
+            Some(kind) => Term::<Any>::typed_var("number", Kind::from(kind)),
+            None => Term::var("number"),
+        };
+        scan(Term::from(the), Term::from(thing(at)), is, cardinality)
+    };
+    let typed = (Some(Type::SignedInt), Some(Type::Float));
+    let (many, one) = (Cardinality::Many, Cardinality::One);
+    for (whole, float, (as_whole, as_float), cardinality, expected) in [
+        (the!("many/whole"), the!("many/float"), typed, many, 200),
+        (
+            the!("many/whole"),
+            the!("many/float"),
+            (None, None),
+            many,
+            200,
+        ),
+        (the!("one/whole"), the!("one/float"), typed, one, 1),
+        (the!("one/whole"), the!("one/float"), (None, None), one, 1),
+    ] {
+        let whole = of(whole, 0, as_whole, cardinality);
+        let float = of(float, 1, as_float, cardinality);
+        for premises in [vec![whole.clone(), float.clone()], vec![float, whole]] {
+            let plan = Planner::from(premises.clone()).plan(&Match::new().environment())?;
+            assert_eq!(plan.merge_variable().as_deref(), Some("number"));
+            assert!(plan.scans_balanced_for(&Match::new(), &source).await);
+            let rows = plan.evaluate(Match::new().seed(), &source);
+            let rows = Selection::try_vec(rows).await?;
+            assert_eq!(rows.len(), expected, "{premises:?}: {rows:?}");
+        }
+    }
+    Ok(())
+}
+
 /// The entries of a keyed collection are read key by key.
 #[dialog_common::test]
 async fn it_merges_a_read_of_every_entry_of_a_collection() -> Result<()> {

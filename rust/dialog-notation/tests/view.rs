@@ -1394,6 +1394,7 @@ async fn it_renames_a_sheet_through_the_tables_page() -> Result<()> {
     let command = one.html.fired(&dialog_html::Fired {
         binding: rename.binding,
         data,
+        command: None,
     })?;
     assert_eq!(
         command.text()?,
@@ -1966,7 +1967,8 @@ async fn it_repeats_a_field_read_through_its_starred_claim() -> Result<()> {
 #[dialog_common::test]
 async fn it_shows_one_title_where_two_are_stored_and_one_is_read() -> Result<()> {
     let notebook = people(
-        r#"(induce {:when   #{(todo:1 :todo/label* "home")}
+        r#"(induce {:when   #{(todo:1 :todo/label* "home")
+                              (unless (:memory claim-many {:the :xyz.todo/title :of todo:1 :is "Buy bread"}))}
                     :assert #{(:memory claim-many {:the :xyz.todo/title :of todo:1 :is "Buy milk"})
                               (:memory claim-many {:the :xyz.todo/title :of todo:1 :is "Buy bread"})}})
            (assert (todo:1 :todo/label* "home"))"#,
