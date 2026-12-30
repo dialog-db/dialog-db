@@ -83,9 +83,10 @@ async fn entries(branch: &Branch, operator: &Operator) -> Result<Vec<String>> {
 /// conclude whichever entry, they closed one, and the newest was set aside:
 /// what 0.5.1 had answered by it was gone.
 ///
-/// Of the 15 programs of #2562 three are left out: on a loop that does decide on
-/// a value a rule has to go, and the migration forgets which was installed last
-/// (#2635).
+/// Of the 15 programs of #2562 three are left out, as a loop of theirs does
+/// decide on a value and a rule of it has to go. In two of them the migration
+/// forgets which was installed last (#2635). In the third (1984) another one goes
+/// than in 0.5.1 even where the order is kept.
 #[dialog_common::test]
 async fn it_keeps_the_rules_that_conclude_an_entry_by_name() -> Result<()> {
     let programs: Vec<Program> =
