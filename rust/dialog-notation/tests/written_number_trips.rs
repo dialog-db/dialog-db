@@ -51,6 +51,7 @@ fn held(relation: &str, at: usize, count: usize) -> Vec<Value> {
 /// What a read cost, and how many rows it answered.
 struct Cost {
     trips: u128,
+    blocks: u64,
     rows: usize,
 }
 
@@ -167,14 +168,20 @@ async fn costs(texts: &[&str], count: usize, ahead: bool) -> Result<Vec<Cost>> {
         simulation::lockstep(true);
         // A read begins from the stack a client holds open.
         let stack = branch.stack().perform(&session).await?;
+        let asked = simulation::get_ledger();
         let started = tokio::time::Instant::now();
         let answers = Box::pin(answer(&stack, &checked, &session)).await;
         // In lockstep a round of requests is one millisecond.
         let trips = started.elapsed().as_millis();
+        let blocks = simulation::get_ledger().since(&asked).unique_blocks();
         simulation::lockstep(false);
         let form = answers.forms.into_iter().next().context("one form")?;
         let rows = form.answered.unwrap_or_default().len();
-        costs.push(Cost { trips, rows });
+        costs.push(Cost {
+            trips,
+            blocks,
+            rows,
+        });
     }
     Ok(costs)
 }
@@ -230,4 +237,25 @@ async fn it_reads_the_range_of_a_written_number_at_once() -> Result<()> {
         ("(select (?p :f/i 4))", 1_000, 5),
     ];
     within(&reads, 1_000, &[true, false]).await
+}
+
+/// An `unless` is settled by its first match: it waits for no other, however
+/// many the range of a written number holds. Reading them all took a trip more
+/// and the range's every leaf.
+#[tokio::test(start_paused = true)]
+async fn it_settles_an_unless_by_the_first_match() -> Result<()> {
+    let _counted = simulation::counting().await;
+    let text = "(select (?p :a/any* 117) (unless (_ :f/i* 4)))";
+    for ahead in [true, false] {
+        let told = Box::pin(costs(&[text], 16_000, ahead)).await?;
+        for Cost {
+            trips,
+            blocks,
+            rows,
+        } in told
+        {
+            assert_eq!((rows, trips, blocks), (0, 1, 1), "ahead {ahead}");
+        }
+    }
+    Ok(())
 }
