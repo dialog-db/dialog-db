@@ -52,7 +52,7 @@ fn declaration(form: &Syntax, known: &mut BTreeMap<String, Defined>) -> Result<S
     let [Syntax::Reference(name), template] = args(form) else {
         return Err(invalid("write (pattern app/name #text …)"));
     };
-    if !name.contains('/') || known.contains_key(name) {
+    if !crate::form::application_tag(name) || known.contains_key(name) {
         return Err(invalid(format!(
             "a pattern needs a distinct application name, got {name}"
         )));
