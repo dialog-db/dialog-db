@@ -40,6 +40,7 @@ use crate::repository::CellSettlement;
 use crate::repository::branch::session::{Composite, Erased, QueryEnv};
 use crate::repository::staged::squash;
 use crate::rules::{derived_relation, derives_attr, derives_selector, reads_attr};
+use crate::untyped::Untyped;
 use crate::{CommitError, Ephemeral, Staged, memory_layer};
 use dialog_capability::{Provider, Resume};
 use dialog_corpus::history::{Edition, Origin};
@@ -1462,8 +1463,11 @@ async fn candidates_of(
     let read = view
         .setting_aside(|| {
             // Run again once a rule of a cycle the read went round is set
-            // aside.
-            Box::pin(read.clone().evaluate(Match::new().seed(), view).try_vec())
+            // aside. Its type is erased, as a commit nests this read deep in
+            // its own futures (`tests/commit_depth.rs`).
+            let rows = read.clone().evaluate(Match::new().seed(), view).try_vec();
+            let rows: Untyped<'_, _> = Box::pin(rows);
+            rows
         })
         .await;
     let rows: Vec<Match> = match read {
