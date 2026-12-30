@@ -1,0 +1,579 @@
+diff --git a/rust/dialog-corpus/src/key/history.rs b/rust/dialog-corpus/src/key/history.rs
+index 6c4772b44b..1ea2a52d14 100644
+--- a/rust/dialog-corpus/src/key/history.rs
++++ b/rust/dialog-corpus/src/key/history.rs
+@@ -141,7 +141,7 @@ pub(crate) fn history_key_of(claim: &Key, version: &Version) -> Key {
+ 
+ /// The entity-ordered key of the claim that the history record at `key` is
+ /// of: the reverse of [`history_key_of`].
+-pub(crate) fn claim_of_record(key: &Key) -> Option<Key> {
++pub fn claim_of_record(key: &Key) -> Option<Key> {
+     let mut claim = vec![ENTITY_KEY_TAG];
+     claim.extend_from_slice(key.as_ref().get(1 + VERSION_LENGTH..)?);
+     Some(Key::from(claim))
+diff --git a/rust/dialog-repository/src/repository/branch/unlooked/settling.rs b/rust/dialog-repository/src/repository/branch/unlooked/settling.rs
+index 0fa7b14faf..b8350a9868 100644
+--- a/rust/dialog-repository/src/repository/branch/unlooked/settling.rs
++++ b/rust/dialog-repository/src/repository/branch/unlooked/settling.rs
+@@ -90,6 +90,7 @@ pub(crate) async fn settle<Env: ResolveEnv>(
+                 seen.push(certain);
+             }
+         }
++        if std::env::var_os("REVIEW_NO_SETTLE").is_some() { notes.clear(); }
+         if notes.is_empty() {
+             unlooked.passed(&standing);
+             let revision = Some(local);
+diff --git a/rust/dialog-repository/src/repository/branch/unlooked_tests.rs b/rust/dialog-repository/src/repository/branch/unlooked_tests.rs
+index 1ebc19d42b..28555ef61f 100644
+--- a/rust/dialog-repository/src/repository/branch/unlooked_tests.rs
++++ b/rust/dialog-repository/src/repository/branch/unlooked_tests.rs
+@@ -32,6 +32,7 @@ use crate::{
+ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
+ 
+ mod schedules;
++mod review;
+ 
+ type Env = Failing<Counting<Peer<VolatileSpace, Session>>>;
+ 
+diff --git a/rust/dialog-repository/src/repository/branch/unlooked_tests/review.rs b/rust/dialog-repository/src/repository/branch/unlooked_tests/review.rs
+new file mode 100644
+index 0000000000..3d0562b92e
+--- /dev/null
++++ b/rust/dialog-repository/src/repository/branch/unlooked_tests/review.rs
+@@ -0,0 +1,536 @@
++//! A review's own programs for #2631.
++use std::collections::BTreeMap;
++
++use anyhow::{Result, ensure};
++use dialog_corpus::history::Version;
++use dialog_corpus::merge::history_scope;
++use dialog_corpus::{Key, State, claim_of_record, Datum};
++
++use super::*;
++use dialog_query::the;
++use crate::helpers::Order;
++use crate::repository::archive::erased;
++
++fn word(value: &str) -> Value {
++    Value::String(value.to_string())
++}
++
++/// Every version a head has a record of writing at a fact of `of` is live
++/// there or covered by a record: what a merge rests on.
++async fn orphans(branch: &Branch, env: &Env, of: &str) -> Result<Vec<(Value, Version)>> {
++    let Some(head) = branch.revision() else { return Ok(vec![]) };
++    let tree = crate::Index::at(branch.subject(), dialog_common::Blake3Hash::from(*head.tree.hash()));
++    let store = erased(env);
++    let (the, of) = ("note/text".to_string(), of.to_string());
++    let mut wrote: Vec<(Key, Version)> = vec![];
++    let mut covered: BTreeSet<Version> = BTreeSet::new();
++    let [scope, _] = history_scope();
++    let entries: Vec<_> = tree.stream_range(scope, &store).try_collect().await?;
++    for entry in entries {
++        let State::Added(datum) = &entry.value else { continue };
++        let Some(claim) = claim_of_record(&entry.key) else { continue };
++        let Ok(fact) = Fact::from_key_datum_placeholder(&claim, &Datum::default()) else { continue };
++        if fact.the.to_string() != the || fact.of.to_string() != of { continue }
++        covered.extend(datum.supersedes.iter().copied());
++        if !datum.retraction && let Some(version) = datum.version { wrote.push((claim, version)); }
++        // A record of a retraction covers its own version's write too.
++    }
++    let mut lost = vec![];
++    for (claim, version) in wrote {
++        let live = match tree.get(&claim, &store).await? {
++            Some(State::Added(datum)) => datum.versions().any(|live| *live == version),
++            _ => false,
++        };
++        if !live && !covered.contains(&version) {
++            let value = Fact::from_key_datum_placeholder(&claim, &Datum::default())?.is;
++            lost.push((value, version));
++        }
++    }
++    Ok(lost)
++}
++
++async fn opened(branch: &Branch, name: &str, env: &Env) -> Result<Branch> {
++    Ok(branch.subject().branch(name.to_string()).open().perform(env).await?)
++}
++
++async fn from_remote(branch: &Branch, env: &Env, push: bool) -> Result<()> {
++    let remote = remote_of(&opened(branch, "main", env).await?, env).await?;
++    branch.refresh(env).await?;
++    branch.pull(Download::MinimalRanges).from(remote.clone()).perform(env).await?;
++    branch.refresh(env).await?;
++    if push {
++        branch.push().to(remote).perform(env).await?;
++        branch.refresh(env).await?;
++    }
++    Ok(())
++}
++
++/// A handle that looked through the settled notes, then steps forward to a head
++/// of another branch that holds the write and not what settled it.
++#[dialog_common::test]
++async fn r1_a_handle_that_looked_steps_to_an_unsettled_head() -> Result<()> {
++    for reopened in [true, false] {
++        let ((other, there), (branch, env)) = devices().await?;
++        save(&branch, &env, says("id:7", text(1), Cardinality::Many)?).await?;
++        let sibling = opened(&branch, "sibling", &env).await?;
++        pull(&sibling, &branch, &env).await?;
++        sibling.refresh(&env).await?;
++        let mut later = opened(&branch, "later", &env).await?;
++        pull(&later, &sibling, &env).await?;
++        later.refresh(&env).await?;
++
++        env.offline(true);
++        save(&branch, &env, says("id:1300", text(1300), Cardinality::Many)?).await?;
++        pull(&sibling, &branch, &env).await?;
++        sibling.refresh(&env).await?;
++        env.offline(false);
++        from_remote(&branch, &env, true).await?;
++        assert_eq!(branch.unlooked().noted(&env).await?.len(), 0);
++
++        // `later` has nothing new to take or give: it looks, and passes.
++        let same = later.revision();
++        settle(&later, Settling::Mints, &env).await?;
++        assert_eq!(later.revision(), same);
++        if reopened {
++            later = opened(&branch, "later", &env).await?;
++        }
++        pull(&later, &sibling, &env).await?;
++        later.refresh(&env).await?;
++        assert_eq!(later.revision(), sibling.revision(), "a step forward");
++        take_out(&later, &env, "id:1300", text(1300)).await?;
++        from_remote(&later, &env, true).await?;
++        from_remote(&other, &there, false).await?;
++        let found = (held(&later, &env, "id:1300").await?.len(), held(&other, &there, "id:1300").await?.len());
++        println!("R1 reopened={reopened} still there: {found:?} orphans {:?}", orphans(&later, &env, "id:1300").await?);
++    }
++    Ok(())
++}
++
++/// A chain that asserts without a look and takes out again, amended or not.
++#[dialog_common::test]
++async fn r2_a_chain_asserts_and_takes_out() -> Result<()> {
++    for (amend, again) in [(false, false), (true, false), (false, true), (true, true)] {
++        for cardinality in [Cardinality::Many, Cardinality::One] {
++            let ((other, there), (branch, env)) = devices().await?;
++            save(&branch, &env, says("id:7", text(1), cardinality)?).await?;
++            env.offline(true);
++            let first = branch.transaction().integrate(says("id:1300", text(1300), cardinality)?).commit().perform(&env).await?;
++            let fact = || the!("note/text").of("id:1300".parse::<dialog_query::Entity>().unwrap()).is(format!("{:0>200}", 1300)).cardinality(cardinality);
++            let next = first.retract(fact()).commit();
++            let next = if amend { next.amend() } else { next };
++            let made = match next.perform(&env).await {
++                Ok(batch) if again => {
++                    let next = batch.assert(fact()).commit();
++                    let next = if amend { next.amend() } else { next };
++                    match next.perform(&env).await { Ok(batch) => batch.publish().perform(&env).await.map(|_| ()), Err(e) => Err(e) }
++                }
++                Ok(batch) => batch.publish().perform(&env).await.map(|_| ()),
++                Err(error) => Err(error),
++            };
++            branch.refresh(&env).await?;
++            env.offline(false);
++            if let Err(error) = made {
++                println!("R2 amend={amend} again={again} {cardinality:?}: refused offline: {error}");
++                continue;
++            }
++            save(&other, &there, says("id:20", text(1), cardinality)?).await?;
++            sync([(&branch, &env), (&other, &there)]).await?;
++            let mut said = vec![];
++            for (device, env) in [(&branch, &env), (&other, &there)] {
++                said.push((held(device, env, "id:1300").await?.len(), orphans(device, env, "id:1300").await?));
++            }
++            println!("R2 amend={amend} again={again} {cardinality:?}: {said:?}");
++            let want = usize::from(again);
++            ensure!(said.iter().all(|(held, lost)| *held == want && lost.is_empty()), "wrong: {said:?}");
++        }
++    }
++    Ok(())
++}
++
++/// A field of one value edited without a look, and then again with one.
++#[dialog_common::test]
++async fn r3_a_field_of_one_value() -> Result<()> {
++    for away in [false, true] {
++        let ((other, there), (branch, env)) = devices().await?;
++        save(&branch, &env, says("id:7", text(1), Cardinality::One)?).await?;
++        env.offline(away);
++        save(&branch, &env, says("id:1300", word("edited"), Cardinality::One)?).await?;
++        save(&branch, &env, says("id:1301", word("edited"), Cardinality::One)?).await?;
++        save(&branch, &env, says("id:1302", word("edited"), Cardinality::One)?).await?;
++        env.offline(false);
++        save(&other, &there, says("id:20", text(1), Cardinality::Many)?).await?;
++        sync([(&branch, &env), (&other, &there)]).await?;
++        let one = |of: &str| held(&other, &there, of.to_string().leak());
++        let first = one("id:1300").await?.len();
++        save(&branch, &env, says("id:1301", word("twice"), Cardinality::One)?).await?;
++        take_out(&branch, &env, "id:1302", word("edited")).await?;
++        sync([(&branch, &env), (&other, &there)]).await?;
++        println!("R3 away={away}: after an edit {first} claims, after a second edit {} claims, after the edit is taken out {} claims; orphans {:?}",
++            one("id:1301").await?.len(), one("id:1302").await?.len(), orphans(&other, &there, "id:1300").await?);
++    }
++    Ok(())
++}
++
++/// What a pull that settles its source does to a handle of the source, and a
++/// pull of a branch that was never made.
++#[dialog_common::test]
++async fn r4_the_source_after_a_pull() -> Result<()> {
++    let (branch, env) = part().await?;
++    save(&branch, &env, says("id:7", text(1), Cardinality::Many)?).await?;
++    let draft = opened(&branch, "draft", &env).await?;
++    save(&draft, &env, says("aa:own", text(2), Cardinality::Many)?).await?;
++    let nowhere = opened(&branch, "nowhere", &env).await?;
++    let before = draft.pull(Download::MinimalRanges).from(&nowhere).perform(&env).await;
++    println!("R4 a pull of a branch never made, no note: {:?}", before.map(|r| r.is_some()));
++    env.offline(true);
++    save(&branch, &env, says("id:1200", text(1200), Cardinality::Many)?).await?;
++    let offline = draft.pull(Download::MinimalRanges).from(&nowhere).perform(&env).await;
++    println!("R4 the same, a note open, offline: {:?}", offline.map(|r| r.is_some()));
++    env.offline(false);
++    let online = draft.pull(Download::MinimalRanges).from(&nowhere).perform(&env).await;
++    println!("R4 the same, a note open, online: {:?}", online.map(|r| r.is_some()));
++    let pulled = pull(&draft, &branch, &env).await;
++    println!("R4 pull of main into draft: {:?}", pulled.map(|r| r.is_some()));
++    let commit = branch.transaction().integrate(says("aa:next", text(3), Cardinality::Many)?).commit();
++    println!("R4 a save through main's handle, no refresh: {:?}", commit.publish().perform(&env).await.map(|_| ()));
++    Ok(())
++}
++
++/// What a sync asks of a remote, with and without what was saved offline.
++#[dialog_common::test]
++async fn r5_what_a_sync_asks() -> Result<()> {
++    for saves in [0usize, 1, 5, 20] {
++        for away in [false, true] {
++            let ((_other, _there), (branch, env)) = devices().await?;
++            save(&branch, &env, says("id:7", text(1), Cardinality::Many)?).await?;
++            env.inner().reset();
++            env.offline(away);
++            let (mut saving, mut blocks) = (0, 0);
++            for at in 0..saves {
++                let of = format!("id:{}", 100 + at * 90);
++                let (saved, rounds) = env.inner().rounds(Order::Together, save(&branch, &env, says(&of, word("new"), Cardinality::Many)?)).await;
++                saved?;
++                saving += rounds.len();
++                blocks += rounds.iter().sum::<usize>();
++            }
++            env.offline(false);
++            env.inner().reset();
++            let (pulled, pulling) = env.inner().rounds(Order::Together, branch.pull(Download::MinimalRanges).perform(&env)).await;
++            pulled?;
++            branch.refresh(&env).await?;
++            let (pushed, pushing) = env.inner().rounds(Order::Together, branch.push().perform(&env)).await;
++            pushed?;
++            println!("R5 saves={saves} away={away}: saving {saving} trips {blocks} blocks; pull {pulling:?}, push {pushing:?}; forks {}, cells read {}, cells written {}", env.inner().count("Fork"), env.inner().count("Resolve"), env.inner().count("Publish"));
++        }
++    }
++    Ok(())
++}
++
++struct Numbers(u64);
++impl Numbers {
++    fn below(&mut self, end: usize) -> usize {
++        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
++        let mut mixed = self.0;
++        mixed = (mixed ^ (mixed >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
++        mixed = (mixed ^ (mixed >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
++        ((mixed ^ (mixed >> 31)) % end as u64) as usize
++    }
++}
++
++#[derive(Debug, Clone, Copy)]
++enum Do {
++    Away(bool),
++    Save(usize, usize),
++    Out(usize, usize),
++    Edit(usize, usize, usize),
++    Stop(usize, usize, u64),
++    Much(usize),
++    Pull(usize),
++    Push(usize),
++    Beside(usize, usize),
++    Hand(usize, usize),
++    Reopen(usize),
++}
++
++/// Branches 0, 1, 2 are of the device that loses the remote, 3 and 4 of the other.
++const NAMES: [&str; 5] = ["main", "one", "two", "main", "side"];
++
++struct World { at: Vec<Branch>, envs: Vec<Env> }
++
++impl World {
++    async fn new() -> Result<Self> {
++        let ((other, there), (main, env)) = devices().await?;
++        save(&main, &env, says("id:7", text(1), Cardinality::Many)?).await?;
++        let (mut at, mut envs) = (vec![main], vec![env.clone()]);
++        for name in &NAMES[1..3] {
++            let branch = opened(&at[0], name, &env).await?;
++            pull(&branch, &at[0], &env).await?;
++            branch.refresh(&env).await?;
++            save(&branch, &env, says(&format!("own:{name}"), text(2), Cardinality::Many)?).await?;
++            at.push(branch);
++            envs.push(env.clone());
++        }
++        let side = opened(&other, "side", &there).await?;
++        pull(&side, &other, &there).await?;
++        side.refresh(&there).await?;
++        at.push(other);
++        at.push(side);
++        envs.push(there.clone());
++        envs.push(there);
++        Ok(Self { at, envs })
++    }
++
++    async fn run(&mut self, step: Do, keys: &[usize]) -> Result<()> {
++        let of = |key: usize| format!("id:{}", keys[key]);
++        match step {
++            Do::Away(away) => self.envs[0].offline(away),
++            Do::Save(b, k) => save(&self.at[b], &self.envs[b], says(&of(k), text(keys[k]), Cardinality::Many)?).await?,
++            Do::Out(b, k) => take_out(&self.at[b], &self.envs[b], &of(k), text(keys[k])).await?,
++            Do::Edit(b, k, v) => {
++                let value = if v == 0 { text(keys[k]) } else { word(&format!("v{v}")) };
++                save(&self.at[b], &self.envs[b], says(&of(k), value, Cardinality::One)?).await?
++            }
++            Do::Stop(b, k, n) => {
++                self.envs[b].refuse(Refusal::Cell, n);
++                let saved = save(&self.at[b], &self.envs[b], says(&of(k), text(keys[k]), Cardinality::Many)?).await;
++                self.envs[b].heal();
++                saved?;
++            }
++            Do::Much(b) => write_much(&self.at[b], &self.envs[b]).await?,
++            Do::Pull(b) => from_remote(&self.at[b], &self.envs[b], false).await?,
++            Do::Push(b) => {
++                let remote = remote_of(&opened(&self.at[b], "main", &self.envs[b]).await?, &self.envs[b]).await?;
++                self.at[b].push().to(remote).perform(&self.envs[b]).await?;
++            }
++            Do::Beside(b, c) => { pull(&self.at[b], &self.at[c], &self.envs[b]).await?; }
++            Do::Hand(b, c) => { self.at[b].push().to(&self.at[c]).perform(&self.envs[b]).await?; }
++            Do::Reopen(b) => self.at[b] = opened(&self.at[b], NAMES[b], &self.envs[b]).await?,
++        }
++        Ok(())
++    }
++
++    async fn refresh(&self) -> Result<()> {
++        for (branch, env) in self.at.iter().zip(&self.envs) { branch.refresh(env).await?; }
++        Ok(())
++    }
++
++    async fn end(&self, keys: &[usize]) -> Result<Vec<BTreeMap<usize, BTreeSet<String>>>> {
++        self.envs[0].offline(false);
++        for _ in 0..3 {
++            for (branch, env) in self.at.iter().zip(&self.envs) { from_remote(branch, env, true).await?; self.refresh().await?; }
++        }
++        let mut all = vec![];
++        for (branch, env) in self.at.iter().zip(&self.envs) {
++            let mut facts = BTreeMap::new();
++            for key in keys {
++                let found = held(branch, env, &format!("id:{key}")).await?;
++                facts.insert(*key, found.into_iter().map(|v| { let v = format!("{v:?}"); v[v.len().saturating_sub(9)..].to_string() }).collect());
++            }
++            all.push(facts);
++        }
++        Ok(all)
++    }
++}
++
++fn plan(rng: &mut Numbers) -> Vec<Do> {
++    let mut plan = vec![Do::Away(true)];
++    for b in [1, 2, 4] { if rng.below(2) == 0 { plan.push(Do::Much(b)); } }
++    for _ in 0..12 + rng.below(22) {
++        let b = if rng.below(4) == 0 { 3 + rng.below(2) } else { rng.below(3) };
++        let c = if b < 3 { (b + 1 + rng.below(2)) % 3 } else { 7 - b };
++        let k = rng.below(3);
++        plan.push(match rng.below(24) {
++            0..3 => Do::Away(rng.below(10) < 6),
++            3..7 => Do::Save(b, k),
++            7..11 => Do::Out(b, k),
++            11 | 12 => Do::Edit(b, 3 + rng.below(2), rng.below(3)),
++            13 => Do::Stop(b, k, 1 + rng.below(3) as u64),
++            14 => Do::Much(b),
++            15 | 16 => Do::Pull(b),
++            17 | 18 => Do::Push(b),
++            19..22 => Do::Beside(b, c),
++            22 => Do::Hand(b, c),
++            _ => Do::Reopen(b),
++        });
++    }
++    plan
++}
++
++async fn one(seed: u64) -> Result<(usize, Vec<String>)> {
++    let mut rng = Numbers(seed);
++    let keys: Vec<usize> = (0..5).map(|at| 100 + at * 370 + rng.below(360)).collect();
++    let steps = plan(&mut rng);
++    let mut world = World::new().await?;
++    let (mut taken, mut noted, mut wrong) = (vec![], 0, vec![]);
++    for step in steps {
++        let before = world.at[0].unlooked().noted(&world.envs[0]).await?;
++        let heads: Vec<_> = world.at.iter().map(|b| b.revision()).collect();
++        let ran = world.run(step, &keys).await.is_ok();
++        world.refresh().await?;
++        // A save stopped after its head moved answers an error, and landed.
++        match step {
++            Do::Stop(b, k, _) if world.at[b].revision() != heads[b] => taken.push(Do::Save(b, k)),
++            Do::Stop(..) => {}
++            step if ran => taken.push(step),
++            _ => {}
++        }
++        noted += world.at[0].unlooked().noted(&world.envs[0]).await?.difference(&before).count();
++    }
++    let found = match world.end(&keys).await { Ok(found) => found, Err(e) => return Ok((noted, vec![format!("the last syncs fail: {e:#} after {taken:?}")])) };
++    if found.iter().any(|f| f != &found[0]) { wrong.push(format!("branches differ {found:?}")); }
++    for at in [0, 3] {
++        for key in &keys {
++            let lost = orphans(&world.at[at], &world.envs[at], &format!("id:{key}")).await?;
++            if !lost.is_empty() { wrong.push(format!("branch {at} id:{key}: {} neither live nor covered", lost.len())); }
++        }
++    }
++    let mut ideal = World::new().await?;
++    for step in &taken {
++        if !matches!(step, Do::Away(_)) {
++            if let Err(e) = ideal.run(*step, &keys).await { wrong.push(format!("(online {step:?} fails: {e})")); }
++            ideal.refresh().await?;
++        }
++    }
++    let wanted = ideal.end(&keys).await?;
++    for key in &keys[..3] {
++        if found[0][key] != wanted[0][key] { wrong.push(format!("id:{key} holds {:?}, online {:?}", found[0][key], wanted[0][key])); }
++    }
++    for key in &keys {
++        if !orphans(&ideal.at[0], &ideal.envs[0], &format!("id:{key}")).await?.is_empty() { wrong.push(format!("(online id:{key} has an orphan too)")); }
++    }
++    if !wrong.is_empty() { wrong.push(format!("keys {keys:?} after {taken:?}")); }
++    Ok((noted, wrong))
++}
++
++/// `REVIEW_SEEDS=from..to`.
++#[dialog_common::test]
++async fn r6_random() -> Result<()> {
++    let seeds = std::env::var("REVIEW_SEEDS").unwrap_or("0..4".into());
++    let (from, to) = seeds.split_once("..").context("from..to")?;
++    let (mut noted, mut bad) = (0, 0);
++    for seed in from.parse::<u64>()?..to.parse()? {
++        let (more, wrong) = match one(seed).await { Ok(r) => r, Err(e) => (0, vec![format!("failed: {e:#}")]) };
++        noted += more;
++        if !wrong.is_empty() { bad += 1; println!("R6 seed {seed}:\n  {}", wrong.join("\n  ")); }
++    }
++    println!("R6 {seeds}: {bad} wrong, {noted} noted");
++    Ok(())
++}
++
++/// No store has the block that a note needs, or the remote answers other bytes
++/// for it: what still works.
++#[dialog_common::test]
++async fn r7_the_block_a_note_needs_is_gone() -> Result<()> {
++    use crate::helpers::Fault;
++    for fault in [Fault::Absent, Fault::Tampered] {
++        let ((other, there), (branch, env)) = devices().await?;
++        save(&branch, &env, says("id:7", text(1), Cardinality::Many)?).await?;
++        from_remote(&branch, &env, true).await?;
++        let old = branch.revision().context("a head")?.tree;
++        env.offline(true);
++        save(&branch, &env, says("id:1300", word("mine"), Cardinality::Many)?).await?;
++        let key = branch.unlooked().noted(&env).await?.first().map(|note| Key::from(note.key().to_vec())).context("a note")?;
++        // The path to it in the old tree, as the device that has it all reads it.
++        from_remote(&other, &there, false).await?;
++        let tree = crate::Index::at(other.subject(), dialog_common::Blake3Hash::from(*old.hash()));
++        let cold = Failing::cold(there.inner().clone());
++        tree.get(&key, &erased(&cold)).await?;
++        let mut gone = 0;
++        for node in cold.asked() {
++            let read = dialog_search_tree::nodes::Read::<dialog_corpus::tree::CorpusNode>::new(branch.subject(), node.clone());
++            if read.locally().perform(&env).await?.is_none() {
++                env.fault(node, fault);
++                gone += 1;
++            }
++        }
++        // The other device goes on, elsewhere in the tree, and publishes.
++        save(&other, &there, says("zz:theirs", word("theirs"), Cardinality::Many)?).await?;
++        from_remote(&other, &there, true).await?;
++        env.offline(false);
++        println!("R7 {fault:?}: {gone} blocks of the path are gone");
++        let remote = remote_of(&branch, &env).await?;
++        for round in 0..2 {
++            let pulled = branch.pull(Download::MinimalRanges).from(remote.clone()).perform(&env).await;
++            println!("R7 {fault:?} pull {round}: {:?}", pulled.map(|r| r.is_some()).map_err(|e| (e.unfetched(), e.to_string())));
++            branch.refresh(&env).await?;
++            let pushed = branch.push().to(remote.clone()).perform(&env).await;
++            println!("R7 {fault:?} push {round}: {:?}", pushed.map(|r| r.is_some()).map_err(|e| e.to_string()));
++        }
++        for of in ["id:7", "id:1300", "zz:theirs"] {
++            println!("R7 {fault:?} {of}: {:?}", held(&branch, &env, of).await.map(|v| v.len()).map_err(|e| e.to_string()));
++        }
++        println!("R7 {fault:?} a save after: {:?}", save(&branch, &env, says("aa:after", word("a"), Cardinality::Many)?).await.map_err(|e| e.to_string()));
++    }
++    Ok(())
++}
++
++/// What of `of` the head `head` holds, and every record of it.
++async fn told(branch: &Branch, env: &Env, head: &Revision, of: &str) -> Result<String> {
++    let tree = crate::Index::at(branch.subject(), dialog_common::Blake3Hash::from(*head.tree.hash()));
++    let store = erased(env);
++    let mut said = String::new();
++    let [scope, _] = history_scope();
++    let entries: Vec<_> = tree.stream_range(scope, &store).try_collect().await?;
++    for entry in entries {
++        let State::Added(datum) = &entry.value else { continue };
++        let Some(claim) = claim_of_record(&entry.key) else { continue };
++        let Ok(fact) = Fact::from_key_datum_placeholder(&claim, &Datum::default()) else { continue };
++        if fact.of.to_string() != of { continue }
++        let live = matches!(tree.get(&claim, &store).await?, Some(State::Added(_)));
++        said += &format!("[{:?} takes_out={} names={:?} stands={live}] ", datum.version, datum.retraction, datum.supersedes);
++    }
++    Ok(said)
++}
++
++async fn differs(steps: &[Do], keys: &[usize], trace: bool) -> Result<(bool, Vec<Do>)> {
++    let mut world = World::new().await?;
++    let (mut taken, mut heads) = (vec![], vec![]);
++    for step in steps {
++        let ran = world.run(*step, keys).await;
++        if trace { println!("R8 {step:?}: {:?}, {} notes open", ran.as_ref().map_err(|e| format!("{e:#}")), world.at[0].unlooked().noted(&world.envs[0]).await?.len()); }
++        if ran.is_ok() { taken.push(*step); }
++        world.refresh().await?;
++        heads.push(world.at.iter().map(|b| b.revision()).collect::<Vec<_>>());
++    }
++    let found = world.end(keys).await?;
++    let mut ideal = World::new().await?;
++    for step in &taken { if !matches!(step, Do::Away(_)) { ideal.run(*step, keys).await?; ideal.refresh().await?; } }
++    let wanted = ideal.end(keys).await?;
++    let differ: Vec<usize> = keys[..3].iter().copied().filter(|key| found[0][key] != wanted[0][key]).collect();
++    if trace {
++        for key in &differ {
++            let of = format!("id:{key}");
++            for (step, heads) in taken.iter().zip(&heads) {
++                println!("R8 after {step:?}");
++                for (at, head) in heads.iter().enumerate() {
++                    if let Some(head) = head { println!("R8    {} {of}: {:?}", at, told(&world.at[at], &world.envs[at], head, &of).await); }
++                }
++            }
++            println!("R8 at the end {of}: {:?}", told(&world.at[0], &world.envs[0], &world.at[0].revision().unwrap(), &of).await);
++            println!("R8 online at the end: {:?}", told(&ideal.at[0], &ideal.envs[0], &ideal.at[0].revision().unwrap(), &of).await);
++        }
++    }
++    Ok((!differ.is_empty(), taken))
++}
++
++/// `REVIEW_SEED=n`: the fewest steps that still differ.
++#[dialog_common::test]
++async fn r8_shrink() -> Result<()> {
++    let Ok(seed) = std::env::var("REVIEW_SEED") else { return Ok(()) };
++    let mut rng = Numbers(seed.parse()?);
++    let keys: Vec<usize> = (0..5).map(|at| 100 + at * 370 + rng.below(360)).collect();
++    let mut steps = plan(&mut rng);
++    let (differ, taken) = differs(&steps, &keys, false).await?;
++    println!("R8 seed {seed}: differs {differ}");
++    if !differ { return Ok(()) }
++    if let Ok((true, _)) = differs(&taken, &keys, false).await { steps = taken; }
++    let mut at = 0;
++    while at < steps.len() {
++        let mut fewer = steps.clone();
++        fewer.remove(at);
++        if matches!(differs(&fewer, &keys, false).await, Ok((true, _))) { steps = fewer; at = 0; } else { at += 1; }
++    }
++    println!("R8 keys {keys:?} steps {steps:?}");
++    differs(&steps, &keys, true).await?;
++    Ok(())
++}
