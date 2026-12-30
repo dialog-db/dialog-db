@@ -81,9 +81,17 @@ enum Reader {
     Negated,
     /// It is `x/w`, which a rule of its own reads from the entry.
     Through,
+    /// It is the entry, read together with `x/n` of the same entity.
+    Beside,
 }
 
 impl Reader {
+    /// Whether `x/v` holds what the entry does, where each entity with one
+    /// has `x/n`.
+    fn is_the_entry(self) -> bool {
+        matches!(self, Reader::Entry | Reader::Through | Reader::Beside)
+    }
+
     fn rules(self) -> Result<Vec<DeductiveRule>> {
         let entry = |is: &str| {
             let mut entry = read("k.d/c");
@@ -100,6 +108,13 @@ impl Reader {
         Ok(match self {
             Reader::Entry => vec![deriving("x/v", "k.d/c")?],
             Reader::Through => vec![deriving("x/v", "x/w")?, deriving("x/w", "k.d/c")?],
+            Reader::Beside => {
+                let mut beside = read("x/n");
+                beside["where"]["is"] = var("n");
+                vec![rule(
+                    json!({ "deduce": head("v"), "when": [entry("v"), beside] }),
+                )?]
+            }
             Reader::Optional => {
                 let mut optional = entry("o");
                 optional["assert"]["optional"] = json!(true);
@@ -225,6 +240,7 @@ async fn follows<S: PeerSpace>(
         ("the collection's rule gone", from_ref(&entry), false),
     ] {
         land(&branch, session, rules, here, added).await?;
+        let mut answers = Vec::new();
         for (query, subscription, held) in &mut live {
             let rows = branch
                 .query()
@@ -245,7 +261,14 @@ async fn follows<S: PeerSpace>(
                 "after {step}: live {held:?}, anew {fresh:?}"
             );
             moved |= step.starts_with("the entry's first") && *held != before;
+            answers.push(fresh);
         }
+        ensure!(
+            !reader.is_the_entry() || answers[0] == answers[1],
+            "after {step}: read by a rule {:?}, by its name {:?}",
+            answers[0],
+            answers[1]
+        );
     }
     ensure!(moved, "the entry's first rule changes an answer");
     Ok(())
@@ -261,6 +284,7 @@ async fn follows_every_reader<S: PeerSpace>(
         Reader::Optional,
         Reader::Negated,
         Reader::Through,
+        Reader::Beside,
     ] {
         for reads in [("x/n", "q/q"), ("q/q", "x/n")] {
             for here in [true, false] {

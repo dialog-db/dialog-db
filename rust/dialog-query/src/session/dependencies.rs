@@ -1468,13 +1468,14 @@ impl Entries {
     /// constant, else the node of `target`.
     ///
     /// A read of a plain relation `domain/key` runs none of the rules
-    /// concluding entries of a collection over the domain: an attribute
-    /// premise that reads them is rewritten to read the collection before
-    /// it is analysed, or, left as it is where the relation has rules held,
+    /// concluding entries of a collection over the domain: a premise of a
+    /// rule that reads them, by the attribute or as a concept of the one
+    /// relation, is rewritten to read the collection before it is analysed.
+    /// An attribute left as it is where the relation has rules held
     /// reads the collection when none of those is in force
     /// ([`By::Attribute`]). Such a premise is drawn to both: whether a rule
     /// is in force is decided by what the graph is drawn for.
-    /// That a concept read of the relation leaves those rules out is a
+    /// That a concept read which is no rule's leaves those rules out is a
     /// fault (#1082) this draws as it stands: the read that runs them
     /// brings the edge with it.
     /// But the entry under its name is the same relation. Where `Draw` is
@@ -3687,6 +3688,11 @@ impl ProgramAnalysis {
             Premise::Assert(Proposition::Attribute(read))
             | Premise::Unless(Negation(Proposition::Attribute(read))) => !read.written_only(),
             Premise::Assert(Proposition::OptionalAttribute(read)) => !read.query().written_only(),
+            Premise::Assert(Proposition::Concept(read))
+            | Premise::Unless(Negation(Proposition::Concept(read))) => {
+                let mut fields = read.predicate.with().iter();
+                fields.any(|(_, field)| matches!(field.the(), The::Relation(_)))
+            }
             _ => false,
         })
     }

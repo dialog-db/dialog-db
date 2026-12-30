@@ -3420,6 +3420,22 @@ impl ConceptQuery {
         ))
     }
 
+    /// This read of a concept of one relation as a read of the keyed
+    /// collection the relation is an entry of, at that entry's key: what it
+    /// answers by where some rule concludes entries of the collection and none
+    /// the relation itself. `None` for a read of any other concept.
+    pub(crate) fn of_collection(&self) -> Option<ConceptQuery> {
+        let (name, field) = self.predicate.attribute_field()?;
+        let (attribute, key) = field.descriptor().over_collection()?;
+        let mut terms = self.terms.clone();
+        terms.insert(The::key_operand(name), Term::Constant(Value::String(key)));
+        let field = ConceptFieldDescriptor::required(attribute);
+        Some(ConceptQuery {
+            predicate: ConceptDescriptor::try_from(vec![(name.to_string(), field)]).ok()?,
+            terms,
+        })
+    }
+
     /// This query over the canonical spelling of its concept: an
     /// attribute concept under a field name of the caller's choosing
     /// is the attribute concept, and its rules bind the attribute's

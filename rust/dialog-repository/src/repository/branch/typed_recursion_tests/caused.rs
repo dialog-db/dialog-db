@@ -750,10 +750,8 @@ pub(super) fn from_entry(order: Order, as_: &str, keyed: bool) -> Result<Deducti
 /// entry or binding the key: typed twice by another head, it is refused in
 /// every order and as one commit, and from a peer
 /// a rule of it is set aside, the same one in every order of arrival, and
-/// stops no commit. A read of the relation `k.d/c` runs none of the
-/// collection's rules, so rules reading an entry so close no cycle: they
-/// are accepted in every order, and nothing is set aside. That the read
-/// runs none of them is a fault (#1082); once it does, they close one.
+/// stops no commit. A rule that reads the entry by its relation, `k.d/c`,
+/// runs the collection's rules too, and closes the same cycle.
 async fn keyed_scenario<S: PeerSpace>(
     operator: &Peer<S, Session>,
     peer: &Peer<S>,
@@ -768,21 +766,8 @@ async fn keyed_scenario<S: PeerSpace>(
             let integers = entry_from(order, key, "integer:", "y/w")?;
             let texts = entry_from(order, key, "text:", "x/s")?;
             let reads = from_entry(order, "integer:", keyed)?;
-            if !keyed {
-                let reads_text = from_entry(order, "text:", keyed)?;
-                let rules = [&integers, &reads, &texts, &reads_text];
-                let name = format!("{head}-apart");
-                assert_eq!(
-                    order_free(&repo, operator, &name, &rules).await?,
-                    Vec::<Vec<usize>>::new()
-                );
-                let branch = seeded(&repo, operator, &name).await?;
-                install(&branch, operator, &rules).await?;
-                read(&branch, operator, "y/w", None).await?;
-                assert_eq!(set_aside(&branch, operator).await?, (vec![], vec![]));
-                continue;
-            }
-            let cases = [("head", vec![&integers, &reads, &texts])];
+            let what = if keyed { "entry" } else { "relation" };
+            let cases = [(what, vec![&integers, &reads, &texts])];
             for (what, rules) in cases {
                 let name = format!("{head}-{what}");
                 let every: Vec<usize> = (0..rules.len()).collect();

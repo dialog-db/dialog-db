@@ -3354,6 +3354,10 @@ What this changes for you:
   says a type of numbers, since it finds what is stored by it.
 - An `induce` with no command fires on the value a retraction uncovers, and typed
   reads on a cycle of rules are accepted.
+- A premise of a rule built in Rust that reads one relation as a concept finds what
+  a rule concludes under that name in a keyed collection, as one that names the
+  attribute did: the two are one definition now. A concept read by itself does not
+  yet (#1082).
 
 Why: a rule was named by the bytes one release encoded it to, so each change of the
 engine's form changed every name, and a tool that shows a rule had to guess the text

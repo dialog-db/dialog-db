@@ -184,6 +184,21 @@ impl Compile for DeductiveRule {
     }
 }
 
+/// `query`, of a concept of one relation, as the read of the collection the
+/// relation is an entry of, where `derived` holds that and not the relation.
+fn through_collection(
+    query: &ConceptQuery,
+    derived: &dyn Fn(&The) -> bool,
+) -> Option<ConceptQuery> {
+    let (_, field) = query.predicate.attribute_field()?;
+    if derived(field.the()) {
+        return None;
+    }
+    let read = query.of_collection()?;
+    let (_, field) = read.predicate.attribute_field()?;
+    derived(field.the()).then_some(read)
+}
+
 impl DeductiveRule {
     /// Analyze a rule from a conclusion and premises into a verified,
     /// plannable rule. Runs type inference + narrowing, validates that
@@ -515,6 +530,12 @@ impl DeductiveRule {
                 }
                 Premise::Unless(Negation(Proposition::Attribute(query))) => {
                     read(query, false, None).map(|concept| Premise::Unless(Negation(concept)))
+                }
+                Premise::Assert(Proposition::Concept(query)) => through_collection(query, derived)
+                    .map(|query| Premise::Assert(Proposition::Concept(query))),
+                Premise::Unless(Negation(Proposition::Concept(query))) => {
+                    through_collection(query, derived)
+                        .map(|query| Premise::Unless(Negation(Proposition::Concept(query))))
                 }
                 _ => None,
             };

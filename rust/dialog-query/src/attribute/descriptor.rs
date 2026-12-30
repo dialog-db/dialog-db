@@ -231,6 +231,15 @@ impl The {
         }
     }
 
+    /// The keyed collection that `relation` names an entry of, and the key
+    /// it names it at. Whether some rule concludes entries of it is the
+    /// caller's to know.
+    pub(crate) fn holding(relation: &CorpusRelation) -> Option<(Self, String)> {
+        let (domain, name) = relation.split().ok()?;
+        let collection = Self::collection(domain, Keyed::from(name.shape()));
+        Some((collection, relation.name().to_string()))
+    }
+
     /// The attribute one entry of a collection is written under:
     /// `domain/key`, where the key must have the collection's name
     /// shape — a position for a sequence, a symbol for a dictionary.
@@ -692,6 +701,19 @@ impl AttributeDescriptor {
         }
         self.settle();
         self
+    }
+
+    /// This descriptor over the keyed collection its relation names an entry
+    /// of, with the key it names it at ([`The::holding`]).
+    pub(crate) fn over_collection(&self) -> Option<(Self, String)> {
+        let (the, key) = The::holding(&self.the.attribute()?)?;
+        Some((
+            Self {
+                the,
+                ..self.clone()
+            },
+            key,
+        ))
     }
 
     /// Returns a relation identifier comprised of the attribute's domain and name.

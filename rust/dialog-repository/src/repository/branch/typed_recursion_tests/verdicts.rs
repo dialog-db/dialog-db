@@ -260,12 +260,10 @@ async fn waiting_scenario<S: PeerSpace>(
     Ok(())
 }
 
-/// A cycle that a read of a keyed collection goes round and a read of
-/// `x/v` does not, since `x/v` is read there from the entry by its
-/// relation, which runs none of the collection's rules (a fault, #1082,
-/// whose fix makes this a cycle of `x/v` too): every read
-/// answers the rules concluding `x/v` under both types, so neither is
-/// reported as set aside.
+/// A cycle that goes through an entry of a keyed collection, one of its rules
+/// reading the entry by its relation: a rule's read of the relation runs the
+/// collection's rules, so it is a cycle of `x/v` too. The rule that types it a
+/// second time is set aside and reported, and every read answers the others.
 async fn reported_scenario<S: PeerSpace>(
     operator: &Peer<S, Session>,
     peer: &Peer<S>,
@@ -279,14 +277,21 @@ async fn reported_scenario<S: PeerSpace>(
     plant(&branch, operator, &rules).await?;
     assert_eq!(
         read(&branch, operator, "x/v", None).await?,
-        vec![row(&alice, "integer:1"), row(&alice, "text:one")]
+        vec![row(&alice, "integer:1")]
     );
     let entries = read_entries(&branch, operator).await?;
     assert!(
         entries.contains(&row(&alice, "integer:1")),
         "the entry is derived from the integer: {entries:?}"
     );
-    assert_eq!(set_aside(&branch, operator).await?, (vec![], vec![]));
+    let (aside, errors) = set_aside(&branch, operator).await?;
+    assert_eq!(aside.len(), 1, "one rule is set aside: {errors:?}");
+    assert!(
+        errors
+            .iter()
+            .all(|(rule, error)| *rule == aside[0] && error.starts_with("typed-recursion: ")),
+        "{errors:?}"
+    );
     Ok(())
 }
 
@@ -386,9 +391,8 @@ fn own_of_entry(order: Order) -> Result<DeductiveRule> {
 /// same read under `unless` closes a cycle through absence, which is set aside
 /// before any read too.
 ///
-/// A premise that names the relation runs the collection's rules as well,
-/// where the rule is laid over the read. Its definition reads the relation
-/// alone (#1082).
+/// A premise that names the relation runs the collection's rules as well, here
+/// in a rule laid over the read.
 async fn attribute_scenario<S: PeerSpace>(
     operator: &Peer<S, Session>,
     peer: &Peer<S>,
