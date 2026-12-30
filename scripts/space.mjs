@@ -1,12 +1,7 @@
-import { open, settle, stands, sent, frameWith } from './lib.mjs'; import { say } from './say.mjs';
-const [base, out] = process.argv.slice(2);
-const t = await open({ base, state: `${out}/state` }); const { page } = t;
-await page.goto(base); await settle(page);
-const click = async (name) => { for (const f of page.frames()) { const b = f.getByRole('button', { name, exact: true }).filter({ visible: true }); if (await b.count().catch(() => 0)) { await b.first().click(); return true; } } console.log('no button', name); };
-await click('new space'); await settle(page, { first: 1500, quiet: 2000 });
-await page.screenshot({ path: `${out}/new.png` }); say(await stands(page)); await sent(page);
-for (const f of page.frames()) { const i = f.getByPlaceholder('space name').or(f.getByLabel('space name', { exact: true })).filter({ visible: true }); if (await i.count().catch(() => 0)) { await i.first().fill('Community garden'); console.log('typed', await click('make space')); break; } }
-await settle(page, { first: 6000 }); console.log(page.url());
-console.log((await sent(page)).filter((s) => /transact|evaluate/.test(s.url)).map((s) => s.url + ' ' + s.body.slice(0, 700)).join('\n'));
-await page.screenshot({ path: `${out}/made.png` }); say(await stands(page));
-console.log(t.errors.slice(0, 8).join('\n')); await t.context.close();
+// space.mjs BASE DIR: a new person makes one space; the browser's state is DIR/state
+import { open, settle } from './lib.mjs';
+const [base, dir] = process.argv.slice(2); const t = await open({ base, state: `${dir}/state` }); const { page } = t;
+await page.goto(base); await settle(page); const f = page.frameLocator('tonk-site > iframe');
+await f.locator('button', { hasText: 'troubleshooting' }).first().click(); await f.getByText('can I use tonk without an agent?').first().click(); await f.locator('button', { hasText: 'make a space' }).first().click();
+await f.locator('input[name=name]').locator('visible=true').first().fill('First'); await f.locator('button', { hasText: 'make space' }).locator('visible=true').first().click();
+await page.waitForTimeout(12000); console.log(page.url().replace(/did.*/, 'DID'), (await page.evaluate(async () => (await (await fetch('/api/profile')).json()).space?.length ?? 0)), 'space'); await t.context.close();
