@@ -476,3 +476,38 @@ pub(crate) async fn phases(scenario: &Scenario, phases: &mut Vec<PhaseReport>) -
     }
     Ok(spaces)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scenario::{DEFAULT_SEED, Kind};
+
+    /// What a cold read asks for beside the lookup of its rules is still on
+    /// its way when they arrive. It is not given up then, so what the read
+    /// needs of it is not asked for again.
+    #[tokio::test(start_paused = true)]
+    async fn it_asks_for_no_block_of_a_cold_read_twice() -> Result<()> {
+        let _counting = crate::COUNTING.lock().await;
+        let scenario = Scenario {
+            kind: Kind::Layers,
+            entities: 1,
+            commits: 1,
+            members: 5,
+            network: None,
+            network_label: "none".into(),
+            vault_dir: std::env::temp_dir().join("dialog-soak-layers"),
+            seed: DEFAULT_SEED,
+        };
+        for shape in [Shape::Bare, Shape::Lean(1), Shape::Lean(3)] {
+            let (reads, _) = operations(&scenario, shape, 0).await?;
+            for read in reads.iter().filter(|read| !read.name.starts_with("fact")) {
+                assert_eq!(
+                    read.traffic.requests, read.unique_blocks,
+                    "requests and blocks of {}",
+                    read.name
+                );
+            }
+        }
+        Ok(())
+    }
+}
