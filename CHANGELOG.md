@@ -3515,6 +3515,27 @@ What this changes for you:
 Why: how long a rule is, is its writer's choice, and every replica the rule is synced
 to compiles it.
 
+### Breaking: a rule with a write that can hold nothing is refused where it is written
+
+[#2456](https://github.com/dialog-db/dialog-db/pull/2456), for [#2320](https://github.com/dialog-db/dialog-db/issues/2320).
+
+A rule may write several relations, and one of them could be impossible: an entry
+whose key and value are one value by an `=`, with a value that is a number, since a
+key is text. That write alone was refused. Beside another write that said the value
+is text, the rule was taken, and a read of the entry left it out and reported that.
+
+What this changes for you:
+
+- Such a rule is refused at the check with what the impossible write alone is
+  refused with. Take that write out, or give it another key or value.
+- Any other rule is taken and answers as before.
+
+Compatibility and migration: nothing stored is rewritten. A stored rule of this kind
+is set aside whole and reported. Before, its other relations still answered. Store
+the rule again without the impossible write to have them back.
+
+Why: a rule that is taken concludes each relation it writes.
+
 ### A rule and a select read the search tree
 
 [#2145](https://github.com/dialog-db/dialog-db/pull/2145), for [#2106](https://github.com/dialog-db/dialog-db/issues/2106).
