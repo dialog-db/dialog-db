@@ -2818,9 +2818,8 @@ peer could have written it, and the caller learns of the rest.
 #### Compatibility and migration
 
 - Nothing stored changes, nor does what an export writes.
-- A file written by 0.5 goes in with its data. Its rules are left out, each
-  with `RuleError::Older`, since their bodies are of a format this release
-  does not read as it stands.
+- A file written by 0.5 goes in with its data, and with its rules since
+  [#PRNUM](https://github.com/dialog-db/dialog-db/pull/PRNUM).
 
 ### An edit made while a view's host was stopped is saved by the next one
 
