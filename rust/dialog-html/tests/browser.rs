@@ -2414,7 +2414,8 @@ async fn it_keeps_what_waits_over_what_another_wrote() -> Result<(), JsValue> {
         let replies = serde_json::json!([
             drawn("7", "b", "x", &["x", "y", "z"]),
             drawn("8", "theirs", "z", options),
-            { "status": 200, "json": { "nonce": "8", "from": from, "ops": [
+            // Late enough that the page is looked at before it comes.
+            { "status": 200, "wait": 250, "json": { "nonce": "8", "from": from, "ops": [
                 { "Set": { "id": 1, "node": title_of("mine") } }
             ] } },
             { "status": 200, "json": { "nonce": "8", "from": from + 1, "ops": [
