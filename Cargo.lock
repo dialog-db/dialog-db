@@ -2092,25 +2092,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "dialog-router"
-version = "0.5.0"
-dependencies = [
- "anyhow",
- "dialog-common",
- "dialog-corpus",
- "dialog-html",
- "dialog-notation",
- "dialog-peer",
- "dialog-query",
- "dialog-repository",
- "dialog-storage",
- "futures-util",
- "thiserror 2.0.18",
- "tokio",
- "wasm-bindgen-test",
-]
-
-[[package]]
 name = "dialog-search-tree"
 version = "0.5.0"
 dependencies = [

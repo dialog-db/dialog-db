@@ -205,9 +205,6 @@ pub use hashed::{Hashed, LazyHash, Separator};
 mod encoding;
 pub use encoding::*;
 
-mod narrowest;
-pub use narrowest::*;
-
 mod walker;
 pub use walker::*;
 

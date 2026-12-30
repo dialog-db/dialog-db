@@ -228,7 +228,6 @@ async fn it_keeps_a_variable_a_handler_sends_into_a_float_command() -> Result<()
         let command = page.html.fired(&dialog_html::Fired {
             binding: 0,
             data: Vec::new(),
-            command: None,
         })?;
         let sent = command.text()?;
         let (_, said) = notebook.submit(&sent).await?;

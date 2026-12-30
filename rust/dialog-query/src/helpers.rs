@@ -639,31 +639,6 @@ where
     }
 }
 
-#[dialog_capability::provider]
-impl<Env> Provider<dialog_corpus::Narrowest> for JoinEnv<'_, Env>
-where
-    Env: Provider<BlobRead>
-        + Provider<Get>
-        + Provider<Put>
-        + Provider<Resolve>
-        + Provider<Import>
-        + Provider<ArchiveLoad>
-        + Provider<BlobLoad>
-        + Provider<dialog_corpus::Preload>
-        + Provider<dialog_corpus::Speculation>
-        + Provider<Fork<RemoteSite, Resolve>>
-        + ConditionalSync
-        + 'static,
-{
-    async fn execute(
-        &self,
-        input: Vec<Selector<Constrained>>,
-    ) -> Result<Option<usize>, DialogCorpusError> {
-        let counting = CountingStore::new(self.operator, self.journal.clone());
-        self.branch.claims().narrowest(input, counting).await
-    }
-}
-
 // The bench env fetches nothing: all it reads is at hand.
 #[dialog_capability::provider]
 impl<Env: ConditionalSync> Provider<dialog_corpus::AtHand> for JoinEnv<'_, Env> {

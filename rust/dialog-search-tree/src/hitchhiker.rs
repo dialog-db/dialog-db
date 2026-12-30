@@ -649,11 +649,8 @@ where
             let Some(live) = node else { unreachable!() };
             self.root = HitchhikerRoot::Loaded(live);
             let existing = {
-                // Boxed, as the plant and the replay below are: most writes
-                // run none of them, and a future is as large as the largest
-                // it may run. Held in place, their room is copied with every
-                // write, and with every future above it.
-                let mut stream = Box::pin(self.stream_range(.., storage));
+                let stream = self.stream_range(.., storage);
+                futures_util::pin_mut!(stream);
                 let mut entries: Vec<Entry<Key, Value>> = Vec::new();
                 let mut small = true;
                 while let Some(entry) = futures_util::StreamExt::next(&mut stream).await {
@@ -678,8 +675,9 @@ where
                     let edit = TransientTree::<Key, Value, D>::empty_reading(
                         self.reading.clone(),
                         Self::format(&self.manifest)?,
-                    );
-                    let edit = Box::pin(edit.plant(oplist, storage)).await?;
+                    )
+                    .plant(oplist, storage)
+                    .await?;
                     self.root = edit.into_root().into();
                     return Ok(self);
                 }
@@ -1818,18 +1816,17 @@ where
     // per op — history independence guarantees the same bytes, and
     // converge_check's single-commit arm pins that equality.
     if edit.is_unplanted() && !ops.is_empty() {
-        return Box::pin(edit.plant(ops, storage)).await;
+        return edit.plant(ops, storage).await;
     }
     // Most writes buffer every op and replay none: return before building
     // the replay, whose future is large enough that setting it up costs
-    // a measurable share of a write that does nothing else here. It is boxed
-    // for the same reason: its room is not part of a write that replays none.
+    // a measurable share of a write that does nothing else here.
     if ops.is_empty() {
         return Ok(edit);
     }
     // The ops in order through the canonical edit path, which takes the
     // ops that land on one force-split run together.
-    Box::pin(edit.replay(ops, storage)).await
+    edit.replay(ops, storage).await
 }
 
 /// Whether any node in the stored subtree rooted at `hash` carries buffered

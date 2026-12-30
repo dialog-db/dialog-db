@@ -1094,8 +1094,6 @@ pub struct Failing<P> {
     asked: Arc<Mutex<HashSet<Blake3Hash>>>,
     slow: Arc<Mutex<Option<crate::Routes>>>,
     refusing: Arc<Mutex<Option<(Refusal, u64)>>>,
-    /// What this env holds itself, where it is [`cold`](Self::cold).
-    handles: Option<Arc<Mutex<HashMap<String, dialog_common::Held>>>>,
 }
 
 impl<P: fmt::Debug> fmt::Debug for Failing<P> {
@@ -1117,7 +1115,6 @@ impl<P: Clone> Clone for Failing<P> {
             asked: Arc::clone(&self.asked),
             slow: Arc::clone(&self.slow),
             refusing: Arc::clone(&self.refusing),
-            handles: self.handles.clone(),
         }
     }
 }
@@ -1134,18 +1131,6 @@ impl<P> Failing<P> {
             asked: Arc::new(Mutex::new(HashSet::new())),
             slow: Arc::default(),
             refusing: Arc::new(Mutex::new(None)),
-            handles: None,
-        }
-    }
-
-    /// [`new`](Self::new), with none of what the wrapped env holds warm: a
-    /// block that env read or wrote before is asked for again, as after a
-    /// restart. Without this, a block that a [`Fault`] says is not here is
-    /// answered from the caches of the env that wrote it.
-    pub fn cold(inner: P) -> Self {
-        Self {
-            handles: Some(Arc::new(Mutex::new(HashMap::new()))),
-            ..Self::new(inner)
         }
     }
 
@@ -1221,30 +1206,15 @@ impl<P> Failing<P> {
 
 impl<P: dialog_common::Holds> dialog_common::Holds for Failing<P> {
     fn held(&self, key: &str) -> Option<dialog_common::Held> {
-        match &self.handles {
-            Some(handles) => handles.lock().get(key).cloned(),
-            None => self.inner.held(key),
-        }
+        self.inner.held(key)
     }
 
     fn hold(&self, key: String, handle: dialog_common::Held) {
-        match &self.handles {
-            Some(handles) => {
-                handles.lock().insert(key, handle);
-            }
-            None => self.inner.hold(key, handle),
-        }
+        self.inner.hold(key, handle)
     }
 
     fn held_or(&self, key: &str, make: &dyn Fn() -> dialog_common::Held) -> dialog_common::Held {
-        match &self.handles {
-            Some(handles) => handles
-                .lock()
-                .entry(key.to_string())
-                .or_insert_with(make)
-                .clone(),
-            None => self.inner.held_or(key, make),
-        }
+        self.inner.held_or(key, make)
     }
 }
 

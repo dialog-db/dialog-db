@@ -49,8 +49,6 @@
             : await fetch(path, {
                 method: "POST",
                 headers: { "content-type": "application/json" },
-                // What a page sends as it goes has to outlive it.
-                keepalive: body.leaving === true,
                 body: JSON.stringify(body),
               });
         const json =

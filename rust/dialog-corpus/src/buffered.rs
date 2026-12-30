@@ -604,9 +604,7 @@ impl BufferedBatch {
             .as_ref()
             .and_then(|slot| slot.take(tree.root()))
             .unwrap_or_else(|| HitchhikerTree::open(tree));
-        // Boxed, once for the batch: the pass is a large future, and each of
-        // those above it is otherwise as large and copied whole.
-        let (buffered, changed) = Box::pin(write_instructions_telling(
+        let (buffered, changed) = write_instructions_telling(
             spine,
             &storage,
             &mut staged,
@@ -616,7 +614,7 @@ impl BufferedBatch {
             scope,
             told,
             &mut replaced,
-        ))
+        )
         .await?;
         Ok(Self {
             tree: buffered,
@@ -929,9 +927,7 @@ mod tests {
 
     use futures_util::{StreamExt as _, stream};
 
-    use super::{
-        BufferedBatch, CorpusNode, HitchhikerTree, SpineSlot, Told, WriteScope, apply_buffered,
-    };
+    use super::{BufferedBatch, CorpusNode, HitchhikerTree, Told, WriteScope, apply_buffered};
     use crate::history::{Edition, Origin, Version};
     use crate::key::FromKey as _;
     use crate::tree::{Corpus, CorpusExt as _};
@@ -974,43 +970,6 @@ mod tests {
             of: entity.parse().unwrap(),
             is: Value::String(value.to_string()),
         })
-    }
-
-    /// Writing and sealing a batch hold no room for what most batches do not
-    /// run: rebuilding a tree from the ground, planting one, and replaying
-    /// writes into the leaves. The size of a future is copied with every
-    /// move of it and of each future above it, so a branch that takes much
-    /// room is boxed where it starts, or it makes every commit dearer.
-    ///
-    /// The bound is on the shape and not a budget to use up. Where a change
-    /// passes it, look for the branch that is held in place.
-    #[dialog_common::test]
-    async fn it_holds_no_room_for_what_most_batches_do_not_run() -> Result<()> {
-        const ROOM: usize = 4096;
-
-        let store = store();
-        let tree = Corpus::empty_in(test_subject());
-        let slot = SpineSlot::new();
-        let writing = BufferedBatch::apply_telling(
-            &slot,
-            &tree,
-            &store,
-            Stamp::Fresh(Version::new(Origin::from([7u8; 32]), Edition::new(1))),
-            Replaced::default(),
-            stream::iter(vec![assert_of("user:1", "resident")]),
-            WriteScope::Application,
-            Told::default(),
-        );
-        let room = mem::size_of_val(&writing);
-        assert!(room < ROOM, "writing a batch takes {room} bytes");
-        let batch = writing.await?;
-
-        let mut delta = ArchiveDelta::zero();
-        let sealing = batch.seal(&store, &mut delta, false);
-        let room = mem::size_of_val(&sealing);
-        assert!(room < ROOM, "sealing a batch takes {room} bytes");
-        sealing.await?;
-        Ok(())
     }
 
     /// A batch asked to tell what it found of the facts it retracts tells

@@ -210,7 +210,6 @@ async fn it_posts_a_handlers_float_literal_as_its_nearest_float() -> Result<()> 
             .fired(&dialog_html::Fired {
                 binding: 0,
                 data: Vec::new(),
-                command: None,
             })?
             .text()?;
         let (_, said) = notebook.submit(&sent).await?;

@@ -170,9 +170,6 @@ pub struct At {
     pub nonce: u64,
     /// How many of its ops the page applied.
     pub after: usize,
-    /// Whether the page is going, and sends what still waited for the answer
-    /// to an earlier event.
-    pub leaving: bool,
 }
 
 impl At {
@@ -191,11 +188,7 @@ impl At {
                 _ => None,
             })
             .unwrap_or_default() as usize;
-        At {
-            nonce,
-            after,
-            leaving: false,
-        }
+        At { nonce, after }
     }
 }
 
@@ -606,43 +599,12 @@ impl Host {
     /// as they are now and what the page read, as a tree: what the page
     /// read is a value in it, never text read again, so nothing typed
     /// can end a word, open a form or start a comment. Refused where the
-    /// page holds another stream and no row posts what it says the event
-    /// does, where it has not applied every op of this one
-    /// ([`HostError::Behind`]), where the binding has ended or was never
-    /// issued, or where the page read other than it asks.
+    /// page holds another stream, where it has not applied every op of
+    /// this one ([`HostError::Behind`]), where the binding has ended or
+    /// was never issued, or where the page read other than it asks.
     pub fn handler(&self, at: At, fired: &Fired) -> Result<Syntax, HostError> {
-        let fired = self.meant(at, fired)?;
-        let command = self.kept.html.fired(&fired).map_err(HostError::Event)?;
-        command.send().map_err(HostError::Unsendable)
-    }
-
-    /// `fired`, from a page standing `at`, with the number its binding has in
-    /// this stream.
-    ///
-    /// A page of another stream, as one whose host was stopped, says what the
-    /// event posts ([`Fired::command`]): it is taken where a row posts exactly
-    /// that, the same command with the same values, and refused otherwise. It
-    /// was fired once and no host took it, so this is the first time.
-    ///
-    /// A page behind in this stream is refused whatever it says: a toggle
-    /// posts the same from a box that showed otherwise, and would do the
-    /// opposite of what the person saw. One that is going can't be told the
-    /// rest: it is behind by what it sent itself, and its event is taken by
-    /// what it posts, as another stream's.
-    fn meant(&self, at: At, fired: &Fired) -> Result<Fired, HostError> {
         if let Some(stopped) = &self.stopped {
             return Err(HostError::Stopped(stopped.clone()));
-        }
-        if at.nonce == self.nonce && at.after == self.log.len() {
-            return Ok(fired.clone());
-        }
-        if (at.nonce != self.nonce || at.leaving)
-            && let Some(binding) = self.kept.html.posting(fired)
-        {
-            return Ok(Fired {
-                binding,
-                ..fired.clone()
-            });
         }
         if at.nonce != self.nonce {
             return Err(HostError::Stream {
@@ -650,10 +612,14 @@ impl Host {
                 now: self.nonce,
             });
         }
-        Err(HostError::Behind {
-            held: at.after,
-            now: self.log.len(),
-        })
+        if at.after != self.log.len() {
+            return Err(HostError::Behind {
+                held: at.after,
+                now: self.log.len(),
+            });
+        }
+        let command = self.kept.html.fired(fired).map_err(HostError::Event)?;
+        command.send().map_err(HostError::Unsendable)
     }
 
     /// Send what the binding of `fired` posts, from a page standing `at`,
@@ -672,9 +638,6 @@ impl Host {
     /// [`HostError::Unkept`].
     pub async fn fire<E: Writer>(&mut self, at: At, fired: &Fired, env: &E) -> Result<Vec<WireOp>> {
         self.kept(env).await?;
-        // By its number in this stream from here on.
-        let meant = self.meant(at, fired);
-        let fired = meant.as_ref().unwrap_or(fired);
         let send = match self.handler(at, fired) {
             Ok(send) => send,
             Err(refused) => {

@@ -190,11 +190,7 @@ impl Page {
     fn fired(&self, binding: u32) -> Result<String, Refused> {
         let wire = self.wire.as_ref().expect("a page that is drawn");
         let data = Vec::new();
-        let command = wire.fired(&Fired {
-            binding,
-            data,
-            command: None,
-        })?;
+        let command = wire.fired(&Fired { binding, data })?;
         Ok(command.text().expect("a command that can be written"))
     }
 
