@@ -885,6 +885,12 @@ fn misfit(variable: &str, written: &Syntax, constant: &Syntax) -> Option<String>
             )
         });
     }
+    if crate::phase::recorded(written).is_some() {
+        return Some(format!(
+            "?{variable} is a record, as {written} says, and is tied to {constant}, which is \
+             {given}: the definition would hold of nothing"
+        ));
+    }
     let word = type_word(written)?;
     let kind = kind_of_type(&word)?;
     let held = match kind {

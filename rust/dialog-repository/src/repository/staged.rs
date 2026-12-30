@@ -42,7 +42,7 @@ use dialog_search_tree::Manifest;
 use super::ephemeral::{EphemeralRevision, Facts, Window};
 use crate::repository::branch::ReadSettlement;
 use crate::repository::branch::attributes::Declarations;
-use crate::rules::{conclusion_attr, is_rule_attribute, on_attr};
+use crate::rules::{derives_attr, is_rule_attribute, on_attr};
 use crate::{Report, Revision};
 
 mod electing;
@@ -605,11 +605,11 @@ impl Staged {
         });
     }
 
-    /// Whether this store holds any rule, for any concept.
+    /// Whether this store holds any deduction, of any relation. It is asked by
+    /// the fact that resolution finds one by: a later release may store none of
+    /// `dialog.rule/conclusion` (#2358).
     pub(crate) fn holds_rules(&self) -> bool {
-        !self
-            .scan(&Selector::new().the(conclusion_attr()))
-            .is_empty()
+        !self.scan(&Selector::new().the(derives_attr())).is_empty()
     }
 
     /// Whether this store files an effect under a trigger.
@@ -642,7 +642,7 @@ pub(crate) fn squash(cell: Vec<Change>, held: &dyn Fn(&Value) -> bool) -> Vec<Ch
     for change in cell {
         let last = out
             .iter()
-            .rposition(|prior| prior.value() == change.value());
+            .rposition(|prior| prior.value().same_number(change.value()));
         match (&change, last.map(|at| &out[at])) {
             (Change::Assert(_, cardinality), Some(Change::Assert(_, prior)))
                 if cardinality == prior => {}
@@ -651,7 +651,7 @@ pub(crate) fn squash(cell: Vec<Change>, held: &dyn Fn(&Value) -> bool) -> Vec<Ch
                 out.remove(last.expect("a prior write"));
                 let before = out
                     .iter()
-                    .rposition(|prior| prior.value() == change.value());
+                    .rposition(|prior| prior.value().same_number(change.value()));
                 let retracted = matches!(before.map(|at| &out[at]), Some(Change::Retract(_)));
                 if !retracted && held(value) {
                     out.push(change);
@@ -876,6 +876,21 @@ mod tests {
         apply(&mut staged, Instruction::Retract(rule));
         assert_ne!(staged.rules(), named, "a rule write moves it");
         assert_ne!(staged.rules(), None, "a retracted rule fact still names");
+    }
+
+    #[dialog_common::test]
+    fn it_holds_a_rule_stored_without_its_conclusion() {
+        let mut staged = Staged::default();
+        for plain in [
+            fact("id:a", "person/name", "A"),
+            fact("id:effect", "dialog.rule/on", "on:person/name"),
+        ] {
+            apply(&mut staged, Instruction::Assert(plain, Cardinality::Many));
+        }
+        assert!(!staged.holds_rules(), "an effect derives nothing");
+        let derives = fact("id:rule", "dialog.rule/derives", "on:person/name");
+        apply(&mut staged, Instruction::Assert(derives, Cardinality::Many));
+        assert!(staged.holds_rules());
     }
 
     #[dialog_common::test]

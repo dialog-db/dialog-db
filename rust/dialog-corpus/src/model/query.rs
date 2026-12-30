@@ -164,14 +164,19 @@ impl Command for Lookahead {
     type Output = Outlook;
 }
 
-/// How many rows a premise holds ahead of the one it reads: what it said it
-/// would hold the last time, and what it is to hold from now on.
+/// How many rows a premise holds ahead of the one it reads for a reader that
+/// may stop: what it said it would hold the last time, and what it is to hold
+/// from now on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Holding {
     /// What it said last, zero at first.
     pub before: usize,
-    /// What it is to hold now, zero once it has ended.
+    /// What it is to hold now, zero once it has ended, and once its reader took
+    /// so much that it no longer looks ahead with care: the rows it holds then
+    /// are rows its reader reads.
     pub now: usize,
+    /// Its [`place`](Outlook::place), `None` until it is told one.
+    pub place: Option<usize>,
 }
 
 /// What an env makes of looking ahead ([`Lookahead`]).
@@ -183,8 +188,12 @@ pub struct Outlook {
     /// not worth making yet, as nothing the evaluation read had to be fetched
     /// from a remote so far: an evaluator may ask again.
     pub likelihood: Option<Likelihood>,
-    /// How many rows the evaluation's premises hold ahead between them, the
-    /// asking one's included.
+    /// The asking premise's place among those of the evaluation, in the order
+    /// they first asked. A premise asks once it has a row in hand, so one that
+    /// reads the rows of another comes after it.
+    pub place: usize,
+    /// How many rows the premises placed after the asking one hold ahead
+    /// between them. They may have taken as many from it.
     pub held: usize,
 }
 

@@ -865,6 +865,10 @@ fn value(is: &Syntax) -> (Syntax, Option<String>, bool) {
     if let Some((word, term)) = typed(is) {
         return (term.clone(), Some(word.to_string()), false);
     }
+    // What the record says of it goes beside ([`primitive::ONLY`]).
+    if let Some((_, term)) = super::recorded(is) {
+        return (term.clone(), None, false);
+    }
     // A number typed by its claim is the value of that type, a float's
     // nearest, however the number came to stand there (written in, or put
     // in for a variable `=` ties to it).
@@ -996,7 +1000,7 @@ fn read_at(fact: &Fact, any: impl Fn(&str) -> Syntax) -> Result<Syntax, Error> {
     if let Some(kind) = kind {
         held = wrap(&kind, held)?;
     }
-    if let Some((cases, _)) = super::listing(option(&fact.is).unwrap_or(&fact.is)) {
+    if let Some((said, _)) = super::stating(option(&fact.is).unwrap_or(&fact.is)) {
         held = Syntax::Application(
             Box::new(Syntax::Constant(syntax::entity(&format!(
                 "{}:",
@@ -1004,10 +1008,7 @@ fn read_at(fact: &Fact, any: impl Fn(&str) -> Syntax) -> Result<Syntax, Error> {
             ))?)),
             Parameters {
                 items: vec![held],
-                terms: BTreeMap::from([(
-                    "cases".into(),
-                    Syntax::Tuple(cases.into_iter().map(keyword).collect()),
-                )]),
+                terms: BTreeMap::from([("cases".into(), said.form())]),
             },
         );
     }
@@ -1182,6 +1183,10 @@ pub(crate) fn engine_premise(premise: &Premise) -> Result<Syntax, Error> {
                     ]),
                     None => BTreeMap::from([("is".to_string(), right.clone())]),
                 };
+                if let Some((said, given)) = super::recorded(right) {
+                    terms.insert("is".into(), given.clone());
+                    terms.insert("cases".into(), said.clone());
+                }
                 if let Some((cases, _)) = super::listing(right) {
                     let cases = cases.into_iter().map(keyword).collect();
                     terms.insert("as".into(), Syntax::Reference("entity".into()));

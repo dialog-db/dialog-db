@@ -113,7 +113,10 @@ async fn it_keeps_what_has_no_value_in_every_form_and_order() -> Result<()> {
                     ),
                     (
                         "i",
-                        format!("(induce {{:when #{{{body}}} :assert #{{(?p :i/a{at} ?t)}}}})"),
+                        format!(
+                            "(induce {{:when #{{{body} (unless (?p :i/a{at} _))}} \
+                                      :assert #{{(?p :i/a{at} ?t)}}}})"
+                        ),
                     ),
                 ] {
                     let claim = match form {
