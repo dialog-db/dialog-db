@@ -29,29 +29,45 @@ async fn it_runs_it_whatever_the_device_saves_next() -> Result<()> {
     Ok(())
 }
 
+/// Says that the rules `branch` has ran over all it holds.
+async fn ran(store: &Store, branch: &Branch) -> Result<()> {
+    let cell = branch.induction_cell();
+    cell.resolve().perform(&store.session).await?;
+    let head = branch.revision().expect("a head");
+    cell.publish(head).perform(&store.session).await?;
+    Ok(())
+}
+
+/// Names `of` on `branch` alone, where the rules it has ran over it.
+async fn names(store: &Store, branch: &Branch, of: &str, is: &str) -> Result<()> {
+    let name = [("app.user/name", of, text(is), Cardinality::One)];
+    store.land(branch, &name).await?;
+    ran(store, branch).await
+}
+
 /// The same where the installer migrated first, so that the effect comes
 /// converted: no rule went for it, so it is new here. 0.5.0 runs it at the next
 /// commit of this device, whether or not the installer ever returns.
 #[dialog_common::test]
 async fn it_runs_an_effect_another_device_converted() -> Result<()> {
-    let bob = [(NOTED, "user:bob", ["Bob"].as_slice())];
+    let fay = |held: &'static [&'static str]| [(NOTED, "user:fay", held)];
     let store = Store::open(DEVICES).await?;
     let (late, third) = (store.branch("late").await?, store.branch("third").await?);
+    names(&store, &third, "user:fay", "Fay").await?;
     store.migrate(&late).await?;
-    store.writes(&late, "plain/note", "id:l", "before").await?;
+    store.holds(&late, &fay(&[]), "it never met her").await?;
     store.pull(&third, &late).await?;
+    store.holds(&third, &fay(&[]), "synced").await?;
     store.migrate(&third).await?;
-    store.holds(&third, &bob, "migrated").await?;
+    store.holds(&third, &fay(&["Fay"]), "migrated").await?;
     store.pull(&late, &third).await?;
-    store.writes(&late, "plain/note", "id:l", "after").await?;
-    store.pull(&third, &late).await?;
-    store.holds(&late, &bob, "synced").await?;
-    store.holds(&third, &bob, "synced").await
+    store.holds(&late, &fay(&["Fay"]), "synced back").await
 }
 
 /// An effect an application wrote on another device in place of one that had run
 /// here is not new here: it runs over what no rule had run over, and what a
-/// person took back stays gone.
+/// person took back before stays gone. (One taken back since is written again
+/// by an effect that asks whether there is none, as it is at any commit.)
 #[dialog_common::test]
 async fn it_runs_no_effect_over_all_that_took_the_place_of_one() -> Result<()> {
     let store = Store::open(DEVICES).await?;
@@ -61,11 +77,17 @@ async fn it_runs_no_effect_over_all_that_took_the_place_of_one() -> Result<()> {
         .holds(&main, &[(label, "user:ann", &["Edited"])], "before")
         .await?;
     takes(&store, &main, label, "user:ann", "Edited").await?;
+    ran(&store, &main).await?;
+    names(&store, &main, "user:fay", "Fay").await?;
+    names(&store, &other, "user:gil", "Gil").await?;
     store.replace(&other, library()?).await?;
     store.pull(&main, &other).await?;
     store.migrate(&main).await?;
-    let cells: [(&str, &str, &[&str]); 2] =
-        [(label, "user:ann", &[]), (label, "user:bob", &["Bob"])];
+    let cells: [(&str, &str, &[&str]); 3] = [
+        (label, "user:ann", &[]),
+        (label, "user:fay", &[]),
+        (label, "user:gil", &["Gil"]),
+    ];
     store.holds(&main, &cells, "migrated").await?;
     store.writes(&main, "plain/note", "id:m", "after").await?;
     store.holds(&main, &cells, "saved").await
@@ -92,7 +114,10 @@ async fn it_runs_an_effect_over_what_comes_after_the_migration() -> Result<()> {
         store.writes(&late, "plain/note", "id:l", "before").await?;
         store.migrate(&third).await?;
         store
-            .holds(&third, &[(NOTED, "user:bob", &[])], "it has no effect")
+            .writes(&third, "app.user/name", "user:fay", "Fay")
+            .await?;
+        store
+            .holds(&third, &[(NOTED, "user:fay", &[])], "it has no effect")
             .await?;
         if then == Then::StackSync {
             late.set_upstream(&third).perform(&store.session).await?;
@@ -110,9 +135,9 @@ async fn it_runs_an_effect_over_what_comes_after_the_migration() -> Result<()> {
             Then::Nothing | Then::StackSync => {}
         }
         late.refresh(&store.session).await?;
-        let held: &[&str] = if then == Then::Nothing { &[] } else { &["Bob"] };
+        let held: &[&str] = if then == Then::Nothing { &[] } else { &["Fay"] };
         store
-            .holds(&late, &[(NOTED, "user:bob", held)], &format!("{then:?}"))
+            .holds(&late, &[(NOTED, "user:fay", held)], &format!("{then:?}"))
             .await?;
     }
     Ok(())
@@ -124,12 +149,13 @@ async fn it_runs_an_effect_over_what_comes_after_the_migration() -> Result<()> {
 async fn it_runs_a_converted_effect_that_comes_after_the_migration() -> Result<()> {
     let store = Store::open(DEVICES).await?;
     let (late, third) = (store.branch("late").await?, store.branch("third").await?);
+    names(&store, &third, "user:fay", "Fay").await?;
     store.migrate(&late).await?;
     store.migrate(&third).await?;
     store.pull(&third, &late).await?;
     store.writes(&third, "plain/note", "id:t", "after").await?;
     store
-        .holds(&third, &[(NOTED, "user:bob", &["Bob"])], "saved")
+        .holds(&third, &[(NOTED, "user:fay", &["Fay"])], "saved")
         .await
 }
 
