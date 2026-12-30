@@ -1,0 +1,55 @@
+From aab93e3a87a84353f508cc0e116cc95696c6e3c0 Mon Sep 17 00:00:00 2001
+From: "R. Daneel Olivaw" <rdaneel@gozala.io>
+Date: Wed, 30 Dec 2026 12:26:18 +0000
+Subject: [PATCH] perf(worker): a space's library is read once while the worker
+ runs
+
+Reading it was three quarters of the time to make a space, for each one.
+Refs dialog-db/dialog-db#2604
+---
+ rust/tonk-worker/src/router/repository.rs | 20 ++++++++++++++++++--
+ 1 file changed, 18 insertions(+), 2 deletions(-)
+
+diff --git a/rust/tonk-worker/src/router/repository.rs b/rust/tonk-worker/src/router/repository.rs
+index 4de4154..b7431ef 100644
+--- a/rust/tonk-worker/src/router/repository.rs
++++ b/rust/tonk-worker/src/router/repository.rs
+@@ -6799,6 +6799,22 @@ pub(super) async fn says(tonk: &TonkState, text: &str) -> Result<Says, Repositor
+     says.map_err(|error| failed(&error))
+ }
+ 
++/// What a space's `library` says, [read](says) once and kept while this worker
++/// runs: it is the same for every space, and reading it is most of the time it
++/// takes to make one. Only the last library read is kept.
++async fn space_says(tonk: &TonkState, library: &str) -> Result<Says, RepositoryError> {
++    static READ: std::sync::Mutex<Option<(String, Says)>> = std::sync::Mutex::new(None);
++    let kept = || READ.lock().unwrap_or_else(|held| held.into_inner());
++    let version = library::version(library);
++    let read = kept().as_ref().filter(|(of, _)| *of == version).cloned();
++    if let Some((_, says)) = read {
++        return Ok(says);
++    }
++    let says = says(tonk, library).await?;
++    *kept() = Some((version, says.clone()));
++    Ok(says)
++}
++
+ /// What installing `library`, fetched from `source`, writes. A component is
+ /// read after the space's library, whose definitions it relies on, and what
+ /// that says too is the space's: taking the component back leaves it.
+@@ -6808,10 +6824,10 @@ async fn install_claims_for(
+     library: &str,
+ ) -> Result<Says, RepositoryError> {
+     if !library::is_component_url(source) {
+-        return says(tonk, library).await;
++        return space_says(tonk, library).await;
+     }
+     let space = shipped(library::SPACE).await?;
+-    let held = says(tonk, &space).await?;
++    let held = space_says(tonk, &space).await?;
+     let mut both = says(tonk, &format!("{space}\n{library}")).await?;
+     let known: HashSet<_> = held
+         .facts
+-- 
+2.43.0
+
