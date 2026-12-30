@@ -83,15 +83,17 @@ async fn entries(branch: &Branch, operator: &Operator) -> Result<Vec<String>> {
 /// conclude whichever entry, they closed one, and the newest was set aside:
 /// what 0.5.1 had answered by it was gone.
 ///
-/// Of the 15 programs of #2562 three are left out, as a loop of theirs does
-/// decide on a value and a rule of it has to go. In two of them the migration
-/// forgets which was installed last (#2635). In the third (1984) another one goes
-/// than in 0.5.1 even where the order is kept.
+/// Of the 15 programs of #2562 four are left out. In three a loop does decide on
+/// a value and a rule of it has to go. In two of these the migration forgets
+/// which was installed last (#2635). In the third (1984) another one goes than in
+/// 0.5.1 even where the order is kept. In the fourth (1706) a rule concludes a
+/// value for an entry that is stored with another of the same age, and which of
+/// two that stand equal wins is not for this test to say (#2424).
 #[dialog_common::test]
 async fn it_keeps_the_rules_that_conclude_an_entry_by_name() -> Result<()> {
     let programs: Vec<Program> =
         serde_json::from_str(include_str!("fixtures/v0.5.1-named-keys.json"))?;
-    assert_eq!(programs.len(), 12);
+    assert_eq!(programs.len(), 11);
     let orders = |at| [(at, false), (at, true)];
     for (at, reversed) in (0..programs.len()).flat_map(orders) {
         let program = &programs[at];
