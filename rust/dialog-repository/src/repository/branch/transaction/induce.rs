@@ -126,7 +126,7 @@ use crate::placement::{
 };
 use crate::repository::archive::TreeEnv;
 use crate::repository::branch::attributes::Declarations;
-use crate::repository::branch::induction::{Asleep, Lack, Missing, Outstanding, Stand};
+use crate::repository::branch::induction::{Asleep, Lack, Missed, Missing, Outstanding, Stand};
 use crate::repository::branch::session::{Composite, QueryEnv, shared_metadata};
 use crate::repository::source::View;
 use crate::rules::error::{Derived, Held, set_aside_cell};
@@ -135,7 +135,9 @@ use crate::rules::{
     TriggerFootprint, derives_attr, on_attr, reads_attr, source_attr, source_bodies, sources_of,
     transient_attr,
 };
-use crate::stack::durable::{Durables, Local, Unread, claims, corrupt, judge, read_failure};
+use crate::stack::durable::{
+    Durables, Lacked, Local, Unread, claims, corrupt, judge, read_failure,
+};
 use crate::stack::effect::invoked;
 use crate::{CommitError, Entry, RemoteSite, Report, Revision, Staged};
 use dormancy::Dormancy;
@@ -712,7 +714,7 @@ where
                     // lacks does not name the layer: the tree read wherever
                     // the stack reads it itself.
                     // Boxed, so a commit whose reads succeed does not carry it.
-                    let lacks = lacking(given, changes, &error, true, crate::erased(env));
+                    let lacks = lacking(given, &error, Some(&mut owing.missed), crate::erased(env));
                     let lacks = Box::pin(lacks).await;
                     if lacks.is_none() && !is_unread(&error) {
                         return Err(error);
@@ -1405,12 +1407,19 @@ where
                 .iter()
                 .map(|(_, _, rule, ..)| rule.conclusion().this());
             let heads: Vec<Entity> = heads.collect();
-            let transient_heads = dispatch.transients(&heads, &overlay, env).await?;
+            let transient_heads = dispatch.transients(&heads, &overlay, env).await;
             // The state before the round, once a rule asks for it.
             let mut stood = None;
             for ((entity, named, rule, trigger, (wakes, lifted)), transient_head) in
                 woken.into_iter().zip(transient_heads)
             {
+                // Where a layer's tree does not say whether the head is
+                // transient, the rule waits for the layer, as for one that
+                // does not read at all.
+                let (transient_head, unsaid) = match transient_head {
+                    Ok(transient_head) => (transient_head, None),
+                    Err(error) => (false, Some(error)),
+                };
                 // Where the rule stands and what holds it, if its firing may be
                 // left for a later commit: that one has to find again all that
                 // wakes it here, and has to land what it derives.
@@ -1447,6 +1456,9 @@ where
                         lacks: None,
                     })
                 };
+                if let Some(error) = unsaid {
+                    or_later!('rounds, Err::<(), _>(error), entity, postponable);
+                }
                 match deferred.as_mut().and_then(|it| it.waits.remove(&entity)) {
                     None => {}
                     Some(Await::Unread(error)) => {
@@ -2013,9 +2025,10 @@ fn writes_unread(rule: &InductiveRule, durables: &[DurableLayer]) -> bool {
 }
 
 /// What the read that failed with `error` asked for and no store answered: a
-/// block the tree of a durable layer lacks, one that `changes` does not write
-/// into. The tree is then held as one that does not read through, where the
-/// block was asked of a remote too (`fetched`).
+/// block the tree of a durable layer lacks. Where it was asked of a remote too,
+/// it goes on `found`: once the commit's writes are minted, the tree the layer
+/// stands at is held as one that does not read through
+/// ([`Durables::keep_missed`]). A commit that is refused leaves none held.
 ///
 /// Or a value too large for its row that such a layer holds a key of. The tree
 /// reads then, and the rule that asked alone waits.
@@ -2024,9 +2037,8 @@ fn writes_unread(rule: &InductiveRule, durables: &[DurableLayer]) -> bool {
 /// to lack.
 async fn lacking(
     given: &Reads<'_>,
-    changes: &Changes,
     error: &CommitError,
-    fetched: bool,
+    found: Option<&mut Vec<Missed>>,
     store: &dyn TreeEnv,
 ) -> Option<Missing> {
     let state = given.state.filter(|_| !corrupt(error))?;
@@ -2058,17 +2070,16 @@ async fn lacking(
         if unread {
             return lack(&durable.layer, block, false);
         }
-        if changes.iter_in().any(|(layer, ..)| *layer == durable.layer) {
-            return None;
+        let missing = lack(&durable.layer, block, false);
+        if let Some(found) = found
+            && known.is_none()
+            && let Some(missing) = missing.clone()
+        {
+            let tree = tree.clone();
+            let why = Unread::away(read_failure(error));
+            found.push(Missed { tree, missing, why });
         }
-        if fetched && known.is_none() {
-            let why = Unread {
-                reason: read_failure(error),
-                later: true,
-            };
-            state.fault(tree, why);
-        }
-        return lack(&durable.layer, block, false);
+        return missing;
     }
     if unread {
         return None;
@@ -2493,8 +2504,8 @@ impl StackContext {
 /// Read the rule triggers the tree of each of `lines` holds, as every
 /// dispatch over the layer does ([`Dispatch::resolve`]), where the
 /// tree's head does not hold them yet. A tree that does not read there
-/// is held by `state` as one that does not read through
-/// ([`Durables::fault`]). Answers whether one was found: the layers are
+/// is held by `state` as one the commits go on without and queries read as
+/// before ([`Durables::lacks`]). Answers whether one was found: the layers are
 /// then to be read again, without the claims naming it.
 ///
 /// A read this replica's own storage failed to answer, or answered with
@@ -2509,6 +2520,14 @@ pub(crate) async fn probe_lines<Env: RuleEnv>(
         let Some(revision) = &durable.revision else {
             continue;
         };
+        let store = crate::erased(env);
+        if !state
+            .comes_back(&durable.layer, &revision.tree, store)
+            .await
+        {
+            faulted = true;
+            continue;
+        }
         let view = durable.view_at(Some(revision));
         if view.rule_cache().footprint(revision).is_some() {
             continue;
@@ -2516,17 +2535,11 @@ pub(crate) async fn probe_lines<Env: RuleEnv>(
         let Err(error) = Dispatch::resolve(view, env).await else {
             continue;
         };
-        let archive = state.archive();
-        let store = crate::erased(env);
-        let local = Local(store);
-        let locally = async {
-            for the in [on_attr(), reads_attr()] {
-                claims(&archive, &revision.tree, &the, None, &local).await?;
-            }
-            Ok(())
-        };
-        if let Err(why) = judge(error, locally).await? {
-            state.fault(&revision.tree, why);
+        let local = Local(crate::erased(env));
+        if let Err(why) = judge(error, state.triggers(&revision.tree, &local)).await? {
+            let missed = state.missing_block(&revision.tree, &why.reason, &local);
+            let lacked = Lacked::Triggers(missed.await);
+            state.lacks(&revision.tree, lacked, why);
             faulted = true;
         }
     }
@@ -2972,8 +2985,14 @@ impl<'a> Dispatch<'a> {
         let mut holding = Vec::new();
         let mut unread = Vec::new();
         for (entity, acted) in acted {
-            if self.is_sent(&acted.rule, &overlay, env).await? {
-                continue;
+            match self.is_sent(&acted.rule, &overlay, env).await {
+                Ok(true) => continue,
+                Ok(false) => {}
+                // A layer does not say whether what the rule reads is a command.
+                Err(error) => {
+                    unread.push((entity, error));
+                    continue;
+                }
             }
             match still_holds(&acted, settled).await {
                 Ok(Holding::Nothing) => {}
@@ -3024,10 +3043,9 @@ impl<'a> Dispatch<'a> {
                 _ => {}
             }
         }
-        Ok(self
-            .transients(&concepts, overlay, env)
-            .await?
-            .contains(&true))
+        let verdicts = self.transients(&concepts, overlay, env).await;
+        let verdicts: Result<Vec<bool>, _> = verdicts.into_iter().collect();
+        Ok(verdicts?.contains(&true))
     }
 
     /// Whether the concept at `concept` carries the
@@ -3053,19 +3071,20 @@ impl<'a> Dispatch<'a> {
     /// marker: the overlay's verdict wins (marked or unmarked in this very
     /// commit), then a session layer's, else a committed slice's,
     /// head-cached. What no cache answers is read together, over every
-    /// line: most concepts are marked in none, which every line has to say.
+    /// line: most concepts are marked in none, which every line has to say. One
+    /// that a line does not say, and none marks, has the error of that read.
     async fn transients<Env: RuleEnv>(
         &self,
         concepts: &[Entity],
         overlay: &OverlayTriggers,
         env: &Env,
-    ) -> Result<Vec<bool>, CommitError> {
+    ) -> Vec<Result<bool, CommitError>> {
         let mut verdicts = Vec::with_capacity(concepts.len());
         let mut unread = Vec::new();
         for (at, concept) in concepts.iter().enumerate() {
             let mut lines = Vec::new();
             let known = self.known_transient(concept, overlay, &mut lines);
-            verdicts.push(known);
+            verdicts.push(Ok(known));
             if !known {
                 unread.extend(lines.into_iter().map(|(line, head)| (at, line, head)));
             }
@@ -3073,10 +3092,12 @@ impl<'a> Dispatch<'a> {
         let read = unread
             .iter()
             .map(|(at, line, head)| line.marked(head, &concepts[*at], env));
-        for ((at, ..), marked) in unread.iter().zip(together(read).await?) {
-            verdicts[*at] |= marked;
+        for ((at, ..), marked) in unread.iter().zip(join_all(read).await) {
+            if matches!(marked, Ok(true)) || matches!(verdicts[*at], Ok(false)) {
+                verdicts[*at] = marked;
+            }
         }
-        Ok(verdicts)
+        verdicts
     }
 
     /// Whether `concept` is known to be marked without a read. Where it is
