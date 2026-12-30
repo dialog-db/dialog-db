@@ -46,6 +46,7 @@ mod chained;
 mod joined;
 mod left;
 mod passed_on;
+mod unrun;
 
 pub(super) const DEVICES: &[u8] = include_bytes!("transaction/fixtures/v0.5.0-devices.json.zst");
 const LAYERED: &[u8] = include_bytes!("transaction/fixtures/v0.5.0-layered.json.zst");

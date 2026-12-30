@@ -242,6 +242,8 @@ pub(crate) struct Migrating {
     pub(crate) needed: bool,
     /// What arrived in the primary since they did.
     pub(crate) arrived: Vec<Instruction>,
+    /// The rules that came since they did and that never ran here.
+    pub(crate) unrun: BTreeSet<Entity>,
     /// The cells the links wrote.
     pub(crate) touched: BTreeSet<(CorpusRelation, Entity)>,
     /// What a concept or an attribute was called, and is now, as the

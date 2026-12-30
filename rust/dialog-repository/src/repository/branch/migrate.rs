@@ -100,10 +100,10 @@ use crate::repository::branch::commit::Commit;
 use crate::repository::branch::context::begin_successor;
 use crate::repository::branch::induction::MarkError;
 use crate::repository::branch::transaction::awaits_migration;
-use crate::repository::branch::upgrade::{Decoded, Read, convert};
+use crate::repository::branch::upgrade::{Decoded, Read, convert, moved_to};
 use crate::repository::secrets::{LEGACY_PERSONA, PERSONA, SecretError, renamed_root};
 use crate::repository::snapshot::Snapshot;
-use crate::rules::{is_rule_attribute, source_attr};
+use crate::rules::{is_rule_attribute, on_attr, source_attr};
 use crate::stack::durable::{claims, facts_of, on_entity, tree_named};
 use crate::untyped::Untyped;
 use crate::{
@@ -620,15 +620,29 @@ impl BeginMigration<'_> {
                 begin_successor(head, &origin, &branch.contexts(), &branch.subject(), &store).await;
             }
         };
+        let came = batch.migrating.iter().flat_map(|held| &held.arrived);
+        let came: Vec<Instruction> = came
+            .filter(|row| row.fact().the == source_attr())
+            .cloned()
+            .collect();
+        let primary = async {
+            let bodies = claims(&archive, &root, &source_attr(), None, store).await?;
+            let bodies = bodies.into_iter().map(|(rule, body, _)| (rule, body));
+            let bodies: Vec<_> = bodies.collect();
+            let unrun = unrun(&bodies, &came);
+            let rules = stored_rules(&archive, &root, bodies, store).await?;
+            Ok::<_, CommitError>((rules, unrun))
+        };
         let read = try_join3(
-            stored_rules(&archive, &root, store),
+            primary,
             layer_rules(&archive, &root, store),
             persona(branch, env),
         );
         let (read, ()) = join(read, count).await;
-        let (rules, layers, persona) = read?;
+        let ((rules, unrun), layers, persona) = read?;
         if let Some(migrating) = &mut batch.migrating {
             migrating.persona = persona;
+            migrating.unrun = unrun;
         }
         Ok(Some(Migration {
             batch,
@@ -654,18 +668,63 @@ async fn persona<Env: MigrateEnv>(
     }
 }
 
-/// The rules the tree at `root` stores that are inert here: under an entity
-/// that is not the rule's, or in a body that does not read.
+/// The rules, as this release names them, that an earlier release stored and
+/// that never ran on this device: a body of each is among what `came` since its
+/// rules last ran, and none that stood then says the same rule. `bodies` are
+/// all the tree holds now, each by the entity it is under.
+///
+/// A rule that came in the form of this release is not among them: another
+/// device migrated it, or an application there installed it in place of one that
+/// did run.
+fn unrun(bodies: &[(Entity, Value)], came: &[Instruction]) -> BTreeSet<Entity> {
+    let (mut entered, mut left) = (BTreeSet::new(), Vec::new());
+    for row in came {
+        let Fact { of, is, .. } = row.fact();
+        if let Value::Bytes(body) = is {
+            match row {
+                Instruction::Retract(_) => left.push(body),
+                _ => {
+                    entered.insert((of, body));
+                }
+            }
+        }
+    }
+    let older = entered
+        .iter()
+        .filter_map(|(of, body)| match Decoded::read(body) {
+            Read::Rule(rule) if rule.identity() == **of && rule.encode() == **body => None,
+            _ => moved_to(body),
+        });
+    let mut unrun: BTreeSet<Entity> = older.collect();
+    if unrun.is_empty() {
+        return unrun;
+    }
+    let stood = bodies.iter().filter_map(|(of, body)| match body {
+        Value::Bytes(body) if !entered.contains(&(of, body)) => Some(body),
+        _ => None,
+    });
+    for body in stood.chain(left) {
+        if let Some(ran) = moved_to(body) {
+            unrun.remove(&ran);
+        }
+    }
+    unrun
+}
+
+/// The rules among `bodies`, which the tree at `root` stores, that are inert
+/// here: under an entity that is not the rule's, or in a body that does not
+/// read.
 async fn stored_rules(
     archive: &ArchiveScope,
     root: &TreeReference,
+    bodies: Vec<(Entity, Value)>,
     store: &dyn TreeEnv,
 ) -> Result<Vec<StoredRule>, CommitError> {
     let mut rules: Vec<StoredRule> = Vec::new();
     // What a rule of this release keeps under an entity that holds an earlier
     // one's body as well: withdrawing that one leaves it.
     let mut kept: BTreeMap<Entity, Vec<(Relation, Value)>> = BTreeMap::new();
-    for (entity, body, _) in claims(archive, root, &source_attr(), None, store).await? {
+    for (entity, body) in bodies {
         let Value::Bytes(bytes) = &body else {
             continue;
         };
@@ -749,7 +808,12 @@ async fn layer_rules(
         let trees = on_entity(archive, root, &pointer, &layer, store).await?;
         let mut rules: Result<Vec<StoredRule>, String> = Ok(Vec::new());
         for tree in trees.iter().filter_map(tree_named) {
-            match (&mut rules, stored_rules(archive, &tree, store).await) {
+            let found = async {
+                let bodies = claims(archive, &tree, &source_attr(), None, store).await?;
+                let bodies = bodies.into_iter().map(|(rule, body, _)| (rule, body));
+                stored_rules(archive, &tree, bodies.collect(), store).await
+            };
+            match (&mut rules, found.await) {
                 (Ok(rules), Ok(found)) => {
                     for rule in found {
                         if !rules.contains(&rule) {
@@ -984,9 +1048,11 @@ impl Statement for Said {
 /// What the rules run over at the end of a migration, and whether the
 /// replica needed one: what had arrived, as the migration leaves it.
 ///
-/// Every rule counts as one that was there at the mark, so no rule's own facts
-/// are among them. Where the replica needed no migration, a rule that arrived
-/// is new here as ever.
+/// A rule counts as one that was there at the mark, so no rule's own facts are
+/// among them, but for an effect that never ran here ([`unrun`]). It came with
+/// the last sync, say, before the device had this release. That is new here, as
+/// any that arrives, and runs over all that holds. Where the replica needed no
+/// migration, every rule that arrived is new as ever.
 async fn arrived<Env: MigrateEnv>(
     mut batch: TransactionBatch,
     renamed: &BTreeMap<Entity, Entity>,
@@ -997,6 +1063,7 @@ async fn arrived<Env: MigrateEnv>(
     };
     let needed = migrating.needed;
     let touched = take(&mut migrating.touched);
+    let unrun = take(&mut migrating.unrun);
     let mut rows = take(&mut migrating.arrived);
     rows.retain(|row| !needed || !is_rule_attribute(&row.fact().the));
     // A cell the migration wrote is read again: what a person's view named
@@ -1042,6 +1109,16 @@ async fn arrived<Env: MigrateEnv>(
     for (facts, cardinality) in try_join_all(held).await? {
         let facts = facts.into_iter();
         rows.extend(facts.map(|fact| Instruction::Assert(fact, cardinality)));
+    }
+    let on = on_attr();
+    let installs = unrun.into_iter().map(|rule| {
+        let on = Selector::new().the(on.clone()).of(rule);
+        let read = view.claims().select(on).to_owned();
+        async { read.perform(env).await?.try_collect::<Vec<Fact>>().await }
+    });
+    for facts in try_join_all(installs).await? {
+        let facts = facts.into_iter();
+        rows.extend(facts.map(|fact| Instruction::Assert(fact, Cardinality::Many)));
     }
     Ok((batch, needed, rows))
 }

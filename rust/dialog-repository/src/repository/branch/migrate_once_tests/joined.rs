@@ -16,9 +16,9 @@ use tempfile::TempDir;
 
 use super::replica::unpack;
 use super::*;
-use crate::SiteAddress;
 use crate::helpers::{Counting, Failing, Fault, Order, connect};
 use crate::repository::branch::cold_lookup_tests::replica_of;
+use crate::{SiteAddress, TreeReference};
 
 const SHARED: [(usize, &[u8]); 2] = [
     (
@@ -259,6 +259,34 @@ async fn it_migrates_in_as_few_round_trips_whatever_the_rules() -> Result<()> {
 /// The tree of the second is as deep as that of the first, but its rules lie in
 /// many leaves, which are found first, and are written to many more.
 const TRIPS: [usize; 2] = [2, 6];
+
+/// A device whose own rules last ran before any of the space came, so that no
+/// rule of it ever ran there, runs each effect over what the space holds. It
+/// waits for that no more often than for the difference that says so.
+#[dialog_common::test]
+async fn it_runs_what_never_ran_here_at_no_wait_of_its_own() -> Result<()> {
+    for (rules, packed) in SHARED {
+        for order in Order::ALL {
+            let device = Joined::open(packed).await?;
+            let head = device.branch.revision().expect("a head");
+            let cell = device.branch.induction_cell();
+            cell.resolve().perform(&device.env).await?;
+            let tree = TreeReference::from([0; 32]);
+            let mark = Revision { tree, ..head };
+            cell.publish(mark).perform(&device.env).await?;
+            let device_branch = device.branch.clone();
+            device.env.reset();
+            let migrate = device_branch.migrate().perform(&device.env);
+            let (migrated, waits) = device.env.rounds(order, migrate).await;
+            let migrated = migrated?;
+            assert_eq!(migrated.rules.reinstalled.len(), rules);
+            assert_eq!(waits.len(), 2, "{rules} rules, {order:?}: {waits:?}");
+            device.branch.refresh(&device.env).await?;
+            device.holds("app.out/r1", &["Edited"]).await?;
+        }
+    }
+    Ok(())
+}
 
 /// On a space this release wrote the question costs no wait: it reads the
 /// block at the top of the tree, which every read of the branch starts at.
