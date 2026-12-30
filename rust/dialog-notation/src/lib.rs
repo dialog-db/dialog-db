@@ -352,6 +352,7 @@ impl Error {
                 "the formulas are {}",
                 phase::primitive::CONSTRAINTS
                     .into_iter()
+                    .filter(|name| *name != compile::PARTITION)
                     .chain(compile::ENGINE_FORMULAS.iter().map(|(name, _)| *name))
                     .chain(["entity-from"])
                     .chain(compile::KEY_FORMULAS)

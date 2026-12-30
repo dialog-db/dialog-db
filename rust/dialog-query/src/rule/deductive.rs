@@ -1803,7 +1803,12 @@ impl DeductiveRule {
                 body.extend(field_premises(name, field, false));
             }
         }
-        compile_internal::<Self>(concept.clone(), body).ok()
+        let covering = compile_internal::<Self>(concept.clone(), body).ok()?;
+        // What it reports names the rule that is stored.
+        Some(match &self.analysis.definition {
+            Some(definition) => covering.defined_as(definition.clone()),
+            None => covering,
+        })
     }
 }
 

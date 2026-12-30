@@ -148,7 +148,8 @@ async fn reading_scenario<S: PeerSpace>(
 
 /// Over a peer's cycle typing `x/v` as an integer and as text, a commit
 /// adding one more rule of either type is accepted, whichever rule has
-/// the least identity: the cycle has both types without it. One adding a
+/// the least identity, where the rule that closed the cycle is the one left
+/// out: the cycle has both types without it. One adding a
 /// third type is refused, and names the rule adding it, where the rules
 /// that answer are a cycle, and accepted where the rule that closed it is
 /// the one left out.
@@ -176,9 +177,12 @@ async fn widening_scenario<S: PeerSpace>(
                 })
                 .ok_or_else(|| anyhow::anyhow!("no rule of {as_} with least {least}"))??;
             let name = format!("{}-{least}", as_.replace(':', ""));
-            let (branch, committed) =
-                committed_over(&repo, operator, &name, &base, &[], &[&more]).await?;
-            committed?;
+            // The rule that closes the cycle came last, so it is the one
+            // set aside, whatever the rules are named.
+            let branch = seeded(&repo, operator, &name).await?;
+            plant(&branch, operator, &[&i1, &i2, &t]).await?;
+            plant(&branch, operator, &[&r]).await?;
+            install(&branch, operator, &[&more]).await?;
             let every = [&i1, &i2, &r, &t, &more];
             quarantined(&repo, operator, &name, &branch, &every).await?;
         }

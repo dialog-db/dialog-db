@@ -103,7 +103,12 @@ fn another(other: Other, n: u8) -> Result<Value> {
         Other::Garbage => Composite::tuple(["no rule".to_string().into()])?.into(),
         Other::Rule => {
             let domain = char::from(b'a' + n % 26);
-            let (to, from) = (format!("{domain}{n}/name"), format!("{domain}{n}.of/name"));
+            // A longer relation is read after a shorter one.
+            let domain = match n % 4 < 2 {
+                true => format!("{domain}{n}"),
+                false => format!("{domain}{n}.longer.than.those.of.the.rules"),
+            };
+            let (to, from) = (format!("{domain}/name"), format!("{domain}.of/name"));
             // One that deduces is read before one that induces.
             match n % 2 {
                 0 => deducing(&to, &from)?.stored(),
@@ -119,7 +124,7 @@ fn another(other: Other, n: u8) -> Result<Value> {
         // A later version says what this one does not, and is read after a
         // definition of this one, which has `:when` where it has `:later`.
         Other::Newer => {
-            let value = format!("(induce {{:version \"2\" :later {n}}} :{n}/later)");
+            let value = format!("(induce {{:version \"2\" :later {n}}} :later/v{n})");
             definition::text::value(&value)
         }
     })

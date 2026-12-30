@@ -723,12 +723,15 @@ async fn crossing_cycles_read_in_two_orders<S: PeerSpace>(
     peer: &Peer<S>,
 ) -> Result<()> {
     let shared = link("q", "s")?.this();
-    // The rules of one concept are tried in the order of their identities.
+    // The rules of one concept are tried in the order of their identities, and
+    // of the two rules one commit brings, the one of the greater identity
+    // counts as the newer: here the rule of `{other}`.
     let named = |before: bool| -> Result<String> {
         let ours = link("s", "p")?.this();
         for at in 0..32 {
             let name = format!("r{at}");
-            if (link("s", &name)?.this() < ours) == before {
+            let linking = link("s", &name)?.this();
+            if (linking < ours) == before && linking < negating_into(&name)?.this() {
                 return Ok(name);
             }
         }

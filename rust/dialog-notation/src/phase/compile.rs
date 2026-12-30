@@ -1169,7 +1169,7 @@ pub(crate) fn engine_premise(premise: &Premise) -> Result<Syntax, Error> {
                     }
                 }
                 Ok(application(
-                    label(crate::compile::PARTITION)?,
+                    label(crate::compile::PARTITION_LABEL)?,
                     Vec::new(),
                     terms,
                 ))

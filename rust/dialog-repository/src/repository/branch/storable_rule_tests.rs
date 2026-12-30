@@ -506,7 +506,7 @@ fn every_fixture_body_decodes_to_the_rule_it_did() {
         vec![
             (
                 "v0.4.0 flag_from_ranked_state".to_string(),
-                rule("deduce:1:8NBeKKPSyF2mKJ4RhAoK7pt93KYRepdhyMC7AmqPNRY7")
+                rule("deduce:1:8NBeKKPSyF2mKJ4RhAoK7pt93KYRepdhyMC7AmqPNRY7"),
             ),
             ("v0.4.0 reach_from_contact".to_string(), None),
             (

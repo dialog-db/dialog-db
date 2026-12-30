@@ -1710,6 +1710,20 @@ fn refuse_body(
     Ok(hydrated)
 }
 
+/// Why the rule `body` spells in bytes has no definition, if it has none. One
+/// just written is stored so where no definition says it, and that is what its
+/// author can act on. No release before this one wrote it.
+fn undefined(body: &Value) -> Option<RuleError> {
+    let Value::Bytes(bytes) = body else {
+        return None;
+    };
+    let ill = |read: Result<(), BodyError>| match read {
+        Err(BodyError::IllTyped(reason)) => Some(RuleError::IllTyped { reason }),
+        Ok(()) | Err(BodyError::Undecodable(_)) => None,
+    };
+    ill(DeductiveRule::read(bytes).map(drop)).or_else(|| ill(InductiveRule::read(bytes).map(drop)))
+}
+
 /// The rule `body` is under `rule`, or why a commit storing it there is
 /// refused: it is no rule this release reads, or it names what is no layer.
 fn read_body(rule: &Entity, body: &Value, cache: &RuleCache) -> Result<Hydrated, CommitError> {
@@ -1725,7 +1739,10 @@ fn read_body(rule: &Entity, body: &Value, cache: &RuleCache) -> Result<Hydrated,
     }
     let hydrated = (cache.stored(rule, body)).map_err(|reason| CommitError::InvalidRule {
         rule: rule.clone(),
-        reason,
+        reason: match reason {
+            RuleError::Older { .. } => undefined(body).unwrap_or(reason),
+            reason => reason,
+        },
     })?;
     match unknown_layer(&hydrated) {
         Some(layer) => Err(CommitError::UnknownLayer {
