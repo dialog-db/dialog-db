@@ -1,0 +1,428 @@
+//! What the forms of stored views compile to, kept from one check to the next.
+//!
+//! A page asks for a dozen views, and each time it opens reads what they are
+//! written as from the branch and compiles it, which takes most of the time of
+//! the check ([`super::synced`]). What a form compiles to follows from the form
+//! and from the shapes it reaches alone, so it is kept beside both, and used
+//! where both are the same again.
+//!
+//! Nothing here is told that a view changed, and nothing has to be: what the
+//! branch holds is read for each check, and an entry is found by all of it. A
+//! view that a commit or a sync changes is another form, one it places at any
+//! depth is another shape, and either is found under no entry. For the same
+//! reason one store serves every branch and page of a program: which of them
+//! asked says nothing of what a form compiles to. What a page's policy takes of
+//! its markup is no part of that, and is asked each time.
+//!
+//! The rule stored beside a view is read from its bytes as often, so that rule
+//! is kept too, found by those bytes and by the entity it is stored under.
+
+use std::collections::{BTreeMap, VecDeque};
+use std::fmt::{self, Debug, Write};
+use std::sync::{Mutex, MutexGuard, PoisonError};
+
+use dialog_corpus::Entity;
+use dialog_query::DeductiveRule;
+
+use crate::phase::compile::Shapes;
+use crate::view::shape::{Shaped, reached};
+use crate::{Error, Step, Syntax};
+
+/// The most entries kept of each kind: twice as many as one document reads
+/// views, since a view whose list is a rule of its own is compiled in two ways.
+const MOST: usize = 512;
+
+/// The most kept of forms and of what they came to, by [`weight`]. That is 40 MB
+/// of memory at most, and a page of twelve small views is some hundred
+/// kilobytes. A peer writes as large a view as it likes.
+const FORMS_HELD: usize = 8 << 20;
+
+/// The most kept of stored rules, by [`weight`].
+const RULES_HELD: usize = 2 << 20;
+
+static FORMS: Mutex<Kept<Entry>> = Mutex::new(Kept::new(FORMS_HELD));
+
+static RULES: Mutex<Kept<(Vec<u8>, DeductiveRule)>> = Mutex::new(Kept::new(RULES_HELD));
+
+/// The rule that `bytes` store under `entity`: `None` where they hold none, or
+/// another.
+pub(crate) fn stored(entity: &Entity, bytes: &[u8]) -> Option<DeductiveRule> {
+    let same = |(held, rule): &(Vec<u8>, DeductiveRule)| held == bytes && rule.stored_as(entity);
+    if let Some((_, rule)) = open(&RULES).find(same) {
+        return Some(rule.clone());
+    }
+    let rule = DeductiveRule::decode(bytes).ok()?;
+    if !rule.stored_as(entity) {
+        return None;
+    }
+    let entry = (bytes.to_vec(), rule.clone());
+    let weight = weight(&entry);
+    open(&RULES).keep(entry, weight);
+    Some(rule)
+}
+
+/// The shapes that `form`, written beside `rule`, compiles to under `shapes`
+/// and is stored as `rule` by: none where it is another rule.
+pub(crate) fn compiled(
+    rule: &Entity,
+    form: &Syntax,
+    shapes: &Shapes,
+) -> Result<Vec<Shaped>, Error> {
+    let by = reached(form, shapes);
+    if let Some(entry) = open(&FORMS).find(|entry| entry.is_of(rule, form, &by)) {
+        return Ok(entry.shaped.clone());
+    }
+    let steps = crate::compile::compiled_with(form, shapes)?;
+    let shaped = steps.into_iter().filter_map(|step| match step {
+        Step::Shaped(shaped) => Some(*shaped),
+        _ => None,
+    });
+    let shaped: Vec<Shaped> = shaped
+        .filter(|shaped| shaped.rule().is_some_and(|own| own.this() == *rule))
+        .collect();
+    // A form that is another rule is a peer's word for it, and is kept out:
+    // as many as there are, they take no room from a view.
+    if !shaped.is_empty() {
+        let entry = Entry::new(rule, form, &by, &shaped);
+        let weight = weight(&entry);
+        open(&FORMS).keep(entry, weight);
+    }
+    Ok(shaped)
+}
+
+/// The entries of `kept`. Those left by a panic are whole, so they are good.
+fn open<T>(kept: &'static Mutex<Kept<T>>) -> MutexGuard<'static, Kept<T>> {
+    kept.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// How much `entry` holds: how long it is written out for a debugger, which
+/// reaches every rule, level and premise in it. The memory it takes is three to
+/// five times that, whether it holds text, elements or lists, where a view of a
+/// hundred lists takes eight hundred times its own text. It is counted, not
+/// written, in a small part of the time the form takes to compile.
+fn weight(entry: &impl Debug) -> usize {
+    struct Count(usize);
+    impl Write for Count {
+        fn write_str(&mut self, text: &str) -> fmt::Result {
+            self.0 += text.len();
+            Ok(())
+        }
+    }
+    let mut count = Count(0);
+    // Neither a count nor what is derived fails; one that did would be kept
+    // for more than there is room for, and so not at all.
+    match write!(count, "{entry:?}") {
+        Ok(()) => count.0,
+        Err(_) => usize::MAX,
+    }
+}
+
+/// What one form compiled to.
+#[derive(Debug)]
+struct Entry {
+    rule: Entity,
+    form: Syntax,
+    /// The shapes it reached, by their relations.
+    by: Shapes,
+    shaped: Vec<Shaped>,
+}
+
+impl Entry {
+    fn new(rule: &Entity, form: &Syntax, by: &BTreeMap<&str, &Shaped>, shaped: &[Shaped]) -> Self {
+        Entry {
+            rule: rule.clone(),
+            form: form.clone(),
+            by: by
+                .iter()
+                .map(|(relation, shaped)| (relation.to_string(), (*shaped).clone()))
+                .collect(),
+            shaped: shaped.to_vec(),
+        }
+    }
+
+    /// Whether it is what `form` compiled to beside `rule`, reaching `by`.
+    fn is_of(&self, rule: &Entity, form: &Syntax, by: &BTreeMap<&str, &Shaped>) -> bool {
+        self.rule == *rule
+            && self.by.len() == by.len()
+            && self.form == *form
+            && self
+                .by
+                .iter()
+                .zip(by)
+                .all(|(one, other)| one.0 == other.0 && one.1.comes_to(other.1))
+    }
+}
+
+/// Entries with the weight of each, the one used last at the end.
+struct Kept<T> {
+    entries: VecDeque<(T, usize)>,
+    /// How much the entries weigh.
+    weight: usize,
+    /// How much they may.
+    room: usize,
+}
+
+impl<T> Kept<T> {
+    const fn new(room: usize) -> Self {
+        Kept {
+            entries: VecDeque::new(),
+            weight: 0,
+            room,
+        }
+    }
+
+    /// The entry that `is` says is looked for.
+    fn find(&mut self, is: impl Fn(&T) -> bool) -> Option<&T> {
+        let at = self.entries.iter().position(|(entry, _)| is(entry))?;
+        let entry = self.entries.remove(at)?;
+        self.entries.push_back(entry);
+        self.entries.back().map(|(entry, _)| entry)
+    }
+
+    /// Keep `entry`, of `weight`, and let go of those used longest ago that
+    /// there is no room for beside it. One that is more than there is room for
+    /// is not kept.
+    fn keep(&mut self, entry: T, weight: usize) {
+        if weight > self.room {
+            return;
+        }
+        self.weight += weight;
+        self.entries.push_back((entry, weight));
+        while self.entries.len() > MOST || self.weight > self.room {
+            let Some((_, oldest)) = self.entries.pop_front() else {
+                return;
+            };
+            self.weight -= oldest;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use dialog_corpus::Entity;
+
+    use super::{Entry, FORMS_HELD, Kept, MOST, stored, weight};
+    use crate::phase::compile::Shapes;
+    use crate::view::shape::{Shaped, reached};
+    use crate::{Analyzer, Error, Step, Syntax};
+
+    /// A page that places a list that places a card, each after the one it
+    /// places, with `card` in the card.
+    fn forms(card: &str) -> Result<(Vec<Syntax>, Shapes), Error> {
+        let text = format!(
+            r#"
+            (concept :board/name :the app.board/name :as text)
+            (concept :list/board :the app.list/board :as entity)
+            (concept :list/name :the app.list/name :as text)
+            (concept :card/list :the app.card/list :as entity)
+            (concept :card/title :the app.card/title :as text)
+            (concept :board/page :the app.board/page :as {{:html any}})
+            (concept :list/view :the app.list/view :as {{:html any}})
+            (concept :card/view :the app.card/view :as {{:html any}})
+            (view/html (?c :card/view [:li {card}]) (?c :card/title ?ct))
+            (view/html (?l :list/view [:section [:h1 ?ln] [:ul ... (distinct ?card)]])
+              (?l :list/name ?ln) (?c :card/list ?l) (?c :card/view {{:html ?card}}))
+            (view/html (?b :board/page [:main [:h1 ?bn] [:div ... (distinct ?list)]])
+              (?b :board/name ?bn) (?l :list/board ?b) (?l :list/view {{:html ?list}}))
+            "#
+        );
+        let (views, shapes) = views(&text)?;
+        assert_eq!(views.len(), 3);
+        Ok((views, shapes))
+    }
+
+    /// The views that `text` writes, and what each compiles to over those
+    /// before it.
+    fn views(text: &str) -> Result<(Vec<Syntax>, Shapes), Error> {
+        let mut analyzer = Analyzer::new()?;
+        let analysis = analyzer.take(&crate::parse_document(text).trees);
+        let said = &analysis.diagnostics;
+        assert!(said.is_empty(), "{said:?}");
+        let (mut views, mut shapes) = (Vec::new(), Shapes::new());
+        for tree in analysis.analyzed {
+            for step in crate::compile::compiled_with(&tree, &shapes)? {
+                if let Step::Shaped(shaped) = step {
+                    shapes.insert(shaped.name.clone(), *shaped);
+                    views.push(tree.clone());
+                }
+            }
+        }
+        Ok((views, shapes))
+    }
+
+    /// The entry of `form`, which concludes `relation`, under `shapes`.
+    fn entry(form: &Syntax, relation: &str, shapes: &Shapes) -> Entry {
+        let shaped = &shapes[relation];
+        let rule = shaped.rule().expect("a rule").this();
+        let by = reached(form, shapes);
+        Entry::new(&rule, form, &by, std::slice::from_ref(shaped))
+    }
+
+    fn put(kept: &mut Kept<Entry>, entry: Entry) {
+        let weight = weight(&entry);
+        kept.keep(entry, weight);
+    }
+
+    /// Whether `kept` has what `form` compiles to under `shapes`.
+    fn found(kept: &mut Kept<Entry>, form: &Syntax, relation: &str, shapes: &Shapes) -> bool {
+        let rule = shapes[relation].rule().expect("a rule").this();
+        let by = reached(form, shapes);
+        kept.find(|entry| entry.is_of(&rule, form, &by)).is_some()
+    }
+
+    #[test]
+    fn it_finds_a_view_by_every_view_it_places() -> Result<(), Error> {
+        const PAGE: &str = "app.board/page";
+        let (forms, shapes) = forms("?ct")?;
+        let page = &forms[2];
+        let by: Vec<&str> = reached(page, &shapes).into_keys().collect();
+        assert_eq!(by, [PAGE, "app.card/view", "app.list/view"]);
+
+        let mut kept = Kept::new(FORMS_HELD);
+        put(&mut kept, entry(page, PAGE, &shapes));
+        assert!(found(&mut kept, page, PAGE, &shapes));
+
+        // The card is another, and neither the page's form and rule nor the
+        // list's say so.
+        let (others, changed) = self::forms("[:b ?ct]")?;
+        assert_eq!(others[1..], forms[1..]);
+        let rule = |shapes: &Shapes, of: &str| shapes[of].rule().map(|rule| rule.this());
+        for of in [PAGE, "app.list/view"] {
+            assert_eq!(rule(&changed, of), rule(&shapes, of), "{of}");
+        }
+        assert!(!found(&mut kept, page, PAGE, &changed));
+
+        // One it places is there no more.
+        for gone in ["app.card/view", "app.list/view"] {
+            let mut fewer = shapes.clone();
+            fewer.remove(gone);
+            assert!(!found(&mut kept, page, PAGE, &fewer), "{gone}");
+        }
+        // One it does not place says nothing of it.
+        let mut more = shapes.clone();
+        more.insert("app.other/value".into(), shapes["app.card/view"].clone());
+        assert!(found(&mut kept, page, PAGE, &more));
+        Ok(())
+    }
+
+    #[test]
+    fn it_keeps_the_forms_used_last() -> Result<(), Error> {
+        let (forms, shapes) = forms("?ct")?;
+        let by = reached(&forms[0], &shapes);
+        let rule = |at: usize| -> Entity { format!("rule:{at}").parse().expect("an entity") };
+        // As if each were the form of another rule.
+        let keep = |at: usize, kept: &mut Kept<Entry>| {
+            let of = entry(&forms[0], "app.card/view", &shapes);
+            let rule = rule(at);
+            put(kept, Entry { rule, ..of });
+        };
+        let has = |at: usize, kept: &mut Kept<Entry>| {
+            let rule = rule(at);
+            kept.find(|entry| entry.is_of(&rule, &forms[0], &by))
+                .is_some()
+        };
+        let mut kept = Kept::new(usize::MAX);
+        (0..MOST).for_each(|at| keep(at, &mut kept));
+        // The first is used again, so the second goes for another.
+        assert!(has(0, &mut kept));
+        keep(MOST, &mut kept);
+        assert_eq!(kept.entries.len(), MOST);
+        assert!(has(0, &mut kept) && has(MOST, &mut kept) && !has(1, &mut kept));
+        let weight: usize = kept.entries.iter().map(|(_, weight)| weight).sum();
+        assert_eq!(kept.weight, weight);
+        Ok(())
+    }
+
+    #[test]
+    fn it_keeps_no_more_than_there_is_room_for() -> Result<(), Error> {
+        const CARD: &str = "app.card/view";
+        let of = |text: usize| -> Result<Entry, Error> {
+            let (forms, shapes) = forms(&format!("?ct \"{}\"", "a".repeat(text)))?;
+            Ok(entry(&forms[0], CARD, &shapes))
+        };
+        let mut kept = Kept::new(1 << 20);
+        for at in 0..8 {
+            put(&mut kept, of((1 << 14) + at)?);
+            assert!(kept.weight <= kept.room, "{}", kept.weight);
+        }
+        let entries = kept.entries.len();
+        assert!((2..8).contains(&entries), "{entries}");
+        // One there is no room for takes none from the others.
+        put(&mut kept, of(1 << 20)?);
+        assert_eq!(kept.entries.len(), entries);
+        Ok(())
+    }
+
+    /// A list is levels and rules of its own, so a view of many holds far more
+    /// than its text says.
+    #[test]
+    fn it_weighs_a_view_by_the_rules_and_levels_of_its_lists() -> Result<(), Error> {
+        let of = |lists: usize| -> Result<(usize, usize), Error> {
+            let lists = "[:ul ... (distinct [:li ?g])]".repeat(lists);
+            let (views, shapes) = views(&format!(
+                r#"
+                (concept :card/title :the app.card/title :as text)
+                (concept :card/tag :the app.card/tag :as text)
+                (concept :card/view :the app.card/view :as {{:html any}})
+                (view/html (?c :card/view [:li ?t {lists}]) (?c :card/title ?t) (?c :card/tag* ?g))
+                "#
+            ))?;
+            let text = views[0].to_string().len();
+            Ok((weight(&entry(&views[0], "app.card/view", &shapes)), text))
+        };
+        let ((one, _), (many, text)) = (of(1)?, of(16)?);
+        assert!(many > 8 * one, "{many} for sixteen, {one} for one");
+        assert!(many > 32 * text, "{many} for a text of {text}");
+        Ok(())
+    }
+
+    #[test]
+    fn it_reaches_nothing_from_a_form_that_reads_no_view() -> Result<(), Error> {
+        let (forms, shapes) = forms("?ct")?;
+        let none: BTreeMap<&str, &Shaped> = BTreeMap::new();
+        let mut others = shapes;
+        others.remove("app.card/view");
+        assert_eq!(reached(&forms[0], &others), none);
+        Ok(())
+    }
+
+    #[test]
+    fn it_finds_a_stored_rule_by_its_bytes_and_entity() -> Result<(), Error> {
+        let (_, shapes) = forms("?ct")?;
+        let rule = |of: &str| shapes[of].rule().expect("a rule").clone();
+        let (card, list) = (rule("app.card/view"), rule("app.list/view"));
+        let bytes = card.encode();
+        for _ in 0..2 {
+            let found = stored(&card.this(), &bytes).map(|rule| rule.this());
+            assert_eq!(found, Some(card.this()));
+            // The same bytes beside another entity are no rule of its.
+            assert!(stored(&list.this(), &bytes).is_none());
+            assert!(stored(&card.this(), b"no rule").is_none());
+        }
+        Ok(())
+    }
+
+    /// A read of a keyed collection is compiled to a read of `<domain>/entry`,
+    /// which is looked for among the shapes, though the form writes no such name.
+    /// With that view kept as a shape the form is refused, so one compiled
+    /// without it is not to be found.
+    #[test]
+    fn it_reaches_a_view_named_as_the_entries_of_a_collection() -> Result<(), Error> {
+        let text = r#"
+            (concept :list/name :the app.list/name :as text)
+            (concept :list/card :the app.list.card :as {text entity})
+            (concept :entry/view :the app.list.card/entry :as {:html any})
+            (concept :list/view :the app.list/view :as {:html any})
+            (view/html (?l :list/view [:section [:h1 ?n] [:ul ... {?k [:li ?t]}]])
+              (?l :list/name ?n) (?l :list/card {?k ?c}) (?c :list/name ?t))
+            (view/html (?l :entry/view [:p ?n]) (?l :list/name ?n))
+            "#;
+        let (views, mut shapes) = views(text)?;
+        shapes.remove("app.list/view");
+        let by: Vec<&str> = reached(&views[0], &shapes).into_keys().collect();
+        assert_eq!(by, ["app.list.card/entry"]);
+        Ok(())
+    }
+}
