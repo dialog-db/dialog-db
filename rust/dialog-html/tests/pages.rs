@@ -203,6 +203,7 @@ fn text_node(ops: &[WireOp], text: &str) -> Option<u32> {
         WireOp::Create {
             id,
             node: HtmlNode::Text(held),
+            ..
         } if held == text => Some(*id),
         _ => None,
     })

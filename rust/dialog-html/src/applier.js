@@ -70,10 +70,22 @@ function focused(element) {
  * An applier of ops to `root`, calling `fire` with `{binding, data}` when
  * a bound event fires. The binding's number is of the stream applied then:
  * a `fire` that sends it later says which stream that was, as `connect` does.
+ *
+ * A stream that starts over, as a host's does once it was restarted, keeps
+ * the page where its first ops draw what already stands there, of the same
+ * rows: what someone is typing, their selection and focus, and what an element
+ * holds of its own. Where anything differs the page is drawn anew. Two rows
+ * may be drawn alike, so the markup alone never tells: what was typed for one
+ * would end up in another.
  */
 export function mount(root, fire) {
-  const nodes = new Map();
-  const listeners = new Map();
+  // What stands on the page, each node with what the host last said it is.
+  let nodes = new Map();
+  let told = new Map();
+  let listeners = new Map();
+  // Where the nodes of a stream that starts over go until all of its first
+  // ops are applied.
+  let staged = null;
   // Each element whose event was sent and not yet answered, with what the
   // control held when it fired: a Set of it is the host's answer, what the
   // data says the control holds, and is applied whole even where the
@@ -86,15 +98,23 @@ export function mount(root, fire) {
   // so it never makes a later Set clobber typing.
   const answering = new Map();
 
+  // What a control held when an event of it, or of what it stands in, was
+  // sent, until the host says what the control holds. The event may be
+  // answered and still not be known to have done anything: the request
+  // failed, or the host stopped before it kept what it did.
+  const unseen = new Map();
+
   /** What a control holds now, as an answering Set compares it. */
   function held(element) {
     return { value: element.value, checked: element.checked };
   }
 
   function forget(element, entry) {
-    const left = (answering.get(element) || []).filter((each) => each !== entry);
+    const sent = answering.get(element) || [];
+    const left = sent.filter((each) => each !== entry);
     if (left.length > 0) answering.set(element, left);
     else answering.delete(element);
+    return left.length < sent.length;
   }
 
   function bind(id, element, events) {
@@ -107,7 +127,8 @@ export function mount(root, fire) {
         if (binding.stop_propagation) event.stopPropagation();
         // A binding that posts nothing only prevents or stops the event.
         if (!binding.posts) return;
-        const entry = { sent: held(element) };
+        const { target } = event;
+        const entry = { sent: held(element), target, had: held(target) };
         answering.set(element, [...(answering.get(element) || []), entry]);
         const answered = fire({
           binding: binding.binding,
@@ -117,7 +138,12 @@ export function mount(root, fire) {
         // The page's `fire` gives back what settles once the event's
         // answer was applied; one that gives back nothing is answered at
         // once, by the ops that follow in this turn or none.
-        const done = () => forget(element, entry);
+        const done = () => {
+          // Told anew since, it is what the host says by now.
+          if (!forget(element, entry)) return;
+          unseen.set(target, entry.had);
+          unseen.set(element, entry.sent);
+        };
         Promise.resolve(answered).then(done, done);
       };
       element.addEventListener(binding.kind, listener);
@@ -154,7 +180,119 @@ export function mount(root, fire) {
     }
   }
 
-  function create(id, node) {
+  /** The nodes the host placed directly under `parent`, in order. */
+  function children(parent, ids) {
+    return [...parent.childNodes].filter((node) => ids.has(node));
+  }
+
+  /**
+   * The node standing for each new one, where what `staged` holds is what
+   * the page already shows, of the same rows, and none where anything
+   * differs. A page holds more than the host said (what was typed, what an
+   * element drew inside itself), so what was said is compared, and with it
+   * what each event posts: a view written again may draw the same for another
+   * command. What stands directly under the root is a row's: one that doesn't
+   * say which is told from no other, as is an event that doesn't say what it
+   * posts.
+   */
+  function standing(before) {
+    const ids = (map) => new Map([...map].map(([id, node]) => [node, id]));
+    const [old, now] = [ids(before.nodes), ids(nodes)];
+    const pairs = new Map();
+    const same = (left, right) => {
+      const [olds, news] = [children(left, old), children(right, now)];
+      return olds.length === news.length && olds.every((node, at) => {
+        const [was, is] = [old.get(node), now.get(news[at])];
+        pairs.set(is, node);
+        const [said, says] = [before.told.get(was), told.get(is)];
+        if (said.row !== says.row || (left === root && !says.row)) return false;
+        if (says.events.some(({ posts, command }) => posts && !command)) return false;
+        return said.said === says.said && same(node, news[at]);
+      });
+    };
+    return same(root, staged) ? pairs : undefined;
+  }
+
+  /** Take off every listener of the stream `before`. */
+  function hush(before) {
+    for (const [id, bound] of before.listeners) {
+      const node = before.nodes.get(id);
+      for (const [kind, listener] of bound) node.removeEventListener(kind, listener);
+    }
+  }
+
+  /** Show what a stream that started over drew. */
+  function show(before) {
+    const kept = standing(before);
+    // Numbers start again with the stream: an element of the one before that
+    // still hears an event would send another binding's.
+    hush(before);
+    if (kept) {
+      const drawn = new Map([...kept].map(([id, node]) => [node, nodes.get(id)]));
+      for (const [id, node] of kept) {
+        nodes.set(id, node);
+        bind(id, node, told.get(id).events);
+      }
+      refuse(drawn);
+    } else {
+      root.replaceChildren();
+      for (const node of [...staged.childNodes]) root.insertBefore(node, null);
+    }
+    answering.clear();
+    unseen.clear();
+    staged = null;
+  }
+
+  /**
+   * An event of the stream before that wasn't answered never will be: the
+   * host refuses it. One that was answered may have come to nothing. Where the
+   * page is kept, the control of each is given what the one just `drawn` for
+   * it holds, so no tick or text looks saved that is not. What was typed after
+   * the event is the person's, and stays.
+   */
+  function refuse(drawn) {
+    const entries = [...answering.values()].flat();
+    const fired = [...answering].flatMap(([element, sent]) => sent.map((each) => [element, each.sent]));
+    const within = entries.map(({ target, had }) => [target, had]);
+    for (const [control, then] of [...unseen, ...within, ...fired]) {
+      const now = held(control);
+      if (then.value !== now.value || then.checked !== now.checked) continue;
+      for (const [each, fresh] of group(control, drawn)) {
+        if (each.tagName === "SELECT") {
+          [...each.options].forEach((option, at) => {
+            const is = fresh.options[at];
+            if (is) option.selected = is.selected;
+          });
+        } else if (each.tagName === "INPUT" || each.tagName === "TEXTAREA") {
+          each.value = fresh.value;
+          if (each.tagName === "INPUT") each.checked = fresh.checked;
+        }
+      }
+    }
+  }
+
+  /**
+   * `control` with the one `drawn` for it, and of a radio each of its group: a
+   * choice of one took back another's.
+   */
+  function group(control, drawn) {
+    const alike = (each) => each === control || (
+      control.type === "radio" && control.name !== "" && each.type === "radio" &&
+      each.name === control.name && each.form === control.form
+    );
+    return [...drawn].filter(([each]) => alike(each));
+  }
+
+  /** What the host says `node` is, apart from the numbers of its events. */
+  function saying(node) {
+    if ("Text" in node) return { said: JSON.stringify(node.Text), events: [] };
+    const { tag, namespace, attributes: given, events } = node.Element;
+    const heard = events.map((event) => ({ ...event, binding: null }));
+    return { said: JSON.stringify([tag, namespace, given, heard]), events };
+  }
+
+  function create(id, node, row) {
+    told.set(id, { ...saying(node), row });
     if ("Text" in node) {
       nodes.set(id, root.ownerDocument.createTextNode(node.Text));
       return;
@@ -171,6 +309,7 @@ export function mount(root, fire) {
   function set(id, node) {
     const held = nodes.get(id);
     if (!held) throw new Error(`no node ${id} to set`);
+    told.set(id, { ...saying(node), row: told.get(id).row });
     if ("Text" in node) {
       held.textContent = node.Text;
       return;
@@ -182,12 +321,13 @@ export function mount(root, fire) {
       throw new Error(`node ${id} is not in the namespace its Set says`);
     }
     attributes(held, node.Element.attributes);
+    unseen.delete(held);
     bind(id, held, node.Element.events);
   }
 
   function place(id, parent, before) {
     const node = nodes.get(id);
-    const under = parent === null ? root : nodes.get(parent);
+    const under = parent === null ? staged || root : nodes.get(parent);
     if (!node || !under) throw new Error(`no node ${id} or parent ${parent} to place`);
     const next = before === null ? null : nodes.get(before);
     if (before !== null && !next) throw new Error(`no node ${before} to place before`);
@@ -205,7 +345,10 @@ export function mount(root, fire) {
     const node = nodes.get(id);
     if (node) node.remove();
     for (const gone of dropped) {
+      if (listeners.has(gone)) bind(gone, nodes.get(gone), []);
+      unseen.delete(nodes.get(gone));
       nodes.delete(gone);
+      told.delete(gone);
       listeners.delete(gone);
     }
   }
@@ -216,27 +359,48 @@ export function mount(root, fire) {
         throw new Error(`a stream in version ${op.Begin.version}, and this applier keeps ${VERSION}`);
       }
     }
-    for (const op of ops) {
-      if ("Begin" in op) {
-        // Numbers start again with the stream: an element of the one before
-        // that still hears an event would send another binding's.
-        for (const id of listeners.keys()) bind(id, nodes.get(id), []);
-        nodes.clear();
-        listeners.clear();
-        answering.clear();
+    let before = null;
+    try {
+      for (const op of ops) before = each(op, before);
+    } catch (error) {
+      // What a stream that starts over drew so far is no page, and what it
+      // was to replace is no longer known by its numbers: the page starts
+      // empty, and is asked for again.
+      if (before) {
+        hush(before);
         root.replaceChildren();
-      } else if ("Create" in op) {
-        create(op.Create.id, op.Create.node);
-      } else if ("Set" in op) {
-        set(op.Set.id, op.Set.node);
-      } else if ("Place" in op) {
-        place(op.Place.id, op.Place.parent, op.Place.before);
-      } else if ("Remove" in op) {
-        remove(op.Remove.id, op.Remove.dropped);
-      } else {
-        throw new Error(`no op ${JSON.stringify(op)}`);
+        nodes = new Map();
+        told = new Map();
+        listeners = new Map();
+        answering.clear();
+        unseen.clear();
+        staged = null;
       }
+      throw error;
     }
+    if (before) show(before);
+  }
+
+  /** Apply `op`, and give what stood `before` the stream started over. */
+  function each(op, before) {
+    if ("Begin" in op) {
+      before = before || { nodes, told, listeners };
+      nodes = new Map();
+      told = new Map();
+      listeners = new Map();
+      staged = root.ownerDocument.createDocumentFragment();
+    } else if ("Create" in op) {
+      create(op.Create.id, op.Create.node, op.Create.row);
+    } else if ("Set" in op) {
+      set(op.Set.id, op.Set.node);
+    } else if ("Place" in op) {
+      place(op.Place.id, op.Place.parent, op.Place.before);
+    } else if ("Remove" in op) {
+      remove(op.Remove.id, op.Remove.dropped);
+    } else {
+      throw new Error(`no op ${JSON.stringify(op)}`);
+    }
+    return before;
   }
 
   return { apply };
@@ -269,6 +433,12 @@ export function connect(root, transport, said) {
   function take(since) {
     // Ops that start the stream again put the page back; others only where
     // they follow what it applied. Older or other ops are never applied.
+    if (since.from === 0 && since.nonce === nonce && after > 0) {
+      // The stream it is at, told whole: every event of the one before that
+      // waited is refused with it. What is applied already stays, and with it
+      // what someone did since.
+      since = { ...since, from: after, ops: since.ops.slice(after) };
+    }
     if (since.from === 0) {
       nonce = since.nonce;
       after = 0;
