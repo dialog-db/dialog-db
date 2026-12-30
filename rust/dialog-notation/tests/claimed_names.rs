@@ -215,6 +215,38 @@ on_both!(
     it_resolves_a_name_from_the_claims_a_filesystem_branch_holds
 );
 
+/// A keyword may have facts too, and what is said of one is resolved as what
+/// is said of any entity: read, written, and written by a macro.
+async fn resolves_a_name_said_of_a_keyword<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
+    let title = "(deduce {:when #{(?f :syntax-form `(todo/called ?t ?x))}
+      :assert #{(?f :syntax-expansion* `(assert (?t :todo/title ?x)))}})";
+    desk.submit(&format!("{CLAIMS} {title}")).await?;
+    desk.submit("(assert (:home/list :todo/title \"home\"))")
+        .await?;
+    desk.submit("(todo/called :work/list \"work\")").await?;
+    assert_eq!(
+        desk.submit(TITLES).await?,
+        [
+            "(:home/list :todo/title \"home\")",
+            "(:work/list :todo/title \"work\")"
+        ]
+    );
+    assert_eq!(
+        desk.submit("(select (:home/list :todo/title ?x))").await?,
+        ["(:home/list :todo/title \"home\")"]
+    );
+    assert!(matches!(
+        desk.refused("(assert (:home/list :todo/titel \"home\"))").await?,
+        Error::Undeclared(name) if name == ":todo/titel"
+    ));
+    Ok(())
+}
+on_both!(
+    resolves_a_name_said_of_a_keyword,
+    it_resolves_a_name_said_of_a_keyword,
+    it_resolves_a_name_said_of_a_keyword_on_the_filesystem
+);
+
 /// A concept is found by its name in a later document, by the claim its
 /// definition needs beside it: without one the definition is refused.
 async fn finds_a_concept_claimed<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
