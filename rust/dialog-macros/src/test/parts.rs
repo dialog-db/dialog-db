@@ -25,8 +25,8 @@ struct Parted {
 
 const PARTED: &[Parted] = &[Parted {
     library: "dialog_repository",
-    programs: &["tests_first", "tests_second", "tests_third"],
-    salt: 1303,
+    programs: &["tests_first", "tests_second", "tests_third", "tests_fourth"],
+    salt: 1459,
 }];
 
 /// Whether the program being compiled has a test.
@@ -40,21 +40,9 @@ pub enum Place {
 }
 
 impl Place {
-    /// Of a test without a provisioned address. It is told by its file, so
-    /// that tests which share helpers and instances stay together.
-    pub fn of_unit_test() -> Self {
-        Self::find(|parted| Some(part_of(&Span::call_site().file(), parted)))
-    }
-
-    /// Of a test that takes an address: always the library's program, which
-    /// is the one the native half of such a test runs for the browser half.
-    pub fn of_integration_test() -> Self {
-        Self::find(|_| None)
-    }
-
-    /// `part` is the place of the test's program among those of the parts,
-    /// none for the library's.
-    fn find(part: impl Fn(&Parted) -> Option<usize>) -> Self {
+    /// Of the test being expanded. It is told by its file, so that tests
+    /// which share helpers and instances stay together.
+    pub fn of_test() -> Self {
         let Ok(program) = env::var("CARGO_CRATE_NAME") else {
             return Place::Here;
         };
@@ -66,13 +54,10 @@ impl Place {
             return Place::Here;
         };
         if program == parted.library {
-            return match part(parted) {
-                None => Place::Here,
-                Some(_) => Place::HereUnlessSplit,
-            };
+            return Place::HereUnlessSplit;
         }
         match parted.programs.iter().position(|name| *name == program) {
-            Some(at) if part(parted) != Some(at) => Place::Elsewhere,
+            Some(at) if part_of(&Span::call_site().file(), parted) != at => Place::Elsewhere,
             _ => Place::Here,
         }
     }
@@ -81,10 +66,13 @@ impl Place {
     pub fn place(&self, test: TokenStream) -> TokenStream {
         match self {
             Place::Here => test,
-            Place::HereUnlessSplit => quote! {
-                #[cfg(not(tests_parted))]
-                #test
-            },
+            Place::HereUnlessSplit => {
+                let items = match syn::parse2::<syn::File>(test) {
+                    Ok(file) => file.items,
+                    Err(error) => return error.to_compile_error(),
+                };
+                quote! { #(#[cfg(not(tests_parted))] #items)* }
+            }
             Place::Elsewhere => TokenStream::new(),
         }
     }

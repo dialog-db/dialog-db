@@ -172,6 +172,24 @@
             cross-integration = "${crossTargetPackages} --features web-integration-tests --tests";
           };
 
+        # What the native and the web configurations compile before the rest,
+        # in this order, given the arguments that choose the packages, the
+        # features and the profile.
+        #
+        # Left to cargo, the largest test programs of the workspace meet: the
+        # quarters of dialog-repository's library tests and the notation
+        # suite. Together they want more memory than a runner has, and the
+        # runner was lost (#1488). So the quarters are compiled one at a time,
+        # after the library tests of every crate, which leave nothing for
+        # cargo to compile beside them.
+        oneAtATime = arguments: [
+          "${arguments} --lib"
+          "${arguments} --test tests_first"
+          "${arguments} --test tests_second"
+          "${arguments} --test tests_third"
+          "${arguments} --test tests_fourth"
+        ];
+
         # The packages with cross-target tests: those that declare the
         # `web-integration-tests` feature, read from the manifests so a
         # crate that gains the feature is picked up. The cross-target
@@ -398,29 +416,26 @@
           tests-native-debug = buildTestArchive {
             name = "native-debug";
             args = testArguments.native-debug;
+            first = oneAtATime "--workspace --features integration-tests";
           };
 
           tests-native-release = buildTestArchive {
             name = "native-release";
             args = testArguments.native-release;
-            # The library tests of dialog-repository are the largest
-            # compile of the workspace (12 GB) and the longest. Left to
-            # cargo it starts late and meets the next two, the notation
-            # suite and dialog-query's tests, which together want more
-            # memory than a runner has (#1488). So the library tests come
-            # first, without dialog-query's: those wait for the rest.
-            first = "--release --features integration-tests --lib --workspace --exclude dialog-query";
+            first = oneAtATime "--workspace --release --features integration-tests";
           };
 
           tests-web-debug = buildTestArchive {
             name = "web-debug";
             args = testArguments.web-debug;
+            first = oneAtATime testArguments.web-debug;
             target = "wasm32-unknown-unknown";
           };
 
           tests-web-release = buildTestArchive {
             name = "web-release";
             args = testArguments.web-release;
+            first = oneAtATime "${testArguments.web-debug} --release";
             target = "wasm32-unknown-unknown";
           };
 

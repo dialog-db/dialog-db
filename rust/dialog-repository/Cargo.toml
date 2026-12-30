@@ -102,12 +102,12 @@ tokio = { workspace = true, features = [
     "rt-multi-thread",
 ] }
 
-# CI compiles the library's tests as programs of their own, a third of them in
-# each, because one takes more memory to compile than a runner has. It does so
-# by the cfg `tests_parted` (`flake.nix`). Then these are `lib.rs` again, each
-# with its tests, and the library's own program keeps only those that take an
-# address. Without it these are empty and the library's program has every test.
-# `#[dialog_common::test]` puts a test in one of them by the file it is in.
+# CI compiles the library's tests as programs of their own, a quarter of them
+# in each, because one takes more memory to compile than a runner has. It does
+# so by the cfg `tests_parted` (`flake.nix`). Then these are `lib.rs` again,
+# each with its tests, and the library's own program has none. Without it these
+# are empty and the library's program has every test. `#[dialog_common::test]`
+# puts a test in one of them by the file it is in.
 [[test]]
 name = "tests_first"
 path = "src/tests_first.rs"
@@ -119,6 +119,10 @@ path = "src/tests_second.rs"
 [[test]]
 name = "tests_third"
 path = "src/tests_third.rs"
+
+[[test]]
+name = "tests_fourth"
+path = "src/tests_fourth.rs"
 
 [[bench]]
 name = "delegation_prove"

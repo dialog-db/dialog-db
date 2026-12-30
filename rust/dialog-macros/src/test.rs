@@ -182,7 +182,7 @@ fn generate_unit_test(source: &ItemFn) -> TokenStream {
             #body
     };
 
-    TokenStream::from(Place::of_unit_test().place(expanded))
+    TokenStream::from(Place::of_test().place(expanded))
 }
 
 /// Generate an integration test with service provisioning.
@@ -258,10 +258,7 @@ fn generate_integration_test(source: &ItemFn, settings: &ProviderSettings) -> To
         Err(e) => return e.to_compile_error().into(),
     };
 
-    match Place::of_integration_test() {
-        Place::Elsewhere => TokenStream::new(),
-        _ => test.generate(),
-    }
+    TokenStream::from(Place::of_test().place(test.generate()))
 }
 
 /// Context shared by all integration test generator functions.
@@ -341,18 +338,18 @@ impl<'a> IntegrationTest<'a> {
         })
     }
 
-    fn generate(&self) -> TokenStream {
+    fn generate(&self) -> proc_macro2::TokenStream {
         let logic = self.integration_logic();
         let native = self.native_test();
         let wasm_integration = self.wasm_integration_test();
         let wasm = self.wasm_test();
 
-        TokenStream::from(quote! {
+        quote! {
             #logic
             #native
             #wasm_integration
             #wasm
-        })
+        }
     }
 
     /// Generate the integration logic function containing the actual test body.

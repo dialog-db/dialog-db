@@ -27,7 +27,7 @@
 // commit used to be, which must keep failing on a lost race as it did;
 // code outside them commits through `Branch::transact`.
 #![cfg_attr(test, allow(deprecated))]
-// Then this program has the helpers of every test and few of the tests.
+// Then this program has the helpers of every test and none of the tests.
 #![cfg_attr(all(test, tests_parted), allow(dead_code, unused_imports))]
 #![warn(clippy::absolute_paths)]
 #![warn(clippy::default_trait_access)]

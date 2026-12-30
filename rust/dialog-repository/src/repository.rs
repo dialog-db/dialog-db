@@ -66,7 +66,7 @@ mod snapshot;
 pub use snapshot::*;
 
 mod upgrade;
-pub use upgrade::*;
+pub use self::upgrade::*;
 
 pub(crate) mod source;
 

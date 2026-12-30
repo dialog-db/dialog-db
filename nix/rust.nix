@@ -303,11 +303,11 @@ let
       name,
       args ? "",
       target ? null,
-      # What to compile before the archive's own command compiles the rest:
-      # arguments for `cargo test --no-run`. They have to select what the
-      # archive selects of the same units (profile, target, features), or
-      # the archive compiles them again.
-      first ? null,
+      # What to compile before the archive's own command compiles the rest,
+      # one after another: each the arguments of a `cargo test --no-run`.
+      # They have to select what the archive selects of the same units
+      # (profile, target, features), or the archive compiles them again.
+      first ? [ ],
     }:
     let
       isWasm = target == "wasm32-unknown-unknown";
@@ -317,6 +317,14 @@ let
         // testProfile
         // {
           nativeBuildInputs = nativeBuildInputs ++ [ pkgs.cargo-nextest ];
+        }
+        // pkgs.lib.optionalAttrs (first != [ ]) {
+          # The library tests of dialog-repository as programs of their own
+          # (`tests_parted` in its manifest), which `first` compiles one at a
+          # time. Both variables add to the flags of `.cargo/config.toml`;
+          # RUSTFLAGS would replace them.
+          ${if isWasm then "CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS" else "CARGO_BUILD_RUSTFLAGS"} =
+            "--cfg tests_parted";
         };
 
       archive = file: ''
@@ -353,9 +361,9 @@ let
         cargoArtifacts = dependencies;
 
         buildPhaseCargoCommand =
-          pkgs.lib.optionalString (first != null) ''
-            cargo test --no-run ${first}
-          ''
+          pkgs.lib.concatMapStrings (arguments: ''
+            cargo test --no-run ${arguments}
+          '') first
           + archive "./tests-${name}.tar.zst";
 
         installPhaseCommand = ''
