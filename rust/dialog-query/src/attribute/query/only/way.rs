@@ -388,5 +388,4 @@ where
 }
 
 #[cfg(test)]
-#[path = "way_tests.rs"]
 mod tests;

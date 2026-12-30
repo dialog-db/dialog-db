@@ -5,7 +5,7 @@
 //!
 //! Native only: the trips are counted on the paused clock of the simulated
 //! remote, which the browser has none of. What the reads answer on either
-//! platform is pinned in `dialog-query` (`attribute/query/only/way_tests.rs`).
+//! platform is pinned in `dialog-query` (`attribute/query/only/way/tests.rs`).
 #![cfg(not(target_arch = "wasm32"))]
 
 use anyhow::{Context as _, Result};
