@@ -60,7 +60,7 @@ fn rules(document: &str) -> Result<Vec<DeductiveRule>, Error> {
         .steps()
         .iter()
         .filter_map(|step| match step {
-            Step::Deduce(rule) => Some((**rule).clone()),
+            Step::Deduce(rule) => Some(rule.rule.clone()),
             _ => None,
         })
         .collect())
@@ -267,7 +267,7 @@ fn layered(definition: &str) -> Result<Vec<DeductiveRule>, Error> {
         .steps()
         .iter()
         .filter_map(|step| match step {
-            Step::Deduce(rule) => Some((**rule).clone()),
+            Step::Deduce(rule) => Some(rule.rule.clone()),
             _ => None,
         })
         .collect())

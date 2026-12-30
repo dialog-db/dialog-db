@@ -1592,7 +1592,7 @@ fn body_of(at: usize) -> Result<dialog_query::DeductiveRule> {
     let checked = compiler::check(&Analyzer::new()?, &text);
     let mut steps = checked.steps().iter();
     let rule = steps.find_map(|step| match step {
-        Step::Deduce(rule) => Some((**rule).clone()),
+        Step::Deduce(rule) => Some(rule.rule.clone()),
         _ => None,
     });
     rule.context("one deduction")

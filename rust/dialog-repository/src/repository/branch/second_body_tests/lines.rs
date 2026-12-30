@@ -340,7 +340,8 @@ async fn it_fires_a_withdrawn_rule_asserted_again_in_any_layer() -> Result<()> {
 }
 
 /// A rule held in an older format is withdrawn whole here once it is upgraded:
-/// neither its body nor a row that names it is left, under either entity.
+/// neither its body nor a row that names it is left, under either entity. The
+/// upgrade puts the rule in force, so an effect fires on what came meanwhile.
 #[dialog_common::test]
 async fn it_withdraws_a_rule_held_in_an_older_format_whole() -> Result<()> {
     let (session, peer) = test_session_with_peer().await;

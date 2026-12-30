@@ -24,6 +24,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::divided::Divided;
 use super::error::{BuildError, Unsayable, shown};
+use super::lower::DIVIDE;
 use super::{
     Comparison, Constraint, Deduce, Definition, Fact, Fold, Formula, Induce, Items, Kind, Layer,
     Member, Names, Pick, Premise, Shape, Term, The, TypeWord, Write, Written, word, write,
@@ -113,6 +114,7 @@ impl TryFrom<&InductiveRule> for Definition {
             .and_then(|authored| authored.writes.as_deref())
             .unwrap_or(rule.writes());
         let mut body = Body::new(premises, writes, &[])?;
+        body.lists = true;
         let mut when = body.members(premises)?;
         needing(rule.needs(), &when)?;
         // A write that names no layer lands where `:memory` does.
@@ -180,6 +182,10 @@ struct Body {
     divided: Divided,
     /// The variables that stand in lists for data ([`Body::named`]).
     data: Vec<(Value, Term)>,
+    /// Whether a write says the values its relation lists, as an effect's does.
+    lists: bool,
+    /// Whether the premise that is read is an `unless`.
+    denies: bool,
 }
 
 impl Body {
@@ -202,14 +208,22 @@ impl Body {
             parted: parted(premises),
             divided: Divided::of(premises, &said)?,
             data: Vec::new(),
+            lists: false,
+            denies: false,
         })
     }
 
     /// A variable nothing else in the rule names.
     fn fresh(&mut self, base: &str) -> Term {
+        let name = self.fresh_name(base);
+        Term::Variable { name, kind: None }
+    }
+
+    /// A name nothing else in the rule has.
+    fn fresh_name(&mut self, base: &str) -> String {
         let name = rename::fresh_name(base, &self.taken, &rename::Rename::new());
         self.taken.insert(name.clone());
-        Term::Variable { name, kind: None }
+        name
     }
 
     /// `:when`: each member once, in the order the premises are written.
@@ -227,7 +241,7 @@ impl Body {
                 premise: premise.to_string(),
                 why,
             };
-            let read = match premise {
+            let mut read = match premise {
                 EnginePremise::Assert(proposition) => self
                     .premises(proposition)
                     .map_err(refused)?
@@ -236,7 +250,10 @@ impl Body {
                     .collect(),
                 EnginePremise::Unless(negation) => {
                     let mut read = Vec::new();
-                    for premise in self.premises(&negation.0).map_err(refused)? {
+                    self.denies = true;
+                    let denied = self.premises(&negation.0);
+                    self.denies = false;
+                    for premise in denied.map_err(refused)? {
                         if !read.contains(&premise) {
                             read.push(premise);
                         }
@@ -250,6 +267,14 @@ impl Body {
                     vec![Member::Unless(read)]
                 }
             };
+            if self.divided.is_whole(at) {
+                let read = read.iter_mut().flat_map(Member::premises_mut);
+                read.for_each(|premise| {
+                    if let Premise::Formula(quotient) = premise {
+                        quotient.name = DIVIDE.to_string();
+                    }
+                });
+            }
             members.extend(read);
             of.resize(members.len(), premise);
         }
@@ -466,9 +491,11 @@ impl Body {
             Proposition::Concept(query) => self.concept(query),
             Proposition::Attribute(query) => {
                 caused(query.cause())?;
+                let (pick, among) = pick(query.cardinality(), query.ranking());
                 fact(Fact {
                     layer: read_layer(query.layer())?,
-                    pick: pick(query.cardinality(), query.ranking())?,
+                    pick,
+                    among,
                     the: relation(query.the())?,
                     of: bare(query.of())?,
                     is: value(query.is())?,
@@ -478,9 +505,11 @@ impl Body {
             Proposition::OptionalAttribute(query) => {
                 let query = query.query();
                 caused(query.cause())?;
+                let (pick, among) = pick(query.cardinality(), query.ranking());
                 fact(Fact {
                     layer: read_layer(query.layer())?,
-                    pick: pick(query.cardinality(), query.ranking())?,
+                    pick,
+                    among,
                     the: relation(query.the())?,
                     of: bare(query.of())?,
                     is: optional(value(query.is())?),
@@ -495,9 +524,11 @@ impl Body {
                         Selected::Collection(the) => entry(the, read.key.as_ref())?,
                     };
                     let is = read_shape(&read.is)?;
+                    let (pick, among) = pick(read.cardinality, read.pick.as_ref());
                     fact(Fact {
                         layer: read_layer(&read.layer)?,
-                        pick: pick(read.cardinality, read.pick.as_ref())?,
+                        pick,
+                        among,
                         the,
                         of: bare(&read.of)?,
                         is: match read.optional {
@@ -612,6 +643,7 @@ impl Body {
                 Some(_) => return Err(Unsayable::TwoTypes(name.to_string())),
             }
             let key = query.terms.get(&Read::key_operand(name));
+            let (pick, among) = pick(field.cardinality(), field.ranking().as_ref());
             facts.push(Premise::Fact(Fact {
                 layer: match field.descriptor().layer() {
                     None => Layer::Unsaid,
@@ -623,11 +655,17 @@ impl Body {
                         Some(held) if !held.is_blank() && !names_field(&query.predicate, slot) => {
                             entity_layer(held)?
                         }
-                        _ => return Err(Unsayable::UnboundLayer),
+                        // Bound to nothing, it still reads the facts of each
+                        // layer, which `_` does not say: `_` reads what rules
+                        // conclude too. An `unless` binds nothing, so there it
+                        // has no way to be said.
+                        _ if self.denies => return Err(Unsayable::UnboundLayer),
+                        _ => Layer::Variable(self.fresh_name(slot)),
                     },
                     Some(layer) => read_layer(layer)?,
                 },
-                pick: pick(field.cardinality(), field.ranking().as_ref())?,
+                pick,
+                among,
                 the: entry(field.the(), key)?,
                 of: of.clone(),
                 is: match field.is_optional() {
@@ -751,11 +789,15 @@ impl Body {
             pick: match &is {
                 // What the engine writes as many, said as an author does.
                 Written::Fold(Fold::Distinct(_)) => Pick::One,
-                _ => pick(write.attribute.cardinality(), None)?,
+                _ => pick(write.attribute.cardinality(), None).0,
             },
             the: entry(write.the(), write.key.as_ref())?,
             of: bare(&write.of)?,
             is,
+            among: match self.lists {
+                true => write.attribute.among().to_vec(),
+                false => Vec::new(),
+            },
         })
     }
 
@@ -1354,20 +1396,22 @@ fn entity_layer<T: Typed>(term: &EngineTerm<T>) -> Said<Layer> {
     }
 }
 
-/// How a read elects. `last` is the claim a read of one takes, whether the
-/// relation keeps one or many.
-fn pick(cardinality: Cardinality, ranking: Option<&Ranking>) -> Said<Pick> {
+/// How a read elects, and the values it ranks by where its attribute lists
+/// them. `last` is the claim a read of one takes, whether the relation keeps one
+/// or many, and `top` ranks a listing as `min` does.
+fn pick(cardinality: Cardinality, ranking: Option<&Ranking>) -> (Pick, Vec<Value>) {
     let Some(ranking) = ranking else {
-        return Ok(match cardinality {
-            Cardinality::One => Pick::One,
-            Cardinality::Many => Pick::Many,
-        });
+        return match cardinality {
+            Cardinality::One => (Pick::One, Vec::new()),
+            Cardinality::Many => (Pick::Many, Vec::new()),
+        };
     };
     match ranking.aggregate {
-        Selective::Last => Ok(Pick::One),
-        Selective::Max if ranking.listed.is_empty() => Ok(Pick::Max),
-        Selective::Min if ranking.listed.is_empty() => Ok(Pick::Min),
-        Selective::Max | Selective::Min | Selective::Top => Err(Unsayable::ListedOrder),
+        // A `top` of no listing elects as `last` does.
+        Selective::Top if ranking.listed.is_empty() => (Pick::One, Vec::new()),
+        Selective::Last => (Pick::One, Vec::new()),
+        Selective::Max => (Pick::Max, ranking.listed.clone()),
+        Selective::Min | Selective::Top => (Pick::Min, ranking.listed.clone()),
     }
 }
 

@@ -79,6 +79,7 @@ fn it_reads_the_effect_of_the_guide() {
             TypeWord::new(ValueType::Boolean).map(Kind::Type)
         )),
         deduced: None,
+        among: Vec::new(),
     }))));
     assert!(rule.when.contains(&Member::Holds(Premise::Formula(Formula {
         input: Shape::Term(variable("1", None)),
@@ -93,6 +94,7 @@ fn it_reads_the_effect_of_the_guide() {
             the: done(),
             of: variable("0", None),
             is: Written::Each(Shape::Term(variable("2", None))),
+            among: Vec::new(),
         }]
     );
     assert_eq!(
@@ -915,16 +917,13 @@ fn it_holds_a_type_that_has_a_word() {
         (ValueType::Decimal, "decimal"),
         (ValueType::DecimalPlaces(2), "decimal2"),
         (ValueType::DecimalPlaces(271_291), "decimal271291"),
+        (ValueType::Number, "number"),
+        (ValueType::Record, "record"),
     ] {
         let held = TypeWord::new(kind).expect("a word");
         assert_eq!((held.to_string().as_str(), held.value_type()), (word, kind));
     }
-    for kind in [
-        ValueType::DecimalPlaces(271_292),
-        ValueType::Record,
-        ValueType::Number,
-        ValueType::List,
-    ] {
+    for kind in [ValueType::DecimalPlaces(271_292), ValueType::List] {
         assert_eq!(TypeWord::new(kind), None, "{kind}");
     }
 }
@@ -1004,6 +1003,87 @@ fn canonical_of(premises: &str, names: &[String]) -> Value {
     canonical
 }
 
+/// A deduction's write keeps the type it says, also where a fact gives its
+/// variable the same one: that is the type the rule concludes, which reads find
+/// it by and which two rules of one cycle must agree on.
+#[dialog_common::test]
+fn it_keeps_the_type_a_conclusion_says() {
+    let canonical = |read: &str, written: &str| {
+        let rule = value(&format!(
+            "(deduce {{:when #{{(memory: dialog/claim-one {{:the :a/b :of ?0 :is {read}}})}} \
+             :assert #{{(_ dialog/claim-one {{:the :c/d :of ?0 :is {written}}})}}}})"
+        ));
+        let definition = Definition::read(&rule).expect("a definition");
+        definition.canonical().expect("a canonical value")
+    };
+    let typed = "(natural8 ?1)";
+    let rules = [
+        canonical(typed, typed),
+        canonical(typed, "?1"),
+        canonical("?1", typed),
+        canonical("?1", "?1"),
+        canonical("(natural ?1)", typed),
+        canonical("(natural ?1)", "?1"),
+    ];
+    for (at, one) in rules.iter().enumerate() {
+        for other in &rules[..at] {
+            assert_ne!(one, other);
+        }
+    }
+}
+
+/// An effect's write keeps the type it says too: a command is found by it, and a
+/// retraction of an `integer` finds a stored `4.3` through it.
+#[dialog_common::test]
+fn it_keeps_the_type_an_effect_writes() {
+    let canonical = |kind: &str, writes: &str, written: &str| {
+        let rule = value(&format!(
+            "(induce {{:when #{{(memory: dialog/claim-one {{:the :a/b :of ?0 :is ({kind} ?1)}})}} \
+             :{writes} #{{(memory: dialog/claim-one {{:the :c/d :of ?0 :is {written}}})}}}})"
+        ));
+        let definition = Definition::read(&rule).expect("a definition");
+        definition.canonical().expect("a canonical value")
+    };
+    for writes in ["assert", "retract"] {
+        for kind in ["integer", "float", "text"] {
+            assert_ne!(
+                canonical(kind, writes, &format!("({kind} ?1)")),
+                canonical(kind, writes, "?1"),
+                "{writes} {kind}"
+            );
+        }
+    }
+}
+
+/// A `distinct` writes one set whichever way the write says to pick, so it is one
+/// definition, and says `claim-one`, as a relation with no star does. A value
+/// picked by itself is one definition too.
+#[dialog_common::test]
+fn it_says_a_fold_in_one_way() {
+    let canonical = |pick: &str, fold: &str| {
+        let rule = value(&format!(
+            "(deduce {{:when #{{(memory: dialog/claim-many {{:the :a/b :of ?0 :is ?1}})}} \
+             :assert #{{(_ dialog/{pick} {{:the :c/d :of ?0 :is ({fold} ?1)}})}}}})"
+        ));
+        let definition = Definition::read(&rule).expect("a definition");
+        definition.canonical().expect("a canonical value")
+    };
+    let both = |fold: &str| (canonical("claim-one", fold), canonical("claim-many", fold));
+    let (one, many) = both("distinct");
+    assert_eq!(one, many);
+    let said = Definition::read(&one).expect("a definition");
+    let Definition::Deduce(said) = &said else {
+        panic!("a deduction");
+    };
+    assert_eq!(said.assert[0].pick, Pick::One);
+    let (one, many) = both("count");
+    assert_ne!(one, many);
+    for pick in ["max", "min"] {
+        let itself = canonical("claim-one", &format!("{pick} ?1 by"));
+        assert_eq!(itself, canonical("claim-one", pick));
+    }
+}
+
 /// A cell of the tree's own nodes that is asked for and named nowhere else says
 /// nothing, as one that is not asked for. So such a premise is one definition
 /// however it is said, and is said once.
@@ -1020,6 +1100,14 @@ fn it_says_a_cell_that_is_not_read_as_one_not_asked_for() {
         "({0} dialog/tree-value {:bytes {2}}) ({0} dialog/tree-value {:bytes {3}})",
     ] {
         assert_eq!(asked(same), one, "{same}");
+    }
+    // One that parts a key is a formula to the engine, and says no more either.
+    let parted = asked("({0} dialog/key-part {:text {1}})");
+    for same in [
+        "({0} dialog/key-part {:text {1} :at _})",
+        "({0} dialog/key-part {:kind {2} :text {1} :at {3}})",
+    ] {
+        assert_eq!(asked(same), parted, "{same}");
     }
     let kinds = "({0} dialog/tree-node {:kind {1}})";
     assert_eq!(
@@ -1286,6 +1374,11 @@ fn it_says_each_part_in_one_way() {
     let with = |more: &str| canonical_of(&format!("{base} {more}"), &names(6, 0));
     for (one, other) in [
         ("({1} dialog/= 1)", "(1 dialog/= {1})"),
+        // The one input of a formula, bare or by the name of its cell.
+        (
+            "({1} dialog/text-from {3})",
+            "({:value {1}} dialog/text-from {3})",
+        ),
         ("({1} dialog/< 1)", "(1 dialog/> {1})"),
         ("({1} dialog/>= 1)", "(1 dialog/<= {1})"),
         ("({1} dialog/< {2})", "({2} dialog/> {1})"),

@@ -157,8 +157,7 @@ fn shared_title() -> Result<InductiveRule> {
 /// `rule` as read from its stored body: the same rule and identity, with no
 /// source map.
 fn unmapped(rule: &DeductiveRule) -> Result<DeductiveRule> {
-    let read = DeductiveRule::read_unstored(&rule.encode());
-    read.ok_or_else(|| anyhow::anyhow!("a body this release reads"))
+    Ok(DeductiveRule::read(&rule.encode())?)
 }
 
 /// [`unmapped`] of an inductive rule.

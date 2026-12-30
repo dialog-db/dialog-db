@@ -305,9 +305,9 @@ async fn it_sets_aside_a_rule_of_a_number_its_relation_does_not_hold_on_a_filesy
 /// natural. The second derives entries of it, from a relation without facts,
 /// and changes no answer.
 ///
-/// Where the variable is `counted`, each read finds a `3`, which an integer
-/// and a natural do not share where it may be missing: the rule concludes
-/// nothing. Where it is not, the rule concludes the title.
+/// The rule concludes the title, where the variable is `counted`, so that each
+/// read finds a `3`, which is one number as an integer and as a natural, and
+/// where it is not.
 async fn derived_entry_scenario<S: PeerSpace>(
     session: &Peer<S, Session>,
     peer: &Peer<S>,
@@ -359,7 +359,7 @@ async fn derived_entry_scenario<S: PeerSpace>(
         .of("doc:1".parse::<Entity>()?)
         .is("hello".to_owned());
     let mut transaction = local.transaction().assert(title).assert(rule);
-    let mut hello = vec![("doc:1".parse::<Entity>()?, Value::String("hello".into()))];
+    let hello = vec![("doc:1".parse::<Entity>()?, Value::String("hello".into()))];
     if counted {
         for the in [
             dialog_query::the!("doc.list/x"),
@@ -368,7 +368,6 @@ async fn derived_entry_scenario<S: PeerSpace>(
         ] {
             transaction = transaction.assert(the.of("doc:1".parse::<Entity>()?).is(3u128));
         }
-        hello.clear();
     }
     transaction.commit().publish().perform(session).await?;
     let said = answers(&local, session, "out/text", "text:").await?;

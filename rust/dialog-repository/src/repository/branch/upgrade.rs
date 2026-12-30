@@ -859,7 +859,7 @@ pub(super) async fn convert<Env: MigrateEnv>(
     let mut transaction = batch.transaction().restating();
     // What the upgrade withdraws past the gate, as machinery.
     let mut withdrawn: Vec<Instruction> = Vec::new();
-    let mut conclusions: Vec<(ConceptDescriptor, EarlierReads, ConceptDescriptor)> = Vec::new();
+    let mut conclusions: Vec<(ConceptDescriptor, EarlierReads)> = Vec::new();
     // What each concept a rule concludes was called, and those whose rule is
     // converted by this run.
     let mut concepts: Vec<(Entity, Entity)> = Vec::new();
@@ -1043,20 +1043,17 @@ pub(super) async fn convert<Env: MigrateEnv>(
     let mut said: Vec<(Entity, CorpusRelation, Value)> = Vec::new();
     for (stored, rule) in decoded {
         let identity = rule.identity();
-        // The concept a commit asks for once the rule is stored.
-        let mut marked = None;
+        let concluded = rule.conclusion().map(ConceptDescriptor::this);
         if let Some(concept) = rule.conclusion() {
             let floats = match &stored.is {
                 Value::Bytes(bytes) => EarlierReads::of_head(bytes),
                 _ => EarlierReads::default(),
             };
-            let current = marked_as(&rule).unwrap_or_else(|| concept.clone());
-            marked = Some(current.this());
-            let known = |(known, read, _): &(ConceptDescriptor, _, _)| {
+            let known = |(known, read): &(ConceptDescriptor, _)| {
                 *read == floats && known.this() == concept.this()
             };
             if !conclusions.iter().any(known) {
-                conclusions.push((concept.clone(), floats, current));
+                conclusions.push((concept.clone(), floats));
             }
         }
         if identity == stored.of {
@@ -1066,7 +1063,7 @@ pub(super) async fn convert<Env: MigrateEnv>(
             if rule.stored() == stored.is {
                 continue;
             }
-            converted.extend(marked);
+            converted.extend(concluded);
             transaction = transaction.retract(statement(
                 source_attr(),
                 stored.of.clone(),
@@ -1078,7 +1075,7 @@ pub(super) async fn convert<Env: MigrateEnv>(
             }
             continue;
         }
-        converted.extend(marked);
+        converted.extend(concluded);
         // Where a rule stays under the entity, every body that moves
         // is withdrawn from it, each on its own: one rule may have
         // left more than one body there (in two formats, say), and a
@@ -1184,14 +1181,11 @@ pub(super) async fn convert<Env: MigrateEnv>(
     }
     // A transient marker under a concluded concept's earlier
     // identities, moved to its current one.
-    for (concept, floats, marked) in conclusions {
-        let current = marked.this();
+    for (concept, floats) in conclusions {
+        let current = concept.this();
         for earlier in [
             concept_identity_v0(&concept),
             concept_identity_v1_of(&concept, &floats),
-            // A head that lists the cases of what it writes is stored
-            // without them, so its concept is named anew.
-            concept.this(),
         ] {
             let renamed = (earlier.clone(), current.clone());
             if earlier != current && !concepts.contains(&renamed) {
@@ -1224,15 +1218,6 @@ pub(super) async fn convert<Env: MigrateEnv>(
         batch.adopt();
     }
     Ok((batch, upgraded, concepts))
-}
-
-/// The concept `rule` concludes once it is stored, whose marks a commit asks
-/// for. `None` for a rule about syntax, or one this release stores nothing for.
-fn marked_as(rule: &Decoded) -> Option<ConceptDescriptor> {
-    match Decoded::read(&rule.stored()) {
-        Read::Rule(stored) => stored.conclusion().cloned(),
-        Read::Unmapped(_) | Read::Undecodable(_) => None,
-    }
 }
 
 /// The entity the keyword is that `name`, a rule's `dialog.rule/name`,
@@ -1334,7 +1319,7 @@ mod tests {
                         read(var("value"), var("at")),
                         { "assert": "==", "where": { "this": var("at"), "is": named } },
                         { "assert": "==", "where": { "this": var("value"), "is": "control:" } },
-                        { "assert": "starts-with", "where": { "of": var("at"), "prefix": prefix } },
+                        { "assert": "starts-with", "where": { "of": var("at"), "prefix": { "text:": prefix } } },
                         { "assert": "coalesce", "where": { "source": var("at"), "fallback": "memory:", "is": named } },
                         // A bound is left as it is, whatever the rest.
                         { "assert": ">=", "where": { "of": var("at"), "with": "control:" } }

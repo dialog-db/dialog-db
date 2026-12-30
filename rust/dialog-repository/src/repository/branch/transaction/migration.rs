@@ -19,7 +19,7 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 use crate::helpers::{arrive, test_repo};
 use crate::{Branch, Transient};
 use anyhow::Result;
-use dialog_corpus::{Entity, Relation as CorpusRelation, Selector, Value};
+use dialog_corpus::{Changes, Entity, Relation as CorpusRelation, Selector, Update as _, Value};
 use dialog_peer::helpers::test_session_with_peer;
 use dialog_query::attribute::Relation;
 use dialog_query::query::Output as _;
@@ -840,9 +840,9 @@ async fn an_upgraded_rule_is_stored_in_the_current_format() -> Result<()> {
 }
 
 /// A body stored under its identity in format 2, as the release before
-/// this one wrote it with the author's spelling, is rewritten in the
-/// current format by the upgrade and still derives. A second run finds
-/// nothing.
+/// this one wrote it with the author's spelling, is stored again as its
+/// definition by the upgrade, under the entity that names, and derives. A
+/// second run finds nothing.
 #[dialog_common::test]
 async fn a_body_in_an_earlier_format_is_rewritten() -> Result<()> {
     let (operator, profile) = test_session_with_peer().await;
@@ -851,44 +851,31 @@ async fn a_body_in_an_earlier_format_is_rewritten() -> Result<()> {
     let alice: Entity = "id:alice".parse()?;
     let rule = DeductiveRule::decode(&source_from_main("salary_from_bonus"))
         .map_err(anyhow::Error::msg)?;
-    let identity = rule.this();
-    let before = rule.earlier_identity();
+    let earlier = rule.earlier_identity();
     // Format 2 wrote the authored descriptor in the dag-cbor envelope.
     let format2 = serde_ipld_dagcbor::to_vec(&json!({
         "format": 2,
         "rule": serde_json::to_value(rule.descriptor())?,
     }))?;
-    // The rule in format 2 under its earlier name, as it arrives from a
-    // replica of the earlier release: a commit here refuses to write one.
-    let body = AttributeStatement {
-        the: "dialog.rule/source".parse()?,
-        of: before.clone(),
-        is: Value::Bytes(format2.clone()),
-        cardinality: Some(Cardinality::Many),
-    };
-    install(&branch, &operator, vec![body]).await?;
-    assert_eq!(
-        stored(&branch, &operator, "dialog.rule/source", &before).await?,
-        vec![Value::Bytes(format2)]
+    let mut changes = Changes::new();
+    changes.associate(
+        "dialog.rule/source".parse()?,
+        earlier.clone(),
+        Value::Bytes(format2),
+        Cardinality::Many,
     );
+    arrive(&branch, &operator, changes).await?;
+    branch.refresh(&operator).await?;
 
     let upgraded = upgrade(&branch, &operator).await?;
-    assert_eq!(
-        upgraded.reinstalled,
-        vec![(before.clone(), identity.clone())]
-    );
-    assert!(upgraded.rewritten.is_empty());
-    assert!(
-        stored(&branch, &operator, "dialog.rule/source", &before)
-            .await?
-            .is_empty(),
-        "the format 2 body is gone"
-    );
-    assert_eq!(
-        stored(&branch, &operator, "dialog.rule/source", &identity).await?,
-        vec![rule.stored()],
-        "the definition is stored under the rule's own name"
-    );
+    assert_eq!(upgraded.reinstalled, vec![(earlier.clone(), rule.this())]);
+    for (entity, held) in [(earlier, vec![]), (rule.this(), vec![rule.stored()])] {
+        assert_eq!(
+            stored(&branch, &operator, "dialog.rule/source", &entity).await?,
+            held,
+            "the format 2 body is gone and the current one is stored"
+        );
+    }
     commit(
         &branch,
         &operator,

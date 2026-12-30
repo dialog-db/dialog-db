@@ -23,6 +23,7 @@
 //! something close.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Deref;
 use std::sync::LazyLock;
 
 use dialog_corpus::{Entity, Relation, Value};
@@ -30,6 +31,7 @@ use dialog_corpus::{Entity, Relation, Value};
 use dialog_query::attribute::query::all::AttributeQueryAll;
 use dialog_query::concept::descriptor::ConceptStatement;
 use dialog_query::constraint::Constraint;
+use dialog_query::definition::Definition;
 use dialog_query::definition::syntax::SyntaxRule;
 use dialog_query::error::TypeError;
 use dialog_query::formula::name::{engine, respelled};
@@ -56,6 +58,34 @@ use crate::primitive::{
 };
 use crate::syntax::{self, Parameters, Syntax};
 
+/// A rule to install, and what it is as its author wrote it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Defined<R> {
+    /// The rule the engine plans and runs.
+    pub rule: R,
+    /// The definition, made of what was written once its names are resolved
+    /// and of nothing the engine's rule is given beside. `None` of a rule the
+    /// notation makes of its own older tree, which has none to hand.
+    pub definition: Option<Definition>,
+}
+
+impl<R> From<R> for Defined<R> {
+    fn from(rule: R) -> Self {
+        Defined {
+            rule,
+            definition: None,
+        }
+    }
+}
+
+impl<R> Deref for Defined<R> {
+    type Target = R;
+
+    fn deref(&self) -> &R {
+        &self.rule
+    }
+}
+
 /// One thing to do with a branch.
 ///
 /// An embedder applies a document's steps with
@@ -79,9 +109,9 @@ pub enum Step {
     /// A command to issue: facts that hold for one round.
     Issue(ConceptStatement),
     /// A rule to install, deriving a relation.
-    Deduce(Box<DeductiveRule>),
+    Deduce(Box<Defined<DeductiveRule>>),
     /// A rule to install, writing when its premises come to hold.
-    Induce(Box<InductiveRule>),
+    Induce(Box<Defined<InductiveRule>>),
     /// A rule about syntax to store, for the forms its operator is applied
     /// in: what [`check`](crate::check()) makes of one.
     Syntax(Box<SyntaxRule>),
@@ -836,7 +866,7 @@ impl Query {
             if seen.insert(relation) {
                 for rule in &shaped.stored {
                     open.extend(rule.descriptor().when.iter().flat_map(read));
-                    self.known.push(rule.clone());
+                    self.known.push(rule.rule.clone());
                 }
             }
         }
@@ -1890,13 +1920,17 @@ pub(crate) fn ruled(rule: Rule, form: &Syntax) -> Result<Vec<Step>, Error> {
     }
     let mut steps = match &rule.head {
         Head::Derive(read) => vec![deduce(&rule, read)?],
-        Head::Assert(read) => vec![Step::Induce(Box::new(induce(&rule, read, "assert!")?))],
-        Head::Retract(read) => vec![Step::Induce(Box::new(induce(&rule, read, "retract!")?))],
+        Head::Assert(read) => vec![Step::Induce(Box::new(
+            induce(&rule, read, "assert!")?.into(),
+        ))],
+        Head::Retract(read) => vec![Step::Induce(Box::new(
+            induce(&rule, read, "retract!")?.into(),
+        ))],
         Head::Hold(read) => {
             let issuing = induce(&rule, read, "assert!")?;
             vec![
                 Step::Transient(issuing.conclusion().this()),
-                Step::Induce(Box::new(issuing)),
+                Step::Induce(Box::new(issuing.into())),
             ]
         }
         Head::Report(read) => {
@@ -2261,7 +2295,7 @@ pub(crate) fn rule_of(
             let rule = compiled
                 .and_then(DeductiveRule::strict)
                 .map_err(|error| rule_refused(error, &first))?;
-            Step::Deduce(Box::new(concluding_somewhere(rule)?))
+            Step::Deduce(Box::new(concluding_somewhere(rule)?.into()))
         }
         Kind::Induce => {
             let needs = folds_read(&body);
@@ -2274,7 +2308,8 @@ pub(crate) fn rule_of(
                 descriptor
                     .compile()
                     .and_then(InductiveRule::strict)
-                    .map_err(|error| rule_refused(error, &first))?,
+                    .map_err(|error| rule_refused(error, &first))?
+                    .into(),
             ))
         }
     }];
@@ -2374,8 +2409,8 @@ fn number(text: &str, kind: Option<&str>) -> Result<Json, Error> {
             .parse::<f64>()
             .map(Json::from)
             .map_err(|_| not("float")),
-        Some((other, _)) => Err(not(other)),
-        None => Ok(match syntax::number(text)? {
+        Some((other, _)) if other != crate::primitive::NUMBER => Err(not(other)),
+        _ => Ok(match syntax::number(text)? {
             Value::UnsignedInt(natural) => match u64::try_from(natural) {
                 Ok(natural) => Json::from(natural),
                 Err(_) => decimal(natural),
@@ -2954,6 +2989,14 @@ fn optional_member(word: &str, name: String) -> Result<Variable<Any>, Error> {
             )));
         }
     })
+}
+
+/// The engine's type of the claim type `word`, written out.
+fn engine_type(word: &str) -> Result<Json, Error> {
+    let corpus: dialog_query::types::Type = serde_json::from_value(json!(type_uri(word)))
+        .map_err(|error| refused("the type", error))?;
+    serde_json::to_value(dialog_query::type_system::Type::from(corpus))
+        .map_err(|error| refused("the type", error))
 }
 
 /// The engine's type of `word` where it is a sized number type, `natural8` to
@@ -3803,12 +3846,16 @@ impl Scope {
             }
             // What must not hold is one proposition, whose record is the
             // pattern in its cell.
-            Term::Struct(form) if self.negated => self.unmatched(form, true),
+            Term::Struct(form) if self.negated => {
+                let form = self.members_tied(form)?;
+                self.unmatched(&form, true)
+            }
             Term::Struct(form) => {
                 // A blank is a variable of its own here, which binds
                 // what stood there and joins nothing, so that a row can
                 // say it.
-                let pattern = shape(form, true, &mut |name| match name {
+                let tied = self.members_tied(form)?;
+                let pattern = shape(&tied, true, &mut |name| match name {
                     Some(name) => Variable::var(self.name(name)),
                     None => Variable::var(self.fresh()),
                 })?;
@@ -3974,11 +4021,15 @@ impl Scope {
             (Term::Variable(_) | Term::Blank, Some(kind)) => {
                 self.typed(&field.term, kind, &field.only)?
             }
+            (Term::Number(_), Some(kind)) if crate::phase::claim::number(kind) => {
+                self.tied(&field.term, kind)?
+            }
             // A record read takes the members it names, and any more,
             // `... _` written or not: a record in a fact pattern is open
             // by default. A record built (`==`, a write, `entity-from`)
             // is closed.
             (Term::Struct(form), _) => {
+                let form = &self.members_tied(form)?;
                 let pattern = shape(form, true, &mut |name| match name {
                     Some(name) => Variable::var(self.name(name)),
                     None => Variable::blank(),
@@ -4013,6 +4064,59 @@ impl Scope {
             }
         }
         Ok(json!({ "assert": head, "where": terms }))
+    }
+
+    /// `number`, a number written out in a read of a claim of `kind`, as the
+    /// variable of that type an `==` ties to it: `(?p :a/i 4)` is the rule
+    /// `(?p :a/i ?x) (?x = 4)`, which finds every stored number `kind` reads
+    /// as 4 (#1592). The `==` stands among the premises that must hold, a
+    /// read under `unless` included, whose variables they bind.
+    fn tied(&mut self, number: &Term, kind: &str) -> Result<Json, Error> {
+        let mut place = variable(&self.tie(number)?);
+        if let Some(variable) = place.get_mut("?").and_then(Json::as_object_mut) {
+            variable.insert("type".into(), engine_type(kind)?);
+        }
+        Ok(place)
+    }
+
+    /// The variable of the compile's own an `==` ties to `number`.
+    fn tie(&mut self, number: &Term) -> Result<String, Error> {
+        let place = self.fresh();
+        let is = self.term(number, None)?;
+        self.when.push(json!({
+            "assert": "==",
+            "where": { "this": variable(&place), "is": is }
+        }));
+        Ok(place)
+    }
+
+    /// `form`, a record read, with each number typed by its member, `{:n
+    /// (integer 4)}`, tied to a variable of the member's type, `{:n (integer
+    /// ?v)}`, as one in a fact's value is ([`Self::tied`]).
+    fn members_tied(&mut self, form: &Syntax) -> Result<Syntax, Error> {
+        if let Some((word, number)) = crate::phase::typed_number(form) {
+            let place = self.tie(&crate::primitive::term(number)?)?;
+            // The name a pattern's variable goes by here begins with the
+            // `?` that `name` gives it.
+            let place = place.strip_prefix('?').unwrap_or(&place).to_string();
+            self.bound.insert(place.clone());
+            return Ok(crate::phase::apply(word, vec![Syntax::Variable(place)]));
+        }
+        Ok(match form {
+            Syntax::Map(entries) => Syntax::Map(
+                entries
+                    .iter()
+                    .map(|(key, value)| Ok((key.clone(), self.members_tied(value)?)))
+                    .collect::<Result<_, Error>>()?,
+            ),
+            Syntax::Tuple(items) => Syntax::Tuple(
+                items
+                    .iter()
+                    .map(|item| self.members_tied(item))
+                    .collect::<Result<_, Error>>()?,
+            ),
+            other => other.clone(),
+        })
     }
 
     /// `term`, a variable or a blank, as the engine's term of the claim
@@ -4076,6 +4180,9 @@ impl Scope {
         let is = match (&field.term, field.kind.as_deref()) {
             (Term::Variable(_) | Term::Blank, Some(kind)) => {
                 self.typed(&field.term, kind, &field.only)?
+            }
+            (Term::Number(_), Some(kind)) if crate::phase::claim::number(kind) => {
+                self.tied(&field.term, kind)?
             }
             (term, kind) => self.term(term, kind)?,
         };
@@ -4959,7 +5066,7 @@ fn deduce(rule: &Rule, read: &Read) -> Result<Step, Error> {
     }
     let (written, patterns) = concluding(rule, read, "deduce")?;
     deductive(written, patterns, |error| rule_refused(error, read))
-        .map(|rule| Step::Deduce(Box::new(rule)))
+        .map(|rule| Step::Deduce(Box::new(rule.into())))
 }
 
 fn induce(rule: &Rule, read: &Read, head: &str) -> Result<InductiveRule, Error> {
@@ -5671,8 +5778,8 @@ mod tests {
     /// A compiled rule as Dialog-DB reads it, written out.
     fn written(step: &Step) -> Json {
         match step {
-            Step::Deduce(rule) => serde_json::to_value(rule).unwrap(),
-            Step::Induce(rule) => serde_json::to_value(rule).unwrap(),
+            Step::Deduce(rule) => serde_json::to_value(&rule.rule).unwrap(),
+            Step::Induce(rule) => serde_json::to_value(&rule.rule).unwrap(),
             other => panic!("not a rule: {other:?}"),
         }
     }

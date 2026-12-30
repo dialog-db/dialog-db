@@ -1,6 +1,7 @@
-//! That a rule needing a relation derived reads it: a commit writing one
-//! that does not is refused, and one a peer wrote stops nothing, is left out
-//! of every read for what it is, and is reported for that. So is one a peer
+//! That a rule needing a relation derived reads it. No definition says one
+//! that does not, so it is refused where it is made and where it is committed,
+//! and the body a peer's older release stored of one stops nothing, is left
+//! out of every read, and is reported as no rule. So is one a peer
 //! wrote without the index fact saying it reads what it needs. Neither
 //! switches a healthy rule off, or makes a verdict depend on what was
 //! committed before, or on how rules are split into commits.
@@ -13,25 +14,32 @@ use dialog_corpus::Change;
 use super::caused::refused_for;
 use super::*;
 
-/// `x/v` as text from `x/s`, needing `q/d` derived and not reading it.
+/// `x/v` as text from `x/s`, needing what [`needed`] derives and not reading it.
 fn unread() -> Result<DeductiveRule> {
     unread_from("x/s")
 }
 
-/// `x/v` as text from `from`, needing `q/d` derived and not reading it.
+/// `x/v` as text from `from`, needing what [`needed`] derives and not reading
+/// it: a rule no definition says.
 fn unread_from(from: &str) -> Result<DeductiveRule> {
     let text = Some("text:");
     let rule = copy(Order::Written, "x/v", text, from, text)?;
-    Ok(rule.needing(vec!["q/d".to_string()])?)
+    let needed = vec![needed()?.1];
+    let refused = rule.clone().needing(needed.clone());
+    assert!(
+        matches!(&refused, Err(TypeError::NoDefinition { rule, .. }) if rule.contains("x/v")),
+        "{refused:?}"
+    );
+    Ok(rule.laid().needing(needed)?)
 }
 
-/// The commit is refused for the relation, whatever is beside the rule, and
+/// The commit is refused, whatever is beside the rule, and
 /// writes nothing; one of a rule that reads what it needs lands.
 async fn refused_scenario<S: PeerSpace>(operator: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
     let repo = test_repo(operator, peer).await;
     let branch = seeded(&repo, operator, "main").await?;
     let unread = unread()?;
-    let deriving = copy(Order::Written, "q/d", None, "x/m", None)?;
+    let deriving = needed()?.0;
     let before = branch.revision();
     for rules in [vec![&unread], vec![&deriving, &unread]] {
         let committed = install(&branch, operator, &rules).await;
@@ -40,8 +48,8 @@ async fn refused_scenario<S: PeerSpace>(operator: &Peer<S, Session>, peer: &Peer
                 &committed,
                 Err(CommitError::InvalidRule {
                     rule,
-                    reason: RuleError::NeedsUnread { relation }
-                }) if *rule == unread.this() && relation == "q/d"
+                    reason: RuleError::IllTyped { reason }
+                }) if *rule == unread.this() && reason.contains("cannot be stored")
             ),
             "{committed:?}"
         );
@@ -52,8 +60,8 @@ async fn refused_scenario<S: PeerSpace>(operator: &Peer<S, Session>, peer: &Peer
     Ok(())
 }
 
-/// A peer's such rule, which would type a cycle twice once `q/d` is
-/// derived: the commit deriving it lands, the replica upgrades, and the
+/// A peer's such rule, which would type a cycle twice once what it
+/// needs is derived: the commit deriving it lands, the replica upgrades, and the
 /// rule is reported for what it is, no rule being quarantined. The reads
 /// answer as without it.
 async fn tolerated_scenario<S: PeerSpace>(
@@ -70,7 +78,7 @@ async fn tolerated_scenario<S: PeerSpace>(
     let integer = vec![row(&alice, "integer:1")];
     assert_eq!(read(&branch, operator, "x/v", None).await?, integer);
 
-    let deriving = copy(Order::Written, "q/d", None, "x/m", None)?;
+    let deriving = needed()?.0;
     install(&branch, operator, &[&deriving]).await?;
     branch.migrate().perform(operator).await?;
     branch.refresh(operator).await?;
@@ -110,7 +118,7 @@ async fn plant_without<S: PeerSpace>(
 }
 
 /// The peer's rules no commit is judged for, each typing `x/v` as text on
-/// a cycle of integers once `q/d` is derived.
+/// a cycle of integers once what it needs is derived.
 #[derive(Clone, Copy, Debug)]
 enum Broken {
     /// It does not read the relation it needs.
@@ -130,7 +138,7 @@ impl Broken {
     /// What the rule is reported as.
     fn reported(self) -> &'static str {
         match self {
-            Self::Unread => "needs-unread: ",
+            Self::Unread => "ill-typed: ",
             Self::Unlisted => "needs-unlisted: ",
         }
     }
@@ -154,7 +162,8 @@ impl Broken {
         match self {
             Self::Unread => plant(branch, operator, &[&rule]).await?,
             Self::Unlisted => {
-                plant_without(branch, operator, &rule, "dialog.rule/reads", "q/d").await?
+                let needed = needed()?.1;
+                plant_without(branch, operator, &rule, "dialog.rule/reads", &needed).await?
             }
         }
         Ok(rule.this())
@@ -182,7 +191,7 @@ async fn apart_scenario<S: PeerSpace>(operator: &Peer<S, Session>, peer: &Peer<S
     let (alice, _) = entities()?;
     let integer = Some("integer:");
     let reading = copy(Order::Written, "z/a", integer, "x/v", integer)?;
-    let deriving = copy(Order::Written, "q/d", None, "x/m", None)?;
+    let deriving = needed()?.0;
     let cycle = [
         copy(Order::Written, "x/v", integer, "x/n", integer)?,
         copy(Order::Written, "y/w", integer, "x/v", integer)?,
@@ -254,7 +263,7 @@ async fn healthy_scenario<S: PeerSpace>(operator: &Peer<S, Session>, peer: &Peer
     let repo = test_repo(operator, peer).await;
     let (alice, _) = entities()?;
     let Program { i1, i2, r, .. } = Program::new(Order::Written)?;
-    let deriving = copy(Order::Written, "q/d", None, "x/m", None)?;
+    let deriving = needed()?.0;
     let healthy = [&i1, &i2, &r, &deriving];
     let integer = vec![row(&alice, "integer:1")];
     for broken in [Broken::Unread, Broken::Unlisted] {
@@ -303,7 +312,7 @@ async fn either_way_scenario<S: PeerSpace>(
 ) -> Result<()> {
     let repo = test_repo(operator, peer).await;
     let Program { i1, i2, r, t, .. } = Program::new(Order::Written)?;
-    let deriving = copy(Order::Written, "q/d", None, "x/m", None)?;
+    let deriving = needed()?.0;
     for broken in [Broken::Unread, Broken::Unlisted] {
         let named = broken.name();
         let one = seeded(&repo, operator, &format!("{named}-one")).await?;

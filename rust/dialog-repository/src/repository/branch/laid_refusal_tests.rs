@@ -225,17 +225,16 @@ async fn stored_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S
         let committed = transaction.commit().publish().perform(session).await;
         let variant = match &committed {
             Err(CommitError::InvalidRule { reason, .. }) => match reason {
-                // No definition says it, so it has no name to be stored by.
-                RuleError::IllTyped { .. } if rule.named_definition().is_none() => {
-                    "channel-conclusion"
-                }
+                RuleError::IllTyped { .. } => "unnamed",
                 RuleError::Placed { .. } => "placed",
                 RuleError::Reserved { .. } => "reserved",
                 _ => "another",
             },
             _ => "none",
         };
-        assert_eq!(variant, code, "{name}: {committed:?}");
+        // What no definition says has no name to be stored by.
+        let expected = rule.named_definition().map_or("unnamed", |_| code);
+        assert_eq!(variant, expected, "{name}: {committed:?}");
         assert_eq!(branch.revision(), before, "{name}: nothing is written");
 
         let mut changes = Changes::new();

@@ -449,7 +449,7 @@ fn compiled(text: &str) -> Result<dialog_query::DeductiveRule> {
         .steps()
         .iter()
         .find_map(|step| match step {
-            Step::Deduce(rule) => Some((**rule).clone()),
+            Step::Deduce(rule) => Some(rule.rule.clone()),
             _ => None,
         })
         .ok_or_else(|| anyhow!("no rule"))

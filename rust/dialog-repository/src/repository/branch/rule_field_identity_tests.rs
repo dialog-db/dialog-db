@@ -21,10 +21,12 @@ use dialog_query::rule::statement::RuleFact;
 use dialog_query::rule::{DeductiveRuleDescriptor, InductiveRuleDescriptor};
 use dialog_query::{
     AttributeStatement, Cardinality, DeductiveRule, InductiveRule, Parameters, Relation, Term,
+    TypeError,
 };
 use futures_util::TryStreamExt as _;
 
 use super::second_body_tests::errors;
+use crate::QueryLayer;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::helpers::filesystem_session_with_peer;
 use crate::helpers::{arrive, test_repo};
@@ -263,11 +265,19 @@ async fn derived<S: PeerSpace>(
     rule: &DeductiveRule,
 ) -> Result<Vec<(Entity, Value)>> {
     let branch = repo.branch("main").load().perform(session).await?;
+    derived_by(branch.query(), session, rule).await
+}
+
+/// [`derived`], of the layers `query` reads.
+async fn derived_by<S: PeerSpace>(
+    query: QueryLayer<'_>,
+    session: &Peer<S, Session>,
+    rule: &DeductiveRule,
+) -> Result<Vec<(Entity, Value)>> {
     let mut terms = Parameters::new();
     terms.insert("this".into(), Term::var("this"));
     terms.insert("x".into(), Term::var("x"));
-    let rows = branch
-        .query()
+    let rows = query
         .select(ConceptQuery {
             predicate: rule.conclusion().clone(),
             terms,
@@ -580,9 +590,9 @@ async fn it_moves_rules_checking_a_target_in_a_layer_on_a_filesystem_branch() ->
 
 /// `log/x(this) = x`, for the target `x` of `this`, where the target has
 /// `x/a`, and `x/b` in the layer the variable `layer` stands for.
-fn rule_checking_a_target_in(layer: &str) -> Result<DeductiveRule> {
+fn rule_checking_a_target_in(layer: &str) -> Result<DeductiveRuleDescriptor> {
     let var = |name: &str| serde_json::json!({ "?": { "name": name } });
-    let descriptor: DeductiveRuleDescriptor = serde_json::from_value(serde_json::json!({
+    Ok(serde_json::from_value(serde_json::json!({
         "deduce": { "with": { "x": { "the": "log/x", "as": "entity:" } } },
         "when": [{
             "assert": { "with": { "target": {
@@ -593,60 +603,51 @@ fn rule_checking_a_target_in(layer: &str) -> Result<DeductiveRule> {
             } } },
             "where": { "this": var("this"), "target": var("x") },
         }]
-    }))?;
-    Ok(descriptor.compile()?)
+    }))?)
 }
 
 /// A layer variable of a conformed concept named like a field of it, or
-/// like its entity, is a layer nothing binds, as any other name is: the
-/// rules are one rule, and it answers the same whichever of them is
-/// installed, and in whichever order. The first two read `x/b` in the layer
+/// like its entity, is a layer nothing binds, as any other name is: each is
+/// refused where it is stored, since no definition says such a read, and laid
+/// over a read each answers the same. The first two read `x/b` in the layer
 /// `x/a` names, which is no layer, and answered nothing.
 async fn layer_named_like_a_field_scenario<S: PeerSpace>(
     session: &Peer<S, Session>,
     peer: &Peer<S>,
 ) -> Result<()> {
-    for order in [["a", "s"], ["s", "a"], ["this", "b"], ["b", "this"]] {
-        let repo = test_repo(session, peer).await;
-        let branch = repo.branch("main").open().perform(session).await?;
-        let (this, target) = (Entity::new()?, Entity::new()?);
-        let claim = |the: &str, of: &Entity, is: &Entity| -> Result<AttributeStatement> {
-            Ok(AttributeStatement {
-                the: relation(the)?,
-                of: of.clone(),
-                is: Value::Entity(is.clone()),
-                cardinality: Some(Cardinality::One),
-            })
-        };
-        branch
-            .transaction()
-            .assert(claim("cmd.ping/target", &this, &target)?)
-            .assert(claim("x/a", &target, &this)?)
-            .assert(claim("x/b", &target, &this)?)
-            .commit()
-            .publish()
-            .perform(session)
-            .await?;
-        for layer in order {
-            let rule = rule_checking_a_target_in(layer)?;
-            branch
-                .transaction()
-                .assert(rule.clone())
-                .commit()
-                .publish()
-                .perform(session)
-                .await?;
-            assert_eq!(
-                derived(&repo, session, &rule).await?,
-                vec![(this.clone(), Value::Entity(target.clone()))],
-                "{order:?}, once `{layer}` is installed"
-            );
-            assert_eq!(
-                sources(&repo, session, &rule.this()).await?,
-                vec![rule.stored()],
-                "{order:?}: one body"
-            );
-        }
+    let repo = test_repo(session, peer).await;
+    let branch = repo.branch("main").open().perform(session).await?;
+    let (this, target) = (Entity::new()?, Entity::new()?);
+    let claim = |the: &str, of: &Entity, is: &Entity| -> Result<AttributeStatement> {
+        Ok(AttributeStatement {
+            the: relation(the)?,
+            of: of.clone(),
+            is: Value::Entity(is.clone()),
+            cardinality: Some(Cardinality::One),
+        })
+    };
+    branch
+        .transaction()
+        .assert(claim("cmd.ping/target", &this, &target)?)
+        .assert(claim("x/a", &target, &this)?)
+        .assert(claim("x/b", &target, &this)?)
+        .commit()
+        .publish()
+        .perform(session)
+        .await?;
+    for layer in ["a", "this", "s", "b"] {
+        let refused = rule_checking_a_target_in(layer)?.compile();
+        assert!(
+            matches!(&refused, Err(TypeError::NoDefinition { why, .. })
+                if why.to_string().contains("binds no variable to the layer")),
+            "`{layer}`: {refused:?}"
+        );
+        let rule = rule_checking_a_target_in(layer)?.compile_unstored()?;
+        assert_eq!(
+            derived_by(branch.query().with(&rule), session, &rule).await?,
+            vec![(this.clone(), Value::Entity(target.clone()))],
+            "`{layer}`"
+        );
     }
     Ok(())
 }
@@ -1034,7 +1035,7 @@ async fn two_bodies_scenario<S: PeerSpace>(
         );
         let reported = errors(&branch, session, &entity).await?;
         assert!(
-            matches!(reported.as_slice(), [why] if why.starts_with("older: ")),
+            matches!(reported.as_slice(), [why] if why.starts_with("beside: ") && why.contains("older: ")),
             "main's body is reported until the upgrade: {reported:?}"
         );
     }

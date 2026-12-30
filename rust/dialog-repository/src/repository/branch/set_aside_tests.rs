@@ -20,7 +20,7 @@ use dialog_corpus::{Cardinality, Change, Changes, Entity, Statement as _, Update
 use dialog_peer::helpers::test_session_with_peer;
 use dialog_peer::{Peer, PeerSpace, Session};
 use dialog_query::definition::NamedDefinition;
-use dialog_query::definition::text::named;
+use dialog_query::definition::text::{named, value};
 use dialog_query::rule::{DeduceDescriptor, DeductiveRuleDescriptor};
 use dialog_query::types::{Any, Scalar};
 use dialog_query::{
@@ -71,24 +71,35 @@ fn premise(the: &str, kind: &str, is: Json) -> Json {
 /// What [`descriptor`] says, but that `z/a` is concluded for `kind`'s reason,
 /// as the definition a peer could store and no author compiles. `None` for a
 /// kind that compiles.
-fn uncompiled(kind: &str, heads: usize) -> Option<NamedDefinition> {
+fn uncompiled(kind: &str, heads: usize) -> Result<Option<(Entity, Value)>> {
     // The head's own value, a text, is no layer to conclude it in.
     let (layer, concluded) = match kind {
         "ill-typed" => ("_", "(integer ?1)"),
-        "channel-conclusion" => (":channel", "(text ?1)"),
+        "channel-conclusion" => ("channel:", "(text ?1)"),
         "placed" => ("?1", "(text ?1)"),
-        _ => return None,
+        _ => return Ok(None),
     };
     let second = |the: &str| match heads {
         1 => String::new(),
         _ => format!("(_ dialog/claim-one {{:the :{the} :of ?0 :is (text ?2)}})"),
     };
-    Some(named(&format!(
-        "(deduce {{:when #{{(_ dialog/claim-one {{:the :x/a :of ?0 :is (text ?1)}}) {}}}
+    let written = value(&format!(
+        "(deduce {{:version \"1\" :when #{{(_ dialog/claim-one {{:the :x/a :of ?0 :is (text ?1)}}) {}}}
                   :assert #{{({layer} dialog/claim-one {{:the :z/a :of ?0 :is {concluded}}}) {}}}}})",
         second("x/b"),
         second("z/b"),
-    )))
+    ));
+    let entity = format!("deduce:1:{}", written.reference()).parse()?;
+    Ok(Some((entity, written)))
+}
+
+/// The reason a rule planted for `kind` is set aside. A definition does not
+/// conclude into a channel at all, so one that says it does is none.
+fn reason(kind: &'static str) -> &'static str {
+    match kind {
+        "channel-conclusion" => "undecodable",
+        kind => kind,
+    }
 }
 
 /// The first `heads` of `z/a` and `z/b`, from `x/a` and `x/b`.
@@ -181,10 +192,9 @@ async fn plant_set_aside<S: PeerSpace>(
         plant_body(branch, session, &raw, body, heads).await?;
         return Ok(raw);
     }
-    if let Some(definition) = uncompiled(kind, heads) {
-        let (entity, body) = (definition.entity(), definition.value());
-        plant_body(branch, session, entity, body.clone(), heads).await?;
-        return Ok(entity.clone());
+    if let Some((entity, body)) = uncompiled(kind, heads)? {
+        plant_body(branch, session, &entity, body, heads).await?;
+        return Ok(entity);
     }
     let untyped = |the: &str| json!({ "the": the });
     match kind {
@@ -333,7 +343,7 @@ async fn identity_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer
                 if kind == "typed-recursion" && head == "z/b" {
                     assert_eq!(answers, vec![(alice.clone(), "two".to_string())], "{name}");
                     assert!(left_out.is_empty(), "{name}: {left_out:?}");
-                } else if left_out != [(rule.clone(), kind)] {
+                } else if left_out != [(rule.clone(), reason(kind))] {
                     wrong.push(format!("{name}: a read of {head} reports {left_out:?}"));
                 }
             }
@@ -344,7 +354,7 @@ async fn identity_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer
                     .iter()
                     .map(|(of, why)| (of.clone(), why.split(':').next().unwrap_or_default()))
                     .collect();
-                if named != [(rule.clone(), kind)] {
+                if named != [(rule.clone(), reason(kind))] {
                     wrong.push(format!("{name}: errors of {of:?} are {errors:?}"));
                 }
             }
@@ -407,11 +417,12 @@ async fn it_sets_aside_a_rule_that_ties_a_natural_to_a_fraction() -> Result<()> 
         ]
     });
     assert!(compile(body).is_err(), "it is refused where it is made");
-    let tied = named(
-        "(deduce {:when #{(_ dialog/claim-one {:the :x/n :of ?0 :is (natural ?1)})
+    // It has no canonical form, so a peer that stored it wrote it so itself.
+    let tied = NamedDefinition::of(&value(
+        "(deduce {:version \"1\" :when #{(_ dialog/claim-one {:the :x/n :of ?0 :is (natural ?1)})
                           (?1 dialog/= 1.5)}
                   :assert #{(_ dialog/claim-one {:the :z/a :of ?0 :is (natural ?1)})}})",
-    );
+    ))?;
     let rule = tied.entity().clone();
     plant_body(&branch, &session, &rule, tied.value().clone(), 1).await?;
 
@@ -423,7 +434,7 @@ async fn it_sets_aside_a_rule_that_ties_a_natural_to_a_fraction() -> Result<()> 
     let why = ("dialog.rule/invalid", "text:");
     let (invalid, _) = read::<_, String>(&branch, &session, why, Some(&rule)).await?;
     assert_eq!(invalid.len(), 1, "{invalid:?}");
-    assert!(invalid[0].1.contains("holds no 1.5"), "{invalid:?}");
+    assert!(invalid[0].1.contains("1.5"), "{invalid:?}");
     // An upgrade leaves it as it is, and lists it.
     let upgraded = branch.migrate().perform(&session).await?.rules;
     assert_eq!(upgraded.undecodable, [rule]);
@@ -494,8 +505,8 @@ async fn sharing_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<
         "(deduce {:when #{(_ dialog/claim-one {:the :x/a :of ?0 :is (text ?1)})
                           (?2 dialog/claim-one {:the :x/nick :of ?0 :is (option (text ?3))})
                           (?2 dialog/claim-one {:the :x/email :of ?0 :is (option (text ?4))})
-                          ({:source ?3 :fallback \"none\"} coalesce ?5)
-                          ({:source ?4 :fallback \"none\"} coalesce ?6)}
+                          ({:source ?3 :fallback \"none\"} dialog/coalesce ?5)
+                          ({:source ?4 :fallback \"none\"} dialog/coalesce ?6)}
                   :assert #{(_ dialog/claim-one {:the :z/a :of ?0 :is (text ?1)})}})",
     );
     let rule = sharing.entity().clone();

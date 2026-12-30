@@ -138,7 +138,7 @@ fn stored_before() -> Result<DeductiveRule> {
         .steps()
         .iter()
         .find_map(|step| match step {
-            Step::Deduce(rule) => Some((**rule).clone()),
+            Step::Deduce(rule) => Some(rule.rule.clone()),
             _ => None,
         })
         .ok_or_else(|| anyhow::anyhow!("no rule: {:?}", checked.diagnostics()))

@@ -32,9 +32,11 @@ use dialog_query::query::Output as _;
 use dialog_query::rule::{DeduceDescriptor, DeductiveRuleDescriptor};
 use dialog_query::types::{Any, Scalar, Type};
 use dialog_query::{
-    ConceptConclusion, ConceptDescriptor, ConceptQuery, DeductiveRule, Parameters, Term, the,
+    ConceptConclusion, ConceptDescriptor, ConceptQuery, DeductiveRule, Parameters, Term, TypeError,
+    the,
 };
 
+use super::unsaid::{assert_never_held, compiled, folding, laying, unsaid};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::helpers::filesystem_session_with_peer;
 use crate::helpers::{arrive, test_repo};
@@ -91,7 +93,8 @@ fn copy(
     }))
 }
 
-/// `to`, typed `as_`, from any relation at all of an entity with an `x/n`.
+/// `to`, typed `as_`, from any relation at all of an entity with an `x/n`: a
+/// rule no definition says, which a read lays.
 fn reading_anything(to: &str, as_: Option<&str>) -> Result<DeductiveRule> {
     Order::Written.rule(serde_json::json!({
         "deduce": { "with": { "v": field(to, as_) } },
@@ -105,7 +108,14 @@ fn reading_anything(to: &str, as_: Option<&str>) -> Result<DeductiveRule> {
     }))
 }
 
-/// `to` from `from`, both text, of the entities some rule derives `q/d`
+/// The rule that derives what the rules here wait for, how many `x/m` an
+/// entity has, and the relation it derives. A rule can need no relation but
+/// that of a fold, which is named after the one rule that makes it.
+fn needed() -> Result<(DeductiveRule, String)> {
+    folding("x/m")
+}
+
+/// `to` from `from`, both text, of the entities [`needed`] derives something
 /// of: it reads that relation, and needs it derived.
 fn waiting_copy(order: Order, to: &str, from: &str) -> Result<DeductiveRule> {
     let premise = |the: &str, as_: Option<&str>, value: &str| {
@@ -118,11 +128,12 @@ fn waiting_copy(order: Order, to: &str, from: &str) -> Result<DeductiveRule> {
         })
     };
     let text = Some("text:");
+    let (_, needed) = needed()?;
     let rule = order.rule(serde_json::json!({
         "deduce": { "with": { "v": field(to, text) } },
-        "when": [premise(from, text, "v"), premise("q/d", None, "derived")]
+        "when": [premise(from, text, "v"), premise(&needed, None, "derived")]
     }))?;
-    Ok(rule.needing(vec!["q/d".to_string()])?)
+    Ok(rule.needing(vec![needed])?)
 }
 
 /// How a case spells its rules: as written; with every rule's premises
@@ -175,15 +186,18 @@ impl Order {
                 }
                 rename(&mut descriptor);
                 let descriptor: DeduceDescriptor = serde_json::from_value(descriptor)?;
-                return Ok(descriptor.compile()?);
+                return Ok(compiled(descriptor)?);
             }
         }
         if descriptor["deduce"].is_array() {
             let descriptor: DeduceDescriptor = serde_json::from_value(descriptor)?;
-            return Ok(descriptor.compile()?);
+            return Ok(compiled(descriptor)?);
         }
         let descriptor: DeductiveRuleDescriptor = serde_json::from_value(descriptor)?;
-        Ok(descriptor.compile()?)
+        match descriptor.clone().compile() {
+            Err(TypeError::NoDefinition { .. }) => Ok(descriptor.compile_unstored()?),
+            compiled => Ok(compiled?),
+        }
     }
 }
 

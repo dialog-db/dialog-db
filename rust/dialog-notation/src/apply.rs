@@ -697,14 +697,14 @@ async fn staged<T: Stage + Read<E>, E: Reader>(
                 did.push(made(Installation::Deduction, rule.this()));
                 match stored_already(&rule.this()) {
                     true => transaction,
-                    false => transaction.assert((**rule).clone()),
+                    false => transaction.assert(rule.rule.clone()),
                 }
             }
             Step::Induce(rule) => {
                 did.push(made(Installation::Induction, rule.this()));
                 match stored_already(&rule.this()) {
                     true => transaction,
-                    false => transaction.assert((**rule).clone()),
+                    false => transaction.assert(rule.rule.clone()),
                 }
             }
             Step::Syntax(rule) => {
@@ -744,7 +744,7 @@ async fn staged<T: Stage + Read<E>, E: Reader>(
                 for rule in &shaped.stored {
                     did.push(made(Installation::Deduction, rule.this()));
                     if !stored_already(&rule.this()) {
-                        transaction = transaction.assert(rule.clone());
+                        transaction = transaction.assert(rule.rule.clone());
                     }
                 }
                 if let (Some(rule), Some(source)) = (shaped.rule(), &shaped.source)

@@ -233,6 +233,8 @@ mod layer_rules_tests;
 #[cfg(test)]
 mod list_rule_tests;
 #[cfg(test)]
+mod listed_cases_tests;
+#[cfg(test)]
 mod live_recursion_tests;
 #[cfg(test)]
 mod log_tests;
@@ -383,6 +385,8 @@ mod unmet_bounds_tests;
 mod unparsed_key_tests;
 #[cfg(test)]
 mod unread_record_tests;
+#[cfg(test)]
+mod unsaid;
 #[cfg(test)]
 mod untriggered_effect_tests;
 #[cfg(test)]

@@ -40,6 +40,8 @@ mod asked_of_a_cycle;
 mod assert_rule;
 #[path = "attribute_named_of.rs"]
 mod attribute_named_of;
+#[path = "begun_with_the_rarer.rs"]
+mod begun_with_the_rarer;
 #[path = "blank_inputs.rs"]
 mod blank_inputs;
 #[path = "bound_field.rs"]
@@ -244,10 +246,6 @@ mod keyed_read_cycle;
 mod laid_families;
 #[path = "landed.rs"]
 mod landed;
-#[path = "landed_together.rs"]
-mod landed_together;
-#[path = "landed_words.rs"]
-mod landed_words;
 #[path = "large_picked.rs"]
 mod large_picked;
 #[path = "last_installed_goes.rs"]
@@ -292,6 +290,8 @@ mod levels;
 mod lines;
 #[path = "list_values.rs"]
 mod list_values;
+#[path = "listed_cases.rs"]
+mod listed_cases;
 #[path = "listings.rs"]
 mod listings;
 #[path = "lists.rs"]
@@ -350,6 +350,7 @@ mod number_bounds;
 mod number_grid;
 #[path = "number_meet.rs"]
 mod number_meet;
+mod number_reads;
 #[path = "number_verdicts.rs"]
 mod number_verdicts;
 #[path = "numbers.rs"]
@@ -366,6 +367,8 @@ mod one_answer;
 mod one_name;
 #[path = "one_rule.rs"]
 mod one_rule;
+#[path = "opened_again.rs"]
+mod opened_again;
 #[path = "option_select.rs"]
 mod option_select;
 #[path = "option_typed.rs"]
@@ -597,6 +600,8 @@ mod writes;
 mod written_constants;
 #[path = "written_number_heads.rs"]
 mod written_number_heads;
+#[path = "written_number_trips.rs"]
+mod written_number_trips;
 #[path = "written_through.rs"]
 mod written_through;
 #[path = "written_types.rs"]

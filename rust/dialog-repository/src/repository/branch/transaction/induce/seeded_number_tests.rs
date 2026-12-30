@@ -25,15 +25,9 @@ fn relation(the: &str) -> Relation {
     the.parse().expect("a test attribute parses")
 }
 
-/// The number types a field is read as.
-const KINDS: [&str; 6] = [
-    "integer:",
-    "natural:",
-    "float:",
-    "decimal:2",
-    "decimal:",
-    "number:",
-];
+/// The number types a field is read as. `number:` has no word in a definition,
+/// so no rule that says it is stored ([`it_stores_no_rule_of_a_number_of_no_type`]).
+const KINDS: [&str; 5] = ["integer:", "natural:", "float:", "decimal:2", "decimal:"];
 
 /// Records each `n` of a command, read as `kind`, as an `n` of the issue
 /// it names. With `also`, the command's `m`, read as that, is the same
@@ -195,6 +189,23 @@ async fn it_writes_a_number_once_however_its_row_is_seeded() -> Result<()> {
     Ok(())
 }
 
+/// A rule that says of a number that it is one, of no one type, is refused
+/// where it is written: no word of a definition says it.
+#[dialog_common::test]
+fn it_stores_no_rule_of_a_number_of_no_type() {
+    for (head, kind) in [
+        (None, Some("number:")),
+        (Some("number:"), None),
+        (Some("float:"), Some("number:")),
+    ] {
+        let refused = sending(head, rows(kind));
+        assert!(
+            matches!(&refused, Err(error) if error.to_string().contains("no word for the type Number")),
+            "{head:?} of {kind:?}: {refused:?}"
+        );
+    }
+}
+
 /// A command is sent in the type its field declares, whichever type the
 /// number was stored in.
 #[dialog_common::test]
@@ -203,14 +214,13 @@ async fn it_sends_a_number_in_the_type_the_field_declares() -> Result<()> {
         ("natural:", Value::UnsignedInt(7)),
         ("integer:", Value::SignedInt(7)),
         ("float:", Value::Float(7.0)),
-        ("number:", Value::UnsignedInt(7)),
     ] {
         for stored in [
             Value::UnsignedInt(7),
             Value::SignedInt(7),
             Value::Float(7.0),
         ] {
-            for also in [None, Some("number:"), Some("float:")] {
+            for also in [None, Some("float:")] {
                 assert_eq!(
                     written(record(kind, also, true)?, &stored, 1, true).await?,
                     vec![sent.clone()],
@@ -236,7 +246,6 @@ async fn it_sends_a_number_into_an_untyped_field_in_the_type_it_is_read_as() -> 
                 (None, Value::UnsignedInt(7)),
                 (Some("integer:"), Value::SignedInt(7)),
                 (Some("float:"), Value::Float(7.0)),
-                (Some("number:"), Value::UnsignedInt(7)),
             ] {
                 assert_eq!(
                     written(into(None, kind, None, many)?, &stored, 1, true).await?,
@@ -403,7 +412,7 @@ async fn it_sends_a_number_a_sized_field_does_not_have_alike() -> Result<()> {
         ("integer:16", 7.0, Value::SignedInt(7)),
         ("decimal:2", 7.125, Value::Float(7.125)),
     ] {
-        let rule = sending(Some(head), rows(Some("number:")))?;
+        let rule = sending(Some(head), rows(None))?;
         for commits in COMMITS {
             for number in [Value::Float(number), expected.clone()] {
                 assert_eq!(
@@ -467,7 +476,7 @@ async fn it_writes_a_number_as_the_written_type_reads_it_whichever_commit_it_cam
 #[dialog_common::test]
 async fn it_sends_the_two_zeros_of_a_float_as_one() -> Result<()> {
     let zeros = [Value::Float(-0.0), Value::Float(0.0), Value::UnsignedInt(0)];
-    for kind in [None, Some("float:"), Some("number:")] {
+    for kind in [None, Some("float:")] {
         let rule = sending(Some("float:"), rows(kind))?;
         for commits in COMMITS {
             for one in &zeros {

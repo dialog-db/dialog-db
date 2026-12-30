@@ -19,8 +19,8 @@ use rkyv::{
 use crate::nodes::{Preload, Read};
 use crate::{
     Change, DialogSearchTreeError, Differential, Distribution, Entry, Geometric, Key, Manifest,
-    NodeBody, NoveltyOp, PersistentNode, Prefetch, Reading, Relevance, SearchOptions, SearchResult,
-    TreeDifference, TreeWalker, Value, Wanted, into_owned,
+    NodeBody, NoveltyOp, PersistentNode, Prefetch, RangeExtent, Reading, Relevance, SearchOptions,
+    SearchResult, TreeDifference, TreeWalker, Value, Wanted, into_owned,
 };
 use dialog_capability::{Provider, Subject};
 
@@ -393,6 +393,13 @@ where
             level = next;
         }
         Ok(Some(total))
+    }
+
+    /// The key range `[lower, upper)` of this tree, to be told apart from
+    /// others by how many entries it holds ([`Extents`](crate::Extents)).
+    /// Nothing is read of it yet.
+    pub fn range_extent(&self, lower: Vec<u8>, upper: Vec<u8>) -> RangeExtent {
+        RangeExtent::new(self.stored_root(), self.reading.clone(), lower, upper)
     }
 
     /// How many entries of `node` between `lower` and `upper` can be told

@@ -617,7 +617,7 @@ async fn from_a_peer<E: Writer>(notebook: &Notebook<E>, text: &str) -> Result<()
     let mut changes = Changes::new();
     for step in checked.steps() {
         if let Step::Deduce(rule) = step {
-            (**rule).clone().assert(&mut changes);
+            rule.rule.clone().assert(&mut changes);
         }
     }
     dialog_repository::helpers::arrive(&notebook.branch, &notebook.operator, changes).await?;
