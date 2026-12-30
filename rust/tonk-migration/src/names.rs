@@ -6,6 +6,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use dialog_query::ConceptDescriptor;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -344,6 +345,15 @@ impl Names {
                 moved.insert(address.clone(), format!(":{}", attribute.id));
             }
         }
+        // Dialog's own migration, where it ran before, has changed a mention
+        // of a concept that a rule concludes to the address it has now.
+        for address in space.concepts.keys() {
+            if let Some(name) = moved.get(address).cloned()
+                && let Some(now) = address_now(space, address)
+            {
+                moved.entry(now).or_insert(name);
+            }
+        }
         moved
     }
 
@@ -372,6 +382,29 @@ impl Names {
     pub fn sent(&self, relation: &str) -> bool {
         !self.claims.contains_key(relation) && self.command(&[relation]).is_some()
     }
+}
+
+/// The address Dialog 0.6 has for the concept at `address`: where a rule
+/// concludes it, what its own migration calls it.
+pub(crate) fn address_now(space: &Space, address: &str) -> Option<String> {
+    let concept = space.concepts.get(address)?;
+    let fields: Option<serde_json::Map<String, Value>> = concept
+        .fields
+        .iter()
+        .filter(|(field, _)| !concept.optional.contains(field))
+        .map(|(field, attribute)| {
+            let held = space.attributes.get(attribute)?;
+            let mut said =
+                json!({"the": held.id, "as": format!("{}:", held.kind.trim_end_matches(':'))});
+            if held.pick.trim_end_matches(':') == "all" {
+                said["cardinality"] = "many".into();
+            }
+            Some((field.clone(), said))
+        })
+        .collect();
+    let concept: ConceptDescriptor = serde_json::from_value(json!({"with": fields?})).ok()?;
+    let now = concept.this().to_string();
+    (now != address).then_some(now)
 }
 
 /// Whether an address is of what it holds, and so names a definition alone.

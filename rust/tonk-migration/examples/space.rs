@@ -5,6 +5,8 @@
 //!
 //! A line of SCRIPT is a document: `w` applies it, `>` prints its rows, `=`
 //! draws it, and `r RELATION` prints the facts of a relation.
+//!
+//! With `DIALOG` set, Dialog's own migration has run before, by itself.
 #![cfg(not(target_arch = "wasm32"))]
 
 use std::path::Path;
@@ -92,6 +94,14 @@ async fn main() -> Result<()> {
     }
     let texts: Vec<&str> = documents.iter().map(String::as_str).collect();
     let mut analyzer = Analyzer::new()?.with_policies(policies.clone());
+
+    if env::var("DIALOG").is_ok() {
+        let moved = branch.migrate().perform(&session).await?;
+        branch.refresh(&session).await?;
+        for (from, to) in &moved.rules.reinstalled {
+            println!("moved {from} {to}");
+        }
+    }
 
     let held = space(&branch, &session)
         .await

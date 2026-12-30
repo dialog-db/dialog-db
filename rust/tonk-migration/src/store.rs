@@ -16,7 +16,7 @@ use serde::Deserialize;
 use sha2::{Digest as _, Sha256};
 
 use crate::migrate::DOMAIN;
-use crate::names::hashed;
+use crate::names::{address_now, hashed};
 use crate::{Cell, Rule, Space};
 
 /// Every domain a definition of 0.5 has a fact in.
@@ -40,6 +40,10 @@ const DOMAINS: [&str; 13] = [
 /// this migration's own.
 const DEFINING: [&str; 5] = ["db", "dialog", "xyz.tonk.event", "xyz.tonk.view", DOMAIN];
 
+/// What a rule that runs is found by, a deduction and an effect. One that is
+/// uninstalled has its body still.
+const INDEXES: [&str; 2] = ["derives", "on"];
+
 /// How many reads of [`naming`] wait at once.
 const READS: usize = 32;
 
@@ -49,6 +53,8 @@ const READS: usize = 32;
 struct Library {
     /// The addresses of its concepts, attributes, events, rules and cells.
     definitions: BTreeSet<String>,
+    /// The address Dialog's own migration gives each of those rules.
+    moved: BTreeSet<String>,
     /// Each facet of its views, by the concept's address: the start of the
     /// SHA-256 of its text, in hex.
     views: BTreeMap<String, BTreeMap<String, Vec<String>>>,
@@ -59,12 +65,37 @@ impl Library {
         serde_json::from_str(include_str!("library-0.5.json")).unwrap_or_default()
     }
 
+    /// Whether the rule at `address` is one of its own that Dialog's own
+    /// migration has moved.
+    fn running(&self, address: &str) -> bool {
+        self.moved.contains(address)
+    }
+
     fn wrote(&self, concept: &str, facet: &str, text: &str) -> bool {
         let held = self.views.get(concept).and_then(|view| view.get(facet));
         let sum = Sha256::digest(text.as_bytes());
         let sum: String = sum[..16].iter().map(|byte| format!("{byte:02x}")).collect();
         held.is_some_and(|held| held.contains(&sum))
     }
+}
+
+/// The rules of tonk's library of 0.5 that run on `branch`: Dialog's own
+/// migration has moved them and nothing has withdrawn them.
+pub(crate) async fn library_runs<E: Reader>(branch: &Branch, env: &E) -> Result<bool, ReadError> {
+    let library = Library::of_0_5();
+    let read = INDEXES.map(async |name| -> Result<Vec<Fact>, ReadError> {
+        let rules = Selector::new().the(format!("dialog.rule/{name}").parse()?);
+        let rules = branch.claims().select(rules).to_owned().perform(env);
+        Ok(rules.await?.try_collect().await?)
+    });
+    let rules = try_join_all(read).await?;
+    let mut rules = rules.iter().flatten();
+    Ok(rules.any(|rule| library.running(&rule.of.to_string())))
+}
+
+/// Whether `branch` holds a definition of tonk's as 0.5 stored it.
+pub(crate) async fn defines<E: Reader>(branch: &Branch, env: &E) -> Result<bool, ReadError> {
+    Ok(!facts(branch, "db.attribute", env).await?.is_empty())
 }
 
 /// What reading a space fails with: the store did not answer.
@@ -204,6 +235,7 @@ fn gathered(facts: impl Iterator<Item = Fact>) -> Space {
     let mut commands = BTreeSet::new();
     let mut fields: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
     let mut optional: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut found: BTreeSet<String> = BTreeSet::new();
     for Fact { the, of, is } in facts {
         let of = of.to_string();
         let name = the.name().to_string();
@@ -254,20 +286,30 @@ fn gathered(facts: impl Iterator<Item = Fact>) -> Space {
                 let event = space.events.entry(of).or_default();
                 event.sources.insert(name, plain(&is));
             }
-            // A rule of 0.6's own, where a space is converted once more.
-            ("dialog.rule", "source", is) if is_later(&is) => {}
-            ("dialog.rule", "source", is) => match decoded(&is) {
-                Ok(source) => {
-                    let rule = Rule {
-                        source,
-                        description: None,
-                    };
-                    space.rules.insert(of, rule);
+            ("dialog.rule", name, _) if INDEXES.contains(&name) => {
+                found.insert(of);
+            }
+            ("dialog.rule", "source", is) => {
+                // Dialog moved it, or it is a rule of 0.6's own.
+                let later = is_later(&is);
+                match decoded(&is) {
+                    Ok(source) => {
+                        if later {
+                            space.running.insert(of.clone());
+                        }
+                        let rule = Rule {
+                            source,
+                            description: None,
+                        };
+                        space.rules.insert(of, rule);
+                    }
+                    // It holds what no rule of 0.5 does.
+                    Err(_) if later => {}
+                    Err(found) => {
+                        space.unreadable.insert(of, found);
+                    }
                 }
-                Err(found) => {
-                    space.unreadable.insert(of, found);
-                }
-            },
+            }
             ("xyz.tonk.view", facet, Value::String(is)) => {
                 if !library.wrote(&of, facet, &is) {
                     let view = space.views.entry(of).or_default();
@@ -304,6 +346,11 @@ fn gathered(facts: impl Iterator<Item = Fact>) -> Space {
             _ => {}
         }
     }
+    let ended = space.running.difference(&found).cloned();
+    for rule in ended.collect::<Vec<_>>() {
+        space.running.remove(&rule);
+        space.rules.remove(&rule);
+    }
     for of in concepts {
         let mut concept = crate::Concept {
             command: commands.contains(&of),
@@ -325,7 +372,25 @@ fn gathered(facts: impl Iterator<Item = Fact>) -> Space {
             rule.description = Some(text);
         }
     }
+    let running = space.running.iter();
+    let own: BTreeSet<String> = running
+        .filter(|rule| library.running(rule))
+        .cloned()
+        .collect();
     space.library = library.definitions;
+    space.library.extend(own);
+    // Dialog's own migration points the name of a concept that a rule
+    // concludes at the address it has now, where no field of it is.
+    let now: BTreeMap<String, String> = space
+        .concepts
+        .keys()
+        .filter_map(|address| Some((address_now(&space, address)?, address.clone())))
+        .collect();
+    for address in space.names.values_mut() {
+        if let Some(held) = now.get(address) {
+            address.clone_from(held);
+        }
+    }
     space
 }
 

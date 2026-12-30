@@ -42,6 +42,10 @@ pub struct Space {
     /// What is stored and does not decode: the address of its entity, and
     /// what is wrong with it.
     pub unreadable: BTreeMap<String, String>,
+    /// Which of [`rules`](Self::rules) and [`library`](Self::library) Dialog's
+    /// own migration has moved already: the branch runs them, each under the
+    /// address it has in 0.6.
+    pub running: BTreeSet<String>,
     /// `db.name/referent`: a name without its `id:`, and the entity it
     /// points to.
     pub names: BTreeMap<String, String>,

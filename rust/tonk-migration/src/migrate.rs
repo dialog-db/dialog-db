@@ -5,14 +5,19 @@ use std::collections::BTreeSet;
 use dialog_corpus::{Cardinality, Entity, Fact, Relation, Statement, Update, Value};
 use dialog_notation::live::Reader;
 use dialog_notation::{Analyzer, ApplyError, Checked, check, parse_document, stage};
-use dialog_repository::{Branch, CommitError, MigrateEnv, Migrated, Migration, StoredRule};
+use dialog_repository::{
+    Branch, CommitError, MigrateEnv, Migrated, Migration, StoredRule, Transaction, TransactionBatch,
+};
 use sha2::{Digest as _, Sha256};
 
-use crate::store::{ReadError, facts, naming, space};
+use crate::store::{ReadError, defines, facts, library_runs, naming, space};
 use crate::{Kept, Note, Origin, Outcome, cell, convert, moved};
 
 /// What the migration says of what it met, on the entity it met: see [`Mark`].
 pub(crate) const DOMAIN: &str = "xyz.tonk.migration";
+
+/// What says that a run has gone over the branch, on [`Ran`].
+const RAN: &str = "ran";
 
 /// Why a space is not migrated. Nothing of it was written.
 #[derive(Debug, thiserror::Error)]
@@ -56,8 +61,12 @@ pub struct Report {
 /// Bring what 0.5 wrote on `branch` to 0.6, in one move of its head: tonk's
 /// earlier library withdrawn and `library` put in its place, a person's
 /// concepts, commands, views and cells converted, and their other rules moved
-/// by Dialog. `None`, with nothing read or written, where the branch needs no
-/// migration.
+/// by Dialog. `None`, with nothing written, where that has been done, or the
+/// branch holds nothing of tonk's 0.5.
+///
+/// It asks this of itself and not of [`Branch::needs_migration`] alone: a
+/// space that Dialog has moved by itself, in a build of tonk without this, is
+/// converted as well.
 ///
 /// `library` are the documents of the application's own library, in the order
 /// to apply them, and `analyzer` one that knows nothing yet but how the
@@ -74,10 +83,12 @@ pub async fn migrate<E: MigrateEnv + Reader>(
     analyzer: &Analyzer,
     env: &E,
 ) -> Result<Option<Report>, MigrationError> {
-    if !branch.needs_migration(env).await? {
+    if !branch.needs_migration(env).await? && !unconverted(branch, env).await? {
         return Ok(None);
     }
-    let held = space(branch, env).await.map_err(MigrationError::Read)?;
+    let held = Box::pin(space(branch, env))
+        .await
+        .map_err(MigrationError::Read)?;
     let marks = facts(branch, DOMAIN, env)
         .await
         .map_err(MigrationError::Read)?;
@@ -97,20 +108,30 @@ pub async fn migrate<E: MigrateEnv + Reader>(
             Some((mark, relations.map(|field| field.id.clone()).collect()))
         })
         .collect();
-    let naming = naming(branch, &moved(&held), env)
+    let moved = moved(&held);
+    let naming = Box::pin(naming(branch, &moved, env))
         .await
         .map_err(MigrationError::Read)?;
     let mut outcomes = convert(&held);
     loop {
-        let Some(begun) = branch.migration().perform(env).await? else {
+        let Some(begun) = Box::pin(branch.migration().perform(env)).await? else {
             return Ok(None);
         };
         let old = &held.library;
-        match attempt(
-            branch, begun, &outcomes, &marks, library, old, &named, &naming, analyzer, env,
-        )
-        .await?
-        {
+        let attempt = attempt(
+            branch,
+            begun,
+            &outcomes,
+            &marks,
+            library,
+            old,
+            &held.running,
+            &named,
+            &naming,
+            analyzer,
+            env,
+        );
+        match Box::pin(attempt).await? {
             Attempt::Done(report) => return Ok(Some(*report)),
             // The chain went with the text that was refused. What rests on
             // that text is refused by the check, the next time round.
@@ -121,6 +142,21 @@ pub async fn migrate<E: MigrateEnv + Reader>(
             }
         }
     }
+}
+
+/// Whether `branch`, which needs no migration of Dialog's, still needs this
+/// one: it holds what tonk stored on 0.5, and no run has gone over it, or one
+/// has and another device brought tonk's earlier library back since.
+async fn unconverted<E: Reader>(branch: &Branch, env: &E) -> Result<bool, MigrationError> {
+    let ran = facts(branch, DOMAIN, env)
+        .await
+        .map_err(MigrationError::Read)?;
+    let ran = ran.iter().any(|fact| fact.the == relation(DOMAIN, RAN));
+    match ran {
+        true => library_runs(branch, env).await,
+        false => defines(branch, env).await,
+    }
+    .map_err(MigrationError::Read)
 }
 
 enum Attempt {
@@ -137,6 +173,7 @@ async fn attempt<E: MigrateEnv + Reader>(
     marks: &BTreeSet<Mark>,
     library: &[&str],
     old: &BTreeSet<String>,
+    running: &BTreeSet<String>,
     named: &[(Mark, BTreeSet<String>)],
     naming: &[(Fact, Fact)],
     analyzer: &Analyzer,
@@ -151,6 +188,11 @@ async fn attempt<E: MigrateEnv + Reader>(
     for rule in withdrawn {
         transaction = transaction.retract(rule);
     }
+    // One that Dialog has moved is a rule of this release, and is uninstalled
+    // as any other.
+    let own: Vec<String> = running.intersection(old).cloned().collect();
+    let mut running: BTreeSet<&String> = running.difference(old).collect();
+    transaction = Box::pin(uninstalled(branch, transaction, &analyzer, own, env)).await?;
     // A person's change of one of its views is written in that one's place.
     let changed: BTreeSet<&str> = outcomes
         .iter()
@@ -158,11 +200,11 @@ async fn attempt<E: MigrateEnv + Reader>(
         .collect();
     for text in library {
         let text = without(text, &changed);
-        let checked = check(&analyzer, branch, &text, env).await?;
+        let checked = Box::pin(check(&analyzer, branch, &text, env)).await?;
         if let Some(said) = refusal(&checked) {
             return Err(MigrationError::Library(said));
         }
-        transaction = match stage(transaction, &analyzer, &checked, env).await {
+        transaction = match Box::pin(stage(transaction, &analyzer, &checked, env)).await {
             Ok((transaction, _)) => transaction,
             Err(error) => return Err(MigrationError::Library(error.to_string())),
         };
@@ -196,7 +238,7 @@ async fn attempt<E: MigrateEnv + Reader>(
             Origin::Cell(_) => cell::live(text).join("\n"),
             _ => text.to_string(),
         };
-        let checked = check(&analyzer, branch, &forms, env).await?;
+        let checked = Box::pin(check(&analyzer, branch, &forms, env)).await?;
         if let Some(refused) = refusal(&checked) {
             // The library's is to be drawn then, and it was left out.
             if converted.instead_of.is_some() {
@@ -221,6 +263,11 @@ async fn attempt<E: MigrateEnv + Reader>(
                 transaction = transaction.assert(cell);
             }
         } else {
+            // Two commands may have one rule.
+            let moved = converted.replaces.iter();
+            let moved = moved.filter(|address| running.remove(address));
+            let moved = moved.cloned().collect();
+            transaction = Box::pin(uninstalled(branch, transaction, &analyzer, moved, env)).await?;
             for address in &converted.replaces {
                 let place = |rule: &StoredRule| rule.entity().to_string() == *address;
                 if let Some(at) = rules.iter().position(place) {
@@ -228,7 +275,7 @@ async fn attempt<E: MigrateEnv + Reader>(
                 }
             }
             if !again {
-                transaction = match stage(transaction, &analyzer, &checked, env).await {
+                transaction = match Box::pin(stage(transaction, &analyzer, &checked, env)).await {
                     Ok((transaction, _)) => transaction,
                     Err(error @ (ApplyError::Evaluation(_) | ApplyError::Commit(_))) => {
                         return Err(MigrationError::Stage(error));
@@ -263,9 +310,30 @@ async fn attempt<E: MigrateEnv + Reader>(
     {
         transaction = transaction.retract(mark.clone());
     }
-    let batch = transaction.commit().perform(env).await?;
-    let migrated = batch.migrate().perform(env).await?;
+    transaction = transaction.assert(Ran);
+    let batch = Box::pin(transaction.commit().perform(env)).await?;
+    let migrated = Box::pin(batch.migrate().perform(env)).await?;
     Ok(Attempt::Done(Box::new(Report { entries, migrated })))
+}
+
+/// `transaction` with the rules at `addresses` uninstalled.
+async fn uninstalled<E: MigrateEnv + Reader>(
+    branch: &Branch,
+    transaction: Transaction<TransactionBatch>,
+    analyzer: &Analyzer,
+    addresses: Vec<String>,
+    env: &E,
+) -> Result<Transaction<TransactionBatch>, MigrationError> {
+    if addresses.is_empty() {
+        return Ok(transaction);
+    }
+    let forms = addresses.iter().map(|rule| format!("(uninstall {rule})"));
+    let text = forms.collect::<Vec<_>>().join("\n");
+    let checked = Box::pin(check(analyzer, branch, &text, env)).await?;
+    match Box::pin(stage(transaction, analyzer, &checked, env)).await {
+        Ok((transaction, _)) => Ok(transaction),
+        Err(error) => Err(MigrationError::Stage(error)),
+    }
 }
 
 /// The library's `text` without the rules of the views `changed` names, each
@@ -388,6 +456,27 @@ impl Statement for Mark {
     fn retract(self, update: &mut impl Update) {
         let the = self.the();
         update.dissociate(the, self.of, Value::String(self.said));
+    }
+}
+
+/// The fact that a run has gone over the branch.
+struct Ran;
+
+impl Ran {
+    fn of() -> Entity {
+        "tonk:migration".parse().expect("an entity")
+    }
+}
+
+impl Statement for Ran {
+    fn assert(self, update: &mut impl Update) {
+        let (the, said) = (relation(DOMAIN, RAN), Value::String("0.6".into()));
+        update.associate(the, Self::of(), said, Cardinality::One);
+    }
+
+    fn retract(self, update: &mut impl Update) {
+        let (the, said) = (relation(DOMAIN, RAN), Value::String("0.6".into()));
+        update.dissociate(the, Self::of(), said);
     }
 }
 

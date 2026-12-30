@@ -247,6 +247,131 @@ async fn it_brings_a_whole_space_over() -> Result<()> {
     Ok(())
 }
 
+/// A space that Dialog alone has moved, by a build of tonk that ran only
+/// that, comes to what one that nobody opened comes to (#2514).
+#[tokio::test]
+async fn it_converts_what_dialog_moved_alone() -> Result<()> {
+    let garden = Garden::open().await?;
+    let whole = garden.branch("main").await?;
+    let moved = garden.branch("moved").await?;
+    let head = whole.revision().context("a head")?;
+    moved.reset(head).perform(&garden.session).await?;
+    let rules = moved.migrate().perform(&garden.session).await?.rules;
+    moved.refresh(&garden.session).await?;
+    assert!(rules.reinstalled.len() > 5, "{:?}", rules.reinstalled);
+    // Opened again, as after a crash.
+    let moved = garden.branch("moved").await?;
+    assert!(!moved.needs_migration(&garden.session).await?);
+
+    let direct = garden.migrate(&whole, LIBRARY).await?.context("a report")?;
+    let after = garden.migrate(&moved, LIBRARY).await?.context("a report")?;
+    let converted = |report: &Report| -> BTreeSet<String> {
+        let entries = report.entries.iter();
+        let done = entries.filter(|entry| entry.became.is_ok());
+        done.map(|entry| entry.of.to_string()).collect()
+    };
+    // A rule is called what Dialog moved it to, and stands for itself in the
+    // answers below.
+    let named = |of: BTreeSet<String>| -> BTreeSet<String> {
+        of.into_iter().filter(|of| !of.contains("rule:")).collect()
+    };
+    assert_eq!(named(converted(&after)), named(converted(&direct)));
+    assert_eq!(kept(&after).len(), kept(&direct).len());
+    // The rules of each: a rule's identity is what it says.
+    assert_eq!(
+        garden.facts(&moved, "dialog.rule/derives").await?,
+        garden.facts(&whole, "dialog.rule/derives").await?
+    );
+    for read in [
+        "(select (?p :pets/pet ?pet))",
+        "(select (?k :shortcut/command ?c))",
+        "(select (?k :feeder/letter ?l))",
+        "(select (?this :app/label ?label))",
+    ] {
+        assert_eq!(
+            garden.says(&moved, read).await?,
+            garden.says(&whole, read).await?,
+            "{read}"
+        );
+    }
+    let head = moved.revision();
+    assert_eq!(garden.migrate(&moved, LIBRARY).await?.map(drop), None);
+    assert_eq!(moved.revision(), head);
+
+    // Brought together, neither writes again, and each thing is there once.
+    garden.pull(&whole, &moved).await?;
+    let rules = garden.facts(&whole, "dialog.rule/derives").await?;
+    assert_eq!(rules, garden.facts(&moved, "dialog.rule/derives").await?);
+    assert_eq!(garden.migrate(&whole, LIBRARY).await?.map(drop), None);
+    Ok(())
+}
+
+/// A device that Dialog alone moved brings tonk's earlier library back to one
+/// that is converted: the next opening withdraws it.
+#[tokio::test]
+async fn it_withdraws_the_earlier_library_brought_back() -> Result<()> {
+    let garden = Garden::open().await?;
+    let done = garden.device("done").await?;
+    let other = garden.device("other").await?;
+    garden.migrate(&done, LIBRARY).await?.context("a report")?;
+    let rules = garden.facts(&done, "dialog.rule/derives").await?;
+    other.migrate().perform(&garden.session).await?;
+    other.refresh(&garden.session).await?;
+    garden.pull(&done, &other).await?;
+    assert!(garden.facts(&done, "dialog.rule/derives").await?.len() > rules.len());
+    garden.migrate(&done, LIBRARY).await?.context("a report")?;
+    assert_eq!(garden.facts(&done, "dialog.rule/derives").await?, rules);
+    assert_eq!(garden.migrate(&done, LIBRARY).await?.map(drop), None);
+    Ok(())
+}
+
+/// A rule of a person's own that says what one of tonk's earlier library does,
+/// of a relation of theirs, stays as tonk's is withdrawn. One that says the
+/// same of the same relation is that rule, stored once.
+#[tokio::test]
+async fn it_withdraws_no_rule_that_only_looks_like_the_librarys() -> Result<()> {
+    let garden = Garden::open().await?;
+    let main = garden.branch("main").await?;
+    main.migrate().perform(&garden.session).await?;
+    main.refresh(&garden.session).await?;
+    garden
+        .says(
+            &main,
+            "(concept :ms/name :the xyz.tonk.membership/name :as text)
+             (concept :ms/role :the xyz.tonk.membership/role :as entity)
+             (concept :ms/member :the xyz.tonk.membership/member :as entity)
+             (concept :mine/name :the app.mine/name :as text)
+             (rule (deduce (?who :mine/name* ?name))
+               (?m :ms/name ?name) (?m :ms/role _) (?m :ms/member ?who))",
+        )
+        .await?;
+    let (mine, theirs) = ("on:app.mine/name", "on:xyz.tonk.member.account/name");
+    let concluded = async |of: &str| -> Result<bool> {
+        let rules = garden.facts(&main, "dialog.rule/derives").await?;
+        Ok(rules.iter().any(|rule| rule.contains(&format!("({of})"))))
+    };
+    assert!(concluded(mine).await? && concluded(theirs).await?);
+    garden.migrate(&main, LIBRARY).await?.context("a report")?;
+    assert!(concluded(mine).await? && !concluded(theirs).await?);
+    Ok(())
+}
+
+/// A space that 0.6 made holds nothing to convert, and nothing is written.
+#[tokio::test]
+async fn it_leaves_a_space_of_its_own_release_alone() -> Result<()> {
+    let garden = Garden::open().await?;
+    let new = garden.branch("new").await?;
+    garden.says(&new, LIBRARY[0]).await?;
+    garden
+        .says(&new, r#"(assert (g:1 :app/title "Garden"))"#)
+        .await?;
+    let head = new.revision();
+    assert!(head.is_some());
+    assert_eq!(garden.migrate(&new, LIBRARY).await?.map(drop), None);
+    assert_eq!(new.revision(), head);
+    Ok(())
+}
+
 /// What names a command or a concept as a value names what it is called now:
 /// a fact, a rule, and the words that say the command.
 #[tokio::test]
@@ -361,6 +486,16 @@ async fn it_converts_alike_on_two_devices() -> Result<()> {
     }
     assert!(garden.migrate(&a, LIBRARY).await?.is_none());
     assert!(garden.migrate(&b, LIBRARY).await?.is_none());
+
+    // One that opens the space only once it is converted has nothing to do.
+    let last = garden.device("last").await?;
+    garden.pull(&last, &a).await?;
+    assert!(garden.migrate(&last, LIBRARY).await?.is_none());
+    let the = "dialog.rule/derives";
+    assert_eq!(
+        garden.facts(&last, the).await?,
+        garden.facts(&alone, the).await?
+    );
     Ok(())
 }
 
