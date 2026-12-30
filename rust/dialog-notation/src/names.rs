@@ -982,10 +982,14 @@ fn wanted(trees: &[Syntax]) -> BTreeMap<String, Option<usize>> {
                         names.filter(|name| name.contains('/')).for_each(&mut used);
                     }
                     // `(?t :todo/title ?x :todo/done ?d :in :session)`: a
-                    // relation stands before each value.
-                    if !matches!(&**operator, Syntax::Reference(_)) {
+                    // relation stands before each value, whichever way the
+                    // entity is written: `(:todo/toggle :todo/title "Do")`
+                    // is of the entity `:todo/toggle`. What stands alone
+                    // beside a name is a value, `(:todo/open? :todo/done)`.
+                    let entity = operator.as_label().is_none() || items.len() > 1;
+                    if entity && !matches!(&**operator, Syntax::Reference(_)) {
                         for name in items.iter().step_by(2).filter_map(Syntax::as_label) {
-                            if name != "in" && operator.as_label().is_none() {
+                            if name != "in" {
                                 used(name);
                             }
                         }

@@ -212,6 +212,27 @@ on_both!(
     it_resolves_a_name_from_the_claims_a_filesystem_branch_holds
 );
 
+/// The relation of a fact is looked up whichever way its entity is written,
+/// a name among them: a fact about a relation is written so.
+async fn resolves_beside_a_name<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
+    desk.submit(CLAIMS).await?;
+    let about = "(assert (:app.todo/toggle :todo/title \"Toggle\"))";
+    no_refusal(&desk.check(about).await?);
+    desk.submit(about).await?;
+    assert_eq!(
+        desk.submit("(select (:app.todo/toggle :todo/title ?x))")
+            .await?,
+        ["(:app.todo/toggle :todo/title \"Toggle\")"]
+    );
+    Ok(())
+}
+
+on_both!(
+    resolves_beside_a_name,
+    it_resolves_a_relation_beside_a_name_on_a_volatile_branch,
+    it_resolves_a_relation_beside_a_name_on_a_filesystem_branch
+);
+
 /// A concept is found by its name in a later document, by the claim its
 /// definition needs beside it: without one the definition is refused.
 async fn finds_a_concept_claimed<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
