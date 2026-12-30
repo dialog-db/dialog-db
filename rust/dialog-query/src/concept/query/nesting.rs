@@ -296,8 +296,9 @@ fn reads_itself(cycle: Vec<Entity>) -> EvaluationError {
 /// long as the driver's poll lasts, so a descent is freed with the last
 /// of the streams it was handed to.
 ///
-/// It also says whether a negation of several relations made it, which asks
-/// each of them by itself to answer sooner ([`unsplit`](Self::unsplit)).
+/// It also says whether a read of a concept made it, below which no negation
+/// asks for each relation of a concept by itself
+/// ([`unsplit`](Self::unsplit)).
 #[derive(Clone, Default)]
 pub(crate) struct Descent<'a> {
     shared: Option<Shared<'a>>,
@@ -316,9 +317,9 @@ impl<'a> Descent<'a> {
         }
     }
 
-    /// This descent for the reads made by a negation that asks for each
-    /// relation of a concept by itself, so that no negation below does: the
-    /// work of a chain of them would multiply with each.
+    /// This descent for what a read of a concept asks, so that no negation
+    /// below asks for each relation of a concept by itself: the work of a
+    /// chain of rules would multiply with each.
     pub(crate) fn unsplit(self) -> Self {
         Descent {
             unsplit: true,

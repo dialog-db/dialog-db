@@ -557,10 +557,11 @@ where
         // Reading the concept instead reads its rules first and then one
         // relation after another, a round trip more for each.
         //
-        // That is for the outermost such negation alone. One below it is
-        // read as any concept, which stops where a relation leaves nothing:
-        // asked in full at once, each premise of a rule would always ask for
-        // the next rule of a chain, and the work multiply with each.
+        // That is for the `unless` of a query itself. One in a rule is read
+        // as any concept, which stops where a relation leaves nothing: asked
+        // in full at once, each premise of a rule would always ask for the
+        // next rule of a chain, and the work multiply with each. A join of
+        // such rules took more round trips so, too.
         let split = match descent.splits() {
             true => relations(&inner, &candidates),
             false => None,

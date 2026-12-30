@@ -1064,6 +1064,9 @@ impl ConceptQuery {
     where
         Env: crate::Scope<'a>,
     {
+        // Whatever this read asks of a rule is asked as any concept is: only
+        // a query's own `unless` asks for each relation by itself.
+        let descent = descent.unsplit();
         // The read of a concept of one field that picks is its own boxed
         // stream, entered through a pointer: held inline, its state would
         // be part of every concept read's, picking or not.
