@@ -4672,6 +4672,51 @@ Compatibility and migration: nothing stored or synced changes.
 
 Why: importing a backup or committing a large batch should wait in proportion
 to what is written, not stall for minutes as the batch grows.
+### Rules that undo one another come to rest: the same one is set aside on every replica
+
+[#2129](https://github.com/dialog-db/dialog-db/pull/2129), fixes
+[#1363](https://github.com/dialog-db/dialog-db/issues/1363).
+
+Two inductive rules can undo one another: one turns "w" into "v", another "v"
+into "w". A commit ends that by setting a rule aside. Which one now depends
+on the rules of the cycle and on when each was installed: the last one installed
+goes without which the others come to rest, and between rules of one revision the
+one of the greater identity. It no longer matters which value of the cycle the
+commit starts from.
+
+What this changes for you:
+
+- Replicas that hold such rules come to rest once they have synced, and read
+  the same value. Before, each could set aside the other's rule, and every sync
+  rewrote the value, for ever.
+- Two effects that lift each other's `unless`, one tagging what is not tagged
+  "w" and one what is not tagged "v", are such a cycle too, though neither
+  writes what the other fires on.
+- Only a rule of the cycle is set aside, one of each cycle. A rule that only
+  reads what a cycle writes, such as one that copies it elsewhere, runs, also
+  where it copies it to another entity of the same relation. Before, it could be
+  set aside with them, or both rules of a cycle could.
+- Where the same rules have two cycles that share no value, and the values of two
+  replicas lead into one each, each replica sets aside a rule of its own cycle. Once
+  they sync both read the same value and come to rest, and no fact written on
+  either is lost. A replica may then report both rules, its own from before.
+- A commit that installs a rule closing a cycle with a rule already there, and
+  whose rounds do not settle, is refused, `CommitError::InductionDivergence`,
+  and nothing is written: the rule would be the one set aside. Before, the other
+  rule was set aside for that commit alone.
+- In Rust, `CommitError::InductionDivergence` holds a `Divergence`: the rounds
+  that ran, the rule the commit installs, and those it fires that fire it. It
+  held the rounds alone.
+- A commit may run more than 16 rounds where more than eight rules derive: twice
+  as many as there are rules. A long chain of rules that ends is no longer taken
+  for one that does not.
+- `dialog.rule/set-aside` names the other rules of the cycle, and the report is
+  taken back when one of them is withdrawn.
+- A replica reports a cycle where it met it unsettled. One that pulls the value
+  already settled reads the same and reports nothing.
+
+Why: the rule set aside was whichever derived in the last round, so it followed
+the value that arrived and what fired first, and two replicas chose differently.
 
 ### An `unless` that ties a missing value to a record answers
 
