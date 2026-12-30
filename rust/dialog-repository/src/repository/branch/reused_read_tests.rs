@@ -3,7 +3,7 @@
 //! facts it answers for: asked anew and kept live, over three layers, as links
 //! and values are written and taken back, each recursion here answers what a
 //! plain reading of its rules does. So it is with room to keep what was read
-//! and with next to none, where it goes by the row.
+//! and with next to none, where each stage goes on as it is planned.
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
@@ -325,8 +325,8 @@ async fn it_answers_by_the_facts_there_are_with_what_it_read_once() -> Result<()
     Ok(())
 }
 
-/// With room for a few rows alone, where each stage goes by what its row holds
-/// once it has read enough again.
+/// With room for a few rows alone, where a stage that would keep more goes on
+/// as it is planned. It refuses nothing.
 #[dialog_common::test]
 async fn it_answers_by_the_facts_there_are_with_no_room_to_keep_what_it_read() -> Result<()> {
     let released = Limits::RELEASED;

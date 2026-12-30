@@ -2164,7 +2164,7 @@ where
             Some(plan) => plan,
             None => settled
                 .plan
-                .insert(plan_stage(split, vec![premise], &scope, false)?),
+                .insert(plan_stage(split, vec![premise], &scope)?),
         };
         partials = evaluate_stage(plan, partials, env, descent).await?;
         scope.absorb(&plan.binds);
@@ -2199,18 +2199,13 @@ fn plan_stage(
     split: &SplitRule,
     premises: Vec<Premise>,
     scope: &Environment,
-    by_row: bool,
 ) -> Result<Conjunction, EvaluationError> {
     // The concept's own rule reads each value as it is stored.
     let types = match split.stored {
         true => Arc::new(TypeEnv::default()),
         false => split.rule.analysis().types.clone(),
     };
-    let planner = match by_row {
-        true => Planner::with_types(premises, types).for_each_row(),
-        false => Planner::with_types(premises, types),
-    };
-    let plan = planner
+    let plan = Planner::with_types(premises, types)
         .plan_about(scope, Given::Fitting, false)
         .map_err(|error| EvaluationError::Planning {
             message: error.to_string(),
@@ -2372,7 +2367,7 @@ where
             scope.absorb(&plan.binds);
             stages.settled.push(Stage::Lookup(plan, of, rows));
         } else if !ready.is_empty() {
-            let plan = plan_stage(split, ready, &scope, false)?;
+            let plan = plan_stage(split, ready, &scope)?;
             // What a rule that makes values joins is counted, and it is
             // refused by the count: that is of its plan alone.
             let mut reused = match stages.makes {
@@ -4929,7 +4924,6 @@ mod tests {
     use super::*;
     use crate::attribute::query::AttributeQuery;
     use crate::attribute::{AttributeDescriptor, Cardinality, Type};
-    use crate::concept::query::growth::Limits;
     use crate::planner::counted;
     use crate::session::RuleRegistry;
     use crate::source::test::TestEnv;
@@ -5059,26 +5053,16 @@ mod tests {
     /// their square, where its rule names a value that many of them have: that
     /// value says nothing of the row a round is at, so each row went through
     /// all that have it (#2630). So it is whichever end of the link the value
-    /// is of, and where there is no room to keep what was read once.
+    /// is of.
     #[dialog_common::test]
     async fn it_reads_no_relation_whole_for_each_row_of_a_round() -> anyhow::Result<()> {
         for known in ["this", "p"] {
-            for roomy in [true, false] {
-                let _set = (!roomy).then(|| {
-                    let released = Limits::RELEASED;
-                    Limits {
-                        joined: 64,
-                        ..released
-                    }
-                    .set()
-                });
-                let few = read_of_the_known(32, known).await?;
-                let twice = read_of_the_known(64, known).await?;
-                assert!(
-                    twice.0 <= 2 * few.0 + 8 && twice.1 <= 2 * few.1 + 8,
-                    "selects and facts by {known}, roomy {roomy}: {few:?} and {twice:?}"
-                );
-            }
+            let few = read_of_the_known(48, known).await?;
+            let twice = read_of_the_known(96, known).await?;
+            assert!(
+                twice.0 <= 2 * few.0 + 8 && twice.1 <= 2 * few.1 + 8,
+                "selects and facts by {known}: {few:?} and {twice:?}"
+            );
         }
         Ok(())
     }

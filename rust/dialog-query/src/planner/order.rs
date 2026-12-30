@@ -205,9 +205,6 @@ struct Place {
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
 struct Rank<'a> {
     any_relation: bool,
-    /// Whether it holds nothing that is bound, in a plan made
-    /// [for each row](Planner::for_each_row).
-    apart: bool,
     several: bool,
     written: Reverse<usize>,
     /// When a variable the premise holds was last bound, where it may give
@@ -619,9 +616,8 @@ impl<'a> Order<'a> {
     }
 
     /// Which of two premises sorts first: one that reads the relation it
-    /// names before one that reads [any](Self::any_relation), then, in a plan
-    /// made for each row, one that [holds what is bound](Rank::apart), then one
-    /// that gives no more than a row for each before one that may give
+    /// names before one that reads [any](Self::any_relation), then one that
+    /// gives no more than a row for each before one that may give
     /// [several](Self::several), as every read after it is made for each row
     /// there is, then one of a [longer](Self::written) value written out,
     /// then one that reads by what was bound [latest](Rank::latest). Then by
@@ -640,8 +636,6 @@ impl<'a> Order<'a> {
         let since = if several { way.offers[index].since } else { 0 };
         Rank {
             any_relation: self.any_relation(index),
-            apart: self.costs.planner.for_each_row
-                && !self.needs[index].any(|name| way.bound.contains(name)),
             several,
             written: Reverse(self.written(index)),
             latest: Reverse(since),
