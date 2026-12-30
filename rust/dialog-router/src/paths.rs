@@ -25,7 +25,7 @@ use dialog_notation::Syntax;
 use dialog_notation::live::Reader;
 use dialog_repository::{Branch, StackEnv};
 use futures_util::StreamExt as _;
-use futures_util::future::try_join_all;
+use futures_util::future::{join, try_join_all};
 
 use crate::RouterError;
 use crate::matching::{Route, Table, Take, Term};
@@ -252,8 +252,9 @@ where
     if view {
         let rules = Selector::new().the(relation(CONCLUDES)?);
         let rules = rules.is(Value::Entity(concluded));
-        let taken = kept(branch, rules, env).await?.is_empty();
-        if taken && !stored(branch, &the.to_string(), env).await? {
+        let markup = Selector::new().the(the.clone());
+        let (rules, markup) = join(kept(branch, rules, env), stored(branch, markup, env)).await;
+        if rules?.is_empty() && !markup {
             return Ok(None);
         }
     }
@@ -264,14 +265,17 @@ where
     }))
 }
 
-/// Whether `branch` stores a fact of `the`.
-async fn stored<E>(branch: &Branch, the: &str, env: &E) -> Result<bool, RouterError>
+/// Whether `branch` stores one of `facts`. One that can't be read, as a long
+/// text that no remote holds, counts as stored: it costs its own page, which
+/// says why when it is drawn, and none of the others.
+async fn stored<E>(branch: &Branch, facts: Selector<Constrained>, env: &E) -> bool
 where
     E: Reader + StackEnv,
 {
-    let facts = branch.claims().select(Selector::new().the(relation(the)?));
-    let mut facts = pin!(facts.perform(env).await.map_err(DialogCorpusError::from)?);
-    Ok(facts.next().await.transpose()?.is_some())
+    match branch.claims().select(facts).perform(env).await {
+        Ok(facts) => pin!(facts).next().await.is_some(),
+        Err(_) => true,
+    }
 }
 
 /// The routes `path` says, each with the path it is: more than one where a
