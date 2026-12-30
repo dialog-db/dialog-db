@@ -225,8 +225,9 @@ where
 }
 
 /// The page called `name`, where `branch` declares one. A view was taken away
-/// where no rule concludes it any more, and its paths stay behind. A page that
-/// is a concept with a view of its own beside it may never have had a rule.
+/// where no rule concludes it any more and no markup is stored as it, and its
+/// paths stay behind. A page that is a concept with a view of its own beside it
+/// may never have had a rule.
 async fn page<E>(branch: &Branch, name: &Entity, env: &E) -> Result<Option<Page>, RouterError>
 where
     E: Reader + StackEnv,
@@ -251,7 +252,8 @@ where
     if view {
         let rules = Selector::new().the(relation(CONCLUDES)?);
         let rules = rules.is(Value::Entity(concluded));
-        if kept(branch, rules, env).await?.is_empty() {
+        let taken = kept(branch, rules, env).await?.is_empty();
+        if taken && !stored(branch, &the.to_string(), env).await? {
             return Ok(None);
         }
     }
@@ -260,6 +262,16 @@ where
         concept: is,
         view,
     }))
+}
+
+/// Whether `branch` stores a fact of `the`.
+async fn stored<E>(branch: &Branch, the: &str, env: &E) -> Result<bool, RouterError>
+where
+    E: Reader + StackEnv,
+{
+    let facts = branch.claims().select(Selector::new().the(relation(the)?));
+    let mut facts = pin!(facts.perform(env).await.map_err(DialogCorpusError::from)?);
+    Ok(facts.next().await.transpose()?.is_some())
 }
 
 /// The routes `path` says, each with the path it is: more than one where a
