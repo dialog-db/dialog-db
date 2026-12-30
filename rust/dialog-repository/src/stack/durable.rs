@@ -148,6 +148,7 @@ use crate::repository::branch::context::{
 use crate::repository::branch::induction::{Missed, Missing};
 use crate::repository::branch::repair::repaired;
 use crate::repository::branch::session::Erased;
+use crate::repository::branch::transaction::succession::Deferred;
 use crate::repository::source::{Caches, Live, Source, Unreadable, View};
 use crate::rules::{source_attr, transient_attr};
 use crate::{Branch, CommitError, RemoteSite, Revision, Snapshot, TreeReference, origin_of};
@@ -2629,13 +2630,15 @@ impl DurableLayer {
     /// tree, persisted, with the revision that records it in it. Nothing
     /// is published: the layer has no head, and the revision is named by
     /// the primary's commit that carries its pointer. `None` when the
-    /// changes leave the tree as it was. `told` is [`Mint::told`].
+    /// changes leave the tree as it was. `told` is [`Mint::told`], and
+    /// `deferred` [`Mint::deferred`].
     pub(crate) async fn mint<Env: MintEnv>(
         &self,
         base: Option<&Revision>,
         changes: Changes,
         lineage: &Entity,
         told: Option<&mut Vec<(Fact, bool)>>,
+        deferred: Option<(&Deferred<'_>, &mut Vec<(Entity, String)>)>,
         env: &Env,
     ) -> Result<Option<Revision>, CommitError> {
         let lineage = lineage.clone();
@@ -2663,7 +2666,7 @@ impl DurableLayer {
             canonicalize: false,
             amend: None,
             told,
-            deferred: None,
+            deferred,
             rebuild: None,
             keeps_level: false,
             entry: None,

@@ -136,13 +136,18 @@ impl Borrow<Fact> for Row {
 }
 
 impl Row {
-    fn standing(&self) -> Standing {
-        Standing::new(Some((Edition::GENESIS, order_bytes(self.written.count()))))
+    pub(crate) fn standing(&self) -> Standing {
+        standing(self.written)
     }
 }
 
+/// What a row written at `written` stands at.
+fn standing(written: Moment) -> Standing {
+    Standing::new(Some((Edition::GENESIS, order_bytes(written.count()))))
+}
+
 /// `rows`, all of a cell, as claims an election compares.
-fn standing(rows: &[Row]) -> Vec<(Value, Standing)> {
+fn contending(rows: &[Row]) -> Vec<(Value, Standing)> {
     let rows = rows.iter();
     rows.map(|row| (row.fact.is.clone(), row.standing()))
         .collect()
@@ -858,7 +863,7 @@ impl Frozen {
         for cell in instructions.chunk_by(same) {
             let several = Written::several(cell.iter().map(Written::from));
             let held = several.then(|| {
-                let claims = standing(&self.facts.rivals(cell[0].fact()));
+                let claims = contending(&self.facts.rivals(cell[0].fact()));
                 let claims = claims.iter().map(|(is, at)| (is, Some(at)));
                 Cardinality::stands(claims, cell.iter().map(Written::from))
             });
@@ -880,7 +885,7 @@ impl Frozen {
             // returns gives way to the value, as in the tree.
             Instruction::Assert(fact, Cardinality::One) | Instruction::AssertThrough(fact, _) => {
                 let rivals = self.facts.rivals(&fact);
-                let claims = standing(&rivals);
+                let claims = contending(&rivals);
                 let claims = claims.iter().map(|(is, at)| (is, Some(at)));
                 let settled = match stands {
                     Some(stands) => Cardinality::settle_beside(claims, &fact.is, lens, stands),
@@ -1024,6 +1029,12 @@ impl State {
 }
 
 impl Ephemeral {
+    /// What a row no commit has landed yet stands at, as a read of a line
+    /// with it applied compares it ([`Moment::PENDING`]).
+    pub(crate) fn pending() -> Standing {
+        standing(Moment::PENDING)
+    }
+
     /// An empty line.
     pub fn new() -> Self {
         Self::default()

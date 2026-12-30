@@ -975,7 +975,8 @@ async fn goes_away<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> R
 /// What lifts the `unless` of an effect is a value of the session replaced,
 /// which no later commit would find again: the save is refused while a layer
 /// the effect reads is away, and nothing is written. One that replaces a value
-/// no effect asks for lands. In a stack opened once the layer is back, the same
+/// no effect asks for lands, and so does one made again, though whether a rule
+/// concludes over it cannot be read. In a stack opened once the layer is back, the same
 /// value replaced fires the effect.
 async fn refuses_what_lifts<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> Result<()> {
     let repo = test_repo(&operator, &peer).await;
@@ -1015,10 +1016,10 @@ async fn refuses_what_lifts<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer
 
     HeldCaches::of(&operator).clear();
     failing.fault(root(&minted), Fault::Away);
-    stack
-        .assert(set("app/other", "no")?)
-        .perform(&failing)
-        .await?;
+    for _ in ["replaced", "made again"] {
+        let other = set("app/other", "no")?;
+        stack.assert(other).perform(&failing).await?;
+    }
     branch.refresh(&operator).await?;
     let before = branch.revision();
     // The first is refused by the read that finds the layer gone, and the next
