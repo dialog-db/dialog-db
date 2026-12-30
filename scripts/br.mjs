@@ -1,0 +1,1 @@
+import z from 'node:zlib'; import {readFileSync} from 'node:fs'; for (const f of process.argv.slice(2)) { const b=readFileSync(f); console.log(f,b.length,z.brotliCompressSync(b,{params:{[z.constants.BROTLI_PARAM_QUALITY]:11,[z.constants.BROTLI_PARAM_LGWIN]:24,[z.constants.BROTLI_PARAM_SIZE_HINT]:b.length}}).length);}
