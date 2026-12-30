@@ -4900,6 +4900,38 @@ could not pass along what it had not been given.
 
 - Nothing stored is rewritten. No release has stored a rule about syntax.
 
+### An effect that waited fires on nothing this replica retracted itself
+
+[#2370](https://github.com/dialog-db/dialog-db/pull/2370), for [#1790](https://github.com/dialog-db/dialog-db/issues/1790).
+
+The effects of a layer that does not read wait, and run when it reads again. They
+ran over every rule taken back meanwhile, this replica's own retractions
+included, so an effect fired for what such a retraction made derive. A replica
+that had read the layer all along fired nothing. A commit now notes the rules it
+retracts while an effect waits, and the effect passes over them.
+
+What this changes for you:
+
+- An effect that waited still fires on what a peer retracted, and on the facts
+  this replica wrote or retracted meanwhile, those a retracted rule was stored
+  as among them.
+- An effect that waited runs on what stands when it is back, and not on what
+  came and went meanwhile. Where a value began to derive while the layer was
+  away and stopped again before it read, a replica that read all along has fired
+  for it, and this one does not.
+
+Why: whether a layer could be read at one moment should not decide what an
+effect writes. Running over past states would make it decide more: the outcome
+would turn on when the layer was read.
+
+#### Compatibility and migration
+
+- An effect that waited passes over this replica's own retractions of rules
+  ([#2370](https://github.com/dialog-db/dialog-db/pull/2370)): the note is kept
+  on this replica, beside what it owes its waiting effects, and is not synced.
+  Nothing is rewritten. What an older release left there reads as before; an
+  older release passes over the note, so there the effect may fire as it did.
+
 ### Breaking: a `max` or `min` in a head concludes only what its concept takes
 
 [#2235](https://github.com/dialog-db/dialog-db/pull/2235), for [#2195](https://github.com/dialog-db/dialog-db/issues/2195).
