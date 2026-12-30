@@ -142,6 +142,7 @@ use crate::repository::branch::context::{
 use crate::repository::branch::induction::Missing;
 use crate::repository::branch::repair::repaired;
 use crate::repository::branch::session::Erased;
+use crate::repository::branch::twin::Doubted;
 use crate::repository::source::{Caches, Live, Source, Unreadable, View};
 use crate::{Branch, CommitError, RemoteSite, Revision, Snapshot, TreeReference, origin_of};
 use crate::{Integrated, aligned_in, integrate, persist, record_merge};
@@ -2393,7 +2394,7 @@ pub(crate) async fn integrate_difference(
             (base, theirs, local),
             ours_context.clone(),
             false,
-            None,
+            Doubted::default(),
             archive.clone(),
             store,
         )
@@ -2458,7 +2459,7 @@ async fn merge_two<Env: MintEnv + TreeEnv>(
                 (Some(&empty), &upstream, local),
                 ours_context.context.clone(),
                 strangers,
-                None,
+                Doubted::default(),
                 durables.archive(),
                 store,
             )

@@ -49,7 +49,7 @@ pub(super) enum Malformed {
 pub(super) const EVERY: [Malformed; 3] = [Malformed::Count, Malformed::Key, Malformed::Missing];
 
 impl<S: PeerSpace> Replica<S> {
-    fn head(&self) -> Result<Revision> {
+    pub(super) fn head(&self) -> Result<Revision> {
         self.branch.revision().context("a head")
     }
 
@@ -60,7 +60,11 @@ impl<S: PeerSpace> Replica<S> {
 
     /// Make this replica's head one whose tree has `insert` and lacks
     /// `delete`, signed again.
-    async fn replant(&self, insert: Vec<(Key, State<Datum>)>, delete: Vec<Key>) -> Result<()> {
+    pub(super) async fn replant(
+        &self,
+        insert: Vec<(Key, State<Datum>)>,
+        delete: Vec<Key>,
+    ) -> Result<()> {
         let store = erased(&self.session);
         let mut edited = self.tree()?.edit();
         for key in delete {
@@ -162,11 +166,11 @@ impl<S: PeerSpace> Replica<S> {
         self.replant(planted, gone).await
     }
 
-    async fn region(&self) -> Result<Region> {
+    pub(super) async fn region(&self) -> Result<Region> {
         Ok(region_in(&self.tree()?, &erased(&self.session)).await?)
     }
 
-    async fn retract(&self, of: &str) -> Result<()> {
+    pub(super) async fn retract(&self, of: &str) -> Result<()> {
         let fact = Fact {
             the: "note/body".parse()?,
             of: format!("note:{of}").parse()?,
@@ -217,7 +221,7 @@ pub(super) enum Forged {
 const DAMAGED: [Forged; 2] = [Forged::Gone, Forged::Unsigned];
 
 /// Records that another release may read.
-const LATER: [Forged; 3] = [Forged::OtherKey, Forged::LaterField, Forged::LaterFormat];
+const LATER: [Forged; 2] = [Forged::OtherKey, Forged::LaterFormat];
 
 /// Which side of the merge retracted what both held.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -879,6 +883,34 @@ async fn it_never_replaces_a_head_whose_records_another_release_wrote() -> Resul
             assert_eq!(us.head()?, head, "{case}: the head stays");
             assert_eq!(us.stored().await?, stored, "{case}: the remote stays");
         }
+    }
+    Ok(())
+}
+
+/// A record that a later release signed with a field more tells what a head
+/// with a malformed context has seen, as any other does: the pull merges it.
+#[dialog_common::test]
+async fn it_goes_by_a_record_signed_with_a_field_added_later() -> Result<()> {
+    for how in EVERY {
+        let case = format!("{how:?}");
+        let world = World::new(1).await?;
+        let peer = world.replica("peer", volatile().await?).await?;
+        let us = world.replica("us", volatile().await?).await?;
+        peer.write("base").await?;
+        let base = peer.head()?.version();
+        peer.push(0).await?;
+        us.pull(0).await?;
+        us.write("ours").await?;
+        peer.write("theirs").await?;
+        peer.forget(base, Forged::LaterField).await?;
+        peer.malform(how).await?;
+        peer.push(0).await?;
+
+        us.pull(0).await?;
+        assert_eq!(us.notes().await?, ["base", "ours", "theirs"], "{case}");
+        assert_eq!(us.branch.heads_set_aside(), vec![], "{case}");
+        us.push(0).await?;
+        us.is_sound_to_read(&case).await?;
     }
     Ok(())
 }
