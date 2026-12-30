@@ -744,7 +744,7 @@ impl ReadSettlement {
         // for all of them at once, as if it had not been read between.
         let joins = |(the, of, change): &(CorpusRelation, Entity, Change)| {
             let cell = self.cells.get(&(the.clone(), of.clone()));
-            change.asserted().is_some() && cell.is_some_and(|cell| cell.joined_by(change))
+            cell.is_some_and(|cell| cell.joined_by(change))
         };
         if log[self.upto..].iter().any(joins) {
             *self = Self::new(self.edition);
@@ -1605,8 +1605,9 @@ struct Cell {
     /// Every write the commit makes to the cell.
     writes: Vec<Change>,
     /// Whether the cell held all of `writes` before the first landed
-    /// ([`Cardinality::stands`]), so that they change nothing.
-    stands: bool,
+    /// ([`Cardinality::stands`]), so that they change nothing. None where they
+    /// are of one kind of value, each weighed as it lands.
+    stands: Option<bool>,
 }
 
 /// What a read of a cell returns, to one writing a value into it.
@@ -1658,16 +1659,19 @@ impl Cell {
             kept: Vec::new(),
             renewed: Vec::new(),
             writes: Vec::new(),
-            stands: false,
+            stands: None,
         }
     }
 
     /// Take `writes`, every write the commit makes to the cell, before the
     /// first of them lands: whether the claims of the cell hold them all
     /// already, and a read returns them, over what `concluded` offers beside.
+    /// Where they are of one kind of value each is weighed as it lands
+    /// ([`Written::several`]).
     fn judge(&mut self, writes: Vec<Change>, concluded: &Concluded) {
         self.writes = writes;
-        self.stands = self.holds_all(concluded);
+        self.stands = Written::several(self.writes.iter().map(Written::from))
+            .then(|| self.holds_all(&self.writes, concluded));
     }
 
     /// What a round's writes to the cell are settled by with those of its
@@ -1692,25 +1696,23 @@ impl Cell {
         })
     }
 
-    fn holds_all(&self, concluded: &Concluded) -> bool {
+    fn holds_all(&self, writes: &[Change], concluded: &Concluded) -> bool {
         let pool = self.live.iter().chain(&concluded.candidates);
         let pool: Vec<&Candidate> = pool.collect();
         let claims = pool
             .iter()
             .map(|claim| (&claim.value, claim.standing.as_ref()));
         concluded.raised.is_empty()
-            && Cardinality::stands(claims, self.writes.iter().map(Written::from))
+            && Cardinality::stands(claims, writes.iter().map(Written::from))
                 .is_some_and(|held| held.into_iter().all(|index| pool[index].claim))
     }
 
     /// Whether `change`, a write after those settled, is one more to settle
-    /// them with: one of another kind of value, or under another cardinality.
+    /// them with: one of another kind of value.
     fn joined_by(&self, change: &Change) -> bool {
-        self.writes.iter().any(|write| {
-            write.asserted().is_some()
-                && (write.value().stratum() != change.value().stratum()
-                    || write.cardinality() != change.cardinality())
-        })
+        let kind = change.value().stratum();
+        let mut asserted = self.writes.iter().filter_map(Change::asserted);
+        asserted.any(|value| value.stratum() != kind)
     }
 
     /// [`write`](Self::write), noting a value the write asserts.
@@ -1836,16 +1838,20 @@ impl Cell {
                 // though a read of any value returns another of them. So is
                 // one the commit wrote already, which writing it again would
                 // not raise.
+                let stands = match self.stands {
+                    Some(stands) => stands,
+                    None => self.holds_all(from_ref(change), concluded),
+                };
                 let own = self.live.iter().filter(|claim| claim.claim);
                 let own: Vec<&Candidate> = own.collect();
                 let held = held.or_else(|| {
                     let at = settle_beside(&own, change)?;
-                    (self.stands || own[at].pending).then(|| (own[at].value.clone(), true))
+                    (stands || own[at].pending).then(|| (own[at].value.clone(), true))
                 });
                 if let Some((held, committed)) = &held {
                     let returned = self.returned(change, concluded);
                     let claimed = matches!(returned, Returned::Claim);
-                    if *committed || self.stands {
+                    if *committed || stands {
                         let kept = (held.clone(), value.clone());
                         if !self.kept.contains(&kept) {
                             self.kept.push(kept);

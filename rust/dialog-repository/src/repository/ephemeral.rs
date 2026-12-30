@@ -851,8 +851,9 @@ impl Frozen {
     }
 
     /// Apply `instructions`, a batch, which names a cell's writes one after
-    /// the other. Those of one cell are one question: whether it holds them
-    /// all already ([`Cardinality::stands`]).
+    /// the other. Those of one cell are one question where they are of several
+    /// kinds of value ([`Written::several`]): whether it holds them all already
+    /// ([`Cardinality::stands`]).
     fn apply(&mut self, instructions: Vec<Instruction>, delta: &mut Delta) {
         let same = |one: &Instruction, other: &Instruction| {
             let (one, other) = (one.fact(), other.fact());
@@ -860,12 +861,12 @@ impl Frozen {
         };
         let mut stands = Vec::with_capacity(instructions.len());
         for cell in instructions.chunk_by(same) {
-            let elects = |write: &Written<'_>| write.cardinality == Some(Cardinality::One);
-            let held = cell.iter().map(Written::from).any(|write| elects(&write)) && {
+            let writes = cell.iter().map(Written::from);
+            let held = Written::several(writes.clone()).then(|| {
                 let claims = contending(&self.facts.rivals(cell[0].fact()));
                 let claims = claims.iter().map(|(is, at)| (is, Some(at)));
-                Cardinality::stands(claims, cell.iter().map(Written::from)).is_some()
-            };
+                Cardinality::stands(claims, writes).is_some()
+            });
             stands.extend(repeat_n(held, cell.len()));
         }
         for (instruction, stands) in instructions.into_iter().zip(stands) {
@@ -874,8 +875,9 @@ impl Frozen {
     }
 
     /// Apply one write of a batch, of whose writes to the cell `stands` tells
-    /// whether the line holds them all already.
-    fn write_one(&mut self, instruction: Instruction, stands: bool, delta: &mut Delta) {
+    /// whether the line holds them all already, where they are weighed
+    /// together.
+    fn write_one(&mut self, instruction: Instruction, stands: Option<bool>, delta: &mut Delta) {
         let lens = instruction.lens();
         match instruction {
             Instruction::Assert(fact, Cardinality::Many) => self.write(fact, delta),
@@ -886,7 +888,11 @@ impl Frozen {
                 let rivals = self.facts.rivals(&fact);
                 let claims = contending(&rivals);
                 let claims = claims.iter().map(|(is, at)| (is, Some(at)));
-                match Cardinality::settle_beside(claims, &fact.is, lens, stands) {
+                let settled = match stands {
+                    Some(stands) => Cardinality::settle_beside(claims, &fact.is, lens, stands),
+                    None => Cardinality::settle(claims, &fact.is, lens),
+                };
+                match settled {
                     // The cell reads as the value already, as an integer 4
                     // written over a held 4.3: nothing is written, as in the
                     // tree, and the row keeps its number.

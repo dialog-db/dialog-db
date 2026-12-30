@@ -407,8 +407,9 @@ impl Cardinality {
     /// ([`Settled::Renews`]). Any other write succeeds the newest claim of
     /// its kind, seen or not.
     ///
-    /// This is a write alone in its commit. One beside others of its cell is
-    /// settled with them ([`stands`](Self::stands)).
+    /// This is a write alone in its commit, or beside writes of its own kind
+    /// alone. One beside a write of another kind is settled with it
+    /// ([`stands`](Self::stands)).
     pub fn settle<'a, I>(claims: I, asserted: &'a Value, lens: Option<ValueDataType>) -> Settled
     where
         I: IntoIterator<Item = Contender<'a>> + Clone,
@@ -433,6 +434,8 @@ impl Cardinality {
     /// value written through no type, the newest claim is the one of theirs
     /// that wins among equals ([`Value::tiebreak`]). Saving the same values
     /// again is then no change, however often.
+    ///
+    /// This is asked of writes of several kinds ([`Written::several`]).
     pub fn stands<'a, I, W>(claims: I, writes: W) -> Option<Vec<usize>>
     where
         I: IntoIterator<Item = Contender<'a>>,
@@ -529,6 +532,19 @@ pub struct Written<'a> {
     pub cardinality: Option<Cardinality>,
     /// The number type it is written through, if any.
     pub lens: Option<ValueDataType>,
+}
+
+impl<'a> Written<'a> {
+    /// Whether `writes`, those one commit makes to a cell, are of several
+    /// kinds of value ([`Value::stratum`]), which stand beside each other: they
+    /// are weighed together ([`Cardinality::stands`]). Those of one kind
+    /// replace one another in the order they are written, so each is weighed
+    /// alone, over what those before it left.
+    pub fn several(writes: impl IntoIterator<Item = Self>) -> bool {
+        let mut kinds = writes.into_iter().map(|write| write.value.stratum());
+        let first = kinds.next();
+        kinds.any(|kind| Some(kind) != first)
+    }
 }
 
 impl<'a> From<&'a Change> for Written<'a> {
