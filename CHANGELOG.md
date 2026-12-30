@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### A fact about a keyword is accepted in a later document
 
-For [#2526](https://github.com/dialog-db/dialog-db/issues/2526).
+[#2528](https://github.com/dialog-db/dialog-db/pull/2528), for [#2526](https://github.com/dialog-db/dialog-db/issues/2526).
 
 `(assert (:home/list :todo/title "home"))` was refused, as if no concept
 declared `:todo/title`, unless the same document declared it. A fact about any
