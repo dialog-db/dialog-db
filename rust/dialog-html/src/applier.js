@@ -148,12 +148,16 @@ export function mount(root, fire) {
         // A binding that posts nothing only prevents or stops the event.
         if (!binding.posts) return;
         const { target } = event;
-        const fields = binding.reads.filter((each) => each.Control !== undefined)
-          .map((each) => element.elements && element.elements[each.Control])
-          .filter((control) => control && typed(control));
-        const texts = new Map([...new Set([target, element, ...fields])].filter(typed)
+        // The fields whose text the event sends. Of one that holds what the
+        // host said, nothing is the person's to keep.
+        const sends = binding.reads.map((each) => {
+          if (each.Target === "Value") return target;
+          if (each.Current === "Value") return element;
+          return each.Control !== undefined && element.elements && element.elements[each.Control];
+        }).filter((control) => control && typed(control));
+        for (const control of sends) mark(control, false);
+        const texts = new Map(sends.filter((control) => control.value !== says(control))
           .map((control) => [control, control.value]));
-        for (const control of texts.keys()) mark(control, false);
         const entry = { sent: held(element), target, had: held(target), stream, texts, late: new Set() };
         answering.set(element, [...(answering.get(element) || []), entry]);
         const answered = fire({
@@ -169,8 +173,8 @@ export function mount(root, fire) {
           // Told anew since, it is what the host says by now.
           if (!forget(element, entry)) return;
           const controls = [[target, entry.had], [element, entry.sent]];
+          const read = [...texts].map(([control, value]) => [control, { ...held(control), value }]);
           if (known === false) {
-            const read = [...texts].map(([control, value]) => [control, { ...held(control), value }]);
             refuse([...controls, ...read], true);
             return;
           }
@@ -185,7 +189,7 @@ export function mount(root, fire) {
           } else {
             // The answer came with another stream, which may have drawn what
             // the control holds and not known of the event.
-            refuse(controls);
+            refuse([...controls, ...read]);
           }
         };
         Promise.resolve(answered).then(done, () => done(false));
