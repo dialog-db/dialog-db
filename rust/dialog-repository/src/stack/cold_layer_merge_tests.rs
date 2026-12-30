@@ -27,6 +27,7 @@ use dialog_remote_fs::FsAddress;
 use dialog_storage::provider::FileSystem;
 use dialog_storage::provider::storage::VolatileSpace;
 use dialog_storage::resource::Resource as _;
+use futures_util::FutureExt as _;
 
 use super::merge_history_tests::notes;
 #[cfg(not(target_arch = "wasm32"))]
@@ -549,7 +550,8 @@ async fn it_fetches_nothing_more_where_one_side_holds_much_more() -> Result<()> 
 /// [`PushError::NonFastForward`] and leaves the remote at what the other
 /// published. The next sync lands, and neither write is lost. The push asks
 /// nobody where the remote stands, since the pull just did, so it is the
-/// remote that refuses it.
+/// remote that refuses it. Where the sync lands first, it is the other replica
+/// that is refused, and that syncs in turn.
 #[dialog_common::test]
 async fn it_loses_no_write_that_lands_upstream_during_a_sync() -> Result<()> {
     let (mut refused, mut landed) = (0, 0);
@@ -586,17 +588,34 @@ async fn it_loses_no_write_that_lands_upstream_during_a_sync() -> Result<()> {
 
         let env = Interposing::new(session.clone());
         let (racing, writer) = (upstream.clone(), operator.clone());
-        env.under(Under::NodeRead, at, move |_| {
-            Box::pin(async move {
-                write(&racing, noted(["racing".into()]), &writer)
-                    .await
-                    .expect("the other replica publishes");
-            })
-        });
+        let racing = async move {
+            let wrote = write(&racing, noted(["racing".into()]), &writer).await;
+            let Err(refused) = wrote else { return };
+            // The sync landed while this was on its way to the remote.
+            assert!(
+                matches!(
+                    refused.downcast_ref(),
+                    Some(PushError::NonFastForward { .. })
+                ),
+                "{refused:?}"
+            );
+            let stack = racing.stack().perform(&writer).await.expect("the layers");
+            stack
+                .sync(Download::MinimalRanges)
+                .perform(&writer)
+                .await
+                .expect("the other replica publishes");
+        }
+        .shared();
+        let under = racing.clone();
+        env.under(Under::NodeRead, at, move |_| Box::pin(under));
         let synced = stack.sync(Download::MinimalRanges).perform(&env).await;
         if !env.fired() {
             break;
         }
+        // The sync may give up the read this began under, a read ahead of a
+        // merge that has ended. The other replica's write goes on.
+        racing.await;
         match synced {
             Ok(()) => landed += 1,
             Err(SyncError::Push(PushError::NonFastForward { .. })) => {

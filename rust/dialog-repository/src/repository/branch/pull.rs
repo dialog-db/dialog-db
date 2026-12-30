@@ -3,7 +3,7 @@ use dialog_corpus::history::{
 };
 use std::collections::BTreeSet;
 use std::mem;
-use std::pin::Pin;
+use std::pin::{Pin, pin};
 use std::sync::{Arc, Mutex};
 use std::task::Poll;
 
@@ -24,7 +24,7 @@ use dialog_search_tree::{
     Cache, Change, ConditionalSendFuture, DialogSearchTreeError, Entry, Prefetch, TransientTree,
     Wanted, nodes,
 };
-use futures_util::future::{Either, join, join_all, ready, try_join, try_join_all};
+use futures_util::future::{Either, join, join_all, poll_fn, ready, try_join, try_join_all};
 use futures_util::{StreamExt as _, TryStreamExt as _, poll, stream};
 use tracing::warn;
 
@@ -1039,7 +1039,16 @@ async fn reconcile<'a, Env: ResolveEnv>(
         // What we wrote since the base lands in nodes of their tree that the
         // merges below read, whichever way they run, and which those are goes
         // by what we hold. So they are asked for while their context is waited
-        // for, and not after it.
+        // for, and not after it. Nothing waits for them but what reads them:
+        // where the context is here first, the merge goes on beside them.
+        let mut ahead = (doubts.is_none() && base.is_some()).then(|| {
+            Box::pin(landing(
+                base_tree.clone(),
+                local_index.clone(),
+                upstream_tree.clone(),
+                store,
+            ))
+        });
         let (
             upstream_known,
             Known {
@@ -1053,12 +1062,11 @@ async fn reconcile<'a, Env: ResolveEnv>(
                 Ok::<_, DialogCorpusError>((theirs, local_context().await?))
             });
             match poll!(known.as_mut()) {
-                Poll::Ready(known) => known,
-                Poll::Pending if doubts.is_none() && base.is_some() => {
-                    let landing = landing(&base_tree, &local_index, &upstream_tree, store);
-                    join(known, Box::pin(landing)).await.0
+                Poll::Ready(known) => {
+                    ahead = None;
+                    known
                 }
-                Poll::Pending => known.await,
+                Poll::Pending => beside(known, &mut ahead).await,
             }
         }?;
 
@@ -1639,7 +1647,8 @@ async fn reconcile<'a, Env: ResolveEnv>(
                     screened_data,
                     &tree_store,
                 ));
-                let (integrated, doubts) = join(integrated, asked).await;
+                let merging = join(integrated, asked);
+                let (integrated, doubts) = beside(merging, &mut ahead).await;
                 if let Some(doubts) = doubts? {
                     let merge = doubting(branch, upstream, upstream_revision, doubts, env);
                     return Box::pin(merge).await;
@@ -1763,7 +1772,7 @@ async fn reconcile<'a, Env: ResolveEnv>(
             branch.archive(),
             store,
         ));
-        let (integrated, doubts) = join(integrated, asked).await;
+        let (integrated, doubts) = beside(join(integrated, asked), &mut ahead).await;
         if let Some(doubts) = doubts? {
             let merge = doubting(branch, upstream, upstream_revision, doubts, env);
             return Box::pin(merge).await;
@@ -1919,6 +1928,26 @@ async fn both_observe(
     join(asked, beside).await.0
 }
 
+/// `main`, with `ahead` polled beside it until it is done. `main` does not
+/// wait for it, and what is left of it can go on beside what comes next.
+async fn beside<T>(
+    main: impl Future<Output = T>,
+    ahead: &mut Option<Pin<Box<impl Future<Output = ()>>>>,
+) -> T {
+    let mut main = pin!(main);
+    poll_fn(|context| {
+        let polled = main.as_mut().poll(context);
+        if polled.is_pending()
+            && let Some(reading) = ahead
+            && reading.as_mut().poll(context).is_ready()
+        {
+            *ahead = None;
+        }
+        polled
+    })
+    .await
+}
+
 /// Open the nodes of `theirs` that what `ours` changed since `base` lands in.
 ///
 /// A merge of the two reads them whichever way it runs: replaying ours onto
@@ -1930,7 +1959,7 @@ async fn both_observe(
 /// at, for a body that is held. It only goes ahead: what fails here is read
 /// again by the merge, which reports it, and trees that are not laid out
 /// alike are left to the merge, which aligns them first.
-async fn landing(base: &Index, ours: &Index, theirs: &Index, store: &dyn TreeEnv) {
+async fn landing(base: Index, ours: Index, theirs: Index, store: &dyn TreeEnv) {
     let held = Local(store);
     let held: &dyn TreeEnv = &held;
     let laid_out = |tree: Index, store| async move {
@@ -1945,7 +1974,7 @@ async fn landing(base: &Index, ours: &Index, theirs: &Index, store: &dyn TreeEnv
     }
     let (history, data) = (merge::history_scope(), merge::data_scope());
     let changed = |scope| {
-        base.differentiate_within_with(ours, scope, &held, &held, Prefetch::Lazy)
+        base.differentiate_within_with(&ours, scope, &held, &held, Prefetch::Lazy)
             .take(LANDING)
     };
     let tree = theirs.edit();

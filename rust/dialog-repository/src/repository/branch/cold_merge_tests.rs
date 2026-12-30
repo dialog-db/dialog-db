@@ -105,10 +105,12 @@ fn text(of: &str, is: &str) -> Result<Instruction> {
 
 /// Merge what a cold replica wrote with what upstream did, over `size`
 /// facts both hold, and answer how many blocks the merge fetched and in
-/// how many round trips.
+/// how many round trips. The replica's key is `reader`'s, or a new one: how
+/// deep the trees split, and so what a merge waits for, goes by it.
 async fn merge_over<S: PeerSpace>(
     size: usize,
     write: Write,
+    reader: Option<&Seed>,
     (session, peer): (Peer<S, Session>, Peer<S>),
 ) -> Result<(usize, usize)> {
     let seed = Seed::new(1313);
@@ -159,11 +161,19 @@ async fn merge_over<S: PeerSpace>(
         )
         .perform(&session)
         .await?;
-    let replica = peer
-        .space(unique_name("replica"))
-        .open()
-        .perform(&session)
-        .await?;
+    let replica = match reader {
+        Some(reader) => {
+            let name = reader.name("replica");
+            let signer = reader.signer("replica").await?;
+            let created = peer.space(name.clone()).create().with_credential(signer);
+            created.perform(&session).await?;
+            peer.space(name).open().perform(&session).await?
+        }
+        None => {
+            let name = unique_name("replica");
+            peer.space(name).open().perform(&session).await?
+        }
+    };
     let origin = connect("origin", address, repository.did(), &session).await?;
     let branch = replica.branch("main").open().perform(&session).await?;
     let tracked = origin.branch("main").open().perform(&session).await?;
@@ -234,7 +244,7 @@ where
     for write in Write::ALL {
         let (blocks, trips) = write.allows();
         for size in SIZES {
-            let took = merge_over(size, write, peers().await?).await?;
+            let took = merge_over(size, write, None, peers().await?).await?;
             if took.0 == 0 || took.0 > blocks || took.1 > trips {
                 excess.push(format!(
                     "{write:?} over {size} facts took {} blocks in {} round trips, \
@@ -262,4 +272,18 @@ async fn it_merges_by_few_blocks_and_round_trips_on_a_volatile_replica() -> Resu
 async fn it_merges_by_few_blocks_and_round_trips_on_a_filesystem_replica() -> Result<()> {
     let root = tempfile::tempdir()?;
     assert_merges_take_little(|| filesystem_session_with_peer(root.path())).await
+}
+
+/// A merge begins once it holds the upstream's context, and does not wait for
+/// the leaves that are asked for beside it. The keys are of replicas where
+/// those come later than the context: waiting for them took a fourth trip.
+#[dialog_common::test]
+async fn it_begins_a_merge_before_all_that_is_asked_ahead_is_here() -> Result<()> {
+    for reader in [20_000, 20_008, 20_011, 20_012] {
+        let reader = Seed::new(reader);
+        let peers = reader.session_with_peer().await;
+        let took = merge_over(2_000, Write::Deleted, Some(&reader), peers).await?;
+        assert_eq!(took, (10, 3), "blocks and round trips");
+    }
+    Ok(())
 }
