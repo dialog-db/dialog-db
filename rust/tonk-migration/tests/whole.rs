@@ -1790,6 +1790,88 @@ async fn it_opens_on_the_page_that_was_chosen_on_another_device() -> Result<()> 
     Ok(())
 }
 
+/// A path opens the page that a person gave it last, and that one alone, where
+/// another device moved the space meanwhile.
+#[tokio::test]
+async fn it_opens_a_path_on_the_page_that_was_chosen_on_another_device() -> Result<()> {
+    let mut more = LIBRARY.to_vec();
+    more.resize(14, "(concept :app/more :the app.example/more :as text)");
+    let mut rows = field(STRAY, "xyz.late.plant/name");
+    for (page, name) in [("space:old", "id:zoo/old"), ("space:other", "id:zoo/other")] {
+        rows.extend([
+            ("db.meta/concept", page, entity(page)),
+            ("db.concept.with/name", page, entity(STRAY)),
+            ("db.name/referent", name, entity(page)),
+        ]);
+    }
+    let route = |page| ("xyz.tonk.route/concept", "id:route/mine", entity(page));
+    rows.extend([
+        (
+            "xyz.tonk.route/path",
+            "id:route/mine",
+            Value::String("/mine".into()),
+        ),
+        route("space:old"),
+    ]);
+    for (both, other) in [(false, false), (true, false), (true, true)] {
+        let garden = Garden::open().await?;
+        let first = garden.device("first").await?;
+        let main = garden.branch("main").await?;
+        brings(&garden, &main, &rows).await?;
+        garden.pull(&first, &main).await?;
+        let far = garden.branch("far").await?;
+        let mut transaction = far.transaction();
+        for (at, (the, of, is)) in [route("space:old"), route("space:other")]
+            .into_iter()
+            .enumerate()
+        {
+            let said = Said(Fact {
+                the: the.parse()?,
+                of: of.parse()?,
+                is,
+            });
+            transaction = match at {
+                0 => transaction.retract(said),
+                _ => transaction.assert(said),
+            };
+        }
+        let batch = transaction.commit().perform(&garden.session).await?;
+        batch.publish().perform(&garden.session).await?;
+        far.refresh(&garden.session).await?;
+        garden.pull(&main, &far).await?;
+
+        garden.migrate(&first, &more).await?.context("a report")?;
+        if both {
+            garden.migrate(&main, LIBRARY).await?.context("a report")?;
+        }
+        let (one, two) = match other {
+            true => (&main, &first),
+            false => (&first, &main),
+        };
+        garden.pull(one, two).await?;
+        garden.migrate(one, LIBRARY).await?;
+        garden.pull(two, one).await?;
+        garden.migrate(two, LIBRARY).await?;
+        garden.pull(one, two).await?;
+        for device in [&first, &main] {
+            let read = garden.read(device, "xyz.tonk.route/concept", "id:route/mine");
+            let read = format!("{:?}", read.await?);
+            assert!(read.contains("zoo/other:"), "{both} {other} {read}");
+            let paths = garden.facts(device, "router.dialog/path").await?;
+            let zoo = paths
+                .iter()
+                .filter(|path| path.contains("/old:") || path.contains("/other:"));
+            let zoo: Vec<_> = zoo.collect();
+            assert!(
+                zoo.len() == 1 && zoo[0].contains("/other:"),
+                "{both} {other} {zoo:?}"
+            );
+            assert!(!needed(device, &garden.session).await?, "{both} {other}");
+        }
+    }
+    Ok(())
+}
+
 /// The page a space opens on names its concept as it is called now, once, and
 /// whenever another device says it again. A fact that names a concept which is
 /// kept says what it did (#2573).

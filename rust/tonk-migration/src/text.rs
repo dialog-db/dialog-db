@@ -21,6 +21,9 @@ use crate::store::{READS, ReadError};
 /// The relation of a block's text.
 pub(crate) const SOURCE: &str = "xyz.tonk.notebook.block/source";
 
+/// The relation of a route's page.
+pub(crate) const ROUTED: &str = "xyz.tonk.route/concept";
+
 /// Where a value stands: its relation and its entity.
 pub(crate) type Place = (String, Entity);
 
@@ -52,7 +55,7 @@ fn sum(is: &Value) -> String {
 }
 
 /// What a person wrote last in each block of `branch`, in `places`, for the
-/// page the space opens on, and wherever a run wrote a value and has `said` so.
+/// page the space opens on and that of each route, and wherever a run wrote a value and has `said` so.
 pub(crate) async fn latest<E: Reader>(
     branch: &Branch,
     said: impl Iterator<Item = (&Entity, &str)>,
@@ -76,9 +79,14 @@ pub(crate) async fn latest<E: Reader>(
             *held = age.max(*held);
         }
     }
-    // The blocks are read in one scan.
-    let mut reads = vec![Selector::new().the(SOURCE.parse()?)];
-    for (the, of) in places.into_iter().filter(|(the, _)| the != SOURCE) {
+    // The blocks are read in one scan, and the routes.
+    const WHOLE: [&str; 2] = [SOURCE, ROUTED];
+    let mut reads = Vec::new();
+    for the in WHOLE {
+        reads.push(Selector::new().the(the.parse()?));
+    }
+    let single = |(the, _): &Place| !WHOLE.contains(&the.as_str());
+    for (the, of) in places.into_iter().filter(single) {
         reads.push(Selector::new().the(the.parse()?).of(of));
     }
     let read = async |facts| -> Result<Vec<_>, ReadError> {

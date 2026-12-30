@@ -18,7 +18,8 @@ use crate::names::{HOME, hashed};
 use crate::route;
 use crate::seed::{self, is_document};
 use crate::store::{
-    ReadError, defines, defining, deriving, facts, library_runs, naming, opens, space, valued,
+    ReadError, defines, defining, deriving, facts, library_runs, names_the_one, naming, opens,
+    space, valued,
 };
 use crate::text::{self, Latest, Place, aged, latest, place};
 use crate::{
@@ -186,7 +187,7 @@ pub async fn standing<E: MigrateEnv + Reader>(
         if !all.all(|outcome| {
             matches!(outcome.of, Origin::Cell(_))
                 || routed(&held, &outcome.of)
-                || settled(outcome, &marks)
+                || settled(outcome, &marks) && outdated(outcome, &marks).is_empty()
         }) {
             return Ok(Standing::Late);
         }
@@ -274,9 +275,42 @@ fn settled(outcome: &Outcome, marks: &BTreeSet<Mark>) -> bool {
     }
 }
 
+/// Which path of a page it is.
+fn opened(page: &Entity, path: &Value) -> String {
+    let mut sum = Sha256::new();
+    sum.update(page.to_string());
+    sum.update(path.to_bytes());
+    sum.finalize()[..16]
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+/// The marks of what else than `outcome` the route it is of became, by the run
+/// of a device that had not seen that a person changed it. Of one that was
+/// converted once there is none, whatever its page is called by now.
+fn outdated<'a>(outcome: &Outcome, marks: &'a BTreeSet<Mark>) -> Vec<&'a Mark> {
+    let (Origin::Route(_), Ok(converted)) = (&outcome.of, &outcome.result) else {
+        return Vec::new();
+    };
+    let Some(now) = Mark::converted(&outcome.of, &converted.text) else {
+        return Vec::new();
+    };
+    if !marks.contains(&now) {
+        return Vec::new();
+    }
+    let others = marks
+        .iter()
+        .filter(|mark| mark.of == now.of && mark.says == now.says && mark.said != now.said);
+    others.collect()
+}
+
 /// The mark of the text that an earlier run made of `of`.
 fn before(of: &Origin, marks: &BTreeSet<Mark>) -> Option<Mark> {
-    let now = Mark::converted(of, "")?;
+    if matches!(of, Origin::Cell(_)) {
+        return None;
+    }
+    let now = Mark::on(of, Says::Converted, str::to_string)?;
     let part = |said: &str| said.rsplit_once(": ").map(|(part, _)| part.to_string());
     let mut marks = marks.iter();
     let held = marks.find(|mark| {
@@ -418,6 +452,12 @@ pub async fn migrate<E: MigrateEnv + Reader>(
         {
             let source = source.clone();
             held.cells.insert(of.to_string(), Cell { source });
+        }
+        if let Some(route) = held.routes.get_mut(of.as_str())
+            && let Value::Entity(page) = &theirs.is
+            && the == text::ROUTED
+        {
+            route.page = page.to_string();
         }
     }
     // What each concept is called, with the relations of its fields.
@@ -783,10 +823,39 @@ async fn attempt<E: MigrateEnv + Reader>(
                 });
             }
             transaction = transaction.retract(Naming(was.clone()));
-            if let Some(latest) = latest.get(&place(was)).filter(|_| opens(was)) {
+            if let Some(latest) = latest.get(&place(was)).filter(|_| names_the_one(was)) {
                 said.insert(Mark::age(now, latest.age));
             }
             transaction = transaction.assert(Naming(now.clone()));
+        }
+    }
+    // A path leads to the page that was chosen last, and to no other.
+    let known: BTreeSet<Mark> = marks.union(&said).cloned().collect();
+    let routes = outcomes.iter().filter(|outcome| !routed(held, &outcome.of));
+    let routes: Vec<&Outcome> = routes.collect();
+    let outdated = routes.iter().flat_map(|of| outdated(of, &known));
+    let outdated: Vec<&Mark> = outdated.collect();
+    // Another route may lead there still.
+    let leads = routes.iter().filter_map(|of| {
+        let converted = of.result.as_ref().ok()?;
+        Mark::converted(&of.of, &converted.text).map(|mark| mark.said)
+    });
+    let leads: BTreeSet<String> = leads.collect();
+    if !outdated.is_empty() {
+        let paths = facts(branch, route::DOMAIN, env).await;
+        for Fact { the, of, is } in paths.map_err(MigrationError::Read)? {
+            let path = opened(&of, &is);
+            if the == relation(route::DOMAIN, route::PATH)
+                && !leads.contains(&path)
+                && outdated.iter().any(|mark| mark.said == path)
+            {
+                let page = of;
+                transaction = transaction.retract(PagePath { page, path: is });
+            }
+        }
+        for mark in outdated {
+            transaction = transaction.retract(mark.clone());
+            said.remove(mark);
         }
     }
     // What the space holds values of and nothing declares: a part of tonk's
@@ -1028,6 +1097,14 @@ impl Mark {
         if matches!(of, Origin::Cell(_)) {
             return None;
         }
+        // Of a route, what it says is the sum of the fact that it became.
+        if let Origin::Route(address) = of {
+            let (page, path) = route::fact(text)?;
+            let said = opened(&page, &path);
+            let of = address.parse().ok()?;
+            let says = Says::Converted;
+            return Some(Self { of, says, said });
+        }
         let sum = Sha256::digest(text.as_bytes());
         let sum: String = sum[..16].iter().map(|byte| format!("{byte:02x}")).collect();
         Self::on(of, Says::Converted, |part| format!("{part}{sum}"))
@@ -1081,8 +1158,8 @@ struct Naming(Fact);
 
 impl Statement for Naming {
     fn assert(self, update: &mut impl Update) {
-        // A space opens on one page.
-        let held = match opens(&self.0) {
+        // A space opens on one page, and so does a path.
+        let held = match names_the_one(&self.0) {
             true => Cardinality::One,
             false => Cardinality::Many,
         };
