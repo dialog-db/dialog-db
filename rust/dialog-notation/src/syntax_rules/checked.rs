@@ -552,7 +552,18 @@ async fn check_by_form<E: Reader>(
     facts.retain(|(at, _)| !refused.contains(at));
     let mut before = std::mem::take(&mut parsed.diagnostics);
     let Parsed { trees, written, .. } = parsed;
-    let (forms, by) = (expanded.forms, expanded.by);
+    // Keep the expansion paired with its source index when a tag
+    // refusal has already ruled out that form.
+    let by = expanded.by;
+    let (others, forms) = if gone.is_empty() {
+        (others, expanded.forms)
+    } else {
+        others
+            .into_iter()
+            .zip(expanded.forms)
+            .filter(|(at, _)| !gone.contains(at))
+            .unzip()
+    };
     let mut checked = compiled(
         analyzer,
         &trees,
@@ -1365,6 +1376,37 @@ fn compiled(
                 diagnostic.span = None;
             }
             diagnostic.path[0] = Segment::Item(*from);
+            // The compiler sees only a call, sometimes in a value handed
+            // through another macro. Recover the tag at its original place
+            // only for the refusal of that exact call.
+            if let Some(error @ Error::Refused(_)) = &diagnostic.refusal {
+                let root = &trees[*from];
+                for (path, note) in written.notes.range(vec![Segment::Item(*from)]..) {
+                    if path.first() != diagnostic.path.first() {
+                        break;
+                    }
+                    let Some(tag) = note.spelling.as_deref().and_then(|s| s.strip_prefix('#'))
+                    else {
+                        continue;
+                    };
+                    if let Some(call) = phase::node_at(root, &path[1..])
+                        && call.applies() == Some(tag)
+                        && *error == crate::primitive::not_a_term(call)
+                    {
+                        let why = if rules.takes(tag) {
+                            format!("no syntax rule matches the tag `#{tag}` with these arguments")
+                        } else {
+                            format!("no syntax rule defines the tag `#{tag}`")
+                        };
+                        *diagnostic = Diagnostic::refused(
+                            Some(root.clone()),
+                            path.clone(),
+                            Error::Refused(why),
+                        );
+                        break;
+                    }
+                }
+            }
         }
     }
     // Several forms may be made of one, and what is said alike of two is

@@ -3283,7 +3283,7 @@ async fn a_tag_uses_the_synced_rule_and_loses_it_on_uninstall() -> Result<()> {
     let claim = "(concept :grocery/price :the demo.grocery/price :as natural)";
     let text = format!("{claim} (assert (item:milk :grocery/price #shop/price 7))");
     let alone = check(&user, StoredRules::None, &text, &reader).await?;
-    assert!(alone.refusals().next().is_some());
+    assert!(alone.refusals().any(|d| d.message.contains("#shop/price")));
     run(&mut user, &branch, &text, &reader).await?;
     assert_eq!(held(&branch, "demo.grocery/price", &reader).await?.len(), 1);
     run(
@@ -3308,5 +3308,58 @@ async fn a_tag_uses_the_synced_rule_and_loses_it_on_uninstall() -> Result<()> {
         "{:?}",
         unknown.diagnostics()
     );
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn one_tag_rule_takes_fixed_and_variable_paths() -> Result<()> {
+    let origin = Origin::new().await?;
+    let mut user = Analyzer::new()?;
+    let rules = r#"(concept :grocery/path :the demo.grocery/path :as any)
+        (rule (deduce (?form :syntax-expansion* `'[... ?parts]))
+          (?form :syntax-form `(shop/path ... ?parts)))"#;
+    run(&mut user, &origin.branch, rules, &origin.writer).await?;
+    let facts = r#"
+        (assert (page:list :grocery/path #shop/path "/items"))
+        (assert (page:edit :grocery/path #shop/path "/items/"(entity ?item)"/edit"))
+        (assert (expected:list :grocery/path '["/items"]))
+        (assert (expected:edit :grocery/path '["/items/" (entity ?item) "/edit"]))"#;
+    run(&mut user, &origin.branch, facts, &origin.writer).await?;
+    let rows = held(&origin.branch, "demo.grocery/path", &origin.writer).await?;
+    assert_eq!(rows.len(), 4, "{rows:?}");
+    for suffix in ["list", "edit"] {
+        let value = |prefix: &str| {
+            rows.iter()
+                .find_map(|row| row.strip_prefix(&format!("{prefix}:{suffix} ")))
+        };
+        assert!(value("expected").is_some());
+        assert_eq!(value("page"), value("expected"));
+    }
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn a_refused_tag_is_named_once_beside_a_working_rule() -> Result<()> {
+    let (env, _) = test_session_with_peer().await;
+    let analyzer = Analyzer::new()?;
+    for (bad, tag) in [
+        ("#shop/missing 1", "#shop/missing"),
+        ("#shop/price 1", "#shop/price"),
+        ("(shop/pass #shop/missing 1)", "#shop/missing"),
+    ] {
+        let text = format!(
+            "(concept :grocery/price :the demo.grocery/price :as natural)
+          (rule (deduce (?f :syntax-expansion* 7)) (?f :syntax-form `(shop/price 7)))
+          (rule (deduce (?f :syntax-expansion* ?x)) (?f :syntax-form `(shop/pass ?x)))
+          (assert (item:good :grocery/price #shop/price 7))
+          (assert (item:bad :grocery/price {bad}))"
+        );
+        let checked = check_forms(&analyzer, StoredRules::None, &text, &env).await?;
+        let errors = checked.refusals().collect::<Vec<_>>();
+        assert!(
+            matches!(errors.as_slice(), [error] if error.message.contains(tag)),
+            "{bad}: {errors:?}"
+        );
+    }
     Ok(())
 }
