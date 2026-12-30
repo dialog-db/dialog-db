@@ -50,7 +50,7 @@ pub enum RuleError {
     /// no rule here as it stands: it does not decode, or it decodes to a
     /// rule whose identity is not the entity it is stored under (a rule
     /// of format 4 or 5, whose identity moved when this release began
-    /// hashing a rule's writes). `Branch::upgrade_rules` rewrites it,
+    /// hashing a rule's writes). `Branch::migrate` rewrites it,
     /// but one it leaves as it is, which its author has to write again:
     /// `dialog.rule/error` says which, and why.
     Older {
@@ -655,16 +655,16 @@ impl RuleError {
     }
 
     /// This, of a body of an earlier release, as `dialog.rule/error` says it:
-    /// with what `Branch::upgrade_rules` does with the body, which it leaves
+    /// with what `Branch::migrate` does with the body, which it leaves
     /// for the reason `left`. Any other reads as it is displayed.
     pub(crate) fn advised(&self, left: Option<&str>) -> String {
         match (self, left) {
             (RuleError::Older { format }, None) => format!(
-                "{}: the body is in format {format}, which `upgrade_rules` rewrites to {FORMAT}",
+                "{}: the body is in format {format}, which `migrate` rewrites to {FORMAT}",
                 self.code()
             ),
             (RuleError::Older { format }, Some(why)) => format!(
-                "{}: the body is in format {format}, and `upgrade_rules` leaves it as it is \
+                "{}: the body is in format {format}, and `migrate` leaves it as it is \
                  ({why}): uninstall the rule and write it again",
                 self.code()
             ),
@@ -683,7 +683,7 @@ impl Display for RuleError {
             RuleError::Older { format } => write!(
                 f,
                 "the body is in format {format}, of an earlier release, and `dialog.rule/error` \
-                 says what `upgrade_rules` does with it"
+                 says what `migrate` does with it"
             ),
             RuleError::Newer { format } => write!(
                 f,
@@ -947,7 +947,7 @@ pub(crate) fn judge(entity: &Entity, bytes: &[u8]) -> Result<Hydrated, RuleError
         // A body in an earlier format that decodes but is not stored
         // under its identity is, on a replica the previous release
         // wrote, a rule whose identity moved when this release began
-        // hashing its writes: `upgrade_rules` reinstalls it under its
+        // hashing its writes: `migrate` reinstalls it under its
         // identity. Only a body in the current format, whose identity is
         // the one this release gives it, is forged.
         (Ok(_), _) | (_, Ok(_)) => match format.filter(|format| *format < FORMAT) {
@@ -1539,8 +1539,7 @@ pub(crate) fn set_aside_cell(
         None => crate::MEMORY.to_string(),
     };
     if let (Some(layer), Some(held)) = (layer, held)
-        && !held.layers.contains(layer)
-        && !(held.creates && (is_session(layer) || is_channel(layer)))
+        && !held.lands(layer)
     {
         let holder = if held.creates {
             "this stack"
@@ -1606,6 +1605,13 @@ pub(crate) struct Held<'a> {
     /// The durable layers of `layers`. What a rule asserts into one is
     /// noted ([`Derived`]), since the commit may turn out to withdraw it.
     pub(crate) durable: &'a [Entity],
+}
+
+impl Held<'_> {
+    /// Whether a write named for `layer` lands in one, or creates it.
+    pub(crate) fn lands(&self, layer: &Entity) -> bool {
+        self.layers.contains(layer) || self.creates && (is_session(layer) || is_channel(layer))
+    }
 }
 
 /// An assertion a rule derived into a durable layer.
@@ -1871,7 +1877,7 @@ mod tests {
     /// A body the previous release wrote (format 4, or 5 holding a
     /// pattern) that decodes, stored under an entity that is not its
     /// identity on this release, is older, not forged: on a replica that
-    /// release wrote, that is every rule until `upgrade_rules` reinstalls
+    /// release wrote, that is every rule until `migrate` reinstalls
     /// it. The same body under its identity is the rule, and a body in
     /// the current format under another entity is forged.
     #[dialog_common::test]

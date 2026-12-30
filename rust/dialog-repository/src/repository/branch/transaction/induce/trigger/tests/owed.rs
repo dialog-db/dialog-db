@@ -46,6 +46,8 @@ struct Cells<P> {
     /// Where the next write of tree nodes is to fail: what the next write of
     /// `owed` says once it is made, and what those nodes wait for.
     cut: Arc<Mutex<Option<Cut>>>,
+    /// Holds a save at each step it waits for, where a test asks it to.
+    steps: Steps,
 }
 
 /// See [`Cells::cut`].
@@ -58,6 +60,7 @@ impl<P> Cells<P> {
             log: Arc::default(),
             armed: Arc::default(),
             cut: Arc::default(),
+            steps: Steps::default(),
         }
     }
 
@@ -105,6 +108,9 @@ where
 {
     fn execute(&self, input: C::Input) -> Resume<'_, C::Output> {
         let of = &input as &dyn Any;
+        if self.steps.on() {
+            return self.steps.through(&self.inner, input);
+        }
         let read = of.downcast_ref::<Capability<Resolve>>();
         let write = of.downcast_ref::<Capability<Publish>>();
         if of.is::<nodes::Write<CorpusNode>>()
@@ -170,7 +176,10 @@ mod damaged;
 mod once;
 mod past;
 mod saved;
+mod steps;
 mod waits;
+
+use steps::Steps;
 
 fn note(of: &str) -> Result<Changes> {
     write(PRIMARY, "doc/body", of, "b")
@@ -246,24 +255,22 @@ async fn written<S: PeerSpace>(
 
 const NONE: [String; 0] = [];
 
-/// The first commit of a branch writes the cell, with where the rules of an
-/// earlier release stopped, and no later one that wakes no rule and owes
-/// nothing does. An environment reads it once for a branch, at the first commit:
+/// No commit that wakes no rule and owes nothing writes the cell, the first of
+/// a branch among them. An environment reads it once for a branch, at the first commit:
 /// a handle opened again knows what the one before it knew.
 async fn nothing<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> Result<()> {
     let repo = test_repo(&operator, &peer).await;
     let minted = minted(&repo, &operator, done(&["doc:1"])?).await?;
     let cells = Cells::new(operator.clone());
     let fresh = repo.branch("fresh").open().perform(&cells).await?;
-    for wrote in [1, 0, 0] {
-        stacked!(fresh, &cells, note(&format!("doc:3{wrote}"))?);
+    for at in 0..3 {
+        stacked!(fresh, &cells, note(&format!("doc:3{at}"))?);
         let mut log = cells.marks();
         log.retain(|entry| entry == "write owed");
-        assert_eq!(log.len(), wrote, "the first commit alone writes the cell");
+        assert_eq!(log, NONE, "{at}: nothing is owed");
     }
     listening(&repo, &operator, "main", &["doc:1"]).await?;
     let stands = written(&repo, &operator, "main").await?;
-    assert!(stands.is_some());
     let again = repo.branch("main").open().perform(&cells).await?;
     cells.marks();
     stacked!(again, &cells, note("doc:6")?);
@@ -1071,13 +1078,16 @@ async fn fired_also<S: PeerSpace>(
     Ok(rows.iter().map(|row| row.entity().to_string()).collect())
 }
 
-/// What a layer receives before `Branch::upgrade_rules` moves the rule that
-/// reads it fires the moved rule, once, whatever commits were made between:
-/// none, one on the branch alone, one through a stack, or both, and whether
-/// the layer reads then or only later. What the layer held when the earlier
-/// release stopped does not. A rule that ran all along fires once for it too.
+/// What a layer receives before `Branch::migrate` moves the rule that
+/// reads it fires the moved rule, once, whether a commit was made on the
+/// branch alone between or none was, and whether the layer reads then or only
+/// later. What the layer held when the earlier release stopped does not. A rule
+/// that ran all along fires once for it too. No commit through a stack is made
+/// between: one runs the rules over the layer, and before the migration of a
+/// branch an earlier release wrote it is refused
+/// (`migrate_once_tests`).
 async fn upgraded<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> Result<()> {
-    let betweens = [&[][..], &["alone"], &["stack"], &["alone", "stack"]];
+    let betweens = [&[][..], &["alone"]];
     for (between, away) in betweens
         .into_iter()
         .flat_map(|it| [(it, false), (it, true)])
@@ -1110,15 +1120,12 @@ async fn upgraded<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> Re
             failing.fault(Blake3Hash::from(*received.tree.hash()), Fault::Away);
         }
         let mut ran = Vec::new();
-        for (at, how) in between.iter().enumerate() {
+        for at in 0..between.len() {
             let changes = note(&format!("doc:6{at}"))?;
-            match *how {
-                "stack" => stacked!(branch, &failing, changes),
-                _ => alone!(branch, &failing, changes),
-            }
+            alone!(branch, &failing, changes);
             ran.extend(fired_also(&branch, &operator).await?);
         }
-        let moved = branch.upgrade_rules().perform(&failing).await?;
+        let moved = branch.migrate().perform(&failing).await?.rules;
         assert_eq!(moved.reinstalled.len(), 1, "{name}: {moved:?}");
         stacked!(branch, &failing, note("doc:7")?);
         if away {

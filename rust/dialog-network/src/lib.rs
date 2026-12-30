@@ -19,7 +19,7 @@
 //! `dialog-capability`.
 
 mod hydrate;
-pub use hydrate::{Hydrate, HydrationLane, HydrationRequest, HydrationScheduler};
+pub use hydrate::{Hydrate, Hydration, HydrationLane, HydrationRequest, HydrationScheduler};
 
 mod routes;
 pub use routes::{Loan, Route, Routes, Routing, Served};

@@ -23,7 +23,7 @@
 //! still read and mean what they meant: such a rule is a set of writes
 //! of one entity, one write per field of the concept. Its identity is
 //! that of the set of writes, which is not the entity the earlier
-//! release stored it under, so it is inert until `Branch::upgrade_rules`
+//! release stored it under, so it is inert until `Branch::migrate`
 //! reinstalls it, in format 6, under its identity. The rest of this
 //! documentation tells formats 0 to 5 apart.
 //!
@@ -47,7 +47,7 @@
 //! read, in every format, as the type it was. No format number tells the
 //! two apart, and none needs to: the spelling is part of the rule's
 //! identity, so a body holding bits is under an entity that is not its
-//! identity now, and is inert until `Branch::upgrade_rules` reinstalls
+//! identity now, and is inert until `Branch::migrate` reinstalls
 //! it; and the release before refuses the named spelling as a type it
 //! does not know, so a body this release writes is inert there, as a
 //! body in a later format would be.
@@ -58,7 +58,7 @@
 //! refuses by name (see
 //! [`AttributeDescriptor`](crate::attribute::AttributeDescriptor)), so a
 //! format 3 body spelling one decodes to an error and the rule is inert
-//! until `Branch::upgrade_rules` rewrites it. A format 3 body spelling no
+//! until `Branch::migrate` rewrites it. A format 3 body spelling no
 //! pick decodes as it was written.
 //!
 //! Format 3 wrote the rule's canonical spelling, as formats 4 and 5 do
@@ -75,7 +75,7 @@
 //! 0 (the bare descriptor the release before formats wrote) wrote
 //! constants bare, and a bare constant reads as the first type its
 //! payload fits. All three are still read, as format 3 is, and
-//! `Branch::upgrade_rules` rewrites them in format 4. A body in a later
+//! `Branch::migrate` rewrites them in format 4. A body in a later
 //! format than this release reads is refused by name rather than read
 //! as something it is not.
 //!
@@ -205,7 +205,7 @@ pub fn format_of(bytes: &[u8]) -> Option<u64> {
 /// so. Read by its words such a body is another rule, one that takes lists,
 /// and nothing in it says which build wrote it. So one stored under an
 /// entity that is not its identity is not to be installed as the rule it
-/// now reads as (see `Branch::upgrade_rules`). No release wrote the word in
+/// now reads as (see `Branch::migrate`). No release wrote the word in
 /// any of the three places.
 pub fn says_list(bytes: &[u8]) -> bool {
     fn said(value: &Ipld) -> bool {

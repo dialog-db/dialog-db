@@ -36,12 +36,16 @@
 //!   markup, one with none (`null`) left out, and each of its `events`
 //!   attached as below.
 //! - **`Set { id, node }`**: give the node `id` new content: a text its
-//!   text; an element each of its attributes, set where it has a value
-//!   and removed where it has none, and its events, the listeners it had
-//!   taken off first. It lists the attribute names its `Create` did;
-//!   touch no other, since one not listed was set by the element or the
-//!   page and is theirs. Its tag never changes, and its children are not
-//!   touched.
+//!   text; an element its attributes, each set where it has a value and
+//!   removed where it has none, and its events, the listeners it had
+//!   taken off first. It lists the attribute names its `Create` did, also
+//!   those that did not change: one whose value is what the `Create` or
+//!   the `Set` before said is not written, since a script of the page may
+//!   have changed it, and that stays until the host says another value.
+//!   Only a control's `value`, `checked` and `selected` are written each
+//!   time. Touch no attribute that is not listed: it was set by the
+//!   element or the page and is theirs. Its tag never changes, and its
+//!   children are not touched.
 //! - Of a form control that is not focused, nor in a focused one: the
 //!   `value` property of an input, a text area or a select is set to its
 //!   `value`, an input's `checked` property to whether `checked` has a
@@ -52,10 +56,14 @@
 //!   these properties focused or not, while the control still holds what
 //!   it held when the event fired: a host answers an event that changed
 //!   nothing the element shows with a `Set` of it as the data draws it,
-//!   so what was typed or ticked is put back, and what was typed after
-//!   the event stays. The event is forgotten once its answer was applied,
-//!   whether or not it set the element (the promise the page's `fire`
-//!   gives back settles), so no later `Set` is taken for its answer.
+//!   so what was ticked is put back, and what was typed after the event
+//!   stays. A `Set` of text that an event sent waits until the event is
+//!   answered. A refused text stays in its field, marked `data-unsaved`,
+//!   whatever the data says by then, until it is sent again; so does each
+//!   text field of a form that a refused event of the form read. The
+//!   event is forgotten once its answer was applied, whether or not it
+//!   set the element (the promise the page's `fire` gives back settles),
+//!   so no later `Set` is taken for its answer.
 //! - **`Place { id, parent, before }`**: put the node `id` under
 //!   `parent`, or under the mount root where it is `None`, before the
 //!   node `before`, or last where it is `None`. A node already placed is

@@ -19,7 +19,10 @@
 //! re-run the transaction against the fresh head, minting fresh
 //! versions; nothing staged is ever rewritten.
 
-use super::induce::{Induction, Reads, Writes, induce, read_triggers};
+use super::induce::{
+    Firing, Induction, Reads, Replacing, RuleEnv, Run, Writes, arrivals, awaits_migration, induce,
+    read_triggers, unmigrated,
+};
 use super::retractions::{Asked, Retractions};
 use super::succession;
 use super::withdraw;
@@ -39,9 +42,10 @@ use crate::placement::{
 use crate::report::Entry;
 use crate::repository::archive::erased;
 use crate::repository::branch::asset::store_assets;
+use crate::repository::branch::attributes::Declarations;
 use crate::repository::branch::commit::{Amended, Mint, Minted, Outcome};
 use crate::repository::branch::induction::{
-    Alone, Asleep, Before, CellBeside, Inherited, NameHead, Outstanding, OwedCell,
+    Alone, Asleep, Before, CellBeside, NameHead, Outstanding, OwedCell,
 };
 use crate::repository::branch::resolve_readable;
 use crate::repository::branch::session::{Composite, Erased, QueryEnv, leaves, shared_metadata};
@@ -72,7 +76,10 @@ use dialog_capability::history::Origin;
 use dialog_capability::{Capability, Did, Fork, Provider};
 use dialog_common::time::{Duration, sleep};
 use dialog_common::{ConditionalSync, Holds};
-use dialog_corpus::history::{CausalityCache, Context, ContextCache, RevisionRecord, Version};
+use dialog_corpus::Instruction;
+use dialog_corpus::history::{
+    CausalityCache, Context, ContextCache, RecordCache, RevisionRecord, Version,
+};
 use dialog_corpus::tree::CorpusNode;
 use dialog_corpus::tree::{Replaced, WriteScope};
 use dialog_corpus::{
@@ -95,6 +102,7 @@ use dialog_search_tree::Cache;
 use dialog_search_tree::nodes;
 use futures_util::future::{Either, FusedFuture, OptionFuture, select, try_join3};
 use futures_util::{FutureExt as _, StreamExt as _, TryFutureExt as _, stream};
+use std::collections::BTreeSet;
 use std::iter::once;
 use std::iter::repeat_n;
 use std::mem::take;
@@ -164,7 +172,7 @@ pub struct TransactionBatch {
     /// What the chain tip replaced, for a link that amends it.
     replaced: Replaced,
     /// The branch's shared memos, seeded at publish.
-    records: Cache<Version, RevisionRecord>,
+    records: RecordCache,
     contexts: ContextCache,
     /// The transients rule heads emitted while inducing the staged
     /// links, across every round of every link. See
@@ -225,6 +233,146 @@ pub struct TransactionBatch {
     /// what the stack's layer names stand for (see
     /// [`layout`](crate::stack::layout)).
     declared: Vec<Written>,
+    /// What a migration this chain is holds until it runs its rules.
+    pub(crate) migrating: Option<Box<Migrating>>,
+}
+
+/// What the links of a migration leave for its last one.
+#[derive(Clone, Default)]
+pub(crate) struct Migrating {
+    /// Whether this replica's rules last ran on the release before this one.
+    pub(crate) needed: bool,
+    /// What arrived in the primary since they did.
+    pub(crate) arrived: Vec<Instruction>,
+    /// The rules that came since they did and that never ran here.
+    pub(crate) unrun: Replacing,
+    /// The cells the links wrote.
+    pub(crate) touched: BTreeSet<(CorpusRelation, Entity)>,
+    /// What a concept or an attribute was called, and is now, as the
+    /// application says.
+    pub(crate) renamed: Vec<(Entity, Entity)>,
+    /// What the next link runs the rules over.
+    pub(crate) runs: Option<(Vec<Instruction>, Replacing)>,
+    /// What was set aside as they ran: each rule, and why.
+    pub(crate) aside: BTreeSet<(Entity, String)>,
+}
+
+impl TransactionBatch {
+    /// A migration of `branch`, with nothing in it yet: `None` where the
+    /// branch has no head. No rule runs in its links.
+    pub(crate) async fn migrating<Env>(
+        branch: &Branch,
+        env: &Env,
+    ) -> Result<Option<Self>, CommitError>
+    where
+        Env: RuleEnv + Provider<Identify>,
+    {
+        let Some(pinned) = branch.revision.edition() else {
+            return Ok(None);
+        };
+        let version = pinned.version.clone();
+        let tip = pinned.content;
+        let view = View::at(Live::Branch(branch), Some(&tip));
+        let composite = Composite::of(view.to_source());
+        let declarations = Declarations::none();
+        let nothing = Changes::new();
+        let reads = Reads {
+            composite: &composite,
+            durables: &[],
+            stacked: false,
+            state: None,
+            asleep: &[],
+            declarations: &declarations,
+            sent: &nothing,
+            restates: true,
+            report: None,
+            firing: Firing::Lag,
+        };
+        let mark = branch
+            .owed()
+            .beside(branch.induction_cell(), Some(&tip), env);
+        let mark = mark.await?.map(|(mark, _)| mark);
+        let needed = awaits_migration(branch, mark.as_ref(), &tip);
+        let authority = Identify.perform(env).await?;
+        let (line, _) = branch.commit_identity(authority.profile(), &authority.did());
+        let arrived = arrivals(&view, reads, &Changes::new(), true, env).await?;
+        let mut owing = arrived.owing;
+        // A head a migration landed is one the rules ran up to, though the
+        // process ends before the mark says so.
+        owing.woke = true;
+        let entries = branch.caches().limits.entry_capacity();
+        let caches = Caches {
+            causality: CausalityCache::deferred(entries),
+            contexts: ContextCache::deferred(entries),
+            records: Cache::deferred(entries),
+            ..branch.caches()
+        };
+        let overlay = branch.overlay().clone();
+        let root = tip.tree.clone();
+        Ok(Some(TransactionBatch {
+            snapshot: Snapshot::staged(branch.subject(), tip.clone(), caches, line).migrating(),
+            head: branch.revision.checkpoint_at(Some(version.clone())),
+            cell: branch.revision.clone(),
+            shown: branch.shown().clone(),
+            base_version: Some(version),
+            induction: branch.induction_cell().clone(),
+            owed: branch.owed().clone(),
+            owing,
+            bases: branch.bases().clone(),
+            chain: Vec::new(),
+            context: None,
+            replaced: Replaced::default(),
+            records: branch.records(),
+            contexts: branch.contexts(),
+            induced: Changes::new(),
+            commits: Vec::new(),
+            shares: Vec::new(),
+            memories: vec![(session_layer(), overlay.clone())],
+            overlay,
+            overlay_retractions: Vec::new(),
+            moved: Moved::default(),
+            stack: None,
+            base: Some(root),
+            absorbed: 0,
+            landing: None,
+            durables: Vec::new(),
+            dispatched: Changes::new(),
+            ticks: 0,
+            declared: Vec::new(),
+            migrating: Some(Box::new(Migrating {
+                needed,
+                arrived: arrived
+                    .rows
+                    .into_iter()
+                    .filter(|(layer, _)| *layer == memory_layer())
+                    .flat_map(|(_, rows)| rows)
+                    .collect(),
+                ..Migrating::default()
+            })),
+        }))
+    }
+
+    /// The staged view, for a migration to rewrite.
+    pub(crate) fn staged_view(&self) -> &Snapshot {
+        &self.snapshot
+    }
+
+    /// Take the commit a migration made on the staged view itself, at the
+    /// tip, as a link of the chain.
+    pub(crate) fn adopt(&mut self) {
+        let version = self.snapshot.revision().version();
+        let caches = self.snapshot.caches();
+        if let Some(record) = caches.records.get_cached(&version) {
+            self.context = None;
+            self.chain.push((version, record.as_ref().clone()));
+            self.commits.push(0);
+        }
+    }
+
+    /// Whether anything is staged.
+    pub(crate) fn is_unchanged(&self) -> bool {
+        self.chain.is_empty()
+    }
 }
 
 /// Facts a link of a chain retracts from the session overlay.
@@ -690,7 +838,13 @@ impl BatchPublish {
             dispatched,
             ticks: _,
             declared,
+            migrating,
         } = self.batch;
+        if migrating.is_some() {
+            return Err(CommitError::NeedsMigration(
+                "a migration publishes with `TransactionBatch::migrate`".to_string(),
+            ));
+        }
         let stack = stack.map(Arc::new);
         let tip = snapshot.revision();
         let alone = take(&mut owing.alone);
@@ -803,9 +957,7 @@ impl BatchPublish {
             let stands = induction.read(|mark| mark.tree.clone());
             if stood == stands || stands.as_ref() != Some(&tip.tree) {
                 let edition = standing.map(|(edition, _)| edition);
-                let inherited = Inherited::before(induction.content().as_ref(), root.as_ref());
-                owed.record(edition, &tip, owing, false, inherited, env)
-                    .await?;
+                owed.record(edition, &tip, owing, false, env).await?;
             }
             owed.note(alone, env).await?;
             advance_watermark(&induction, &tip, Some(tip.version()), env).await?;
@@ -834,11 +986,10 @@ impl BatchPublish {
         // once one is installed. A commit published at once wrote both beside
         // its blocks, and writes nothing here.
         let mark = induction.content();
-        let inherited = Inherited::before(mark.as_ref(), root.as_ref());
         let standing = mark.map(|mark| mark.edition);
         try_join3(
             dropped.save::<_, CommitError>(&bases, env),
-            owed.record(standing, &tip, owing, woke, inherited, env)
+            owed.record(standing, &tip, owing, woke, env)
                 .map_err(CommitError::from),
             owed.note(Alone::installing(alone.installed.clone()), env),
         )
@@ -863,7 +1014,7 @@ impl BatchPublish {
         // keyed by version, and until the CAS settled, a competing
         // writer could have owned these editions.
         for (version, record) in chain {
-            records.insert(version, record);
+            records.insert(version, Arc::new(record));
         }
         if let Some(context) = context {
             contexts.insert(tip.version(), context);
@@ -1070,14 +1221,7 @@ impl TransactionPublish<&Branch> {
             + ConditionalSync
             + 'static,
     {
-        let branch = self.commit.line;
-        let names = CellBeside {
-            owed: branch.owed(),
-            mark: branch.induction_cell(),
-            base: branch.revision().map(|head| head.tree),
-            env,
-        };
-        let staging: Untyped<'_, _> = Box::pin(self.commit.stage(Some(&names), env));
+        let staging: Untyped<'_, _> = Box::pin(self.commit.stage_to_publish(env));
         let batch = staging.await?;
         batch.publish().perform(env).await
     }
@@ -1186,6 +1330,45 @@ impl TransactionCommit<&Branch> {
         batch.snapshot.stage_on(branch);
         batch.read_session();
         Ok(batch)
+    }
+
+    /// Stage the commit for a caller that publishes it at once. What its rules
+    /// ran over is written beside its blocks, and the publish then has only the
+    /// head and the watermark to write.
+    pub(crate) async fn stage_to_publish<Env>(
+        self,
+        env: &Env,
+    ) -> Result<TransactionBatch, CommitError>
+    where
+        Env: Provider<BlobSize>
+            + Provider<BlobImport>
+            + Provider<Get>
+            + Provider<BlobRead>
+            + Provider<Put>
+            + Provider<Import>
+            + Provider<nodes::Write<CorpusNode>>
+            + Provider<Resolve>
+            + Provider<Publish>
+            + Provider<Identify>
+            + Provider<Attest>
+            + Provider<ArchiveLoad>
+            + Provider<nodes::Read<CorpusNode>>
+            + Provider<nodes::Preload<CorpusNode>>
+            + Provider<BlobLoad>
+            + Provider<dialog_corpus::Preload>
+            + Provider<dialog_corpus::Speculation>
+            + Provider<Fork<RemoteSite, Resolve>>
+            + Holds
+            + ConditionalSync
+            + 'static,
+    {
+        let branch = self.line;
+        let names = CellBeside {
+            owed: branch.owed(),
+            mark: branch.induction_cell(),
+            env,
+        };
+        Box::pin(self.stage(Some(&names), env)).await
     }
 
     /// [`perform`](Self::perform), without handing the batch its branch: a
@@ -1305,6 +1488,7 @@ impl TransactionCommit<&Branch> {
             &[],
             self.tell,
             names,
+            Firing::Lag,
             env,
         ));
         let minted = minting.await;
@@ -1312,6 +1496,14 @@ impl TransactionCommit<&Branch> {
             match minted {
                 Ok(minted) => minted,
                 Err(error) => {
+                    // What a commit reads before its rules may be out of reach
+                    // on a replica that holds a part of the branch. That the
+                    // branch is to be migrated is known here, and said first.
+                    if let Some(head) = &base
+                        && branch.rules_await_migration(head, env).await?
+                    {
+                        return Err(unmigrated());
+                    }
                     let refused = Refused {
                         stack: stack.as_ref(),
                         base: root.as_ref(),
@@ -1374,6 +1566,7 @@ impl TransactionCommit<&Branch> {
                 dispatched,
                 ticks,
                 declared,
+                migrating: None,
             },
             Outcome::Minted(minted) => {
                 let Minted {
@@ -1384,7 +1577,10 @@ impl TransactionCommit<&Branch> {
                 } = *minted;
                 let snapshot = Snapshot::staged(branch.subject(), revision.clone(), caches, line);
                 let version = revision.version();
-                snapshot.caches().records.insert(version, record.clone());
+                snapshot
+                    .caches()
+                    .records
+                    .insert(version, Arc::new(record.clone()));
                 if let Some(context) = &context {
                     snapshot.caches().contexts.insert(version, context.clone());
                 }
@@ -1418,6 +1614,7 @@ impl TransactionCommit<&Branch> {
                     dispatched,
                     ticks,
                     declared,
+                    migrating: None,
                 }
             }
         })
@@ -1474,6 +1671,24 @@ impl TransactionCommit<TransactionBatch> {
         let staged = take(&mut batch.durables);
         let asleep = batch.owing.asleep();
         let written = written_layers(self.stack.as_ref(), &self.changes);
+        // The rules of a migration run once, over what arrived before it, when
+        // every link is in.
+        let run = batch.migrating.as_mut().and_then(|migrating| {
+            for (the, of, _) in self.changes.log() {
+                migrating.touched.insert((the.clone(), of.clone()));
+            }
+            let (rows, replaced) = migrating.runs.take()?;
+            Some(Run {
+                rows,
+                replaced,
+                ..Run::default()
+            })
+        });
+        let firing = match (&run, &batch.migrating) {
+            (Some(run), _) => Firing::Over(run),
+            (None, Some(_)) => Firing::Held,
+            (None, None) => Firing::Lag,
+        };
 
         let minting: Untyped<'_, _> = Box::pin(mint_link(
             View::at(Live::Snapshot(&batch.snapshot), Some(&base)),
@@ -1488,6 +1703,7 @@ impl TransactionCommit<TransactionBatch> {
             &asleep,
             self.tell,
             None,
+            firing,
             env,
         ));
         let minted = minting.await;
@@ -1503,6 +1719,9 @@ impl TransactionCommit<TransactionBatch> {
                     return Err(Box::pin(refused.judge(error, erased(env))).await);
                 }
             };
+        if let Some((migrating, run)) = batch.migrating.as_mut().zip(run) {
+            migrating.aside = run.aside.into_inner();
+        }
         batch.durables = durables;
         batch.owing.installed.extend(owing.installed);
         batch.owing.withdraw(owing.withdrawn);
@@ -1538,7 +1757,7 @@ impl TransactionCommit<TransactionBatch> {
                 .snapshot
                 .caches()
                 .records
-                .insert(version, record.clone());
+                .insert(version, Arc::new(record.clone()));
             if let Some(context) = &context {
                 batch
                     .snapshot
@@ -2081,9 +2300,9 @@ pub(in crate::repository::branch) fn refuse_unwritable_value(
 /// Asked to `tell`, it puts there what it found of the facts the link's own
 /// writes retract, once it has minted them.
 ///
-/// Where the link woke or installed a rule, `names` is told the revision it mints beside
-/// its blocks: that of a link published at once, not of one staged, which may
-/// never be a head.
+/// Where the link woke or installed a rule, `names` is told the revision it
+/// mints beside its blocks: that of a link published at once, not of one staged,
+/// which may never be a head.
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn mint_link<Env>(
     view: View<'_>,
@@ -2098,6 +2317,7 @@ pub(super) async fn mint_link<Env>(
     asleep: &[Asleep],
     tell: Option<Retractions>,
     names: Option<&dyn NameHead>,
+    firing: Firing<'_>,
     env: &Env,
 ) -> Result<Link, CommitError>
 where
@@ -2168,8 +2388,6 @@ where
     };
     // The rules the link writes, by the names they lead from and to.
     let mut own_rules: Option<RuleGraph> = None;
-    // The rules about syntax it writes that the line holds.
-    let mut standing: Vec<Entity> = Vec::new();
     // Every rule body the link writes is checked before its shares are
     // routed: one written into a layer as well as one into the primary.
     // A deductive rule is refused, too, where with the rules beneath it
@@ -2202,7 +2420,7 @@ where
             (typed, syntax)
         };
         if let Some(syntax) = syntax {
-            standing = syntax.await?;
+            syntax.await?;
         }
         if let Some(typed) = typed {
             // Where the look waits for a remote, what the commit reads
@@ -2382,10 +2600,6 @@ where
         env,
     ))
     .await?;
-    // One the line holds keeps the claim it has, and its age with it.
-    for rule in &standing {
-        changes.take_cell(&source_attr(), rule);
-    }
     // Beside everything the commit waits for from the first round to the
     // write: what is read ahead may hold what a read of the commit waits for,
     // so once begun it is run on, to its end and past the write. Dropped with a
@@ -2469,8 +2683,10 @@ where
                     state: stack.map(|stack| &*stack.state),
                     asleep,
                     declarations: written.declarations(),
+                    sent: &dispatched,
                     restates: written.restates(),
                     report: written.report(),
+                    firing,
                 },
                 Writes {
                     changes: &mut changes,
@@ -2752,6 +2968,9 @@ where
     // overlay. It lands with the commit, a query sees it once the commit
     // lands, and it is read by no rule of this commit. What an earlier commit
     // said of a cycle a rule of which is withdrawn is taken back.
+    if let Firing::Over(run) = firing {
+        run.aside.lock().extend(aside.iter().cloned());
+    }
     if let Some(reporting) = reporting.filter(|_| !aside.is_empty() || !gone.is_empty()) {
         let session = match stack {
             Some(stack) => &stack.own,

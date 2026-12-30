@@ -824,7 +824,7 @@ async fn it_commits_while_a_rule_body_is_held_nowhere() -> Result<()> {
         commit.perform(&session).await?;
         let seen = read(&branch, &session, "doc/seen").await?;
         assert_eq!(seen, [("doc:1".to_string(), text("a title"))], "{case}");
-        branch.upgrade_rules().perform(&session).await?;
+        branch.migrate().perform(&session).await?;
     }
     Ok(())
 }
