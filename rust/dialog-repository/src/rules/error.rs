@@ -1717,11 +1717,16 @@ fn undefined(body: &Value) -> Option<RuleError> {
     let Value::Bytes(bytes) = body else {
         return None;
     };
-    let ill = |read: Result<(), BodyError>| match read {
+    // A deduction reads as a rule that writes nothing, so the second reader is asked
+    // only of what is none.
+    let read = match DeductiveRule::read(bytes) {
+        Err(BodyError::Undecodable(_)) => InductiveRule::read(bytes).map(drop),
+        read => read.map(drop),
+    };
+    match read {
         Err(BodyError::IllTyped(reason)) => Some(RuleError::IllTyped { reason }),
         Ok(()) | Err(BodyError::Undecodable(_)) => None,
-    };
-    ill(DeductiveRule::read(bytes).map(drop)).or_else(|| ill(InductiveRule::read(bytes).map(drop)))
+    }
 }
 
 /// The rule `body` is under `rule`, or why a commit storing it there is
