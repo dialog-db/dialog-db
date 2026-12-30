@@ -19,7 +19,7 @@ async fn aside(book: &mut Notebook) -> Result<Vec<String>> {
     let (rows, _) = book
         .submit("(select (?rule :rule/aside* ?why :in :session))")
         .await?;
-    Ok(rows.into_iter().map(|row| row.chars().take(200).collect()).collect())
+    Ok(rows.into_iter().map(|row| row.chars().take(700).collect()).collect())
 }
 
 async fn told(name: &str, book: &mut Notebook, text: &str) -> Result<bool> {
@@ -152,6 +152,49 @@ async fn four_made_up() -> Result<()> {
     for turn in 0..2 {
         println!("EACH 4 turn {turn} x {:?} aside {:?}", show(book.submit("(select (?t :l/x ?n))").await?), aside(&mut book).await?);
         book.submit(&format!("(assert (z:{turn} :l/go false))")).await?;
+    }
+    Ok(())
+}
+
+/// The chain of #2508: started by a command, its steps stored, or each step
+/// a command again and only the last stored.
+#[tokio::test]
+async fn five_by_command() -> Result<()> {
+    for steps in [1usize, 2, 3, 15, 16, 17, 30, 60] {
+        for (sent, guard) in [(false, false), (false, true), (true, false)] {
+            let mut book = Notebook::open().await?;
+            book.submit(ASIDE).await?;
+            let (mut claims, mut rules) = (String::new(), String::new());
+            for at in 0..=steps {
+                write!(claims, "(concept :s/a{at} :the app.s/a{at} :as integer) (concept :s/c{at} :the app.s/c{at} :as {{:item entity}})")?;
+            }
+            for at in 0..steps {
+                let to = at + 1;
+                let from = if at == 0 || sent {
+                    format!("(_ :s/c{at}! {{:item ?t}})")
+                } else {
+                    format!("(?t :s/a{at} ?v)")
+                };
+                let head = if sent && to < steps {
+                    format!("(assert (:s/c{to}! {{:item ?t}}))")
+                } else if at == 0 || sent {
+                    format!("(assert (?t :s/a{to} 1))")
+                } else {
+                    format!("(assert (?t :s/a{to} ?v))")
+                };
+                let stop = if guard { format!("(unless (?t :s/a{to} {}))", if at == 0 { "1" } else { "?v" }) } else { String::new() };
+                write!(rules, "(rule {from} {stop} {head})\n")?;
+            }
+            book.submit(&claims).await?;
+            let name = format!("5 steps {steps} sent {sent} guard {guard}");
+            if !told(&format!("{name} installs"), &mut book, &rules).await? {
+                continue;
+            }
+            if told(&name, &mut book, "(:s/c0! {:item t:1})").await? {
+                let last = count(&mut book, &format!("(select (?t :s/a{steps} ?v))")).await?;
+                println!("EACH {name}: last {last} aside {:?}", aside(&mut book).await?);
+            }
+        }
     }
     Ok(())
 }
