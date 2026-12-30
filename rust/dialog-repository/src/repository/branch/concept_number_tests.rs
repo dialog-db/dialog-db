@@ -226,7 +226,7 @@ async fn it_finds_a_concept_by_a_number_its_rule_reads_down() -> Result<()> {
                     // read makes of the number concluded (#1592), and a
                     // decimal written with its places by the number itself,
                     // read through those places.
-                    let met = match size.data_type() {
+                    let met = match size.lens() {
                         ValueDataType::DecimalPlaces(_) => &concluded,
                         _ => &every,
                     };
