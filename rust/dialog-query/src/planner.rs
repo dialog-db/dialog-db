@@ -109,9 +109,9 @@ impl Planner {
     }
 
     /// This planner, its plan one that runs anew for each row a round of a
-    /// recursion found. Of reads that cost the same it takes first one that
-    /// holds a variable already bound: any other finds the same for every row,
-    /// and is read again, and multiplied, for each.
+    /// recursion found. Of reads that cost the same it takes first one by an
+    /// entity that is bound: one by a value written out finds the same for
+    /// every row, and is read again, and multiplied, for each.
     pub(crate) fn for_each_row(mut self) -> Self {
         self.for_each_row = true;
         self

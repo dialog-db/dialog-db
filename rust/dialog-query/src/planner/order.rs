@@ -18,7 +18,7 @@ use super::{Waits, awaits_relative_bound, compared};
 use super::{keyed_cost, narrowed_cost, relative_cost};
 use crate::error::TypeError;
 use crate::rule::canonical;
-use crate::types::Any;
+use crate::types::{Any, Type};
 use crate::{Cardinality, Environment, Premise, Proposition, Term, Value};
 use dialog_corpus::Relation;
 
@@ -205,7 +205,7 @@ struct Place {
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
 struct Rank<'a> {
     any_relation: bool,
-    /// Whether it holds nothing that is bound, in a plan made
+    /// Whether it reads by no entity the row holds, in a plan made
     /// [for each row](Planner::for_each_row).
     apart: bool,
     several: bool,
@@ -620,7 +620,7 @@ impl<'a> Order<'a> {
 
     /// Which of two premises sorts first: one that reads the relation it
     /// names before one that reads [any](Self::any_relation), then, in a plan
-    /// made for each row, one that [holds what is bound](Rank::apart), then one
+    /// made for each row, one that [reads by an entity it holds](Rank::apart), then one
     /// that gives no more than a row for each before one that may give
     /// [several](Self::several), as every read after it is made for each row
     /// there is, then one of a [longer](Self::written) value written out,
@@ -640,8 +640,7 @@ impl<'a> Order<'a> {
         let since = if several { way.offers[index].since } else { 0 };
         Rank {
             any_relation: self.any_relation(index),
-            apart: self.costs.planner.for_each_row
-                && !self.needs[index].any(|name| way.bound.contains(name)),
+            apart: self.costs.planner.for_each_row && !self.reads_by_entity(way, index),
             several,
             written: Reverse(self.written(index)),
             latest: Reverse(since),
@@ -664,6 +663,32 @@ impl<'a> Order<'a> {
             &self.costs.premises[index],
             Premise::Assert(Proposition::Attribute(query)) if query.the().as_constant().is_none()
         )
+    }
+
+    /// Whether the premise at `index` reads what is stored of an entity that is
+    /// bound, or what names it. Few facts do, as a rule, where a text or a
+    /// number may be shared by any number of them: one that is bound says no
+    /// more of how many facts a read finds than one written out.
+    fn reads_by_entity(&self, way: &Way, index: usize) -> bool {
+        let bound = |term: &Term<Any>| term.name().is_some_and(|name| way.bound.contains(name));
+        let entity = |term: &Term<Any>| term.content_type() == Some(Type::Entity);
+        let read = match &self.costs.premises[index] {
+            Premise::Assert(Proposition::Attribute(query)) => query,
+            Premise::Assert(Proposition::OptionalAttribute(query)) => query.query(),
+            Premise::Assert(Proposition::Concept(query)) => {
+                let subject = query.terms.get("this").is_some_and(bound);
+                return subject
+                    || query.predicate.with().iter().any(|(name, field)| {
+                        let value = query.terms.get(name).filter(|value| bound(value));
+                        value.is_some_and(|value| {
+                            entity(value) || field.content_type() == Some(Type::Entity)
+                        })
+                    });
+            }
+            // What reads no facts multiplies nothing.
+            _ => return true,
+        };
+        bound(&read.of().clone().into()) || (bound(read.is()) && entity(read.is()))
     }
 
     /// Whether the premise at `index` may give several rows for one it is
@@ -698,13 +723,24 @@ impl<'a> Order<'a> {
     /// facts hold a value. The longer it is the more others there may be, so
     /// a title is taken to find fewer than a status, and a status than a
     /// truth value.
+    ///
+    /// Of a concept of one attribute it is told where a plan is made
+    /// [for each row](Planner::for_each_row) alone, as it is read like the
+    /// fact there.
     fn written(&self, index: usize) -> usize {
-        let read = match &self.costs.premises[index] {
-            Premise::Assert(Proposition::Attribute(query)) => query,
-            Premise::Assert(Proposition::OptionalAttribute(query)) => query.query(),
+        let is = match &self.costs.premises[index] {
+            Premise::Assert(Proposition::Attribute(query)) => query.is(),
+            Premise::Assert(Proposition::OptionalAttribute(query)) => query.query().is(),
+            Premise::Assert(Proposition::Concept(query)) if self.costs.planner.for_each_row => {
+                let field = query.predicate.attribute_field();
+                match field.and_then(|(name, _)| query.terms.get(name)) {
+                    Some(is) => is,
+                    None => return 0,
+                }
+            }
             _ => return 0,
         };
-        match read.is() {
+        match is {
             Term::Constant(Value::Boolean(_)) => 1,
             Term::Constant(Value::String(text)) => text.len().max(2),
             Term::Constant(Value::Bytes(bytes)) => bytes.len().max(2),

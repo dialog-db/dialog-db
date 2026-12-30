@@ -2162,7 +2162,7 @@ where
             Some(plan) => plan,
             None => settled
                 .plan
-                .insert(plan_stage(split, vec![premise], &scope)?),
+                .insert(plan_stage(split, vec![premise], &scope, false)?),
         };
         partials = evaluate_stage(plan, partials, env, descent).await?;
         scope.absorb(&plan.binds);
@@ -2192,19 +2192,25 @@ where
 
 /// The plan of `premises` of the body of `split`, once what `scope` names is
 /// bound. What a table or a new fact binds is checked as it is bound
-/// ([`SplitRule`]), once, and not by each plan.
+/// ([`SplitRule`]), once, and not by each plan. With `by_row`, reads by the
+/// entity a row holds go before others that cost the same.
 fn plan_stage(
     split: &SplitRule,
     premises: Vec<Premise>,
     scope: &Environment,
+    by_row: bool,
 ) -> Result<Conjunction, EvaluationError> {
     // The concept's own rule reads each value as it is stored.
     let types = match split.stored {
         true => Arc::new(TypeEnv::default()),
         false => split.rule.analysis().types.clone(),
     };
-    let plan = Planner::with_types(premises, types)
-        .for_each_row()
+    let planner = Planner::with_types(premises, types);
+    let planner = match by_row {
+        true => planner.for_each_row(),
+        false => planner,
+    };
+    let plan = planner
         .plan_about(scope, Given::Fitting, false)
         .map_err(|error| EvaluationError::Planning {
             message: error.to_string(),
@@ -2291,7 +2297,7 @@ where
     if !stages.settled.is_empty() {
         for stage in &mut stages.settled {
             partials = match stage {
-                Stage::Plan(plan) => evaluate_stage(plan, partials, env, descent).await?,
+                Stage::Plan(plan) => plan.evaluate(partials, env, descent).await?,
                 Stage::Lookup(plan, of, rows) => {
                     look_up(plan, of, rows, partials, env, descent).await?
                 }
@@ -2362,9 +2368,9 @@ where
             scope.absorb(&plan.binds);
             stages.settled.push(Stage::Lookup(plan, of, rows));
         } else if !ready.is_empty() {
-            let plan = plan_stage(split, ready, &scope)?;
-            partials = evaluate_stage(&plan, partials, env, descent).await?;
-            scope.absorb(&plan.binds);
+            let mut plan = Staged::plan(split, ready, &scope)?;
+            partials = plan.evaluate(partials, env, descent).await?;
+            scope.absorb(&plan.plan.binds);
             stages.settled.push(Stage::Plan(plan));
         } else if !siblings.is_empty() {
             let connected = siblings
@@ -2391,11 +2397,128 @@ where
 /// over the premises that had become feasible, or a join with a sibling
 /// occurrence's rows (an index into the split's occurrences).
 enum Stage {
-    Plan(Conjunction),
+    Plan(Staged),
     /// Lookups of what is stored of the entity a variable holds, kept with
     /// their rows by the entity.
     Lookup(Conjunction, Term<Any>, HashMap<Entity, Vec<Match>>),
     Sibling(usize),
+}
+
+/// How many rows a stage may go through that are read again for each row it is
+/// run for, before it goes by the row ([`Staged`]). It is the work of a few
+/// hundredths of a second, done once in an evaluation.
+const AGAIN: usize = 4096;
+
+/// From how many rows on what a [`Staged`] goes through is counted.
+const COUNTED: usize = 8;
+
+/// The plan of a stage, run for each row a round is at.
+///
+/// Of reads that cost the same a plan begins with one by a value written out,
+/// which finds the same for every row: the order is right where few things have
+/// the value, and where many do each row goes through all of them (#2630).
+/// Nothing tells which it is before that is read. So where the entity the row
+/// holds would do as well, what the stage goes through is counted, and past
+/// [`AGAIN`] the rows left are joined by that.
+struct Staged {
+    plan: Conjunction,
+    /// How the stage is planned by the entity of a row, until it is turned to.
+    by_row: Option<ByRow>,
+}
+
+/// The other plan of a [`Staged`].
+struct ByRow {
+    plan: Conjunction,
+    /// The steps of the plan that runs, and of this one, up to the first in
+    /// which they differ: what a row goes through there.
+    until: [Conjunction; 2],
+    /// How many rows the stage was run for.
+    runs: usize,
+}
+
+impl Staged {
+    fn plan(
+        split: &SplitRule,
+        premises: Vec<Premise>,
+        scope: &Environment,
+    ) -> Result<Self, EvaluationError> {
+        // One premise has one order.
+        let other = (premises.len() > 1).then(|| premises.clone());
+        let plan = plan_stage(split, premises, scope, false)?;
+        let mut by_row = None;
+        if let Some(premises) = other {
+            let other = plan_stage(split, premises, scope, true)?;
+            let mut steps = plan.steps.iter().zip(&other.steps);
+            if let Some(at) = steps.position(|(one, other)| one.as_premise() != other.as_premise())
+            {
+                by_row = Some(ByRow {
+                    until: [plan.until(at), other.until(at)],
+                    plan: other,
+                    runs: 0,
+                });
+            }
+        }
+        Ok(Staged { plan, by_row })
+    }
+
+    /// [`evaluate_stage`], by the plan that is right for the rows so far.
+    async fn evaluate<'a, Env>(
+        &mut self,
+        partials: Vec<Match>,
+        env: &'a Env,
+        descent: &Descent<'a>,
+    ) -> Result<Vec<Match>, EvaluationError>
+    where
+        Env: crate::Scope<'a>,
+    {
+        let Some(by_row) = &mut self.by_row else {
+            return evaluate_stage(&self.plan, partials, env, descent).await;
+        };
+        // Counted again whenever the rows have doubled: it is the same for
+        // each, or about, and is read by then. A few rows are joined as they
+        // are, so that a small change does not pay for counting.
+        let counted = partials.first().cloned();
+        let before = by_row.runs;
+        by_row.runs += partials.len();
+        let rows = evaluate_stage(&self.plan, partials, env, descent).await?;
+        if let Some(row) = counted
+            && by_row.runs >= COUNTED
+            && by_row.runs.checked_ilog2() != before.checked_ilog2()
+        {
+            let most = AGAIN / by_row.runs;
+            let [now, other] = &by_row.until;
+            // An entity that more things name than have the value is no better.
+            if exceeds(now, row.clone(), most, env, descent).await?
+                && !exceeds(other, row, most, env, descent).await?
+                && let Some(by_row) = self.by_row.take()
+            {
+                self.plan = by_row.plan;
+            }
+        }
+        Ok(rows)
+    }
+}
+
+/// Whether the steps of `plan` go through more than `most` rows for `row`.
+async fn exceeds<'a, Env>(
+    plan: &Conjunction,
+    row: Match,
+    most: usize,
+    env: &'a Env,
+    descent: &Descent<'a>,
+) -> Result<bool, EvaluationError>
+where
+    Env: crate::Scope<'a>,
+{
+    let rows = plan
+        .clone()
+        .evaluate_within(row.seed(), env, descent.clone());
+    let mut rows = pin!(rows);
+    let mut found = 0;
+    while found <= most && rows.try_next().await?.is_some() {
+        found += 1;
+    }
+    Ok(found > most)
 }
 
 /// The premises of `split` left to order once `stages` are settled: none,
@@ -5010,15 +5133,37 @@ mod tests {
     }
 
     /// What a recursion reads grows with the things there are and not with
-    /// their square, where its rule names a value that many of them have, and
-    /// whichever end of the link the value is of. That value says nothing of
-    /// the row a round is at, so begun with it each row went through all
-    /// that have it (#2630).
+    /// their square, where its rule names a value that many of them have:
+    /// whichever end of the link the value is of, whether the link is before
+    /// the recursion or after it, and read as a fact or as a concept. That
+    /// value says nothing of the row a round is at, so begun with it each row
+    /// went through all that have it (#2630).
     #[dialog_common::test]
     async fn it_reads_no_relation_whole_for_each_row_of_a_round() -> anyhow::Result<()> {
-        for known in ["this", "p"] {
-            let mut read = Vec::new();
-            for families in [16, 32] {
+        // As a rule of the notation reads a relation, and not a concept of it.
+        let fact = |the: crate::Relation, of: Term<Entity>, is: Term<Any>| {
+            Premise::Assert(Proposition::Attribute(Box::new(AttributeQuery::new(
+                Term::from(the),
+                of,
+                is,
+                Term::blank(),
+                Some(Cardinality::Many),
+            ))))
+        };
+        // The link from `this` to `p` before the recursion, or from `p` to the
+        // ancestor after it.
+        let shapes = [
+            (["this", "p"], ["p", "ancestor"]),
+            (["p", "ancestor"], ["this", "p"]),
+        ];
+        let ends = shapes
+            .into_iter()
+            .flat_map(|(link, again)| [link[0], link[1]].map(|known| (link, again, known)));
+        for ((link, again, known), as_fact) in
+            ends.flat_map(|shape| [(shape, true), (shape, false)])
+        {
+            let mut counts = Vec::new();
+            for families in [48, 96] {
                 let (operator, profile) = test_session_with_peer().await;
                 let repo = test_repo(&operator, &profile).await;
                 let branch = repo.branch("main").open().perform(&operator).await?;
@@ -5043,20 +5188,22 @@ mod tests {
                 let mut rules = ancestor_rules(&concept);
                 rules.pop().expect("the step, written here with the kind");
                 let mut terms = Parameters::new();
-                terms.insert("this".to_string(), Term::<Any>::var("p"));
-                terms.insert("ancestor".to_string(), Term::<Any>::var("ancestor"));
+                terms.insert("this".to_string(), Term::<Any>::var(again[0]));
+                terms.insert("ancestor".to_string(), Term::<Any>::var(again[1]));
+                let read = |the, of, is| match as_fact {
+                    true => fact(the, of, is),
+                    false => reading(the, of, is, Some(Cardinality::Many)),
+                };
                 let premises = vec![
-                    reading(
+                    read(
                         the!("family/parent"),
-                        Term::<Entity>::var("this"),
-                        Term::var("p"),
-                        Some(Cardinality::Many),
+                        Term::var(link[0]),
+                        Term::var(link[1]),
                     ),
-                    reading(
+                    read(
                         the!("family/kind"),
-                        Term::<Entity>::var(known),
+                        Term::var(known),
                         Term::constant("known".to_string()),
-                        Some(Cardinality::Many),
                     ),
                     Premise::Assert(Proposition::Concept(ConceptQuery {
                         terms,
@@ -5070,14 +5217,14 @@ mod tests {
                 let source = TestEnv::new(&branch, &operator, registry);
                 let pairs = ancestor_pairs(&source, query_terms()).await?;
                 assert_eq!(pairs.len(), families * 3, "each pair of a chain of three");
-                read.push((source.selects(), source.streamed()));
+                counts.push((source.selects(), source.streamed()));
             }
-            let [few, twice] = read[..] else {
-                anyhow::bail!("two sizes: {read:?}");
+            let [few, twice] = counts[..] else {
+                anyhow::bail!("two sizes: {counts:?}");
             };
             assert!(
                 twice.0 <= 2 * few.0 && twice.1 <= 2 * few.1,
-                "selects and facts by {known}: {read:?}"
+                "selects and facts, {link:?} with {known} known, as facts {as_fact}: {counts:?}"
             );
         }
         Ok(())

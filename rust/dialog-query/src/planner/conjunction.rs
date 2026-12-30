@@ -213,6 +213,16 @@ impl Conjunction {
         self
     }
 
+    /// The steps of this plan up to the one at `last`, to see what it goes
+    /// through there. They conclude nothing.
+    pub(crate) fn until(&self, last: usize) -> Self {
+        let mut until = self.clone();
+        until.steps.truncate(last + 1);
+        until.others = None;
+        until.conclusions = None;
+        until
+    }
+
     /// This plan, each step of it that makes a value told apart as
     /// `maker`'s: what a row left out because the value is past a limit is
     /// said to be left out of ([`LeavesOut`]). `maker` is asked for only
@@ -2013,6 +2023,59 @@ mod tests {
             let env = TestEnv::new(&branch, &operator, rules);
             let begun = plan.narrowest_of(&others, &Match::new(), &env).await;
             assert_eq!(begun.is_some(), chosen);
+        }
+        Ok(())
+    }
+
+    /// Planned for each row a recursion found, a body begins with the read by
+    /// the entity the row holds, and not with one by a value written out. A
+    /// text the row holds comes after that one, as any number of things may
+    /// share it. Planned once, a body begins with the value written out
+    /// whichever the row holds. All of it is so of facts and of concepts.
+    #[dialog_common::test]
+    fn it_begins_with_the_entity_of_a_row_where_it_is_planned_for_each() -> anyhow::Result<()> {
+        use crate::premise::reading;
+
+        for as_fact in [true, false] {
+            let read = |the: crate::Relation, of: &str, is: Term<Any>| match as_fact {
+                true => Premise::Assert(Proposition::Attribute(Box::new(AttributeQuery::new(
+                    Term::from(the),
+                    Term::<Entity>::var(of),
+                    is,
+                    Term::blank(),
+                    Some(Cardinality::Many),
+                )))),
+                false => reading(the, Term::var(of), is, Some(Cardinality::Many)),
+            };
+            let entity = || Term::typed_var("held", crate::type_system::Type::from(Type::Entity));
+            let text = || Term::typed_var("held", crate::type_system::Type::from(Type::String));
+            let known = || {
+                read(
+                    the!("test/kind"),
+                    "this",
+                    Term::constant("known".to_string()),
+                )
+            };
+            // The entity as what the link names, or as what names it.
+            let linked = read(the!("test/link"), "this", entity());
+            let linking = read(the!("test/link"), "held", Term::var("this"));
+            let shared = read(the!("test/a"), "this", text());
+
+            let mut scope = Environment::new();
+            scope.add("held");
+            for (other, each, once) in [
+                (linked, "test/link", "test/kind"),
+                (linking, "test/link", "test/kind"),
+                (shared, "test/kind", "test/kind"),
+            ] {
+                let begun = |planner: Planner| -> anyhow::Result<String> {
+                    Ok(format!("{:?}", planner.plan(&scope)?.steps[0].as_premise()))
+                };
+                let body = || Planner::from(vec![other.clone(), known()]);
+                let (first, plain) = (begun(body().for_each_row())?, begun(body())?);
+                assert!(first.contains(each), "each row, {as_fact}: {first}");
+                assert!(plain.contains(once), "once, {as_fact}: {plain}");
+            }
         }
         Ok(())
     }
