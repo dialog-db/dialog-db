@@ -43,7 +43,7 @@ use dialog_search_tree::{
 use futures_util::stream::Fuse;
 use futures_util::{Stream, StreamExt, poll};
 use std::collections::{BTreeMap, HashMap, VecDeque};
-use std::iter::repeat_n;
+use std::iter::{once, repeat_n};
 use std::mem::take;
 use std::ops::RangeInclusive;
 use std::pin::{Pin, pin};
@@ -55,11 +55,11 @@ use crate::history::{Cause, Claim, Record, RecordEntries, Version};
 use crate::key::claim_of_record;
 use crate::key::value_payload as build_value_payload;
 use crate::{
-    ATTRIBUTE_KEY_TAG, ArchiveDelta, AttributeKey, AttributeKeyPart, Cardinality, CorpusWriter,
-    Datum, DeltaOverlay, DialogCorpusError, ENTITY_KEY_TAG, EntityKey, EntityKeyPart, Fact,
-    FactView, Instruction, Key, KeyViewConstruct, KeyViewMut, Selector, SelectorMatch, Settled,
-    Standing, State, VALUE_KEY_TAG, Value, ValueDataType, ValueKey, decode_value_parts,
-    encode_bytes, encode_value_owned, escape_bytes,
+    ATTRIBUTE_KEY_TAG, ArchiveDelta, AttributeKey, AttributeKeyPart, Cardinality, Contender,
+    CorpusWriter, Datum, DeltaOverlay, DialogCorpusError, ENTITY_KEY_TAG, EntityKey, EntityKeyPart,
+    Fact, FactView, Instruction, Key, KeyViewConstruct, KeyViewMut, Selector, SelectorMatch,
+    Settled, Standing, State, VALUE_KEY_TAG, Value, ValueDataType, ValueKey, Written,
+    decode_value_parts, encode_bytes, encode_value_owned, escape_bytes,
     key::varkey::{self, KeyLayout, KeyRef, ValuePayload, ValueRef, parse_key_layout},
     key::{EncodedValue, fact_index_keys, fact_index_keys_with, reproject_index_keys},
     make_reference, match_selector_and_key_ref,
@@ -2152,6 +2152,12 @@ pub struct Recorded {
 /// many instructions, with the bounds of what each reads.
 const WRITE_LOOKAHEAD: usize = 256;
 
+/// Whether `instruction` writes the cell of `cell`.
+fn of_cell(instruction: &Instruction, cell: &Fact) -> bool {
+    let fact = instruction.fact();
+    fact.of == cell.of && fact.the == cell.the
+}
+
 /// The instructions of a batch, and the reads of their cells.
 ///
 /// A cell is looked up in what the replica holds first, which costs no more
@@ -2165,7 +2171,9 @@ struct Lookahead<'a, I: Stream> {
     /// once it is empty.
     instructions: Fuse<Pin<&'a mut I>>,
     scope: WriteScope,
-    /// The instructions in hand, whose cells have been read for.
+    /// The instructions in hand, whose cells have been read for, but for one
+    /// taken to see where a cell's writes end
+    /// ([`take_cell`](Self::take_cell)).
     window: VecDeque<Instruction>,
     manifest: &'a Manifest,
     versioned: bool,
@@ -2180,6 +2188,37 @@ where
             Some(instruction) => Some(instruction),
             None => self.instructions.next().await,
         }
+    }
+
+    /// Takes in hand every write the batch makes to the cell of `cell`. A
+    /// batch names a cell's writes one after the other, so the first
+    /// instruction of the next cell is taken too, to see where this one ends.
+    async fn take_cell(&mut self, cell: &Fact) {
+        while self.window.back().is_none_or(|last| of_cell(last, cell))
+            && let Some(after) = self.instructions.next().await
+        {
+            self.window.push_back(after);
+        }
+    }
+
+    /// Whether what the cell of `cell`, a fact asserted under cardinality one
+    /// through `lens`, holds of the batch's writes there, all of them
+    /// [in hand](Self::take_cell), stands as it is. None where those are of
+    /// one kind of value, each weighed as it lands ([`Written::several`]).
+    fn stands<'c>(
+        &'c self,
+        cell: &'c Fact,
+        lens: Option<ValueDataType>,
+        claims: impl IntoIterator<Item = Contender<'c>>,
+    ) -> Option<bool> {
+        let after = self.window.iter().take_while(|after| of_cell(after, cell));
+        let next = Written {
+            value: &cell.is,
+            cardinality: Some(Cardinality::One),
+            lens,
+        };
+        let writes = once(next).chain(after.map(Written::from));
+        Written::several(writes.clone()).then(|| Cardinality::stands(claims, writes))
     }
 
     /// Reads `cell` and the cells of the instructions that are ready after
@@ -2398,6 +2437,11 @@ where
         manifest,
         versioned: version.is_some(),
     };
+    // The last fact asserted under cardinality many, and whether what the cell
+    // of the last write under one holds of the batch's writes stands as it is,
+    // where those are of several kinds of value.
+    let mut landed: Option<Fact> = None;
+    let mut judged: Option<(crate::Relation, crate::Entity, bool)> = None;
     while let Some(instruction) = ahead.next().await {
         if let Some(relation) = refused(&instruction, scope) {
             return Err(DialogCorpusError::ReservedRelation(relation.to_string()));
@@ -2466,6 +2510,7 @@ where
                         storage,
                     )
                     .await?;
+                landed = Some(fact);
             }
             Instruction::Assert(fact, Cardinality::One) | Instruction::AssertThrough(fact, _) => {
                 let entity_key = EntityKey::from_fact(&fact, manifest);
@@ -2483,6 +2528,9 @@ where
                 // versions: they take no part in the election, and the
                 // write evicts them as it replaces the claim it elects.
                 let mut unread: Vec<(Key, Vec<Version>)> = Vec::new();
+                // The claims of another kind of value. The write succeeds none
+                // of them, and is read back beside them.
+                let mut others: Vec<(Value, Standing)> = Vec::new();
                 {
                     let cell = ahead.scan(&transient, &entity_key, storage).await?;
                     for candidate in cell {
@@ -2540,12 +2588,7 @@ where
                             if current.of != fact.of || current.the != fact.the {
                                 continue;
                             }
-                            // A claim of another stratum is a claim of
-                            // another relation: the write succeeds none
-                            // of it.
-                            if current.is.stratum() != fact.is.stratum() {
-                                continue;
-                            }
+                            let own = current.is.stratum() == fact.is.stratum();
                             let versions: Vec<Version> =
                                 current_element.versions().copied().collect();
                             if candidate.key.as_ref() == entity_key.as_ref() {
@@ -2559,6 +2602,10 @@ where
                                     })
                                     .max(),
                             );
+                            if !own {
+                                others.push((current.is, standing));
+                                continue;
+                            }
                             priors.push((candidate.key, versions, current.is, standing));
                         }
                     }
@@ -2574,11 +2621,53 @@ where
                 // Any other write succeeds the claim a read returns over these
                 // priors, the written value's own claim among them when the
                 // cell holds it.
+                // Whether one held stands as it is is asked of all the batch
+                // writes into the cell at once, before the first of them
+                // lands, where those are of several kinds of value.
+                let known = judged
+                    .as_ref()
+                    .filter(|(the, of, _)| *the == fact.the && *of == fact.of)
+                    .map(|(.., stands)| *stands);
+                if known.is_none() {
+                    ahead.take_cell(&fact).await;
+                }
                 let claims = priors
                     .iter()
-                    .map(|(_, _, value, standing)| (value, Some(standing)));
-                let elected = match Cardinality::settle(claims, &fact.is, lens) {
+                    .map(|(_, _, value, standing)| (value, Some(standing)))
+                    .chain(others.iter().map(|(is, at)| (is, Some(at))));
+                let beside = landed.as_ref().is_some_and(|landed| {
+                    landed.the == fact.the
+                        && landed.of == fact.of
+                        && landed.is.stratum() != fact.is.stratum()
+                });
+                let stands = match known {
+                    Some(stands) => Some(stands),
+                    None => match ahead.stands(&fact, lens, claims.clone()) {
+                        Some(stands) => {
+                            let stands = stands || beside;
+                            judged = Some((fact.the.clone(), fact.of.clone(), stands));
+                            Some(stands)
+                        }
+                        None => beside.then_some(true),
+                    },
+                };
+                let settled = match stands {
+                    Some(stands) => Cardinality::settle_beside(claims, &fact.is, lens, stands),
+                    None => Cardinality::settle(claims, &fact.is, lens),
+                };
+                let elected = match settled {
                     Settled::Succeeds(elected) => elected,
+                    // At the written key it takes the commit's version. At
+                    // another it is succeeded, as any claim is. One at the
+                    // commit's version already stands as high as the batch can
+                    // raise it.
+                    Settled::Renews(index) => {
+                        let (key, versions, ..) = &priors[index];
+                        if version.is_some_and(|version| versions.contains(&version)) {
+                            continue;
+                        }
+                        (key.as_ref() != entity_key.as_ref()).then_some(index)
+                    }
                     Settled::Held(index) => {
                         // A claim the batch made itself stands at the batch's
                         // own version, which writing it again would not raise.
