@@ -3007,6 +3007,22 @@ with its format again. 0.5.0 refuses it as it refuses every head of this release
 
 Why: the head is whole, but for a field that can be told from its signature.
 
+### The first page after a program starts compiles its views in half the time
+
+[#2695](https://github.com/dialog-db/dialog-db/pull/2695), [#2595](https://github.com/dialog-db/dialog-db/issues/2595).
+
+A view's rules were compiled many times over in the one check that draws it:
+its markup was copied for each question asked of a premise, the rule for each
+relation it concludes was made only to see that it can be, and a rule just
+read from the branch was read again. Each is done once now.
+
+What this changes for you:
+
+- Opening a page whose views no check of this program has drawn takes less
+  time: in a browser with twelve views, about a quarter of a second less where
+  the opening starts the program.
+- No API, stored form, identity, answer or error changes.
+
 ### An import takes back what an export wrote, and says what it leaves out
 
 [#2122](https://github.com/dialog-db/dialog-db/pull/2122), for [#2063](https://github.com/dialog-db/dialog-db/issues/2063).
