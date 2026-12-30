@@ -15,6 +15,7 @@ use dialog_notation::view::mount::Mount;
 use dialog_notation::view::places::Places;
 use dialog_notation::{Analyzer, Checked, Error, Step, apply, check_on};
 use dialog_repository::Branch;
+use futures_util::TryStreamExt as _;
 
 #[path = "support/filesystem.rs"]
 #[cfg(not(target_arch = "wasm32"))]
@@ -110,6 +111,31 @@ impl<E: Writer> Space<'_, E> {
     }
 }
 
+/// What pulls one branch into another: a peer of either provider.
+trait Pulls {
+    /// `branch` pulls `from`.
+    async fn pulls(&self, branch: &Branch, from: &Branch) -> Result<()>;
+}
+
+macro_rules! pulls {
+    ($operator:ty) => {
+        impl Pulls for $operator {
+            async fn pulls(&self, branch: &Branch, from: &Branch) -> Result<()> {
+                branch.set_upstream(from).perform(self).await?;
+                branch
+                    .pull(dialog_repository::Download::MinimalRanges)
+                    .perform(self)
+                    .await?;
+                Ok(())
+            }
+        }
+    };
+}
+
+pulls!(dialog_peer::Peer<dialog_storage::provider::storage::VolatileSpace, dialog_peer::Session>);
+#[cfg(not(target_arch = "wasm32"))]
+pulls!(dialog_peer::Peer<dialog_storage::provider::storage::NativeSpace, dialog_peer::Session>);
+
 /// An analyzer that knows nothing but how a view is drawn.
 fn opened() -> Result<Analyzer> {
     Ok(Analyzer::new()?.with_policies(dialog_html::policies()))
@@ -187,6 +213,79 @@ async fn knows_what_it_holds<E: Writer>(space: Space<'_, E>) -> Result<()> {
         space.submit("(select (?t :task/title ?n))").await?,
         [r#"(task:1 :task/title "milk")"#]
     );
+    Ok(())
+}
+
+/// A `deduce` whose conclusions take one value as different types is stored as
+/// a rule for each. Every one of them is named, has the comment written above
+/// the text, is there when the branch is opened again, and is nothing new where
+/// the text is applied again, also by a peer. Once each is uninstalled nothing
+/// is concluded, there and at the peer.
+async fn takes_back_each_rule_of_a_text<E: Writer + Pulls>(space: Space<'_, E>) -> Result<()> {
+    const TEXT: &str = "; what is counted
+        (deduce {:when #{(?t :task/any* ?n)}
+                 :assert #{(?t :task/small* ?n) (?t :task/count* ?n) (?t :task/title* ?n)}})";
+    let read = "(select (?t :task/small* ?n)) (select (?t :task/count* ?n))
+        (select (?t :task/title* ?n))";
+    let rows = [
+        "(task:1 :task/count* 300)",
+        "(task:2 :task/count* 4)",
+        "(task:2 :task/small* 4)",
+        r#"(task:3 :task/title* "x")"#,
+    ];
+    let elsewhere = Space {
+        branch: space.elsewhere,
+        elsewhere: space.branch,
+        env: space.env,
+    };
+    space
+        .submit(&format!(
+            "{NAMES} (concept :task/any :the app.task/any :as any)
+             (concept :task/small :the app.task/small :as natural8)
+             (concept :task/count :the app.task/count :as natural)
+             (assert (task:1 :task/any* 300)) (assert (task:2 :task/any* 4.3))
+             (assert (task:3 :task/any* \"x\"))"
+        ))
+        .await?;
+    let named = space.rules(TEXT).await?;
+    assert_eq!(named.len(), 3);
+    space.submit(TEXT).await?;
+    assert_eq!(space.submit(read).await?, rows);
+
+    let said = async |space: &Space<'_, E>| -> Result<Vec<String>> {
+        let mut said = Vec::new();
+        for rule in &named {
+            let selector = dialog_corpus::Selector::new().of(rule.clone());
+            let facts = space.branch.claims().select(selector).perform(space.env);
+            let facts: Vec<_> = facts.await?.try_collect().await?;
+            for fact in facts {
+                let fact = fact.to_owned()?;
+                said.push(format!("{rule} {} {:?}", fact.the, fact.is));
+            }
+        }
+        said.sort();
+        Ok(said)
+    };
+    let stored = said(&space).await?;
+    let described = |facts: &[String]| {
+        let comment = |fact: &&String| fact.contains("what is counted");
+        facts.iter().filter(comment).count()
+    };
+    assert_eq!(described(&stored), 3, "{stored:?}");
+    space.submit(TEXT).await?;
+    assert_eq!(said(&space).await?, stored);
+
+    space.env.pulls(elsewhere.branch, space.branch).await?;
+    assert_eq!(elsewhere.submit(read).await?, rows);
+    elsewhere.submit(TEXT).await?;
+    assert_eq!(said(&elsewhere).await?, stored);
+    for rule in &named {
+        elsewhere.submit(&format!("(uninstall {rule})")).await?;
+    }
+    space.env.pulls(space.branch, elsewhere.branch).await?;
+    for space in [&space, &elsewhere] {
+        assert_eq!(space.submit(read).await?, Vec::<String>::new());
+    }
     Ok(())
 }
 
@@ -480,6 +579,11 @@ async fn uninstalls_an_effect_by_its_entity<E: Writer>(space: Space<'_, E>) -> R
     Ok(())
 }
 
+on_both!(
+    takes_back_each_rule_of_a_text,
+    it_takes_back_each_rule_of_a_text_on_a_volatile_branch,
+    it_takes_back_each_rule_of_a_text_on_a_filesystem_branch
+);
 on_both!(
     keeps_a_plain_read,
     it_keeps_a_plain_read,

@@ -30,16 +30,16 @@ note was written while a derived peer was called a *worker* and built with
   into the store on first open (`CredentialStore::adopt_from`).
 - Every other key is a **vault**: a space's key is a principal held
   sealed (`dialog.secret/*` custody rows in the home branch) to the
-  vaults that may open it. The account is such a vault root, sealed to
-  its custodians (recovery); a peer is not a member of its account's
+  vaults that may open it. The persona is such a vault root, sealed to
+  its custodians (recovery); a peer is not a member of its persona's
   vault but acts through a delegation from it, and opens a vault through
   a custodian credential (`OpenVault::via`). Rotation opens the vault the
   same way and re-holds every member's copy without a secret ever
   leaving sealed form. The peer that creates or adopts a space also keeps
   a copy of its key sealed to itself, so it signs as that space without
-  the account's custodian; rotating the account without that peer
+  the persona's custodian; rotating the persona without that peer
   forgets the copy, and a copy already opened elsewhere stands, as a
-  delegation copied elsewhere does. An account is handed over to a key
+  delegation copied elsewhere does. A persona is handed over to a key
   its owner holds (`Vault::hand_over`) knowing only the owner's DID, and
   before any vault is opened below it.
 - A peer's records are brought up to date by numbered upgrade steps an
@@ -304,10 +304,10 @@ by type.
   lives in the registry's device layer, so it gets CAS for free.
 - **Landed:** the credential store holds one key, the peer's own, and
   spaces keep no `self` slot. Every other secret (a space's key, a site
-  secret, an account) is a sealed fact in the home branch, sealed to a
+  secret, a persona) is a sealed fact in the home branch, sealed to a
   vault (`dialog.secret/*`), with the recipient DID as the AAD. Still
   open: binding entity and attribute into the AAD, and envelope
-  encryption for account-wide secrets (one content key sealed per
+  encryption for persona-wide secrets (one content key sealed per
   device). Retracting a sealed fact is not rotation, since history is
   append-only; rotation replaces the key and re-holds every copy.
 - Retaining a delegation is `branch.delegations().retain(chain)`, nothing
@@ -321,7 +321,7 @@ by type.
 | `Profile::open(name).at(dir)` | `OpenCredential::open(name).at(dir).perform(&storage)`, then `Peer::new(c).storage(storage)` |
 | `profile.derive(ctx).allow(..).network(n).build(storage)` | `peer.session(ctx).allow(..)`, or `Peer::session_of(home).operator(c.derive(ctx).await?)..` |
 | `Operator<S>` | `Peer<S>`; the crate is `dialog-peer` |
-| `Authority { profile, operator, account }` | `(home, key)`; account is a link in the proof chain |
+| `Authority { profile, operator, persona }` | `(home, key)`; persona is a link in the proof chain |
 | `OperatorBuilder::access_branch(name)` (#526) | `PeerBuilder::branch(name)`; `.using(BranchReference)` adds layers later |
 | `Directory::Current` base + `space::Load` by name | registry lookup: name → subject → address; physical placement keyed by subject DID |
 | `remote/{name}/address`, `RemoteAddress`, `Upstream::Remote { remote }` | `Peer`/`PeerAddress`/`Replica` facts; `Upstream::Remote { peer, subject }` |
@@ -529,9 +529,9 @@ Things the fold makes possible that the old shape did not:
 Tonk-specific notes:
 
 - `AccountBoundOperator` forwards every effect to the inner operator and
-  overrides `Authorize` to splice the account chain in. Under the fold,
+  overrides `Authorize` to splice the persona chain in. Under the fold,
   the inner operator is a worker `Peer`; the wrapper keeps working
-  unchanged until step 4 lets a peer prove from the account branch
+  unchanged until step 4 lets a peer prove from the persona branch
   directly.
 - `account_state::operator_with_profile` remounts the profile by name to
   derive a second operator because a derived operator needed a mounted

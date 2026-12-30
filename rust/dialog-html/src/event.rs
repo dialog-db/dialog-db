@@ -165,6 +165,15 @@ pub struct Fired {
     pub binding: u32,
     /// What was read, one for each of the binding's reads.
     pub data: Vec<Datum>,
+    /// What the binding said it posts, [`Binding::command`]: what a host
+    /// that starts over knows the event by, since the binding's id was of
+    /// the stream before ([`HtmlMount::posting`](crate::HtmlMount::posting)).
+    /// None from a page before it said this.
+    #[cfg_attr(
+        feature = "wire",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub command: Option<String>,
 }
 
 /// A field of a command built from a binding.
