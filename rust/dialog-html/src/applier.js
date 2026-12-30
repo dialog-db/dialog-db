@@ -197,16 +197,28 @@ export function mount(root, fire) {
     else if (control.hasAttribute && control.hasAttribute(UNSAVED)) control.removeAttribute(UNSAVED);
   }
 
-  function attributes(element, given) {
-    write(element, given);
+  /**
+   * Whether an event of `control`, or fired on it, waits for its answer: until
+   * then it keeps what it holds. An option is part of its select.
+   */
+  function awaited(control) {
+    const held = control.tagName === "OPTION" ? control.closest("select") : control;
+    if (answering.has(held)) return true;
+    return [...answering.values()].some((sent) => sent.some(({ target }) => target === held));
+  }
+
+  /** Give `element` its attributes, and what it holds with them unless `kept`. */
+  function attributes(element, given, kept = false) {
+    write(element, given, kept);
     if (element.hasAttribute(UNSAVED) && element.value === says(element)) mark(element, false);
   }
 
-  function write(element, given) {
+  function write(element, given, kept) {
     for (const [name, value] of given) {
       if (value === null) element.removeAttribute(name);
       else element.setAttribute(name, value);
     }
+    if (kept) return;
     const [entry, ...later] = answering.get(element) || [];
     const last = !!entry && !entry.applied && later.length === 0;
     if (entry) {
@@ -220,7 +232,7 @@ export function mount(root, fire) {
     const tag = element.tagName;
     const has = (name) => given.some(([held, value]) => held === name && value !== null);
     const value = given.find(([held]) => held === "value");
-    if ((tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") && value) {
+    if ((typed(element) || tag === "SELECT") && value) {
       element.value = value[1] === null ? "" : value[1];
     }
     if (tag === "INPUT" && given.some(([held]) => held === "checked")) {
@@ -274,7 +286,7 @@ export function mount(root, fire) {
         const [said, says] = [before.told.get(old.get(was)), told.get(id)];
         nodes.set(id, was);
         if (said.said !== says.said) {
-          if (says.given) attributes(was, says.given);
+          if (says.given) attributes(was, says.given, awaited(was));
           else was.textContent = says.text;
         }
         bind(id, was, says.events);
@@ -318,7 +330,7 @@ export function mount(root, fire) {
 
   /** Give a select its value again, once its options are there to take it. */
   function chosen(select) {
-    if (select.hasAttribute("value") && !focused(select)) select.value = select.getAttribute("value");
+    if (select.hasAttribute("value") && !focused(select) && !awaited(select)) select.value = select.getAttribute("value");
   }
 
   /** Take off every listener of the stream `before`. */
@@ -360,7 +372,7 @@ export function mount(root, fire) {
     for (const [control, then] of sent) {
       const now = held(control);
       if (then.value !== now.value || then.checked !== now.checked) continue;
-      if (answering.has(control)) continue;
+      if (awaited(control)) continue;
       if (typed(control) && (may || control.hasAttribute(UNSAVED))) {
         mark(control, control.value !== says(control));
         continue;
@@ -370,7 +382,7 @@ export function mount(root, fire) {
           for (const option of each.options) option.selected = option.defaultSelected;
           if (each.hasAttribute("value")) each.value = each.getAttribute("value");
         } else if (each.tagName === "INPUT" || each.tagName === "TEXTAREA") {
-          each.value = says(each);
+          if (typed(each)) each.value = says(each);
           if (each.tagName === "INPUT") each.checked = each.defaultChecked;
         }
       }
@@ -393,7 +405,10 @@ export function mount(root, fire) {
     if ("Text" in node) return { said: node.Text, kind: "", text: node.Text, events: [] };
     const { tag, namespace, attributes: given, events } = node.Element;
     const heard = events.map((event) => ({ ...event, binding: null }));
-    const names = given.map(([name]) => name);
+    // What a field is, beside what it holds: of another one it is another
+    // field, and nothing typed in the first is the second's.
+    const names = given.map(([name, value]) =>
+      ["id", "name", "type"].includes(name) ? [name, value] : [name]);
     const kind = JSON.stringify([tag, namespace, names, heard]);
     return { said: JSON.stringify(given), kind, given, events };
   }

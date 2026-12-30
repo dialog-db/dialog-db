@@ -2226,6 +2226,121 @@ fn it_leaves_the_rows_under_a_root_that_something_stands_for() -> Result<(), JsV
     Ok(())
 }
 
+/// A field of another name is another field: where a view written again has its
+/// fields the other way round, what was typed in one isn't the other's. A box
+/// that says no value keeps the browser's own.
+#[wasm_bindgen_test]
+fn it_gives_no_field_what_was_typed_in_another() -> Result<(), JsValue> {
+    let field = |attribute: &str, says: &str| {
+        element(
+            "input",
+            serde_json::json!([[attribute, says], ["value", ""]]),
+        )
+    };
+    let drawn = |fields: [serde_json::Value; 2]| {
+        let form = element("form", serde_json::json!([]));
+        let [one, two] = fields;
+        serde_json::json!([
+            { "Begin": { "version": 5 } },
+            { "Create": { "id": 0, "node": form, "row": "a" } },
+            { "Create": { "id": 1, "node": one } },
+            { "Place": { "id": 1, "parent": 0, "before": null } },
+            { "Create": { "id": 2, "node": two } },
+            { "Place": { "id": 2, "parent": 0, "before": null } },
+            { "Place": { "id": 0, "parent": null, "before": null } },
+        ])
+    };
+    for (attribute, one, two) in [
+        ("name", "one", "two"),
+        ("id", "one", "two"),
+        ("type", "email", "url"),
+    ] {
+        let page = Applied::new()?;
+        page.apply(drawn([field(attribute, one), field(attribute, two)]))?;
+        let typed: HtmlInputElement = page.at("input")?.dyn_into()?;
+        typed.set_value("half");
+        page.apply(drawn([field(attribute, one), field(attribute, two)]))?;
+        assert!(
+            typed.is_connected() && typed.value() == "half",
+            "{attribute}"
+        );
+        page.apply(drawn([field(attribute, two), field(attribute, one)]))?;
+        for at in [one, two] {
+            let input: HtmlInputElement = page.at(&format!("[{attribute}={at}]"))?.dyn_into()?;
+            assert_eq!(input.value(), "", "{attribute} {at}");
+        }
+    }
+    Ok(())
+}
+
+/// A control whose own event still waits keeps what it holds over a stream that
+/// has another value for it, focused or not: that event is saved next, and the
+/// page shows it.
+#[wasm_bindgen_test]
+async fn it_keeps_what_waits_over_what_another_wrote() -> Result<(), JsValue> {
+    let choice = |value: &str| {
+        let mut select = bound("select", serde_json::json!([["value", value]]), 2, "Value");
+        select["Element"]["events"][0]["command"] = "choose".into();
+        select
+    };
+    let drawn = |nonce: &str, title: &str, value: &str| {
+        let mut told = told(200, nonce, &[title_of("a"), title_of(title), choice(value)]);
+        let ops = told["json"]["ops"].as_array_mut().expect("ops");
+        for (id, says) in [(3, "x"), (4, "y"), (5, "z")] {
+            let option = element("option", serde_json::json!([["value", says]]));
+            ops.push(serde_json::json!({ "Create": { "id": id, "node": option } }));
+            ops.push(serde_json::json!({ "Place": { "id": id, "parent": 2, "before": null } }));
+        }
+        told
+    };
+    for focus in [true, false] {
+        let (_, root) = mount_root()?;
+        let replies = serde_json::json!([
+            drawn("7", "b", "x"),
+            drawn("8", "theirs", "z"),
+            { "status": 200, "json": { "nonce": "8", "from": 13, "ops": [
+                { "Set": { "id": 1, "node": title_of("mine") } }
+            ] } },
+            { "status": 200, "json": { "nonce": "8", "from": 14, "ops": [
+                { "Set": { "id": 2, "node": choice("y") } }
+            ] } },
+        ]);
+        let host = scripted(&js_sys::JSON::parse(&replies.to_string())?);
+        let say = js_sys::Function::new_no_args("");
+        let page = connect_page(&root, &host.transport(), &say);
+        wasm_bindgen_futures::JsFuture::from(page.poll()).await?;
+        let inputs = root.query_selector_all("input")?;
+        let first: HtmlInputElement = inputs.get(0).ok_or("a first")?.dyn_into()?;
+        let second: HtmlInputElement = inputs.get(1).ok_or("a second")?.dyn_into()?;
+        let select = root.query_selector("select")?.ok_or("a select")?;
+        let chosen = || js_sys::Reflect::get(&select, &"value".into());
+        first.dispatch_event(&plain("change"))?;
+        if focus {
+            second.focus()?;
+        }
+        second.set_value("mine");
+        second.dispatch_event(&plain("change"))?;
+        js_sys::Reflect::set(&select, &"value".into(), &"y".into())?;
+        select.dispatch_event(&plain("change"))?;
+        while serde_json::from_str::<Vec<serde_json::Value>>(&host.posted())
+            .map_err(failed)?
+            .len()
+            < 3
+        {
+            wasm_bindgen_futures::JsFuture::from(pause(1)).await?;
+        }
+        assert_eq!(second.get_attribute("value").as_deref(), Some("theirs"));
+        assert_eq!(second.value(), "mine", "{focus}: while it waits");
+        assert_eq!(chosen()?, "y", "{focus}: while it waits");
+        wasm_bindgen_futures::JsFuture::from(page.settled()).await?;
+        wasm_bindgen_futures::JsFuture::from(pause(0)).await?;
+        assert_eq!(second.value(), "mine", "{focus}: saved");
+        assert_eq!(chosen()?, "y", "{focus}: saved");
+        root.remove();
+    }
+    Ok(())
+}
+
 /// Text whose event failed may be saved or not. It stays, over the next stream
 /// too, and its control is marked until the host says it holds that text or the
 /// person sends it again. A tick is put back, since it can be made again. The
@@ -2286,6 +2401,7 @@ async fn it_keeps_and_marks_text_that_may_not_have_been_saved() -> Result<(), Js
         );
         assert!(title.has_attribute("data-unsaved"));
         assert!(!ticked.checked() && !ticked.has_attribute("data-unsaved"));
+        assert_eq!(ticked.value(), "on", "the browser's own");
 
         wasm_bindgen_futures::JsFuture::from(page.poll()).await?;
         assert!(title.is_connected());
