@@ -364,7 +364,7 @@ impl TransactionBatch {
         let caches = self.snapshot.caches();
         if let Some(record) = caches.records.get_cached(&version) {
             self.context = None;
-            self.chain.push((version, record));
+            self.chain.push((version, record.as_ref().clone()));
             self.commits.push(0);
         }
     }
