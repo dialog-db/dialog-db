@@ -1467,19 +1467,76 @@ impl ConceptQuery {
         narrowing: Option<&ConceptNarrowing>,
     ) -> Arc<Disjunction> {
         if ConceptNarrowing::reads_stored(narrowing) && rules.plans_implicit() {
-            return Arc::new(rules.plan(seeds, row).reading_stored());
+            return Arc::new(self.at_entries(rules, seeds, row, bounds).reading_stored());
+        }
+        narrow_arc_disjunction(self.at_entries(rules, seeds, row, bounds), narrowing)
+    }
+
+    /// The plan of `rules` for `row`, its scans ranged by `bounds` and by the
+    /// entries the terms name ([`entry_bounds`](Self::entry_bounds)).
+    fn at_entries(
+        &self,
+        rules: &ConceptRules,
+        seeds: &Parameters,
+        row: &Match,
+        bounds: &[(String, Kind)],
+    ) -> Arc<Disjunction> {
+        let mut bounds = bounds.to_vec();
+        if rules.plans_implicit() {
+            bounds.extend(self.entry_bounds());
         }
         if bounds.is_empty() {
-            return narrow_arc_disjunction(rules.plan(seeds, row), narrowing);
+            return rules.plan(seeds, row);
         }
         let mut ranged = Environment::new();
-        for (field, _) in bounds {
+        for (field, _) in &bounds {
             ranged.add(field.clone());
         }
-        Arc::new(narrow_disjunction(
-            rules.plan_ranged(seeds, row, &ranged).bounded(bounds),
-            narrowing,
-        ))
+        Arc::new(rules.plan_ranged(seeds, row, &ranged).bounded(&bounds))
+    }
+
+    /// The bound each collection field whose key is written out gives its
+    /// scan: the attribute variable of the scan, with the kind that holds the
+    /// attribute of that entry and no other. The scan then reads the one
+    /// entry, as a read of the relation of its name does, where it read every
+    /// entry of the entity and left the key to drop the rest.
+    ///
+    /// Each key is a cell of its own, so it holds under every pick, and for a
+    /// read that widens. A key that no attribute can hold gives no bound, and
+    /// is compared with each row as before.
+    fn entry_bounds(&self) -> Vec<(String, Kind)> {
+        let fields = self.predicate.with().iter();
+        let bound = |(name, field): (&str, &ConceptFieldDescriptor)| {
+            let entry = self.entry_named(name, field)?;
+            let entry = Value::Symbol(entry);
+            let from = field.the().kind()?.with_interval(&entry, true, true)?;
+            let only = from.with_interval(&entry, true, false)?;
+            Some((The::attribute_variable(name), only))
+        };
+        fields.filter_map(bound).collect()
+    }
+
+    /// The relation of the one entry that this reads of the collection
+    /// `field`, where the key of `name` is written out.
+    pub fn entry_named(
+        &self,
+        name: &str,
+        field: &ConceptFieldDescriptor,
+    ) -> Option<CorpusRelation> {
+        let The::Collection { domain, .. } = field.the() else {
+            return None;
+        };
+        let Some(Term::Constant(Value::String(key))) = self.terms.get(&The::key_operand(name))
+        else {
+            return None;
+        };
+        CorpusRelation::try_from(format!("{}/{key}", domain.as_str())).ok()
+    }
+
+    /// Whether this reads one entry of a collection, by a key written out,
+    /// and scans that entry alone.
+    pub(crate) fn reads_one_entry(&self) -> bool {
+        !self.entry_bounds().is_empty()
     }
 
     /// The rows of this read for each of `rows`, each read by a plan of its
@@ -2026,6 +2083,10 @@ impl ConceptQuery {
                             .plan_admitted(&app.seeds(true), &input, guards, admitted)
                             .into_iter()
                             .map(|(head, plan)| {
+                                let plan = match head {
+                                    None => plan.bounded(&app.entry_bounds()),
+                                    Some(_) => plan,
+                                };
                                 let plan = match narrowing.as_deref() {
                                     Some(narrowing) if !narrowing.fields.is_empty() => {
                                         plan.narrowed(&narrowing.fields)
@@ -2042,7 +2103,8 @@ impl ConceptQuery {
                     }
                     _ => {
                         let plan = stored.get_or_insert_with(|| {
-                            let plan = narrow_arc_disjunction(rules.plan(&app.seeds(true), &input), narrowing.as_deref());
+                            let plan = app.at_entries(&rules, &app.seeds(true), &input, &[]);
+                            let plan = narrow_arc_disjunction(plan, narrowing.as_deref());
                             match as_stored {
                                 true => Arc::new(plan.reading_stored()),
                                 false => plan,
@@ -3189,9 +3251,8 @@ where
             Some(absent) => absent,
             None => {
                 let selector = dialog_corpus::Selector::new().the(attribute.clone());
-                let mut rows = Provider::<dialog_corpus::Select<'_>>::execute(env, selector)
-                    .await
-                    .map_err(|error| EvaluationError::Store(error.to_string()))?;
+                let mut rows =
+                    Provider::<dialog_corpus::Select<'_>>::execute(env, selector).await?;
                 let absent = rows.next().await.is_none();
                 if let Some(memo) = env.memo() {
                     memo.remember_stored_absent(key, absent);

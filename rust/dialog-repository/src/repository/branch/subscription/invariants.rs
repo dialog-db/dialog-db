@@ -15,7 +15,7 @@ use crate::helpers::test_repo;
 use anyhow::Context as _;
 use dialog_capability::Subject;
 use dialog_common::ConditionalSync;
-use dialog_corpus::{Changes, Entity};
+use dialog_corpus::{Cardinality, Changes, Entity, Update as _, Value};
 use dialog_peer::helpers::{test_session_with_peer, unique_name};
 use dialog_peer::{Peer, Session};
 use dialog_query::rule::{DeductiveRule, DeductiveRuleDescriptor};
@@ -1774,13 +1774,10 @@ async fn an_overlay_value_outvoting_a_committed_one_retracts_a_row_read_through_
     Ok(())
 }
 
-/// A single-valued cell can hold two committed values: while the
-/// session's value wins the cell, a committed write succeeds the claim
-/// its reader observes, the session's, and leaves the committed one
-/// beneath it in place. Retracting the newer committed value then makes the older one
+/// A single-valued cell can hold two committed values, here the second
+/// one written under many. Retracting the newer then makes the older one
 /// readable again, and the commit's diff reports only the retraction.
-/// p1's manager is committed as p3, set to p1 in the session, committed
-/// as p2, and the session cleared before subscribing, so p1 is below
+/// p1's manager is committed as p3, then as p2 beside it, so p1 is below
 /// p2. Retracting p2 makes p3 p1's manager again.
 #[dialog_common::test]
 async fn retracting_a_committed_winner_restores_the_value_it_outvoted() -> anyhow::Result<()> {
@@ -1797,17 +1794,20 @@ async fn retracting_a_committed_winner_restores_the_value_it_outvoted() -> anyho
         .publish()
         .perform(&operator)
         .await?;
-    branch
-        .overlay()
-        .assert(Manager::of(person(1)).is(person(1)))?;
+    let mut beside = Changes::new();
+    beside.associate(
+        "report/manager".parse()?,
+        person(1),
+        Value::Entity(person(2)),
+        Cardinality::Many,
+    );
     branch
         .transaction()
-        .assert(Manager::of(person(1)).is(person(2)))
+        .assert(beside)
         .commit()
         .publish()
         .perform(&operator)
         .await?;
-    branch.overlay().clear();
     let below = |manager: usize| {
         canonical(&[Superior {
             this: person(1),
