@@ -2824,7 +2824,7 @@ peer could have written it, and the caller learns of the rest.
 
 ### Breaking: a rule of a keyed collection is set aside only for a loop its entries are on
 
-[#PRNO](https://github.com/dialog-db/dialog-db/pull/PRNO), for [#2562](https://github.com/dialog-db/dialog-db/issues/2562).
+[#2636](https://github.com/dialog-db/dialog-db/pull/2636), for [#2562](https://github.com/dialog-db/dialog-db/issues/2562).
 
 Rules among the entries of one keyed collection are evaluated as one loop as
 soon as some entry reads itself. That one loop could go through an absence test,
