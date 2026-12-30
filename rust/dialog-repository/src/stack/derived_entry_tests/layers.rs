@@ -17,11 +17,11 @@ impl Cell {
         json!({ "the": self.concludes(), "as": "Text", "cardinality": "one", "in": layer })
     }
 
-    /// A rule that concludes the relation in `layer` from the label the
-    /// layer holds.
-    fn deriving_in(self, layer: &str) -> Result<DeductiveRule> {
+    /// A rule that concludes the relation in `layer` from the label that the
+    /// layer `from` holds.
+    fn deriving_in(self, layer: &str, from: &str) -> Result<DeductiveRule> {
         let holds =
-            |the: &str| json!({ "the": the, "as": "Text", "cardinality": "one", "in": layer });
+            |the: &str| json!({ "the": the, "as": "Text", "cardinality": "one", "in": from });
         let mut with = json!({ "label": holds("doc/label") });
         let mut bound = json!({ "this": var("this"), "label": var("tag") });
         if matches!(self, Cell::Entry | Cell::Position) {
@@ -81,9 +81,9 @@ async fn concluding_in<S: PeerSpace>(
     let stack = holding(peers, layer, &[]).await?;
     let mut rules = Changes::new();
     match kept {
-        "primary" => cell.deriving_in(layer)?.assert(&mut rules),
+        "primary" => cell.deriving_in(layer, layer)?.assert(&mut rules),
         _ => cell
-            .deriving_in(layer)?
+            .deriving_in(layer, layer)?
             .at(entity(layer))
             .assert(&mut rules),
     }
@@ -227,4 +227,106 @@ async fn it_stores_nothing_for_what_another_layer_covers_on_the_filesystem() -> 
     let root = tempfile::tempdir()?;
     let peers = filesystem_session_with_peer(root.path()).await?;
     stores_nothing_for_what_another_layer_covers(peers).await
+}
+
+/// A new value saved into a declared layer lands, and stays hidden under one
+/// that a rule concludes there from what the primary holds: a layer ranks its
+/// values by its own count of commits, and the conclusion stands at the
+/// primary's, which is ahead. It is read once the rule concludes nothing. A
+/// read of the layer that answers the save, as #2497 asks, changes what this
+/// expects.
+async fn hides_a_new_value_under_a_conclusion_from_the_primary<S: PeerSpace>(
+    peers: (Peer<S, Session>, Peer<S>),
+) -> Result<()> {
+    let env = &peers.0;
+    let layer = "memory:notes";
+    for cell in Cell::ALL {
+        for by_rule in [false, true] {
+            let context = format!("{cell:?}, by a rule {by_rule}");
+            let stack = holding(&peers, layer, &[]).await?;
+            let line = Line::Stack(stack.clone());
+            let mut rules = one("doc/key", cell.key().unwrap_or("a"))?;
+            cell.deriving_in(layer, "memory:")?.assert(&mut rules);
+            cell.writing("assert!", layer)?.assert(&mut rules);
+            line.commit(env, rules).await?;
+            let the = cell.relation()?.to_string();
+            line.commit(env, one_in(&the, "mine", layer)?).await?;
+            line.commit(env, one("doc/label", "concluded")?).await?;
+            match by_rule {
+                true => line.dispatch(env, cell.command("new")).await?,
+                false => line.commit(env, one_in(&the, "new", layer)?).await?,
+            }
+            let read = read_in(env, &stack, cell, layer).await?;
+            assert_eq!(read, text("concluded"), "{context}");
+            let mut gone = Changes::new();
+            let label = Value::String("concluded".into());
+            gone.dissociate("doc/label".parse()?, entity("doc:1"), label);
+            line.commit(env, gone).await?;
+            let read = read_in(env, &stack, cell, layer).await?;
+            assert_eq!(read, text("new"), "{context}, nothing concluded");
+        }
+    }
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_hides_a_new_value_under_a_conclusion_from_the_primary() -> Result<()> {
+    hides_a_new_value_under_a_conclusion_from_the_primary(test_session_with_peer().await).await
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_hides_a_new_value_under_a_conclusion_from_the_primary_on_the_filesystem() -> Result<()>
+{
+    let root = tempfile::tempdir()?;
+    let peers = filesystem_session_with_peer(root.path()).await?;
+    hides_a_new_value_under_a_conclusion_from_the_primary(peers).await
+}
+
+/// A new value saved into a session layer waits for no more than one round
+/// trip on a replica that holds no block, whether or not the layer stands
+/// already or a rule concludes the relation: the layer's rows are here, so
+/// nothing is read of the declared layer beside it, and the rule index is not
+/// asked before a write that repeats a row.
+#[dialog_common::test]
+async fn it_waits_once_for_a_new_value_in_a_session_layer() -> Result<()> {
+    let peers = test_session_with_peer().await;
+    let env = &peers.0;
+    let layer = "session:own";
+    for cell in Cell::ALL {
+        for ruled in [false, true] {
+            for stands in [false, true] {
+                let context = format!("{cell:?}, a rule {ruled}, the layer stands {stands}");
+                let repo = test_repo(&peers.0, &peers.1).await;
+                let branch = repo.branch("main").open().perform(env).await?;
+                let line = Line::Stack(branch.clone().stack().perform(env).await?);
+                let mut rules = unrelated_rules(1_000)?;
+                LayerDeclaration::new(entity("memory:notes"), LayerType::Branch).assert(&mut rules);
+                if ruled {
+                    cell.deriving_in(layer, layer)?.assert(&mut rules);
+                }
+                line.commit(env, rules).await?;
+                let the = cell.relation()?.to_string();
+                line.commit(env, one_in(&the, "theirs", "memory:notes")?)
+                    .await?;
+                HeldCaches::of(env).release(&repo.did());
+                let branch = repo.branch("main").load().perform(env).await?;
+                let stack = branch.stack().perform(env).await?;
+                if stands {
+                    let held = one_in(&the, "held", layer)?;
+                    stack.assert(held).perform(env).await?;
+                }
+                HeldCaches::of(env).release(&repo.did());
+                let cold = Counting::new(env.clone()).as_remote();
+                let write = stack.transaction().assert(one_in(&the, "new", layer)?);
+                let write = write.commit().publish().perform(&cold);
+                let (landed, rounds) = cold.rounds(Order::Together, write).await;
+                landed?;
+                assert!(rounds.len() <= 1, "{context}: {rounds:?}");
+                let read = read_in(env, &stack, cell, layer).await?;
+                assert_eq!(read, text("new"), "{context}");
+            }
+        }
+    }
+    Ok(())
 }
