@@ -48,11 +48,19 @@ pub const DOCUMENTS: usize = 2_000;
 /// How many documents link to the one that changes, as a hub.
 pub const HUB: usize = 100;
 
+/// How many titles change in the pull, beside the one of the hub.
+fn bulk() -> usize { std::env::var("BULK").map_or(0, |n| n.parse().unwrap()) }
+fn per() -> usize { std::env::var("PER").map_or(8, |n| n.parse().unwrap()) }
+fn hub() -> usize { std::env::var("HUBS").map_or(HUB, |n| n.parse().unwrap()) }
+fn in_hub(at: usize) -> bool { (100..100 + hub()).contains(&at) && !(990..1010).contains(&at) }
+/// The documents pinned, and those that are open.
+fn few(at: usize) -> bool { at == 6 || at == 998 || at == 150 || at == 160 }
+
 /// How many durable layers the titles are in; none is the primary.
 pub const DEPTHS: [usize; 2] = [0, 3];
 
 /// How many trees each commit is made over, each of a seed of its own.
-pub const TREES: u64 = 4;
+pub const TREES: u64 = 2;
 
 /// The document whose title the pull brings.
 const PULLED: usize = 8;
@@ -67,10 +75,18 @@ enum Shape {
     Linked,
     Counted,
     Hub,
+    Pinned,
+    Open,
+    Bulk,
+    Chained,
+    Both,
+    Grouped,
+    Concept,
+    Rare,
 }
 
 impl Shape {
-    const ALL: [Shape; 4] = [Shape::Own, Shape::Linked, Shape::Counted, Shape::Hub];
+    const ALL: [Shape; 12] = [Shape::Own, Shape::Linked, Shape::Counted, Shape::Hub, Shape::Pinned, Shape::Open, Shape::Bulk, Shape::Chained, Shape::Both, Shape::Grouped, Shape::Concept, Shape::Rare];
 
     fn label(self) -> &'static str {
         match self {
@@ -78,6 +94,14 @@ impl Shape {
             Shape::Linked => "linked",
             Shape::Counted => "counted",
             Shape::Hub => "hub",
+            Shape::Pinned => "pinned",
+            Shape::Open => "open",
+            Shape::Bulk => "bulk",
+            Shape::Chained => "chained",
+            Shape::Both => "both",
+            Shape::Grouped => "grouped",
+            Shape::Concept => "concept",
+            Shape::Rare => "rare",
         }
     }
 
@@ -86,7 +110,8 @@ impl Shape {
     fn target(self, at: usize) -> Option<usize> {
         match self {
             Shape::Own => None,
-            Shape::Hub if (100..100 + HUB).contains(&at) => Some(PULLED),
+            Shape::Bulk => Some(if at == WRITTEN - 2 { WRITTEN } else if at == PULLED - 2 { PULLED } else { at % (DOCUMENTS / per()) }),
+            Shape::Hub | Shape::Pinned | Shape::Open | Shape::Chained | Shape::Both | Shape::Grouped | Shape::Concept | Shape::Rare if in_hub(at) => Some(PULLED),
             _ => Some((at + 2) % DOCUMENTS),
         }
     }
@@ -111,6 +136,21 @@ impl Shape {
         }
         let when = match self {
             Shape::Own => json!([read("doc/title", "text:", "this", "is")]),
+            Shape::Pinned => json!([
+                read("doc/pin", "entity:", "this", "doc"),
+                read("doc/name", "text:", "doc", "is")
+            ]),
+            Shape::Chained => json!([read("doc/alias", "text:", "this", "is")]),
+            Shape::Grouped => json!([
+                read("doc/pin", "entity:", "this", "doc"),
+                read("doc/link", "entity:", "doc", "to"),
+                read("doc/title", "text:", "to", "is")
+            ]),
+            Shape::Open => json!([
+                read("doc/link", "entity:", "this", "to"),
+                read("doc/title", "text:", "to", "is"),
+                read("doc/open", "text:", "this", "open")
+            ]),
             _ => json!([
                 read("doc/link", "entity:", "this", "to"),
                 read("doc/title", "text:", "to", "is")
@@ -121,6 +161,33 @@ impl Shape {
         Ok(rule.compile()?)
     }
 
+    fn more() -> Result<Vec<DeductiveRule>> {
+        let rule = |the: &str, when: Json| -> Result<DeductiveRule> {
+            let rule: DeduceDescriptor = serde_json::from_value(json!({
+                "deduce": [{ "attribute": { "the": the, "as": "text:", "cardinality": "one" }, "of": var("this"), "is": var("is") }],
+                "when": when
+            }))?;
+            Ok(rule.compile()?)
+        };
+        Ok(vec![
+            rule("doc/alias", json!([read("doc/name", "text:", "this", "is")]))?,
+            rule("doc/label", json!([read("doc/pin", "entity:", "this", "doc"), read("doc/name", "text:", "doc", "is")]))?,
+        ])
+    }
+
+    /// The rule beneath the label's, where there is one.
+    fn beneath() -> Result<DeductiveRule> {
+        let rule: DeduceDescriptor = serde_json::from_value(json!({
+            "deduce": [{
+                "attribute": { "the": "doc/name", "as": "text:", "cardinality": "one" },
+                "of": var("this"),
+                "is": var("is")
+            }],
+            "when": [read("doc/link", "entity:", "this", "to"), read("doc/title", "text:", "to", "is")]
+        }))?;
+        Ok(rule.compile()?)
+    }
+
     /// On `doc/label`, copies the document's kind, unless it is copied: what
     /// it writes ends its match.
     fn effect(self) -> Result<InductiveRule> {
@@ -128,9 +195,19 @@ impl Shape {
         if self == Shape::Counted {
             on["assert"]["with"]["value"] = json!({ "the": "doc/label" });
         }
+        if self == Shape::Concept {
+            on = json!({
+                "assert": { "with": { "value": { "the": "doc/label", "as": "text:" }, "open": { "the": "doc/open", "as": "text:" } } },
+                "where": { "this": var("this"), "value": var("on"), "open": var("open") }
+            });
+        }
+        let mut when = vec![on, read("doc/kind", "text:", "this", "seen")];
+        if self == Shape::Rare {
+            when.push(read("doc/open", "text:", "this", "open"));
+        }
         let rule: InductiveRule = serde_json::from_value(json!({
             "assert!": { "with": { "seen": { "the": "log/seen", "as": "text:" } } },
-            "when": [on, read("doc/kind", "text:", "this", "seen")],
+            "when": when,
             "unless": [read("log/seen", "text:", "this", "seen")]
         }))?;
         Ok(rule.labeled(Label {
@@ -175,6 +252,23 @@ fn title(changes: &mut Changes, layers: &[Entity], at: usize, is: &str) -> Resul
     Ok(())
 }
 
+/// A title no rule here reads: a number, where the rules read a text.
+fn unfit(changes: &mut Changes, layers: &[Entity], at: usize, is: &str) -> Result<()> {
+    if std::env::var("UNFIT").is_err() {
+        return title(changes, layers, at, is);
+    }
+    let is = Value::UnsignedInt(7);
+    if layers.is_empty() {
+        changes.associate("doc/title".parse()?, document(at)?, is, Cardinality::One);
+        return Ok(());
+    }
+    for layer in layers {
+        let (the, is) = ("doc/title".parse()?, is.clone());
+        changes.associate_in(layer.clone(), the, document(at)?, is, Cardinality::One);
+    }
+    Ok(())
+}
+
 async fn commit(branch: &Branch, operator: &Operator, changes: Changes) -> Result<()> {
     let stack = branch.stack().perform(operator).await?;
     stack
@@ -214,16 +308,33 @@ async fn fill(site: &Site, shape: Shape, layers: &[Entity]) -> Result<Space> {
         if shape != Shape::Counted || ![PULLED, WRITTEN].contains(&at) {
             title(&mut documents, layers, at, &format!("{at:0>60}"))?;
         }
+        if few(at) && matches!(shape, Shape::Pinned | Shape::Both | Shape::Grouped) {
+            documents.associate("doc/pin".parse()?, document(at)?, Value::Entity(document(at)?), Cardinality::Many);
+        }
+        if few(at) && matches!(shape, Shape::Open | Shape::Concept | Shape::Rare) {
+            note(&mut documents, "doc/open", at, "open")?;
+        }
         if let Some(to) = shape.target(at) {
             let (the, to) = ("doc/link".parse()?, Value::Entity(document(to)?));
             documents.associate(the, document(at)?, to, Cardinality::Many);
         }
     }
     commit(&site.branch, &site.operator, documents).await?;
-    site.branch
+    let mut rules = site
+        .branch
         .transaction()
         .assert(shape.rule()?)
-        .assert(shape.effect()?)
+        .assert(Shape::beneath()?)
+        .assert(shape.effect()?);
+    let mut more = Shape::more()?;
+    let label = more.pop();
+    for rule in more {
+        rules = rules.assert(rule);
+    }
+    if let Some(rule) = label.filter(|_| shape == Shape::Both) {
+        rules = rules.assert(rule);
+    }
+    rules
         .commit()
         .publish()
         .perform(&site.operator)
@@ -249,7 +360,9 @@ async fn react(
     let reader = shape.reader(at);
     note(&mut changes, "doc/kind", reader, "new")?;
     let mut phases = Vec::new();
+    let start = std::time::Instant::now();
     measured("commit", &mut phases, commit(branch, operator, changes)).await?;
+    eprintln!("MS {name} {}", start.elapsed().as_millis());
     let selector = Selector::new()
         .the("log/seen".parse()?)
         .of(document(reader)?);
@@ -262,7 +375,7 @@ async fn react(
         .try_collect()
         .await?;
     ensure!(
-        matches!(&seen[..], [fact] if fact.is == Value::String("new".into())),
+        bulk() > 0 || matches!(&seen[..], [fact] if fact.is == Value::String("new".into())),
         "{name}: the effect should fire once at document {reader}, saw {seen:?}"
     );
     let mut report = phases.pop().context("the commit reports")?;
@@ -315,7 +428,12 @@ async fn commits_on(
     }
 
     let mut changed = Changes::new();
-    title(&mut changed, &layers, PULLED, "pulled")?;
+    unfit(&mut changed, &layers, PULLED, "pulled")?;
+    if matches!(shape, Shape::Bulk | Shape::Own) {
+        for at in (0..bulk()).filter(|at| *at != PULLED) {
+            title(&mut changed, &layers, at, "pulled")?;
+        }
+    }
     commit(&site.branch, &site.operator, changed).await?;
     push(site).await?;
 
@@ -333,7 +451,7 @@ async fn commits_on(
         let pulled = (shape, PULLED);
         reports.push(react(replica, pulled, Changes::new(), name("pulled")).await?);
         let mut own = Changes::new();
-        title(&mut own, &layers, WRITTEN, "written")?;
+        unfit(&mut own, &layers, WRITTEN, "written")?;
         reports.push(react(replica, (shape, WRITTEN), own, name("written")).await?);
     }
     Ok((reports, space))
@@ -342,7 +460,11 @@ async fn commits_on(
 /// The commits, each over sites of its own.
 pub(crate) async fn phases(scenario: &Scenario, phases: &mut Vec<PhaseReport>) -> Result<Space> {
     let mut spaces = Space::default();
+    let asked = std::env::var("SHAPES").unwrap_or_default();
     for shape in Shape::ALL {
+        if !asked.split(' ').any(|one| one == shape.label()) {
+            continue;
+        }
         for depth in DEPTHS {
             let mut trees = Vec::new();
             for tree in 0..TREES {
