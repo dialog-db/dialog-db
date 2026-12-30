@@ -182,6 +182,8 @@ mod withdrew;
 
 use steps::Steps;
 
+use steps::Steps;
+
 fn note(of: &str) -> Result<Changes> {
     write(PRIMARY, "doc/body", of, "b")
 }
