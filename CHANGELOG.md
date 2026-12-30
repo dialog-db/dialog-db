@@ -418,41 +418,6 @@ into its place. A row was lost and nothing said so.
 - A rule stored with a plain variable there, or with the mark on another part,
   runs and answers as before: the list is there where all its parts are.
 
-### A stored rule over a whole keyed collection is carried from 0.5.0
-
-[#2504](https://github.com/dialog-db/dialog-db/pull/2504), for [#2453](https://github.com/dialog-db/dialog-db/issues/2453).
-
-`Branch::upgrade_rules` carries the rules and effects that read or conclude
-every entry of a keyed collection, `{ "domain": …, "keyed": "dictionary" }` or
-`"sequence"`, with several values to an entry. It left them as undecodable, and
-what they derived was gone.
-
-What this changes for you:
-
-- Such a rule answers after the upgrade as it does written today, under the
-  same identity. One that held one value to an entry was carried before.
-- One whose head concludes a collection under `max`, `min`, `top` or a list of
-  values is carried without the pick: it concluded every value whatever it
-  picked.
-- One that reads a collection under such a pick is left as it is, in
-  `RulesUpgraded::unmapped` as `Unmapped::Pick`, and no longer in
-  `undecodable`. No field picks over a collection. 0.5.0 took one entry of the
-  whole collection, not the one of each key its documentation promised. Write
-  the one you mean: `(max ?v)` in the head picks from all of them.
-- One whose head names its layer by a variable is in `unmapped` too, as
-  `Unmapped::Layer`, which is new.
-- `dialog.rule/error` says of each rule the upgrade leaves what to write in its
-  place, and of one it can't read why. It said of both only that the rule holds
-  none this release can store.
-- `concept_identity_v1_of` gives the name 0.5.0 gave a concept with a
-  collection of `float:32` or `float:64`, or one it read under a pick. It gave
-  another, so a stored reference to that concept was not found. A premise that
-  reads a relation of the head through another float no longer changes it.
-- `dialog_query::migration::SizedFloats`, in no release, is `EarlierReads`.
-
-Why: the rewrite took for an attribute only what names a relation, and passed
-over what names a collection.
-
 ### Breaking: one fact of several relations under `unless` leaves out what holds all of them
 
 [#1615](https://github.com/dialog-db/dialog-db/pull/1615), for [#1516](https://github.com/dialog-db/dialog-db/issues/1516).
@@ -491,6 +456,41 @@ stored form and their identity. A rule of this spelling gets another identity
 when it is written again. No release takes the spelling, but a branch written by
 a pre-release may hold such a rule: it goes on answering as two `unless` until
 it is retracted, so retract it before writing it again.
+
+### A stored rule over a whole keyed collection is carried from 0.5.0
+
+[#2504](https://github.com/dialog-db/dialog-db/pull/2504), for [#2453](https://github.com/dialog-db/dialog-db/issues/2453).
+
+`Branch::upgrade_rules` carries the rules and effects that read or conclude
+every entry of a keyed collection, `{ "domain": …, "keyed": "dictionary" }` or
+`"sequence"`, with several values to an entry. It left them as undecodable, and
+what they derived was gone.
+
+What this changes for you:
+
+- Such a rule answers after the upgrade as it does written today, under the
+  same identity. One that held one value to an entry was carried before.
+- One whose head concludes a collection under `max`, `min`, `top` or a list of
+  values is carried without the pick: it concluded every value whatever it
+  picked.
+- One that reads a collection under such a pick is left as it is, in
+  `RulesUpgraded::unmapped` as `Unmapped::Pick`, and no longer in
+  `undecodable`. No field picks over a collection. 0.5.0 took one entry of the
+  whole collection, not the one of each key its documentation promised. Write
+  the one you mean: `(max ?v)` in the head picks from all of them.
+- One whose head names its layer by a variable is in `unmapped` too, as
+  `Unmapped::Layer`, which is new.
+- `dialog.rule/error` says of each rule the upgrade leaves what to write in its
+  place, and of one it can't read why. It said of both only that the rule holds
+  none this release can store.
+- `concept_identity_v1_of` gives the name 0.5.0 gave a concept with a
+  collection of `float:32` or `float:64`, or one it read under a pick. It gave
+  another, so a stored reference to that concept was not found. A premise that
+  reads a relation of the head through another float no longer changes it.
+- `dialog_query::migration::SizedFloats`, in no release, is `EarlierReads`.
+
+Why: the rewrite took for an attribute only what names a relation, and passed
+over what names a collection.
 
 ### A rule may conclude or write one value that may be missing
 
