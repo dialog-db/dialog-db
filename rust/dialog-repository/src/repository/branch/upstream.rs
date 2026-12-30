@@ -16,12 +16,12 @@ use crate::{
 use dialog_capability::{Did, Provider, Subject};
 use dialog_common::{ConditionalSend, ConditionalSync};
 use dialog_corpus::Entity;
-use dialog_corpus::history::{RevisionRecord, Version};
+use dialog_corpus::history::{Context, Origin, RevisionRecord, Version, Watermark};
 use dialog_effects::memory::{Publish, Resolve, Version as Edition};
 use serde::{Deserialize, Serialize};
 use std::fmt::{self, Display, Formatter};
 
-use super::twin::Doubts;
+use super::twin::{Doubts, Verdict};
 
 pub(crate) mod legacy;
 
@@ -490,6 +490,13 @@ pub(crate) struct Bases {
     /// what it writes.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     dropped: Vec<RevisionRecord>,
+    /// How far each writer is known to have written: a pull that merged held
+    /// a record of that commit, signed by the writer, or the head it minted. It
+    /// says nothing of what any head has seen, so it stays true when the branch
+    /// is reset. An older release leaves it out of what it writes, and the next
+    /// pull that merges asks for those records again.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    checked: Vec<(Origin, Watermark)>,
     /// What the head names and no remote of the branch holds (see
     /// `held_nowhere`). An older release leaves it out of what it writes.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -498,6 +505,31 @@ pub(crate) struct Bases {
     /// it writes, and the next pull that meets one puts it back.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     aside: Vec<HeadSetAside>,
+    /// The claims pulls set aside, kept as `aside` is.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    claims: Vec<ClaimSetAside>,
+}
+
+/// What a head says it has seen of a writer who has not written that far, as
+/// far as anything shows, or whose commits it does not hold as they were
+/// signed. A pull goes on without it: else it would take what that writer
+/// commits next for seen, and drop it.
+///
+/// The head is an upstream's, or this branch's own, which can have taken the
+/// claim over with the head of a peer it followed. So its issuer is who signed
+/// the head that says so, and not always who said it first.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClaimSetAside {
+    /// The upstream that was pulled from.
+    pub upstream: Target,
+    /// The head that claims it.
+    pub head: Version,
+    /// Who signed that head.
+    pub issuer: Did,
+    /// The last commit of the writer that the head claims to have seen.
+    pub claimed: Version,
+    /// The last one it is believed to have seen, if any.
+    pub believed: Option<Version>,
 }
 
 /// The head of an upstream that a pull could not use and set aside: it does
@@ -547,6 +579,11 @@ struct DoubtedBase {
 }
 
 impl Bases {
+    /// How far each writer is known to have written.
+    pub(super) fn checked(&self) -> Context {
+        self.checked.iter().copied().collect()
+    }
+
     /// The records of dropped merges.
     pub(crate) fn dropped(&self) -> &[RevisionRecord] {
         &self.dropped
@@ -631,18 +668,25 @@ impl Bases {
     }
 
     /// Record that `target`'s sync base is `tree`, the tree of `version`,
-    /// held by our head `held`, and that `doubts` are what not to believe of
-    /// it. What was recorded of its other bases is forgotten.
+    /// held by our head `held`, and what the pull of it found of the claims of
+    /// the two heads. What was recorded of its other bases is forgotten.
     pub(super) fn record(
         &mut self,
         target: Target,
         tree: TreeReference,
-        (version, doubts): (Version, Option<Doubts>),
+        (version, verdict): (Version, Verdict),
         held: Version,
     ) {
         self.set_aside(&target, None);
+        self.claims.retain(|claim| claim.upstream != target);
+        self.claims.extend(verdict.claims);
+        if let Some(checked) = verdict.checked {
+            let mut known = self.checked();
+            known.merge(&checked);
+            self.checked = known.iter().map(|(origin, at)| (*origin, *at)).collect();
+        }
         self.doubted.retain(|base| base.target != target);
-        if let Some(doubts) = doubts {
+        if let Some(doubts) = verdict.doubts {
             self.doubt(target.clone(), tree.clone(), doubts);
         }
         match self.bases.iter_mut().find(|base| base.target == target) {
@@ -683,6 +727,16 @@ impl Branch {
     /// replaces it.
     pub fn heads_set_aside(&self) -> Vec<HeadSetAside> {
         self.based().aside().to_vec()
+    }
+
+    /// What heads claim to have seen, and the last pulls that merged did not
+    /// believe (see [`ClaimSetAside`]). A claim leaves the list once a pull of
+    /// that upstream merges a head without it, or a push replaces the head.
+    ///
+    /// A pull that only follows an upstream does not check what its head
+    /// claims. The next one that merges does.
+    pub fn claims_set_aside(&self) -> Vec<ClaimSetAside> {
+        self.based().claims
     }
 
     /// Record `aside` as what was set aside of `upstream`, or that nothing
@@ -755,7 +809,7 @@ impl Branch {
 
     /// Record that `target`'s sync base is `tree`, the tree of `version`,
     /// held by our head `held`, once the tracking cell records that tree, and
-    /// what not to believe of that revision.
+    /// what the pull of it found of the claims of the two heads.
     /// `held` also holds every base that `dropped` did, where a pull dropped
     /// that merge of ours for it (see [`Bases::replace`]).
     ///
@@ -770,7 +824,7 @@ impl Branch {
         &self,
         target: Target,
         tree: TreeReference,
-        (version, doubts): (Version, Option<Doubts>),
+        (version, verdict): (Version, Verdict),
         held: Version,
         dropped: Option<&Version>,
         env: &Env,
@@ -785,7 +839,7 @@ impl Branch {
             }
             let marker = self.bases.checkpoint();
             let mut bases = self.based();
-            let base = (version, doubts.clone());
+            let base = (version, verdict.clone());
             bases.record(target.clone(), tree.clone(), base, held);
             if let Some(dropped) = dropped {
                 bases.replace(dropped, held);
@@ -808,7 +862,7 @@ mod tests {
     #[cfg(target_arch = "wasm32")]
     wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
-    use super::{Bases, Target, Tracking, Upstream};
+    use super::{Bases, Target, Tracking, Upstream, Verdict};
     use crate::TreeReference;
     use dialog_corpus::history::{Edition, Origin, Version};
 
@@ -894,14 +948,24 @@ mod tests {
         let one = Version::new(Origin::from([7; 32]), Edition::GENESIS);
         let two = Version::new(Origin::from([8; 32]), Edition::GENESIS);
         let mut bases = Bases::default();
-        bases.record(main.clone(), TreeReference::from([1; 32]), (one, None), one);
+        bases.record(
+            main.clone(),
+            TreeReference::from([1; 32]),
+            (one, Verdict::default()),
+            one,
+        );
         assert_eq!(
             bases.version(&main, &TreeReference::from([1; 32])),
             Some(one)
         );
         assert_eq!(bases.version(&main, &TreeReference::from([2; 32])), None);
         assert_eq!(bases.version(&develop, &TreeReference::from([1; 32])), None);
-        bases.record(main.clone(), TreeReference::from([2; 32]), (two, None), one);
+        bases.record(
+            main.clone(),
+            TreeReference::from([2; 32]),
+            (two, Verdict::default()),
+            one,
+        );
         assert_eq!(bases.version(&main, &TreeReference::from([1; 32])), None);
         assert_eq!(
             bases.version(&main, &TreeReference::from([2; 32])),

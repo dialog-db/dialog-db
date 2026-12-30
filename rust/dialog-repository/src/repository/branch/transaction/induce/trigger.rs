@@ -623,6 +623,31 @@ impl Trigger {
         derived.iter().any(|reach| self.is_of(reach))
     }
 
+    /// Whether a rule that retracts what is `retracted` and asserts what is
+    /// `asserted`, by which what is `derived` changes, can lift a guard of the
+    /// effect: [`is_lifted`](Self::is_lifted), of what a rule may write.
+    pub(super) fn may_lift(
+        &self,
+        retracted: &BTreeSet<Reach>,
+        asserted: &BTreeSet<Reach>,
+        derived: &BTreeSet<Reach>,
+    ) -> bool {
+        self.guards.iter().any(|guard| {
+            let holds = |moved: &BTreeSet<Reach>| {
+                let mut reads = guard.reaches.iter();
+                reads.any(|read| moved.iter().any(|reach| read.overlaps(reach)))
+            };
+            holds(retracted) || guard.asserted && holds(asserted) || holds(derived)
+        })
+    }
+
+    /// Whether a change of what `read` reaches can fire the effect: it is of
+    /// the trigger, or a guard reads it.
+    pub(super) fn minds(&self, read: &Reach) -> bool {
+        let mut guarded = self.guards.iter().flat_map(|guard| &guard.reaches);
+        self.is_of(read) || guarded.any(|guarded| guarded.overlaps(read))
+    }
+
     /// Whether the effect is evaluated in full: no row seeds a trigger
     /// that changed derivedly, or that a premise reads directly. Nor does
     /// one seed a trigger read in one layer here and another there, as a
@@ -1121,6 +1146,8 @@ async fn matches_at(
         let plan = Planner::with_types(body(), Arc::clone(types))
             .plan(&scope)
             .map_err(|error| Unread::Planning(error.to_string()))?;
+        // As the whole rule's plan does ([`InductiveRule::plan`]).
+        let plan = plan.as_planned();
         let maker = || Maker::new([rule.this()], body(), Arc::clone(types));
         let plan = plan.made_by(|| match within.and_then(|(read, _)| read.of.name()) {
             Some(name) => maker().about(name),

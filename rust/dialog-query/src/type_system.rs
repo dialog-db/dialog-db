@@ -29,7 +29,7 @@ use crate::corpus::Entity;
 use crate::corpus::Type as ValueType;
 use crate::corpus::Value;
 use crate::corpus::{decode_value, encode_value_owned};
-use crate::pattern::Pattern;
+use crate::pattern::{MapPatternError, Pattern};
 use serde::de::Error as DeError;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use shape::ValueShape;
@@ -1377,6 +1377,22 @@ impl Type {
         }
     }
 
+    /// `value` as a head of this type holds it once the body gave it: one a
+    /// shape takes apart with each part read through the type the shape has
+    /// there, and the whole read as [`Self::view`] reads it. `None` where the
+    /// head holds nothing of it.
+    pub fn concluding(&self, value: Value) -> Option<Value> {
+        let value = match self.refinement().and_then(|held| held.among.as_deref()) {
+            // The parts are read first: as stored, a `3.5` is of no shape with
+            // an integer there.
+            Some(Among::Shapes(shapes)) => {
+                (shapes.iter()).try_fold(value, |value, shape| shape.reading(&value))?
+            }
+            _ => value,
+        };
+        self.view(value)
+    }
+
     /// Whether `value` is a decimal past the place limit and this type reads
     /// numbers only as decimals or integers, which omit it on every peer.
     /// No commit writes one, so it is a peer's; a type that also reads
@@ -1612,11 +1628,16 @@ impl Type {
         Some(Type::Refined(membership, refinement))
     }
 
-    /// Whether this type lists the entities its values are among
-    /// ([`Refinement::among`]).
+    /// Whether this type says which values it is of, beyond their kind, as
+    /// it is written: it lists the entities they are among
+    /// ([`Refinement::among`]) or states a record ([`Self::record`]). A shape
+    /// that a rule's premises say is not written.
     pub(crate) fn lists(&self) -> bool {
-        self.refinement()
-            .is_some_and(|refined| matches!(refined.among.as_deref(), Some(Among::Entities(_))))
+        match self.refinement().and_then(|held| held.among.as_deref()) {
+            Some(Among::Entities(_)) => true,
+            Some(Among::Shapes(shapes)) => shapes.iter().any(|shape| !shape.stated().is_empty()),
+            None => false,
+        }
     }
 
     /// Constrain this type's values to the entities of `listed`.
@@ -1638,6 +1659,35 @@ impl Type {
             Type::Primitive(_) => Refinement::among(listed),
         };
         Some(Type::Refined(membership, refinement))
+    }
+
+    /// The type of the records that hold, under each key of `members`, a
+    /// value of its type, or none where that type admits absence. A record
+    /// with entries besides these is one too.
+    pub fn record(
+        members: impl IntoIterator<Item = (Value, Type)>,
+    ) -> Result<Type, MapPatternError> {
+        let shape = ValueShape::record(members)?;
+        let map = Primitive::from(ValueType::Map);
+        let shapes = BTreeSet::from([Arc::new(shape)]);
+        Ok(Type::Refined(
+            map,
+            Refinement {
+                among: Some(Arc::new(Among::Shapes(shapes))),
+                ..Refinement::default()
+            },
+        ))
+    }
+
+    /// The members of the record this type states ([`Self::record`]), in the
+    /// order a map holds their keys. `None` where it states none, or several.
+    pub fn stated_record(&self) -> Option<&[(Value, Type)]> {
+        let Some(Among::Shapes(shapes)) = self.refinement()?.among.as_deref() else {
+            return None;
+        };
+        let mut stated = shapes.iter().filter(|shape| !shape.stated().is_empty());
+        let one = stated.next()?;
+        stated.next().is_none().then(|| one.stated())
     }
 
     /// Constrain this type's values to those of `shape`. `None` where this
@@ -1694,6 +1744,26 @@ impl Type {
                 }
             }
             other => other.clone(),
+        }
+    }
+
+    /// This type with no shape but those of the records it states
+    /// ([`ValueShape::record`]).
+    pub(crate) fn of_stated_shapes(&self) -> Self {
+        let stated: BTreeSet<_> = match self.refinement().and_then(|held| held.among.as_deref()) {
+            Some(Among::Shapes(shapes)) => shapes
+                .iter()
+                .filter(|shape| !shape.stated().is_empty())
+                .cloned()
+                .collect(),
+            _ => return self.clone(),
+        };
+        let open = self.without_shapes();
+        match stated.is_empty() {
+            true => open,
+            false => open
+                .with_shapes(&Arc::new(Among::Shapes(stated)))
+                .unwrap_or_else(|| self.clone()),
         }
     }
 
@@ -1965,8 +2035,17 @@ impl Type {
         meet: fn(Primitive, Primitive) -> Option<Primitive>,
     ) -> Option<Type> {
         let p = meet(self.primitive_part(), other.primitive_part())?;
+        // A refinement says nothing of a value that is missing.
+        if p == Primitive::NOTHING {
+            return Some(Type::nothing());
+        }
         let refinement = match (self.refinement(), other.refinement()) {
-            (Some(a), Some(b)) => Some(a.meet(b)?),
+            (Some(a), Some(b)) => match a.meet(b) {
+                Some(met) => Some(met),
+                // No value satisfies both, but where each may be missing
+                // that is in both.
+                None => return p.contains_nothing().then(Type::nothing),
+            },
             (Some(r), None) | (None, Some(r)) => Some(r.clone()),
             (None, None) => None,
         };
@@ -2432,6 +2511,29 @@ mod tests {
             Some(Type::from(ValueType::String)),
             "an empty prefix is no refinement"
         );
+    }
+
+    /// Two refinements that no value satisfies leave nothing in both types,
+    /// but where each admits a missing value that is in both. The order they
+    /// are met in is not told, nor what a third refines.
+    #[dialog_common::test]
+    fn refinements_that_exclude_each_other_meet_where_both_may_be_missing() {
+        let named = |prefix: &str| Type::from(ValueType::Entity).with_prefix(prefix).unwrap();
+        let (a, b, c) = (named("a:"), named("b:"), named("c:"));
+        let missing = |it: &Type| it.clone().optional();
+        for meet in [Type::intersect, Type::meet_values] {
+            assert_eq!(meet(&a, &b), None);
+            assert_eq!(meet(&missing(&a), &b), None);
+            assert_eq!(meet(&a, &missing(&b)), None);
+            let met = meet(&missing(&a), &missing(&b));
+            assert_eq!(met, Some(Type::nothing()));
+            assert_eq!(meet(&missing(&b), &missing(&a)), met);
+            for third in [&a, &b, &c] {
+                let third = missing(third);
+                assert_eq!(meet(&Type::nothing(), &third), met);
+                assert_eq!(meet(&third, &Type::nothing()), met);
+            }
+        }
     }
 
     /// The meet of two refined types takes the stronger prefix;

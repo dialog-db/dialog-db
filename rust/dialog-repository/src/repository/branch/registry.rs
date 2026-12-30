@@ -388,12 +388,12 @@ fn at_level_0(changes: &[Instruction]) -> bool {
 ///
 /// A registry an earlier release laid out (see
 /// [`Branch::migrate_storage`]) is moved to this release's layout and
-/// the changes applied on the rewrite. Nothing outside this crate writes
-/// a registry, so nothing else would ever move it, and a repository's
-/// own upgrade writes here when it opens: without this, an open of a
-/// repository an earlier release left fails on every attempt. A registry
-/// holds facts only, so the storage rewrite is the whole move: it has no
-/// rules for [`Branch::upgrade_rules`] to re-install.
+/// the changes applied on the rewrite. A repository's own upgrade writes
+/// here when it opens, before anybody could migrate the registry: without
+/// this, an open of a repository an earlier release left fails on every
+/// attempt. What this writes is facts, which no rule has to have run for. An
+/// application that writes into a registry in transactions migrates it as it
+/// does any branch (see [`Branch::needs_migration`]).
 ///
 /// A [`REGISTRY`] at format level 0 stays there, and an empty one begins
 /// there (#2401). It lists the branches of a space on this device, so a

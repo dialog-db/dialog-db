@@ -1,7 +1,8 @@
 use dialog_corpus::history::{
-    Record as HistoryRecord, RevisionRecord, TreeHistory, Version, Walked, novelty, recovered,
+    Record as HistoryRecord, RecordCache, RevisionRecord, TreeHistory, Version, Walked, novelty,
+    recovered,
 };
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::mem;
 use std::pin::Pin;
 use std::slice;
@@ -13,20 +14,24 @@ use dialog_capability::{Fork, Provider, Subject};
 use dialog_common::Blake3Hash as NodeHash;
 use dialog_common::ConditionalSync;
 use dialog_corpus::ArchiveDelta;
-use dialog_corpus::history::{Context, ContextCache, Held, History as _, region_writes};
+use dialog_corpus::history::{Context, ContextCache, Edition, Held, History as _, region_writes};
 use dialog_corpus::merge;
 use dialog_corpus::tree::{CorpusExt as _, CorpusNode};
-use dialog_corpus::{Datum, DialogCorpusError, Entity, Key, State};
+use dialog_corpus::{
+    Datum, DialogCorpusError, Entity, Key, State, context_key, history_key_version,
+};
 use dialog_effects::archive::Get;
 use dialog_effects::archive::prelude::ArchiveScope;
 use dialog_effects::authority::{Attest, AuthorityError, Identify, OperatorExt};
 use dialog_effects::blob::Read as BlobRead;
 use dialog_effects::memory::{Publish, Resolve};
 use dialog_search_tree::{
-    Cache, Change, ConditionalSendFuture, DialogSearchTreeError, Entry, Prefetch, TransientTree,
-    Wanted, nodes,
+    Change, ConditionalSendFuture, DialogSearchTreeError, Entry, Prefetch, TransientTree, Wanted,
+    nodes,
 };
-use futures_util::future::{Either, join, join_all, ready, select, try_join, try_join_all};
+use futures_util::future::{
+    Either, MaybeDone, join, join_all, maybe_done, poll_fn, ready, select, try_join, try_join_all,
+};
 use futures_util::{TryStreamExt as _, poll, stream};
 use tracing::warn;
 
@@ -38,7 +43,7 @@ use super::held_nowhere::{Answers, Found, HeldNowhere};
 use super::migrate::aligned;
 use super::repair::repaired;
 use super::resolve::resolve;
-use super::twin::{self, Doubted, Doubts, Side, Twins};
+use super::twin::{self, Doubted, Doubts, Side, Twins, Verdict};
 use super::upstream::{Damage, HeadSetAside, Target};
 use crate::repository::archive::persist;
 use crate::repository::archive::routes;
@@ -792,11 +797,14 @@ async fn doubting<'a, Env: ResolveEnv>(
     doubted: Doubted,
     env: &Env,
 ) -> Result<PreparedPull<'a>, PullError> {
-    let doubts = doubted.theirs.clone();
+    let verdict = Verdict::doubting(doubted.clone());
     let pull = reconcile(branch, upstream, upstream_revision, Some(doubted), env);
     let mut pull = Box::pin(pull).await?;
     if let PreparedPull::Merged(merged) = &mut pull {
-        merged.doubts = doubts;
+        merged.verdict = Verdict {
+            checked: merged.verdict.checked.take(),
+            ..verdict
+        };
     }
     Ok(pull)
 }
@@ -985,7 +993,7 @@ async fn reconcile<'a, Env: ResolveEnv>(
                 sync: upstream.with_tree(upstream_revision.tree.clone()),
                 base,
                 dropped: None,
-                doubts: None,
+                verdict: Verdict::met(&upstream_revision, local_revision.as_ref()),
                 found: None,
             })));
         }
@@ -1008,10 +1016,24 @@ async fn reconcile<'a, Env: ResolveEnv>(
         // of the upstream's tree: it is what the gate after this one asks
         // first, and the path it reads is the one that tells two writers
         // apart in this one. Its answer, and its failure, are left to them.
+        //
+        // The head's record in our tree, which has to be there where our head
+        // has seen it, is asked for beside both, and waited for only then: its
+        // path can be the longer one.
+        let mut recorded = local_revision.as_ref().and_then(|current| {
+            let version = upstream_revision.version();
+            let known =
+                version.origin == current.origin() || branch.based().checked().observes(&version);
+            let tree = local_index.clone();
+            let asked: Recorded<'_> =
+                Box::pin(async move { twin::signed_in(&tree, &version, store).await });
+            (!known).then(|| maybe_done(asked))
+        });
         let seen = match &local_revision {
             None => false,
             Some(current) => match both_observe(
                 (current, &upstream_revision),
+                &mut recorded,
                 &contexts,
                 &branch.records(),
                 &subject,
@@ -1045,19 +1067,48 @@ async fn reconcile<'a, Env: ResolveEnv>(
             let mut doubted = None;
             if doubts.is_none()
                 && current.tree != upstream_revision.tree
-                && let (Some(theirs), _) = try_join(
-                    twin::context_of(&upstream_revision, whose, &upstream_tree, store),
-                    async { Ok(local_index.manifest(&store).await?) },
+                && let (Some(theirs), _) = while_asking(
+                    &mut recorded,
+                    Box::pin(try_join(
+                        twin::context_of(&upstream_revision, whose, &upstream_tree, store),
+                        async { Ok(local_index.manifest(&store).await?) },
+                    )),
                 )
                 .await?
             {
                 let twins = Twins {
-                    ours: Side::new(current, local_context().await?.context, &local_index),
-                    theirs: Side::new(&upstream_revision, Arc::new(theirs), &upstream_tree),
+                    upstream: upstream.target(),
+                    ours: Side::new(
+                        current,
+                        Whose::Ours,
+                        local_context().await?.context,
+                        &local_index,
+                    ),
+                    theirs: Side::new(&upstream_revision, whose, Arc::new(theirs), &upstream_tree),
                     base: (base.as_ref())
                         .map(|_| (base_tree.clone(), base_version, base_doubts.clone())),
+                    checked: branch.based().checked(),
                 };
-                doubted = Box::pin(twins.refuse(branch, store, env)).await?;
+                // Whether our tree holds that head, or our head only says so,
+                // on the word of a peer it took the claim over from.
+                let held = async {
+                    match recorded.as_mut() {
+                        Some(recorded) => {
+                            Pin::new(&mut *recorded).await;
+                            Pin::new(recorded).take_output().unwrap_or(Ok(false))
+                        }
+                        None => Ok(true),
+                    }
+                };
+                let asked = join(Box::pin(twins.twins(branch, store, env)), held).await;
+                let held = asked.1?;
+                doubted = asked.0?;
+                let given_up = doubted
+                    .as_ref()
+                    .is_some_and(|doubted| doubted.ours.is_some());
+                if !held || given_up {
+                    doubted = Box::pin(twins.refuse(branch, store, env)).await?;
+                }
                 // Our head does not hold it after all.
                 if let Some(doubts) = doubted.take_if(|doubted| doubted.ours.is_some()) {
                     let merge = doubting(branch, upstream, upstream_revision, doubts, env);
@@ -1073,7 +1124,10 @@ async fn reconcile<'a, Env: ResolveEnv>(
                 sync: upstream.with_tree(upstream_revision.tree.clone()),
                 base,
                 dropped: None,
-                doubts: doubted.and_then(|doubted| doubted.theirs),
+                verdict: doubted.map_or_else(
+                    || Verdict::met(&upstream_revision, local_revision.as_ref()),
+                    Verdict::doubting,
+                ),
                 found: None,
             })));
         }
@@ -1132,7 +1186,7 @@ async fn reconcile<'a, Env: ResolveEnv>(
                     sync: upstream.with_tree(upstream_revision.tree.clone()),
                     base,
                     dropped: None,
-                    doubts: None,
+                    verdict: Verdict::met(&upstream_revision, local_revision.as_ref()),
                     found: None,
                 })));
             }
@@ -1223,13 +1277,25 @@ async fn reconcile<'a, Env: ResolveEnv>(
             .zip(upstream_context.as_ref())
             .map(|(local, theirs)| {
                 Box::new(Twins {
-                    ours: Side::new(local, local_context.clone(), &local_index),
-                    theirs: Side::new(&upstream_revision, theirs.clone(), &upstream_tree),
+                    upstream: upstream.target(),
+                    ours: Side::new(local, Whose::Ours, local_context.clone(), &local_index),
+                    theirs: Side::new(&upstream_revision, whose, theirs.clone(), &upstream_tree),
                     base: (base.as_ref())
                         .map(|_| (base_tree.clone(), base_version, base_doubts.clone())),
+                    checked: branch.based().checked(),
                 })
             });
 
+        // Whatever lands from here on was held against the trees: what is not
+        // believed of the two contexts is out of them. Without a head of our
+        // own, or a context of the upstream's, nothing is compared.
+        let compared = upstream_context.as_ref();
+        let compared = compared.filter(|_| local_revision.is_some());
+        let checked = compared.map(|theirs| {
+            let mut checked = Context::clone(&local_context);
+            checked.merge(theirs);
+            checked
+        });
         let asked = async {
             match &twins {
                 Some(twins) => Box::pin(twins.refuse(branch, store, env)).await,
@@ -1297,7 +1363,7 @@ async fn reconcile<'a, Env: ResolveEnv>(
                     sync: upstream.with_tree(upstream_revision.tree.clone()),
                     base,
                     dropped: None,
-                    doubts: None,
+                    verdict: Verdict::sound(&checked),
                     found: None,
                 })));
             }
@@ -1314,10 +1380,12 @@ async fn reconcile<'a, Env: ResolveEnv>(
         // history screen in particular would otherwise scan the other
         // tree once per covering record, the first of them a root-to-
         // leaf descent, before the integrate can begin. This is the
-        // shape of a device joining an account it was seeded apart
+        // shape of a device joining a persona it was seeded apart
         // from. Decided from the two watermarks; an upstream that
         // published no watermark is screened as before, and so is a side
         // whose watermark may leave out an origin.
+        let gave_up =
+            local_context.gave_up() || (upstream_context.as_deref()).is_some_and(Context::gave_up);
         let unacquainted = both_told
             && doubts.is_none()
             && upstream_context
@@ -1370,7 +1438,7 @@ async fn reconcile<'a, Env: ResolveEnv>(
                 sync: upstream.with_tree(upstream_revision.tree.clone()),
                 base,
                 dropped,
-                doubts: None,
+                verdict: Verdict::sound(&checked),
                 found: None,
             })));
         }
@@ -1381,6 +1449,7 @@ async fn reconcile<'a, Env: ResolveEnv>(
         // in: its changes are screened onto ours below.
         if let Some(their_context) = &upstream_context
             && doubts.is_none()
+            && !gave_up
         {
             let theirs: &Context = their_context;
             // The graft merge, for tracked pulls where at least one
@@ -1557,17 +1626,8 @@ async fn reconcile<'a, Env: ResolveEnv>(
                         settling.push(covered_by(record, &stitched, tree, &tree_store));
                     }
                     let covered = try_join_all(settling).await?;
-                    let mut repairs = Vec::new();
-                    for (key, surviving) in merge::surviving(covered.into_iter().flatten()) {
-                        // A claim whose key does not parse is left as it
-                        // is: its other orderings cannot be read off it.
-                        let Some(keys) = merge::covered_keys(&key) else {
-                            continue;
-                        };
-                        let surviving = surviving.map(dialog_corpus::State::Added);
-                        repairs.extend(keys.into_iter().map(|key| (key, surviving.clone())));
-                    }
-                    stitched = stitched.buffer(repairs, &tree_store).await?;
+                    let covered = covered.into_iter().flatten();
+                    stitched = Box::pin(without(stitched, covered, store)).await?;
                 }
 
                 let mut delta = ArchiveDelta::zero();
@@ -1591,7 +1651,7 @@ async fn reconcile<'a, Env: ResolveEnv>(
                         sync: upstream.with_tree(upstream_revision.tree.clone()),
                         base,
                         dropped: None,
-                        doubts: None,
+                        verdict: Verdict::sound(&checked),
                         found: None,
                     })));
                 }
@@ -1605,7 +1665,7 @@ async fn reconcile<'a, Env: ResolveEnv>(
                         sync: upstream.with_tree(upstream_revision.tree.clone()),
                         base,
                         dropped: None,
-                        doubts: None,
+                        verdict: Verdict::sound(&checked),
                         found: None,
                     })));
                 }
@@ -1659,7 +1719,7 @@ async fn reconcile<'a, Env: ResolveEnv>(
                     sync: upstream.with_tree(upstream_revision.tree.clone()),
                     base,
                     dropped: None,
-                    doubts: None,
+                    verdict: Verdict::sound(&checked),
                     found: None,
                 })));
             }
@@ -1773,7 +1833,7 @@ async fn reconcile<'a, Env: ResolveEnv>(
                         sync: upstream.with_tree(upstream_revision.tree.clone()),
                         base,
                         dropped: None,
-                        doubts: None,
+                        verdict: Verdict::sound(&checked),
                         found: None,
                     })));
                 }
@@ -1787,7 +1847,7 @@ async fn reconcile<'a, Env: ResolveEnv>(
                         sync: upstream.with_tree(upstream_revision.tree.clone()),
                         base,
                         dropped: None,
-                        doubts: None,
+                        verdict: Verdict::sound(&checked),
                         found: None,
                     })));
                 }
@@ -1842,7 +1902,7 @@ async fn reconcile<'a, Env: ResolveEnv>(
                     sync: upstream.with_tree(upstream_revision.tree.clone()),
                     base,
                     dropped: None,
-                    doubts: None,
+                    verdict: Verdict::sound(&checked),
                     found: None,
                 })));
             }
@@ -1869,7 +1929,7 @@ async fn reconcile<'a, Env: ResolveEnv>(
             (Some(&base_tree), &upstream_tree, local_index),
             local_context,
             unacquainted,
-            doubts.and_then(|doubts| doubts.theirs),
+            (doubts.unwrap_or_default()).after(upstream_context.as_ref()),
             branch.archive(),
             store,
         ));
@@ -1997,7 +2057,7 @@ async fn reconcile<'a, Env: ResolveEnv>(
             sync: upstream.with_tree(upstream_revision.tree),
             base,
             dropped: None,
-            doubts: None,
+            verdict: Verdict::sound(&checked),
             found: None,
         })))
     }
@@ -2053,11 +2113,13 @@ async fn open_landings(
 
 /// Whether `ours` has seen `theirs`, as [`head_observes`] answers it. When that
 /// reads our tree, what tells whether `theirs` has seen `ours` is read from its
-/// tree in the same round trips.
+/// tree in the same round trips, and `recorded` is begun. Its answer is left to
+/// the caller, and not waited for.
 async fn both_observe(
     (ours, theirs): (&Revision, &Revision),
+    recorded: &mut Option<MaybeDone<Recorded<'_>>>,
     contexts: &ContextCache,
-    records: &Cache<Version, RevisionRecord>,
+    records: &RecordCache,
     subject: &Subject,
     store: &dyn TreeEnv,
 ) -> Result<Option<bool>, DialogCorpusError> {
@@ -2075,8 +2137,28 @@ async fn both_observe(
     let beside = Box::pin(head_observes(
         theirs, &our, contexts, records, subject, &store,
     ));
-    join(asked, beside).await.0
+    let both = Box::pin(join(asked, beside));
+    while_asking(recorded, both).await.0
 }
+
+/// What `work` answers, with `recorded` asked for beside it and not waited
+/// for.
+async fn while_asking<W: Future + Unpin>(
+    recorded: &mut Option<MaybeDone<Recorded<'_>>>,
+    mut work: W,
+) -> W::Output {
+    poll_fn(|task| {
+        if let Some(recorded) = recorded.as_mut() {
+            let _ = Pin::new(recorded).poll(task);
+        }
+        Pin::new(&mut work).poll(task)
+    })
+    .await
+}
+
+/// Whether our tree holds the record of a head, while it is asked for.
+type Recorded<'a> =
+    Pin<Box<dyn ConditionalSendFuture<Output = Result<bool, DialogCorpusError>> + 'a>>;
 
 /// The coverage record `change` adds, with its key, when it names claims.
 fn covering(change: Change<Key, State<Datum>>) -> Option<(Key, Datum)> {
@@ -2133,6 +2215,103 @@ where
     })
 }
 
+/// `stitched` without what `covered` takes out of it.
+async fn without(
+    stitched: TransientTree<Key, State<Datum>>,
+    covered: impl IntoIterator<Item = merge::Covered>,
+    store: &dyn TreeEnv,
+) -> Result<TransientTree<Key, State<Datum>>, DialogSearchTreeError> {
+    let mut repairs = Vec::new();
+    for (key, surviving) in merge::surviving(covered) {
+        // A claim whose key does not parse is left as it is: its other
+        // orderings cannot be read off it.
+        let Some(keys) = merge::covered_keys(&key) else {
+            continue;
+        };
+        let surviving = surviving.map(State::Added);
+        repairs.extend(keys.into_iter().map(|key| (key, surviving.clone())));
+    }
+    stitched.buffer(repairs, &store).await
+}
+
+/// The coverage records of `tree` that name a commit `context` has not seen.
+///
+/// A head that no longer says it has seen a writer takes what that writer
+/// wrote for news, and with it what was retracted. The record of a retraction
+/// names the very claim, whoever is believed to have written it, so it holds
+/// all the same. Between heads that gave nothing up there is no such record.
+async fn covering_beyond(
+    tree: &Index,
+    context: &Context,
+    store: &dyn TreeEnv,
+) -> Result<Vec<(Key, Datum)>, DialogSearchTreeError> {
+    let [scope] = merge::coverage_scope();
+    let entries = tree.stream_range(scope, &store);
+    futures_util::pin_mut!(entries);
+    let mut records = Vec::new();
+    while let Some(entry) = entries.try_next().await? {
+        if let State::Added(record) = entry.value
+            && record
+                .supersedes
+                .iter()
+                .any(|version| !context.observes(version))
+        {
+            records.push((entry.key, record));
+        }
+    }
+    Ok(records)
+}
+
+/// What `holder` says a writer wrote that did not, each as the retraction of
+/// it.
+///
+/// A head that gave the claim to have seen a writer up holds what it was told
+/// the writer wrote. What goes past the claim nobody ever said to have seen.
+/// And once `other` has seen a commit itself, that tells: what it lacks of it
+/// was made up. Left in the tree either would pass for a second writer under
+/// the same key.
+async fn made_up(
+    (holder, holds): (&Index, &Context),
+    (other, seen): (&Index, &Context),
+    store: &dyn TreeEnv,
+) -> Result<Vec<(Key, Datum)>, DialogSearchTreeError> {
+    let given_up = seen
+        .writers()
+        .chain(holds.writers())
+        .filter_map(|(origin, _)| {
+            let claimed = holds.given_up_of(origin)?;
+            Some((*origin, claimed))
+        });
+    let given_up: BTreeMap<_, _> = given_up.collect();
+    let told = given_up.into_iter().flat_map(|(origin, claimed)| {
+        let after = holds.get(&origin).map(|seen| seen.edition);
+        let last = Edition::new(u64::MAX);
+        merge::written_scopes(&origin, after, last).map(|scope| async move {
+            let told: Vec<_> = holder.stream_range(scope, &store).try_collect().await?;
+            let lacks = told.into_iter().map(|entry| async move {
+                let Ok(version) = history_key_version(&entry.key) else {
+                    return Ok(None);
+                };
+                let made_up = match seen.observes(&version) {
+                    true => other.get(&entry.key, &store).await?.is_none(),
+                    false => version.edition > claimed,
+                };
+                Ok::<_, DialogSearchTreeError>(made_up.then_some(entry.key))
+            });
+            try_join_all(lacks).await
+        })
+    });
+    let told = try_join_all(told).await?;
+    let made_up = told.into_iter().flatten().flatten().filter_map(|key| {
+        let supersedes = vec![history_key_version(&key).ok()?];
+        let mut retraction = Datum::default();
+        retraction.retraction = true;
+        retraction.supersedes = supersedes;
+        Some((key, retraction))
+    });
+    Ok(made_up.collect())
+}
+
 /// The future of [`covered_by`].
 type CoveredBy<'a> = Pin<
     Box<
@@ -2179,14 +2358,17 @@ pub(crate) struct Integrated {
 /// The trees come aligned (see [`aligned`]), and `local_context` is the
 /// local head's full context. `unacquainted` integrates unscreened, for
 /// sides that have never observed one another (`merge::unacquainted`).
-/// What `doubts` names of the upstream's changes is left out.
+/// What `doubts` names of the upstream's changes is left out. Where either
+/// head gives a claim up, or did before ([`Context::gave_up`]), what a record
+/// of ours covers stays so, whether our head still says it has seen it or not
+/// (see [`covering_beyond`]).
 /// A branch pull and the merge of a durable layer two replicas moved
 /// (`stack::durable::merge`) both merge through this.
 pub(crate) async fn integrate<E>(
     (base_tree, upstream_tree, local_index): (Option<&Index>, &Index, Index),
     local_context: Arc<Context>,
     unacquainted: bool,
-    doubts: Option<Doubts>,
+    doubts: Doubted,
     archive: ArchiveScope,
     store: &dyn TreeEnv,
 ) -> Result<Integrated, E>
@@ -2195,7 +2377,6 @@ where
 {
     let tree_store = store;
     let screen_store = store;
-    let mut merged = local_index.clone();
     let local_snapshot = local_index.clone();
 
     // History changes are screened + emitted first, data changes
@@ -2226,12 +2407,21 @@ where
     };
     let history_changes = changes(&history_scope);
     let data_changes = changes(&data_scope);
-    let (history_changes, data_changes) = match doubts {
+    // Whether either side may have seen more than its context says.
+    let theirs_gave_up = doubts.seen.gave_up();
+    let gave_up = theirs_gave_up || local_context.gave_up();
+    let unacquainted = unacquainted && !gave_up;
+    let given_up: Vec<_> = local_context.given_up().copied().collect();
+    let (history_changes, data_changes) = match doubts.aside {
         None => (Either::Left(history_changes), Either::Left(data_changes)),
-        Some(doubts) => (
-            Either::Right(doubts.clone().screen(history_changes)),
-            Either::Right(doubts.screen(data_changes)),
+        Some(aside) => (
+            Either::Right(aside.clone().screen(history_changes)),
+            Either::Right(aside.screen(data_changes)),
         ),
+    };
+    let data_changes = match doubts.theirs {
+        None => Either::Left(data_changes),
+        Some(doubts) => Either::Right(doubts.screen_records(data_changes)),
     };
     let screened_history = if unacquainted {
         Either::Left(history_changes)
@@ -2275,10 +2465,46 @@ where
     };
 
     let mut delta = ArchiveDelta::zero();
-    let merging = merged
-        .edit()
-        .integrate_in_turn(screened_history, screened_data, &tree_store);
-    merged = Box::pin(merging).await?.persist(delta.nodes())?;
+    let merging =
+        local_index
+            .edit()
+            .integrate_in_turn(screened_history, screened_data, &tree_store);
+    let mut merging = Box::pin(merging);
+    let (mut merged, beyond) = match gave_up {
+        false => (merging.await?, Vec::new()),
+        true => {
+            let covering = Box::pin(async {
+                let theirs = async {
+                    match theirs_gave_up {
+                        true => covering_beyond(upstream_tree, &local_context, store).await,
+                        false => Ok(Vec::new()),
+                    }
+                };
+                let ours = covering_beyond(&local_index, &local_context, store);
+                let (local, upstream) = (
+                    (&local_index, &*local_context),
+                    (upstream_tree, &*doubts.seen),
+                );
+                let made_up = try_join(
+                    made_up(local, upstream, store),
+                    made_up(upstream, local, store),
+                );
+                let (covering, (ours, theirs)) = try_join(try_join(ours, theirs), made_up).await?;
+                Ok((covering, [ours, theirs].concat()))
+            });
+            let (merged, ((ours, theirs), made_up)) = try_join(&mut merging, covering).await?;
+            let taken = ours.iter().chain(&made_up);
+            let covered = taken.map(|record| covered_by(record, &merged, &local_index, &store));
+            let covered = try_join_all(covered).await?;
+            let covered = covered.into_iter().flatten();
+            let mut merged = Box::pin(without(merged, covered, store)).await?;
+            for (key, _) in &made_up {
+                merged = merged.delete(key, &tree_store).await?;
+            }
+            let records = ours.into_iter().chain(theirs);
+            (merged, records.map(|(_, record)| record).collect())
+        }
+    };
 
     // The merged head's context, derived incrementally: the local
     // context absorbing every revision that rode the delta
@@ -2288,7 +2514,7 @@ where
     // The records in the delta are exactly the upstream-ancestry
     // revisions we may have lacked, so this equals the ancestry walk
     // without paying it.
-    let context = {
+    let mut context = {
         let mut context = Arc::unwrap_or_clone(local_context);
         let observed = mem::take(
             &mut *observed
@@ -2298,6 +2524,20 @@ where
         context.absorb(observed);
         context
     };
+    if gave_up {
+        for version in beyond.iter().flat_map(|record| &record.supersedes) {
+            context.give_up(*version);
+        }
+        context.settle_given_up(&doubts.seen);
+        // The region is written by adding to it, so what the head minted no
+        // longer says is taken out here.
+        let unknown = doubts.ours.iter().flat_map(Doubts::unknown);
+        let dropped = unknown.chain(&given_up);
+        for origin in dropped.filter(|origin| !context.observes_origin(origin)) {
+            merged = merged.delete(&context_key(origin), &tree_store).await?;
+        }
+    }
+    let merged = merged.persist(delta.nodes())?;
     let unseen = taken
         .lock()
         .expect("the claims taken are never poisoned")
@@ -2512,9 +2752,8 @@ pub struct Merged<'a> {
     /// Our merge, where the new head is a rival of it and takes its place:
     /// the new head does not observe it, and holds all it held.
     dropped: Option<Version>,
-    /// What was not believed of the upstream head, and is not to be of the
-    /// sync base it becomes.
-    doubts: Option<Doubts>,
+    /// What was found of the claims of the two heads.
+    verdict: Verdict,
     /// What of the new head its download found held nowhere: `None` where
     /// none looked.
     found: Option<Found>,
@@ -2708,7 +2947,7 @@ impl PreparedPull<'_> {
             sync,
             base,
             dropped,
-            doubts,
+            verdict,
             found,
         } = match self {
             PreparedPull::NoOp => return Ok(None),
@@ -2770,7 +3009,7 @@ impl PreparedPull<'_> {
         //
         // What is not to be believed of the head merged is on record before
         // anything says that it was.
-        if let (Some(doubts), Some(tree)) = (&doubts, sync.tree()) {
+        if let (Some(doubts), Some(tree)) = (&verdict.doubts, sync.tree()) {
             let target = sync.target();
             let doubting = branch.doubt_base::<_, PullError>(&target, tree, doubts, env);
             Box::pin(doubting).await?;
@@ -2833,7 +3072,7 @@ impl PreparedPull<'_> {
                 .record_base::<_, PullError>(
                     target,
                     tree,
-                    (merges.version(), doubts),
+                    (merges.version(), verdict),
                     new_revision.version(),
                     dropped.as_ref(),
                     env,

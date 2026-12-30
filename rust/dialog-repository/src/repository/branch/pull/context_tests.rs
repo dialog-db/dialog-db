@@ -433,6 +433,11 @@ async fn it_fast_forwards_a_follower_at_zero_reads() -> Result<()> {
 /// and the path to the region's leaf, which the design accepts in exchange
 /// for heads that carry no context; a follower whose upstream's head shares
 /// its origin reads nothing (`it_fast_forwards_a_follower_at_zero_reads`).
+///
+/// Where our own context is not in memory, our tree is asked beside that
+/// whether it holds the record of the upstream's head: one leaf more, in no
+/// round trip more. Had our head seen the upstream's, that would tell whether
+/// it only says so (#1890).
 #[dialog_common::test]
 async fn it_reads_the_upstreams_region_to_fast_forward_across_origins() -> Result<()> {
     let (writer, profile) = test_session_with_peer().await;
@@ -490,9 +495,9 @@ async fn it_reads_the_upstreams_region_to_fast_forward_across_origins() -> Resul
     assert_eq!(ours.revision(), main.revision(), "a fast-forward");
     let reads = device.block_reads();
     assert!(
-        (1..=4).contains(&reads),
-        "a fast-forward across origins reads the upstream's root and region leaf, \
-         no more (got {reads}): {:?}",
+        (1..=5).contains(&reads),
+        "a fast-forward across origins reads the root and region leaf of either \
+         side and the leaf of a record, no more (got {reads}): {:?}",
         device.snapshot()
     );
     Ok(())
