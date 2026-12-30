@@ -194,7 +194,7 @@ pub fn chunk_ranges(size: u64, start: u64, end: u64) -> ChunkRanges {
 /// group or of the blob, as a verified range does, and the blob is no larger
 /// than [`LARGEST`].
 pub fn group_range(size: u64, offset: u64, length: Option<u64>) -> Result<u64, String> {
-    if size > LARGEST {
+    if !is_walkable(size) {
         return Err(too_large(size));
     }
     let end = length.map_or(size, |length| offset.saturating_add(length).min(size));
@@ -208,6 +208,12 @@ pub fn group_range(size: u64, offset: u64, length: Option<u64>) -> Result<u64, S
     Ok(end)
 }
 
+/// Whether this platform walks the tree of a blob of `size` bytes: whether it
+/// is no larger than [`LARGEST`].
+pub(crate) fn is_walkable(size: u64) -> bool {
+    usize::try_from(size).is_ok()
+}
+
 /// Why this platform refuses a blob of `size` bytes, over [`LARGEST`].
 pub(crate) fn too_large(size: u64) -> String {
     format!("this platform verifies a blob of at most {LARGEST} bytes, and this one has {size}")
@@ -218,7 +224,7 @@ pub(crate) fn too_large(size: u64) -> String {
 /// over [`LARGEST`].
 fn items(size: u64, start: u64, end: u64) -> Option<ResponseIter> {
     let ranges = chunk_ranges(size, start, end);
-    (size <= LARGEST && start < end && !ranges.is_empty())
+    (is_walkable(size) && start < end && !ranges.is_empty())
         .then(|| ResponseIter::new(tree(size), ranges))
 }
 
@@ -324,7 +330,7 @@ impl Decoder {
             stack: vec![blake3::Hash::from(*hash.as_bytes())],
             buffer: Vec::new(),
             taken: 0,
-            too_large: (size > LARGEST && start < end).then_some(size),
+            too_large: (!is_walkable(size) && start < end).then_some(size),
             failed: false,
         }
     }
@@ -803,7 +809,7 @@ impl Groups {
         for (start, end) in self.bytes(size) {
             ranges |= chunk_ranges(size, start, end);
         }
-        if ranges.is_empty() || size > LARGEST {
+        if ranges.is_empty() || !is_walkable(size) {
             return 0;
         }
         let parents = ResponseIter::new(tree(size), ranges)
@@ -840,7 +846,7 @@ impl Groups {
         let (size, rest) = record.split_first_chunk::<8>()?;
         let size = u64::from_le_bytes(*size);
         let (pairs, tail) = rest.as_chunks::<16>();
-        if !tail.is_empty() || size > LARGEST {
+        if !tail.is_empty() || !is_walkable(size) {
             return None;
         }
         let mut groups = Groups::new();

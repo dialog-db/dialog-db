@@ -714,7 +714,7 @@ impl FileSystem {
             return Err(BlobError::NotFound(blob_key(digest)));
         };
         let size = holding.size;
-        if size > bao::LARGEST {
+        if !bao::is_walkable(size) {
             return Err(BlobError::Storage(bao::too_large(size)));
         }
         let end = length.map_or(size, |length| offset.saturating_add(length).min(size));
@@ -876,7 +876,7 @@ impl Provider<Proof> for FileSystem {
                 "a proof covers at least one byte of the blob, of {size} bytes"
             )));
         }
-        if size > bao::LARGEST {
+        if !bao::is_walkable(size) {
             return Err(BlobError::Storage(bao::too_large(size)));
         }
         let proof = bao::Proof::new(size, range.offset, end);
