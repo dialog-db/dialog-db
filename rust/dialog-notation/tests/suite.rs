@@ -288,6 +288,8 @@ mod levels;
 mod lines;
 #[path = "list_values.rs"]
 mod list_values;
+#[path = "listed_cases.rs"]
+mod listed_cases;
 #[path = "listings.rs"]
 mod listings;
 #[path = "lists.rs"]
