@@ -975,6 +975,30 @@ where
         tree.apply(ahead?, &mut late, second, storage).await
     }
 
+    /// Open the nodes that the first window of `changes` lands in, and apply
+    /// nothing: for a caller that knows what it will integrate before it knows
+    /// how, and has something else to wait for until then. They are the nodes
+    /// [`integrate`](Self::integrate) opens for the same changes, so an
+    /// environment that keeps nodes has them when it does. A node that does
+    /// not read is left for the integration to report; an error is one of
+    /// `changes`.
+    pub async fn open_ahead<Env, Changes>(
+        &self,
+        changes: Changes,
+        storage: &Env,
+    ) -> Result<(), DialogSearchTreeError>
+    where
+        Env: Provider<Read<PersistentNode<Key, Value>>>
+            + Provider<Preload<PersistentNode<Key, Value>>>
+            + ConditionalSync,
+        Changes: Differential<Key, Value>,
+    {
+        futures_util::pin_mut!(changes);
+        let (mut window, mut late) = (Window::default(), VecDeque::new());
+        self.open_window(&mut window, &mut late, changes, storage)
+            .await
+    }
+
     /// Apply the changes of `window`, whose nodes are open, and then those
     /// of `changes`, a window at a time. `late` is empty, and kept from one
     /// opening to the next for the room it holds, as the window is.
@@ -1051,25 +1075,6 @@ where
             }
         }
         Ok(self)
-    }
-
-    /// Read the nodes the first window of `changes` lands in, for an
-    /// integration of the same changes that is not ready to begin: one that
-    /// waits for what they are screened by, say. It finds them here then.
-    ///
-    /// Advisory, as [`open_pending`](Self::open_pending) is: it changes
-    /// nothing, and what fails is read again, and reported, by the
-    /// integration.
-    pub async fn open_ahead<Env, Changes>(&self, changes: Changes, storage: &Env)
-    where
-        Env: Provider<Read<PersistentNode<Key, Value>>>
-            + Provider<Preload<PersistentNode<Key, Value>>>
-            + ConditionalSync,
-        Changes: Differential<Key, Value>,
-    {
-        futures_util::pin_mut!(changes);
-        let (mut window, mut late) = (Window::default(), VecDeque::new());
-        let _ = (self.open_window(&mut window, &mut late, changes, storage)).await;
     }
 
     /// Fill `window`, which is empty, from `changes`, and open it ahead of
@@ -14878,6 +14883,40 @@ mod replay_tests {
         let read = storage.read_log();
         assert_eq!(read.iter().cloned().collect::<HashSet<_>>(), serial);
         assert_eq!(read.len(), serial.len(), "no node is read twice");
+        Ok(())
+    }
+
+    /// Opened ahead of an integration, the nodes its changes land in are read
+    /// before it, and it reads what is left: together the nodes it reads
+    /// alone, each once, to the same tree.
+    #[dialog_common::test]
+    async fn it_opens_ahead_only_what_an_integration_reads() -> Result<()> {
+        let storage = ObservingBlocks::new();
+        let (tree, [_, two]) = two_runs(&storage).await?;
+        let changes = || stream::iter([1, 2].map(|cluster| Ok(add(unheld(cluster)))));
+        storage.reset();
+        let alone = tree
+            .edit()
+            .integrate(changes(), &Holding::new(&storage))
+            .await?
+            .persist(&mut Delta::zero())?;
+        let read: HashSet<_> = storage.read_log().into_iter().collect();
+        storage.reset();
+
+        let holding = Holding::new(&storage);
+        tree.edit().open_ahead(changes(), &holding).await?;
+        let ahead: HashSet<_> = storage.read_log().into_iter().collect();
+        assert!(ahead.is_subset(&read), "none it would not have read");
+        assert!(two.iter().all(|piece| ahead.contains(piece)));
+        let merged = tree
+            .edit()
+            .integrate(changes(), &holding)
+            .await?
+            .persist(&mut Delta::zero())?;
+        assert_eq!(merged.root(), alone.root());
+        let both = storage.read_log();
+        assert_eq!(both.iter().cloned().collect::<HashSet<_>>(), read);
+        assert_eq!(both.len(), read.len(), "no node is read twice");
         Ok(())
     }
 
