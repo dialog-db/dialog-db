@@ -382,6 +382,12 @@ impl Staged {
         self.0 = Arc::new(named);
     }
 
+    /// The writes of one cell, in the order the transaction made them.
+    pub(crate) fn writes_of(&self, the: &Relation, of: &Entity) -> &[Change] {
+        let cell = self.0.by_cell.get(&(the.clone(), of.clone()));
+        cell.map_or(&[], |(writes, _)| writes)
+    }
+
     /// Every write in the order the transaction made it.
     pub(crate) fn log(&self) -> &[(Relation, Entity, Change)] {
         &self.0.log
@@ -569,16 +575,6 @@ impl Staged {
         selector: &Selector<Constrained>,
     ) -> Vec<(Relation, Entity)> {
         self.0.electing.within(selector)
-    }
-
-    /// The writes of one cell, in the order the transaction made them.
-    #[cfg(test)]
-    pub(crate) fn writes_of(&self, the: &Relation, of: &Entity) -> Vec<Change> {
-        self.0
-            .by_cell
-            .get(&(the.clone(), of.clone()))
-            .map(|(writes, _)| writes.clone())
-            .unwrap_or_default()
     }
 
     /// The settlement of these writes made under `observed`, taken out
