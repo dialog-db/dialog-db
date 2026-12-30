@@ -78,3 +78,16 @@ index 864bb1a9..7e35f5cd 100644
  /// A list that others write to is often ahead of the page. A click counts
  /// unless what it sends is what changed, and then nothing on the page needs
  /// to have changed for it to be refused.
+diff --git a/rust/tonk-library/tests/standard_library.rs b/rust/tonk-library/tests/standard_library.rs
+index b16c09f3..c6c4771b 100644
+--- a/rust/tonk-library/tests/standard_library.rs
++++ b/rust/tonk-library/tests/standard_library.rs
+@@ -975,7 +975,7 @@ fn it_builds_a_responsive_hub_collection_with_a_settings_route() {
+         "<hub-bar class=\"hub-top\">",
+         "<svg class=\"hub-logo\"",
+         // Your name is a toggle: a chevron, and aria-expanded on the sheet.
+-        "<a class=\"hub-me account-trigger\" href=\"/settings\" data-account-trigger role=\"button\"",
++        "<a class=\"hub-me account-trigger\" href=\"/account\" data-account-trigger role=\"button\"",
+         "aria-expanded=\"false\" aria-controls=\"account-sheet\">",
+         "<section class=\"hub-sheet\" data-spaces-sheet aria-label=\"your spaces\">",
+         "<div class=\"hub-line\">",
