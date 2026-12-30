@@ -1,0 +1,27 @@
+diff --git a/rust/dialog-notation/tests/value_range_trips.rs b/rust/dialog-notation/tests/value_range_trips.rs
+index 4adcd38bf..43ef7268b 100644
+--- a/rust/dialog-notation/tests/value_range_trips.rs
++++ b/rust/dialog-notation/tests/value_range_trips.rs
+@@ -5,7 +5,7 @@
+ //!
+ //! Native only: the trips are counted on the paused clock of the simulated
+ //! remote, which the browser has none of. What the reads answer on either
+-//! platform is pinned in `dialog-query` (`attribute/query/only/way_tests.rs`).
++//! platform is pinned in `dialog-query` (`attribute/query/only/way/tests.rs`).
+ #![cfg(not(target_arch = "wasm32"))]
+ 
+ use anyhow::{Context as _, Result};
+diff --git a/rust/dialog-query/src/attribute/query/only/way.rs b/rust/dialog-query/src/attribute/query/only/way.rs
+index fac972f6f..bdf802d50 100644
+--- a/rust/dialog-query/src/attribute/query/only/way.rs
++++ b/rust/dialog-query/src/attribute/query/only/way.rs
+@@ -388,5 +388,4 @@ where
+ }
+ 
+ #[cfg(test)]
+-#[path = "way_tests.rs"]
+ mod tests;
+diff --git a/rust/dialog-query/src/attribute/query/only/way_tests.rs b/rust/dialog-query/src/attribute/query/only/way/tests.rs
+similarity index 100%
+rename from rust/dialog-query/src/attribute/query/only/way_tests.rs
+rename to rust/dialog-query/src/attribute/query/only/way/tests.rs

@@ -1,0 +1,3 @@
+(select (?p :v/m 7) (?q :v/up* ?p))
+(select (?p :v/m 7) (?p :v/up* ?q))
+(select (?p :v/m 7) (?q :v/up* ?p) (?q :v/m ?v))

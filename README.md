@@ -153,3 +153,7 @@ At 48aafd223, against integration at f07e76176.
 ### For #1100
 
 - `1100-ways.patch`: `REVIEW_TIES=<dir>` notes each definition the ways of tying a number differ on, `REVIEW_KEEP=nothing|numbers|read` has all definitions go one way, `REVIEW_DUMP=<dir>` notes each stored body.
+
+### For the second look at #1831
+
+At 7fe291892, against integration at 19dc3647f. `1831/range_review.rs` is the probe of `wip/1831-review-probe` with `joins_by_value` mended (it read only the first fact a select prints, and never compiled there); put it and its `range_review/` in place as there. `large.txt` with `SIZES=20000:1`, `recursion.txt` with `SIZES="300:1 300:3"`, and no `QUERIES` with `ALL=1`. `fix-*` is the head, `base-*` integration; `compare.py` shows them side by side. `way-tests-moved.patch` is the cure tried.
