@@ -30,7 +30,7 @@ use std::fmt;
 use std::iter;
 
 use crate::attribute::layer::{HeadLayer, layer_slot};
-use crate::attribute::query::all::{pushes_interval, read_kind, selects_value_range};
+use crate::attribute::query::all::{pushes_interval, read_kind};
 use crate::attribute::{LayersRead, The};
 use crate::concept::descriptor::{ConceptDescriptor, ConceptFieldDescriptor};
 use crate::corpus::{CorpusRelation, Type, Value};
@@ -1067,9 +1067,9 @@ impl ConceptQuery {
             let asking = Provider::<SelectRules>::execute(env, query.predicate.clone());
             // The claims stored under the relation are read whatever its rules
             // are, so the first of them is asked for beside the rules.
-            let whole = match descent.rooted() || ranges.is_some() || narrowing.is_some() {
+            let whole = match descent.rooted() || ranges.is_some() {
                 true => None,
-                false => query.whole_relation(&first),
+                false => query.whole_relation(&first, narrowing.as_deref()),
             };
             let mut rules = match whole {
                 Some(relation) => while_waiting(asking, || reach(relation, env)).await?,
@@ -1208,14 +1208,25 @@ impl ConceptQuery {
     /// The relation whose stored claims this reads from the first on,
     /// whatever rules derive it too: that of an attribute concept in no layer
     /// by name, where `row` leaves the entity and the value free and nothing
-    /// bounds the value.
-    fn whole_relation(&self, row: &Match) -> Option<CorpusRelation> {
+    /// bounds the value or says what it begins with.
+    fn whole_relation(
+        &self,
+        row: &Match,
+        narrowing: Option<&ConceptNarrowing>,
+    ) -> Option<CorpusRelation> {
         let (name, field) = self.predicate.attribute_field()?;
+        let bounded = |kind: &Kind| {
+            let refinement = kind.refinement();
+            refinement.is_some_and(|it| it.interval.is_some() || it.prefix.is_some())
+        };
         let free = |name: &str| match self.terms.get(name) {
             Some(Term::Constant(_)) => false,
-            Some(term) => !row.contains(term) && !selects_value_range(term),
+            Some(term) => !row.contains(term) && !term.kind().as_ref().is_some_and(bounded),
             None => true,
         };
+        if narrowing.is_some_and(|it| it.fields.iter().any(|(_, kind)| bounded(kind))) {
+            return None;
+        }
         match field.the() {
             The::Relation(relation)
                 if field.descriptor().layer().is_none()

@@ -4,13 +4,15 @@
 
 use std::collections::BTreeSet;
 
-use anyhow::Result;
+use anyhow::{Context as _, Result};
 use dialog_corpus::{Cardinality, Changes, Entity, Statement as _, Update as _, Value};
 use dialog_peer::helpers::{Seed, test_session_with_peer};
 use dialog_query::concept::descriptor::ConceptConclusion;
 use dialog_query::concept::query::ConceptQuery;
 use dialog_query::query::Output as _;
 use dialog_query::rule::DeduceDescriptor;
+use dialog_query::type_system::Type;
+use dialog_query::types::Type as ValueType;
 use dialog_query::{Parameters, Term};
 use futures_util::TryStreamExt as _;
 use serde_json::{Value as Json, json};
@@ -351,28 +353,36 @@ async fn it_asks_for_what_is_stored_beside_the_rules() -> Result<()> {
 }
 
 /// A read that begins elsewhere than at the first claim of its relation does
-/// not ask for that claim: one of a value written out, of one thing, and of one
-/// layer each take the blocks they took when nothing was asked for beside the
-/// rules.
+/// not ask for that claim: while it waits for the rules, in its second trip, it
+/// asks for the one block of theirs. So does one of a value written out, one of
+/// values that begin with some text, one of one thing and one of one layer.
 #[dialog_common::test]
 async fn it_asks_for_no_claim_its_read_does_not_begin_at() -> Result<()> {
     let one = |the: &str| Term::Constant(Value::Entity(the.parse().expect("an entity")));
-    let mut value = every("f/big", ENTITY)?;
+    let whole = every("f/big", ENTITY)?;
+    let mut value = whole.clone();
     value.terms.insert("v".into(), one("z:11000"));
-    let mut thing = every("f/big", ENTITY)?;
+    let mut begins = whole.clone();
+    let prefixed = Type::from(ValueType::Entity).with_prefix("z:1100");
+    let prefixed = prefixed.context("entities that begin so")?;
+    let term = Term::typed_var("v".to_string(), prefixed);
+    begins.terms.insert("v".into(), term);
+    let mut thing = whole.clone();
     thing.terms.insert("this".into(), one("z:4000"));
-    let mut layer = every("f/big", ENTITY)?;
+    let mut layer = whole.clone();
     let mut attribute = many("f/big", ENTITY);
     attribute["in"] = "memory:".into();
     layer.predicate = serde_json::from_value(json!({ "with": { "v": attribute } }))?;
-    for (what, query, expected) in [
-        ("value", value, (vec![1, 1, 1, 1, 3, 4], 2)),
-        ("thing", thing, (vec![1; 5], 1)),
-        ("layer", layer, (vec![1, 1, 1, 2, 6], 2 * HELD)),
+    for (what, query, found, second) in [
+        ("all", whole, 2 * HELD, 2),
+        ("value", value, 2, 1),
+        ("begins", begins, 2 * 10, 1),
+        ("thing", thing, 1, 1),
+        ("layer", layer, 2 * HELD, 1),
     ] {
         let shape = (0, true, 1);
-        let read = rounds(("z", HELD), shape, query, Order::Together).await?;
-        assert_eq!(read, expected, "{what}");
+        let (rounds, rows) = rounds(("z", HELD), shape, query, Order::Together).await?;
+        assert_eq!((rows, rounds[1]), (found, second), "{what}: {rounds:?}");
     }
     Ok(())
 }
