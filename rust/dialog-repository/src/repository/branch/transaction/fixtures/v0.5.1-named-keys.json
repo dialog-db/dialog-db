@@ -1,0 +1,1164 @@
+[
+ {
+  "rules": [
+   {
+    "deduce": {
+     "with": {
+      "v": {
+       "the": {
+        "domain": "app.ks",
+        "keyed": "dictionary"
+       },
+       "as": "text:",
+       "pick": "last:"
+      }
+     }
+    },
+    "when": [
+     {
+      "assert": {
+       "with": {
+        "f": {
+         "the": {
+          "domain": "app.ks",
+          "keyed": "dictionary"
+         },
+         "as": "text:",
+         "pick": "last:"
+        }
+       }
+      },
+      "where": {
+       "this": {
+        "?": {
+         "name": "this"
+        }
+       },
+       "f": "shut",
+       "f/key": "c"
+      }
+     },
+     {
+      "assert": "==",
+      "where": {
+       "this": {
+        "?": {
+         "name": "v"
+        }
+       },
+       "is": "shut"
+      }
+     },
+     {
+      "assert": "==",
+      "where": {
+       "this": {
+        "?": {
+         "name": "v/key"
+        }
+       },
+       "is": "a"
+      }
+     }
+    ]
+   },
+   {
+    "deduce": {
+     "with": {
+      "v": {
+       "the": {
+        "domain": "app.ks",
+        "keyed": "dictionary"
+       },
+       "as": "text:",
+       "pick": "last:"
+      }
+     }
+    },
+    "when": [
+     {
+      "assert": {
+       "with": {
+        "f": {
+         "the": "app.r/from",
+         "as": "text:",
+         "pick": "last:"
+        }
+       }
+      },
+      "where": {
+       "this": {
+        "?": {
+         "name": "this"
+        }
+       }
+      }
+     },
+     {
+      "assert": "==",
+      "where": {
+       "this": {
+        "?": {
+         "name": "v"
+        }
+       },
+       "is": "shut"
+      }
+     },
+     {
+      "assert": "==",
+      "where": {
+       "this": {
+        "?": {
+         "name": "v/key"
+        }
+       },
+       "is": "c"
+      }
+     }
+    ]
+   }
+  ],
+  "facts": [
+   [
+    "p:1",
+    "app.r/up",
+    "entity",
+    "p:0"
+   ],
+   [
+    "p:2",
+    "app.r/up",
+    "entity",
+    "p:0"
+   ],
+   [
+    "p:3",
+    "app.r/up",
+    "entity",
+    "p:0"
+   ],
+   [
+    "p:3",
+    "app.r/from",
+    "text",
+    "yes"
+   ],
+   [
+    "p:1",
+    "app.ks/a",
+    "text",
+    "shut"
+   ],
+   [
+    "p:1",
+    "app.ks/b",
+    "text",
+    "shut"
+   ],
+   [
+    "p:1",
+    "app.ks/c",
+    "text",
+    "open"
+   ],
+   [
+    "p:3",
+    "app.ks/b",
+    "text",
+    "shut"
+   ]
+  ],
+  "installed": [
+   [
+    [
+     "dialog.rule/conclusion",
+     "rule:5xth9eVJsShAci929AQqyxhfTXktCneVF2YWpWfrAiSs",
+     "entity",
+     "concept:4uAG2ZXX3ciAoLthyZZ62NEidNxYMFBoGj4GqHsDwTxE"
+    ],
+    [
+     "dialog.rule/derives",
+     "rule:5xth9eVJsShAci929AQqyxhfTXktCneVF2YWpWfrAiSs",
+     "entity",
+     "on:app.ks/_symbol"
+    ],
+    [
+     "dialog.rule/reads",
+     "rule:5xth9eVJsShAci929AQqyxhfTXktCneVF2YWpWfrAiSs",
+     "entity",
+     "on:app.ks/_symbol"
+    ],
+    [
+     "dialog.rule/source",
+     "rule:5xth9eVJsShAci929AQqyxhfTXktCneVF2YWpWfrAiSs",
+     "bytes",
+     "a26472756c65a2647768656e83a2657768657265a2622330a2626973a165746578743a647368757463746865a165746578743a61636474686973a1613fa1646e616d65647468697366617373657274a16477697468a1622330a262617365746578743a63746865a2656b657965646a64696374696f6e61727966646f6d61696e666170702e6b73a2657768657265a2626973a165746578743a61616474686973a1613fa1646e616d65667e312f6b657966617373657274623d3da2657768657265a2626973a165746578743a64736875746474686973a1613fa1646e616d65627e3166617373657274623d3d66646564756365a16477697468a1627e31a262617365746578743a63746865a2656b657965646a64696374696f6e61727966646f6d61696e666170702e6b7366666f726d617403"
+    ]
+   ],
+   [
+    [
+     "dialog.rule/conclusion",
+     "rule:ECVsionPn9N2LoqJrVt5PzedDgxVMpSwjDzRxAbmyWL6",
+     "entity",
+     "concept:4uAG2ZXX3ciAoLthyZZ62NEidNxYMFBoGj4GqHsDwTxE"
+    ],
+    [
+     "dialog.rule/derives",
+     "rule:ECVsionPn9N2LoqJrVt5PzedDgxVMpSwjDzRxAbmyWL6",
+     "entity",
+     "on:app.ks/_symbol"
+    ],
+    [
+     "dialog.rule/reads",
+     "rule:ECVsionPn9N2LoqJrVt5PzedDgxVMpSwjDzRxAbmyWL6",
+     "entity",
+     "on:app.r/from"
+    ],
+    [
+     "dialog.rule/source",
+     "rule:ECVsionPn9N2LoqJrVt5PzedDgxVMpSwjDzRxAbmyWL6",
+     "bytes",
+     "a26472756c65a2647768656e83a2657768657265a16474686973a1613fa1646e616d65647468697366617373657274a16477697468a1622330a262617365746578743a637468656a6170702e722f66726f6da2657768657265a2626973a165746578743a61636474686973a1613fa1646e616d65667e302f6b657966617373657274623d3da2657768657265a2626973a165746578743a64736875746474686973a1613fa1646e616d65627e3066617373657274623d3d66646564756365a16477697468a1627e30a262617365746578743a63746865a2656b657965646a64696374696f6e61727966646f6d61696e666170702e6b7366666f726d617403"
+    ]
+   ]
+  ],
+  "answered": [
+   "p:1 c open",
+   "p:3 a shut"
+  ],
+  "answers": [
+   "p:1 a shut",
+   "p:1 b shut",
+   "p:1 c open",
+   "p:3 a shut",
+   "p:3 b shut",
+   "p:3 c shut"
+  ]
+ },
+ {
+  "rules": [
+   {
+    "deduce": {
+     "with": {
+      "t": {
+       "the": {
+        "domain": "app.ks",
+        "keyed": "dictionary"
+       },
+       "as": "text:",
+       "pick": "last:"
+      }
+     }
+    },
+    "when": [
+     {
+      "assert": {
+       "with": {
+        "f": {
+         "the": "app.r/from",
+         "as": "text:",
+         "pick": "last:"
+        }
+       }
+      },
+      "where": {
+       "this": {
+        "?": {
+         "name": "this"
+        }
+       },
+       "f": {
+        "?": {
+         "name": "t"
+        }
+       }
+      }
+     },
+     {
+      "assert": {
+       "with": {
+        "f": {
+         "the": {
+          "domain": "app.ks",
+          "keyed": "dictionary"
+         },
+         "as": "text:",
+         "pick": "last:"
+        }
+       }
+      },
+      "where": {
+       "this": {
+        "?": {
+         "name": "this"
+        }
+       },
+       "f": "shut",
+       "f/key": "b"
+      }
+     },
+     {
+      "assert": "==",
+      "where": {
+       "this": {
+        "?": {
+         "name": "t/key"
+        }
+       },
+       "is": "c"
+      }
+     }
+    ]
+   },
+   {
+    "deduce": {
+     "with": {
+      "t": {
+       "the": {
+        "domain": "app.ks",
+        "keyed": "dictionary"
+       },
+       "as": "text:",
+       "pick": "last:"
+      }
+     }
+    },
+    "when": [
+     {
+      "assert": {
+       "with": {
+        "f": {
+         "the": "app.r/up",
+         "as": "entity:",
+         "pick": "last:"
+        }
+       }
+      },
+      "where": {
+       "this": {
+        "?": {
+         "name": "this"
+        }
+       }
+      }
+     },
+     {
+      "assert": {
+       "with": {
+        "f": {
+         "the": {
+          "domain": "app.ks",
+          "keyed": "dictionary"
+         },
+         "as": "text:",
+         "pick": "last:"
+        }
+       }
+      },
+      "where": {
+       "this": {
+        "?": {
+         "name": "this"
+        }
+       },
+       "f": {
+        "?": {
+         "name": "t"
+        }
+       },
+       "f/key": {
+        "?": {
+         "name": "k"
+        }
+       }
+      }
+     },
+     {
+      "assert": "==",
+      "where": {
+       "this": {
+        "?": {
+         "name": "t/key"
+        }
+       },
+       "is": {
+        "?": {
+         "name": "k"
+        }
+       }
+      }
+     }
+    ]
+   }
+  ],
+  "facts": [
+   [
+    "p:2",
+    "app.r/up",
+    "entity",
+    "p:1"
+   ],
+   [
+    "p:3",
+    "app.r/up",
+    "entity",
+    "p:0"
+   ],
+   [
+    "p:0",
+    "app.r/from",
+    "text",
+    "yes"
+   ],
+   [
+    "p:2",
+    "app.r/from",
+    "text",
+    "open"
+   ],
+   [
+    "p:1",
+    "app.r/key",
+    "text",
+    "c"
+   ],
+   [
+    "p:3",
+    "app.r/key",
+    "text",
+    "b"
+   ],
+   [
+    "p:0",
+    "app.ks/b",
+    "text",
+    "open"
+   ],
+   [
+    "p:1",
+    "app.ks/a",
+    "text",
+    "yes"
+   ],
+   [
+    "p:2",
+    "app.ks/a",
+    "text",
+    "shut"
+   ],
+   [
+    "p:2",
+    "app.ks/b",
+    "text",
+    "shut"
+   ]
+  ],
+  "installed": [
+   [
+    [
+     "dialog.rule/conclusion",
+     "rule:7XHurEESRK21YX4hUsSDYQsi4AY2LzRSwxTSsfDXEmBn",
+     "entity",
+     "concept:4uAG2ZXX3ciAoLthyZZ62NEidNxYMFBoGj4GqHsDwTxE"
+    ],
+    [
+     "dialog.rule/derives",
+     "rule:7XHurEESRK21YX4hUsSDYQsi4AY2LzRSwxTSsfDXEmBn",
+     "entity",
+     "on:app.ks/_symbol"
+    ],
+    [
+     "dialog.rule/reads",
+     "rule:7XHurEESRK21YX4hUsSDYQsi4AY2LzRSwxTSsfDXEmBn",
+     "entity",
+     "on:app.ks/_symbol"
+    ],
+    [
+     "dialog.rule/reads",
+     "rule:7XHurEESRK21YX4hUsSDYQsi4AY2LzRSwxTSsfDXEmBn",
+     "entity",
+     "on:app.r/from"
+    ],
+    [
+     "dialog.rule/source",
+     "rule:7XHurEESRK21YX4hUsSDYQsi4AY2LzRSwxTSsfDXEmBn",
+     "bytes",
+     "a26472756c65a2647768656e83a2657768657265a2622330a1613fa1646e616d65627e306474686973a1613fa1646e616d65647468697366617373657274a16477697468a1622330a262617365746578743a637468656a6170702e722f66726f6da2657768657265a2622330a2626973a165746578743a647368757463746865a165746578743a61626474686973a1613fa1646e616d65647468697366617373657274a16477697468a1622330a262617365746578743a63746865a2656b657965646a64696374696f6e61727966646f6d61696e666170702e6b73a2657768657265a2626973a165746578743a61636474686973a1613fa1646e616d65667e302f6b657966617373657274623d3d66646564756365a16477697468a1627e30a262617365746578743a63746865a2656b657965646a64696374696f6e61727966646f6d61696e666170702e6b7366666f726d617403"
+    ]
+   ],
+   [
+    [
+     "dialog.rule/conclusion",
+     "rule:CcSvdfRgcZxxr4kRQ4EBq9fqnGUsABpg9FJjMBJVhTtf",
+     "entity",
+     "concept:4uAG2ZXX3ciAoLthyZZ62NEidNxYMFBoGj4GqHsDwTxE"
+    ],
+    [
+     "dialog.rule/derives",
+     "rule:CcSvdfRgcZxxr4kRQ4EBq9fqnGUsABpg9FJjMBJVhTtf",
+     "entity",
+     "on:app.ks/_symbol"
+    ],
+    [
+     "dialog.rule/reads",
+     "rule:CcSvdfRgcZxxr4kRQ4EBq9fqnGUsABpg9FJjMBJVhTtf",
+     "entity",
+     "on:app.ks/_symbol"
+    ],
+    [
+     "dialog.rule/reads",
+     "rule:CcSvdfRgcZxxr4kRQ4EBq9fqnGUsABpg9FJjMBJVhTtf",
+     "entity",
+     "on:app.r/up"
+    ],
+    [
+     "dialog.rule/source",
+     "rule:CcSvdfRgcZxxr4kRQ4EBq9fqnGUsABpg9FJjMBJVhTtf",
+     "bytes",
+     "a26472756c65a2647768656e83a2657768657265a16474686973a1613fa1646e616d65647468697366617373657274a16477697468a1622330a262617367656e746974793a63746865686170702e722f7570a2657768657265a2622330a2626973a1613fa1646e616d65627e3263746865a1613fa1646e616d65627e316474686973a1613fa1646e616d65647468697366617373657274a16477697468a1622330a262617365746578743a63746865a2656b657965646a64696374696f6e61727966646f6d61696e666170702e6b73a2657768657265a2626973a1613fa1646e616d65627e316474686973a1613fa1646e616d65667e322f6b657966617373657274623d3d66646564756365a16477697468a1627e32a262617365746578743a63746865a2656b657965646a64696374696f6e61727966646f6d61696e666170702e6b7366666f726d617403"
+    ]
+   ]
+  ],
+  "answered": [
+   "p:0 b open",
+   "p:1 a yes",
+   "p:2 c open"
+  ],
+  "answers": [
+   "p:0 b open",
+   "p:1 a yes",
+   "p:2 a shut",
+   "p:2 b shut",
+   "p:2 c open"
+  ]
+ },
+ {
+  "rules": [
+   {
+    "deduce": {
+     "with": {
+      "t": {
+       "the": {
+        "domain": "app.ks",
+        "keyed": "dictionary"
+       },
+       "as": "text:",
+       "pick": "last:"
+      }
+     }
+    },
+    "when": [
+     {
+      "assert": {
+       "with": {
+        "f": {
+         "the": "app.r/from",
+         "as": "text:",
+         "pick": "last:"
+        }
+       }
+      },
+      "where": {
+       "this": {
+        "?": {
+         "name": "this"
+        }
+       },
+       "f": {
+        "?": {
+         "name": "t"
+        }
+       }
+      }
+     },
+     {
+      "assert": {
+       "with": {
+        "f": {
+         "the": {
+          "domain": "app.ks",
+          "keyed": "dictionary"
+         },
+         "as": "text:",
+         "pick": "last:"
+        }
+       }
+      },
+      "where": {
+       "this": {
+        "?": {
+         "name": "this"
+        }
+       },
+       "f": {
+        "?": {
+         "name": "t"
+        }
+       },
+       "f/key": "b"
+      }
+     },
+     {
+      "assert": "==",
+      "where": {
+       "this": {
+        "?": {
+         "name": "t/key"
+        }
+       },
+       "is": "a"
+      }
+     }
+    ]
+   },
+   {
+    "deduce": {
+     "with": {
+      "v": {
+       "the": {
+        "domain": "app.ks",
+        "keyed": "dictionary"
+       },
+       "as": "text:",
+       "pick": "last:"
+      }
+     }
+    },
+    "when": [
+     {
+      "assert": {
+       "with": {
+        "f": {
+         "the": "app.r/up",
+         "as": "entity:",
+         "pick": "last:"
+        }
+       }
+      },
+      "where": {
+       "this": {
+        "?": {
+         "name": "this"
+        }
+       },
+       "f": {
+        "?": {
+         "name": "u"
+        }
+       }
+      }
+     },
+     {
+      "assert": {
+       "with": {
+        "f": {
+         "the": {
+          "domain": "app.ks",
+          "keyed": "dictionary"
+         },
+         "as": "text:",
+         "pick": "last:"
+        }
+       }
+      },
+      "where": {
+       "this": {
+        "?": {
+         "name": "u"
+        }
+       },
+       "f/key": "b"
+      }
+     },
+     {
+      "assert": {
+       "with": {
+        "f": {
+         "the": {
+          "domain": "app.ks",
+          "keyed": "dictionary"
+         },
+         "as": "text:",
+         "pick": "last:"
+        }
+       }
+      },
+      "where": {
+       "this": {
+        "?": {
+         "name": "u"
+        }
+       },
+       "f": "yes",
+       "f/key": "a"
+      }
+     },
+     {
+      "assert": "==",
+      "where": {
+       "this": {
+        "?": {
+         "name": "v"
+        }
+       },
+       "is": "shut"
+      }
+     },
+     {
+      "assert": "==",
+      "where": {
+       "this": {
+        "?": {
+         "name": "v/key"
+        }
+       },
+       "is": "a"
+      }
+     }
+    ]
+   }
+  ],
+  "facts": [
+   [
+    "p:1",
+    "app.r/up",
+    "entity",
+    "p:0"
+   ],
+   [
+    "p:2",
+    "app.r/up",
+    "entity",
+    "p:1"
+   ],
+   [
+    "p:3",
+    "app.r/up",
+    "entity",
+    "p:1"
+   ],
+   [
+    "p:0",
+    "app.r/from",
+    "text",
+    "shut"
+   ],
+   [
+    "p:1",
+    "app.r/from",
+    "text",
+    "open"
+   ],
+   [
+    "p:0",
+    "app.r/key",
+    "text",
+    "c"
+   ],
+   [
+    "p:1",
+    "app.r/key",
+    "text",
+    "b"
+   ],
+   [
+    "p:2",
+    "app.r/key",
+    "text",
+    "a"
+   ],
+   [
+    "p:0",
+    "app.ks/b",
+    "text",
+    "shut"
+   ],
+   [
+    "p:2",
+    "app.ks/c",
+    "text",
+    "open"
+   ]
+  ],
+  "installed": [
+   [
+    [
+     "dialog.rule/conclusion",
+     "rule:8HPVoymwGiSFcSFaZ1tK38vYuzKjHiFR6QBYqC5rSLjz",
+     "entity",
+     "concept:4uAG2ZXX3ciAoLthyZZ62NEidNxYMFBoGj4GqHsDwTxE"
+    ],
+    [
+     "dialog.rule/derives",
+     "rule:8HPVoymwGiSFcSFaZ1tK38vYuzKjHiFR6QBYqC5rSLjz",
+     "entity",
+     "on:app.ks/_symbol"
+    ],
+    [
+     "dialog.rule/reads",
+     "rule:8HPVoymwGiSFcSFaZ1tK38vYuzKjHiFR6QBYqC5rSLjz",
+     "entity",
+     "on:app.ks/_symbol"
+    ],
+    [
+     "dialog.rule/reads",
+     "rule:8HPVoymwGiSFcSFaZ1tK38vYuzKjHiFR6QBYqC5rSLjz",
+     "entity",
+     "on:app.r/from"
+    ],
+    [
+     "dialog.rule/source",
+     "rule:8HPVoymwGiSFcSFaZ1tK38vYuzKjHiFR6QBYqC5rSLjz",
+     "bytes",
+     "a26472756c65a2647768656e83a2657768657265a2622330a1613fa1646e616d65627e306474686973a1613fa1646e616d65647468697366617373657274a16477697468a1622330a262617365746578743a637468656a6170702e722f66726f6da2657768657265a2622330a2626973a1613fa1646e616d65627e3063746865a165746578743a61626474686973a1613fa1646e616d65647468697366617373657274a16477697468a1622330a262617365746578743a63746865a2656b657965646a64696374696f6e61727966646f6d61696e666170702e6b73a2657768657265a2626973a165746578743a61616474686973a1613fa1646e616d65667e302f6b657966617373657274623d3d66646564756365a16477697468a1627e30a262617365746578743a63746865a2656b657965646a64696374696f6e61727966646f6d61696e666170702e6b7366666f726d617403"
+    ]
+   ],
+   [
+    [
+     "dialog.rule/conclusion",
+     "rule:Dk4hJedDdDQkkfWwBouktJs8HGeXca6LnHKg2kbE2owi",
+     "entity",
+     "concept:4uAG2ZXX3ciAoLthyZZ62NEidNxYMFBoGj4GqHsDwTxE"
+    ],
+    [
+     "dialog.rule/derives",
+     "rule:Dk4hJedDdDQkkfWwBouktJs8HGeXca6LnHKg2kbE2owi",
+     "entity",
+     "on:app.ks/_symbol"
+    ],
+    [
+     "dialog.rule/reads",
+     "rule:Dk4hJedDdDQkkfWwBouktJs8HGeXca6LnHKg2kbE2owi",
+     "entity",
+     "on:app.ks/_symbol"
+    ],
+    [
+     "dialog.rule/reads",
+     "rule:Dk4hJedDdDQkkfWwBouktJs8HGeXca6LnHKg2kbE2owi",
+     "entity",
+     "on:app.r/up"
+    ],
+    [
+     "dialog.rule/source",
+     "rule:Dk4hJedDdDQkkfWwBouktJs8HGeXca6LnHKg2kbE2owi",
+     "bytes",
+     "a26472756c65a2647768656e85a2657768657265a2622330a1613fa1646e616d65627e316474686973a1613fa1646e616d65647468697366617373657274a16477697468a1622330a262617367656e746974793a63746865686170702e722f7570a2657768657265a2622330a163746865a165746578743a61626474686973a1613fa1646e616d65627e3166617373657274a16477697468a1622330a262617365746578743a63746865a2656b657965646a64696374696f6e61727966646f6d61696e666170702e6b73a2657768657265a2622330a2626973a165746578743a6379657363746865a165746578743a61616474686973a1613fa1646e616d65627e3166617373657274a16477697468a1622330a262617365746578743a63746865a2656b657965646a64696374696f6e61727966646f6d61696e666170702e6b73a2657768657265a2626973a165746578743a61616474686973a1613fa1646e616d65667e322f6b657966617373657274623d3da2657768657265a2626973a165746578743a64736875746474686973a1613fa1646e616d65627e3266617373657274623d3d66646564756365a16477697468a1627e32a262617365746578743a63746865a2656b657965646a64696374696f6e61727966646f6d61696e666170702e6b7366666f726d617403"
+    ]
+   ]
+  ],
+  "answered": [
+   "p:0 a shut",
+   "p:2 c open"
+  ],
+  "answers": [
+   "p:0 a shut",
+   "p:0 b shut",
+   "p:2 c open"
+  ]
+ },
+ {
+  "rules": [
+   {
+    "deduce": {
+     "with": {
+      "t": {
+       "the": {
+        "domain": "app.ks",
+        "keyed": "dictionary"
+       },
+       "as": "text:",
+       "pick": "last:"
+      }
+     }
+    },
+    "when": [
+     {
+      "assert": {
+       "with": {
+        "f": {
+         "the": {
+          "domain": "app.ks",
+          "keyed": "dictionary"
+         },
+         "as": "text:",
+         "pick": "last:"
+        }
+       }
+      },
+      "where": {
+       "this": {
+        "?": {
+         "name": "this"
+        }
+       },
+       "f": {
+        "?": {
+         "name": "t"
+        }
+       },
+       "f/key": "a"
+      }
+     },
+     {
+      "assert": {
+       "with": {
+        "f": {
+         "the": {
+          "domain": "app.ks",
+          "keyed": "dictionary"
+         },
+         "as": "text:",
+         "pick": "last:"
+        }
+       }
+      },
+      "where": {
+       "this": {
+        "?": {
+         "name": "this"
+        }
+       },
+       "f": {
+        "?": {
+         "name": "t"
+        }
+       },
+       "f/key": "a"
+      }
+     },
+     {
+      "assert": "==",
+      "where": {
+       "this": {
+        "?": {
+         "name": "t/key"
+        }
+       },
+       "is": "a"
+      }
+     }
+    ]
+   },
+   {
+    "deduce": {
+     "with": {
+      "v": {
+       "the": {
+        "domain": "app.ks",
+        "keyed": "dictionary"
+       },
+       "as": "text:",
+       "pick": "last:"
+      }
+     }
+    },
+    "when": [
+     {
+      "assert": {
+       "with": {
+        "f": {
+         "the": {
+          "domain": "app.ks",
+          "keyed": "dictionary"
+         },
+         "as": "text:",
+         "pick": "last:"
+        }
+       }
+      },
+      "where": {
+       "this": {
+        "?": {
+         "name": "this"
+        }
+       },
+       "f/key": "a"
+      }
+     },
+     {
+      "assert": {
+       "with": {
+        "f": {
+         "the": {
+          "domain": "app.ks",
+          "keyed": "dictionary"
+         },
+         "as": "text:",
+         "pick": "last:"
+        }
+       }
+      },
+      "where": {
+       "this": {
+        "?": {
+         "name": "this"
+        }
+       },
+       "f": "yes",
+       "f/key": "b"
+      }
+     },
+     {
+      "assert": "==",
+      "where": {
+       "this": {
+        "?": {
+         "name": "v"
+        }
+       },
+       "is": "open"
+      }
+     },
+     {
+      "assert": "==",
+      "where": {
+       "this": {
+        "?": {
+         "name": "v/key"
+        }
+       },
+       "is": "c"
+      }
+     }
+    ]
+   }
+  ],
+  "facts": [
+   [
+    "p:1",
+    "app.r/up",
+    "entity",
+    "p:0"
+   ],
+   [
+    "p:0",
+    "app.r/from",
+    "text",
+    "yes"
+   ],
+   [
+    "p:1",
+    "app.r/from",
+    "text",
+    "yes"
+   ],
+   [
+    "p:2",
+    "app.r/from",
+    "text",
+    "open"
+   ],
+   [
+    "p:0",
+    "app.r/key",
+    "text",
+    "c"
+   ],
+   [
+    "p:1",
+    "app.r/key",
+    "text",
+    "b"
+   ],
+   [
+    "p:0",
+    "app.ks/b",
+    "text",
+    "yes"
+   ],
+   [
+    "p:1",
+    "app.ks/c",
+    "text",
+    "open"
+   ],
+   [
+    "p:2",
+    "app.ks/a",
+    "text",
+    "open"
+   ],
+   [
+    "p:3",
+    "app.ks/a",
+    "text",
+    "yes"
+   ],
+   [
+    "p:3",
+    "app.ks/b",
+    "text",
+    "yes"
+   ]
+  ],
+  "installed": [
+   [
+    [
+     "dialog.rule/conclusion",
+     "rule:4H3HB4mM715YzGpRCrD17BW6v9BwvJGvbtkHs41YxvF8",
+     "entity",
+     "concept:4uAG2ZXX3ciAoLthyZZ62NEidNxYMFBoGj4GqHsDwTxE"
+    ],
+    [
+     "dialog.rule/derives",
+     "rule:4H3HB4mM715YzGpRCrD17BW6v9BwvJGvbtkHs41YxvF8",
+     "entity",
+     "on:app.ks/_symbol"
+    ],
+    [
+     "dialog.rule/reads",
+     "rule:4H3HB4mM715YzGpRCrD17BW6v9BwvJGvbtkHs41YxvF8",
+     "entity",
+     "on:app.ks/_symbol"
+    ],
+    [
+     "dialog.rule/source",
+     "rule:4H3HB4mM715YzGpRCrD17BW6v9BwvJGvbtkHs41YxvF8",
+     "bytes",
+     "a26472756c65a2647768656e83a2657768657265a2622330a2626973a1613fa1646e616d65627e3063746865a165746578743a61616474686973a1613fa1646e616d65647468697366617373657274a16477697468a1622330a262617365746578743a63746865a2656b657965646a64696374696f6e61727966646f6d61696e666170702e6b73a2657768657265a2622330a2626973a1613fa1646e616d65627e3063746865a165746578743a61616474686973a1613fa1646e616d65647468697366617373657274a16477697468a1622330a262617365746578743a63746865a2656b657965646a64696374696f6e61727966646f6d61696e666170702e6b73a2657768657265a2626973a165746578743a61616474686973a1613fa1646e616d65667e302f6b657966617373657274623d3d66646564756365a16477697468a1627e30a262617365746578743a63746865a2656b657965646a64696374696f6e61727966646f6d61696e666170702e6b7366666f726d617403"
+    ]
+   ],
+   [
+    [
+     "dialog.rule/conclusion",
+     "rule:EbCjeL3yhByKkWTDG49S33Mwr2CZ2VjkFNeXci3kfrVL",
+     "entity",
+     "concept:4uAG2ZXX3ciAoLthyZZ62NEidNxYMFBoGj4GqHsDwTxE"
+    ],
+    [
+     "dialog.rule/derives",
+     "rule:EbCjeL3yhByKkWTDG49S33Mwr2CZ2VjkFNeXci3kfrVL",
+     "entity",
+     "on:app.ks/_symbol"
+    ],
+    [
+     "dialog.rule/reads",
+     "rule:EbCjeL3yhByKkWTDG49S33Mwr2CZ2VjkFNeXci3kfrVL",
+     "entity",
+     "on:app.ks/_symbol"
+    ],
+    [
+     "dialog.rule/source",
+     "rule:EbCjeL3yhByKkWTDG49S33Mwr2CZ2VjkFNeXci3kfrVL",
+     "bytes",
+     "a26472756c65a2647768656e84a2657768657265a2622330a163746865a165746578743a61616474686973a1613fa1646e616d65647468697366617373657274a16477697468a1622330a262617365746578743a63746865a2656b657965646a64696374696f6e61727966646f6d61696e666170702e6b73a2657768657265a2622330a2626973a165746578743a6379657363746865a165746578743a61626474686973a1613fa1646e616d65647468697366617373657274a16477697468a1622330a262617365746578743a63746865a2656b657965646a64696374696f6e61727966646f6d61696e666170702e6b73a2657768657265a2626973a165746578743a61636474686973a1613fa1646e616d65667e312f6b657966617373657274623d3da2657768657265a2626973a165746578743a646f70656e6474686973a1613fa1646e616d65627e3166617373657274623d3d66646564756365a16477697468a1627e31a262617365746578743a63746865a2656b657965646a64696374696f6e61727966646f6d61696e666170702e6b7366666f726d617403"
+    ]
+   ]
+  ],
+  "answered": [
+   "p:0 b yes",
+   "p:1 c open",
+   "p:2 a open",
+   "p:3 a yes"
+  ],
+  "answers": [
+   "p:0 b yes",
+   "p:1 c open",
+   "p:2 a open",
+   "p:3 a yes",
+   "p:3 b yes",
+   "p:3 c open"
+  ]
+ }
+]
