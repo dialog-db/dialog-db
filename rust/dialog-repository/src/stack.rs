@@ -1052,6 +1052,12 @@ mod withdrawn_layers_tests;
 mod layer_change_tests;
 
 #[cfg(test)]
+mod derived_entry_tests;
+
+#[cfg(test)]
+mod own_layer_tests;
+
+#[cfg(test)]
 mod typed_write_tests;
 #[cfg(test)]
 mod written_through_tests;
@@ -2132,7 +2138,16 @@ mod tests {
                         "revision": { "?": { "name": "revision" } }
                     }
                 }
-            ]
+            ],
+            "unless": [{
+                "assert": { "with": { "revision": {
+                    "the": "seen/branch-revision", "as": "Entity", "in": "session:state"
+                } } },
+                "where": {
+                    "this": { "?": { "name": "this" } },
+                    "revision": { "?": { "name": "revision" } }
+                }
+            }]
         }))?;
         branch
             .transaction()
@@ -6931,7 +6946,16 @@ mod tests {
                         "revision": { "?": { "name": "revision" } }
                     }
                 }
-            ]
+            ],
+            "unless": [{
+                "assert": { "with": { "revision": {
+                    "the": "seen/revision", "as": "Entity", "in": "session:state"
+                } } },
+                "where": {
+                    "this": { "?": { "name": "this" } },
+                    "revision": { "?": { "name": "revision" } }
+                }
+            }]
         }))?;
         let upstream = repo.branch("upstream").open().perform(&operator).await?;
         upstream
@@ -9041,7 +9065,16 @@ mod tests {
                         "revision": { "?": { "name": "revision" } }
                     }
                 }
-            ]
+            ],
+            "unless": [{
+                "assert": { "with": { "revision": {
+                    "the": "seen/branch-revision", "as": "Entity", "in": "session:state"
+                } } },
+                "where": {
+                    "this": { "?": { "name": "this" } },
+                    "revision": { "?": { "name": "revision" } }
+                }
+            }]
         }))?)
     }
 

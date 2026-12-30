@@ -15,7 +15,7 @@
 //!
 //! `Secret` storage remains the IndexedDb provider's job on the web.
 
-use super::FileSystem;
+use super::{FileSystem, FileSystemError, Swap};
 use dialog_capability::{Capability, Provider};
 use dialog_credentials::Credential;
 use dialog_effects::credential::prelude::{
@@ -67,7 +67,11 @@ impl Provider<Save<Credential>> for FileSystem {
         // Only the public identity is persisted; a non-extractable web signer
         // cannot be stored, and the identity is all the FS layout needs.
         let bytes = input.credential().to_identity_bytes();
-        self.credential_key(input.address())?.write(&bytes).await?;
+        // As one step, and a retract too: neither lands over a later one that
+        // succeeded where its caller gives up.
+        self.credential_key(input.address())?
+            .swap(move |_| Ok::<_, FileSystemError>((Swap::Put(bytes), ())))
+            .await?;
         Ok(())
     }
 }
@@ -75,7 +79,9 @@ impl Provider<Save<Credential>> for FileSystem {
 #[dialog_capability::provider]
 impl Provider<Retract<Credential>> for FileSystem {
     async fn execute(&self, input: Capability<Retract<Credential>>) -> Result<(), CredentialError> {
-        self.credential_key(input.address())?.remove().await?;
+        self.credential_key(input.address())?
+            .swap(|_| Ok::<_, FileSystemError>((Swap::Remove, ())))
+            .await?;
         Ok(())
     }
 }

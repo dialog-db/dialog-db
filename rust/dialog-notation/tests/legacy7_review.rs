@@ -619,7 +619,8 @@ async fn it_writes_nothing_past_a_sized_types_range() -> Result<()> {
     ])
     .await?;
     let rule = "(induce {:when   #{(?p :a/n8 ?x)
-                                   ({:of ?x :with 100} math-sum ?r)}
+                                   ({:of ?x :with 100} math-sum ?r)
+                                   (unless (?p :c/n8 _))}
                          :assert #{(?p :c/n8 ?r)}})";
     let refused = refusals(rule);
     anyhow::ensure!(refused.is_empty(), "{rule}: {refused:?}");

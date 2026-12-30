@@ -1483,6 +1483,9 @@ fn mistyped(
         if let Some(error) = refused {
             return Some((member.written(&[]), error));
         }
+        if let Some(error) = mispicked(&write, value, claim, &types).filter(refuses) {
+            return Some((member.written(&[]), error));
+        }
         let mut found = Vec::new();
         typed_parts(value, &claim.value, &mut found);
         for (written, declared) in found {
@@ -1524,6 +1527,45 @@ fn mistyped(
         }
     }
     None
+}
+
+/// The refusal of `write`, whose value picks one of several, `(max ?v)` or
+/// `(max {:key ?k :value ?v} :by ?v)`, where `types` binds a variable of it to
+/// what its claim holds none of: whichever is picked is dropped, so the rule
+/// would conclude nothing (#2460).
+///
+/// Only what never fits is refused. The type is asked of the one picked
+/// ([`picking`]), so a value that may fit, a number read as another type of
+/// number or one of the cases of a listing, is concluded where it does.
+fn mispicked(
+    write: &str,
+    value: &Syntax,
+    claim: &Claim,
+    types: &std::collections::BTreeMap<String, super::view::Bound>,
+) -> Option<Error> {
+    let mut found = Vec::new();
+    typed_parts(crate::primitive::picked(value)?, &claim.value, &mut found);
+    found.into_iter().find_map(|(written, declared)| {
+        let Syntax::Variable(name) = option(written).unwrap_or(written) else {
+            return None;
+        };
+        let bound = super::view::unfit(&declared, types.get(name)?)?;
+        let number = |word: &str| super::claim::number(word) || word == "a number";
+        let declared = declared.form().to_string();
+        if number(&bound) && number(&declared) {
+            return None;
+        }
+        let misfit = crate::Mistyped {
+            write: write.to_string(),
+            variable: format!("?{name}"),
+            declared,
+            bound,
+            folds: false,
+            whole: None,
+            given: None,
+        };
+        misfit.never().then(|| Error::Mistyped(Box::new(misfit)))
+    })
 }
 
 /// The claim the fact `premise` fits, where it fits one.
@@ -1657,7 +1699,7 @@ fn typed_parts<'a>(value: &'a Syntax, kind: &'a Type, found: &mut Vec<(&'a Synta
                 // A key names the attribute an entry is kept under:
                 // text, of a text or a positional collection.
                 if key == "text" || key == super::claim::POSITION {
-                    found.push((entry_key, Type::Word("text".into())));
+                    found.push((entry_key, Type::key_read()));
                 }
                 typed_parts(entry_value, kind, found);
             }
@@ -5294,11 +5336,11 @@ pub(super) fn typed_reads(
             }
             (Syntax::Map(entries), Type::Keyed { key, value: kind }) => {
                 if let [(at, value)] = entries.as_slice() {
-                    let word = match key.as_str() {
-                        super::claim::POSITION => "text",
-                        word => word,
-                    };
-                    bind(at, &Type::Word(word.into()), known);
+                    // A key declared `keyword` may be said by one, `(?k = :p)`,
+                    // which finds the entry its text names.
+                    if key != "keyword" {
+                        bind(at, &Type::key_read(), known);
+                    }
                     bind(value, kind, known);
                 }
             }
@@ -5814,15 +5856,11 @@ fn claimed(
                     }
                 }
             }
-            // An entry of a keyed collection, `{?k ?b}`: its key is of the
-            // collection's key type, a position a text.
-            (Syntax::Map(entries), Type::Keyed { key, value: kind }) => {
+            // An entry of a keyed collection, `{?k ?b}`: its key is a text,
+            // whatever the collection says of its keys.
+            (Syntax::Map(entries), Type::Keyed { value: kind, .. }) => {
                 if let [(at, value)] = entries.as_slice() {
-                    let word = match key.as_str() {
-                        super::claim::POSITION => "text",
-                        word => word,
-                    };
-                    bind(at, &Type::Word(word.into()), optional, known);
+                    bind(at, &Type::key_read(), optional, known);
                     bind(value, kind, optional, known);
                 }
             }
