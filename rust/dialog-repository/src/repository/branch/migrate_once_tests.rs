@@ -1420,6 +1420,71 @@ async fn it_carries_no_reference_over_an_edit_that_came() -> Result<()> {
     Ok(())
 }
 
+/// Two devices of a 0.5.0 space hold a view that names a concept. On one a
+/// person points the view elsewhere and has not sent it. The other migrates and
+/// pushes; nobody edits anything there. Prints what the view then says.
+#[dialog_common::test]
+async fn zz_an_unsent_edit_beside_a_carried_reference() -> Result<()> {
+    let (the, of) = ("view/over", "id:view");
+    for edits in [1, 2, 3, 4, 6, 10, 14] {
+        for lead in [0, 1, 3, 10] {
+            let unrelated = true;
+            let store = Store::open(DEVICES).await?;
+            let (main, other) = (store.branch("main").await?, store.branch("joined").await?);
+            store.pull(&other, &main).await?;
+            let was = store.values(&main, the, of).await?;
+            for at in 0..edits {
+                // Their edit first, then notes; or edits of the view alone.
+                if unrelated && at > 0 {
+                    let note = format!("id:n{at}");
+                    let note = [("plain/note", note.as_str(), text("n"), Cardinality::One)];
+                    store.land(&other, &note).await?;
+                } else {
+                    let edit = [(the, of, entity(&format!("mine:{at}")), Cardinality::One)];
+                    store.land(&other, &edit).await?;
+                }
+            }
+            for at in 0..lead {
+                let note = format!("id:l{at}");
+                let note = [("plain/note", note.as_str(), text("l"), Cardinality::One)];
+                store.land(&main, &note).await?;
+            }
+            let mine = store.read_one(&other, the, of).await?;
+            let start = main.revision().map(|head| head.edition);
+            store.migrate(&main).await?;
+            let carried = store.read_one(&main, the, of).await?;
+            let at = [&main, &other].map(|branch| branch.revision().map(|head| head.edition));
+
+            store.pull(&other, &main).await?;
+            let pulled = store.read_one(&other, the, of).await?;
+            let needs = other.needs_migration(&store.session).await?;
+            store.migrate(&other).await?;
+            store.pull(&main, &other).await?;
+            store.pull(&other, &main).await?;
+            let say = |read: &[Value]| match read {
+                [one] if edits > 0 && mine == [one.clone()] => "mine",
+                [one] if carried == [one.clone()] => "carried",
+                [one] if was == [one.clone()] => "old name",
+                [] => "nothing",
+                _ => "other",
+            };
+            let mut ends = Vec::new();
+            for branch in [&main, &other] {
+                let read = store.read_one(branch, the, of).await?;
+                let held = store.values(branch, the, of).await?;
+                let held: Vec<_> = held.iter().map(|one| say(&[one.clone()])).collect();
+                ends.push(format!("{} {held:?}", say(&read)));
+            }
+            println!(
+                "REF|{edits} saves there|{lead} here|main {start:?}|heads {at:?}|pulled {}|needs {needs}|{}",
+                say(&pulled),
+                ends.join("|")
+            );
+        }
+    }
+    Ok(())
+}
+
 /// 0.5.0 copies a head without its format field. One that says a migration is
 /// due still says so to the replica that takes it, which migrates and saves.
 #[dialog_common::test]
