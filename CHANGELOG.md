@@ -1691,6 +1691,9 @@ What this changes for you:
   streams asks it for an event of another stream, before it refuses.
 - A control keeps what it holds while its event waits to be sent, though the host's
   stream starts over.
+- An event whose answer was lost may have been done. The same one done again, where it
+  says nothing the person entered (`move up`, a bare toggle), is refused by a new
+  stream, and the page is shown how things are.
 - `connect` clears what it said when the person does something more, not when an event
   that already waited is sent, so a refusal can be read.
 

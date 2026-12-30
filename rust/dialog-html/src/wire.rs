@@ -78,10 +78,14 @@
 //! of its own posts exactly that
 //! ([`HtmlMount::posting`](crate::HtmlMount::posting)), and refuses it
 //! otherwise. An event that was sent once is never sent again, answered or
-//! not: it may have been done. While it waits, its control keeps what it
-//! holds, over a new stream too. A page that is going sends what waits at
-//! once and says that it is going. It is behind by what it sent itself and
-//! can't be told the rest, so a host takes those events by what they post.
+//! not: it may have been done. Until the page hears from a host again, it
+//! doesn't show that, so an event that posts the same and reads nothing the
+//! person entered is sent without its `command`, for another stream to
+//! refuse: `move up` would be done twice. While an event waits, its control
+//! keeps what it holds, over a new stream too. A page that is going sends
+//! what waits at once and says that it is going. It is behind by what it
+//! sent itself and can't be told the rest, so a host takes those events by
+//! what they post.
 //! A `Set` gives an element's bindings again: take the listeners it had
 //! off first. A binding's id stays the same while its element is drawn,
 //! and ends with it. The page is given no command, no field name and no

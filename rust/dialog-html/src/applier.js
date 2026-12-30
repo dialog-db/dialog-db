@@ -75,7 +75,9 @@ function focused(element) {
  * An applier of ops to `root`, calling `fire` with `{binding, data, command}`
  * when a bound event fires. The binding's number is of the stream applied
  * then: a `fire` that sends it later says which stream that was, as `connect`
- * does. A host of another stream knows it by `command`, what it posts.
+ * does. A host of another stream knows it by `command`, what it posts. It is
+ * also told whether the event says anything the person entered, a text or a
+ * tick: one that doesn't may do another thing the second time.
  *
  * `fire` gives back what settles once the event's answer was applied. Until
  * then its control keeps what it holds, over a stream that starts again too:
@@ -149,7 +151,7 @@ export function mount(root, fire) {
           binding: binding.binding,
           data: binding.reads.map((each) => datum(read(event, each))),
           command: binding.command,
-        });
+        }, binding.reads.some((each) => typeof each === "object"));
         entry.waits = !!answered && typeof answered.then === "function";
         // The page's `fire` gives back what settles once the event's
         // answer was applied; one that gives back nothing is answered at
@@ -530,6 +532,8 @@ export function connect(root, transport, said) {
   let nonce = "0";
   let after = 0;
   let queue = Promise.resolve();
+  // What each event posts whose answer was lost, until the page hears again.
+  const lost = new Set();
 
   function take(since) {
     // Ops that start the stream again put the page back; others only where
@@ -557,6 +561,7 @@ export function connect(root, transport, said) {
       throw error;
     }
     after += since.ops.length;
+    lost.clear();
   }
 
   function answer(response) {
@@ -580,17 +585,38 @@ export function connect(root, transport, said) {
   // What waits for the requests before it, each with what sends it.
   const waiting = new Set();
 
-  /** Settles with `false` where what was sent may not have been done. */
-  function post(path, body) {
+  /**
+   * Settles with `false` where what was sent may not have been done.
+   *
+   * `again` is what an event posts that says nothing the person entered, as
+   * `move up` does: done twice, it is another thing. Where its answer was lost
+   * it may have been done, and the page doesn't show it, so whoever does it
+   * again hasn't seen it. That one is sent without what it posts: another
+   * stream refuses it, and the page is told how things are.
+   */
+  function post(path, body, again) {
     // What was said of an earlier request stands until someone does
     // something more, not until one that already waited is sent.
     said("");
+    const sending = async (leaving) => {
+      let sent = { ...body, ...leaving };
+      if (again && lost.has(again)) {
+        const { command, ...fired } = body.fired;
+        sent = { ...sent, fired };
+      }
+      let response;
+      try {
+        response = await transport(path, { nonce, after, ...sent });
+      } finally {
+        const heard = response && (response.status < 300 || response.status === 409);
+        if (again && !heard) lost.add(again);
+      }
+      return response;
+    };
     const request = {
       send(leaving) {
         waiting.delete(request);
-        if (request.sent) return request.sent;
-        const sent = async () => transport(path, { nonce, after, ...body, ...leaving });
-        request.sent = sent();
+        request.sent = request.sent || sending(leaving);
         return request.sent;
       },
     };
@@ -621,6 +647,7 @@ export function connect(root, transport, said) {
   // An event is of the stream it was fired under, and may wait here while
   // another one starts, in which its binding's number is another binding's.
   // It is sent under its own nonce, so the host refuses it then.
-  const page = mount(root, (fired) => post("/fired", { nonce, fired }));
+  const page = mount(root, (fired, entered) =>
+    post("/fired", { nonce, fired }, entered ? undefined : fired.command));
   return { post, poll, settled: () => queue, at: () => ({ nonce, after }) };
 }

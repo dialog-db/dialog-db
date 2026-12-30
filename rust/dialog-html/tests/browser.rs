@@ -1848,6 +1848,88 @@ async fn it_leaves_an_event_of_this_stream_when_an_older_one_is_refused() -> Res
     Ok(())
 }
 
+/// An event whose answer was lost may have been done, and the page doesn't show
+/// it. Done again, it goes without what it posts, so that a new host refuses it
+/// and `move up` isn't done twice. That holds for that one alone, and not for a
+/// text, which says what it wants whatever stands; and it ends once the page
+/// hears from a host.
+#[wasm_bindgen_test]
+async fn it_does_not_repeat_what_may_have_been_done() -> Result<(), JsValue> {
+    let button = |binding: u32, command: &str, reads: serde_json::Value| {
+        let mut node = bound("button", serde_json::json!([]), binding, "Value");
+        node["Element"]["events"][0]["command"] = command.into();
+        node["Element"]["events"][0]["reads"] = reads;
+        node
+    };
+    let controls = [
+        button(3, "move a up", serde_json::json!([])),
+        // What the page knows and the person didn't enter says no more.
+        button(4, "move b up", serde_json::json!(["Time", "Key"])),
+        title_of(""),
+    ];
+    let failed_answers = [
+        serde_json::json!({ "fails": "the worker stopped" }),
+        serde_json::json!({ "status": 500, "json": "the worker stopped" }),
+    ];
+    for lost in failed_answers {
+        let (_, root) = mount_root()?;
+        let replies = serde_json::json!([
+            told(200, "7", &controls),
+            lost,
+            lost,
+            lost,
+            lost,
+            lost,
+            lost,
+            told(409, "8", &controls),
+            told(200, "9", &controls),
+        ]);
+        let host = scripted(&js_sys::JSON::parse(&replies.to_string())?);
+        let say = js_sys::Function::new_no_args("");
+        let page = connect_page(&root, &host.transport(), &say);
+        wasm_bindgen_futures::JsFuture::from(page.poll()).await?;
+        for (at, text) in [
+            ("button", ""),
+            ("button + button", ""),
+            ("button", ""),
+            ("button + button", ""),
+            ("input", "a title"),
+            ("input", "a title"),
+            ("button", ""),
+            // The page was told how things are.
+            ("button", ""),
+        ] {
+            let control = root.query_selector(at)?.ok_or("a control")?;
+            if let Some(input) = control.dyn_ref::<HtmlInputElement>() {
+                input.set_value(text);
+            }
+            control.dispatch_event(&plain("change"))?;
+            wasm_bindgen_futures::JsFuture::from(page.settled()).await?;
+        }
+        let posted: Vec<serde_json::Value> =
+            serde_json::from_str(&host.posted()).map_err(failed)?;
+        let commands: Vec<_> = posted[1..]
+            .iter()
+            .map(|each| each[1]["fired"]["command"].as_str().unwrap_or("none"))
+            .collect();
+        assert_eq!(
+            commands,
+            [
+                "move a up",
+                "move b up",
+                "none",
+                "none",
+                "a command",
+                "a command",
+                "none",
+                "move a up",
+            ]
+        );
+        root.remove();
+    }
+    Ok(())
+}
+
 /// A request that fails, or an answer that is an error, saved nothing for all
 /// the page knows: a tick doesn't stay when the next stream says it isn't so.
 #[wasm_bindgen_test]
