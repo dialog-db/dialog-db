@@ -284,11 +284,11 @@ fn unsaved(stored: Option<Syntax>) -> Syntax {
 struct Unjudged;
 
 impl Policy for Unjudged {
-    fn element(&self, _: &str, _: &Syntax) -> Result<(), Error> {
+    fn element(&self, _: &str, _: Namespace, _: &Syntax) -> Result<(), Error> {
         Ok(())
     }
 
-    fn attribute(&self, _: &str, _: &str, _: &Attribute) -> Result<(), Error> {
+    fn attribute(&self, _: &str, _: Namespace, _: &str, _: &Attribute) -> Result<(), Error> {
         Ok(())
     }
 
