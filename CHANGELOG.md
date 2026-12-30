@@ -32,6 +32,45 @@ What this changes for you:
 Why: a stored form keeps the name of an attribute as text, and only a lowercase
 one was read back as a name.
 
+### Branches of two storage formats read together answer the newest claim
+
+[#2436](https://github.com/dialog-db/dialog-db/pull/2436), for
+[#1282](https://github.com/dialog-db/dialog-db/issues/1282).
+
+A read over a branch v0.2.0 or an earlier release wrote, not yet migrated,
+and one in the format every release since v0.3.0 writes could keep an
+older copy of a claim and drop the newer one, so a relation of one value
+answered a value that had been replaced. The two formats order the numbers
+of a cell differently, and the merge compared copies as if both ran in one
+order.
+
+What this changes for you:
+
+- A query over joined branches, or over the layers of a stack, answers the
+  same whichever of them is migrated and in whichever order they are
+  joined. `5` and `5.0`, two claims of the older format, are one in such a
+  read, as they are once the branch is migrated. Before, that depended on
+  which branch came first. One case still differs until then: a retraction
+  laid over the read and not committed hides a claim of a branch in the
+  older format only by the number type it is stored in, so one of `5.0`
+  leaves a stored `5`.
+- The numbers, symbols and records of one cell of a branch in the older
+  format are held in memory while they are put in order, so a read that
+  stops within them has read all of them. Where nothing of it is held, the
+  first page of a list on such a branch that is longer than a leaf, some
+  500 to 700 small numbers, takes one round trip more, and that one
+  fetches the whole list, 64 blocks at a time. `Branch::migrate_storage`
+  ends both. Text and entities, reads of a
+  collection's greatest keys, and branches of one format are as before.
+
+Why: branches are migrated one at a time, so a space from v0.2.0 or before
+is read in both formats until the last of them is.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten, and there is nothing to run. An older release
+  reading such a mix still answers as it did.
+
 ### In a loop of rules, a head that names a type concludes that type alone
 
 [#2427](https://github.com/dialog-db/dialog-db/pull/2427), for [#2334](https://github.com/dialog-db/dialog-db/issues/2334).
