@@ -856,11 +856,11 @@ impl Frozen {
         };
         let mut stands = Vec::with_capacity(instructions.len());
         for cell in instructions.chunk_by(same) {
-            let writes = cell.iter().map(Written::from);
-            let held = Written::several(writes.clone()).then(|| {
+            let several = Written::several(cell.iter().map(Written::from));
+            let held = several.then(|| {
                 let claims = standing(&self.facts.rivals(cell[0].fact()));
                 let claims = claims.iter().map(|(is, at)| (is, Some(at)));
-                Cardinality::stands(claims, writes).is_some()
+                Cardinality::stands(claims, cell.iter().map(Written::from)).is_some()
             });
             stands.extend(repeat_n(held, cell.len()));
         }
