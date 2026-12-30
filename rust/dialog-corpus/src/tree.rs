@@ -2411,6 +2411,10 @@ where
                 // versions: they take no part in the election, and the
                 // write evicts them as it replaces the claim it elects.
                 let mut unread: Vec<(Key, Vec<Version>)> = Vec::new();
+                // The newest claim of another kind of value. The write
+                // succeeds none of them, and one through no type is read back
+                // beside them.
+                let mut over: Option<(Value, Standing)> = None;
                 {
                     let cell = ahead.scan(&transient, &entity_key, storage).await?;
                     for candidate in cell {
@@ -2459,10 +2463,8 @@ where
                             if current.of != fact.of || current.the != fact.the {
                                 continue;
                             }
-                            // A claim of another stratum is a claim of
-                            // another relation: the write succeeds none
-                            // of it.
-                            if current.is.stratum() != fact.is.stratum() {
+                            let own = current.is.stratum() == fact.is.stratum();
+                            if !own && lens.is_some() {
                                 continue;
                             }
                             let versions: Vec<Version> =
@@ -2478,6 +2480,15 @@ where
                                     })
                                     .max(),
                             );
+                            if !own {
+                                let is = current.is;
+                                if over.as_ref().is_none_or(|(value, at)| {
+                                    Cardinality::newer((&is, Some(&standing)), (value, Some(at)))
+                                }) {
+                                    over = Some((is, standing));
+                                }
+                                continue;
+                            }
                             priors.push((candidate.key, versions, current.is, standing));
                         }
                     }
@@ -2496,8 +2507,14 @@ where
                 let claims = priors
                     .iter()
                     .map(|(_, _, value, standing)| (value, Some(standing)));
+                let claims = claims.chain(over.iter().map(|(is, at)| (is, Some(at))));
                 let elected = match Cardinality::settle(claims, &fact.is, lens) {
                     Settled::Succeeds(elected) => elected,
+                    // At the written key it takes the commit's version. At
+                    // another it is succeeded, as any claim is.
+                    Settled::Outranked(index) => {
+                        Some(index).filter(|index| priors[*index].0.as_ref() != entity_key.as_ref())
+                    }
                     Settled::Held(index) => {
                         // A claim the batch made itself stands at the batch's
                         // own version, which writing it again would not raise.
