@@ -280,6 +280,7 @@ const STORED: &[(&str, &str)] = &[
 
 /// A rule read from the bytes it is stored as.
 #[derive(Clone)]
+#[allow(clippy::large_enum_variant)]
 enum Stored {
     Deduces(DeductiveRule),
     Induces(InductiveRule),
