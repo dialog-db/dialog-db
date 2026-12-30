@@ -418,6 +418,29 @@ into its place. A row was lost and nothing said so.
 - A rule stored with a plain variable there, or with the mark on another part,
   runs and answers as before: the list is there where all its parts are.
 
+### A page's script keeps what it set on an element until the data says otherwise
+
+[#2615](https://github.com/dialog-db/dialog-db/pull/2615), for [#2614](https://github.com/dialog-db/dialog-db/issues/2614).
+
+When the data changes one attribute of an element, `applier.js` writes that attribute
+alone. Before, it wrote every attribute the view lists, so a menu that a script of the
+page had opened by `class` closed when the element's `title` changed.
+
+What this changes for you:
+
+- An attribute is written when its value differs from what the host said last, also in a
+  row that is kept where the host starts over.
+- What a script sets on an attribute the view lists is no longer put back by a change to
+  another. It stays until the data gives that attribute another value.
+- A form control's `value`, `checked` and `selected` are written each time, as before.
+
+Why: in tonk on 0.5 a script's change stays, and a view someone wrote can meet the difference.
+
+#### Compatibility and migration
+
+- Nothing stored or synced changes, and the wire's version stays 5. An embedder with an
+  applier of its own does the same (`dialog_html::wire`, `Set`).
+
 ### A stored rule over a whole keyed collection is carried from 0.5.0
 
 [#2504](https://github.com/dialog-db/dialog-db/pull/2504), for [#2453](https://github.com/dialog-db/dialog-db/issues/2453).
