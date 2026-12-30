@@ -2916,7 +2916,9 @@ impl Rules {
             .filter(|core| mentions(&core.form(), &marker))
             .collect();
         let holds = stands.iter().all(|core| among(&core.when));
-        let denied = stands.iter().all(|core| among(&core.unless));
+        let denied = stands
+            .iter()
+            .all(|core| core.unless.iter().any(|fact| among(fact)));
         if stands.is_empty() || holds == denied {
             return Err("one form stands in its place, which is no premise of a rule".into());
         }

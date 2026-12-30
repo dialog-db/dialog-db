@@ -87,7 +87,8 @@ pub struct MissedCycle {
 /// reports them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Unsettled {
-    /// The concepts of the recursion, sorted.
+    /// The concepts of the recursion, sorted, then the entries of a keyed
+    /// collection it goes through, by which two of one collection differ.
     pub component: Vec<crate::Entity>,
     /// The rules left out of it, in the order they were installed.
     pub rules: Vec<Quarantine>,
@@ -107,7 +108,8 @@ pub struct Unsettled {
 /// that a rule reads, answers the default. One that fails ends the evaluation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Settled {
-    /// The concepts of the recursion, sorted.
+    /// The concepts of the recursion, sorted, then the entries of a keyed
+    /// collection it goes through, by which two of one collection differ.
     pub component: Vec<crate::Entity>,
 }
 
@@ -197,6 +199,7 @@ pub(crate) mod test {
         rules: RuleRegistry,
         memo: Memo,
         streamed: Arc<AtomicUsize>,
+        stalls: AtomicUsize,
         selects: Arc<AtomicUsize>,
         /// Whether what it reads is held locally, as it says it is.
         at_hand: bool,
@@ -234,11 +237,19 @@ pub(crate) mod test {
                 rules,
                 memo: Memo::default(),
                 streamed: Arc::default(),
+                stalls: AtomicUsize::new(usize::MAX),
                 selects: Arc::default(),
                 at_hand: true,
                 narrowest: None,
                 compared: Arc::default(),
             }
+        }
+
+        /// Have every select that names no entity answer `rows` facts and
+        /// then nothing more, never ending, as one whose next blocks a slow
+        /// link does not bring.
+        pub fn stall_after(&self, rows: usize) {
+            self.stalls.store(rows, Ordering::SeqCst);
         }
 
         /// This env, saying of any reads that `told` finds fewest, once it
@@ -305,12 +316,18 @@ pub(crate) mod test {
                 let empty: FactStream<'a> = Box::pin(futures_util::stream::empty());
                 return Ok(empty);
             }
+            let stalls = self.stalls.load(Ordering::SeqCst);
+            let stalls = (input.entity().is_none() && stalls < usize::MAX).then_some(stalls);
             let stream = self
                 .branch
                 .claims()
                 .select(input)
                 .perform(self.operator)
                 .await?;
+            let stream: FactStream<'a> = match stalls {
+                Some(rows) => Box::pin(stream.take(rows).chain(futures_util::stream::pending())),
+                None => Box::pin(stream),
+            };
             let streamed = self.streamed.clone();
             Ok(Box::pin(stream.inspect(move |_| {
                 streamed.fetch_add(1, Ordering::SeqCst);
