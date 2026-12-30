@@ -292,9 +292,8 @@ async fn it_follows_the_first_rule_for_an_entry_on_a_filesystem_branch() -> Resu
 }
 
 /// Following the entry's rules wakes a query no more often: a rule for
-/// another entry and a write elsewhere do not wake it, and a write of
-/// another entry wakes the entry read by a rule as often as the entry read
-/// by its name.
+/// another entry, a write elsewhere and a write of another entry do not wake
+/// it, whether it reads the entry by a rule or by its name.
 async fn wakes_no_more_often<S: PeerSpace>(
     session: &Peer<S, Session>,
     peer: &Peer<S>,
@@ -324,7 +323,7 @@ async fn wakes_no_more_often<S: PeerSpace>(
         })
     };
     for (step, evaluations) in [
-        ("another entry", 1),
+        ("another entry", 0),
         ("elsewhere", 0),
         ("another entry's rule", 0),
         ("its own facts", 1),
