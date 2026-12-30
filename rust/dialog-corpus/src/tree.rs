@@ -1190,7 +1190,8 @@ impl CorpusExt for Corpus {
         let one = selector_range(&one.for_manifest(&manifest), &manifest);
         let other = selector_range(&other.for_manifest(&manifest), &manifest);
         let (one, other) = (one.start().as_ref(), other.start().as_ref());
-        Ok(PersistentTree::read_shared_route(&self, one, other, &store).await?)
+        PersistentTree::read_shared_route(&self, one, other, &store).await?;
+        Ok(())
     }
 
     fn scan<'s, S>(
@@ -1272,7 +1273,15 @@ impl CorpusExt for Corpus {
                 let selector = &selector;
                 async move {
                     let SpilledRow { raw, layout, verdict, hash } = row;
-                    let spilled = fetch_spilled_reference(raw_store, archive, cache, &hash).await?;
+                    let spilled = match fetch_spilled_reference(raw_store, archive, cache, &hash).await {
+                        Ok(spilled) => spilled,
+                        // Set aside: held nowhere this replica can ask.
+                        Err(DialogCorpusError::CorruptEntry(reason)) => {
+                            crate::pass_over(Some(raw.key.as_ref()), reason);
+                            return Ok(None);
+                        }
+                        Err(error) => return Err(error),
+                    };
                     // The block is in hand now (it was fetched for the
                     // view anyway), so the value predicates can be
                     // answered past the in-key prefix.
@@ -1405,7 +1414,15 @@ impl CorpusExt for Corpus {
                 let selector = &selector;
                 async move {
                     let SpilledRow { raw, layout, verdict, hash } = row;
-                    let spilled = fetch_spilled_reference(raw_store, archive, cache, &hash).await?;
+                    let spilled = match fetch_spilled_reference(raw_store, archive, cache, &hash).await {
+                        Ok(spilled) => spilled,
+                        // Set aside: held nowhere this replica can ask.
+                        Err(DialogCorpusError::CorruptEntry(reason)) => {
+                            crate::pass_over(Some(raw.key.as_ref()), reason);
+                            return Ok(None);
+                        }
+                        Err(error) => return Err(error),
+                    };
                     let parts = layout.view(raw.key.as_ref());
                     let State::Added(datum) = &raw.value else {
                         unreachable!("Added state checked above")
@@ -1504,7 +1521,15 @@ where
             verdict,
             hash,
         } = row;
-        let spilled = fetch_spilled_reference(storage, archive, cache, &hash).await?;
+        let spilled = match fetch_spilled_reference(storage, archive, cache, &hash).await {
+            Ok(spilled) => spilled,
+            // Set aside: held nowhere this replica can ask.
+            Err(DialogCorpusError::CorruptEntry(reason)) => {
+                crate::pass_over(Some(raw.key.as_ref()), reason);
+                return Ok(None);
+            }
+            Err(error) => return Err(error),
+        };
         // The block is in hand now (it was fetched for the view anyway),
         // so the value predicates can be answered past the in-key
         // prefix.
@@ -2427,9 +2452,18 @@ where
                                 // does not know does not parse: neither
                                 // its stratum nor its other orderings can
                                 // be read off it, so the write passes it
-                                // over and leaves it in place.
+                                // over and leaves it in place. The key of a
+                                // value that was set aside says both, and it
+                                // is evicted as a readable one would be
+                                // succeeded.
                                 Err(DialogCorpusError::CorruptEntry(reason)) => {
                                     crate::pass_over(Some(candidate.key.as_ref()), reason);
+                                    if of_stratum(&candidate.key, &fact) {
+                                        unread.push((
+                                            candidate.key.clone(),
+                                            current_element.versions().copied().collect(),
+                                        ));
+                                    }
                                     continue;
                                 }
                                 Err(error) => return Err(error),

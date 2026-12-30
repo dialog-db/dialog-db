@@ -84,7 +84,7 @@ impl Provider<Save<Credential>> for FileSystem {
 
         match &export {
             CredentialExport::Signer(_) => handle.write_secret(export.as_bytes()).await?,
-            CredentialExport::Verifier(_) => handle.write_atomic(export.as_bytes()).await?,
+            CredentialExport::Verifier(_) => handle.replace(export.as_bytes()).await?,
         }
         Ok(())
     }
@@ -129,6 +129,9 @@ impl Provider<Retract<Secret>> for FileSystem {
 
 #[cfg(test)]
 mod concurrent_tests;
+
+#[cfg(test)]
+mod given_up_tests;
 
 #[cfg(all(test, unix))]
 mod permission_tests;

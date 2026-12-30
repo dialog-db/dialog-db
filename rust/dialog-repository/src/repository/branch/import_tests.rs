@@ -3,6 +3,7 @@
 //!
 //! - a space of data, rules, a command, a declared attribute and long values
 //!   answers in its copy as it did, through CSV;
+//! - a concept of the notation has its name in the copy;
 //! - the copy's history is its own, and a delegation or an asset in a file is
 //!   none in the copy;
 //! - a rule that a commit would refuse stays out with the error it is refused
@@ -19,8 +20,8 @@ use std::task::{Context, Poll};
 
 use anyhow::Result;
 use dialog_corpus::{
-    Changes, DialogCorpusError, Entity, Exporter, Fact, InputError, Selector, Statement, Update,
-    Value,
+    Changes, Composite, DialogCorpusError, Entity, Exporter, Fact, InputError, Selector, Statement,
+    Update, Value,
 };
 use dialog_csv::{CsvExporter, CsvImporter};
 use dialog_peer::helpers::test_session_with_peer;
@@ -72,6 +73,32 @@ fn read(the: &str, is: &str) -> serde_json::Value {
         "assert": { "with": { "text": { "the": the, "as": "text:" } } },
         "where": { "this": { "?": { "name": "this" } }, "text": { "?": { "name": is } } }
     })
+}
+
+/// The claim that `:doc/title` is the relation `doc/title` of a text, as a
+/// `concept` of the notation is stored.
+struct Claimed;
+
+impl Claimed {
+    fn value() -> Value {
+        let the = Value::Symbol("doc/title".parse().unwrap());
+        let parts = [("the", the), ("type", text("text"))];
+        let parts = parts.map(|(part, is)| (text(part), is));
+        Value::Composite(Composite::map(parts).unwrap())
+    }
+}
+
+impl Statement for Claimed {
+    fn assert(self, update: &mut impl Update) {
+        let (the, of) = ("dialog.concept/value", "doc/title:");
+        let (the, of) = (the.parse().unwrap(), of.parse().unwrap());
+        update.record(the, of, Self::value(), Cardinality::Many);
+    }
+
+    fn retract(self, update: &mut impl Update) {
+        let (the, of) = ("dialog.concept/value", "doc/title:");
+        update.unrecord(the.parse().unwrap(), of.parse().unwrap(), Self::value());
+    }
 }
 
 /// A deduction of a text under `to` from the one under `from`.
@@ -262,6 +289,7 @@ async fn round_trip<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) ->
     commit(&space, session, effect.clone()).await?;
     commit(&space, session, Transient(command.clone())).await?;
     commit(&space, session, Named(effect.this())).await?;
+    commit(&space, session, Claimed).await?;
     commit(&space, session, expands("app/twice", "app/made")?).await?;
     let declaring = space.transaction().declare(&titled)?;
     declaring.commit().publish().perform(session).await?;
@@ -301,6 +329,7 @@ async fn round_trip<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) ->
         "dialog.rule/induces",
         "dialog.rule/operator",
         "dialog.concept/transient",
+        "dialog.concept/value",
         "dialog.meta/name",
         "dialog.attribute/identifier",
         "dialog.attribute/type",
@@ -372,6 +401,8 @@ async fn it_leaves_out_what_only_dialog_writes() -> Result<()> {
         "dialog.later/unknown",
         // Read as text, it marks no command.
         "dialog.concept/transient",
+        // Read as text, it claims no relation.
+        "dialog.concept/value",
         // What a rule is found by, where there is no rule.
         "dialog.rule/derives",
     ];
