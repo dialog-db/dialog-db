@@ -3,6 +3,7 @@
 //! (#2305).
 
 use std::future::poll_fn;
+use std::iter::once;
 use std::pin::{Pin, pin};
 use std::task::Poll;
 
@@ -558,7 +559,77 @@ async fn first<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> Resul
     Ok(())
 }
 
+/// A first save that brings an effect and what wakes it writes what it woke
+/// beside its blocks, and unread, as no rule has run before. One that ends
+/// anywhere leaves the effect to fire once, where the save was made or is made
+/// again: that one finds what the other wrote in the cell, refused and read.
+async fn first_waking<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> Result<()> {
+    let repo = test_repo(&operator, &peer).await;
+    let changes = || -> Result<Changes> {
+        let mut changes = write(PRIMARY, "cmd/done", "doc:1", "a")?;
+        changes.merge(write(PRIMARY, "doc/title", "doc:1", "a")?);
+        effect(None, None)?.assert(&mut changes);
+        Ok(changes)
+    };
+    for by in BY {
+        let env = Cells::new(operator.clone());
+        let branch = repo.branch(format!("{by:?}")).open().perform(&env).await?;
+        let stack = branch.stack().perform(&env).await?;
+        let saving = save(&branch, &stack, &env, by, changes()?, None);
+        let took = env.steps.run(saving).await?;
+        // It installs a rule, which a commit on the branch alone also notes for
+        // a stack that is opened later.
+        let wrote = match by {
+            By::Branch => &["write alone", "write nodes", "write owed"][..],
+            By::Transaction | By::Assert => &["write nodes", "write owed"],
+        };
+        let steps = [
+            &["read alone"][..],
+            wrote,
+            &["write revision"],
+            &["write induction"],
+        ];
+        assert_eq!(took, steps, "{by:?}");
+
+        let ends = steps.iter().enumerate().flat_map(|(at, step)| {
+            let many = if step.len() > 1 { step.len() } else { 0 };
+            once(None)
+                .chain((0..many).map(Some))
+                .map(move |only| (at, only))
+        });
+        for (at, only) in ends {
+            let name = format!("{by:?}-{at}-{}", only.unwrap_or(9));
+            let env = Cells::new(operator.clone());
+            let branch = repo.branch(&name).open().perform(&env).await?;
+            let stack = branch.stack().perform(&env).await?;
+            let saving = async {
+                let saved = save(&branch, &stack, &env, by, changes().unwrap(), None);
+                saved.await.expect("nothing refuses it");
+            };
+            let ended = env.steps.end(saving, at, only).await;
+            let ended = ended.context(name.clone())?;
+            HeldCaches::of(&operator).clear();
+            let branch = repo.branch(&name).open().perform(&operator).await?;
+            let moved = ended.made.iter().any(|made| made == "write revision");
+            assert_eq!(branch.revision().is_some(), moved, "{name}: the head");
+            if !moved {
+                stacked!(branch, &operator, changes()?);
+            }
+            stacked!(branch, &operator, note("doc:9")?);
+            let mut fires = Vec::new();
+            for _ in 0..3 {
+                fires.extend(fired(&branch, &operator).await?);
+            }
+            assert_eq!(fires, [row("doc:1", "a")], "{name}: after {:?}", ended.made);
+        }
+    }
+    Ok(())
+}
+
 on_both_providers! {
+    first_waking:
+        it_fires_once_wherever_a_first_save_ended_on_a_volatile_replica,
+        it_fires_once_wherever_a_first_save_ended_on_a_filesystem_replica;
     first:
         it_waits_for_no_read_at_a_first_save_on_a_volatile_replica,
         it_waits_for_no_read_at_a_first_save_on_a_filesystem_replica;

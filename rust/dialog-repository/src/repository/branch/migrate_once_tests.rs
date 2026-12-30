@@ -231,6 +231,20 @@ impl Store {
             .collect())
     }
 
+    /// What each rule `branch` stores is found by.
+    async fn found(&self, branch: &Branch) -> Result<BTreeMap<Entity, Vec<String>>> {
+        let mut found = BTreeMap::new();
+        for rule in self.stored(branch).await? {
+            let facts = self.indexes(branch, &rule).await?.into_iter();
+            let mut facts: Vec<String> = facts
+                .map(|fact| format!("{} {:?}", fact.the, fact.is))
+                .collect();
+            facts.sort();
+            found.insert(rule, facts);
+        }
+        Ok(found)
+    }
+
     /// The rules `branch` stores, by entity.
     async fn stored(&self, branch: &Branch) -> Result<Vec<Entity>> {
         let bodies = branch.claims().select(Selector::new().the(source_attr()));
@@ -694,6 +708,72 @@ async fn it_ends_the_same_wherever_the_process_ends() -> Result<()> {
             "{ends}: a second call writes nothing"
         );
     }
+    Ok(())
+}
+
+/// Two devices that each hold the rules on 0.5.0 end with every rule found as
+/// on a device that moved alone, by what it is triggered by and by what it
+/// writes: whichever moves first, whether the other pulls the moved space before
+/// it moves, whether the application replaces the rules, also those that came
+/// moved already, and whichever syncs first. Each effect then runs on both, once
+/// for what is written there.
+#[dialog_common::test]
+async fn it_leaves_every_rule_found_on_two_devices() -> Result<()> {
+    let mut wrong = Vec::new();
+    for replaces in [false, true] {
+        let moves = async |store: &Store, branch: &Branch| match replaces {
+            true => store.replace(branch, library()?).await,
+            false => store.migrate(branch).await,
+        };
+        let control = Store::open(DEVICES).await?;
+        let alone = control.branch("main").await?;
+        moves(&control, &alone).await?;
+        let alone = control.found(&alone).await?;
+        assert!(alone.values().all(|facts| facts.len() > 1), "{alone:?}");
+        for (first, second) in [("main", "other"), ("other", "main")] {
+            for (pulls_first, second_syncs_first) in
+                [(false, false), (false, true), (true, false), (true, true)]
+            {
+                let when = format!(
+                    "{first} first, replaces {replaces}, pulls first {pulls_first}, \
+                     the second syncs first {second_syncs_first}"
+                );
+                let store = Store::open(DEVICES).await?;
+                let first = store.branch(first).await?;
+                let second = store.branch(second).await?;
+                moves(&store, &first).await?;
+                if pulls_first {
+                    store.pull(&second, &first).await?;
+                }
+                moves(&store, &second).await?;
+                let turns = match second_syncs_first {
+                    true => [(&second, &first), (&first, &second)],
+                    false => [(&first, &second), (&second, &first)],
+                };
+                for (branch, from) in turns {
+                    store.pull(branch, from).await?;
+                }
+                for (at, (branch, from)) in turns.into_iter().enumerate() {
+                    for (name, device) in [("this", branch), ("that", from)] {
+                        let found = store.found(device).await?;
+                        if found != alone {
+                            wrong.push(format!("{when}, {at} {name}: {found:?}"));
+                        }
+                    }
+                    let of = format!("user:new{at}");
+                    store.writes(branch, "app.user/name", &of, "New").await?;
+                    let ran: [(&str, &str, &[&str]); 1] = [("app.out/label", &of, &["New"])];
+                    store.holds(branch, &ran, &when).await?;
+                    store.writes(branch, "app.out/label", &of, "Edited").await?;
+                    store.writes(branch, "plain/note", "id:n", &of).await?;
+                    let once: [(&str, &str, &[&str]); 1] = [("app.out/label", &of, &["Edited"])];
+                    store.holds(branch, &once, &when).await?;
+                    store.pull(from, branch).await?;
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     Ok(())
 }
 
