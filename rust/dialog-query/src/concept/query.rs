@@ -3251,9 +3251,8 @@ where
             Some(absent) => absent,
             None => {
                 let selector = dialog_corpus::Selector::new().the(attribute.clone());
-                let mut rows = Provider::<dialog_corpus::Select<'_>>::execute(env, selector)
-                    .await
-                    .map_err(|error| EvaluationError::Store(error.to_string()))?;
+                let mut rows =
+                    Provider::<dialog_corpus::Select<'_>>::execute(env, selector).await?;
                 let absent = rows.next().await.is_none();
                 if let Some(memo) = env.memo() {
                     memo.remember_stored_absent(key, absent);

@@ -95,12 +95,12 @@ use dialog_query::{
     AttributeQuery, Cardinality, ConceptQuery, DeductiveRule, Descriptor, FormulaQuery,
     InductiveRule, Parameters, Premise, Proposition, Term, the,
 };
-use dialog_search_tree::{Cache, KeyRanges, Manifest};
+use dialog_search_tree::{CACHE_CAPACITY, Cache, KeyRanges, Manifest};
 use parking_lot::{Mutex, RwLock};
 
 use crate::EphemeralRevision;
 use crate::{Revision, schema};
-use dialog_common::Blake3Hash;
+use dialog_common::{Blake3Hash, ConditionalSend, ConditionalSync};
 use graph::{RuleEdit, RuleGraph, RulesAt};
 
 // The `dialog.rule/*` vocabulary and the Statement lowerings that
@@ -238,26 +238,40 @@ pub(crate) fn source_bodies(source_claims: Vec<Fact>) -> Vec<Vec<u8>> {
 /// body nearest to being the entity's
 /// ([`RuleError::nearness`](error::RuleError::nearness)), the smallest of
 /// two as near. `None` where there is no body.
+///
+/// Judges each of them: a read asks [`RuleCache::own`], which remembers.
 pub(crate) fn own_body(
     mut bodies: Vec<Vec<u8>>,
-    mut judged: impl FnMut(&[u8]) -> Result<error::Hydrated, error::RuleError>,
-) -> Option<Result<error::Hydrated, error::RuleError>> {
+    judged: impl FnMut(&[u8]) -> Judged,
+) -> Option<Judged> {
     bodies.sort();
-    let mut refused: Option<error::RuleError> = None;
-    for body in &bodies {
+    deciding(&bodies, judged).map(|(_, judged)| judged)
+}
+
+/// What a body is: a rule, or why it is none.
+pub(crate) type Judged = Result<error::Hydrated, error::RuleError>;
+
+/// Which of `bodies`, sorted, says what the entity holding them is, and
+/// what it says ([`own_body`]).
+fn deciding(
+    bodies: &[Vec<u8>],
+    mut judged: impl FnMut(&[u8]) -> Judged,
+) -> Option<(usize, Judged)> {
+    let mut refused: Option<(usize, error::RuleError)> = None;
+    for (at, body) in bodies.iter().enumerate() {
         match judged(body) {
-            Ok(rule) => return Some(Ok(rule)),
+            Ok(rule) => return Some((at, Ok(rule))),
             Err(error) => {
                 if refused
                     .as_ref()
-                    .is_none_or(|held| error.nearness() > held.nearness())
+                    .is_none_or(|(_, held)| error.nearness() > held.nearness())
                 {
-                    refused = Some(error);
+                    refused = Some((at, error));
                 }
             }
         }
     }
-    refused.map(Err)
+    refused.map(|(at, error)| (at, Err(error)))
 }
 
 /// The built-in rules concluding `concept`, if it is one of the
@@ -585,9 +599,9 @@ pub struct RuleCache {
     /// tell one from a commit whose program was looked at.
     #[cfg(test)]
     pub(crate) cleared: AtomicUsize,
-    /// Whether a test turned off the comparison of what a commit is judged
-    /// by with every rule held, which reads them all: only one counting
-    /// what a commit reads does.
+    /// Whether a test turned off the comparisons with every rule held, of
+    /// what a commit is judged by and of what is said of one rule, which
+    /// read them all: only one counting what a commit or a read does.
     #[cfg(test)]
     pub(crate) uncompared: AtomicBool,
     /// Whether a test has a typed read of a relation evaluate every rule
@@ -688,6 +702,10 @@ pub(crate) struct RuleKey {
     pub(crate) overlays: Vec<(usize, Blake3Hash)>,
     /// Each staged layer that holds rule facts, likewise.
     pub(crate) staged: Vec<(usize, Blake3Hash)>,
+    /// The `derives` key read as if these of its rules were its only ones,
+    /// for a read that asks which of them raises. Shared, as a key is made,
+    /// compared and dropped for every read and nearly none holds one.
+    pub(crate) only: Option<Arc<(Entity, Vec<Entity>)>>,
     /// The rules of the lines read as they stood before what arrived.
     pub(crate) earlier: Before,
 }
@@ -763,10 +781,11 @@ const GRAPHS: usize = 2;
 #[derive(Debug, Default)]
 struct RuleCacheInner {
     /// Which rule entities derive an attribute, each with the standing
-    /// of the commit it is installed since, as of a branch head. Keyed by the
-    /// attribute's `on:` entity and tagged with the head it was scanned
-    /// at, so a head advance (commit/pull) re-scans it.
-    derived: HashMap<Entity, (Revision, Vec<(Entity, Installed)>)>,
+    /// of the commit it is installed since. Keyed by the attribute's `on:`
+    /// entity and tagged with the rules root it was scanned at (see
+    /// [`RuleCache::rules_root`]), so a commit that changes no rule fact
+    /// re-scans nothing, and a pull or a merge does.
+    derived: HashMap<Entity, (Root, Vec<(Entity, Installed)>)>,
     /// The committed trigger footprints, each as of the head it was
     /// scanned at, the latest last: at most [`FOOTPRINTS`]. A stack's
     /// primary and its durable layers share this cache and each line has
@@ -901,9 +920,20 @@ pub(crate) struct RuleContent {
     inductive: Cache<BodyKey, InductiveRule>,
     /// Why a stored body is no rule on this release, keyed like
     /// `bodies`: what [`judge`](error::judge) found, so a body that did
-    /// not compile is judged once, as one that did. Built on the first
-    /// such body: they are rare, and a cache reserves its room up front.
-    failures: OnceLock<Cache<BodyKey, error::RuleError>>,
+    /// not compile is judged once, as one that did. As many as rules: a
+    /// branch an earlier release wrote is read before it is upgraded, with
+    /// every rule in an earlier format.
+    failures: Rare<error::RuleError>,
+    /// Why the upgrade leaves a body of an earlier format as it is, or
+    /// `None` where it rewrites it, keyed like `bodies`: what
+    /// `dialog.rule/error` and `dialog.rule/invalid` say of the body.
+    left: Rare<Option<Arc<str>>>,
+    /// Which of the bodies under one entity says what the entity is
+    /// ([`own_body`]), keyed by the entity and all of those bodies. A pure
+    /// function of its key, so never stale, and what a peer stores beside
+    /// a rule is judged once for as long as the bodies there are the
+    /// same, however many they are.
+    deciding: Rare<usize>,
     /// A selecting concept's rule and covering rule, keyed by the
     /// concept, the attributes it reads as derived and the one source
     /// rule deriving them (if one). Pure functions of their key, so
@@ -912,23 +942,69 @@ pub(crate) struct RuleContent {
     selecting: Cache<SelectingKey, Selecting>,
 }
 
-/// The most bodies that are no rule a rule content remembers: such a
-/// body reaches a branch only from elsewhere and is rare, so its cache is
-/// built on the first one and kept small, rather than reserved up front
-/// at the size of the others.
-const FAILURES: usize = 64;
+/// How many entries [`Rare`] holds before it takes room for all it may.
+const FEW: usize = 64;
+
+/// What is remembered of bodies most branches hold few of, or none, and a
+/// branch an earlier release wrote holds as many of as it has rules. A cache
+/// reserves its whole capacity at its first entry, so the first [`FEW`] go to
+/// one of that size, and only those past them to one of `capacity`.
+#[derive(Debug)]
+struct Rare<V: Clone + ConditionalSend + ConditionalSync> {
+    few: Cache<BodyKey, V>,
+    rest: Cache<BodyKey, V>,
+    held_by_few: usize,
+}
+
+impl<V: Clone + ConditionalSend + ConditionalSync> Default for Rare<V> {
+    fn default() -> Self {
+        Self::with_capacity(CACHE_CAPACITY)
+    }
+}
+
+impl<V: Clone + ConditionalSend + ConditionalSync> Rare<V> {
+    fn with_capacity(capacity: usize) -> Self {
+        let held_by_few = capacity.clamp(1, FEW);
+        Self {
+            few: Cache::deferred(held_by_few),
+            rest: Cache::deferred(capacity.saturating_sub(held_by_few)),
+            held_by_few,
+        }
+    }
+
+    fn get_cached(&self, key: &BodyKey) -> Option<V> {
+        self.few
+            .get_cached(key)
+            .or_else(|| self.rest.get_cached(key))
+    }
+
+    fn insert(&self, key: BodyKey, value: V) {
+        let into = match self.few.len() < self.held_by_few {
+            true => &self.few,
+            false => &self.rest,
+        };
+        into.insert(key, value);
+    }
+
+    fn len(&self) -> usize {
+        self.few.len() + self.rest.len()
+    }
+}
 
 impl RuleContent {
-    /// Rule content remembering up to `capacity` entries of each kind
-    /// (and, once one is met, at most [`FAILURES`] bodies that are no
-    /// rule):
-    /// heads, deductive bodies, inductive bodies and selecting rules.
+    /// Rule content remembering up to `capacity` entries of each kind:
+    /// heads, deductive bodies, inductive bodies, selecting rules, bodies
+    /// that are no rule, what the upgrade does with those of an earlier
+    /// format, and entities of several bodies. The last three are
+    /// [`Rare`].
     pub(crate) fn with_capacity(capacity: usize) -> Self {
         Self {
             heads: Cache::with_capacity(capacity),
             bodies: Cache::with_capacity(capacity),
             inductive: Cache::with_capacity(capacity),
-            failures: OnceLock::new(),
+            failures: Rare::with_capacity(capacity),
+            left: Rare::with_capacity(capacity),
+            deciding: Rare::with_capacity(capacity),
             selecting: Cache::with_capacity(capacity),
         }
     }
@@ -938,7 +1014,9 @@ impl RuleContent {
         self.heads.len()
             + self.bodies.len()
             + self.inductive.len()
-            + self.failures.get().map_or(0, Cache::len)
+            + self.failures.len()
+            + self.left.len()
+            + self.deciding.len()
             + self.selecting.len()
     }
 
@@ -1167,6 +1245,15 @@ impl BodyKey {
     fn of(rule: &Entity, bytes: &[u8]) -> Self {
         Self(rule.clone(), Blake3Hash::hash(bytes))
     }
+
+    /// The key of all of `bodies` under `rule`, judged as `held` says.
+    fn of_all(rule: &Entity, bodies: &[Vec<u8>], held: bool) -> Self {
+        let mut hashes = vec![u8::from(held)];
+        for body in bodies {
+            hashes.extend_from_slice(Blake3Hash::hash(body).as_bytes());
+        }
+        Self::of(rule, &hashes)
+    }
 }
 
 impl Hash for BodyKey {
@@ -1320,24 +1407,25 @@ impl RuleCache {
     }
 
     /// Cached committed rule entities deriving the attribute `on`, each
-    /// with when it was installed, if scanned at `head`; `None` if
-    /// absent or stale.
-    pub(crate) fn derived(&self, on: &Entity, head: &Revision) -> Option<Vec<(Entity, Installed)>> {
+    /// with when it was installed, if scanned at the rules root `rules`;
+    /// `None` if absent or stale.
+    pub(crate) fn derived(&self, on: &Entity, rules: Root) -> Option<Vec<(Entity, Installed)>> {
         let inner = self.inner.read();
         match inner.derived.get(on) {
-            Some((scanned_at, entities)) if scanned_at == head => Some(entities.clone()),
+            Some((scanned_at, entities)) if *scanned_at == rules => Some(entities.clone()),
             _ => None,
         }
     }
 
-    /// Record the committed rule entities deriving `on` at `head`.
+    /// Record the committed rule entities deriving `on` at the rules root
+    /// `rules`.
     pub(crate) fn record_derived(
         &self,
         on: Entity,
-        head: Revision,
+        rules: Root,
         entities: Vec<(Entity, Installed)>,
     ) {
-        self.inner.write().derived.insert(on, (head, entities));
+        self.inner.write().derived.insert(on, (rules, entities));
     }
 
     /// The heads of `rule` deriving the relation indexed by `attribute`, if recorded.
@@ -1914,12 +2002,7 @@ impl RuleCache {
         if let Some(body) = self.content.inductive.get_cached(&key) {
             return Ok(error::Hydrated::Inductive(body));
         }
-        if let Some(failure) = self
-            .content
-            .failures
-            .get()
-            .and_then(|failures| failures.get_cached(&key))
-        {
+        if let Some(failure) = self.content.failures.get_cached(&key) {
             return Err(failure);
         }
         let judged = error::judge(rule, bytes);
@@ -1931,10 +2014,7 @@ impl RuleCache {
                 self.content.inductive.insert(key, body.clone());
             }
             Err(failure) => {
-                self.content
-                    .failures
-                    .get_or_init(|| Cache::with_capacity(FAILURES))
-                    .insert(key, failure.clone());
+                self.content.failures.insert(key, failure.clone());
             }
         }
         judged
@@ -1955,14 +2035,57 @@ impl RuleCache {
         error::stored(self.judged(rule, bytes))
     }
 
+    /// Why the upgrade leaves the body `bytes`, stored under `rule`, as it
+    /// is, or `None` where it rewrites it: what `left` tells, remembered.
+    pub(crate) fn left(
+        &self,
+        rule: &Entity,
+        bytes: &[u8],
+        left: impl FnOnce() -> Option<Arc<str>>,
+    ) -> Option<Arc<str>> {
+        let key = BodyKey::of(rule, bytes);
+        if let Some(known) = self.content.left.get_cached(&key) {
+            return known;
+        }
+        let told = left();
+        self.content.left.insert(key, told.clone());
+        told
+    }
+
+    /// What `rule`, holding `bodies`, is ([`own_body`]). Each is judged by
+    /// [`stored`](Self::stored) where `held` says that they are stored on a
+    /// branch, and by [`judged`](Self::judged) otherwise. Of several, which
+    /// one says it is remembered, so that the others are judged once.
+    pub(crate) fn own(
+        &self,
+        rule: &Entity,
+        mut bodies: Vec<Vec<u8>>,
+        held: bool,
+    ) -> Option<Judged> {
+        let judge = |body: &[u8]| match held {
+            true => self.stored(rule, body),
+            false => self.judged(rule, body),
+        };
+        if let [body] = bodies.as_slice() {
+            return Some(judge(body));
+        }
+        bodies.sort_unstable();
+        bodies.dedup();
+        let key = BodyKey::of_all(rule, &bodies, held);
+        let known = self.content.deciding.get_cached(&key);
+        if let Some(body) = known.and_then(|at| bodies.get(at)) {
+            return Some(judge(body));
+        }
+        let (at, judged) = deciding(&bodies, judge)?;
+        self.content.deciding.insert(key, at);
+        Some(judged)
+    }
+
     /// Whether `rule` stored as `bytes` was judged no rule before, and
     /// remembered.
     #[cfg(test)]
     pub(crate) fn failure(&self, rule: &Entity, bytes: &[u8]) -> Option<error::RuleError> {
-        self.content
-            .failures
-            .get()?
-            .get_cached(&BodyKey::of(rule, bytes))
+        self.content.failures.get_cached(&BodyKey::of(rule, bytes))
     }
 
     /// The body `rule` decoded to from `bytes`, if decoded before.
@@ -2181,6 +2304,7 @@ mod tests {
             lines: vec![Some([seed; 32])],
             overlays: Vec::new(),
             staged: Vec::new(),
+            only: None,
             earlier: None,
         }
     }

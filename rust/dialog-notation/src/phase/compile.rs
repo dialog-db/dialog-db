@@ -363,7 +363,8 @@ fn shaped(
     // What it comes to follows from its value, its premises and the fact it
     // concludes alone, which is what `stored_of` holds.
     let of = |value: &Syntax, premises: Vec<Syntax>, to: For, placed: BTreeSet<String>| {
-        let (shown, reads, mut needed) = crate::view::shape::elided(value, premises.clone(), to);
+        let (shown, reads, mut needed) =
+            crate::view::shape::elided(&fact.of, value, premises.clone(), to)?;
         needed.extend(placed);
         crate::view::shape::Shaped::new(relation, &fact.of, &shown, reads, &needed)
             .map_err(|refused| crate::view::shape::explained(refused, value, &premises))
@@ -617,10 +618,7 @@ fn rules(
     }
     for fact in &definition.retract {
         if control(fact) {
-            return Err(Error::Unsupported(format!(
-                "{form} retracts a command: what that means is not decided, since a command \
-                 holds for one tick and nothing keeps it"
-            )));
+            return Err(retracts_a_command(&form));
         }
         heads.push(Written {
             retract: true,
@@ -681,10 +679,18 @@ fn label(definition: &Definition) -> Result<Label, Error> {
     }
 }
 
+/// The refusal of `form`, which retracts a command.
+pub(super) fn retracts_a_command(form: &impl std::fmt::Display) -> Error {
+    Error::Unsupported(format!(
+        "{form} retracts a command: what that means is not decided, since a command holds for \
+         one tick and nothing keeps it"
+    ))
+}
+
 /// Whether `fact` is on the channel, a command's: the channel or a
 /// named one, `channel:outbox`, which an inductive rule may assert a
 /// command into (the command contract of 2026-12-14).
-fn control(fact: &Fact) -> bool {
+pub(super) fn control(fact: &Fact) -> bool {
     fact.layer.as_label() == Some(primitive::CHANNEL)
         || matches!(&fact.layer, Syntax::Constant(Value::Entity(layer))
             if layer.as_str().strip_prefix("channel:").is_some_and(|name| !name.is_empty()))
@@ -1029,6 +1035,22 @@ fn reported(held: &Syntax) -> Option<Syntax> {
     }
 }
 
+/// The variables a `coalesce` of `given`, `{:source ?a :fallback ?b}`, reads
+/// as its source and its fallback, where both are variables.
+pub(crate) fn coalesced_of(given: &Syntax) -> Option<(&String, &String)> {
+    let Syntax::Map(entries) = given else {
+        return None;
+    };
+    let cell = |cell: &str| {
+        let mut parts = entries.iter();
+        match parts.find(|(key, _)| member(key) == Some(cell)) {
+            Some((_, Syntax::Variable(name))) => Some(name),
+            _ => None,
+        }
+    };
+    Some((cell("source")?, cell("fallback")?))
+}
+
 /// A formula, a constraint or a type as the engine reads one:
 /// `(?d boolean-not ?f)` is `(:boolean-not {:of ?d :is ?f})`.
 pub(crate) fn engine_premise(premise: &Premise) -> Result<Syntax, Error> {
@@ -1072,6 +1094,11 @@ pub(crate) fn engine_premise(premise: &Premise) -> Result<Syntax, Error> {
                     let cases = cases.into_iter().map(keyword).collect();
                     terms.insert("as".into(), Syntax::Reference("entity".into()));
                     terms.insert("cases".into(), Syntax::Tuple(cases));
+                }
+                if let Some((source, fallback)) = coalesced_of(left)
+                    && source == fallback
+                {
+                    return Err(Error::OwnFallback(tree.to_string(), source.clone()));
                 }
                 for (key, part) in entries {
                     match member(key) {
