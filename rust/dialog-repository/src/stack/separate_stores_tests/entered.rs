@@ -569,8 +569,10 @@ async fn runs_in_a_sync<S: PeerSpace>(replicas: Vec<Apart<S>>) -> Result<()> {
     Ok(())
 }
 
-/// What a save between a pull and a sync did not find fires in the sync, though
-/// that pulls nothing new: who then only reads sees what the effect wrote.
+/// What a save between a pull and a sync did not find fires in one of the next
+/// syncs, though they pull nothing new: who then only reads sees what the effect
+/// wrote. None of them waits for more than what it asks for beside its question
+/// where the upstream stands.
 async fn fires_in_the_next_sync<S: PeerSpace>(replicas: Vec<Apart<S>>) -> Result<()> {
     let (a, b) = level(replicas, true).await?;
     a.raw(text(DONE, "zz:1", "a")?).await?;
@@ -582,11 +584,16 @@ async fn fires_in_the_next_sync<S: PeerSpace>(replicas: Vec<Apart<S>>) -> Result
     assert_eq!(b.acted().await?, Vec::<String>::new(), "it is owed");
     let mut syncs = 0;
     while b.acted().await?.is_empty() && syncs < 4 {
-        b.sync(Download::MinimalRanges).await?;
+        HeldCaches::of(&b.operator).clear();
+        let env = Counting::new(b.operator.clone());
+        let sync = b.stack.sync(Download::MinimalRanges).perform(&env);
+        let (synced, rounds) = env.rounds(Order::Together, sync).await;
+        synced?;
+        assert!(rounds.len() <= 1, "beside its question alone: {rounds:?}");
         syncs += 1;
     }
     assert_eq!(b.acted().await?, ["zz:1"]);
-    assert_eq!(syncs, 1, "in the first");
+    assert!(syncs < 4, "in one of the next");
     b.taken().await?;
     b.sync(Download::MinimalRanges).await?;
     b.commit(text("doc/note", "doc:b", "after")?).await?;

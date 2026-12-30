@@ -127,14 +127,14 @@ use crate::rules::{
     stored_source_selector, transient_attr,
 };
 use crate::stack::durable::{
-    Durables, Local, Unread, claims, corrupt, judge, on_entity, read_failure,
+    Durables, Here, Local, Unread, claims, corrupt, judge, on_entity, read_failure,
 };
 use crate::stack::effect::invoked;
 use crate::{Branch, CommitError, Entry, RemoteFallback, RemoteSite, Report, Revision, Staged};
 use dormancy::Dormancy;
 use held::HeldClaims;
 use lag::{Arrivals, Install, Turn, arrivals, unindexed, upgraded};
-pub(crate) use lag::{fetch_stretches, fetch_watched};
+pub(crate) use lag::{caught_up, fetch_stretches, fetch_watched};
 use std::fmt::Display;
 use std::iter::once;
 use std::mem::take;
@@ -3329,15 +3329,16 @@ impl<'a> Dispatch<'a> {
             return Ok(Vec::new());
         }
         let bodies = self.view.rule_cache().bodies_of(entity);
-        let claims = match committed(&self.view, bodies, env).await {
+        // A pull that brings what the rules read brings them by attribute, and
+        // the other index may not be held here. So neither is asked for while
+        // the other holds them.
+        let here = &Here(env);
+        let claims = match committed(&self.view, bodies.clone(), here).await {
             Ok(claims) => claims,
-            // A pull that brings what the rules read brings them by attribute,
-            // and the other index may not be held here.
-            Err(error) => {
-                let bodies = stored_source_selector(entity);
-                let other = committed(&self.view, bodies, env).await;
-                other.map_err(|_| error)?
-            }
+            Err(_) => match committed(&self.view, stored_source_selector(entity), here).await {
+                Ok(claims) => claims,
+                Err(_) => committed(&self.view, bodies, env).await?,
+            },
         };
         Ok(source_bodies(sources_of(entity, claims)))
     }

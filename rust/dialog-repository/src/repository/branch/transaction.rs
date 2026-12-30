@@ -22,7 +22,9 @@ mod quarantine;
 mod refuse_tests;
 #[cfg(test)]
 mod sized_float_migration;
-pub(crate) use induce::{ahead, fetch_stretches, fetch_watched, induction_ignores, probe_lines};
+pub(crate) use induce::{
+    ahead, caught_up, fetch_stretches, fetch_watched, induction_ignores, probe_lines,
+};
 mod query;
 mod retractions;
 mod succession;
@@ -778,13 +780,20 @@ pub(crate) fn filed(changes: &Changes) -> Option<TriggerFootprint> {
 /// (checked after induction, which may fold rule installs into the batch)
 /// tells the one at the head it minted. Without this every
 /// commit advances the head past the cache's key and the steady-state
-/// commit re-pays both footprint range scans.
+/// commit re-pays both footprint range scans. Where it files none either, so
+/// do the rules read under each key.
 pub(crate) fn carry_footprint(
     cache: &SharedRuleCache,
     previous: Option<&Revision>,
     revision: &Revision,
     filed: TriggerFootprint,
 ) {
+    if let Some(previous) = previous
+        && filed.on.is_empty()
+        && filed.reads.is_empty()
+    {
+        return cache.carry_filed(previous, revision.clone());
+    }
     let footprint = match previous {
         // A genesis commit sees an empty line: no committed rules
         // exist, so the empty footprint is exact.

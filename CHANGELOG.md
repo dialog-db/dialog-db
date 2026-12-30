@@ -918,16 +918,19 @@ kept as owed, a sync brings it, and each effect it concerns fires then, once.
 
 What this changes for you:
 
-- A save on a device that is offline is no longer refused for what a pull did not
-  bring: neither for the facts others changed, nor for the rules, nor for what a
-  rule reads or writes. It is still refused where it writes into a part of the
-  database the device does not hold
-  ([#2322](https://github.com/dialog-db/dialog-db/issues/2322)).
+- A save on a device that is offline is no longer refused because the facts others
+  changed, the rules, or what a rule reads are not held here. It is still refused
+  where it writes into a part of the database the device does not hold
+  ([#2322](https://github.com/dialog-db/dialog-db/issues/2322)), and now and then
+  where the root of the tree is full and has to write what it buffers into such
+  a part, the second half of
+  [#2315](https://github.com/dialog-db/dialog-db/issues/2315).
 - After a pull with `Download::QueriedRanges` or `Download::Everything` an effect
   fires at the first save, as before. After a plain `Branch::pull` with
-  `Download::MinimalRanges` it fires at the first save after a sync has brought
-  what it needs. `Stack::sync` runs the effects itself, as before, and takes no
-  round trip more.
+  `Download::MinimalRanges` it fires at the first save, or in the first sync,
+  that finds here what it needs. A sync asks for that beside its pull, also where
+  the pull finds nothing new, and runs the effects once all of it is here, so it
+  takes no round trip more.
 - With the line there, the first save after a plain pull asks for less: it no
   longer reads what others changed, and waits only where it writes into, or an
   effect it wakes reads, a part that is not held here.
@@ -935,8 +938,11 @@ What this changes for you:
   effects later. A command, and installing or withdrawing a rule, is refused with
   the new `CommitError::RulesUnread`, and nothing is written.
   A `match` over every `CommitError` needs an arm for it.
-- An effect installed while something is owed also runs over that, once it comes:
-  for this device those facts arrive after the effect.
+- A rule still runs once over all that is stored when it comes in. So a save that
+  installs or withdraws one, and the first save after a pull that brought or took
+  one, first reads all that is owed, as before. With the line gone, installing or
+  withdrawing a rule beside something owed is refused with `RulesUnread`, and a
+  save of facts lands and its effects wait.
 
 Why: what others changed is no reason to keep a person from saving their own
 work.

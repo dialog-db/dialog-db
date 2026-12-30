@@ -16,7 +16,7 @@ use thiserror::Error;
 
 use crate::hydrate::fetch_from;
 use crate::repository::branch::resolve::resolve;
-use crate::repository::branch::transaction::probe_lines;
+use crate::repository::branch::transaction::{caught_up, probe_lines};
 use crate::routes::route_of;
 use crate::stack::durable::{Durables, Pinned, merge};
 use crate::stack::invoke::MAX_RERUNS;
@@ -488,18 +488,11 @@ pub(crate) async fn record<Env: SyncEnv>(stack: &Stack, env: &Env) -> Result<(),
 }
 
 /// Run the rules over what a pull before this sync brought, where a commit
-/// since recorded that pull and did not find it here, and no layer moved. What
-/// the sync fetched of it is held now, and no remote is asked for the rest.
+/// since recorded that pull and did not find it here, no layer moved, and all
+/// of it is held by now. The sync waits for none of it: what has not come is
+/// asked for beside the next one.
 async fn catch_up<Env: SyncEnv>(stack: &Stack, env: &Env) -> Result<(), CommitError> {
-    if stack.unrecorded() {
-        return Ok(());
-    }
-    let primary = stack.primary();
-    let head = primary.revision();
-    let owed = primary.owed();
-    let owed = owed.beside(primary.induction_cell(), head.as_ref(), env);
-    let owed = owed.await?;
-    if owed.is_some_and(|(_, owes)| owes.layers.iter().any(|it| it.stretches().is_some())) {
+    if !stack.unrecorded() && caught_up(stack.primary(), env).await {
         Box::pin(stack.invocation().perform(env)).await?;
     }
     Ok(())

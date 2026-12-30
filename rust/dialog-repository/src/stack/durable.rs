@@ -104,7 +104,7 @@ use base58::{FromBase58 as _, ToBase58 as _};
 use dialog_capability::access::AuthorizationFailure;
 use dialog_capability::{Command, Did, Provider, Resume, Subject};
 use dialog_common::Blake3Hash as NodeHash;
-use dialog_common::ConditionalSync;
+use dialog_common::{ConditionalSend, ConditionalSync};
 use dialog_corpus::history::{
     CausalityCache, Context, ContextCache, Edition, REVISION_ATTRIBUTE, RevisionRecord,
     TreeHistory, Version, novelty,
@@ -797,14 +797,55 @@ pub(crate) struct Noting<'a> {
 
 /// A store that asks a remote only until `over` is set, and answers from the
 /// local archive alone from then on.
+///
+/// What it asks a remote first is asked for in any case, so that whoever reads
+/// through it time and again gets on, however soon each `over` comes: one round
+/// trip, which what sets `over` takes as well.
 pub(crate) struct Until<'a> {
-    pub(crate) store: &'a dyn TreeEnv,
-    pub(crate) over: &'a AtomicBool,
+    store: &'a Erased<'a>,
+    over: &'a AtomicBool,
+    /// Whether a remote has answered.
+    answered: AtomicBool,
 }
 
-impl Until<'_> {
+impl<'a> Until<'a> {
+    pub(crate) fn new(store: &'a Erased<'a>, over: &'a AtomicBool) -> Self {
+        Self {
+            store,
+            over,
+            answered: AtomicBool::new(false),
+        }
+    }
+
     fn is_over(&self) -> bool {
-        self.over.load(Ordering::Relaxed)
+        self.over.load(Ordering::Relaxed) && self.answered.load(Ordering::Relaxed)
+    }
+
+    /// What is `held` here, or else what `ask` brings, where that may still be
+    /// asked.
+    fn answer<'b, T, E>(
+        &'b self,
+        held: Resume<'b, Result<Option<T>, E>>,
+        ask: impl FnOnce() -> Resume<'b, Result<Option<T>, E>> + ConditionalSend + 'b,
+    ) -> Resume<'b, Result<Option<T>, E>>
+    where
+        T: ConditionalSend + 'b,
+        E: ConditionalSend + 'b,
+    {
+        let held = match held.into_now() {
+            Ok(held @ Ok(Some(_))) => return Resume::now(held),
+            Ok(held) => Resume::now(held),
+            Err(held) => Resume::later(held),
+        };
+        Resume::later(async move {
+            let held = held.await;
+            if matches!(held, Ok(Some(_))) || self.is_over() {
+                return held;
+            }
+            let answer = ask().await;
+            self.answered.store(true, Ordering::Relaxed);
+            answer
+        })
     }
 }
 
@@ -813,11 +854,11 @@ impl Provider<nodes::Read<CorpusNode>> for Until<'_> {
         &self,
         read: nodes::Read<CorpusNode>,
     ) -> Resume<'_, <nodes::Read<CorpusNode> as Command>::Output> {
-        let read = match self.is_over() {
-            true => read.locally(),
-            false => read,
-        };
-        Provider::<nodes::Read<CorpusNode>>::execute(self.store, read)
+        let held = read.clone().locally();
+        let held = Provider::<nodes::Read<CorpusNode>>::execute(self.store, held);
+        self.answer(held, || {
+            Provider::<nodes::Read<CorpusNode>>::execute(self.store, read)
+        })
     }
 }
 
@@ -830,38 +871,17 @@ impl Provider<nodes::Preload<CorpusNode>> for Until<'_> {
     }
 }
 
-impl Provider<nodes::Write<CorpusNode>> for Until<'_> {
-    fn execute(
-        &self,
-        write: <nodes::Write<CorpusNode> as Command>::Input,
-    ) -> Resume<'_, <nodes::Write<CorpusNode> as Command>::Output> {
-        Provider::<nodes::Write<CorpusNode>>::execute(self.store, write)
-    }
-}
-
-impl Provider<Get> for Until<'_> {
-    fn execute(&self, get: <Get as Command>::Input) -> Resume<'_, <Get as Command>::Output> {
-        Provider::<Get>::execute(self.store, get)
-    }
-}
-
 impl Provider<ArchiveLoad> for Until<'_> {
     fn execute(&self, load: ArchiveLoad) -> Resume<'_, <ArchiveLoad as Command>::Output> {
-        let load = match self.is_over() {
-            true => load.locally(),
-            false => load,
-        };
-        Provider::<ArchiveLoad>::execute(self.store, load)
+        let held = Provider::<ArchiveLoad>::execute(self.store, load.clone().locally());
+        self.answer(held, || Provider::<ArchiveLoad>::execute(self.store, load))
     }
 }
 
 impl Provider<BlobLoad> for Until<'_> {
     fn execute(&self, load: BlobLoad) -> Resume<'_, <BlobLoad as Command>::Output> {
-        let load = match self.is_over() {
-            true => load.locally(),
-            false => load,
-        };
-        Provider::<BlobLoad>::execute(self.store, load)
+        let held = Provider::<BlobLoad>::execute(self.store, load.clone().locally());
+        self.answer(held, || Provider::<BlobLoad>::execute(self.store, load))
     }
 }
 
@@ -1029,42 +1049,51 @@ impl Provider<nodes::Preload<CorpusNode>> for Here<'_> {
     }
 }
 
-impl Provider<Preload> for Here<'_> {
-    fn execute(&self, _: PreloadRequest) -> Resume<'_, bool> {
-        Resume::now(false)
-    }
-}
-
-impl Provider<Speculation> for Here<'_> {
-    fn execute(&self, _: ()) -> Resume<'_, Arc<PreloadQueue>> {
-        Resume::now(Arc::new(PreloadQueue::new(FetchBudget::ZERO)))
-    }
-}
-
-impl Provider<Fork<RemoteSite, Resolve>> for Here<'_> {
-    fn execute(
-        &self,
-        _: <Fork<RemoteSite, Resolve> as Command>::Input,
-    ) -> Resume<'_, <Fork<RemoteSite, Resolve> as Command>::Output> {
-        Resume::now(Ok(None))
-    }
-}
-
 /// Answer each command as the store beneath does, which asks no remote for it.
 macro_rules! as_beneath {
-    ($($command:ty),* $(,)?) => {$(
-        impl Provider<$command> for Here<'_> {
+    ($reads:ident, $beneath:tt: $($command:ty),* $(,)?) => {$(
+        impl Provider<$command> for $reads<'_> {
             fn execute(
                 &self,
                 input: <$command as Command>::Input,
             ) -> Resume<'_, <$command as Command>::Output> {
-                Provider::<$command>::execute(self.0, input)
+                Provider::<$command>::execute(self.$beneath, input)
             }
         }
     )*};
 }
 
-as_beneath!(Get, Put, Resolve, BlobRead, nodes::Write<CorpusNode>);
+as_beneath!(Here, 0: Get, Put, Resolve, BlobRead, nodes::Write<CorpusNode>);
+as_beneath!(Until, store: Get, Put, Resolve, BlobRead, nodes::Write<CorpusNode>);
+
+/// Reads nothing ahead and asks no head, as [`Here`].
+macro_rules! asks_no_more {
+    ($reads:ident) => {
+        impl Provider<Preload> for $reads<'_> {
+            fn execute(&self, _: PreloadRequest) -> Resume<'_, bool> {
+                Resume::now(false)
+            }
+        }
+
+        impl Provider<Speculation> for $reads<'_> {
+            fn execute(&self, _: ()) -> Resume<'_, Arc<PreloadQueue>> {
+                Resume::now(Arc::new(PreloadQueue::new(FetchBudget::ZERO)))
+            }
+        }
+
+        impl Provider<Fork<RemoteSite, Resolve>> for $reads<'_> {
+            fn execute(
+                &self,
+                _: <Fork<RemoteSite, Resolve> as Command>::Input,
+            ) -> Resume<'_, <Fork<RemoteSite, Resolve> as Command>::Output> {
+                Resume::now(Ok(None))
+            }
+        }
+    };
+}
+
+asks_no_more!(Here);
+asks_no_more!(Until);
 
 impl dialog_common::Holds for Here<'_> {
     fn held(&self, key: &str) -> Option<dialog_common::Held> {

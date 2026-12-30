@@ -48,13 +48,15 @@ use crate::placement::{
     Declared, branch_tree_attr, declared, is_layer, layer_type_attr, memory_layer,
 };
 use crate::repository::archive::erased;
+use crate::repository::branch::attributes::Declarations;
 use crate::repository::branch::induction::{
     Asleep, Behind, Debt, Lack, Lagging, Mark, Missing, Outstanding, Owes, Owing, Stand,
 };
+use crate::repository::branch::session::Composite;
 use crate::repository::branch::transaction::withdraw::{unfiled_effects, withdrawn_rules};
 use crate::repository::branch::upgrade::moved_to;
 use crate::repository::fetch::alongside;
-use crate::repository::source::{Source, View};
+use crate::repository::source::{Live, Source, View};
 use crate::rules::{derives_attr, on_attr, reads_attr, source_attr, transient_attr};
 use crate::stack::durable::{
     Here, Local, Noting, Pointed, Unread, Until, cell, claims as indexed, corrupt, first_standing,
@@ -1743,18 +1745,43 @@ fn by_fact(rows: Vec<Instruction>) -> BTreeMap<Identity, Vec<Instruction>> {
     facts
 }
 
-/// Ask for what entered `branch` that no commit found here, so that it is held
-/// when the next one looks for it, until `over` is set: then no more is asked
-/// for. What does not come stays owed.
-pub(crate) async fn fetch_stretches<Env>(branch: &Branch, over: &AtomicBool, env: &Env)
+/// Ask for what entered `branch` that no commit found here, and for what its
+/// rules read of it, so that it is held when the next one looks for it, until
+/// `over` is set: then no more is asked for, but what is asked for first
+/// ([`Until`]). What does not come stays owed.
+pub(crate) async fn fetch_stretches<Env: RuleEnv>(branch: &Branch, over: &AtomicBool, env: &Env) {
+    if let Some(head) = branch.revision() {
+        let owes = owes_stretches(branch, &head, env).await;
+        if !owes.is_empty() {
+            came(branch, &head, &owes, &Until::new(env, over)).await;
+        }
+    }
+}
+
+/// Whether something entered `branch` that no commit found here, and all of it
+/// is held now, with what its rules read of it: a commit then runs them, and
+/// asks no remote.
+pub(crate) async fn caught_up<Env: RuleEnv>(branch: &Branch, env: &Env) -> bool {
+    let Some(head) = branch.revision() else {
+        return false;
+    };
+    let owes = owes_stretches(branch, &head, env).await;
+    !owes.is_empty() && came(branch, &head, &owes, &Here(env)).await
+}
+
+/// The stretches owed at the head `head` of `branch`, each once.
+async fn owes_stretches<Env>(
+    branch: &Branch,
+    head: &Revision,
+    env: &Env,
+) -> Vec<(TreeReference, TreeReference)>
 where
     Env: Provider<Resolve> + TreeEnv,
 {
-    let head = branch.revision();
     let owed = branch.owed();
-    let owed = owed.beside(branch.induction_cell(), head.as_ref(), env);
-    let (Ok(Some((_, owes))), Some(head)) = (owed.await, &head) else {
-        return;
+    let owed = owed.beside(branch.induction_cell(), Some(head), env);
+    let Ok(Some((_, owes))) = owed.await else {
+        return Vec::new();
     };
     let marks = owes.behind.iter().flat_map(|behind| &behind.marks);
     let rest = owes.behind.iter().filter_map(|behind| behind.rest.as_ref());
@@ -1763,24 +1790,67 @@ where
     let owed = owes.layers.iter().chain(late);
     let owed = owed.chain(stands.flat_map(|it| &it.owed));
     let mut stretches: Vec<_> = Vec::new();
-    for stretch in owed.filter_map(Debt::stretches) {
+    for (since, upto) in owed.filter_map(Debt::stretches) {
+        let stretch = (since.clone(), upto.clone());
         if !stretches.contains(&stretch) {
             stretches.push(stretch);
         }
     }
-    if stretches.is_empty() {
-        return;
-    }
-    let archive = branch.archive();
-    let store = &Until {
-        store: erased(env),
-        over,
-    };
-    let watched = &Watched::held(&archive, &head.tree, erased(env)).await;
-    let read = stretches.into_iter().map(async |(since, upto)| {
-        fetched(watched.difference(&archive, since, upto, store).await);
+    stretches
+}
+
+/// Read what entered `branch`, which is at `head`, in `stretches` through
+/// `env`, and make the reads its rules make of it: whether nothing is missing.
+///
+/// All that differs is read, and what the rules watch as the commit that runs
+/// them walks it, which passes by other blocks. What fails for another reason
+/// than a missing block is left to that commit.
+async fn came<Env: RuleEnv>(
+    branch: &Branch,
+    head: &Revision,
+    stretches: &[(TreeReference, TreeReference)],
+    env: &Env,
+) -> bool {
+    let archive = &branch.archive();
+    let store = erased(env);
+    let (all, watched) = (
+        &Watched::all(),
+        &Watched::held(archive, &head.tree, store).await,
+    );
+    let read = stretches.iter().map(async |(since, upto)| {
+        let all = all.difference(archive, since, upto, &store);
+        let told = watched.difference(archive, since, upto, &store);
+        let (all, told) = join(all, told).await;
+        fetched(all).and(fetched(told)).map(|told| told.rows)
     });
-    join_all(read).await;
+    let rows: Option<Vec<_>> = join_all(read).await.into_iter().collect();
+    let Some(rows) = rows else {
+        return false;
+    };
+    let rows = vec![(memory_layer(), rows.concat())];
+    let view = View::at(Live::from(branch), Some(head));
+    let composite = Composite::of(view.to_source());
+    let reads = Reads {
+        composite: &composite,
+        durables: &[],
+        stacked: false,
+        syncing: false,
+        state: None,
+        asleep: &[],
+        unread: false,
+        declarations: &Declarations::default(),
+        restates: false,
+        report: None,
+    };
+    let changes = &Changes::new();
+    let fired = async {
+        let lines = Dispatch::over(view.clone(), &composite, env).await?;
+        foresee(&lines, reads, changes, rows, None, env).await
+    };
+    match Box::pin(fired).await {
+        Ok(()) => true,
+        Err(error) => !not_held(&branch.subject(), &head.tree, &error, &Local(store)).await,
+    }
 }
 
 /// Bring what the rules of `branch` watch of what differs between the trees
@@ -1796,13 +1866,14 @@ pub(crate) async fn fetch_watched(
     fetched(watched.difference(&archive, held, adopted, &store).await);
 }
 
-fn fetched(read: Result<Difference, CommitError>) {
-    if let Err(error) = read {
+fn fetched(read: Result<Difference, CommitError>) -> Option<Difference> {
+    read.inspect_err(|error| {
         tracing::debug!(
-            reason = %read_failure(&error),
+            reason = %read_failure(error),
             "what entered the primary did not all come, and fires no rule until it does"
         );
-    }
+    })
+    .ok()
 }
 
 /// What a commit on the branch alone leaves owed: what was, and each layer
