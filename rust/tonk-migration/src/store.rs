@@ -111,13 +111,13 @@ pub(crate) async fn deriving<E: Reader>(
     branch: &Branch,
     the: &str,
     env: &E,
-) -> Result<Vec<String>, ReadError> {
+) -> Result<Vec<Entity>, ReadError> {
     let rules = Selector::new().the("dialog.rule/derives".parse()?);
     let rules = branch.claims().select(rules).to_owned().perform(env);
     let rules: Vec<Fact> = rules.await?.try_collect().await?;
     let the = Value::Entity(format!("on:{the}").parse()?);
     let rules = rules.into_iter().filter(|rule| rule.is == the);
-    Ok(rules.map(|rule| rule.of.to_string()).collect())
+    Ok(rules.map(|rule| rule.of).collect())
 }
 
 /// Whether `fact` is of what defines a thing: a run reads those of the library

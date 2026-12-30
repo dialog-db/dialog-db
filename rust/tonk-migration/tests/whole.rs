@@ -24,8 +24,8 @@ use dialog_varsig::Principal as _;
 use futures_util::{FutureExt as _, TryStreamExt as _};
 use tempfile::TempDir;
 use tonk_migration::{
-    Entry, Install, Kept, Library, MigrationError, Origin, Report, changed, migrate, needed,
-    without,
+    Changed, Entry, Install, Kept, Library, MigrationError, Origin, Report, beside, changed,
+    migrate, needed,
 };
 
 const GARDEN: &[u8] = include_bytes!("stores/garden.json.zst");
@@ -56,7 +56,12 @@ const LIBRARY: &[&str] = &[
      (concept :member-view/ui :the xyz.tonk.member.view/ui :as {:html any})
      (view/html (?this :member-view/ui ?view)
        (?this :membership/name ?name)
-       (?view = [:p ?name]))",
+       (?view = [:p ?name]))
+     ; Another view places it, and is refused where nothing draws it.
+     (concept :member-view/directory :the xyz.tonk.member.view/directory :as {:html any})
+     (view/html (tonk:member :member-view/directory ?view)
+       (?member :member-view/ui {:html ?row})
+       (?view = [:div {:class \"roster\"} ... (distinct ?row)]))",
     "(concept :tonk/member :the xyz.tonk/member :as {:name text})
      (rule (deduce (?this :tonk/member {:name ?name})) (?this :membership/name ?name))",
 ];
@@ -198,7 +203,16 @@ impl Garden {
         branch.refresh(&self.session).await?;
         let changed = changed(branch, &self.session).await?;
         for text in library {
-            self.says(branch, &without(text, &changed)).await?;
+            self.says(branch, text).await?;
+            let installed = branch.revision().context("a head")?.version();
+            let stored = self.asserted(branch, &installed).await?;
+            let mut transaction = branch.transaction();
+            for fact in beside(&stored, &changed) {
+                transaction = transaction.retract(Said(fact.clone()));
+            }
+            let batch = transaction.commit().perform(&self.session).await?;
+            batch.publish().perform(&self.session).await?;
+            branch.refresh(&self.session).await?;
         }
         Ok(())
     }
@@ -239,6 +253,10 @@ impl Garden {
             .map(|fact| format!("{} {:?}", fact.of, fact.is));
         Ok(facts.collect())
     }
+}
+
+fn names(changed: &[Changed]) -> BTreeSet<&str> {
+    changed.iter().map(|view| view.name.as_str()).collect()
 }
 
 fn libraries<'a>(library: &[&'a str]) -> Vec<Library<'a>> {
@@ -1046,7 +1064,7 @@ async fn it_leaves_a_persons_things_to_the_next_upgrade() -> Result<()> {
             before.push(garden.facts(&main, the).await?);
         }
         let mine = changed(&main, &garden.session).await?;
-        assert_eq!(mine.contains("member-view/ui"), space == GARDEN, "{mine:?}");
+        assert_eq!(names(&mine).contains("member-view/ui"), space == GARDEN);
         garden.upgrade(&main, &versions, LIBRARY).await?;
         for (the, mut before) in RELATIONS.iter().zip(before) {
             if *the == "router.dialog/path" {
@@ -1219,7 +1237,7 @@ async fn it_draws_a_change_that_comes_late() -> Result<()> {
     let drawn = garden.says(&late, views).await?;
     assert!(drawn.len() == 1 && drawn[0].contains("mine"), "{drawn:?}");
     let mine = changed(&late, &garden.session).await?;
-    assert_eq!(mine, BTreeSet::from(["member-view/ui".to_string()]));
+    assert_eq!(names(&mine), BTreeSet::from(["member-view/ui"]));
     // The library's is drawn again once the person's is uninstalled.
     let rule = drawn[0].split_whitespace().next().unwrap_or_default();
     let rule = rule.trim_start_matches('(');

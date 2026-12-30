@@ -1,11 +1,11 @@
 //! A whole space brought to 0.6, in Dialog's one migration of it.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use dialog_corpus::history::Version;
 use dialog_corpus::{Cardinality, Entity, Fact, Instruction, Relation, Statement, Update, Value};
 use dialog_notation::live::Reader;
-use dialog_notation::{Analyzer, ApplyError, Checked, Declaration, check, parse_document, stage};
+use dialog_notation::{Analyzer, ApplyError, Checked, Declaration, check, stage};
 use dialog_repository::{
     Branch, CommitError, MigrateEnv, Migrated, Migration, StoredRule, Transaction, TransactionBatch,
 };
@@ -103,29 +103,73 @@ pub async fn needed<E: MigrateEnv + Reader>(
     Ok(branch.needs_migration(env).await? || unconverted(branch, env).await?)
 }
 
-/// The views of the library that the space at `branch` has its own of, by
-/// their short names, once it is converted. An install of a newer library has
-/// to leave them out, [`without`], or two would draw in one place. One that
-/// the person has uninstalled since is not among them.
-pub async fn changed<E: Reader>(
-    branch: &Branch,
-    env: &E,
-) -> Result<BTreeSet<String>, MigrationError> {
+/// A view of the library that a space has its own of.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Changed {
+    /// Its short name, `member-view/ui`.
+    pub name: String,
+    /// The relation it is drawn by, `xyz.tonk.member.view/ui`.
+    pub relation: String,
+    /// The rules that draw the space's own.
+    pub rules: BTreeSet<Entity>,
+}
+
+/// The views of the library that the space at `branch` has its own of, once
+/// it is converted. Ask before a newer library is installed, and take
+/// [`beside`] of it away after: two would draw in one place. One that the
+/// person has uninstalled since is not among them.
+pub async fn changed<E: Reader>(branch: &Branch, env: &E) -> Result<Vec<Changed>, MigrationError> {
     let marks = facts(branch, DOMAIN, env)
         .await
         .map_err(MigrationError::Read)?;
-    let marks = marks.into_iter().filter_map(Mark::read);
-    let mut changed = BTreeSet::new();
-    for mark in marks.filter(|mark| mark.says == Says::Changed) {
-        let Some((short, long)) = mark.said.split_once(' ') else {
+    let marks: BTreeSet<String> = marks
+        .into_iter()
+        .filter_map(Mark::read)
+        .filter(|mark| mark.says == Says::Changed)
+        .map(|mark| mark.said)
+        .collect();
+    let mut changed = Vec::new();
+    for said in marks {
+        let Some((name, relation)) = said.split_once(' ') else {
             continue;
         };
-        let drawn = deriving(branch, long, env).await;
-        if !drawn.map_err(MigrationError::Read)?.is_empty() {
-            changed.insert(short.to_string());
+        let rules = deriving(branch, relation, env).await;
+        let rules = rules.map_err(MigrationError::Read)?;
+        if !rules.is_empty() {
+            changed.push(Changed {
+                name: name.into(),
+                relation: relation.into(),
+                rules: rules.into_iter().collect(),
+            });
         }
     }
     Ok(changed)
+}
+
+/// Of `library`, all that a library stores, what its own view is where the
+/// space has one of `changed`. Install the library whole, as its other views
+/// may place that one and are refused without it, and retract these in a
+/// commit after it, in the same publish.
+pub fn beside<'a>(library: &'a [Fact], changed: &[Changed]) -> Vec<&'a Fact> {
+    let the = relation("dialog.rule", "derives");
+    let gives_way = |fact: &&Fact| {
+        let Value::Entity(on) = &fact.is else {
+            return false;
+        };
+        let on = on.to_string();
+        let mut changed = changed.iter();
+        fact.the == the
+            && changed.any(|view| {
+                on.strip_prefix("on:") == Some(&view.relation) && !view.rules.contains(&fact.of)
+            })
+    };
+    let rules: BTreeSet<&Entity> = library
+        .iter()
+        .filter(gives_way)
+        .map(|fact| &fact.of)
+        .collect();
+    let library = library.iter();
+    library.filter(|fact| rules.contains(&fact.of)).collect()
 }
 
 /// Bring what 0.5 wrote on `branch` to 0.6, in one move of its head: tonk's
@@ -259,21 +303,21 @@ async fn attempt<E: MigrateEnv + Reader>(
     // as any other.
     let mut own: Vec<String> = held.running.intersection(old).cloned().collect();
     let mut running: BTreeSet<&String> = held.running.difference(old).collect();
-    // A person's change of one of its views is written in that one's place.
-    let changed = outcomes.iter().filter_map(|outcome| {
-        let mark = Mark::changed(&outcome.of, outcome.result.as_ref().ok()?)?;
-        Some((outcome.result.as_ref().ok()?.instead_of.clone()?.0, mark))
+    // A person's change of one of its views takes that one's place as it is
+    // written after it. The library of a run before may have had another text
+    // than this one, so what draws there is uninstalled.
+    let mut uninstalls = BTreeSet::new();
+    let late = outcomes.iter().filter(|_| ran).filter_map(|outcome| {
+        let converted = outcome.result.as_ref().ok()?;
+        let mark = Mark::changed(&outcome.of, converted)?;
+        (!marks.contains(&mark)).then_some(converted.instead_of.as_ref()?)
     });
-    let changed: BTreeMap<String, Mark> = changed.collect();
-    if ran {
-        // That one is there from the first run.
-        for mark in changed.values().filter(|mark| !marks.contains(mark)) {
-            let (_, long) = mark.said.split_once(' ').unwrap_or_default();
-            let drawn = deriving(branch, long, env).await;
-            own.extend(drawn.map_err(MigrationError::Read)?);
-        }
+    for (short, long) in late {
+        let drawn = deriving(branch, long, env).await;
+        let drawn = drawn.map_err(MigrationError::Read)?;
+        own.extend(drawn.iter().map(ToString::to_string));
+        uninstalls.insert(short);
     }
-    let changed: BTreeSet<String> = changed.into_keys().collect();
     let mut transaction = batch.transaction();
     for rule in withdrawn {
         transaction = transaction.retract(rule);
@@ -289,8 +333,7 @@ async fn attempt<E: MigrateEnv + Reader>(
     let mut said = BTreeSet::new();
     let mut versions = Vec::new();
     for library in install.libraries {
-        let text = without(library.text, &changed);
-        let checked = Box::pin(check(&analyzer, branch, &text, env)).await?;
+        let checked = Box::pin(check(&analyzer, branch, library.text, env)).await?;
         if let Some(said) = refusal(&checked) {
             return Err(MigrationError::Library(said));
         }
@@ -384,8 +427,9 @@ async fn attempt<E: MigrateEnv + Reader>(
         };
         let checked = Box::pin(check(&analyzer, branch, &forms, env)).await?;
         if let Some(refused) = refusal(&checked) {
-            // The library's is to be drawn then, and it was left out.
-            if converted.instead_of.is_some() {
+            // The library's is to be drawn then, and it was uninstalled.
+            let instead_of = converted.instead_of.as_ref();
+            if instead_of.is_some_and(|(short, _)| uninstalls.contains(short)) {
                 unwritten.push((at, refused));
                 continue;
             }
@@ -495,26 +539,6 @@ async fn uninstalled<E: MigrateEnv + Reader>(
         Ok((transaction, _)) => Ok(transaction),
         Err(error) => Err(MigrationError::Stage(error)),
     }
-}
-
-/// The library's `text` without the rules of the views `changed` names, each
-/// by its short name. What declares them stays.
-pub fn without(text: &str, changed: &BTreeSet<String>) -> String {
-    let parsed = parse_document(text);
-    let defines = |form: &str| {
-        let mut words = form.split_whitespace();
-        let defines = matches!(words.next(), Some("(view/html" | "(rule" | "(deduce"));
-        let mut names = words.take(3).filter_map(|word| word.strip_prefix(':'));
-        defines && names.any(|name| changed.contains(name))
-    };
-    let notes = parsed.written.notes.iter();
-    let forms = notes.filter(|(path, _)| path.len() == 1);
-    let forms = forms.filter_map(|(_, note)| note.span.text(text));
-    let mut left = text.to_string();
-    for form in forms.filter(|form| defines(form)) {
-        left = left.replacen(form, "", 1);
-    }
-    left
 }
 
 /// What `checked` is refused with first.

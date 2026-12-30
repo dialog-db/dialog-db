@@ -28,7 +28,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 pub use migrate::{
-    Entry, Install, Library, MigrationError, Report, changed, migrate, needed, without,
+    Changed, Entry, Install, Library, MigrationError, Report, beside, changed, migrate, needed,
 };
 pub use store::{ReadError, space};
 
@@ -202,9 +202,8 @@ pub struct Converted {
     /// are withdrawn in the commit that writes it.
     pub replaces: Vec<String>,
     /// The view of tonk's library this is a person's change of, by its short
-    /// name and its full one. The library's is left out where this is written:
-    /// two would be stored under one name, and which of them a page draws is
-    /// chance.
+    /// name and its full one. Applied after the library's it takes that one's
+    /// place.
     pub instead_of: Option<(String, String)>,
     /// What the text does not carry over.
     pub notes: Vec<Note>,
