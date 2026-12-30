@@ -2259,6 +2259,7 @@ fn it_gives_no_field_what_was_typed_in_another() -> Result<(), JsValue> {
         page.apply(drawn([field(attribute, one), field(attribute, two)]))?;
         let typed: HtmlInputElement = page.at("input")?.dyn_into()?;
         typed.set_value("half");
+        typed.focus()?;
         page.apply(drawn([field(attribute, one), field(attribute, two)]))?;
         assert!(
             typed.is_connected() && typed.value() == "half",
