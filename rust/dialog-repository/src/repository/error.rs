@@ -3,7 +3,7 @@ use crate::{Fetched, Revision, Target, TreeReference};
 use dialog_capability::access::{AuthorizationFailure, AuthorizeError};
 use dialog_capability::identity::IdentityError;
 use dialog_common::Blake3Hash;
-use dialog_corpus::{DialogCorpusError, Entity};
+use dialog_corpus::{DialogCorpusError, Entity, Fact, Value};
 use dialog_credentials::Ed25519SignerError;
 use dialog_effects::Rejection;
 use dialog_effects::archive::ArchiveError;
@@ -37,6 +37,11 @@ pub enum FetchRemoteBranchError {
     /// Persisting the fetched revision to the local cache failed.
     #[error("Failed to persist fetched revision to local cache: {0}")]
     Publish(#[from] PublishError),
+
+    /// The remote's head is one this release does not take: another release
+    /// wrote it, or it is damaged or forged. Nothing was recorded.
+    #[error("The remote's head cannot be used: {0}")]
+    Fact(#[from] DialogCorpusError),
 }
 
 /// Errors returned by the observe remote branch command.
@@ -82,7 +87,7 @@ pub enum WatchRemoteBranchError {
     Observe(#[from] ObserveRemoteBranchError),
 }
 
-/// What went wrong while replicating a branch. None of these end the
+/// What went wrong while replicating a branch or a stack. None of these end the
 /// replication: it goes on, and tries again on what comes next.
 #[derive(Error, Debug)]
 pub enum ReplicateError {
@@ -98,6 +103,13 @@ pub enum ReplicateError {
     /// Pulling from the upstreams failed.
     #[error(transparent)]
     Pull(#[from] PullError),
+
+    /// Merging a durable layer of the stack two replicas wrote, or recording
+    /// where its layers stand, failed. What the pull before it brought stays,
+    /// and the layer is read on its newer side alone until it is merged: the
+    /// replication tries again on what comes next, a tick included.
+    #[error(transparent)]
+    Commit(#[from] CommitError),
 
     /// Pushing to the upstreams failed.
     #[error(transparent)]
@@ -604,8 +616,29 @@ pub enum CommitError {
     /// itself. A rule an earlier commit installed, this replica's or a
     /// peer's, is set aside instead and reported under
     /// `dialog.rule/set-aside`, and the commit lands.
-    #[error("Inductive rules did not settle within {0} rounds")]
+    #[error(
+        "Inductive rules did not settle within {0} rounds. A rule that writes a new value \
+         over one it reads, as one that counts by adding one, has to read a command, or be a \
+         rule that counts"
+    )]
     InductionDivergence(u32),
+
+    /// An effect the commit installs acted on facts that meet it still, with
+    /// the same values, once the commit has settled: it would act on them
+    /// again for good. An effect an earlier commit installed, this replica's
+    /// or a peer's, is set aside for that match alone and reported under
+    /// `dialog.rule/set-aside`, and the commit lands.
+    #[error(
+        "the rule {effect} acted on {}, and what it reads holds as before. A rule that writes has to \
+         end what it acts on: retract a fact it reads, or say in an `unless` when nothing is \
+         left to do. A fact that should hold only while others do is deduced, not asserted", said(.held)
+    )]
+    EffectHolds {
+        /// The effect.
+        effect: Entity,
+        /// The facts it fires on, of one match.
+        held: Vec<Fact>,
+    },
 
     /// Evaluating or loading an inductive rule during commit failed.
     #[error("Commit-time induction failed: {0}")]
@@ -787,9 +820,10 @@ pub enum CommitError {
     /// A read the transaction made failed with what the rules or the data
     /// it read raise, the store aside: one the body of a
     /// [`Stack::transact`](crate::Stack::transact) made through the stack,
-    /// or the read of what rules derive of a cell a write of cardinality
-    /// one succeeds. The transaction writes nothing. A rule's firing that
-    /// meets one is set aside instead and never fails the commit.
+    /// which writes nothing. A write settled against what rules derive of
+    /// its cell never fails with one: the rules are set aside for it and
+    /// reported, or, for a write an inductive rule makes, the match that
+    /// makes it.
     #[error("A read the transaction made failed: {0}")]
     Read(#[from] dialog_query::EvaluationError),
 
@@ -810,6 +844,23 @@ pub enum PullError {
         landed: Option<Box<Revision>>,
         /// Each upstream that failed, and how.
         unreached: Vec<(Target, PullError)>,
+    },
+
+    /// The upstream's head is one no release can use, and this branch never
+    /// synced with a sound one of it, so what it led to is not here. The head
+    /// is set aside ([`Branch::heads_set_aside`](crate::Branch::heads_set_aside)).
+    /// A replica that did sync with the upstream puts a sound head back when it
+    /// next pushes.
+    #[error(
+        "Branch {branch} got nothing from {upstream}: the head there is damaged ({reason}), and this device never synced with a sound one, so it cannot put it right. To mend it, sync a device that did sync with {upstream} before. If there is none left, push with `replacing_damaged_head()`: the branch there then holds only what this device has, and what others alone had pushed is given up"
+    )]
+    DamagedHead {
+        /// The local branch.
+        branch: String,
+        /// The upstream whose head it is.
+        upstream: Target,
+        /// What is wrong with the head.
+        reason: String,
     },
 
     /// Branch has no configured upstream to pull from.
@@ -940,6 +991,25 @@ pub enum PushError {
         pushed: Option<Box<Revision>>,
         /// Each upstream that failed, and how.
         unreached: Vec<(Target, PushError)>,
+    },
+
+    /// The upstream's head is one no release can use, and this branch never
+    /// synced with a sound one of it. Replacing it would leave nothing at the
+    /// upstream that leads to what others pushed there, so nothing was
+    /// written. A replica that did sync with the upstream replaces the head
+    /// with a push of its own; where there is none, a push made with
+    /// [`Push::replacing_damaged_head`](crate::Push::replacing_damaged_head)
+    /// does.
+    #[error(
+        "Branch {branch} is not pushed to {upstream}: the head there is damaged ({reason}), and this device never synced with a sound one, so a push would cut off what others pushed. To mend it, sync a device that did sync with {upstream} before. If there is none left, push with `replacing_damaged_head()`: the branch there then holds only what this device has, and what others alone had pushed is given up"
+    )]
+    DamagedHead {
+        /// The local branch whose push was refused.
+        branch: String,
+        /// The upstream whose head it is.
+        upstream: Target,
+        /// What is wrong with the head.
+        reason: String,
     },
 
     /// Branch has no configured upstream to push to.
@@ -1156,6 +1226,22 @@ pub enum ResolveError {
     #[error("Decode error: {0}")]
     Decode(String),
 
+    /// What this replica keeps of a cell does not decode: its file is empty
+    /// after a power cut, for one. Nothing is read or written in its place, as
+    /// that would lose what it named without a word. The other branches of
+    /// the repository still open.
+    #[error(
+        "The cell {cell} kept here is damaged, or of a form this release does not know: {reason}"
+    )]
+    Damaged {
+        /// The cell, by its space and name: `branch/main/revision` is the head
+        /// of the branch `main`. A replica on a file system keeps it in the
+        /// file of that path under the repository's `memory`.
+        cell: String,
+        /// Why it does not decode.
+        reason: String,
+    },
+
     /// The branch's head is at a format level past what this release
     /// reads: a newer release wrote it, and its tree is not read here.
     #[error(
@@ -1348,6 +1434,29 @@ mod tests {
 
     use super::*;
 
+    /// Only a block a remote did not serve is one to fetch later: bytes that
+    /// do not verify, a storage that fails here and an access refused are not.
+    #[dialog_common::test]
+    fn it_tells_a_block_not_fetched_from_other_failures() {
+        let silent = || Rejection::unavailable("no network");
+        let through = |error: ArchiveError| DialogSearchTreeError::Storage(error.into());
+        let fetched = through(ArchiveError::Rejected(silent()));
+        assert!(CommitError::Tree(fetched).unfetched());
+        let fetched = through(ArchiveError::Rejected(silent()));
+        assert!(CommitError::probing("committed", fetched).unfetched());
+
+        for other in [
+            DialogStorageError::Storage("the disk".into()),
+            DialogStorageError::Verification("other bytes".into()),
+            DialogStorageError::Rejected(Rejection::Unclassified {
+                detail: "no".into(),
+            }),
+        ] {
+            let error = CommitError::probing("committed", DialogSearchTreeError::Storage(other));
+            assert!(!error.unfetched(), "{error}");
+        }
+    }
+
     fn revoked() -> AuthorizeError {
         AuthorizeError::Revoked {
             subject: dialog_capability::did!(
@@ -1452,9 +1561,14 @@ pub enum DownloadError {
     #[error("Download could not follow the tree: {0}")]
     Tree(DialogSearchTreeError),
 
-    /// The revision to download is one this release does not read.
+    /// The revision to download is one this release does not read, or what
+    /// the branch keeps for itself did not resolve.
     #[error(transparent)]
     Resolve(#[from] ResolveError),
+
+    /// What was found held nowhere could not be recorded.
+    #[error("Failed to record what is held nowhere: {0}")]
+    Publish(#[from] PublishError),
 }
 
 /// Errors from snapshot export and import.
@@ -1534,8 +1648,54 @@ pub enum SnapshotError {
     Storage(#[from] DialogStorageError),
 }
 
+impl CommitError {
+    /// `error`, met by the probe `what` that finds the rules a commit fires.
+    /// A block no remote served stays told apart ([`unfetched`](Self::unfetched)),
+    /// and so does a layer that does not read.
+    ///
+    /// Out of line: written into the read of a probe, it is paid for by each
+    /// commit that meets no error.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn probing(what: &str, error: impl Into<DialogCorpusError>) -> Self {
+        match error.into() {
+            error @ (DialogCorpusError::Rejected(_) | DialogCorpusError::UnreadLayer { .. }) => {
+                Self::Fact(error)
+            }
+            error => Self::Induction(format!("{what} probe: {error}")),
+        }
+    }
+
+    /// Whether the commit failed because it reads a block this replica does
+    /// not hold and the remote it would come from did not answer, as where
+    /// there is no network. Nothing was written, and the same commit may
+    /// succeed once the remote answers.
+    pub fn unfetched(&self) -> bool {
+        let rejection = match self {
+            Self::Fact(DialogCorpusError::Rejected(rejection)) => Some(rejection),
+            Self::Tree(error) => error.rejection(),
+            _ => None,
+        };
+        rejection.is_some_and(Rejection::is_transient)
+    }
+}
+
 impl From<IdentityError> for CommitError {
     fn from(error: IdentityError) -> Self {
         Self::Fact(error.into())
     }
+}
+
+/// `facts` as an error says them: the entity, the relation and the value.
+fn said(facts: &[Fact]) -> String {
+    let facts = facts.iter().map(|fact| match &fact.is {
+        Value::Entity(is) => format!("({} {} {is})", fact.of, fact.the),
+        Value::String(is) => format!("({} {} {is:?})", fact.of, fact.the),
+        Value::Boolean(is) => format!("({} {} {is})", fact.of, fact.the),
+        Value::UnsignedInt(is) => format!("({} {} {is})", fact.of, fact.the),
+        Value::SignedInt(is) => format!("({} {} {is})", fact.of, fact.the),
+        Value::Float(is) => format!("({} {} {is})", fact.of, fact.the),
+        is => format!("({} {} {is:?})", fact.of, fact.the),
+    });
+    facts.collect::<Vec<_>>().join(" and ")
 }

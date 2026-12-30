@@ -23,17 +23,17 @@ use session::Notebook;
 
 /// The claims every shape reads and writes.
 const CLAIMS: &str = r#"
-(claim :n/a :the xyz.n/a :as text)
-(claim :n/b :the xyz.n/b :as text)
-(claim :n/c :the xyz.n/c :as text)
-(claim :n/out :the xyz.n/out :as text)
-(claim :n/more :the xyz.n/more :as text)
-(claim :n/heard :the xyz.n/heard :as text)
-(claim :n/rank :the xyz.n/rank :as natural)
-(claim :n/pair :the xyz.n/pair :as {:x text :y text})
-(claim :n/go :the xyz.n/go :as {:x text})
-(claim :n/say :the xyz.n/say :as text)
-(claim :n/note :the xyz.n/note :as {:x text})
+(concept :n/a :the xyz.n/a :as text)
+(concept :n/b :the xyz.n/b :as text)
+(concept :n/c :the xyz.n/c :as text)
+(concept :n/out :the xyz.n/out :as text)
+(concept :n/more :the xyz.n/more :as text)
+(concept :n/heard :the xyz.n/heard :as text)
+(concept :n/rank :the xyz.n/rank :as natural)
+(concept :n/pair :the xyz.n/pair :as {:x text :y text})
+(concept :n/go :the xyz.n/go :as {:x text})
+(concept :n/say :the xyz.n/say :as text)
+(concept :n/note :the xyz.n/note :as {:x text})
 "#;
 
 /// A shape: what it is called, the ways it is written, and the rules
@@ -48,26 +48,26 @@ const SHAPES: &[Shape] = &[
     (
         "an effect that asserts",
         &[
-            "(effect (?t :n/go! {:x ?x}) @name :app/set (?t :n/a ?y) (assert (?t :n/out ?x)))",
-            "(effect (?e :n/go! {:x ?v}) @name :app/set (assert (?e :n/out ?v)) (?e :n/a ?w))",
+            "(rule (?t :n/go! {:x ?x}) @name :app/set (?t :n/a ?y) (assert (?t :n/out ?x)))",
+            "(rule (?e :n/go! {:x ?v}) @name :app/set (assert (?e :n/out ?v)) (?e :n/a ?w))",
         ],
         &["induce rule:5DEXdXVGbdDTxBqPrgMbpj1emCP5tALqcNoJY8MWEb7A"],
     ),
     (
         "an effect that retracts",
         &[
-            "(effect (?t :n/go! {:x ?x}) @name :app/drop (?s :n/a ?x) (retract (?s :n/a ?x)))",
-            "(effect (?p :n/go! {:x ?q}) @name :app/drop (retract (?r :n/a ?q)) (?r :n/a ?q))",
+            "(rule (?t :n/go! {:x ?x}) @name :app/drop (?s :n/a ?x) (retract (?s :n/a ?x)))",
+            "(rule (?p :n/go! {:x ?q}) @name :app/drop (retract (?r :n/a ?q)) (?r :n/a ?q))",
         ],
         &["induce rule:3zrSEYHCfn9DasbgDftQdmSveQfRrZRfNcWyp5sVDN2B"],
     ),
     (
         "an effect that does both, and negates",
         &[
-            "(effect (?t :n/go! {:x ?x}) @name :app/swap
+            "(rule (?t :n/go! {:x ?x}) @name :app/swap
                (?s :n/a ?x) (unless (?s :n/b ?x)) (unless (?s :n/c ?x))
                (retract (?s :n/a ?x)) (assert (?s :n/out ?x)) (assert (?s :n/more ?x)))",
-            "(effect (?z :n/go! {:x ?b}) @name :app/swap
+            "(rule (?z :n/go! {:x ?b}) @name :app/swap
                (assert (?a :n/more ?b)) (unless (?a :n/c ?b)) (assert (?a :n/out ?b))
                (retract (?a :n/a ?b)) (unless (?a :n/b ?b)) (?a :n/a ?b))",
         ],
@@ -76,29 +76,29 @@ const SHAPES: &[Shape] = &[
     (
         "an effect that sends",
         &[
-            "(effect (?t :n/a ?x) @name :app/send (assert (:n/go! {:x ?x})))",
-            "(effect (?invocation :n/a ?y) @name :app/send (assert (:n/go! {:x ?y})))",
+            "(rule (?t :n/a ?x) @name :app/send (assert (:n/go! {:x ?x})))",
+            "(rule (?invocation :n/a ?y) @name :app/send (assert (:n/go! {:x ?y})))",
         ],
         &["induce rule:bYA3MNa9imXNT2udkmgLcwUByM2XELaGtB8V44Crtaw"],
     ),
     (
         "an effect that sends twice",
         &[
-            "(effect (?t :n/a ?x) @name :app/twice (assert (:n/go! {:x ?x})) (assert (:n/say! ?x)))",
-            "(effect (?u :n/a ?y) @name :app/twice (assert (:n/say! ?y)) (assert (:n/go! {:x ?y})))",
+            "(rule (?t :n/a ?x) @name :app/twice (assert (:n/go! {:x ?x})) (assert (:n/say! ?x)))",
+            "(rule (?u :n/a ?y) @name :app/twice (assert (:n/say! ?y)) (assert (:n/go! {:x ?y})))",
         ],
         &["induce rule:Eomgc8jFjK7uVHiRj4ACKqgmYd6ZbsYMfACrmFRBWfq8"],
     ),
     (
         "an effect that sends a constant",
-        &["(effect (?t :n/a ?x) @name :app/hello (assert (:n/say! \"hello\")))"],
+        &["(rule (?t :n/a ?x) @name :app/hello (assert (:n/say! \"hello\")))"],
         &["induce rule:CRWxtF8Xs3vFxpgejBvpTgvQh1Gjsx7tRXvhRqkP53EF"],
     ),
     (
         "a short deduce",
         &[
-            "(assert (?t :n/out ?x) (?t :n/a ?x) (?t :n/b ?y))",
-            "(assert (?u :n/out ?a) (?u :n/b ?b) (?u :n/a ?a))",
+            "(rule (deduce (?t :n/out ?x)) (?t :n/a ?x) (?t :n/b ?y))",
+            "(rule (deduce (?u :n/out ?a)) (?u :n/b ?b) (?u :n/a ?a))",
             "(deduce {:when #{(?t :n/a ?x) (?t :n/b ?y)} :assert #{(?t :n/out ?x)}})",
         ],
         &["deduce rule:5RD1sXx7cinjpwY5xSwpopaNAnug2rCYJgCeA3KSrmzu"],
@@ -106,8 +106,8 @@ const SHAPES: &[Shape] = &[
     (
         "a short deduce that negates",
         &[
-            "(assert (?t :n/out ?x) (?t :n/a ?x) (unless (?t :n/b ?x)) (unless (?t :n/c ?x)))",
-            "(assert (?u :n/out ?y) (unless (?u :n/c ?y)) (unless (?u :n/b ?y)) (?u :n/a ?y))",
+            "(rule (deduce (?t :n/out ?x)) (?t :n/a ?x) (unless (?t :n/b ?x)) (unless (?t :n/c ?x)))",
+            "(rule (deduce (?u :n/out ?y)) (unless (?u :n/c ?y)) (unless (?u :n/b ?y)) (?u :n/a ?y))",
             "(deduce {:when #{(unless (?t :n/b ?x)) (?t :n/a ?x) (unless (?t :n/c ?x))}
                       :assert #{(?t :n/out ?x)}})",
         ],
@@ -116,8 +116,8 @@ const SHAPES: &[Shape] = &[
     (
         "one unless of two premises",
         &[
-            "(assert (?t :n/out ?x) (?t :n/a ?x) (unless (?t :n/b ?x) (?t :n/c ?x)))",
-            "(assert (?u :n/out ?y) (unless (?u :n/c ?y) (?u :n/b ?y)) (?u :n/a ?y))",
+            "(rule (deduce (?t :n/out ?x)) (?t :n/a ?x) (unless (?t :n/b ?x) (?t :n/c ?x)))",
+            "(rule (deduce (?u :n/out ?y)) (unless (?u :n/c ?y) (?u :n/b ?y)) (?u :n/a ?y))",
         ],
         &["deduce rule:dEF5FumRdeGR5Doz6DKfLPyb5JmMrbYQhVc9KkJYsFN"],
     ),
@@ -180,45 +180,41 @@ const SHAPES: &[Shape] = &[
     (
         "a concept of a declared claim",
         &[
-            "(assert (?t :n/pair {:x ?x :y ?y}) (?t :n/a ?x) (?t :n/b ?y) (unless (?t :n/c ?x)))",
-            "(assert (?u :n/pair {:y ?b :x ?a}) (unless (?u :n/c ?a)) (?u :n/b ?b) (?u :n/a ?a))",
+            "(rule (deduce (?t :n/pair {:x ?x :y ?y})) (?t :n/a ?x) (?t :n/b ?y) (unless (?t :n/c ?x)))",
+            "(rule (deduce (?u :n/pair {:y ?b :x ?a})) (unless (?u :n/c ?a)) (?u :n/b ?b) (?u :n/a ?a))",
         ],
         &["deduce rule:9ZPyaTj5S5xJntW12tnVEkmMB171Jsj2zyCJFrCyoB5y"],
     ),
     (
         "a concept of an inferred claim",
-        &["(claim :n/fresh :the concept.n/fresh :as {:x text :y text})
-           (assert (?t :n/fresh {:x ?x :y ?y}) (?t :n/a ?x) (?t :n/b ?y))"],
+        &[
+            "(concept :n/fresh :the concept.n/fresh :as {:x text :y text})
+           (rule (deduce (?t :n/fresh {:x ?x :y ?y})) (?t :n/a ?x) (?t :n/b ?y))",
+        ],
         &["deduce rule:B7PVMBG8F2RSgr2E6YsvqCR6yH9XZXRJHfBqFz8649ga"],
     ),
     (
         "a concept named in full",
-        &["(assert (?t :xyz.n/full {:x ?x}) (?t :n/a ?x) (unless (?t :n/b ?x)))"],
+        &["(rule (deduce (?t :xyz.n/full {:x ?x})) (?t :n/a ?x) (unless (?t :n/b ?x)))"],
         &["deduce rule:FpQG5u12eEMkGXXnTEw6LkZuUARFtVGCW2CLoegSzRnh"],
     ),
     (
         "a concept whose field is bound to a list",
-        &["(claim :n/listed :the concept.n/listed :as {:x any})
-           (assert (?t :n/listed {:x ?l}) (?t :n/a ?x) (?t :n/b ?y) (?l = [?x ?y]))"],
+        &["(concept :n/listed :the concept.n/listed :as {:x any})
+           (rule (deduce (?t :n/listed {:x ?l})) (?t :n/a ?x) (?t :n/b ?y) (?l = [?x ?y]))"],
         &["deduce rule:5MyVi2HuDRPZnNEnuNbyNp4rqEMbrr29Uuce7boU6x4x"],
     ),
     (
         "a concept of the greatest",
-        &["(assert (?t :xyz.n/best {:x ?x :rank (max ?r)})
+        &["(rule (deduce (?t :xyz.n/best {:x ?x :rank (max ?r)}))
              (?t :n/a ?x) (?t :n/rank ?r) (unless (?t :n/b ?x)))"],
-        &[
-            "deduce rule:9aMzQ1WtPxJCY25CwLQMJpKCJq7s8WpkqKz9V3doDJSQ",
-            "deduce rule:4P8dQhpioa4ccy2w3xMdRp8oYyCSKiJXfhJPddk6CMGn",
-        ],
+        &["deduce rule:FhLLzuMHTTXZ8XcKDhsMAQY44ShYaWKLxyKFTenphUdu"],
     ),
     (
         "a concept of the least",
-        &["(assert (?t :xyz.n/best {:x ?x :rank (min ?r)})
+        &["(rule (deduce (?t :xyz.n/best {:x ?x :rank (min ?r)}))
              (?t :n/a ?x) (?t :n/rank ?r) (unless (?t :n/b ?x)))"],
-        &[
-            "deduce rule:G39wR1ewCtgzy2xJhx3TvCFXVWtMHgTf6a7GVY74pZqE",
-            "deduce rule:8UBUCjmu8qiJ8nhpG6SexewNXktvmUQXcuwYk37XpKdT",
-        ],
+        &["deduce rule:4fypqUnMqU9bZqZQoG13LjTHgohvAcKgdUiJMtePUWAU"],
     ),
 ];
 
@@ -263,7 +259,7 @@ fn it_keeps_the_identity_of_a_rule_of_each_prelude_shape() -> Result<()> {
 /// hexadecimal.
 const STORED: &[(&str, &str)] = &[
     (
-        "(assert (?t :n/out ?x) (?t :n/a ?x :in _) (unless (?t :n/b ?x :in _)) (unless (?t :n/c ?x :in _)))",
+        "(rule (deduce (?t :n/out ?x)) (?t :n/a ?x :in _) (unless (?t :n/b ?x :in _)) (unless (?t :n/c ?x :in _)))",
         "a26472756c65a3647768656e81a2657768657265a2626973a1613fa2646e616d65627e306474797065a16474797065a16474657874a0626f66a1613fa2646e616d6564746869736474797065a16474797065a166656e74697479a066617373657274a263746865a16773796d626f6c3a6778797a2e6e2f616b63617264696e616c697479636f6e6566646564756365a1627e30a1637468656978797a2e6e2f6f757466756e6c65737382a2657768657265a2626973a1613fa2646e616d65627e306474797065a16474797065a16474657874a0626f66a1613fa2646e616d6564746869736474797065a16474797065a166656e74697479a066617373657274a263746865a16773796d626f6c3a6778797a2e6e2f626b63617264696e616c697479636f6e65a2657768657265a2626973a1613fa2646e616d65627e306474797065a16474797065a16474657874a0626f66a1613fa2646e616d6564746869736474797065a16474797065a166656e74697479a066617373657274a263746865a16773796d626f6c3a6778797a2e6e2f636b63617264696e616c697479636f6e6566666f726d617406",
     ),
     (
@@ -271,13 +267,13 @@ const STORED: &[(&str, &str)] = &[
         "a26472756c65a2647768656e82a2657768657265a2626973a1613fa2646e616d65627e306474797065a16474797065a16474657874a0626f66a1613fa16474797065a16474797065a166656e74697479a066617373657274a263746865a16773796d626f6c3a6778797a2e6e2f616b63617264696e616c697479636f6e65a2657768657265a2626973a1613fa2646e616d65627e316474797065a16474797065a166656e74697479a0626f66a1656d61746368a1636d61708282a165746578743a677061796c6f6164a1636d61708182a165746578743a6178a1613fa1646e616d65627e3082a165746578743a6872656c6174696f6ea167656e746974793a6b78797a2e6e2f6e6f74653a666173736572746b656e746974792f66726f6d6664656475636581a3626973a1656d61746368a1636d61708182a165746578743a6178a1613fa1646e616d65627e30626f66a1613fa1646e616d65627e3169617474726962757465a1637468656a78797a2e6e2f6e6f746566666f726d617406",
     ),
     (
-        "(effect (?t :n/go! {:x ?x}) @name :app/swap
+        "(rule (?t :n/go! {:x ?x}) @name :app/swap
            (?s :n/a ?x) (unless (?s :n/b ?x))
            (retract (?s :n/a ?x)) (assert (?s :n/more ?x)) (assert (:n/say! ?x)))",
         "a26472756c65a4647768656e83a2657768657265a362696ea167656e746974793a676d656d6f72793a626973a1613fa2646e616d65627e306474797065a16474797065a16474657874a0626f66a1613fa2646e616d65627e316474797065a16474797065a166656e74697479a066617373657274a263746865a16773796d626f6c3a6778797a2e6e2f616b63617264696e616c697479636f6e65a2657768657265a2626973a1613fa2646e616d65627e326474797065a16474797065a166656e74697479a0626f66a1656d61746368a1636d61708282a165746578743a677061796c6f6164a1613fa1646e616d65627e3082a165746578743a6872656c6174696f6ea167656e746974793a6a78797a2e6e2f7361793a666173736572746b656e746974792f66726f6da2657768657265a362696ea167656e746974793a686368616e6e656c3a626973a1656d61746368a2632e2e2ea1613fa0636d61708182a165746578743a6178a1613fa2646e616d65627e306474797065a16474797065a16474657874a0626f66a1613fa16474797065a16474797065a166656e74697479a066617373657274a263746865a16773796d626f6c3a6878797a2e6e2f676f6b63617264696e616c697479636f6e6566696e64756365a26661737365727482a3626973a1613fa1646e616d65627e30626f66a1613fa1646e616d65627e3169617474726962757465a262696ea167656e746974793a676d656d6f72793a637468656a78797a2e6e2f6d6f7265a3626973a1613fa1646e616d65627e30626f66a1613fa1646e616d65627e3269617474726962757465a262696ea167656e746974793a686368616e6e656c3a637468656978797a2e6e2f736179677265747261637481a3626973a1613fa1646e616d65627e30626f66a1613fa1646e616d65627e3169617474726962757465a262696ea167656e746974793a676d656d6f72793a637468656778797a2e6e2f6166756e6c65737381a2657768657265a362696ea167656e746974793a676d656d6f72793a626973a1613fa2646e616d65627e306474797065a16474797065a16474657874a0626f66a1613fa2646e616d65627e316474797065a16474797065a166656e74697479a066617373657274a263746865a16773796d626f6c3a6778797a2e6e2f626b63617264696e616c697479636f6e6567747269676765726878797a2e6e2f676f66666f726d617406",
     ),
     (
-        "(effect (_ :n/say! ?x) @name :app/heard (assert (heard:it :n/heard ?x)))",
+        "(rule (_ :n/say! ?x) @name :app/heard (assert (heard:it :n/heard ?x)))",
         "a26472756c65a3647768656e81a2657768657265a362696ea167656e746974793a686368616e6e656c3a626973a1613fa2646e616d65627e306474797065a16474797065a16474657874a0626f66a1613fa16474797065a16474797065a166656e74697479a066617373657274a263746865a16773796d626f6c3a6978797a2e6e2f7361796b63617264696e616c697479636f6e6566696e64756365a16661737365727481a3626973a1613fa1646e616d65627e30626f66a167656e746974793a6868656172643a697469617474726962757465a262696ea167656e746974793a676d656d6f72793a637468656b78797a2e6e2f686561726467747269676765726978797a2e6e2f73617966666f726d617406",
     ),
 ];
@@ -340,7 +336,7 @@ async fn it_answers_through_the_rules_an_older_build_stored() -> Result<()> {
             .map(|at| u8::from_str_radix(&stored[at..at + 2], 16))
             .collect::<Result<Vec<u8>, _>>()?;
         rules.push(
-            match written.starts_with("(deduce") || written.starts_with("(assert") {
+            match written.starts_with("(deduce") || written.starts_with("(rule (deduce") {
                 true => Stored::Deduces(DeductiveRule::decode(&body).map_err(anyhow::Error::msg)?),
                 false => Stored::Induces(InductiveRule::decode(&body).map_err(anyhow::Error::msg)?),
             },
@@ -398,7 +394,7 @@ async fn it_answers_through_the_rules_an_older_build_stored() -> Result<()> {
     // Written again by this build, each is the rule that is stored.
     let stored = "(select (?rule :rule/source* ?body))";
     notebook
-        .submit("(claim :rule/source* :the dialog.rule/source :as any)")
+        .submit("(concept :rule/source :the dialog.rule/source :as any)")
         .await?;
     let before = notebook.submit(stored).await?.0;
     assert_eq!(before.len(), STORED.len());

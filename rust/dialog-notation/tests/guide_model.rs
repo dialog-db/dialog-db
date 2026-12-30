@@ -12,7 +12,7 @@ use dialog_notation::Error;
 mod session;
 use session::Notebook;
 
-const NAME: &str = "(claim :grocery/name :the demo.grocery/name :as text)";
+const NAME: &str = "(concept :grocery/name :the demo.grocery/name :as text)";
 
 const NAMED: &str = r#"
 (assert (item:1 :grocery/name "Oat milk"))
@@ -20,21 +20,21 @@ const NAMED: &str = r#"
 "#;
 
 const DONE: &str = r#"
-(claim :grocery/done :the demo.grocery/done :as boolean)
+(concept :grocery/done :the demo.grocery/done :as boolean)
 
 (assert (item:1 :grocery/done true))
 "#;
 
 const TAGS: &str = r#"
-(claim :grocery/tag :the demo.grocery/tag :as text)
+(concept :grocery/tag :the demo.grocery/tag :as text)
 
 (assert (item:2 :grocery/tag* "breakfast"))
 (assert (item:2 :grocery/tag* "baking"))
 "#;
 
 const SHOPS: &str = r#"
-(claim :grocery/shop :the demo.grocery/shop :as entity)
-(claim :shop/name :the demo.shop/name :as text)
+(concept :grocery/shop :the demo.grocery/shop :as entity)
+(concept :shop/name :the demo.shop/name :as text)
 
 (assert (shop:market :shop/name "Market"))
 (assert (shop:bakery :shop/name "Bakery"))
@@ -44,13 +44,13 @@ const SHOPS: &str = r#"
 "#;
 
 const ITEM: &str = r#"
-(claim :grocery/item :the demo.grocery/item
+(concept :grocery/item :the demo.grocery/item
   :as {:name text :shop text :done boolean})
 "#;
 
 const LINE: &str = r#"
 ; A line of the list.
-(assert (?item :grocery/item {:name ?name :shop ?where :done ?done})
+(rule (deduce (?item :grocery/item {:name ?name :shop ?where :done ?done}))
   (?item :grocery/name ?name :grocery/shop ?shop)
   (?shop :shop/name ?where)
   (?item :grocery/done (option ?ticked))
@@ -58,16 +58,16 @@ const LINE: &str = r#"
 "#;
 
 const LEFT: &str = r#"
-(claim :grocery/left :the demo.grocery/left :as boolean)
+(concept :grocery/left :the demo.grocery/left :as boolean)
 
 ; An item still to buy.
-(assert (?item :grocery/left true)
+(rule (deduce (?item :grocery/left true))
   (?item :grocery/item {:done false}))
 
-(claim :shop/left :the demo.shop/left :as natural)
+(concept :shop/left :the demo.shop/left :as natural)
 
 ; How many items a shop still has for us.
-(assert (?shop :shop/left (count ?item))
+(rule (deduce (?shop :shop/left (count ?item)))
   (?item :grocery/shop ?shop :grocery/left true))
 "#;
 
@@ -125,8 +125,8 @@ async fn it_writes_a_fact_only_of_a_relation_a_claim_declares() -> Result<()> {
     assert!(matches!(refused, Error::Undeclared(..)), "{refused:?}");
     assert!(
         said.ends_with(
-            ":grocery/name is a relation no claim declares: declare it, \
-             `(claim :grocery/name :the domain.name/name :as text)`"
+            ":grocery/name is a relation no concept declares: declare it, \
+             `(concept :grocery/name :the domain.name/name :as text)`"
         ),
         "{said}"
     );
@@ -150,7 +150,7 @@ async fn it_writes_a_fact_only_of_a_relation_a_claim_declares() -> Result<()> {
     assert_eq!(run(&mut notebook, names).await?.len(), 2);
 
     // Another text's short name for the same relation reads the same facts.
-    let titled = "(claim :list/title :the demo.grocery/name :as text)
+    let titled = "(concept :list/title :the demo.grocery/name :as text)
                   (select (?item :list/title ?title))";
     assert_eq!(
         run(&mut notebook, titled).await?,
@@ -287,7 +287,7 @@ async fn it_derives_a_line_of_the_list_while_its_conditions_hold() -> Result<()>
         matches!(&refused, Error::ClaimlessConcept(_, name, _) if name == "grocery/item"),
         "{refused:?}"
     );
-    assert!(said.contains("(claim :grocery/item :the "), "{said}");
+    assert!(said.contains("(concept :grocery/item :the "), "{said}");
 
     run(&mut notebook, ITEM).await?;
     run(&mut notebook, LINE).await?;
@@ -340,6 +340,28 @@ async fn it_counts_what_is_left_in_each_shop() -> Result<()> {
         run(&mut notebook, left).await?,
         [r#"(shop:bakery :shop/name "Bakery" :shop/left 2)"#]
     );
+    // A number typed where the rule counts: stored, with a warning.
+    let typed = "(assert (shop:bakery :shop/left 9))";
+    let (_, said) = notebook.submit(typed).await?;
+    let taken = "(retract (shop:bakery :shop/left 9))";
+    assert!(
+        matches!(said.as_slice(), [one] if one.message.contains(taken)
+            && one.message.contains("The two compete, and the newest is read")),
+        "{said:?}"
+    );
+    for (then, count) in [
+        ("", 9),
+        (
+            r#"(assert (item:5 :grocery/name "Croissants" :grocery/shop shop:bakery))"#,
+            3,
+        ),
+        ("(retract (item:5 :grocery/shop shop:bakery))", 9),
+        (taken, 2),
+    ] {
+        run(&mut notebook, then).await?;
+        let expected = format!(r#"(shop:bakery :shop/name "Bakery" :shop/left {count})"#);
+        assert_eq!(run(&mut notebook, left).await?, [expected], "{then}");
+    }
     Ok(())
 }
 
@@ -367,9 +389,9 @@ async fn it_carries_the_rules_with_the_facts() -> Result<()> {
     }
     let claims = format!(
         "{NAME}
-         (claim :grocery/done :the demo.grocery/done :as boolean)
-         (claim :grocery/shop :the demo.grocery/shop :as entity)
-         (claim :shop/name :the demo.shop/name :as text)
+         (concept :grocery/done :the demo.grocery/done :as boolean)
+         (concept :grocery/shop :the demo.grocery/shop :as entity)
+         (concept :shop/name :the demo.shop/name :as text)
          {ITEM}"
     );
     run(&mut alice, &claims).await?;

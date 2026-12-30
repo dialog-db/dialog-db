@@ -39,8 +39,10 @@ const ENTITY_BEFORE: &str = "rule:8o28babUbUxfXrtPyusJ93JF35SXbJvtEaBAcWj18eBC";
 
 /// The entity this release stores it under: its head hashed as the set
 /// of writes it makes. (Spelled with its head as a concept, as #974
-/// spelled it, it was `rule:5uba3rKQvxednDzW9aipRmU6HMy4SY9fPZjujgsfBYCj`.)
-const ENTITY: &str = "rule:2HGEEs1nBSq5zRPdB4f4gpNVn9ibKuN57aaoHiKepz3T";
+/// spelled it, it was `rule:5uba3rKQvxednDzW9aipRmU6HMy4SY9fPZjujgsfBYCj`;
+/// its two alike variables numbered by trying each in the whole rule, as
+/// before #2249, `rule:2HGEEs1nBSq5zRPdB4f4gpNVn9ibKuN57aaoHiKepz3T`.)
+const ENTITY: &str = "rule:A2ouSxN5R8Dpa6s5bZdEj1Anfo7oUQxWZDFTGMzgsapY";
 
 /// The body `main` at `11a13275` stored.
 const BODY_BEFORE: &str = "a26472756c65a2647768656e83a2657768657265a2622330a1613fa1646e616d65627e326474686973a1613fa1646e616d65627e3066617373657274a16477697468a1622330a262617367656e746974793a6374686563702f6ba2657768657265a2622330a1613fa1646e616d65627e326474686973a1613fa1646e616d65627e3166617373657274a16477697468a1622330a262617367656e746974793a6374686563702f6ba2657768657265a3622330a1613fa1646e616d65627e31622331a1613fa1646e616d65627e306474686973a1613fa1646e616d65647468697366617373657274a16477697468a2622330a262617367656e746974793a6374686563702f63622331a262617367656e746974793a6374686563702f6366646564756365a16477697468a1627e32a262617367656e746974793a63746865656c6f672f7866666f726d617404";
@@ -940,6 +942,13 @@ impl Alike {
             Alike::Inductive(_) => written(repo, session, &this).await?.contains(&x),
         })
     }
+}
+
+/// The entity of [`alike`] deducing, and its two bodies: the one `main` wrote
+/// and the one this release writes.
+pub(super) fn in_two_bodies() -> Result<(Entity, [Vec<u8>; 2])> {
+    let rule = Alike::new(false)?;
+    Ok((rule.this(), [rule.before(), rule.encode()]))
 }
 
 /// A replica on `main` installed [`alike`] under the entity this release

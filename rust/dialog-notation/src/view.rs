@@ -7,7 +7,7 @@
 //! (view/html (?l :todo/list ?html)
 //!   (?l :list/name _)
 //!   (?t :todo/title ?title)
-//!   (?html = [:ul ... #{[:li ?title]}]))
+//!   (?html = [:ul ... (distinct [:li ?title])]))
 //! ```
 //!
 //! The template is Hiccup: an element is `[:tag {attributes} child…]`,
@@ -39,6 +39,10 @@
 //! properties of the element by the attribute's name.
 
 #[cfg(feature = "repository")]
+pub(crate) mod answering;
+#[cfg(feature = "repository")]
+pub mod followed;
+#[cfg(feature = "repository")]
 pub mod leveled;
 pub mod lower;
 pub(crate) mod markup;
@@ -56,6 +60,8 @@ pub mod policy;
 #[cfg(not(feature = "markup"))]
 pub(crate) mod policy;
 pub mod shape;
+pub(crate) mod stored;
+pub(crate) mod synced;
 
 pub(crate) use markup::shape;
 /// A template's checked tree and the reading of one, for a renderer,
@@ -96,11 +102,13 @@ pub fn text(value: &Value) -> String {
         // otherwise by every digit it has.
         Value::Decimal(decimal) => match crate::syntax::written_decimal(value) {
             Some(float) => float.to_string(),
-            None => decimal.to_string(),
+            None => crate::syntax::digits(value).unwrap_or_else(|| decimal.to_string()),
         },
         Value::Symbol(symbol) => symbol.to_string(),
-        // As an answer says it: `[1 2]`, `'(app/greet ?who)`.
-        Value::Composite(_) => crate::compile::written(value).to_string(),
-        Value::Bytes(_) | Value::Record(_) => format!("{value:?}"),
+        // As an answer says it: `[1 2]`, `'(app/greet ?who)`, and bytes by
+        // their numbers, `[1 2]`.
+        Value::Composite(_) | Value::Bytes(_) | Value::Record(_) => {
+            crate::compile::written(value).to_string()
+        }
     }
 }

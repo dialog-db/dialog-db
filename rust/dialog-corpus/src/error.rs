@@ -7,7 +7,7 @@ use dialog_effects::memory::MemoryError;
 use dialog_search_tree::DialogSearchTreeError;
 use thiserror::Error;
 
-use crate::ValueDataType;
+use crate::{InputError, ValueDataType};
 
 /// The common error type used by this crate
 #[derive(Error, Debug, PartialEq)]
@@ -116,6 +116,11 @@ pub enum DialogCorpusError {
     #[error("Could not export data: {0}")]
     Export(String),
 
+    /// What an importer reads cannot be trusted as a whole, so none of it is
+    /// taken
+    #[error("Could not import data: {0}")]
+    Input(#[from] InputError),
+
     /// Attempted to query with an unconstrained [`Selector`]
     #[error("A fact selector must specify at least one field")]
     EmptySelector,
@@ -145,6 +150,15 @@ pub enum DialogCorpusError {
         code: u64,
     },
 
+    /// A head is not of a shape this release writes, because another release
+    /// wrote it
+    #[error("This head was written by another release of dialog: {0}")]
+    OtherRelease(String),
+
+    /// The context a head keeps in its tree is not one any head writes
+    #[error("Malformed context: {0}")]
+    MalformedContext(String),
+
     /// Causal ordering could not be determined because claims for the given
     /// version have not been replicated yet
     #[error("Incomplete history: missing claims for version {0}")]
@@ -165,6 +179,8 @@ impl From<ArchiveError> for DialogCorpusError {
         match error {
             ArchiveError::Authorization(error) => Self::Authorization(error),
             ArchiveError::Rejected(error) => Self::Rejected(error),
+            // Set aside, so read as every claim this replica cannot read yet.
+            error @ ArchiveError::Unheld(_) => Self::CorruptEntry(error.to_string()),
             error => Self::Storage(error.to_string()),
         }
     }

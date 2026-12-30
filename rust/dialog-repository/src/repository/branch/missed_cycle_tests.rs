@@ -837,7 +837,8 @@ async fn a_commit_reading_a_command_round_the_cycle<S: PeerSpace>(
 }
 
 /// `unseen/seen(x) := p` whenever `unseen/poke(x)` is written and
-/// `unseen/p(x) = p`: an inductive rule whose body reads round the cycle.
+/// `unseen/p(x) = p`, unless that is said: an inductive rule whose body reads
+/// round the cycle.
 pub(super) fn seeing() -> Result<InductiveRule> {
     Ok(serde_json::from_value(json!({
         "assert!": { "with": { "seen": { "the": "unseen/seen", "as": "boolean:" } } },
@@ -850,7 +851,11 @@ pub(super) fn seeing() -> Result<InductiveRule> {
                 "assert": { "with": { "p": { "the": "unseen/p", "as": "boolean:" } } },
                 "where": { "this": { "?": { "name": "this" } }, "p": { "?": { "name": "seen" } } }
             }
-        ]
+        ],
+        "unless": [{
+            "assert": { "with": { "seen": { "the": "unseen/seen", "as": "boolean:" } } },
+            "where": { "this": { "?": { "name": "this" } }, "seen": { "?": { "name": "seen" } } }
+        }]
     }))?)
 }
 

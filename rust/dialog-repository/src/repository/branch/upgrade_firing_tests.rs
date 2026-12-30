@@ -30,7 +30,7 @@ use std::path::Path;
 use crate::helpers::filesystem_session_with_peer;
 use crate::helpers::{arrive, test_repo};
 use crate::rules::source_attr;
-use crate::{Branch, Download};
+use crate::{Branch, CommitError, Download};
 
 /// The entity an earlier release stored a rule under: not its identity
 /// here, so the rule is inert until the upgrade moves it.
@@ -365,7 +365,8 @@ async fn edited_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S
     let rule = labels()?;
     let edited: InductiveRule = serde_json::from_value(json!({
         "assert!": { "with": { "label": { "the": "out/label", "as": "text:" } } },
-        "when": [read("user/title", "text:", "title", "label")]
+        "when": [read("user/title", "text:", "title", "label")],
+        "unless": [read("out/label", "text:", "label", "label")]
     }))?;
     let (main, other) = both(session, peer, &rule, "out/label", &text("Edited")).await?;
     upgrades(&main, session, &rule).await?;
@@ -528,9 +529,10 @@ async fn revoked_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<
 }
 
 /// A rule moved here, withdrawn after, by this replica or by a peer, and then
-/// received again or installed again is new, as one never moved is: it fires
-/// over everything that holds, not over what came since the earlier release
-/// stopped.
+/// received again is new, as one never moved is: it fires over everything that
+/// holds, not over what came since the earlier release stopped. Installed again
+/// by this replica it is new too, and so refused, as it goes on matching. With
+/// an end it is taken, and fires over everything.
 async fn withdrawn_scenario<S: PeerSpace>(
     session: &Peer<S, Session>,
     peer: &Peer<S>,
@@ -578,6 +580,25 @@ async fn withdrawn_scenario<S: PeerSpace>(
             commits(&branch, session, "received again").await?;
         } else {
             let again = branch.transaction().assert(rule.clone());
+            let refused = again.commit().publish().perform(session).await;
+            assert!(
+                matches!(&refused, Err(CommitError::EffectHolds { effect, .. })
+                    if *effect == rule.this()),
+                "{refused:?}"
+            );
+            branch.refresh(session).await?;
+            for (of, label) in [
+                ("id:ann", vec![text("Edited")]),
+                ("id:bob", vec![text("Edited")]),
+                ("id:cat", vec![]),
+            ] {
+                let labels = values(&branch, session, "out/label", of).await?;
+                assert_eq!(labels, label, "{of}: refused, it writes nothing");
+            }
+            let mut ends = serde_json::to_value(&rule)?;
+            ends["unless"] = json!([read("out/label", "text:", "label", "label")]);
+            let ends: InductiveRule = serde_json::from_value(ends)?;
+            let again = branch.transaction().assert(ends);
             again.commit().publish().perform(session).await?;
             branch.refresh(session).await?;
         }
@@ -1377,7 +1398,7 @@ async fn it_fires_no_rule_an_application_installs_again_on_a_filesystem_branch()
 /// Native only: it is a directory of the native filesystem provider. In the
 /// browser a peer is kept in IndexedDB and OPFS, which no fixture is of.
 #[cfg(not(target_arch = "wasm32"))]
-async fn written_by_the_release_before(
+pub(super) async fn written_by_the_release_before(
     root: &Path,
 ) -> Result<(Branch, Peer<NativeSpace, Session>)> {
     use crate::RepositoryExt as _;
@@ -1466,11 +1487,11 @@ async fn it_fires_no_moved_rule_of_a_replica_the_release_before_wrote() -> Resul
         }
         commits(&branch, &session, "after").await?;
         // A name that comes fires `echoes`, which reads a derived relation,
-        // for every name, on 0.5.0 as here.
+        // for that name alone. On 0.5.0 it fired it for every name.
         for (the, ann) in [
             ("out/label", "Edited"),
             ("out/later", "Kept"),
-            ("out/echo", "Ann"),
+            ("out/echo", "Mine"),
         ] {
             for (of, is) in [("user:ann", ann), ("user:bob", "Bob"), ("user:dan", "Dan")] {
                 assert_eq!(

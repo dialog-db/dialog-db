@@ -49,7 +49,7 @@ use std::fmt::{self, Display, Formatter};
 use std::str::FromStr;
 
 use base58::ToBase58;
-use dialog_corpus::{Composite, Entity, Value};
+use dialog_corpus::{Composite, Entity, MAX_DECIMAL_PLACES, Value};
 use merkle_reference::Reference;
 
 use crate::Error;
@@ -477,14 +477,9 @@ pub fn declarable(name: &str) -> bool {
     named(name) == Named::Declarable
 }
 
-/// The word [`Syntax::word`] reads a rule that concludes a relation by. It
-/// holds a space, so nothing written is it.
-pub(crate) const WHILE: &str = "assert while";
-
-/// The older word of the same rule, `(concept HEAD premise…)`. It is still
-/// read. It is also how a macro of Dialog's own gives a rule that has no
-/// premise, since `(assert HEAD)` is a write.
-pub(crate) const CONCEPT: &str = "concept";
+/// The word a rule that concludes while its conditions hold is read by, its
+/// head first ([`crate::rule`]). It holds a space, so nothing written is it.
+pub(crate) const WHILE: &str = "deduce while";
 
 /// The notation's own words: its forms, the formula of a position,
 /// the formulas whose code is the notation's, and the folds. A macro
@@ -492,7 +487,6 @@ pub(crate) const CONCEPT: &str = "concept";
 /// none may be.
 pub const FORMS: [&str; 22] = [
     "concept",
-    "claim",
     "command",
     "deduce",
     "deduce*",
@@ -502,6 +496,7 @@ pub const FORMS: [&str; 22] = [
     "assert*",
     "retract",
     "retract*",
+    "uninstall",
     "unless",
     "expand",
     "syntax",
@@ -675,7 +670,7 @@ pub enum Syntax {
     Map(Vec<(Syntax, Syntax)>),
     /// A tuple, `[a b]`.
     Tuple(Vec<Syntax>),
-    /// An application with what is said of it, `(assert … @name
+    /// An application with what is said of it, `(rule (deduce …) @name
     /// :todo/card)`: the application with none of it among its parts, and
     /// each relation in the order written. The way to a part of the
     /// application is the same with it and without it.
@@ -759,31 +754,118 @@ fn refused(what: &str, error: impl Display) -> Error {
     Error::Refused(format!("{what}: {error}"))
 }
 
-/// A number as written, as the value it is: a natural where it can be,
-/// then an integer, then a float.
+/// A number as written, as the value it is, with every digit written: a
+/// natural where it can be, then an integer, then a float, and the decimal
+/// of its digits where the float nearest it is another number.
+///
+/// A float is the number it prints as, so one written with a point or an
+/// exponent is a float where the digits are those of the float: `4.0`, `0.1`
+/// and `1e30` are. `18446744073709551616.0` is not, the float there being
+/// 18446744073709552000, so it is the whole number it says, and neither is
+/// `0.12345678901234567890`, which is a decimal.
 pub(crate) fn number(text: &str) -> Result<Value, Error> {
-    // A whole number is a natural where it is not below zero, `-0`
-    // among them, and an integer below it; one past 64 bits is held by
-    // neither, and is refused rather than read as a float.
-    let whole = !text.contains(['.', 'e', 'E']);
-    if let Ok(natural) = text.parse::<u64>() {
-        Ok(Value::UnsignedInt(natural.into()))
-    } else if let Ok(integer) = text.parse::<i64>() {
-        Ok(match u64::try_from(integer) {
-            Ok(natural) => Value::UnsignedInt(natural.into()),
-            Err(_) => Value::SignedInt(integer.into()),
-        })
-    } else if whole {
-        Err(Error::Refused(format!(
-            "{text} is a whole number past what 64 bits hold"
-        )))
-    } else {
-        text.parse::<f64>()
-            .ok()
-            .filter(|float| float.is_finite())
-            .map(Value::Float)
-            .ok_or_else(|| Error::Refused(format!("{text} is not a number a float holds")))
+    if let Ok(natural) = text.parse::<u128>() {
+        return Ok(Value::UnsignedInt(natural));
     }
+    if let Ok(integer) = text.parse::<i128>() {
+        // Not below zero is `-0`, which is the natural.
+        return Ok(match u128::try_from(integer) {
+            Ok(natural) => Value::UnsignedInt(natural),
+            Err(_) => Value::SignedInt(integer),
+        });
+    }
+    let float = text.parse::<f64>().ok().filter(|float| float.is_finite());
+    // Nothing but zeros before the exponent is zero, whatever the exponent.
+    let mantissa = text.split(['e', 'E']).next().unwrap_or(text);
+    if let Some(zero) = float.filter(|_| !mantissa.contains(|c| matches!(c, '1'..='9'))) {
+        return Ok(Value::Float(zero));
+    }
+    // The exponent is compared with what a number may have before anything is
+    // made of that size: `1e999999999` is a short text.
+    let written = text
+        .parse()
+        .map(Value::Decimal)
+        .ok()
+        .filter(|written| !past_places(written))
+        .ok_or_else(|| {
+            Error::Refused(format!(
+                "{text} is not a number Dialog holds: it has too many digits before the point or \
+                 more than {MAX_DECIMAL_PLACES} after it"
+            ))
+        })?;
+    Ok(
+        match float
+            .map(Value::Float)
+            .filter(|float| float.same_number(&written))
+        {
+            Some(float) => float,
+            None => as_read(&written),
+        },
+    )
+}
+
+/// Whether `value` is a decimal of more places than any number a commit
+/// writes, which only a peer's data holds.
+pub(crate) fn past_places(value: &Value) -> bool {
+    matches!(value, Value::Decimal(decimal) if decimal.exceeds_decimal_places())
+}
+
+/// `value` as the reader reads the number it is: a decimal that is a whole
+/// number of 128 bits or a float is that, and any other value is itself.
+pub(crate) fn as_read(value: &Value) -> Value {
+    let Value::Decimal(decimal) = value else {
+        return value.clone();
+    };
+    if let Some(float) = written_decimal(value) {
+        return Value::Float(float);
+    }
+    match (decimal.to_u128(), decimal.to_i128()) {
+        (Some(natural), _) => Value::UnsignedInt(natural),
+        (None, Some(integer)) => Value::SignedInt(integer),
+        (None, None) => value.clone(),
+    }
+}
+
+/// The digits of the decimal `value`, as [`number`] reads them back: the
+/// digits alone, `0.1234567890123456789`, or with an exponent where zeros
+/// would be most of what is written, `1e-400`. `None` for any other value.
+pub(crate) fn digits(value: &Value) -> Option<String> {
+    /// The most zeros written to keep a number free of an exponent.
+    const ZEROS: i64 = 20;
+    let Value::Decimal(decimal) = value else {
+        return None;
+    };
+    // The number is said as `0.DDDDeN`, with a zero before the digits or
+    // after them where their count is odd.
+    let said = decimal.to_string();
+    let (sign, said) = match said.strip_prefix('-') {
+        Some(said) => ("-", said),
+        None => ("", said.as_str()),
+    };
+    let Some((mantissa, exponent)) = said.split_once('e') else {
+        return Some(format!("{sign}{said}"));
+    };
+    let mantissa = mantissa.trim_start_matches("0.").trim_end_matches('0');
+    let digits = mantissa.trim_start_matches('0');
+    let skipped = i64::try_from(mantissa.len() - digits.len()).ok()?;
+    let length = i64::try_from(digits.len()).ok()?;
+    let point = exponent.parse::<i64>().ok()? - skipped;
+    let zeros = |count: i64| "0".repeat(usize::try_from(count).unwrap_or_default());
+    Some(if point > length + ZEROS || point < -ZEROS {
+        let (first, rest) = digits.split_at(1);
+        let rest = match rest {
+            "" => String::new(),
+            rest => format!(".{rest}"),
+        };
+        format!("{sign}{first}{rest}e{}", point - 1)
+    } else if point >= length {
+        format!("{sign}{digits}{}", zeros(point - length))
+    } else if point > 0 {
+        let (whole, fraction) = digits.split_at(usize::try_from(point).ok()?);
+        format!("{sign}{whole}.{fraction}")
+    } else {
+        format!("{sign}0.{}{digits}", zeros(-point))
+    })
 }
 
 /// The entity a word with a `:` is. One that is no entity is refused in
@@ -1076,21 +1158,6 @@ impl Syntax {
         }
     }
 
-    /// The word this form is read by: [`Syntax::applies`], but for a rule
-    /// that concludes a relation while its premises hold, which is
-    /// [`WHILE`] in either of its spellings.
-    ///
-    /// `(assert HEAD premise…)` is such a rule, and `(assert FACT)` is a
-    /// write, read by `assert`. What follows the head is its attributes, each
-    /// a keyword and its value, then its premises.
-    pub(crate) fn word(&self) -> Option<&str> {
-        match self.applies()? {
-            CONCEPT => Some(WHILE),
-            "assert" if self.operand()?.premised() => Some(WHILE),
-            word => Some(word),
-        }
-    }
-
     /// What this application's operator is applied to.
     pub fn operand(&self) -> Option<&Parameters> {
         match self {
@@ -1363,7 +1430,6 @@ impl Syntax {
     /// The tree with the struct a call in it is applied to alone as the one
     /// part it is, in place of its fields ([`Parameters::terms`]): the tree
     /// a pattern is matched with, and a template fills.
-    #[cfg(any(test, feature = "repository"))]
     pub(crate) fn structured(&self) -> Syntax {
         match self {
             Syntax::Application(operator, operand) => Syntax::Application(
@@ -1454,6 +1520,9 @@ impl Syntax {
                 Form::Vector(vec![spread_form(self)])
             }
             Syntax::Application(operator, operand) => {
+                if let Some(rule) = crate::rule::written(self) {
+                    return rule;
+                }
                 let field =
                     |(name, held): (&String, &Syntax)| Part::Field(name.clone(), held.form());
                 let mut parts: Vec<Part> = match operand.items.as_slice() {
@@ -1482,13 +1551,16 @@ impl Syntax {
                 Value::UnsignedInt(natural) => Form::Number(natural.to_string()),
                 Value::SignedInt(integer) => Form::Number(integer.to_string()),
                 Value::Float(float) => Form::Number(format!("{float:?}")),
-                // The notation has no decimal spelling: a number literal
-                // reads back as an integer or the nearest float. A decimal
-                // is written as the float that is the same number, and one
-                // no float is has no written form, as bytes have none.
+                // A decimal is written as the float that is the same
+                // number, and as its digits where no float is. One of more
+                // places than a number may have, a peer's, is shown as bytes
+                // are.
                 Value::Decimal(_) => match written_decimal(value) {
                     Some(float) => Form::Number(format!("{float:?}")),
-                    None => Form::Symbol(UNWRITTEN.into()),
+                    None => match digits(value).filter(|_| !past_places(value)) {
+                        Some(digits) => Form::Number(digits),
+                        None => Form::Symbol(UNWRITTEN.into()),
+                    },
                 },
                 Value::Entity(entity) => match entity.as_str().strip_suffix(':') {
                     Some(name) if !name.is_empty() && !name.contains(':') => {
@@ -1534,16 +1606,19 @@ impl Syntax {
 }
 
 /// The form a spread of rows the check read is written as: `...
-/// {?at ROW}`, or `... #{ROW}`.
+/// {?at ROW}`, or `... (distinct ROW)`.
 fn spread_form(tree: &Syntax) -> Form {
     let Some((row, key)) = crate::view::shape::spread::parts(tree) else {
         return Form::rest(Form::Blank);
     };
-    let entry = match key {
-        Some(key) => (Form::Variable(key.to_string()), row.form()),
-        None => (Form::symbol(""), row.form()),
+    let rows = match key {
+        Some(key) => Form::Map(vec![(Form::Variable(key.to_string()), row.form())]),
+        None => Form::Application(
+            Box::new(Form::symbol("distinct")),
+            vec![Part::Bare(row.form())],
+        ),
     };
-    Form::rest(Form::Map(vec![entry]))
+    Form::rest(rows)
 }
 
 /// What a value with no written form, bytes or a list, is shown as where a
@@ -1560,7 +1635,8 @@ pub(crate) fn written_decimal(value: &Value) -> Option<f64> {
     Value::Float(float).same_number(value).then_some(float)
 }
 
-/// Whether `value` has no written form: bytes, a decimal no float is, a list
+/// Whether `value` has no written form: bytes, a decimal past the places a
+/// number may have, a list
 /// no quoted form is, or a map, a tuple or a set that holds one of them.
 fn unwritable(value: &Value) -> bool {
     match value {
@@ -1568,7 +1644,7 @@ fn unwritable(value: &Value) -> bool {
         // A comma ends a word, so an entity with one in it reads back as
         // another, `geo:1,2` as `geo:1` and `2`.
         Value::Entity(entity) => entity.as_str().contains(','),
-        Value::Decimal(_) => written_decimal(value).is_none(),
+        Value::Decimal(_) => past_places(value),
         Value::Composite(composite) if composite.is_list() => {
             matches!(crate::compile::written(value), Syntax::Constant(_))
         }
@@ -1583,13 +1659,13 @@ fn unwritable(value: &Value) -> bool {
 impl Syntax {
     /// The text that says this and reads back as it, or `Unsupported`
     /// where it holds a value the notation has no written form for, bytes,
-    /// a decimal no float is or a list no form is. A map or a tuple reads back
+    /// a decimal past the places a number may have or a list no form is. A map or a tuple reads back
     /// as the tree it is answered as.
     pub fn printed(&self) -> Result<String, Error> {
         fn check(tree: &Syntax) -> Result<(), Error> {
             match tree {
                 Syntax::Constant(value) if unwritable(value) => Err(Error::Unsupported(
-                    "bytes, a decimal no number literal reads back as, an entity with a comma \
+                    "bytes, a decimal of more places than a number may have, an entity with a comma \
                      in it and a list that is no form have no written form, so a tree that \
                      holds them is not printed"
                         .into(),
@@ -2139,6 +2215,9 @@ mod tests {
         for (text, items) in [
             ("(f ?t {:k 1})", 2),
             ("(distinct {?k ?v})", 1),
+            // What `distinct` is given is a member of the set.
+            ("(distinct {:of ?t})", 1),
+            ("(distinct {:text ?x :done ?d})", 1),
             ("(f {\"N1\" 1})", 1),
             ("(f #{1 2})", 1),
             ("(f {:of ?t ... ?rest})", 1),
@@ -2289,7 +2368,12 @@ mod tests {
                 "{printed}"
             );
         }
-        for text in ["18446744073709551616", "-9223372036854775809", "1e400"] {
+        for text in [
+            "1e999999999",
+            "-1e999999999999",
+            "1e-999999999",
+            "1e-271292",
+        ] {
             assert!(
                 matches!(crate::parse(text), Err(Error::Refused(why)) if why.contains(text)),
                 "{text}: {:?}",
@@ -2299,27 +2383,86 @@ mod tests {
         Ok(())
     }
 
-    /// The notation has no decimal spelling. A decimal is printed as the
-    /// float that is the same number, which reads back as that number, and
-    /// a view shows it so. One that no float is, with more digits than a
-    /// float holds, has no written form, as bytes have none.
+    /// A number is the one its digits say, however many there are, and is
+    /// printed as digits that read back as it: as a float where the float is
+    /// the same number.
     #[test]
-    fn it_prints_a_decimal_as_the_float_that_is_the_same_number() -> Result<(), Error> {
+    fn it_reads_a_number_with_every_digit_written() -> Result<(), Error> {
         let decimal = |text: &str| Value::Decimal(text.parse().expect("a decimal"));
-        let price = decimal("4.369");
-        let printed = Syntax::Constant(price.clone()).printed()?;
-        assert_eq!(printed, "4.369");
-        match crate::parse(&printed)?.as_slice() {
-            [Syntax::Constant(read)] => assert!(read.same_number(&price), "{read:?}"),
-            other => panic!("{other:?}"),
+        for (text, value, printed) in [
+            ("4.0", Value::Float(4.0), "4.0"),
+            ("0.1", Value::Float(0.1), "0.1"),
+            ("1.50", Value::Float(1.5), "1.5"),
+            ("1e3", Value::Float(1000.0), "1000.0"),
+            ("1e30", Value::Float(1e30), "1e30"),
+            ("0e999999999999", Value::Float(0.0), "0.0"),
+            (
+                "0.30000000000000004",
+                Value::Float(0.1 + 0.2),
+                "0.30000000000000004",
+            ),
+            (
+                "18446744073709551616",
+                Value::UnsignedInt(1 << 64),
+                "18446744073709551616",
+            ),
+            (
+                "18446744073709551616.0",
+                Value::UnsignedInt(1 << 64),
+                "18446744073709551616",
+            ),
+            (
+                "-9223372036854775809",
+                Value::SignedInt(i128::from(i64::MIN) - 1),
+                "-9223372036854775809",
+            ),
+            (
+                "340282366920938463463374607431768211456",
+                decimal("340282366920938463463374607431768211456"),
+                "340282366920938463463374607431768211456",
+            ),
+            (
+                "0.12345678901234567890",
+                decimal("0.1234567890123456789"),
+                "0.1234567890123456789",
+            ),
+            (
+                "-1.0000000000000000001",
+                decimal("-1.0000000000000000001"),
+                "-1.0000000000000000001",
+            ),
+            (
+                "9007199254740993.5",
+                decimal("9007199254740993.5"),
+                "9007199254740993.5",
+            ),
+            (
+                "0.000123456789012345678901",
+                decimal("0.000123456789012345678901"),
+                "0.000123456789012345678901",
+            ),
+            ("1e-400", decimal("1e-400"), "1e-400"),
+            ("-12.5e-400", decimal("-1.25e-399"), "-1.25e-399"),
+            ("1e400", decimal("1e400"), "1e400"),
+        ] {
+            let read = crate::parse(text)?;
+            assert_eq!(read, vec![Syntax::Constant(value.clone())], "{text}");
+            assert_eq!(read[0].printed()?, printed, "{text}");
+            assert_eq!(crate::parse(printed)?, read, "{text}");
+            assert_eq!(crate::compile::written(&value), read[0], "{text}");
         }
+        let price = decimal("4.369");
+        assert_eq!(Syntax::Constant(price.clone()).printed()?, "4.369");
         assert_eq!(crate::view::text(&price), "4.369");
-        let long = decimal("4.369000000000000000000000000001");
+        let long = "4.369000000000000000000000000001";
+        assert_eq!(crate::view::text(&decimal(long)), long);
+        // A peer's number of more places than one may have has no written form.
+        let places = usize::try_from(MAX_DECIMAL_PLACES).expect("a length");
+        let past = decimal(&format!("0.4{}1", "0".repeat(places - 1)));
         assert!(matches!(
-            Syntax::Constant(long.clone()).printed(),
+            Syntax::Constant(past).printed(),
             Err(Error::Unsupported(_))
         ));
-        assert_ne!(crate::view::text(&long), "4.369");
         Ok(())
     }
 

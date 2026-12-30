@@ -143,9 +143,12 @@ impl Change {
                     Cardinality::Many => held.values().filter(reads).cloned().collect(),
                 };
                 // One the commit took out already is not the last, whether it
-                // is still stored beneath what a read elects or not.
-                let elected = *cardinality == Cardinality::One && held.gone.contains(is);
-                if taken.is_empty() && !held.contains(is) && !elected {
+                // is still stored beneath what a read elects or not. A number
+                // is one whatever it is stored as: a retraction of the integer
+                // 4 would take out a stored natural 4.
+                let is_it = |value: &Value| value.reads_as(is);
+                let elected = *cardinality == Cardinality::One && held.gone.iter().any(is_it);
+                if taken.is_empty() && !held.values().any(is_it) && !elected {
                     return vec![Change::Retract(is.clone())];
                 }
                 taken.iter().for_each(|value| held.remove(value));
@@ -167,6 +170,17 @@ impl Change {
             Change::Retract(is) => held.remove(is),
         }
         vec![self]
+    }
+
+    /// Whether this is a retraction of one value that names a value of
+    /// `held` a read of one does not return: another one is the last, so it
+    /// takes nothing ([`named`](Self::named)).
+    pub fn passes_over(&self, held: &HeldValues) -> bool {
+        let Change::RetractThrough(is, Cardinality::One, lens) = self else {
+            return false;
+        };
+        let reads = |value: &Value| value.reads_through(is, *lens);
+        held.values().any(reads) && !held.last(is, *lens).is_some_and(reads)
     }
 }
 
@@ -202,9 +216,10 @@ impl HeldValues {
         self.before.iter().chain(&self.written)
     }
 
-    /// Whether the cell holds `value`.
+    /// Whether the cell holds `value`. A number is one value whatever type it
+    /// is written in: the store reads a signed 1 back as the natural it is.
     pub fn contains(&self, value: &Value) -> bool {
-        self.values().any(|held| held == value)
+        self.values().any(|held| held.same_number(value))
     }
 
     /// The value a read of the stratum of `is` returns, of the ones `lens`
@@ -221,13 +236,13 @@ impl HeldValues {
         if self.contains(value) {
             self.gone.push(value.clone());
         }
-        self.before.retain(|held| held != value);
-        self.written.retain(|held| held != value);
+        self.before.retain(|held| !held.same_number(value));
+        self.written.retain(|held| !held.same_number(value));
     }
 
     fn write(&mut self, value: Value) {
         self.remove(&value);
-        self.gone.retain(|gone| *gone != value);
+        self.gone.retain(|gone| !gone.same_number(&value));
         let at = self
             .written
             .iter()
@@ -497,6 +512,21 @@ impl Standing {
         let mut standing = newest.clone();
         standing.draw(self.drawn());
         standing
+    }
+
+    /// Whether the value was drawn from another claim than the newest that
+    /// contributed to it. Where none was, the newest of several standings is
+    /// all of them [raised](Self::raise) together.
+    #[inline]
+    pub fn is_drawn_apart(&self) -> bool {
+        self.drawn.is_some()
+    }
+
+    /// The standing of a value computed beside this claim, drawn from none
+    /// of its own: as new as it, and no more.
+    pub fn computed(mut self) -> Self {
+        self.drawn = None;
+        self
     }
 
     /// Whether the claim this value was drawn from is newer than the one
@@ -2703,6 +2733,11 @@ mod tests {
         assert!(!one.raises(&both) && !other.raises(&both));
         assert_eq!(raised(at(2), &at(3)), at(3));
         assert_eq!(raised(at(3), &at(2)), at(3));
+
+        // Where none is drawn from another claim than its newest, the
+        // greatest is all of them raised together.
+        assert!(older.is_drawn_apart() && !at(5).is_drawn_apart());
+        assert_eq!(older.computed(), at(5));
     }
 
     /// Between claims that stand equal, `last` elects by the hash of the

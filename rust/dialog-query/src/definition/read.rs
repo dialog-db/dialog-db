@@ -1,5 +1,6 @@
 //! A value to a [`Definition`].
 
+use super::settle::names_a_variable;
 use super::word::{self, word};
 use super::{
     Constraint, Deduce, Definition, Fact, Fold, Formula, Gathered, Induce, Items, Kind, Layer,
@@ -121,7 +122,14 @@ impl Definition {
                     when: members(&when)?,
                     assert: written("assert", assert)?,
                     retract: written("retract", retract)?,
-                    on: on.as_ref().map(attribute).transpose()?,
+                    on: match on {
+                        None => Vec::new(),
+                        Some(Value::Composite(held)) if held.is_set() => held
+                            .items()
+                            .map(|on| attribute(&on))
+                            .collect::<Result<_, _>>()?,
+                        Some(on) => vec![attribute(&on)?],
+                    },
                 }))
             }
             _ => expected(Part::Definition, value),
@@ -168,7 +176,7 @@ fn premise(value: &Value) -> Result<Premise, ReadError> {
             let [the, of, is, deduced] =
                 fields(FACT, Part::Premise, body, ["the", "of", "is", "deduced"])?;
             if let Some(is) = is.as_ref().map(fold).transpose()?.flatten() {
-                if deduced.is_some() || matches!(is, Fold::List { .. }) {
+                if deduced.is_some() || matches!(is, Fold::List { .. } | Fold::Pick { .. }) {
                     return expected(Part::Premise, value);
                 }
                 return Ok(Premise::Gathered(Gathered {
@@ -274,19 +282,45 @@ fn written(value: &Value) -> Result<Written, ReadError> {
 fn fold(value: &Value) -> Result<Option<Fold>, ReadError> {
     let parts = list(value).unwrap_or_default();
     let fold = parts.first().and_then(word);
-    let Some(fold @ (word::COUNT | word::DISTINCT | word::LIST)) = fold else {
+    let Some(fold @ (word::COUNT | word::DISTINCT | word::LIST | word::MAX | word::MIN)) = fold
+    else {
         return Ok(None);
     };
     let variable = |value: &Value| match term(value)? {
         held @ Term::Variable { .. } => Ok(held),
         _ => expected(Part::Fold, value),
     };
-    let fold = match (fold, &parts[1..]) {
+    // What a pick has to be stands last, whatever it ranks by.
+    let (said, fits) = match &parts[1..] {
+        [said @ .., opens, fits]
+            if matches!(fold, word::MAX | word::MIN) && word(opens) == Some(word::AS) =>
+        {
+            let fits = shape(fits)?;
+            if names_a_variable(&fits) {
+                return expected(Part::Fold, value);
+            }
+            (said, Some(fits))
+        }
+        said => (said, None),
+    };
+    let fold = match (fold, said) {
         (word::COUNT, [of]) => Fold::Count(variable(of)?),
         (word::DISTINCT, [of]) => Fold::Distinct(variable(of)?),
         (word::LIST, [of, by, position]) if word(by) == Some(word::BY) => Fold::List {
             of: variable(of)?,
             by: variable(position)?,
+        },
+        (word::MAX | word::MIN, [of]) => Fold::Pick {
+            greatest: fold == word::MAX,
+            of: variable(of)?,
+            by: None,
+            fits,
+        },
+        (word::MAX | word::MIN, [of, by, rank]) if word(by) == Some(word::BY) => Fold::Pick {
+            greatest: fold == word::MAX,
+            of: variable(of)?,
+            by: Some(variable(rank)?),
+            fits,
         },
         _ => return expected(Part::Fold, value),
     };

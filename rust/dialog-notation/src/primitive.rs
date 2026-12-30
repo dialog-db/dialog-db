@@ -70,8 +70,9 @@ pub fn type_uri(word: &str) -> String {
 /// The picks a term may be read under: `(:last ?x)`. `last` and `all`
 /// say what a cardinality does, one and many; `max` and `min` are a
 /// concept field's electors, which choose one of the claims a field of
-/// cardinality many holds. Over a listed type they rank by the listing,
-/// written least first.
+/// cardinality many holds. The check refuses them over a listed type
+/// ([`Error::Unranked`](crate::Error::Unranked)); a field compiled with one
+/// ranks by the listing, written least first.
 pub const PICKS: [&str; 4] = ["last", "all", "max", "min"];
 
 /// The electors a concept's head may choose a field's claim by:
@@ -169,8 +170,11 @@ pub enum Term {
         apply: String,
         /// What is folded.
         of: Box<Term>,
-        /// The position each value is listed at, for a `list`.
+        /// The position each value is listed at, for a `list`, or what each
+        /// is ranked by, for a `max` or a `min`.
         by: Option<Box<Term>>,
+        /// What the one a `max` or a `min` picks has to be ([`FITS`]).
+        fits: Option<Syntax>,
     },
 }
 
@@ -355,14 +359,21 @@ pub(crate) fn term(node: &Syntax) -> Result<Term, Error> {
         Syntax::Constant(Value::UnsignedInt(natural)) => Term::Number(natural.to_string()),
         Syntax::Constant(Value::SignedInt(integer)) => Term::Number(integer.to_string()),
         Syntax::Constant(Value::Float(float)) => Term::Number(format!("{float:?}")),
+        // A decimal with no digits to write is one the reader makes none of.
+        Syntax::Constant(value @ Value::Decimal(_)) => Term::Number(
+            crate::syntax::digits(value)
+                .ok_or_else(|| Error::Unsupported(format!("{node}: a number with no digits")))?,
+        ),
         Syntax::Constant(Value::Boolean(truth)) => Term::Symbol(truth.to_string()),
         Syntax::Constant(Value::Entity(entity)) => Term::Entity(entity.as_str().to_string()),
         Syntax::Constant(Value::Symbol(_)) => Term::Symbol(node.to_string()),
         Syntax::Reference(name) => Term::Symbol(name.clone()),
         application if application.is_formula() => Term::Formula(Box::new(formula(application)?)),
-        Syntax::Map(_) | Syntax::Tuple(_) | Syntax::Constant(Value::Composite(_)) => {
-            Term::Struct(node.clone())
-        }
+        // Bytes are what a compiled view tells a missing value by, inside a
+        // `coalesce`: a document has no way to write them.
+        Syntax::Map(_)
+        | Syntax::Tuple(_)
+        | Syntax::Constant(Value::Composite(_) | Value::Bytes(_)) => Term::Struct(node.clone()),
         // `'(todo ?t)`: the form as data, a value with no variable of the
         // rule's in it.
         // `` `(todo ?t) ``: the same, with the values of its variables in it.
@@ -375,21 +386,26 @@ pub(crate) fn term(node: &Syntax) -> Result<Term, Error> {
                 .is_some_and(|word| FOLDS.contains(&word) || word == LIST || word == DISTINCT) =>
         {
             let apply = node.applies().unwrap_or_default();
-            let read = match (operand.items.as_slice(), listed(node)) {
-                (_, Some((of, by))) => Some((of, Some(by))),
-                ([of], None) if operand.terms.is_empty() && apply != LIST => Some((of, None)),
+            let (items, fits) = fitted(node, &operand.items);
+            let read = match (items, by_of(items)) {
+                (_, Some((of, by))) if operand.terms.is_empty() && ORDERED.contains(&apply) => {
+                    Some((of, Some(by)))
+                }
+                ([of], _) if operand.terms.is_empty() && apply != LIST => Some((of, None)),
                 _ => None,
             };
             let Some((of, by)) = read else {
                 return Err(Error::Refused(format!(
-                    "{node} folds one thing: `(count ?t)`, or `(list ?t :by ?position)`, the \
-                     one fold that takes the position it orders by"
+                    "{node} folds one thing: `(count ?t)`, or one thing by another: `(list ?t :by \
+                     ?position)` in that order, `(max ?t :by ?rank)` and `(min ?t :by ?rank)` \
+                     the one of the greatest or the least"
                 )));
             };
             Term::Fold {
                 apply: apply.to_string(),
                 of: Box::new(term(of)?),
                 by: by.map(term).transpose()?.map(Box::new),
+                fits: fits.cloned(),
             }
         }
         Syntax::Application(..) => {
@@ -403,15 +419,85 @@ pub(crate) fn term(node: &Syntax) -> Result<Term, Error> {
     })
 }
 
-/// What the fold `node` lists and the position it orders it by, where it is
-/// `(list ?t :by ?position)`.
-pub(crate) fn listed(node: &Syntax) -> Option<(&Syntax, &Syntax)> {
-    let operand = node.operand().filter(|_| node.applies() == Some(LIST))?;
-    match operand.items.as_slice() {
-        [of, by, position] if operand.terms.is_empty() && by.as_label() == Some("by") => {
-            Some((of, position))
+/// Stands in a stored rule before what the value a `max` or a `min` picks has
+/// to be, `(max ?t :by ?rank :as (text _))`. The analyzer writes it, from the
+/// claim of the relation concluded.
+pub(crate) const FITS: &str = "as";
+
+/// The folds that go by something, `:by`.
+const ORDERED: [&str; 3] = [LIST, "max", "min"];
+
+/// `items`, of the fold `node`, without what its value has to be, and that,
+/// where it is a pick that says it ([`FITS`]).
+fn fitted<'a>(node: &Syntax, items: &'a [Syntax]) -> (&'a [Syntax], Option<&'a Syntax>) {
+    match items {
+        [said @ .., word, fits]
+            if !said.is_empty()
+                && word.as_label() == Some(FITS)
+                && matches!(node.applies(), Some("max" | "min")) =>
+        {
+            (said, Some(fits))
         }
+        _ => (items, None),
+    }
+}
+
+/// The pick in `node` that says what its value has to be ([`FITS`]), as an
+/// author does not write one.
+pub(crate) fn said_to_fit(node: &Syntax) -> Option<&Syntax> {
+    match node {
+        Syntax::Application(operator, operand) => {
+            let said = matches!(node.applies(), Some("max" | "min"))
+                && (operand.terms.contains_key(FITS)
+                    || operand
+                        .items
+                        .iter()
+                        .any(|item| item.as_label() == Some(FITS)));
+            if said {
+                return Some(node);
+            }
+            said_to_fit(operator)
+                .or_else(|| operand.items.iter().find_map(said_to_fit))
+                .or_else(|| operand.terms.values().find_map(said_to_fit))
+        }
+        Syntax::Tuple(items) => items.iter().find_map(said_to_fit),
+        Syntax::Map(entries) => entries.iter().find_map(|(_, held)| said_to_fit(held)),
+        Syntax::Said(of, said) => said_to_fit(of).or_else(|| {
+            said.iter()
+                .flat_map(|said| &said.values)
+                .find_map(said_to_fit)
+        }),
         _ => None,
+    }
+}
+
+/// What a fold holding `items` is of, and what stands after its `:by`.
+fn by_of(items: &[Syntax]) -> Option<(&Syntax, &Syntax)> {
+    match items {
+        [of, by, position] if by.as_label() == Some("by") => Some((of, position)),
+        _ => None,
+    }
+}
+
+/// What the fold `node` is of and what it goes by, where it says both: `(list
+/// ?t :by ?position)`, `(max ?t :by ?rank)` or `(min ?t :by ?rank)`.
+pub(crate) fn listed(node: &Syntax) -> Option<(&Syntax, &Syntax)> {
+    let operand = node
+        .operand()
+        .filter(|_| node.applies().is_some_and(|word| ORDERED.contains(&word)))?;
+    by_of(fitted(node, &operand.items).0).filter(|_| operand.terms.is_empty())
+}
+
+/// What the fold `node` picks one of, where it is `(max ?t)`, `(max ?t :by
+/// ?rank)`, or a `min` of either: the fold's value is one of the values of
+/// ?t.
+pub(crate) fn picked(node: &Syntax) -> Option<&Syntax> {
+    let operand = node
+        .operand()
+        .filter(|_| matches!(node.applies(), Some("max" | "min")))?;
+    match fitted(node, &operand.items).0 {
+        [of] if operand.terms.is_empty() => Some(of),
+        _ => listed(node).map(|(of, _)| of),
     }
 }
 
@@ -726,11 +812,6 @@ pub(crate) fn read(node: &Syntax) -> Result<Read, Error> {
         .iter()
         .map(|(label, part)| field(domain, label, part))
         .collect::<Result<Vec<_>, _>>()?;
-    if fields.iter().any(|field| field.label == "of") {
-        return Err(Error::Refused(format!(
-            "{node} says `:of` twice: the part before its fields is its `:of`"
-        )));
-    }
     if fields.is_empty() {
         return Err(Error::Refused(format!("{node} names no field")));
     }
@@ -1027,6 +1108,7 @@ mod tests {
                 apply: "count".into(),
                 of: Box::new(Term::Variable("t".into())),
                 by: None,
+                fits: None,
             }
         );
         for unread in ["(count)", "(count ?t ?u)", "(count {:of ?t :by ?l})"] {

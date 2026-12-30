@@ -1,6 +1,12 @@
 on:
   workflow_dispatch:
+  # A draft pull request runs the lints and the native debug tests alone.
+  # The gates and the other test configurations start when it is marked
+  # ready (`ready_for_review`) and run on every push after that. Pushes to
+  # drafts took 42% of a day's runner time (2026-12-28), and jobs waited
+  # up to an hour for a runner.
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   push:
     branches:
       - main
@@ -22,8 +28,17 @@ concurrency:
   # every merge runs its gates to the end and keeps their artifacts. Other
   # refs cancel a run a newer push replaces. On feat/notation-integration
   # the `tests` job alone gives way to a newer merge (see there).
-  group: ${{ github.workflow }}-${{ (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/feat/layered-todo-m1' || github.ref == 'refs/heads/feat/notation-integration' || github.ref == 'refs/heads/feat/m1.1') && github.sha || github.ref }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' && github.ref != 'refs/heads/feat/layered-todo-m1' && github.ref != 'refs/heads/feat/notation-integration' && github.ref != 'refs/heads/feat/m1.1' }}
+  #
+  # A pull request is one group by its number, and
+  # `end-closed-run.yml` names the same group to end its run when it
+  # merges or closes. Its ref would not do there: the `closed` event of a
+  # pull request that merged carries the ref of the branch it merged into.
+  #
+  # A run started by hand is a group of its own. In the group of its
+  # commit it waited for the push run of the same commit to end, three
+  # hours once (2026-12-29), and nothing is meant to cancel it.
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.event_name == 'workflow_dispatch' && format('by-hand-{0}', github.run_id) || ((github.ref == 'refs/heads/main' || github.ref == 'refs/heads/feat/layered-todo-m1' || github.ref == 'refs/heads/feat/notation-integration' || github.ref == 'refs/heads/feat/m1.1') && github.sha || github.ref) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.ref != 'refs/heads/main' && github.ref != 'refs/heads/feat/layered-todo-m1' && github.ref != 'refs/heads/feat/notation-integration' && github.ref != 'refs/heads/feat/m1.1') }}
 
 # Read-only by default. `actions: read` lets the gates download the base
 # commit's sweep from its run; the one job that writes (the delta report
@@ -94,6 +109,8 @@ jobs:
   perf:
     name: 'Perf gate'
     needs: ['lint_nix']
+    # Not on a draft pull request: see `on.pull_request` above.
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: 'ubuntu-latest'
     steps:
       - uses: cisagov/action-disable-apparmor@v1
@@ -189,6 +206,8 @@ jobs:
   soak_sync:
     name: 'Replication gate'
     needs: ['lint_nix']
+    # Not on a draft pull request: see `on.pull_request` above.
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: 'ubuntu-latest'
     steps:
       - uses: cisagov/action-disable-apparmor@v1
@@ -275,7 +294,7 @@ jobs:
   delta_report:
     name: 'Delta report'
     needs: ['perf', 'soak_sync']
-    if: always() && github.event_name == 'pull_request'
+    if: ${{ !cancelled() && github.event_name == 'pull_request' && !github.event.pull_request.draft }}
     runs-on: 'ubuntu-latest'
     permissions:
       contents: read
@@ -334,13 +353,16 @@ jobs:
       group: tests-${{ matrix.configuration }}-${{ github.event_name == 'push' && github.ref == 'refs/heads/feat/notation-integration' && github.ref || github.run_id }}
       cancel-in-progress: ${{ github.event_name == 'push' && github.ref == 'refs/heads/feat/notation-integration' }}
     strategy:
+      # A run started by hand tests a batch of pull requests at once, so it
+      # goes on past a failure: each configuration finishes whatever another
+      # does, and each runs every test (`--no-fail-fast` below). One run then
+      # shows all that is red. Every other run stops at its first failure, to
+      # give its runners back.
+      fail-fast: ${{ github.event_name != 'workflow_dispatch' }}
       matrix:
-        configuration:
-          - 'test:native:debug'
-          - 'test:native:release'
-          - 'test:web:debug'
-          - 'test:web:release'
-          - 'test:cross:integration'
+        # A draft pull request runs the first alone: see `on.pull_request`
+        # above.
+        configuration: ${{ fromJSON((github.event_name == 'pull_request' && github.event.pull_request.draft) && '["test:native:debug"]' || '["test:native:debug", "test:native:release", "test:web:debug", "test:web:release", "test:cross:integration"]') }}
     steps:
       # NOTE: AppArmor became more restrictive in Ubuntu 24.04 and
       # causes problems for Puppeteer when launching Chrome; it should
@@ -401,7 +423,7 @@ jobs:
             --accept-flake-config \
             --set-env-var TMPDIR /nix/tmp \
             --set-env-var CARGO_HOME /nix/cargo \
-            --command ${{ matrix.configuration }}
+            --command ${{ matrix.configuration }} ${{ github.event_name == 'workflow_dispatch' && '--no-fail-fast' || '' }}
       - name: 'Report memory and swap'
         if: always()
         shell: bash

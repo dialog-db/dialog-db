@@ -57,6 +57,11 @@
 //! analysis that resolves what the forms use through `Facts`, so that
 //! what it reads is the query's demand.
 
+pub(crate) mod asked;
+pub(crate) mod html;
+#[cfg(feature = "repository")]
+pub(crate) mod stored;
+
 use dialog_corpus::{Composite, Value};
 use dialog_query::error::EvaluationError;
 use dialog_query::supplied::{Facts, Output, Selected, SyntaxAnalyze, SyntaxExpand, SyntaxRead};
@@ -78,6 +83,12 @@ pub const EXPAND: &str = "syntax-expand";
 /// The name of [`Analyze`], which no document asks yet.
 pub const ANALYZE: &str = "syntax-analyze";
 
+/// The name `(?def :syntax ?form)` is asked by once it is read. No document
+/// writes it.
+pub(crate) const STORED: &str = "syntax-stored";
+/// The relation a document asks it by.
+pub(crate) const SYNTAX: &str = "syntax";
+
 /// The declared names whose code is the notation's, each a word of the
 /// notation: no concept or query is declared under one.
 pub(crate) const NAMES: [&str; 3] = [READ, EXPAND, ANALYZE];
@@ -85,7 +96,10 @@ pub(crate) const NAMES: [&str; 3] = [READ, EXPAND, ANALYZE];
 /// The declared formula a label of an analyzed tree names, where it
 /// names one whose code is the notation's.
 pub(crate) fn named(label: &str) -> Option<&'static str> {
-    NAMES.into_iter().find(|name| *name == label)
+    NAMES
+        .into_iter()
+        .chain([STORED])
+        .find(|name| *name == label)
 }
 
 /// Hold the notation's code for `syntax-read`, `syntax-expand` and
@@ -105,6 +119,28 @@ pub fn supply(env: &(impl dialog_common::Holds + ?Sized), analyzer: &Analyzer) {
             analyzer: analyzer.clone(),
         }),
     );
+}
+
+/// Hold in `env` what answers `(?def :syntax ?form)`. A select that asks it
+/// is answered by this crate alone and needs nothing its embedder knows, so
+/// each place that reads one calls this first.
+#[cfg(feature = "repository")]
+pub(crate) fn supply_stored(env: &(impl dialog_common::Holds + ?Sized)) {
+    let definitions = std::sync::Arc::new(stored::Definitions);
+    dialog_query::supplied::supply_stored(env, definitions);
+}
+
+/// The key of `found` for the variable at `at` among the
+/// [`parts`] of a pattern.
+pub(crate) fn part(at: usize) -> String {
+    format!("part{at}")
+}
+
+/// The variables of `pattern`, each once, by name.
+pub(crate) fn parts(pattern: &Syntax) -> BTreeSet<String> {
+    let mut all = Vec::new();
+    pattern.variables(&mut all);
+    all.into_iter().collect()
 }
 
 /// `syntax-read`: the crate's reader.
@@ -274,7 +310,13 @@ fn said(analyzer: &Analyzer, forms: &[Value]) -> Vec<Output> {
             .keys()
             .filter_map(|at| Some((*at, BTreeSet::from(["rule:analyzed".parse().ok()?]))))
             .collect();
-        let (_, refused) = crate::relate::relate(&relations, &defined, &BTreeSet::new(), &analyzer);
+        let (_, refused) = crate::relate::relate(
+            &relations,
+            &defined,
+            &BTreeMap::new(),
+            &BTreeSet::new(),
+            &analyzer,
+        );
         diagnostics.extend(refused);
     }
     for diagnostic in &diagnostics {
@@ -353,12 +395,16 @@ fn word(error: &Error) -> &str {
         Error::MisplacedSaid(_) => "misplaced-said",
         Error::NameWithin(_) => "name-within",
         Error::Unknown(_) => "unknown",
+        Error::Unshown(..) => "unshown",
         Error::Lacking(..) => "lacking",
         Error::Undeclared(_) => "undeclared",
         Error::Unclaimed(_) => "unclaimed",
         Error::ReadUnmarked(_) => "read-unmarked",
+        Error::WritesUnmarked(_) => "writes-unmarked",
         Error::OnlyOptional(..) => "only-optional",
+        Error::SharedOptional(..) => "shared-optional",
         Error::WritesOptional(..) => "writes-optional",
+        Error::PartMissing(..) => "part-missing",
         Error::Unfitting(..) => "unfitting",
         Error::Forged(_) => "forged",
         Error::Concluded(_) => "concluded",
@@ -386,7 +432,6 @@ fn word(error: &Error) -> &str {
         Error::Unsettled(..) => "unsettled",
         Error::Cycle(..) => "cycle",
         Error::Endless(_) => "endless",
-        Error::Cardinality(..) => "cardinality",
         Error::Mistyped(..) => "mistyped",
         Error::EventType(..) => "event-type",
         Error::Starred(_) => "starred",
@@ -394,16 +439,22 @@ fn word(error: &Error) -> &str {
         Error::AttributeDomain(..) => "attribute-domain",
         Error::UnstarredPosition(..) => "unstarred-position",
         Error::ElectsOne(..) => "elects-one",
-        Error::ClaimLayer(..) => "claim-layer",
+        Error::Unranked(..) => "unranked",
+        Error::ClaimLayer(..) => "concept-layer",
         Error::FormLayer(..) => "form-layer",
         Error::InNoLayer(..) => "in-no-layer",
-        Error::BangClaim(..) => "bang-claim",
+        Error::BangClaim(..) => "bang-concept",
+        Error::Unspelled(..) => "unspelled",
+        Error::Contested(..) => "contested",
         Error::Misnamed(..) => "misnamed",
         Error::Disjoint(..) => "disjoint",
         Error::Supplants(..) => "supplants",
-        Error::ClaimlessConcept(..) => "claimless-concept",
+        Error::Overlapping(..) => "overlapping",
+        Error::ClaimlessConcept(..) => "undeclared-conclusion",
         Error::RetractedPart(..) => "retracted-part",
         Error::ByName(..) => "by-name",
+        Error::Uninstalls(..) => "uninstalls",
+        Error::NotInstalled(..) => "not-installed",
         Error::Shape(_) => "shape",
         Error::Unfilled(..) => "unfilled",
         Error::StarredView(_) => "starred-view",
@@ -416,6 +467,7 @@ fn word(error: &Error) -> &str {
         Error::Inert(_) => "inert",
         Error::DialogOwned(_) => "dialog-owned",
         Error::Approves => "approves",
+        Error::Unkept(..) => "unkept",
         Error::Derived(_) => "derived",
         Error::InvalidRelation(_) => "invalid-relation",
         Error::Unlisted(_) => "unlisted",
@@ -426,15 +478,19 @@ fn word(error: &Error) -> &str {
         Error::Unmarked(..) => "unmarked",
         Error::Circular(..) => "circular",
         Error::BlankInput(..) => "blank-input",
+        Error::OwnFallback(..) => "own-fallback",
+        Error::BuiltOfOptional(..) => "built-of-optional",
+        Error::NegatedPattern(..) => "negated-pattern",
         Error::Untriggered(_) => "untriggered",
         Error::EntryTrigger(_) => "entry-trigger",
+        Error::Unending(_) => "unending",
         Error::Unread(_) => "unread",
         Error::Unnamed(..) => "unnamed",
         Error::Untriggerable(_) => "untriggerable",
         Error::Ambiguous(..) => "ambiguous",
         Error::TwoMeanings(..) => "two-meanings",
         Error::PremisedWrite(_) => "premised-write",
-        Error::Bare(_) => "bare",
+        Error::Bare(..) => "bare",
         Error::Retired(..) => "retired",
     }
 }
@@ -542,7 +598,7 @@ mod tests {
     fn it_analyzes_the_forms_together_each_said_at_its_place() -> Result<(), Error> {
         let analyzer = Analyzer::new()?;
         let forms: Vec<Value> = parse(
-            "(claim :t/name :the xyz.t/name :as text)
+            "(concept :t/name :the xyz.t/name :as text)
              (select (?x :t/name ?n))",
         )?
         .iter()
@@ -578,8 +634,8 @@ mod tests {
             Ok(said(
                 &analyzer,
                 &[
-                    value("(claim :t/name :the xyz.t/name :as text)")?,
-                    value("(claim :t/loud :the xyz.t/loud :as text)")?,
+                    value("(concept :t/name :the xyz.t/name :as text)")?,
+                    value("(concept :t/loud :the xyz.t/loud :as text)")?,
                     value(text)?,
                 ],
             )
@@ -587,7 +643,7 @@ mod tests {
             .map(|row| (cell(row, "code").clone(), cell(row, "path").clone()))
             .collect())
         };
-        let rule = "(assert (?t :t/loud ?x) (?t :t/name ?x)";
+        let rule = "(rule (deduce (?t :t/loud ?x)) (?t :t/name ?x)";
         let path = |of: &str| {
             data::tuple(vec![Value::String(of.into())]).expect("a path of one segment encodes")
         };
@@ -600,7 +656,7 @@ mod tests {
             );
         }
         assert!(matches!(
-            rows("(assert (?t :t/loud ?x) (?t :t/name ?x @name :a/b))")?.as_slice(),
+            rows("(rule (deduce (?t :t/loud ?x)) (?t :t/name ?x @name :a/b))")?.as_slice(),
             [(Value::String(code), _)] if code == "misplaced-said"
         ));
 

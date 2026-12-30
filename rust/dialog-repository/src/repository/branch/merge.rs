@@ -35,7 +35,8 @@ use dialog_effects::archive::{Get, Import, Put};
 use dialog_effects::authority::{Attest, Identify, OperatorExt as _};
 use dialog_effects::memory::{Publish, Resolve};
 
-use super::context::{held, own_count, published_context};
+use super::context::{Known, Whose, held, own_count, published_context, recalled};
+use super::repair::repaired;
 use crate::repository::archive::erased;
 use crate::repository::archive::persist;
 use crate::{Branch, CommitError, Index, PublishError, Revision, TreeReference};
@@ -78,7 +79,7 @@ where
 {
     let mut lost = lost;
     for _ in 0..RETRY_LIMIT {
-        super::resolve_readable(&branch.revision, env).await?;
+        super::resolve_readable(&branch.revision, branch.shown(), env).await?;
         let head = branch.revision.checkpoint();
         let Some(theirs) = branch.revision() else {
             // The head was emptied under the commit; there is nothing to
@@ -92,7 +93,8 @@ where
         // beside the context, which has reads of its own to wait for.
         let contexts = branch.contexts();
         let (context, (), ()) = try_join!(
-            published_context(&theirs, &contexts, &subject, &store).map_err(CommitError::from),
+            published_context(&theirs, Whose::Ours, &contexts, &subject, &store)
+                .map_err(CommitError::from),
             branch
                 .bases
                 .resolve()
@@ -104,11 +106,12 @@ where
                 .map_err(CommitError::from),
         )?;
         branch.load_dropped();
-        let Some(context) = context else {
+        let Some(known) = context else {
             // A head minted before heads carried their context: its
             // ancestry is not known without a walk, so it is not merged.
             return Err(lost.into());
         };
+        let Known { context, sound, .. } = recalled(known, &theirs, &subject, store).await?;
         if context.observes(&mine.version()) {
             // The winner already holds this version: the same writer raced
             // itself, and the edition this commit minted is taken.
@@ -116,8 +119,9 @@ where
         }
 
         let (merged, merged_context) =
-            merged(branch, base.as_ref(), &mine, &theirs, context, env).await?;
-        match head.publish(merged.clone(), env).await {
+            merged(branch, base.as_ref(), &mine, (&theirs, sound), context, env).await?;
+        let moved = |landed: &mut dyn FnMut()| branch.shown().moved(&merged, landed);
+        match head.publish_as(merged.clone(), env, moved).await {
             Ok(()) => {
                 branch.owed().pass(&merged);
                 branch.contexts().insert(merged.version(), merged_context);
@@ -137,7 +141,7 @@ async fn merged<Env>(
     branch: &Branch,
     base: Option<&Revision>,
     mine: &Revision,
-    theirs: &Revision,
+    (theirs, sound): (&Revision, bool),
     context: Arc<Context>,
     env: &Env,
 ) -> Result<(Revision, Context), CommitError>
@@ -175,6 +179,17 @@ where
     };
     let mine_tree = tree(&mine.tree);
     let mut merged = tree(&theirs.tree);
+    if !sound {
+        merged = Box::pin(repaired(
+            &branch.subject(),
+            merged,
+            theirs,
+            &context,
+            store,
+            env,
+        ))
+        .await?;
+    }
 
     // What this commit changed since its base, history first so its
     // supersession records retire the claims they cover before its data
@@ -211,13 +226,9 @@ where
         context.clone(),
     );
     let mut delta = ArchiveDelta::zero();
-    merged = Box::pin(
-        merged
-            .edit()
-            .integrate(futures_util::StreamExt::chain(history, data), &tree_store),
-    )
-    .await?
-    .persist(delta.nodes())?;
+    merged = Box::pin(merged.edit().integrate_in_turn(history, data, &tree_store))
+        .await?
+        .persist(delta.nodes())?;
 
     // The merged tree started as theirs, so its context region is what
     // theirs held.

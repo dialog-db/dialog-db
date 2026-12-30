@@ -20,8 +20,8 @@ use dialog_peer::helpers::test_session_with_peer;
 use dialog_peer::{Peer, Session};
 use dialog_query::concept::query::ConceptQuery;
 use dialog_query::query::Output as _;
-use dialog_query::rule::DeductiveRuleDescriptor;
 use dialog_query::rule::body::TERMS_FORMAT;
+use dialog_query::rule::{DeduceDescriptor, DeductiveRuleDescriptor};
 use dialog_query::{ConceptDescriptor, DeductiveRule, Parameters, Term};
 use dialog_storage::provider::storage::VolatileSpace;
 use futures_util::StreamExt as _;
@@ -557,5 +557,204 @@ async fn it_sets_aside_a_rule_body_an_inductive_rule_derives() -> Result<()> {
         matches!(&reasons[0].is, Value::String(why) if why.contains(&planted.to_string())),
         "{reasons:?}"
     );
+    Ok(())
+}
+
+/// Every two of 27 points in exactly one triple: three letters each, `a` to
+/// `{`.
+const TRIPLES: &str = "abwacradmaepafkaguahvaioajxalnaqyastaz{bcgbdhbenbfqbimbjobkyblpbrvbszbtubx\
+     {cdqcetcfzchpcikcjmcl{cnycoucsvcwxde{dfydgidjtdkudlvdnwdordpsdxzefoegmehkeilejreqxesuevweyz\
+     fgvfhxfijflwfmnfptfrufs{ghzgjygklgnsgoxgpwgq{grthiyhjqhlthm{hnrhoshuwinvip{iqrisxitwiuzjks\
+     jlujnpjvzjw{kmxknokpzkqvkrwkt{lmolqslrzlxympvmqtmrsmuymwznqzntxnu{opyoqwotzov{pquprxry{swy\
+     tvyuvx";
+
+/// A body too symmetric to name canonically: `out/n(this) := n` from
+/// `g/root(this) = n` beside 27 variables, every two of them read together by
+/// exactly one premise ([`TRIPLES`]). They look alike until several are told
+/// apart, and few renamings keep the body, so telling them apart takes more
+/// steps than the canonical labelling has (#1219).
+fn too_symmetric() -> Result<Vec<u8>> {
+    let var = |name: String| json!({ "?": { "name": name } });
+    let mut when = vec![json!({
+        "assert": { "with": { "n": { "the": "g/root", "as": "entity:" } } },
+        "where": { "this": var("this".into()), "n": var("n".into()) }
+    })];
+    let field = json!({ "the": "g/point", "as": "entity:" });
+    let points: Vec<char> = TRIPLES.chars().collect();
+    assert_eq!(points.len(), 117 * 3);
+    when.extend(points.chunks(3).map(|points| {
+        let [a, b, c] = [points[0], points[1], points[2]];
+        json!({
+            "assert": { "with": { "a": field, "b": field, "c": field } },
+            "where": {
+                "this": { "?": {} },
+                "a": var(format!("p{a}")),
+                "b": var(format!("p{b}")),
+                "c": var(format!("p{c}"))
+            }
+        })
+    }));
+    Ok(serde_ipld_dagcbor::to_vec(&json!({
+        "format": TERMS_FORMAT,
+        "rule": {
+            "deduce": { "with": { "n": { "the": "out/n", "as": "entity:" } } },
+            "when": when
+        }
+    }))?)
+}
+
+/// What `branch` answers under the rule report `attribute`: each rule's
+/// entity and its text.
+async fn reported(
+    branch: &Branch,
+    operator: &Operator,
+    attribute: &str,
+) -> Result<Vec<(Entity, String)>> {
+    let mut terms = dialog_query::Parameters::new();
+    terms.insert("this".into(), dialog_query::Term::var("this"));
+    terms.insert("text".into(), dialog_query::Term::var("text"));
+    let rows = branch
+        .query()
+        .select(dialog_query::ConceptQuery {
+            predicate: serde_json::from_value(json!({ "with": {
+                "text": { "the": attribute, "as": "text:" }
+            }}))?,
+            terms,
+        })
+        .perform(operator)
+        .try_vec()
+        .await?;
+    Ok(rows
+        .iter()
+        .filter_map(|row| match row.source().value_of("text")? {
+            Value::String(text) => Some((row.entity().clone(), text.clone())),
+            _ => None,
+        })
+        .collect())
+}
+
+/// `out/x(this)` is the set of 400 variables, each some `log/kept`. No
+/// structure tells one from another.
+fn four_hundred_alike() -> Result<DeductiveRule> {
+    let var = |name: &str| json!({ "?": { "name": name } });
+    let reads = |the: &str, of: Json, is: Json| {
+        json!({
+            "assert": { "the": { "symbol:": the }, "cardinality": "many" },
+            "where": { "of": of, "is": is }
+        })
+    };
+    let names: Vec<String> = (0..400).map(|at| format!("a{at}")).collect();
+    let members: Vec<Json> = names.iter().map(|name| var(name)).collect();
+    let kept = members
+        .iter()
+        .map(|member| reads("log/kept", json!({ "?": {} }), member.clone()));
+    let mut when = vec![reads("log/v", var("this"), var("v"))];
+    when.extend(kept);
+    let descriptor: DeduceDescriptor = serde_json::from_value(json!({
+        "deduce": [{
+            "attribute": { "the": "out/x", "cardinality": "many" },
+            "of": var("this"),
+            "is": { "match": { "members": members } }
+        }],
+        "when": when
+    }))?;
+    Ok(descriptor.compile()?)
+}
+
+/// A rule a peer wrote that holds 400 variables nothing tells apart leaves the
+/// branch working: it opens, the rule is read and not set aside, and the fact
+/// beside it reads as before. The search for the names of its variables went
+/// one call deeper for each, which ended the process at some 390 of them on
+/// the 2 MiB a thread has, a test's included. A branch can't set aside a rule
+/// that ends the process.
+#[dialog_common::test]
+async fn it_opens_a_branch_holding_a_peers_rule_of_four_hundred_alike_variables() -> Result<()> {
+    let (operator, branch) = branch().await?;
+    let rule = four_hundred_alike()?;
+    let mut changes = Changes::new();
+    changes.associate(
+        "dialog.rule/source".parse()?,
+        rule.this(),
+        Value::Bytes(rule.encode()),
+        Cardinality::Many,
+    );
+    arrive(&branch, &operator, changes).await?;
+    assert_eq!(written(&branch, &operator).await?, (1, false));
+    for attribute in ["dialog.rule/invalid", "dialog.rule/error"] {
+        let reported = reported(&branch, &operator, attribute).await?;
+        assert!(reported.is_empty(), "{reported:?}");
+    }
+    let label: Vec<_> = branch
+        .claims()
+        .select(Selector::new().of("doc:1".parse()?))
+        .perform(&operator)
+        .await?
+        .collect()
+        .await;
+    assert_eq!(label.len(), 1, "the fact beside it reads as before");
+    Ok(())
+}
+
+/// A body too symmetric to name is refused at its writer's commit as
+/// ill-typed, saying so, and nothing of the commit is written. The same
+/// body arriving from a peer, already written, is set aside: the branch
+/// opens, the body is reported under `dialog.rule/invalid` and
+/// `dialog.rule/error`, and the fact beside it reads as before.
+#[dialog_common::test]
+async fn it_refuses_a_rule_too_symmetric_to_name_and_sets_aside_a_peers() -> Result<()> {
+    let (operator, branch) = branch().await?;
+    let rule: Entity = "rule:too-symmetric".parse()?;
+    let refused = write(&branch, &operator, &rule, too_symmetric()?).await;
+    assert!(
+        matches!(
+            &refused,
+            Err(CommitError::InvalidRule {
+                rule: refused,
+                reason: RuleError::IllTyped { reason },
+            }) if *refused == rule && reason.contains("too symmetric")
+        ),
+        "{refused:?}"
+    );
+    assert_eq!(
+        written(&branch, &operator).await?,
+        (0, false),
+        "nothing is written"
+    );
+
+    let mut changes = Changes::new();
+    changes.associate(
+        "dialog.rule/source".parse()?,
+        rule.clone(),
+        Value::Bytes(too_symmetric()?),
+        Cardinality::Many,
+    );
+    arrive(&branch, &operator, changes).await?;
+    assert_eq!(
+        written(&branch, &operator).await?,
+        (1, false),
+        "the peer's body is held"
+    );
+    let invalid = reported(&branch, &operator, "dialog.rule/invalid").await?;
+    assert!(
+        invalid
+            .iter()
+            .any(|(entity, why)| *entity == rule && why.contains("too symmetric")),
+        "{invalid:?}"
+    );
+    let error = reported(&branch, &operator, "dialog.rule/error").await?;
+    assert!(
+        error.iter().any(|(entity, why)| *entity == rule
+            && why.starts_with("ill-typed:")
+            && why.contains("too symmetric")),
+        "{error:?}"
+    );
+    let label: Vec<_> = branch
+        .claims()
+        .select(Selector::new().of("doc:1".parse()?))
+        .perform(&operator)
+        .await?
+        .collect()
+        .await;
+    assert_eq!(label.len(), 1, "the fact beside it reads as before");
     Ok(())
 }

@@ -81,7 +81,7 @@ impl Page {
     fn op(&mut self, op: &WireOp) -> Result<()> {
         match op {
             WireOp::Begin { .. } => *self = Page::default(),
-            WireOp::Create { id, node } => {
+            WireOp::Create { id, node, .. } => {
                 ensure!(
                     self.nodes.insert(*id, node.clone()).is_none(),
                     "node {id} made twice"
@@ -1080,8 +1080,8 @@ async fn it_runs_the_interaction_table_on_a_volatile_stack() -> Result<()> {
 /// select: what a `view/tui` would expand to, a concept whose value is
 /// the markup of its display under `:tui`.
 const SECOND_DISPLAY: &str = r#"
-(claim :tui/list :the demo.tui/list :as {:tui any})
-(assert (cfg:sidebar :tui/list {:tui [:list ... {?at [:line ?title]}]})
+(concept :tui/list :the demo.tui/list :as {:tui any})
+(rule (deduce (cfg:sidebar :tui/list {:tui [:list ... {?at [:line ?title]}]}))
   (cfg:sidebar :todo/item* ?todo)
   (?todo :todo/position ?at)
   (?todo :todo/visible-title {:layer ?layer :title ?title}))

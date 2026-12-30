@@ -24,24 +24,24 @@ use session::Notebook;
 
 /// A relation of each type word, `any` among them.
 const CLAIMS: &str = r#"
-(claim :a/any :the xyz.a/any :as any)
-(claim :a/n :the xyz.a/n :as natural)
-(claim :a/i :the xyz.a/i :as integer)
-(claim :a/f :the xyz.a/f :as float)
-(claim :a/t :the xyz.a/t :as text)
-(claim :a/b :the xyz.a/b :as boolean)
-(claim :a/e :the xyz.a/e :as entity)
-(claim :a/s :the xyz.a/s :as symbol)
-(claim :a/y :the xyz.a/y :as bytes)
-(claim :a/n8 :the xyz.a/n8 :as natural8)
-(claim :a/n64 :the xyz.a/n64 :as natural64)
-(claim :c/w :the xyz.c/w :as {:v any})
-(claim :a/i8 :the xyz.a/i8 :as integer8)
-(claim :a/f2 :the xyz.a/f2 :as float)
-(claim :a/n16 :the xyz.a/n16 :as natural16)
-(claim :a/rec :the xyz.a/rec :as {:k natural :w text})
-(claim :a/opt :the xyz.a/opt :as {:k natural :c (option natural)})
-(claim :a/k :the xyz.a/k :as keyword)"#;
+(concept :a/any :the xyz.a/any :as any)
+(concept :a/n :the xyz.a/n :as natural)
+(concept :a/i :the xyz.a/i :as integer)
+(concept :a/f :the xyz.a/f :as float)
+(concept :a/t :the xyz.a/t :as text)
+(concept :a/b :the xyz.a/b :as boolean)
+(concept :a/e :the xyz.a/e :as entity)
+(concept :a/s :the xyz.a/s :as symbol)
+(concept :a/y :the xyz.a/y :as bytes)
+(concept :a/n8 :the xyz.a/n8 :as natural8)
+(concept :a/n64 :the xyz.a/n64 :as natural64)
+(concept :c/w :the xyz.c/w :as {:v any})
+(concept :a/i8 :the xyz.a/i8 :as integer8)
+(concept :a/f2 :the xyz.a/f2 :as float)
+(concept :a/n16 :the xyz.a/n16 :as natural16)
+(concept :a/rec :the xyz.a/rec :as {:k natural :w text})
+(concept :a/opt :the xyz.a/opt :as {:k natural :c (option natural)})
+(concept :a/k :the xyz.a/k :as keyword)"#;
 
 /// The relations of [`CLAIMS`], each with what its type reads: a base
 /// type its own kind of value, a sized number every number, `any`
@@ -96,7 +96,7 @@ fn it_accepts_one_value_read_as_two_number_types() -> Result<()> {
         "(select (?p :a/n ?x) (?q :a/i ?x))",
         "(select (?p :a/i ?x) (?q :a/f ?x))",
         "(select (?p :a/n ?x) (?q :a/f ?x))",
-        "(assert (?p :c/w {:v ?x}) (?p :a/n ?x) (?q :a/i ?y) (?x = ?y))",
+        "(rule (deduce (?p :c/w {:v ?x})) (?p :a/n ?x) (?q :a/i ?y) (?x = ?y))",
         "(select (?p :a/n ?x :a/t ?y) (?q :a/i ?x))",
         "(select (?p :a/t ?y :a/n ?x) (?q :a/i ?z) (?x = ?z))",
         "(select (?p :a/opt {:k ?k :c (option ?c)}) (?q :a/i ?c))",
@@ -114,7 +114,8 @@ fn it_accepts_one_value_read_as_two_number_types() -> Result<()> {
 
 /// A value read three times is refused at the read that contradicts, and
 /// the refusal names a read it contradicts: a text read beside a
-/// `natural8` and a natural read contradicts both.
+/// `natural8` and a natural read contradicts both, and the one named does not
+/// go by what the subjects are called (#1585).
 #[dialog_common::test]
 fn it_names_the_read_a_third_read_contradicts() -> Result<()> {
     let refused = refusals("(select (?p :a/n8 ?x) (?q :a/n ?x) (?r :a/t ?x))")?;
@@ -122,7 +123,7 @@ fn it_names_the_read_a_third_read_contradicts() -> Result<()> {
         matches!(
             refused.as_slice(),
             [Error::Refused(why)]
-                if why.contains("(?r :a/t ?x) reads ?x as text, and (?p :a/n8 ?x) reads it as natural8")
+                if why.contains("(?r :a/t ?x) reads ?x as text, and (?q :a/n ?x) reads it as natural:")
                     && why.contains("no value is both")
         ),
         "{refused:?}"
@@ -320,8 +321,8 @@ async fn records() -> Result<Notebook> {
         .await?;
     assert!(said.iter().all(|said| said.refusal.is_none()), "{said:?}");
     for concept in [
-        "(claim :c/u :the demo.c/u :as {:v any}) (assert (?p :c/u {:v ?r}) (?p :a/any ?r))",
-        "(claim :c/d :the demo.c/d :as {:v float}) (assert (?p :c/d {:v ?r}) (?p :a/f2 ?r))",
+        "(concept :c/u :the demo.c/u :as {:v any}) (rule (deduce (?p :c/u {:v ?r})) (?p :a/any ?r))",
+        "(concept :c/d :the demo.c/d :as {:v float}) (rule (deduce (?p :c/d {:v ?r})) (?p :a/f2 ?r))",
     ] {
         let (_, said) = notebook.submit(concept).await?;
         assert!(said.iter().all(|said| said.refusal.is_none()), "{said:?}");
@@ -418,7 +419,7 @@ async fn it_reports_the_record_its_first_read_takes_apart_beside_other_premises(
 fn it_refuses_a_number_written_out_that_a_read_does_not_hold() -> Result<()> {
     for document in [
         "(deduce {:when #{(?p :a/any ?x) (?x = 1.5)} :assert #{(?p :a/i ?x)}})",
-        "(deduce {:when #{(?p :a/any ?x) (?x = 1.5) (unless (?p :a/i8 ?x))} :assert #{(?p :a/i ?x)}})",
+        "(deduce {:when #{(?p :a/any ?x) (?x = 1.5) (unless (?p :a/t _))} :assert #{(?p :a/i ?x)}})",
         "(deduce {:when #{(?p :a/i8 ?x) (?x = 1.5)} :assert #{(?p :a/i ?x)}})",
     ] {
         let refused = refusals(document)?;
@@ -430,6 +431,18 @@ fn it_refuses_a_number_written_out_that_a_read_does_not_hold() -> Result<()> {
             "{document}: {refused:?}"
         );
     }
+    // Where its `unless` cannot hold the number either, that is said first
+    // (#1849): what the rule concludes is asked once its premises stand.
+    let refused = refusals(
+        "(deduce {:when #{(?p :a/any ?x) (?x = 1.5) (unless (?p :a/i8 ?x))} :assert #{(?p :a/i ?x)}})",
+    )?;
+    assert!(
+        matches!(
+            refused.as_slice(),
+            [Error::Refused(why)] if why.contains("`1.5` is no integer8")
+        ),
+        "{refused:?}"
+    );
     for document in [
         "(deduce {:when #{(?p :a/t ?t) (?x = 1.5)} :assert #{(?p :a/n ?x)}})",
         "(deduce {:when #{(?p :a/t ?t) (?x = -1)} :assert #{(?p :a/n ?x)}})",

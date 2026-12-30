@@ -59,7 +59,8 @@ use crate::pattern::{Pattern, Shape};
 use crate::premise::Premise;
 use crate::proposition::Proposition;
 use crate::reduce::{Aggregator, ReduceSpec};
-use crate::rule::canonical::Label;
+use crate::rule::canonical::{Label, Trigger};
+use crate::rule::deductive::rename;
 use crate::rule::{DeductiveRule, InductiveRule, RuleKind};
 use crate::term::Term;
 use crate::types::{Any, Typed};
@@ -123,9 +124,18 @@ pub struct Write {
 pub struct Fold {
     /// The fold.
     pub apply: Aggregator,
-    /// The position each value is listed at, for a `list`.
+    /// The position each value is listed at, for a `list`, or what each
+    /// value is ranked by, for a `max` or a `min` that ranks by something
+    /// else than the value.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub by: Option<Term<Any>>,
+    /// What the value a `max` or a `min` picks has to be, where the
+    /// relation written holds less than any value: a pattern of blanks, each
+    /// of the type its place takes. The pick comes first, among all the
+    /// matches bind, and where what it picked does not fit nothing is
+    /// written.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fits: Option<Pattern>,
 }
 
 impl Fold {
@@ -134,6 +144,7 @@ impl Fold {
         Fold {
             apply: Aggregator::Count,
             by: None,
+            fits: None,
         }
     }
 
@@ -142,6 +153,7 @@ impl Fold {
         Fold {
             apply: Aggregator::Distinct,
             by: None,
+            fits: None,
         }
     }
 
@@ -151,7 +163,14 @@ impl Fold {
         Fold {
             apply: Aggregator::List,
             by: Some(by.into()),
+            fits: None,
         }
+    }
+
+    /// This fold, whose value has to be of `fits` ([`Self::fits`]).
+    pub fn fitting(mut self, fits: impl Into<Pattern>) -> Self {
+        self.fits = Some(fits.into());
+        self
     }
 }
 
@@ -286,10 +305,51 @@ impl Write {
             .expect("a compiled rule writes a term: its patterns are lowered")
     }
 
+    /// Whether the entity, the value and the key are variables, no two of
+    /// them one.
+    pub(crate) fn has_operands_of_its_own(&self) -> bool {
+        let value = self.is.as_term().and_then(Term::name);
+        let (Some(of), Some(value)) = (self.of.name(), value) else {
+            return false;
+        };
+        of != value
+            && self
+                .key
+                .as_ref()
+                .is_none_or(|key| key.name().is_some_and(|key| key != of && key != value))
+    }
+
     /// Whether the write retracts whatever its cell holds: a retraction
     /// whose value is a blank.
     pub fn retracts_cell(&self) -> bool {
         matches!(&self.is, Pattern::Term(term) if term.is_blank())
+    }
+
+    /// The value as an author reads it, its fold around it.
+    fn written(&self) -> String {
+        match &self.fold {
+            None => self.is.to_string(),
+            Some(Fold {
+                apply, by: None, ..
+            }) => format!("({apply} {})", self.is),
+            Some(Fold {
+                apply,
+                by: Some(by),
+                ..
+            }) => format!("({apply} {} :by {by})", self.is),
+        }
+    }
+
+    /// The fold as it is meant: `(max ?a :by ?a)` is `(max ?a)`.
+    fn effective(&self) -> Option<Fold> {
+        let mut fold = self.fold.clone()?;
+        if let Pattern::Term(of) = &self.is
+            && matches!(fold.apply, Aggregator::Max | Aggregator::Min)
+            && fold.by.as_ref().is_some_and(|by| same_term(by, of))
+        {
+            fold.by = None;
+        }
+        Some(fold)
     }
 
     /// Refuse a write whose terms no write can hold.
@@ -316,7 +376,24 @@ impl Write {
                 (Aggregator::Distinct, Some(_)) => {
                     return refuse("a set of distinct values orders by no position");
                 }
-                _ => return refuse("a write folds by `count`, `distinct` or `list`"),
+                (
+                    Aggregator::Max | Aggregator::Min,
+                    None | Some(Term::Variable { name: Some(_), .. }),
+                ) => {}
+                (Aggregator::Max | Aggregator::Min, Some(_)) => {
+                    return refuse("a `max` or a `min` ranks by a variable the body binds");
+                }
+                _ => {
+                    return refuse("a write folds by `count`, `distinct`, `list`, `max` or `min`");
+                }
+            }
+            if let Some(fits) = &fold.fits {
+                if !matches!(fold.apply, Aggregator::Max | Aggregator::Min) {
+                    return refuse("only a `max` or a `min` picks a value that has to fit");
+                }
+                if !fits.variables().is_empty() {
+                    return refuse("what its value has to be names no variable");
+                }
             }
             if !matches!(
                 &self.is,
@@ -537,6 +614,55 @@ impl Writes {
         self.iter().any(|(_, write)| write.fold.is_some())
     }
 
+    /// The writes of a head that folds, and its rule's premises, with each
+    /// entity and each value written out, `cfg:sidebar`, read through a
+    /// variable that an equality among the premises binds to it: a fold
+    /// groups by variables.
+    pub(crate) fn varied(mut self, mut premises: Vec<Premise>) -> (Self, Vec<Premise>) {
+        for write in &mut self.assert {
+            write.fold = write.effective();
+        }
+        let fixed = |write: &Write| {
+            matches!(write.of, Term::Constant(_))
+                || (write.fold.is_none() && matches!(write.is, Pattern::Term(Term::Constant(_))))
+        };
+        if !self.assert.iter().any(fixed) {
+            return (self, premises);
+        }
+        let mut taken = rename::variables(&premises);
+        taken.extend(self.variables());
+        let mut named = |constant: Value| {
+            let name = rename::fresh_name("fixed", &taken, &rename::Rename::new());
+            taken.insert(name.clone());
+            premises.push(Premise::from(Constraint::Equality(Equality::between(
+                Term::<Any>::var(name.clone()),
+                Pattern::Term(Term::Constant(constant)),
+            ))));
+            Term::<Any>::var(name)
+        };
+        // Every write about one entity goes on being about one.
+        let mut entities: Vec<(Value, Term<Any>)> = Vec::new();
+        for write in &mut self.assert {
+            if let Term::Constant(entity) = &write.of {
+                let known = entities.iter().find(|(known, _)| known == entity);
+                write.of = match known {
+                    Some((_, variable)) => variable.clone(),
+                    None => {
+                        let variable = named(entity.clone());
+                        entities.push((entity.clone(), variable.clone()));
+                        variable
+                    }
+                };
+            }
+            if write.fold.is_none()
+                && let Pattern::Term(Term::Constant(value)) = &write.is
+            {
+                write.is = Pattern::Term(named(value.clone()));
+            }
+        }
+        (self, premises)
+    }
+
     /// The writes as the rule runs them when one folds its value, and
     /// the folds: each folding write holds the field its fold defines
     /// ([`folded_field`]), and the fold is that field's, over the value
@@ -552,7 +678,14 @@ impl Writes {
                     let field = folded_field(at);
                     let input = write.is.as_term().cloned().unwrap_or_else(Term::blank);
                     let mut spec = ReduceSpec::new(fold.apply, input);
-                    spec.by = fold.by.clone();
+                    // A `max` or a `min` ranks by the value where it says
+                    // nothing else: any two values rank, so none a peer
+                    // wrote fails the read.
+                    spec.by = fold.by.clone().or_else(|| {
+                        matches!(fold.apply, Aggregator::Max | Aggregator::Min)
+                            .then(|| spec.of.clone())
+                    });
+                    spec.fits = fold.fits.clone();
                     reduce.push((field.clone(), spec));
                     let mut unfolded = write.clone();
                     unfolded.fold = None;
@@ -692,7 +825,7 @@ impl Writes {
     }
 
     /// Refuse two assertions of one cell of cardinality one holding
-    /// values that are not one term: one match would write two values
+    /// values that are not one term folded alike: one match would write two values
     /// where the cell holds one, and which stood would be decided by
     /// neither the author nor the data. The cell is one only where that
     /// is certain: one relation, one entity term, one key term and one
@@ -717,12 +850,14 @@ impl Writes {
                         (Some(layer), Some(other)) => same_term(layer, other),
                         _ => false,
                     };
-                if one_cell && !same_value(&other.is, &write.is) {
+                if one_cell
+                    && !(same_value(&other.is, &write.is) && other.effective() == write.effective())
+                {
                     return Err(TypeError::ConflictingWrites {
                         the: write.the().to_string(),
                         of: write.of.to_string(),
-                        is: write.is.to_string(),
-                        other: other.is.to_string(),
+                        is: write.written(),
+                        other: other.written(),
                     });
                 }
             }
@@ -1119,7 +1254,7 @@ struct InduceOut<'a, P: Serialize> {
     #[serde(skip_serializing_if = "<[String]>::is_empty")]
     needs: &'a [String],
     #[serde(skip_serializing_if = "Option::is_none")]
-    trigger: Option<&'a str>,
+    trigger: Option<&'a Trigger>,
 }
 
 #[derive(Serialize)]
@@ -1271,7 +1406,7 @@ struct InduceIn {
     #[serde(default, rename = "name")]
     _name: Option<String>,
     #[serde(default)]
-    trigger: Option<String>,
+    trigger: Option<Trigger>,
 }
 
 #[derive(Deserialize)]
@@ -1324,7 +1459,7 @@ impl Serialize for InduceDescriptor {
             when: &self.induce.when,
             unless: &self.induce.unless,
             needs: &self.induce.needs,
-            trigger: self.induce.label.trigger.as_deref(),
+            trigger: self.induce.label.trigger.as_ref(),
         }
         .serialize(serializer)
     }
@@ -1403,7 +1538,7 @@ impl Serialize for Borrowed<'_> {
                 when,
                 unless,
                 needs,
-                trigger: label.trigger.as_deref(),
+                trigger: label.trigger.as_ref(),
             }
             .serialize(serializer),
         }
@@ -1447,7 +1582,7 @@ impl<'a> Borrowed<'a> {
 }
 
 /// The premises of a stored body: `when` asserted, `unless` negated.
-fn premises(when: Vec<Proposition>, unless: Vec<Proposition>) -> Vec<Premise> {
+pub(crate) fn premises(when: Vec<Proposition>, unless: Vec<Proposition>) -> Vec<Premise> {
     when.into_iter()
         .map(Proposition::conformed)
         .map(Premise::Assert)

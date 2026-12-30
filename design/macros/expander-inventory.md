@@ -144,7 +144,7 @@ A fault in the driver:
 
 1. **An error at the form itself names it by the driver's own entity.** A
    rule that concludes `{:at ?f :reason "has no head: …"}`, `?f` the form,
-   is refused with `(effect): form:0: has no head: …`. `form:0` is what the
+   is refused with `(rule): form:0: has no head: …`. `form:0` is what the
    driver calls the form in that round.
 
 Not built:

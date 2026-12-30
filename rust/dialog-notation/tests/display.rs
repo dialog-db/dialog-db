@@ -19,20 +19,20 @@ use session::Notebook;
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 const TODOS: &str = r#"
-    (claim :list/name :the xyz.list/name :as text)
-    (claim :todo/list :the xyz.todo/list :as entity)
-    (claim :todo/title :the xyz.todo/title :as text)"#;
+    (concept :list/name :the xyz.list/name :as text)
+    (concept :todo/list :the xyz.todo/list :as entity)
+    (concept :todo/title :the xyz.todo/title :as text)"#;
 
 /// The list, its name and a row of each of its to-dos, written in
 /// `element`: `li` for the page, `line` for a terminal.
 fn list(element: &str) -> String {
     format!(
         r#"
-    (claim :todo/list-page :the app.todo/list-page :as {{:html any}})
+    (concept :todo/list-page :the app.todo/list-page :as {{:html any}})
     (view/html (?l :todo/list-page ?page)
       (?l :list/name ?name)
       (?t :todo/list ?l :todo/title ?title)
-      (?page = [:ol {{:title ?name}} ... #{{[:{element} ?title]}}]))"#
+      (?page = [:ol {{:title ?name}} ... (distinct [:{element} ?title])]))"#
     )
 }
 

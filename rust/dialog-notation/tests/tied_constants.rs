@@ -15,15 +15,15 @@ use dialog_notation::{Analyzer, Step};
 mod session;
 use session::Notebook;
 
-const CLAIMS: &str = "(claim :c/go :the xyz.c/go :as any)
-    (claim :k/v :the xyz.k/v :as {:v any})
-    (claim :c/v :the xyz.c/v :as any)
-    (claim :c/w :the xyz.c/w :as any)
-    (claim :c/r* :the xyz.c/r :as {:m any})
-    (claim :out/rule* :the xyz.out/rule :as any)
-    (claim :out/effect* :the xyz.out/effect :as any)
-    (claim :out/head* :the xyz.out/head :as any)
-    (claim :out/induce* :the xyz.out/induce :as any)";
+const CLAIMS: &str = "(concept :c/go :the xyz.c/go :as any)
+    (concept :k/v :the xyz.k/v :as {:v any})
+    (concept :c/v :the xyz.c/v :as any)
+    (concept :c/w :the xyz.c/w :as any)
+    (concept :c/r :the xyz.c/r :as {:m any})
+    (concept :out/rule :the xyz.out/rule :as any)
+    (concept :out/effect :the xyz.out/effect :as any)
+    (concept :out/head :the xyz.out/head :as any)
+    (concept :out/induce :the xyz.out/induce :as any)";
 
 /// A value, and the kind its type is elected in.
 const VALUES: [(&str, &str); 8] = [
@@ -68,17 +68,17 @@ async fn it_elects_among_the_values_of_the_constants_kind_in_every_form() -> Res
                         .submit(&format!("(assert (t:1 :c/v {second}))"))
                         .await?;
                     for line in [
-                        format!("(assert (?t :out/rule* ?v) (?t :c/v ?v) {tie})"),
-                        format!("(assert (?t :k/v {{:v ?v}}) (?t :c/v ?v) {tie})"),
+                        format!("(rule (deduce (?t :out/rule* ?v)) (?t :c/v ?v) {tie})"),
+                        format!("(rule (deduce (?t :k/v {{:v ?v}})) (?t :c/v ?v) {tie})"),
                         format!(
-                            "(effect (?t :c/go ?g) @name :app/e (?t :c/v ?v) {tie}
+                            "(rule (?t :c/go! ?g) @name :app/e (?t :c/v ?v) {tie}
                                (assert (?t :out/effect* ?v)))"
                         ),
                         format!(
                             "(induce {{:when #{{(?t :c/go ?g) (?t :c/v ?v) {tie}}}
                                        :assert #{{(?t :out/induce* ?v)}}}})"
                         ),
-                        "(assert (t:1 :c/go 1))".to_string(),
+                        "(assert (t:1 :c/go 1)) (assert (t:1 :c/go! 1))".to_string(),
                     ] {
                         notebook.submit(&line).await?;
                     }
@@ -125,7 +125,7 @@ async fn it_fires_an_effect_on_the_value_its_kind_elects() -> Result<()> {
                 let mut notebook = Notebook::open().await?;
                 notebook.submit(CLAIMS).await?;
                 for line in [
-                    format!("(effect {head} @name :app/e {tie} (assert (?t :out/head* true)))"),
+                    format!("(rule {head} @name :app/e {tie} (assert (?t :out/head* true)))"),
                     format!("(assert (t:1 :c/v {constant})) (assert (t:1 :c/v {beside}))"),
                 ] {
                     notebook.submit(&line).await?;
@@ -150,12 +150,12 @@ async fn it_fires_an_effect_on_the_value_its_kind_elects() -> Result<()> {
 /// entities `:c/go` names.
 fn rules(body: &str) -> [String; 4] {
     [
-        format!("(assert (?t :out/rule* true) (?t :c/go ?g) {body})"),
+        format!("(rule (deduce (?t :out/rule* true)) (?t :c/go ?g) {body})"),
         format!(
-            "(claim :k/held :the xyz.k/held :as {{:g any}})
-             (assert (?t :k/held {{:g ?g}}) (?t :c/go ?g) {body})"
+            "(concept :k/held :the xyz.k/held :as {{:g any}})
+             (rule (deduce (?t :k/held {{:g ?g}})) (?t :c/go ?g) {body})"
         ),
-        format!("(effect (?t :c/go ?g) @name :app/e {body} (assert (?t :out/effect* true)))"),
+        format!("(rule (?t :c/go! ?g) @name :app/e {body} (assert (?t :out/effect* true)))"),
         format!("(induce {{:when #{{(?t :c/go ?g) {body}}} :assert #{{(?t :out/induce* true)}}}})"),
     ]
 }
@@ -183,7 +183,9 @@ async fn forms(facts: &[String], body: &str) -> Result<[bool; 5]> {
     for fact in facts {
         notebook.submit(fact).await?;
     }
-    notebook.submit("(assert (t:1 :c/go 1))").await?;
+    notebook
+        .submit("(assert (t:1 :c/go 1)) (assert (t:1 :c/go! 1))")
+        .await?;
     let mut held = [false; 5];
     for (form, select) in held.iter_mut().zip(selects(body)) {
         *form = holds(&mut notebook, &select).await?;
@@ -283,6 +285,7 @@ async fn it_reads_a_tied_constant_within_unless_of_many_rows() -> Result<()> {
                 (":c/v", constant, MANY),
                 (":c/v", second, MANY),
                 (":c/go", "1", MANY * 2),
+                (":c/go!", "1", MANY * 2),
             ] {
                 let facts: Vec<String> = (0..held)
                     .map(|at| format!("(assert (t:{at} {relation} {value}))"))
@@ -348,15 +351,15 @@ async fn it_elects_by_a_tied_constant_in_a_layer() -> Result<()> {
 }
 
 /// A number tied beside a read of another number type is compared by its
-/// value within `unless`, and through no type's lens: `1.5` is no integer, so
-/// the read of `1` under `unless` never matches it.
+/// value within `unless`, and through no type's lens. `1.5` is no integer, so
+/// a read of an integer under `unless` never matches it, and is refused.
 #[dialog_common::test]
 async fn it_reads_a_tied_number_through_no_lens_within_unless() -> Result<()> {
     for (stored, constant, expected) in [("1", "1", false), ("1", "2", true), ("2", "1", true)] {
         let mut notebook = Notebook::open().await?;
         notebook.submit(CLAIMS).await?;
         notebook
-            .submit("(claim :c/i :the xyz.c/i :as integer)")
+            .submit("(concept :c/i :the xyz.c/i :as integer)")
             .await?;
         notebook
             .submit(&format!(
@@ -365,7 +368,7 @@ async fn it_reads_a_tied_number_through_no_lens_within_unless() -> Result<()> {
             .await?;
         let body = format!("(?t :c/w ?v) (?v = {constant}) (unless (?t :c/i ?v))");
         notebook
-            .submit(&format!("(assert (?t :out/rule* true) {body})"))
+            .submit(&format!("(rule (deduce (?t :out/rule* true)) {body})"))
             .await?;
         for text in [
             "(select (?t :out/rule* ?v))".to_string(),
@@ -382,11 +385,19 @@ async fn it_reads_a_tied_number_through_no_lens_within_unless() -> Result<()> {
     notebook.submit(CLAIMS).await?;
     notebook
         .submit(
-            "(claim :c/i :the xyz.c/i :as integer) (assert (t:1 :c/i 1)) (assert (t:1 :c/w 1.5))",
+            "(concept :c/i :the xyz.c/i :as integer) (assert (t:1 :c/i 1)) (assert (t:1 :c/w 1.5))",
         )
         .await?;
     let body = "(?t :c/w ?v) (?v = 1.5) (unless (?t :c/i ?v))";
-    assert!(holds(&mut notebook, &format!("(select {body})")).await?);
+    let refused = notebook.submit(&format!("(select {body})")).await;
+    assert!(
+        matches!(
+            refused.as_ref().map_err(|error| error.downcast_ref()),
+            Err(Some(dialog_notation::Error::Refused(why)))
+                if why.contains("`1.5` is no integer")
+        ),
+        "{refused:?}"
+    );
     Ok(())
 }
 
@@ -427,7 +438,7 @@ async fn it_finds_a_number_by_a_tie_as_its_claim_reads_it() -> Result<()> {
     for (kind, stored, asked, tied, written) in cases {
         let mut notebook = Notebook::open().await?;
         notebook
-            .submit("(claim :other/score :the demo.p/score :as any)")
+            .submit("(concept :other/score :the demo.p/score :as any)")
             .await?;
         for value in &stored {
             notebook
@@ -435,17 +446,17 @@ async fn it_finds_a_number_by_a_tie_as_its_claim_reads_it() -> Result<()> {
                 .await?;
         }
         for line in [
-            format!("(claim :p/score :the demo.p/score :as {kind})"),
-            "(claim :p/tied* :the demo.p/tied :as boolean)".to_string(),
-            "(claim :p/lifted :the demo.p/lifted :as {:n any})".to_string(),
+            format!("(concept :p/score :the demo.p/score :as {kind})"),
+            "(concept :p/tied :the demo.p/tied :as boolean)".to_string(),
+            "(concept :p/lifted :the demo.p/lifted :as {:n any})".to_string(),
             format!(
                 "(deduce {{:when #{{(?p :p/score ?n) (?n = {asked})}}
                            :assert #{{(?p :p/tied* true)}}}})"
             ),
-            format!("(assert (?p :p/lifted {{:n ?n}}) (?p :p/score ?n) (?n = {asked}))"),
+            format!("(rule (deduce (?p :p/lifted {{:n ?n}})) (?p :p/score ?n) (?n = {asked}))"),
             format!(
-                "(claim :p/written :the demo.p/written :as {{:is boolean}})
-                     (assert (?p :p/written {{:is true}}) (?p :p/score {asked}))"
+                "(concept :p/written :the demo.p/written :as {{:is boolean}})
+                     (rule (deduce (?p :p/written {{:is true}})) (?p :p/score {asked}))"
             ),
         ] {
             notebook.submit(&line).await?;
@@ -501,7 +512,7 @@ async fn it_finds_a_number_by_a_tie_as_its_claim_reads_it() -> Result<()> {
 fn it_names_a_rule_with_a_written_number_alike_under_two_types() -> Result<()> {
     let named = |kind: &str, rule: &str| -> Result<Vec<String>> {
         let text = format!(
-            "(claim :p/score :the demo.p/score :as {kind}) (claim :p/found* :the demo.p/found :as boolean)
+            "(concept :p/score :the demo.p/score :as {kind}) (concept :p/found :the demo.p/found :as boolean)
              {rule}"
         );
         let checked = check(&Analyzer::new()?, &text);
@@ -518,13 +529,13 @@ fn it_names_a_rule_with_a_written_number_alike_under_two_types() -> Result<()> {
     };
     for (rule, alike) in [
         (
-            "(claim :p/four :the demo.p/four :as {:is boolean})
-          (assert (?p :p/four {:is true}) (?p :p/score 4))",
+            "(concept :p/four :the demo.p/four :as {:is boolean})
+          (rule (deduce (?p :p/four {:is true})) (?p :p/score 4))",
             true,
         ),
         (
-            "(claim :p/four :the demo.p/four :as {:is boolean})
-             (assert (?p :p/four {:is true}) (?p :p/score ?n) (?n = 4))",
+            "(concept :p/four :the demo.p/four :as {:is boolean})
+             (rule (deduce (?p :p/four {:is true})) (?p :p/score ?n) (?n = 4))",
             true,
         ),
         (
@@ -567,16 +578,16 @@ async fn pull(into: &mut Notebook, from: &Notebook) -> Result<()> {
 /// integer reads as 4 (`guide/src/facts.md`), and a 5 replaces it (#1510).
 #[dialog_common::test]
 async fn it_runs_a_stored_rule_over_a_number_without_the_claim_it_was_written_by() -> Result<()> {
-    const THEIRS: &str = "(claim :other/score :the demo.p/score :as any)
-        (claim :p/found* :the demo.p/found :as boolean)
-        (claim :p/touch :the demo.p/touch :as {:item entity})";
-    const OURS: &str = "(claim :p/score :the demo.p/score :as integer)";
+    const THEIRS: &str = "(concept :other/score :the demo.p/score :as any)
+        (concept :p/found :the demo.p/found :as boolean)
+        (concept :p/touch :the demo.p/touch :as {:item entity})";
+    const OURS: &str = "(concept :p/score :the demo.p/score :as integer)";
     const FOUND: &str = "(select (?p :p/found* ?is))";
     const STORED: &str = "(select (?p :other/score ?n))";
     let found = vec!["(p:1 :p/found* true)"];
     let touch = |premises: &str, value: &str| {
         format!(
-            "(effect (_ :p/touch! {{:item ?p}}) @name :demo.p/touched {premises}
+            "(rule (_ :p/touch! {{:item ?p}}) @name :demo.p/touched {premises}
                (assert (?p :p/score {value})))"
         )
     };

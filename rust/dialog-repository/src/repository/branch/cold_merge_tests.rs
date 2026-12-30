@@ -19,7 +19,7 @@ use futures_util::TryStreamExt as _;
 
 #[cfg(not(target_arch = "wasm32"))]
 use crate::helpers::filesystem_session_with_peer;
-use crate::helpers::{Counting, connect};
+use crate::helpers::{Counting, Order, connect};
 use crate::{Download, RepositoryExt as _, SiteAddress};
 
 #[cfg(target_arch = "wasm32")]
@@ -55,7 +55,7 @@ impl Write {
     /// to the heads' records, and the pieces beside them that a run of
     /// facts too long for one node is cut into. The trips go by the depth
     /// of the tree and not by how many paths there are.
-    fn allows(self) -> (usize, u64) {
+    fn allows(self) -> (usize, usize) {
         match self {
             Self::New | Self::Overwritten | Self::Deleted => (12, 3),
             Self::Scattered => (40, 5),
@@ -110,7 +110,7 @@ async fn merge_over<S: PeerSpace>(
     size: usize,
     write: Write,
     (session, peer): (Peer<S, Session>, Peer<S>),
-) -> Result<(usize, u64)> {
+) -> Result<(usize, usize)> {
     let seed = Seed::new(1313);
     let _entropy: entropy::Seeded = seed.entropy();
     let (operator, profile) = seed.session_with_peer().await;
@@ -168,7 +168,7 @@ async fn merge_over<S: PeerSpace>(
     let branch = replica.branch("main").open().perform(&session).await?;
     let tracked = origin.branch("main").open().perform(&session).await?;
     branch.set_upstream(tracked).perform(&session).await?;
-    let env = Counting::new(session).in_rounds();
+    let env = Counting::new(session);
     branch
         .pull(Download::MinimalRanges)
         .perform(&env)
@@ -192,12 +192,10 @@ async fn merge_over<S: PeerSpace>(
     upstream.push().perform(&operator).await?.context("push")?;
 
     env.reset();
-    let merged = branch
-        .pull(Download::MinimalRanges)
-        .perform(&env)
-        .await?
-        .context("the pull merges")?;
-    let took = (env.fetched().len(), env.round_trips());
+    let pull = branch.pull(Download::MinimalRanges).perform(&env);
+    let (merged, trips) = env.rounds(Order::Together, pull).await;
+    let merged = merged?.context("the pull merges")?;
+    let took = (env.fetched().len(), trips.len());
 
     assert_ne!(
         Some(merged),

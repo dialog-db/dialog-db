@@ -245,7 +245,7 @@ impl Core {
             core.assert.push(Member::at(tree.clone(), Path::new()));
             return Ok(Some(core));
         }
-        match tree.word().and_then(Kind::of) {
+        match tree.applies().and_then(Kind::of) {
             Some(kind) if kind.once() => Core::write(kind, tree),
             Some(kind) => Core::rule(kind, tree),
             None => Ok(None),
@@ -254,7 +254,7 @@ impl Core {
 
     /// The write made once `tree`, applying the word of `kind`, is: its
     /// fact, then its attributes, each a keyword and its value. `None`
-    /// where it writes no fact, as `(retract rule:…)`.
+    /// where it writes no fact, as `(retract list:home)`.
     fn write(kind: Kind, tree: &Syntax) -> Result<Option<Core>, Refusal> {
         let named = tree
             .operand()
@@ -343,7 +343,7 @@ impl Core {
                 )),
             )
         };
-        // `(assert (item/fresh ?i …) …)` is no core form: a document may
+        // `(rule (deduce (item/fresh ?i …)) …)` is no core form: a document may
         // define a word of that name by rules about syntax.
         let Some(operand) = tree.operand() else {
             return Ok(None);
@@ -487,14 +487,33 @@ fn is_command(tree: &Syntax) -> bool {
             if relation.as_label().is_some_and(|name| name.ends_with('!')))
 }
 
+/// Whether a variable or `_` stands anywhere in `tree`.
+fn open(tree: &Syntax) -> bool {
+    match tree {
+        Syntax::Variable(_) | Syntax::Blank => true,
+        Syntax::Constant(_) | Syntax::Reference(_) => false,
+        // What a quote holds is a value: a `?x` in it is a symbol.
+        Syntax::Application(..) if tree.applies() == Some(crate::primitive::QUOTE) => false,
+        Syntax::Application(operator, operand) => {
+            open(operator) || operand.items.iter().chain(operand.terms.values()).any(open)
+        }
+        Syntax::Map(entries) => entries.iter().any(|(key, value)| open(key) || open(value)),
+        Syntax::Tuple(items) => items.iter().any(open),
+        Syntax::Said(form, said) => {
+            open(form) || said.iter().flat_map(|said| &said.values).any(open)
+        }
+    }
+}
+
 /// The refusal of `form` where it stands as a form of its own, at the top
 /// level or as what a rule about syntax gives, and is not written so:
 ///
 /// - `(assert* […])` and `(retract* […])`, [`Error::Retired`];
+/// - an `assert` with premises, [`Error::Retired`]: it stores its fact, and
+///   what concludes one while they hold is a `(rule (deduce HEAD) premise…)`;
 /// - a `retract` with premises, [`Error::PremisedWrite`]: a rule takes
 ///   back nothing, and what retracts when a fact comes to hold is an
-///   effect. An `assert` with premises is a rule, which concludes its head
-///   while they hold ([`WHILE`](crate::syntax::WHILE));
+///   effect;
 /// - a `deduce` with its head first, and a `deduce*`, [`Error::Retired`];
 /// - a fact on its own that is no command, [`Error::Bare`].
 ///
@@ -504,9 +523,9 @@ pub(crate) fn unwritten(form: &Syntax) -> Option<Error> {
     let bare = is_fact(form)
         || members(form).is_some_and(|facts| !facts.is_empty() && facts.into_iter().all(is_fact));
     if bare {
-        return (!is_command(form)).then(|| Error::Bare(form.to_string()));
+        return (!is_command(form)).then(|| Error::Bare(form.to_string(), open(form)));
     }
-    let word = form.word()?;
+    let word = form.applies()?;
     match word {
         "assert" | "retract" | "assert*" | "retract*" => {
             let operand = form.operand()?;
@@ -515,6 +534,9 @@ pub(crate) fn unwritten(form: &Syntax) -> Option<Error> {
             if word.starts_with("retract") && (operand.premised() || operand.items.iter().any(when))
             {
                 return Some(Error::PremisedWrite(format!("({word} {head} …)")));
+            }
+            if word == "assert" && operand.premised() {
+                return Some(crate::rule::premised(operand));
             }
             let one = word.strip_suffix('*')?;
             Some(Error::Retired(

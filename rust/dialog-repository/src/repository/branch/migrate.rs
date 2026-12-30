@@ -41,7 +41,7 @@ use futures_util::stream;
 
 use crate::repository::archive::persist;
 use crate::repository::archive::{TreeEnv, erased};
-use crate::{Branch, CommitError, Index, RemoteSite, Revision, RulesUpgraded};
+use crate::{Branch, CommitError, Index, REGISTRY, RemoteSite, Revision, RulesUpgraded};
 
 /// What [`Branch::migrate`] did.
 #[derive(Debug, Clone, Default)]
@@ -207,15 +207,18 @@ impl RekeyStorage<'_> {
         let mut delta = ArchiveDelta::zero();
         let rewritten = rekey_tree(&tree, &store, &mut delta, target).await?;
         persist(&subject, &mut delta, env).await?;
+        let commit = branch
+            .commit(stream::empty())
+            .rebuilding(rewritten)
+            .allow_empty();
+        // The release before lays a tree out this way too, and reads its
+        // registry on (see `registry::apply`).
+        let commit = match branch.name() == REGISTRY {
+            true => commit.keeping_level(),
+            false => commit,
+        };
         // Boxed: the commit is a large future, and this one runs once.
-        let revision = Box::pin(
-            branch
-                .commit(stream::empty())
-                .rebuilding(rewritten)
-                .allow_empty()
-                .perform(env),
-        )
-        .await?;
+        let revision = Box::pin(commit.perform(env)).await?;
         Ok(Some(revision))
     }
 }

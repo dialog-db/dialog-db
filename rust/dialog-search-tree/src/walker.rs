@@ -1,11 +1,13 @@
 use crate::nodes::{Preload, Read};
 use dialog_capability::Provider;
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     future::Future,
     marker::PhantomData,
     ops::{Bound, RangeBounds},
-    task::Poll,
+    pin::Pin,
+    sync::atomic::{AtomicBool, Ordering},
+    task::{Context, Poll},
 };
 
 use async_stream::try_stream;
@@ -24,8 +26,8 @@ use rkyv::{
 use std::sync::Arc;
 
 use crate::{
-    DecodedKeys, DialogSearchTreeError, Entry, Key, Link, NodeBody, NoveltyOp, PersistentNode,
-    Reading, Value, into_owned,
+    DecodedKeys, DialogSearchTreeError, Entry, IndexView, Key, Link, NodeBody, NoveltyOp,
+    PersistentNode, Reading, Relevance, Value, into_owned,
 };
 
 /// How [`TreeWalker::stream`] materializes the keys of the entries it yields.
@@ -412,7 +414,7 @@ where
         // second `try_stream!` layer measurably bloats every future that
         // embeds a walk (clippy's `large_futures` catches it downstream).
         futures_util::TryStreamExt::map_ok(
-            self.stream_scan::<R, Env, TypedKey<Key>>(range, env, reading),
+            self.stream_scan::<R, Env, TypedKey<Key>, ()>(range, env, reading, ()),
             |entry| Entry::new(entry.key.0, entry.value),
         )
     }
@@ -421,20 +423,23 @@ where
     /// [`KeyHandle`] instead of the typed [`Key`]: a warm leaf's entries
     /// borrow the memoized decoded-keys arena with NO per-entry copy, and
     /// only novelty ops and cold streaming decodes copy. For consumers that
-    /// work on the raw key bytes.
-    pub fn stream_handles<R, Env>(
+    /// work on the raw key bytes. It passes over the subtrees that hold no
+    /// key `sought` is after ([`Relevance`]), without reading them.
+    pub fn stream_handles<R, Env, Sought>(
         self,
         range: R,
         env: &Env,
         reading: Reading,
+        sought: Sought,
     ) -> impl Stream<Item = Result<Entry<KeyHandle, Value>, DialogSearchTreeError>> + ConditionalSend
     where
         R: RangeBounds<Key> + ConditionalSend,
         Env: Provider<Read<PersistentNode<Key, Value>>>
             + Provider<Preload<PersistentNode<Key, Value>>>
             + ConditionalSync,
+        Sought: Relevance,
     {
-        self.stream_scan::<R, Env, KeyHandle>(range, env, reading)
+        self.stream_scan::<R, Env, KeyHandle, Sought>(range, env, reading, sought)
     }
 
     /// [`stream`](Self::stream) in reverse: the entries within `range`, the
@@ -453,26 +458,28 @@ where
             + ConditionalSync,
     {
         futures_util::TryStreamExt::map_ok(
-            self.stream_scan_reverse::<R, Env, TypedKey<Key>>(range, env, reading),
+            self.stream_scan_reverse::<R, Env, TypedKey<Key>, ()>(range, env, reading, ()),
             |entry| Entry::new(entry.key.0, entry.value),
         )
     }
 
     /// [`stream_reverse`](Self::stream_reverse), yielding each entry's key
     /// as a [`KeyHandle`], as [`stream_handles`](Self::stream_handles) does.
-    pub fn stream_handles_reverse<R, Env>(
+    pub fn stream_handles_reverse<R, Env, Sought>(
         self,
         range: R,
         env: &Env,
         reading: Reading,
+        sought: Sought,
     ) -> impl Stream<Item = Result<Entry<KeyHandle, Value>, DialogSearchTreeError>> + ConditionalSend
     where
         R: RangeBounds<Key> + ConditionalSend,
         Env: Provider<Read<PersistentNode<Key, Value>>>
             + Provider<Preload<PersistentNode<Key, Value>>>
             + ConditionalSync,
+        Sought: Relevance,
     {
-        self.stream_scan_reverse::<R, Env, KeyHandle>(range, env, reading)
+        self.stream_scan_reverse::<R, Env, KeyHandle, Sought>(range, env, reading, sought)
     }
 
     /// The walk of [`stream_reverse`](Self::stream_reverse) and
@@ -491,11 +498,12 @@ where
     /// held. It warms no sibling ahead: a reader of the greatest keys stops
     /// after a few of them, so a read-ahead would fetch leaves that no one
     /// reads.
-    fn stream_scan_reverse<R, Env, Out>(
+    fn stream_scan_reverse<R, Env, Out, Sought>(
         self,
         range: R,
         env: &Env,
         reading: Reading,
+        sought: Sought,
     ) -> impl Stream<Item = Result<Entry<Out, Value>, DialogSearchTreeError>> + ConditionalSend
     where
         R: RangeBounds<Key> + ConditionalSend,
@@ -503,7 +511,11 @@ where
             + Provider<Preload<PersistentNode<Key, Value>>>
             + ConditionalSync,
         Out: ScanKey + 'static,
+        Sought: Relevance,
     {
+        // Boxed before the walk is made, so that a walk after every key in its
+        // range, as most are, is larger by one empty pointer only.
+        let sought = sought.selects().then(|| Box::new(sought));
         try_stream! {
             let Some(root) = self.root.clone() else {
                 return;
@@ -551,13 +563,23 @@ where
 
             'walk: while let Some((node, maybe_index)) = path.pop() {
                 if let NodeBody::Index(index) = node.body() {
-                    let child_index = match maybe_index {
+                    let mut child_index = match maybe_index {
                         // The first child is done: the parent steps left.
                         Some(0) => continue,
                         Some(at) => at - 1,
                         None if index.is_empty() => continue,
                         None => index.len() - 1,
                     };
+                    if let Some(sought) = &sought {
+                        let mut held = may_hold(&**sought, &path, index, child_index)?;
+                        while !held && child_index > 0 {
+                            child_index -= 1;
+                            held = may_hold(&**sought, &path, index, child_index)?;
+                        }
+                        if !held {
+                            continue;
+                        }
+                    }
                     let hash = index.hash_at(child_index)?;
                     let next_node = reading.node(env, hash).await?;
                     path.push((node, Some(child_index)));
@@ -648,11 +670,12 @@ where
     /// The walk shared by [`stream`](Self::stream) and
     /// [`stream_handles`](Self::stream_handles); `Out` decides how yielded
     /// keys materialize (see [`ScanKey`]).
-    fn stream_scan<R, Env, Out>(
+    fn stream_scan<R, Env, Out, Sought>(
         self,
         range: R,
         env: &Env,
         reading: Reading,
+        sought: Sought,
     ) -> impl Stream<Item = Result<Entry<Out, Value>, DialogSearchTreeError>> + ConditionalSend
     where
         R: RangeBounds<Key> + ConditionalSend,
@@ -660,7 +683,12 @@ where
             + Provider<Preload<PersistentNode<Key, Value>>>
             + ConditionalSync,
         Out: ScanKey + 'static,
+        Sought: Relevance,
     {
+        // Decided once for the walk, and boxed before it is made: most are
+        // after every key in their range, and carry one empty pointer and ask
+        // nothing.
+        let mut passing = sought.selects().then(|| Box::new(PassedOver::new(sought)));
         try_stream! {
             // Get the start key. Included/Excluded ranges are identical here,
             // the check if key is in range is below, and this will at most read
@@ -672,13 +700,18 @@ where
                 Bound::Excluded(start) => start.clone(),
                 Bound::Unbounded => <Key as self::Key>::min(),
             };
-            let Some(search_result) = self
-                .search(&start_key, env, &reading, SearchOptions::default())
+            let end_bytes = match range.end_bound() {
+                Bound::Included(bound) => Bound::Included(bound.as_ref()),
+                Bound::Excluded(bound) => Bound::Excluded(bound.as_ref()),
+                Bound::Unbounded => Bound::Unbounded,
+            };
+            let Some((mut search_path, mut beside)) = self
+                .enter(&start_key, end_bytes, env, &reading, passing.as_deref_mut())
                 .await?
             else {
                 return;
             };
-            let mut search_path = search_result.into_indexed();
+            let mut held: NamedNodes<Key, Value> = Vec::new();
             let mut entered_range = false;
             let mut warming = FuturesUnordered::new();
             let mut queued = HashSet::new();
@@ -690,18 +723,30 @@ where
                     let NodeBody::Index(index) = body else {
                         unreachable!("checked above")
                     };
-                    let child_index = if let Some(index) = maybe_index {
+                    let mut child_index = if let Some(index) = maybe_index {
                         index + 1
                     } else {
                         0
                     };
 
                     if child_index < index.len() {
-                        let visitable = index.children_within(match range.end_bound() {
-                            Bound::Included(bound) => Bound::Included(bound.as_ref()),
-                            Bound::Excluded(bound) => Bound::Excluded(bound.as_ref()),
-                            Bound::Unbounded => Bound::Unbounded,
-                        })?;
+                        let visitable = index.children_within(end_bytes)?;
+                        // A child that holds nothing sought is passed over,
+                        // and warmed neither.
+                        if let Some(passing) = &mut passing {
+                            for at in child_index..visitable {
+                                passing.judge(&search_path, index, at)?;
+                            }
+                            while child_index < visitable
+                                && passing.passes(index.hash_at(child_index)?)
+                            {
+                                child_index += 1;
+                            }
+                            // The range may go on in the next subtree.
+                            if child_index == index.len() {
+                                continue;
+                            }
+                        }
                         // A sibling the walk moves on to begins at its
                         // separator, and past the range's end so do every
                         // later sibling and every later subtree of the
@@ -738,6 +783,9 @@ where
                         // the walk reads each sibling as it reaches it.
                         for sibling in (child_index + 1)..visitable {
                             let hash = index.hash_at(sibling)?.clone();
+                            if passing.as_ref().is_some_and(|it| it.passes(&hash)) {
+                                continue;
+                            }
                             if queued.insert(hash.clone()) {
                                 warming.push(reading.warm(env, hash));
                             }
@@ -753,9 +801,20 @@ where
                         if queued.contains(hash) {
                             until_warmed(hash, &mut warming, &mut queued).await;
                         }
-                        let next_node =
-                            while_warming(reading.node(env, hash), &mut warming, &mut queued)
-                                .await?;
+                        // The way to this child may have been read, or be on its
+                        // way, since the scan began.
+                        if beside.as_ref().is_some_and(|it| it.name == *hash)
+                            && let Some(way) = beside.take()
+                        {
+                            held = while_warming(way.nodes(), &mut warming, &mut queued).await;
+                        }
+                        let next_node = match held.iter().position(|(name, _)| name == hash) {
+                            Some(at) => held.swap_remove(at).1,
+                            None => {
+                                while_warming(reading.node(env, hash), &mut warming, &mut queued)
+                                    .await?
+                            }
+                        };
                         search_path.push((node, Some(child_index)));
                         search_path.push((next_node, None));
                     } else {
@@ -774,11 +833,6 @@ where
                 // since an out-of-range op can never yield (`Key`'s order
                 // agrees with its bytes, so bounds compare through `as_ref`).
                 let start_bytes = match range.start_bound() {
-                    Bound::Included(bound) => Bound::Included(bound.as_ref()),
-                    Bound::Excluded(bound) => Bound::Excluded(bound.as_ref()),
-                    Bound::Unbounded => Bound::Unbounded,
-                };
-                let end_bytes = match range.end_bound() {
                     Bound::Included(bound) => Bound::Included(bound.as_ref()),
                     Bound::Excluded(bound) => Bound::Excluded(bound.as_ref()),
                     Bound::Unbounded => Bound::Unbounded,
@@ -945,6 +999,142 @@ where
             // the cache and force the next scan of the range to fetch
             // them again.
             while warming.next().await.is_some() {}
+        }
+    }
+
+    /// Goes down to the leaf a scan from `start` begins in. Returns the path
+    /// to it, and the reads still out beside it.
+    ///
+    /// Where the range goes on into the one leaf after it and no further, the
+    /// way to that leaf is read beside the way to the first, level by level:
+    /// the index nodes say already that both are in the range. Read one after
+    /// the other, a range that holds two rows on either side of a block's end
+    /// waits once more than one within a block, and once more again for each
+    /// level the two ways are apart. The first leaf does not wait for the
+    /// second: the scan goes on, and joins the second way where it comes to it.
+    ///
+    /// Whether the range holds more leaves is known only on the way down, so
+    /// one that does may have asked for index nodes further on in it. The
+    /// rest of it is left to the read-ahead of the walk, which starts when its
+    /// reader wants more than the first leaf.
+    async fn enter<'a, Env, Sought>(
+        &self,
+        start: &Key,
+        end: Bound<&'a [u8]>,
+        env: &'a Env,
+        reading: &'a Reading,
+        mut passing: Option<&mut PassedOver<Sought>>,
+    ) -> Result<
+        Option<(
+            IndexedPath<Key, Value>,
+            Option<
+                Box<Beside<impl Future<Output = NamedNodes<Key, Value>> + ConditionalSend + 'a>>,
+            >,
+        )>,
+        DialogSearchTreeError,
+    >
+    where
+        Env: Provider<Read<PersistentNode<Key, Value>>>
+            + Provider<Preload<PersistentNode<Key, Value>>>
+            + ConditionalSync,
+        Sought: Relevance + 'a,
+    {
+        let Some(root) = &self.root else {
+            return Ok(None);
+        };
+
+        const MAXIMUM_TREE_DEPTH: usize = 32;
+
+        let mut path: IndexedPath<Key, Value> = Vec::new();
+        let mut node: PersistentNode<Key, Value> = reading.node(env, root).await?;
+        let mut beside: Option<Box<Beside<_>>> = None;
+        // Whether an ancestor's children told already how far the range goes.
+        let mut parted = false;
+
+        loop {
+            if path.len() > MAXIMUM_TREE_DEPTH {
+                return Err(DialogSearchTreeError::Operation(format!(
+                    "Tree depth exceded the soft maximum ({MAXIMUM_TREE_DEPTH})"
+                )));
+            }
+            let index = match node.body() {
+                NodeBody::Segment(_) => {
+                    // A reader that stops in this leaf drops the way, and
+                    // what has come by now would be asked for again.
+                    if let Some(beside) = &mut beside
+                        && beside.started
+                    {
+                        std::future::poll_fn(|context| {
+                            beside.advance(context);
+                            Poll::Ready(())
+                        })
+                        .await;
+                    }
+                    path.push((node, None));
+                    return Ok(Some((path, beside)));
+                }
+                NodeBody::Index(index) if index.is_empty() => return Ok(None),
+                NodeBody::Index(index) => index,
+            };
+            let child = index.route(start.as_ref())?;
+            let hash = index.hash_at(child)?.clone();
+
+            if parted {
+                // Children after the one taken are in the range as well, so
+                // it holds more leaves than two.
+                if child + 1 < index.len()
+                    && let Some(beside) = &beside
+                {
+                    beside.narrow.store(false, Ordering::Relaxed);
+                }
+            } else {
+                let within = index.children_within(end)?;
+                parted = within > child + 1;
+                if within == child + 2 {
+                    let after = index.hash_at(child + 1)?.clone();
+                    let mut sought = None;
+                    if let Some(passing) = passing.as_deref_mut() {
+                        passing.judge(&path, index, child + 1)?;
+                        sought = Some(passing.sought.clone());
+                    }
+                    if !passing.as_ref().is_some_and(|it| it.passes(&after)) {
+                        let narrow = Arc::new(AtomicBool::new(true));
+                        let above = match sought {
+                            Some(_) => {
+                                let mut above = path.clone();
+                                above.push((node.clone(), Some(child + 1)));
+                                above
+                            }
+                            None => Vec::new(),
+                        };
+                        beside = Some(Box::new(Beside {
+                            name: after.clone(),
+                            narrow: narrow.clone(),
+                            way: Box::pin(second_way(
+                                after, end, env, reading, narrow, sought, above,
+                            )),
+                            started: false,
+                            read: None,
+                        }));
+                    }
+                }
+            }
+
+            // Pinned here and not moved into what awaits it, which would keep
+            // room for it twice in every scan.
+            let mut read = std::pin::pin!(reading.node(env, &hash));
+            let next = std::future::poll_fn(|context| {
+                let next = read.as_mut().poll(context);
+                if next.is_pending()
+                    && let Some(beside) = &mut beside
+                {
+                    beside.advance(context);
+                }
+                next
+            })
+            .await?;
+            path.push((node, Some(child)));
+            node = next;
         }
     }
 
@@ -1253,11 +1443,196 @@ where
     }
 }
 
+/// What a walk that is after some of its range's keys passes over.
+struct PassedOver<Sought> {
+    /// Shared with the way to a second leaf ([`second_way`]).
+    sought: Arc<Sought>,
+    /// Whether each child asked about may hold one, asked once: a node is come
+    /// back to for every child the walk reads below it.
+    judged: HashMap<Blake3Hash, bool>,
+}
+
+impl<Sought: Relevance> PassedOver<Sought> {
+    fn new(sought: Sought) -> Self {
+        PassedOver {
+            sought: Arc::new(sought),
+            judged: HashMap::new(),
+        }
+    }
+
+    /// Ask about the child of `index` at `at`, `above` the path to it.
+    fn judge<Key, Value>(
+        &mut self,
+        above: &IndexedPath<Key, Value>,
+        index: IndexView<'_, Value>,
+        at: usize,
+    ) -> Result<(), DialogSearchTreeError>
+    where
+        Key: self::Key,
+        Value: self::Value,
+        Value::Archived: for<'a> CheckBytes<
+            Strategy<Validator<ArchiveValidator<'a>, SharedValidator>, rkyv::rancor::Error>,
+        >,
+    {
+        let hash = index.hash_at(at)?;
+        if !self.judged.contains_key(hash) {
+            let held = may_hold(&*self.sought, above, index, at)?;
+            self.judged.insert(hash.clone(), held);
+        }
+        Ok(())
+    }
+
+    /// Whether the child `hash` was found to hold no key sought.
+    fn passes(&self, hash: &Blake3Hash) -> bool {
+        self.judged.get(hash) == Some(&false)
+    }
+}
+
+/// Whether the child of `index` at `at` may hold a key `sought` is after.
+/// `above` is the path to `index`, each node with the child taken: where
+/// `index` does not bound the child, an ancestor does.
+fn may_hold<Key, Value>(
+    sought: &impl Relevance,
+    above: &IndexedPath<Key, Value>,
+    index: IndexView<'_, Value>,
+    at: usize,
+) -> Result<bool, DialogSearchTreeError>
+where
+    Key: self::Key,
+    Value: self::Value,
+    Value::Archived: for<'a> CheckBytes<
+        Strategy<Validator<ArchiveValidator<'a>, SharedValidator>, rkyv::rancor::Error>,
+    >,
+{
+    let mut from = match at {
+        0 => None,
+        at => Some(index.separator(at)?),
+    };
+    let mut to = match at + 1 < index.len() {
+        true => Some(index.separator(at + 1)?),
+        false => None,
+    };
+    for (node, taken) in above.iter().rev() {
+        if from.is_some() && to.is_some() {
+            break;
+        }
+        let (NodeBody::Index(index), Some(taken)) = (node.body(), *taken) else {
+            continue;
+        };
+        if from.is_none() && taken > 0 {
+            from = Some(index.separator(taken)?);
+        }
+        if to.is_none() && taken + 1 < index.len() {
+            to = Some(index.separator(taken + 1)?);
+        }
+    }
+    Ok(sought.may_hold(from.as_deref(), to.as_deref()))
+}
+
 /// The path taken from the root to a leaf during a tree search.
 pub type SearchPath<Key, Value> = Vec<TreeLayer<Key, Value>>;
 
 /// An indexed path with nodes and their child indices.
 pub type IndexedPath<Key, Value> = Vec<(PersistentNode<Key, Value>, Option<usize>)>;
+
+/// Nodes, each by its name.
+type NamedNodes<Key, Value> = Vec<(Blake3Hash, PersistentNode<Key, Value>)>;
+
+/// The reads on the way to a range's second leaf, out beside those of the
+/// first ([`TreeWalker::enter`]). Boxed where it is kept, so that a scan with
+/// no second way is hardly larger for it.
+struct Beside<Way: Future> {
+    /// The first node of the way.
+    name: Blake3Hash,
+    /// Whether the range may still hold two leaves alone. Once it does not,
+    /// the way ends with the node it is reading.
+    narrow: Arc<AtomicBool>,
+    way: Pin<Box<Way>>,
+    /// Whether the way has asked for anything.
+    started: bool,
+    /// What the way read, once it is at its end.
+    read: Option<Way::Output>,
+}
+
+impl<Way: Future> Beside<Way> {
+    /// Goes on with the way as far as it gets without waiting.
+    fn advance(&mut self, context: &mut Context<'_>) {
+        self.started = true;
+        if self.read.is_none()
+            && let Poll::Ready(read) = self.way.as_mut().poll(context)
+        {
+            self.read = Some(read);
+        }
+    }
+
+    /// What the way reads, awaited to its end.
+    async fn nodes(self: Box<Self>) -> Way::Output {
+        match self.read {
+            Some(read) => read,
+            None => self.way.await,
+        }
+    }
+}
+
+/// Reads down to the first leaf below the node `name`, for as long as the
+/// range that ends at `end` is `narrow` and holds no other leaf below it.
+/// Children that hold nothing `sought` are not read; `above` is the path to
+/// `name` to tell that by, and empty where all is sought.
+///
+/// A read that fails ends it: the walk reads that node again if it comes to
+/// it, and fails there.
+async fn second_way<Key, Value, Env, Sought>(
+    name: Blake3Hash,
+    end: Bound<&[u8]>,
+    env: &Env,
+    reading: &Reading,
+    narrow: Arc<AtomicBool>,
+    sought: Option<Arc<Sought>>,
+    mut above: IndexedPath<Key, Value>,
+) -> NamedNodes<Key, Value>
+where
+    Key: self::Key + ConditionalSync + 'static,
+    Value: self::Value + ConditionalSync + 'static,
+    Value::Archived: for<'b> CheckBytes<
+            Strategy<Validator<ArchiveValidator<'b>, SharedValidator>, rkyv::rancor::Error>,
+        > + Deserialize<Value, Strategy<Pool, rkyv::rancor::Error>>
+        + ConditionalSync,
+    Env: Provider<Read<PersistentNode<Key, Value>>>
+        + Provider<Preload<PersistentNode<Key, Value>>>
+        + ConditionalSync,
+    Sought: Relevance,
+{
+    let mut nodes = Vec::new();
+    let mut name = name;
+    loop {
+        let Ok(node) = reading.node(env, &name).await else {
+            return nodes;
+        };
+        let node: PersistentNode<Key, Value> = node;
+        nodes.push((name, node.clone()));
+        let NodeBody::Index(index) = node.body() else {
+            return nodes;
+        };
+        if index.is_empty()
+            || !narrow.load(Ordering::Relaxed)
+            || !matches!(index.children_within(end), Ok(0..=1))
+        {
+            return nodes;
+        }
+        if let Some(sought) = &sought
+            && !matches!(may_hold(&**sought, &above, index, 0), Ok(true))
+        {
+            return nodes;
+        }
+        let Ok(first) = index.hash_at(0) else {
+            return nodes;
+        };
+        name = first.clone();
+        if sought.is_some() {
+            above.push((node, Some(0)));
+        }
+    }
+}
 
 /// The result of a tree search, containing the leaf node and the path taken to
 /// reach it.

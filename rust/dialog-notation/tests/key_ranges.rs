@@ -17,17 +17,17 @@ const ENTRIES: usize = 300;
 const LISTS: usize = 3;
 
 const CLAIMS: &str = "
-(claim :l/log :the eg.l.log :as {text entity})
-(claim :l/name :the eg.l/name :as text)
-(claim :l/owner :the eg.l/owner :as entity)
-(claim :o/name :the eg.o/name :as text)
-(claim :m/text :the eg.m/text :as text)
-(claim :m/in :the eg.m/in :as entity)
-(claim :p/log :the eg.p/log :as entity)
-(claim :p/logs* :the eg.p/logs :as entity)
-(claim :p/from :the eg.p/from :as text)
-(claim :p/to :the eg.p/to :as text)
-(claim :p/at :the eg.p/at :as natural)
+(concept :l/log :the eg.l.log :as {text entity})
+(concept :l/name :the eg.l/name :as text)
+(concept :l/owner :the eg.l/owner :as entity)
+(concept :o/name :the eg.o/name :as text)
+(concept :m/text :the eg.m/text :as text)
+(concept :m/in :the eg.m/in :as entity)
+(concept :p/log :the eg.p/log :as entity)
+(concept :p/logs :the eg.p/logs :as entity)
+(concept :p/from :the eg.p/from :as text)
+(concept :p/to :the eg.p/to :as text)
+(concept :p/at :the eg.p/at :as natural)
 ";
 
 /// A list of messages for each page, whose window is ten entries from the
@@ -111,8 +111,8 @@ async fn read(
         let body: Vec<&str> = order.iter().map(|at| premises[*at]).collect();
         let body = body.join(" ");
         book.submit(&format!(
-            "(claim :q/{name}-{at}* :the demo.q/{name}-{at} :as {{:k text}})
-                              (assert (?m :q/{name}-{at}* {{:k ?k}}) {body})"
+            "(concept :q/{name}-{at} :the demo.q/{name}-{at} :as {{:k text}})
+                              (rule (deduce (?m :q/{name}-{at}* {{:k ?k}})) {body})"
         ))
         .await?;
         let (_, _standing, mut live) =
@@ -248,7 +248,7 @@ async fn it_reads_a_window_alone_whose_bounds_are_facts_or_computed() -> Result<
 async fn it_reads_no_list_once_for_each_pair() -> Result<()> {
     let mut book = lists().await?;
     book.submit(
-        "(claim :u/reads* :the eg.u/reads :as entity) (claim :m/key :the eg.m/key :as text)",
+        "(concept :u/reads :the eg.u/reads :as entity) (concept :m/key :the eg.m/key :as text)",
     )
     .await?;
     let users: String = (0..20)
@@ -328,8 +328,8 @@ async fn it_answers_as_the_comparison_does_whatever_the_bound() -> Result<()> {
                 let kept = keys.iter().filter(|key| keeps(key, bound)).count();
                 let submitted = book
                     .submit(&format!(
-                        "(claim ({name} {{:k text}}) :eg.q/of-{at}-{by}-{side})
-                         (assert (?c {name} {{:k ?k}}) (?c :l/log {{?k ?m}}) {comparison})"
+                        "(concept :q/of-{at}-{by}-{side} :the eg.q/of-{at}-{by}-{side} :as {{:k text}})
+                         (rule (deduce (?c {name} {{:k ?k}})) (?c :l/log {{?k ?m}}) {comparison})"
                     ))
                     .await;
                 // A key given by `=` that no entry can have is refused.

@@ -2,6 +2,7 @@ use crate::Cardinality;
 use crate::Claim;
 use crate::attribute::Relation;
 use crate::attribute::query::Pipelined;
+use crate::attribute::query::ends::{Ends, ends};
 use crate::corpus::{Constrained, CorpusRelation, Selector};
 use crate::environment::Environment;
 use crate::formula::number::Numeric;
@@ -9,8 +10,8 @@ use crate::formula::number::Numeric;
 use crate::hydration;
 use crate::matching::{Asked, Reach, by_places, reads_several};
 use crate::proposition::slots::Slot;
-use crate::query::Application;
 use crate::query::Output;
+use crate::query::{Application, distinct};
 use crate::schema::estimate_cost;
 use crate::selection::{Match, Part, Scanned, Selection, Standing};
 use crate::type_system::{IntervalBound, Primitive, Type as Kind};
@@ -363,6 +364,11 @@ impl AttributeQueryAll {
         &self.is
     }
 
+    /// This query with `is` for the value it reads.
+    pub(crate) fn with_value(self, is: Term<Any>) -> Self {
+        Self { is, ..self }
+    }
+
     /// Return a copy of this query with the `is` term's type
     /// narrowed to `kind`. The planner uses this to stamp the
     /// rule-inferred kind onto the value variable before evaluation;
@@ -408,6 +414,21 @@ impl AttributeQueryAll {
     /// is marked [`ranged`](Self::ranged) for.
     pub(crate) fn is_ranged(&self) -> bool {
         self.ranged
+    }
+
+    /// Whether this reads every entity, and the attribute is a variable whose
+    /// range holds one attribute, as a read gives it that writes out the key
+    /// of a collection's entry: the scan [`Selector::spans_one_attribute`] is
+    /// asked of.
+    pub(crate) fn reads_one_attribute(&self) -> bool {
+        if self.the.is_constant() || self.of.is_constant() {
+            return false;
+        }
+        let kind = self.the.kind();
+        kind.as_ref()
+            .and_then(Kind::refinement)
+            .and_then(|refinement| refinement.interval.as_ref())
+            .is_some_and(|within| within.lower.is_some() && within.lower == within.upper)
     }
 
     /// Return a copy with the `the`/`of` variable terms carrying
@@ -968,6 +989,21 @@ impl AttributeQueryAll {
     where
         Env: crate::Scope<'a>,
     {
+        self.evaluate_as(env, selection, false)
+    }
+
+    /// [`evaluate`](Self::evaluate), of rows that may be left before the last
+    /// where they are `partial`
+    /// ([`Descent::in_part`](crate::concept::query::nesting::Descent::in_part)).
+    pub(crate) fn evaluate_as<'a, Env, M: Selection + 'a>(
+        self,
+        env: &'a Env,
+        selection: M,
+        partial: bool,
+    ) -> Pin<Box<dyn Selection + 'a>>
+    where
+        Env: crate::Scope<'a>,
+    {
         let selector = self;
         // Pipeline the probes: while this loop awaits one row's scan, the
         // scans the next rows will issue are offered as preload hints, so
@@ -1003,6 +1039,12 @@ impl AttributeQueryAll {
                 if resolved.matches_none() {
                     continue;
                 }
+                // Asked for with a selector of its own: one held over this
+                // wait would be room in every scan that asks for nothing.
+                let mut asked = Ends::default();
+                if resolved.reads_one_attribute() {
+                    asked = ends(env, selector.selecting(&resolved, &base)?, partial).await;
+                }
                 let input = selector.selecting(&resolved, &base)?;
                 let reading = selector.reading(&resolved, &base);
 
@@ -1015,14 +1057,14 @@ impl AttributeQueryAll {
                 // its.
                 if resolved.binds_layer() {
                     let mut layered = Box::pin(reading.extend_layered(env, &base, input));
-                    while let Some(extension) = selection.during(layered.next()).await {
+                    while let Some(extension) = selection.during(asked.beside(layered.next())).await {
                         yield extension?;
                     }
                 } else {
                     let pinned = resolved.pinned_layer();
                     let opening = Provider::<Select<'_>>::execute(env, input);
-                    let mut stream = selection.during(opening).await?;
-                    while let Some(fact) = selection.during(stream.next()).await {
+                    let mut stream = selection.during(asked.beside(opening)).await?;
+                    while let Some(fact) = selection.during(asked.beside(stream.next())).await {
                         if let Some(extension) = reading.extend(&mut placement, &base, fact?, pinned)? {
                             yield extension;
                         }
@@ -1217,6 +1259,17 @@ impl Application for AttributeQueryAll {
 
     fn bindings(&self, claim: &Claim) -> Option<Match> {
         AttributeQueryAll::bindings(self, claim)
+    }
+
+    fn binds(&self) -> Option<Vec<&str>> {
+        Some(distinct([
+            self.the().name(),
+            self.of().name(),
+            self.is().name(),
+            self.cause().name(),
+            self.layer().name(),
+            self.deduced().name(),
+        ]))
     }
 }
 
@@ -1557,9 +1610,7 @@ pub(crate) fn asked<'a>(
 /// is no claim it reads, and takes no part in the election (#1308).
 pub(crate) fn read_kind(is: &Term<Any>) -> Option<Kind> {
     match is {
-        Term::Constant(value) if value.data_type().is_number() => {
-            Some(Kind::Primitive(Primitive::NUMBERS))
-        }
+        Term::Constant(value) => Some(Kind::of_equal(value)),
         term => term.kind(),
     }
 }

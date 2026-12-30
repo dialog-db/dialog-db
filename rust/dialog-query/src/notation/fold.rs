@@ -3,29 +3,27 @@
 //!
 //! The notation stores the fold a premise reads, `(?b :board/score*
 //! (count ?n))`, as a rule of its own under `dialog.n.f.<hash>/count`,
-//! and every premise folding one read alike reads that relation. The hash
+//! and every premise folding one read alike reads that relation. The rows
+//! a head holds, `(?l :app/list {:items [... (distinct ?t)]})`, are stored so too,
+//! as the list or the set of them under each row above. The hash
 //! is of the rule's body with the name itself held out ([`name`]): what
 //! it reads, by which attribute, member, key, layer and type, and how it
 //! folds. A rule that says anything else has another name, so a rule
 //! stored under a fold's name that is not that fold is told from its
 //! bytes alone ([`names`]), whoever wrote it.
 
-use std::collections::BTreeMap;
-
 use dialog_corpus::{Composite, Value};
-use serde_json::{Map, Value as Json};
 
 use super::FOLDED;
 use crate::DeductiveRule;
+use crate::attribute::{AttributeDescriptor, The};
+use crate::rule::DeduceDescriptor;
 
 /// The words a stored fold folds by, each the name of its relation.
-const WORDS: [&str; 2] = ["count", "distinct"];
+const WORDS: [&str; 3] = ["count", "distinct", "list"];
 
-/// What stands for the fold's own relation in what is hashed.
-const HELD_OUT: &str = "";
-
-/// The variable a rule's head is about, which its body binds.
-const SUBJECT: &str = "this";
+/// The relation that stands for the fold's own in what is hashed.
+const HELD_OUT: &str = "dialog.n.f/own";
 
 /// Whether `attribute` is of the family of the folds the notation stores,
 /// `dialog.n.f.<hash>/count`.
@@ -37,8 +35,13 @@ pub fn is_fold(attribute: &str) -> bool {
 
 /// The relation the fold `rule` is concludes, `dialog.n.f.<hash>/count`,
 /// made from its body with whatever relation it concludes held out.
-/// `None` for a rule that is no fold of one relation by `count` or
-/// `distinct`.
+/// `None` for a rule that is no fold of one relation by `count`,
+/// `distinct` or `list`.
+///
+/// A stored format: a branch refuses a fold under any other name
+/// ([`names`]), so one that names folds otherwise has to go on taking the
+/// names this gives, or every count, set and list stored before answers
+/// nothing.
 pub fn name(rule: &DeductiveRule) -> Option<String> {
     Fold::of(rule)?.name()
 }
@@ -49,7 +52,8 @@ pub fn names(rule: &DeductiveRule) -> bool {
     let Some(fold) = Fold::of(rule) else {
         return false;
     };
-    fold.name().as_deref() == Some(fold.concludes.as_str())
+    let concludes = fold.concludes.clone();
+    fold.name() == Some(concludes)
 }
 
 /// `family` and the first 128 bits of `hash` in lowercase base 32, no
@@ -73,143 +77,58 @@ pub fn domain(family: &str, hash: &[u8]) -> String {
     domain
 }
 
-/// A rule that folds one relation, as its descriptor says it.
+/// A rule that folds one relation, as its head says it.
 struct Fold {
     /// The relation it concludes.
     concludes: String,
     /// The word it folds by.
     word: String,
-    /// The descriptor, the relation concluded held out.
-    body: Json,
+    /// The rule, [`HELD_OUT`] concluded in place of its own relation.
+    held_out: DeduceDescriptor,
 }
 
 impl Fold {
     /// `rule` as a fold: one conclusion, folded by a word of [`WORDS`].
     fn of(rule: &DeductiveRule) -> Option<Fold> {
-        if rule.concluded().len() != 1 {
+        let mut held_out = rule.definition()?;
+        let [write] = held_out.deduce.assert.as_mut_slice() else {
             return None;
-        }
-        let mut body = serde_json::to_value(rule.descriptor()).ok()?;
-        let word = match object(body.get("reduce")?)?.values().collect::<Vec<_>>()[..] {
-            [reduced] => reduced.get("apply")?.as_str()?.to_string(),
-            _ => return None,
         };
+        let word = write.fold.as_ref()?.apply.to_string();
         if !WORDS.contains(&word.as_str()) {
             return None;
         }
-        let conclusions = body.get_mut("deduce")?.get_mut("with")?.as_object_mut()?;
-        let conclusion = conclusions.values_mut().next()?.get_mut("the")?;
-        let concludes = conclusion.as_str()?.to_string();
-        *conclusion = Json::String(HELD_OUT.to_string());
+        let The::Relation(concludes) = write.attribute.the() else {
+            return None;
+        };
+        let concludes = concludes.to_string();
+        let mut attribute = AttributeDescriptor::new(
+            HELD_OUT.parse().ok()?,
+            "",
+            write.attribute.cardinality(),
+            write.attribute.content_type(),
+        );
+        if let Some(layer) = write.attribute.layer() {
+            attribute = attribute.in_layer(layer.clone());
+        }
+        write.attribute = attribute;
         Some(Fold {
             concludes,
             word,
-            body,
+            held_out,
         })
     }
 
-    /// The relation named for it.
-    fn name(&self) -> Option<String> {
-        let mut body = String::new();
-        let mut variables = Variables::default();
-        variables.count(&self.body);
-        spell(&self.body, &mut variables, &mut body);
-        let framed = ["fold rule", &body].map(|part| Value::String(part.to_string()));
+    /// The relation named for it: by the spelling that tells apart whatever
+    /// answers differently, which is one for every order its premises are
+    /// written in and whatever its variables are called.
+    fn name(self) -> Option<String> {
+        let rule = self.held_out.compile().ok()?;
+        let body = rule.exact_spelling().unwrap_or_else(|| rule.encode());
+        let framed = [Value::String("fold rule".to_string()), Value::Bytes(body)];
         let reference = Value::from(Composite::tuple(framed).ok()?).reference();
         let domain = domain(FOLDED, reference.as_bytes().as_slice());
         Some(format!("{domain}/{}", self.word))
-    }
-}
-
-fn object(json: &Json) -> Option<&Map<String, Json>> {
-    json.as_object()
-}
-
-/// The variables of a descriptor: how often each stands in it, and those
-/// spelled so far.
-#[derive(Default)]
-struct Variables {
-    times: BTreeMap<String, usize>,
-    met: Vec<String>,
-}
-
-impl Variables {
-    /// Count each variable `json` names.
-    fn count(&mut self, json: &Json) {
-        match json {
-            Json::Object(entries) => entries.iter().for_each(|(key, value)| {
-                if key == "?"
-                    && let Some(name) = value.get("name").and_then(Json::as_str)
-                {
-                    *self.times.entry(name.to_string()).or_default() += 1;
-                }
-                self.count(value);
-            }),
-            Json::Array(items) => items.iter().for_each(|item| self.count(item)),
-            _ => {}
-        }
-    }
-
-    /// What the variable `name` is spelled as: the place it is first met.
-    /// `None` for one that stands in one place alone, which binds nothing
-    /// and is `_`: a stored body keeps no name for it.
-    fn place(&mut self, name: &str) -> Option<usize> {
-        if self.times.get(name).is_none_or(|times| *times < 2) {
-            return None;
-        }
-        Some(
-            self.met
-                .iter()
-                .position(|known| known == name)
-                .unwrap_or_else(|| {
-                    self.met.push(name.to_string());
-                    self.met.len() - 1
-                }),
-        )
-    }
-}
-
-/// Append `json` to `out` so that one descriptor has one spelling, before
-/// it is stored and after: keys in order, and each variable by its
-/// [`place`](Variables::place), whatever it was called (a stored body
-/// keeps no name its author wrote), but [`SUBJECT`], which is the head's.
-fn spell(json: &Json, variables: &mut Variables, out: &mut String) {
-    match json {
-        Json::Object(entries) => {
-            let mut keys: Vec<&String> = entries.keys().collect();
-            keys.sort();
-            out.push('{');
-            for key in keys {
-                out.push_str(&Json::String(key.clone()).to_string());
-                out.push(':');
-                match (key.as_str(), &entries[key]) {
-                    ("?", Json::Object(variable)) => {
-                        let mut variable = variable.clone();
-                        if let Some(Json::String(name)) = variable.get("name")
-                            && name != SUBJECT
-                        {
-                            match variables.place(name) {
-                                Some(place) => variable.insert("name".into(), Json::from(place)),
-                                None => variable.remove("name"),
-                            };
-                        }
-                        spell(&Json::Object(variable), variables, out);
-                    }
-                    (_, value) => spell(value, variables, out),
-                }
-                out.push(',');
-            }
-            out.push('}');
-        }
-        Json::Array(items) => {
-            out.push('[');
-            for item in items {
-                spell(item, variables, out);
-                out.push(',');
-            }
-            out.push(']');
-        }
-        value => out.push_str(&value.to_string()),
     }
 }
 
@@ -220,6 +139,7 @@ mod tests {
     use crate::rule::DeduceDescriptor;
     use anyhow::Result;
     use serde_json::{Value as Json, json};
+    use std::collections::BTreeSet;
 
     /// The fold concluding `the` of what `premises` read, by `word`.
     fn folding(the: &str, word: &str, premises: Json) -> Result<DeductiveRule> {
@@ -300,7 +220,7 @@ mod tests {
         // The name is part of what a replica stores: it never moves.
         assert_eq!(
             name(&rule).as_deref(),
-            Some("dialog.n.f.iqfsucsu3uxbygh4rqcnh6l6wq/count"),
+            Some("dialog.n.f.26l4btt7rqt5qv4sp2ua74eddi/count"),
             "a stored fold keeps its name"
         );
         // A stored body keeps no name its author wrote.
@@ -335,6 +255,90 @@ mod tests {
         folds.sort();
         folds.dedup();
         assert_eq!(folds.len(), several, "{folds:?}");
+        Ok(())
+    }
+
+    /// Two pairs of variables, each pair one equality of a typed side and an
+    /// untyped one, are told apart by which is typed alone: whichever
+    /// variable is called what, the fold has one name, and its body read back
+    /// has it. With one key for both sides, which side is typed was lost, and
+    /// the writings had several names, some refused by the branch that stored
+    /// them.
+    #[dialog_common::test]
+    fn it_names_a_fold_of_a_typed_and_an_untyped_side_one_way() -> Result<()> {
+        let var = |name: &str| json!({"?": {"name": name}});
+        let entity = |name: &str| json!({"?": {"name": name, "type": {"type": {"entity": {}}}}});
+        let reads = |the: &str, of: Json, is: Json| {
+            json!({
+                "assert": {"the": {"symbol:": the}, "cardinality": "many"},
+                "where": {"of": of, "is": is}
+            })
+        };
+        let all = ["a", "b", "c", "d"];
+        let mut orders: Vec<Vec<&str>> = vec![Vec::new()];
+        for name in all {
+            orders = orders
+                .iter()
+                .flat_map(|order| {
+                    (0..=order.len()).map(move |at| {
+                        let mut order = order.clone();
+                        order.insert(at, name);
+                        order
+                    })
+                })
+                .collect();
+        }
+        assert_eq!(orders.len(), 24);
+        for relation in 0..20 {
+            let mut given = BTreeSet::new();
+            for order in &orders {
+                let mut when = vec![read("log/v", "many", var("v"))];
+                for (one, other) in [(0, 2), (2, 0), (1, 3), (3, 1)] {
+                    let the = format!("log/to{relation}");
+                    when.push(reads(&the, var(order[one]), var(order[other])));
+                }
+                for (at, number) in [json!(1), json!(1), json!(1.0), json!(1.0)]
+                    .into_iter()
+                    .enumerate()
+                {
+                    when.push(reads("log/n", var(order[at]), number));
+                }
+                for (one, other) in [(0, 1), (2, 3)] {
+                    when.push(json!({
+                        "assert": "==",
+                        "where": {"this": entity(order[one]), "is": var(order[other])}
+                    }));
+                }
+                let rule = own(json!(when))?;
+                let stored = DeductiveRule::decode(&rule.encode()).map_err(anyhow::Error::msg)?;
+                assert!(names(&stored), "log/to{relation}, {order:?}");
+                given.insert(name(&rule));
+            }
+            assert_eq!(given.len(), 1, "log/to{relation}: {given:?}");
+        }
+        Ok(())
+    }
+
+    /// A fold whose body holds an equality of one variable, or of two that
+    /// nothing tells apart, keeps the name it had before sides had keys of
+    /// their own: a branch takes a stored fold under no other.
+    #[dialog_common::test]
+    fn it_names_a_fold_with_an_equality_as_it_did() -> Result<()> {
+        let var = |name: &str| json!({"?": {"name": name}});
+        let equal = |is: Json| json!({"assert": "==", "where": {"this": var("b"), "is": is}});
+        let mut given = Vec::new();
+        for is in [json!(1), json!("a"), var("v")] {
+            let read = read("app.w/v", "many", var("v"));
+            given.push(name(&own(json!([read, equal(is)]))?).unwrap_or_default());
+        }
+        assert_eq!(
+            given,
+            [
+                "dialog.n.f.7r2qilrtqktnxx7ycah35l5bau/count",
+                "dialog.n.f.56w3ltkzqpyfx7cmn4crui2xfq/count",
+                "dialog.n.f.4bdgywcldn3nzzuw5bxelxvixq/count",
+            ]
+        );
         Ok(())
     }
 

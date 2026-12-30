@@ -166,9 +166,15 @@ impl Needs {
         }
     }
 
-    /// Whether the premise holds a variable `environment` binds.
-    pub(crate) fn holds(&self, environment: &Environment) -> bool {
-        self.any(|name| environment.contains(name))
+    /// The variables whose binding changes whether the premise can run: those
+    /// within a value it holds too.
+    pub(crate) fn held(&self) -> impl Iterator<Item = &str> {
+        let within = self
+            .parameters
+            .has_shapes()
+            .then(|| self.parameters.leaves());
+        let within = within.into_iter().flatten().filter_map(Term::name);
+        self.names().chain(within)
     }
 
     /// The variables the premise reads or binds.

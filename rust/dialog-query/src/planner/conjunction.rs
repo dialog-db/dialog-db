@@ -1,4 +1,5 @@
 use super::Plan;
+use super::conclusion::{Conclusion, concluding};
 use super::fit::{PlanChecks, fitting};
 use super::segments::{SEGMENT, Segments};
 use crate::attribute::The;
@@ -9,8 +10,9 @@ use crate::concept::query::{ConceptNarrowing, ConceptQuery};
 use crate::merge_join::{Missing, held_merge_join, left_merge_join, multi_merge_join_repeating};
 use crate::optional::OptionalAttributeQuery;
 use crate::selection::{Match, Run, Selection};
-use crate::type_system::Type as Kind;
+use crate::type_system::{Primitive, Type as Kind};
 use crate::types::Any;
+use crate::unmade::Maker;
 use crate::{Binding, Environment, EvaluationError, SortOrder, Term};
 use core::pin::{Pin, pin};
 use dialog_capability::Provider;
@@ -112,6 +114,9 @@ pub struct Conjunction {
     /// are given ([`PlanChecks`]). `None` for most plans, which are then
     /// evaluated as they are.
     pub checks: Option<Arc<PlanChecks>>,
+    /// The fields of the rule the plan is of that a sized number type reads
+    /// from what the steps bind ([`Conclusion`]). `None` for most plans.
+    pub conclusions: Option<Arc<Vec<Conclusion>>>,
     /// Whether two steps or more can answer one binding with several rows,
     /// once for each value a blank meets, and so multiply each other's rows. Said by the plan, which is evaluated far more
     /// often than it is made.
@@ -119,6 +124,19 @@ pub struct Conjunction {
 }
 
 impl Conjunction {
+    /// This plan, each step of it that makes a value told apart as
+    /// `maker`'s: what a row left out because the value is past a limit is
+    /// said to be left out of ([`LeavesOut`]). `maker` is asked for only
+    /// where a step makes one.
+    ///
+    /// [`LeavesOut`]: crate::unmade::LeavesOut
+    pub fn made_by(mut self, maker: impl Fn() -> Maker) -> Self {
+        for step in self.steps.iter_mut().filter(|step| step.makes()) {
+            step.hold(maker());
+        }
+        self
+    }
+
     /// This plan with the kind of each named value narrowed on its scans:
     /// `bounds` names a scan's value variable and the kind a caller proved
     /// of it. A range reaches the scan through the kind, as in an attribute
@@ -304,11 +322,12 @@ impl Conjunction {
             .checks
             .as_deref()
             .and_then(|checks| checks.conclusion());
+        let conclusions = self.conclusions.clone();
         let rows = match self.merge_variable() {
             Some(variable) => self.evaluate_maybe_merge(selection, env, variable, descent),
             None => self.fold_within(selection, env, descent),
         };
-        fitting(rows, conclusion)
+        concluding(fitting(rows, conclusion), conclusions)
     }
 
     /// The nested-loop fold: each step feeds its output to the next.
@@ -759,7 +778,20 @@ impl Conjunction {
                 scans.iter().map(|scan| scan.resolved_selector(row)).collect()
             };
             let mut decided: Option<bool> = None;
+            // Joined on a number, no read is in order: each reads the numbers
+            // it finds through its own type, and an index may keep those of one
+            // type apart from those of another.
+            let numbers = {
+                let read = scans.iter().filter_map(|scan| match scan {
+                    MergeInput::Scan(scan) => Some(&**scan),
+                    MergeInput::Relation(..) => None,
+                });
+                read.chain(optional.iter().map(OptionalAttributeQuery::query))
+                    .any(|query| reads_numbers(query, &variable))
+            };
 
+            // The merge ends with the first input that does.
+            let partial = descent.clone().in_part();
             let mut listening = true;
             let mut hinted: HashSet<Selector<Constrained>> = HashSet::new();
             // Which inputs do not answer in order, the optional sides after the
@@ -878,7 +910,7 @@ impl Conjunction {
                         let seeded = base.clone().seed();
                         inputs.push(match scan {
                             MergeInput::Scan(scan) => {
-                                (**scan).clone().evaluate_within(env, seeded, descent.clone())
+                                (**scan).clone().evaluate_within(env, seeded, partial.clone())
                             }
                             MergeInput::Relation(query, narrowing) => {
                                 Box::pin(query.clone().evaluate_proved(
@@ -886,7 +918,7 @@ impl Conjunction {
                                     env,
                                     None,
                                     narrowing.clone(),
-                                    descent.clone(),
+                                    partial.clone(),
                                 ))
                             }
                         });
@@ -895,7 +927,7 @@ impl Conjunction {
                         inputs.push(optional.query().clone().evaluate_within(
                             env,
                             base.clone().seed(),
-                            descent.clone(),
+                            partial.clone(),
                         ));
                     }
                     // Whether a rule derives a relation is itself read from the
@@ -942,7 +974,7 @@ impl Conjunction {
                     let unsorted: Vec<bool> = asked
                         .iter()
                         .zip(ranged)
-                        .map(|(unsorted, ranged)| *unsorted || ranged)
+                        .map(|(unsorted, ranged)| numbers || *unsorted || ranged)
                         .collect();
                     // One input out of order leads: it is joined as it
                     // streams. An optional field cannot lead, since it does
@@ -1013,6 +1045,15 @@ impl Conjunction {
             }
         })
     }
+}
+
+/// Whether `query` can bind `variable` to a number that it reads as a value.
+fn reads_numbers(query: &DynamicAttributeQuery, variable: &str) -> bool {
+    query.is().name() == Some(variable)
+        && query.is().kind().is_none_or(|kind| {
+            let read = kind.primitive_part();
+            read.intersect(Primitive::NUMBERS).is_some()
+        })
 }
 
 /// What `question` answers, and `inputs`, which have read on towards their
@@ -1170,14 +1211,19 @@ impl MergeInput {
 
     /// Whether `row` pins what an attribute concept read reads: its value,
     /// or a collection's key, is a constant or a variable the row binds.
+    ///
+    /// A key written out pins nothing where the read is ranged by it
+    /// ([`ConceptQuery::reads_one_entry`]): it reads what a read of the
+    /// relation of that entry's name does, and merges as that one does.
     fn relation_pinned(query: &ConceptQuery, row: &Match) -> bool {
         let Some((name, _)) = query.predicate.attribute_field() else {
             return false;
         };
-        [name.to_string(), The::key_operand(name)]
-            .iter()
-            .filter_map(|operand| query.terms.get(operand))
-            .any(|term| row.contains(term))
+        let pins = |operand: &str| {
+            let term = query.terms.get(operand);
+            term.is_some_and(|term| row.contains(term))
+        };
+        pins(name) || (pins(&The::key_operand(name)) && !query.reads_one_entry())
     }
 
     /// What this input reads given a row's bindings, for a stored scan;

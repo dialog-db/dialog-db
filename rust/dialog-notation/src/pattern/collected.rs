@@ -151,6 +151,37 @@ pub enum CollectedError {
         /// The part, as written.
         part: Box<str>,
     },
+    /// A part of a pattern over data names a variable its members may have no
+    /// value for: the last part of a list, or a key they may leave out.
+    #[error(
+        "`{part}` takes several members side by side, and `?{name}` stands under `(option …)` in \
+         it: a member without one gives nothing for `?{name}`, and what the others give would not \
+         line up. Read the members one at a time, `(?all collection-member {each})`, with `?all` \
+         for the whole value"
+    )]
+    MemberMissing {
+        /// The variable.
+        name: Box<str>,
+        /// The part, as written.
+        part: Box<str>,
+        /// What each member matches, as written.
+        each: Box<str>,
+    },
+    /// A `... PATTERN` of a list or a set says the type of a part of an item,
+    /// which is not asked yet.
+    #[error(
+        "`{part}` says the type `{typed}` of a part of every item, and types in a `... PATTERN` \
+         aren't supported yet. Read the items one at a time, `(?all collection-member {each})`, \
+         with `?all` for the whole list or set"
+    )]
+    MemberTyped {
+        /// The typed part, as written.
+        typed: Box<str>,
+        /// The `... PATTERN`, as written.
+        part: Box<str>,
+        /// What each item matches, as written.
+        each: Box<str>,
+    },
     /// A rule about syntax asserts, as the value of a key, a variable that
     /// holds nothing where the form leaves its own key out, and does not
     /// say so.
@@ -202,7 +233,7 @@ pub enum CollectedError {
     #[error(
         "`:{key} (option ?{name})` says that `:{key}` may be missing, and `{claim}` says that it \
          always has a value: something that may be missing cannot be passed for something that \
-         may not. Claim it `(option {kind})`, or write `:{key} ?{name}`, in a rule for the forms \
+         may not. Declare it `(option {kind})`, or write `:{key} ?{name}`, in a rule for the forms \
          that have it"
     )]
     Required {

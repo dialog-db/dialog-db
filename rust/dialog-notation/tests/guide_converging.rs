@@ -13,26 +13,26 @@ mod session;
 use session::Notebook;
 
 const CLAIMS: &str = r#"
-(claim :grocery/name :the demo.grocery/name :as text)
-(claim :grocery/done :the demo.grocery/done :as boolean)
-(claim :grocery/shop :the demo.grocery/shop :as entity)
-(claim :shop/name :the demo.shop/name :as text)
-(claim :grocery/item :the demo.grocery/item
+(concept :grocery/name :the demo.grocery/name :as text)
+(concept :grocery/done :the demo.grocery/done :as boolean)
+(concept :grocery/shop :the demo.grocery/shop :as entity)
+(concept :shop/name :the demo.shop/name :as text)
+(concept :grocery/item :the demo.grocery/item
   :as {:name text :shop text :done boolean})
-(claim :grocery/toggle :the demo.grocery/toggle :as {:item entity})
-(claim :grocery/quantity :the demo.grocery/quantity :as natural)
-(claim :grocery/want :the demo.grocery/want :as natural)
-(claim :grocery/amount :the demo.grocery/amount :as natural)
+(concept :grocery/toggle :the demo.grocery/toggle :as {:item entity})
+(concept :grocery/quantity :the demo.grocery/quantity :as natural)
+(concept :grocery/want :the demo.grocery/want :as natural)
+(concept :grocery/amount :the demo.grocery/amount :as natural)
 "#;
 
 const LIST: &str = r#"
-(assert (?item :grocery/item {:name ?name :shop ?where :done ?done})
+(rule (deduce (?item :grocery/item {:name ?name :shop ?where :done ?done}))
   (?item :grocery/name ?name :grocery/shop ?shop)
   (?shop :shop/name ?where)
   (?item :grocery/done (option ?ticked))
   ({:source ?ticked :fallback false} coalesce ?done))
 
-(effect (_ :grocery/toggle! {:item ?item})
+(rule (_ :grocery/toggle! {:item ?item})
   (?item :grocery/item {:done ?done})
   (?done boolean-not ?flipped)
   (assert (?item :grocery/done ?flipped)))
@@ -43,7 +43,7 @@ const LIST: &str = r#"
 
 const AMOUNT: &str = r#"
 ; How many to buy: the most anyone asked for.
-(assert (?item :grocery/amount ?most)
+(rule (deduce (?item :grocery/amount ?most))
   (?item :grocery/want* (max ?most)))
 "#;
 
@@ -201,5 +201,63 @@ async fn it_keeps_both_amounts_and_picks_the_greatest() -> Result<()> {
         both(&mut bob, &mut alice, "(select (item:3 :grocery/amount ?n))").await?,
         ["(item:3 :grocery/amount 3)"]
     );
+    Ok(())
+}
+
+const NEW_CLAIMS: &str = r#"
+(concept :grocery/shelf :the demo.grocery/shelf :as text)
+(concept :shop/size :the demo.shop/size :as natural)
+"#;
+
+const SHELF: &str = r#"
+(rule (?item :grocery/name _)
+  (unless (?item :grocery/shelf _))
+  (assert (?item :grocery/shelf "unsorted")))
+"#;
+
+const SIZE: &str = r#"
+(rule (deduce (?shop :shop/size (count ?item)))
+  (?item :grocery/shop ?shop))
+"#;
+
+/// Butter named and moved to "dairy" by Alice stays there on both, though the
+/// effect on the name runs on Bob's replica too, and a rule counts it once.
+/// A new name leaves it there, and without a shelf it is unsorted again.
+#[dialog_common::test]
+async fn it_keeps_the_shelf_a_person_chose() -> Result<()> {
+    let (mut bob, mut alice) = two().await?;
+    run(&mut bob, NEW_CLAIMS).await?;
+    run(&mut alice, NEW_CLAIMS).await?;
+    run(&mut bob, SHELF).await?;
+    run(&mut bob, SIZE).await?;
+    pull(&mut alice, &bob).await?;
+    run(&mut alice, r#"(assert (item:4 :grocery/name "Butter"))"#).await?;
+    run(&mut alice, "(assert (item:4 :grocery/shop shop:bakery))").await?;
+    let shelf = "(select (item:4 :grocery/shelf ?shelf))";
+    let unsorted = [r#"(item:4 :grocery/shelf "unsorted")"#];
+    assert_eq!(run(&mut alice, shelf).await?, unsorted);
+    run(&mut alice, r#"(assert (item:4 :grocery/shelf "dairy"))"#).await?;
+    for _ in 0..2 {
+        sync(&mut bob, &mut alice).await?;
+        for replica in [&mut bob, &mut alice] {
+            run(replica, "(assert (item:3 :grocery/done true))").await?;
+            run(replica, "(assert (item:3 :grocery/done false))").await?;
+        }
+    }
+    let dairy = [r#"(item:4 :grocery/shelf "dairy")"#];
+    assert_eq!(both(&mut bob, &mut alice, shelf).await?, dairy);
+    assert_eq!(
+        both(&mut bob, &mut alice, "(select (?shop :shop/size ?n))").await?,
+        ["(shop:bakery :shop/size 2)"]
+    );
+
+    run(
+        &mut alice,
+        r#"(assert (item:4 :grocery/name "Salted butter"))"#,
+    )
+    .await?;
+    assert_eq!(run(&mut alice, shelf).await?, dairy);
+    run(&mut alice, "(retract (item:4 :grocery/shelf _))").await?;
+    assert_eq!(run(&mut alice, shelf).await?, unsorted);
     Ok(())
 }

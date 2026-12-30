@@ -24,11 +24,11 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 /// Notebooks, each a section of its cards, a card an item of its title.
 const NOTEBOOKS: &str = r#"
-    (claim :notebook/name :the xyz.notebook/name :as text)
-    (claim :card/notebook :the xyz.card/notebook :as entity)
-    (claim :card/title :the xyz.card/title :as text)
-    (claim :card/item :the xyz.card/item :as {:html any})
-    (claim :notebook/cards :the xyz.notebook/cards :as {:html any})
+    (concept :notebook/name :the xyz.notebook/name :as text)
+    (concept :card/notebook :the xyz.card/notebook :as entity)
+    (concept :card/title :the xyz.card/title :as text)
+    (concept :card/item :the xyz.card/item :as {:html any})
+    (concept :notebook/cards :the xyz.notebook/cards :as {:html any})
     (view/html (?c :card/item ?item)
       (?c :card/title ?title)
       (?item = [:li {:title ?title} ?title]))
@@ -36,7 +36,7 @@ const NOTEBOOKS: &str = r#"
       (?n :notebook/name ?name)
       (?c :card/notebook ?n)
       (?c :card/item {:html ?item})
-      (?view = [:section [:h2 ?name] [:ul ... #{?item}]]))"#;
+      (?view = [:section [:h2 ?name] [:ul ... (distinct ?item)]]))"#;
 
 /// A page: nodes by index, each with its children in order.
 #[derive(Default)]
@@ -154,7 +154,7 @@ impl Applier {
                 WireOp::Begin { .. } => {
                     *self = Self::default();
                 }
-                WireOp::Create { id, node } => {
+                WireOp::Create { id, node, .. } => {
                     let made = self.page.create(node.clone())?;
                     self.ids.insert(*id, made);
                 }
@@ -353,6 +353,36 @@ fn it_sends_an_elements_namespace_and_reads_none_as_html() -> Result<()> {
     Ok(())
 }
 
+/// The outermost node of a row says which row it is: alike from every host,
+/// unlike for another key or another repeat, and without the key's values. A
+/// host that says none is read as one that says none.
+#[dialog_common::test]
+fn it_says_which_row_a_node_is_of() -> Result<()> {
+    use dialog_corpus::Value;
+    use dialog_notation::view::mount::RowKey;
+
+    let said = |chain: &str, name: &str| -> Result<serde_json::Value> {
+        let key = RowKey::new([("name", Some(Value::String(name.into())))]);
+        let mut host = WireHost::new();
+        host.create_row(HtmlNode::Text("x".into()), chain, &key)?;
+        host.create(HtmlNode::Text("y".into()))?;
+        let sent = serde_json::to_value(host.take())?;
+        assert!(sent[2]["Create"].get("row").is_none(), "{sent}");
+        assert!(!sent.to_string().contains("milk"), "{sent}");
+        Ok(sent[1]["Create"]["row"].clone())
+    };
+    let milk = said("cards", "milk")?;
+    assert_eq!(milk.as_str().map(str::len), Some(32));
+    assert_eq!(milk, said("cards", "milk")?);
+    assert_ne!(milk, said("cards", "eggs")?);
+    assert_ne!(milk, said("notes", "milk")?);
+
+    let before = serde_json::json!({ "Create": { "id": 0, "node": { "Text": "x" } } });
+    let read: WireOp = serde_json::from_value(before)?;
+    assert!(matches!(read, WireOp::Create { row: None, .. }), "{read:?}");
+    Ok(())
+}
+
 /// A stream in a version the applier does not keep is refused whole.
 #[dialog_common::test]
 fn it_refuses_a_stream_of_another_version() -> Result<()> {
@@ -364,6 +394,7 @@ fn it_refuses_a_stream_of_another_version() -> Result<()> {
         WireOp::Create {
             id: 0,
             node: HtmlNode::Text("x".into()),
+            row: None,
         },
     ]);
     assert!(refused.is_err());
@@ -388,8 +419,8 @@ fn count(page: &Page, nodes: &[usize]) -> usize {
 #[dialog_common::test]
 fn it_sends_an_attribute_that_is_not_there_as_none() -> Result<()> {
     const DONE: &str = r#"
-        (claim :todo/done :the xyz.todo/done :as boolean)
-        (claim :todo/item :the xyz.todo/item :as {:html any})
+        (concept :todo/done :the xyz.todo/done :as boolean)
+        (concept :todo/item :the xyz.todo/item :as {:html any})
         (view/html (?t :todo/item ?item)
           (?t :todo/done ?done)
           (?item = [:input {:type "checkbox" :checked ?done :aria-checked ?done}]))"#;

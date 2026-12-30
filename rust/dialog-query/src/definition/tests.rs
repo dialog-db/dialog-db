@@ -85,8 +85,13 @@ fn parse(rest: &mut &str) -> Value {
     if let Ok(natural) = word.parse::<u128>() {
         return Value::UnsignedInt(natural);
     }
-    if let Ok(float) = word.parse::<f64>() {
-        return Value::Float(float);
+    if word.starts_with(|c: char| c == '-' || c.is_ascii_digit()) {
+        if let Ok(integer) = word.parse::<i128>() {
+            return Value::SignedInt(integer);
+        }
+        if let Ok(float) = word.parse::<f64>() {
+            return Value::Float(float);
+        }
     }
     match word {
         "true" => Value::Boolean(true),
@@ -182,7 +187,12 @@ fn it_reads_the_effect_of_the_guide() {
             is: Written::Each(Shape::Term(variable("2", None))),
         }]
     );
-    assert_eq!(rule.on, "demo.grocery/toggle".parse().ok());
+    assert_eq!(
+        rule.on,
+        ["demo.grocery/toggle"
+            .parse::<dialog_corpus::Relation>()
+            .expect("a relation")]
+    );
     assert_eq!(definition.write().expect("a value"), form);
 }
 
@@ -257,6 +267,13 @@ fn it_writes_each_production_as_it_read_it() {
         "(count ?0)",
         "(distinct (text ?0))",
         "(list ?0 by ?1)",
+        "(max ?0)",
+        "(min ?0)",
+        "(max ?0 by ?1)",
+        "(min ?0 by ?1)",
+        "(max ?0 as (natural8 _))",
+        "(max ?0 by ?1 as ([:done :todo] _))",
+        "(min ?0 by ?1 as {:a (text _) :b (option (entity _))})",
         "{:a ?0}",
     ];
     let whole = [
@@ -574,6 +591,16 @@ fn it_refuses_what_the_grammar_does_not_have() {
         ("(count ?0 by ?1)", Part::Fold),
         ("(list ?0 by 1)", Part::Fold),
         ("(list ?0)", Part::Fold),
+        ("(max 1)", Part::Fold),
+        ("(max _)", Part::Fold),
+        ("(max ?0 ?1)", Part::Fold),
+        ("(max ?0 by 1)", Part::Fold),
+        ("(min ?0 by _)", Part::Fold),
+        ("(min ?0 as (text ?1))", Part::Fold),
+        ("(max ?0 as)", Part::Fold),
+        ("(max ?0 as _ by ?1)", Part::Fold),
+        ("(count ?0 as (natural _))", Part::Fold),
+        ("(list ?0 by ?1 as _)", Part::Fold),
         ("(sum ?0)", Part::Shape),
     ] {
         expected(concluding(is), part);
@@ -771,7 +798,7 @@ fn it_reads_or_refuses_any_value_put_in_any_place() {
 }
 
 /// Every value in `value`, itself first.
-fn collect(value: &Value, into: &mut Vec<Value>) {
+pub(super) fn collect(value: &Value, into: &mut Vec<Value>) {
     into.push(value.clone());
     if let Value::Composite(composite) = value {
         if composite.is_map() {
@@ -787,7 +814,7 @@ fn collect(value: &Value, into: &mut Vec<Value>) {
 
 /// `value` with `part` in the place [`collect`] gives as the `at`th. `None`
 /// where no composite holds it there.
-fn replaced(value: &Value, part: &Value, at: &mut usize) -> Option<Value> {
+pub(super) fn replaced(value: &Value, part: &Value, at: &mut usize) -> Option<Value> {
     if *at == 0 {
         *at = usize::MAX;
         return Some(part.clone());
@@ -1076,6 +1103,36 @@ fn canonical_of(premises: &str, names: &[String]) -> Value {
     let again = Definition::read(&canonical).expect("a canonical value is a definition");
     assert_eq!(again.canonical().as_ref(), Ok(&canonical), "{said}");
     canonical
+}
+
+/// A cell of the tree's own nodes that is asked for and named nowhere else says
+/// nothing, as one that is not asked for. So such a premise is one definition
+/// however it is said, and is said once.
+#[dialog_common::test]
+fn it_says_a_cell_that_is_not_read_as_one_not_asked_for() {
+    let names = ["0", "1", "2", "3"].map(String::from);
+    let read = "({0} dialog/tree-node {:kind {1}}) (unless ({1} dialog/= \"index\"))";
+    let asked = |premises: &str| canonical_of(&format!("{read} {premises}"), &names);
+    let one = asked("({0} dialog/tree-value {})");
+    for same in [
+        "({0} dialog/tree-value {:bytes _})",
+        "({0} dialog/tree-value {:bytes {2}})",
+        "({0} dialog/tree-value {:bytes {2}}) ({0} dialog/tree-value {})",
+        "({0} dialog/tree-value {:bytes {2}}) ({0} dialog/tree-value {:bytes {3}})",
+    ] {
+        assert_eq!(asked(same), one, "{same}");
+    }
+    let kinds = "({0} dialog/tree-node {:kind {1}})";
+    assert_eq!(
+        asked(&format!("{kinds} ({{0}} dialog/tree-value {{}})")),
+        one
+    );
+    // Another cell is another question.
+    let two = |cell: &str| {
+        let premises = "({0} dialog/tree-node {:CELL {1}}) (unless ({1} dialog/= \"a\"))";
+        canonical_of(&premises.replace("CELL", cell), &names)
+    };
+    assert_ne!(two("kind"), two("version"));
 }
 
 /// A read of `is` of `of`, in the layer `layer`.

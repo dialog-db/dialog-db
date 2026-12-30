@@ -48,40 +48,50 @@ const TODO: &str = include_str!("fixtures/haiku-todo.clj");
 const LISTED: &str = include_str!("fixtures/haiku-list.clj");
 
 /// The toggle written with its retraction.
-const TOGGLE: &str = "(claim :grocery/name :the demo.grocery/name :as text)
-(claim :grocery/done* :the demo.grocery/done :as boolean)
-(claim :grocery/toggle :the demo.grocery/toggle :as {:item entity})
+const TOGGLE: &str = "(concept :grocery/name :the demo.grocery/name :as text)
+(concept :grocery/done :the demo.grocery/done :as boolean)
+(concept :grocery/toggle :the demo.grocery/toggle :as {:item entity})
 (induce {:when    #{(_ :grocery/toggle! {:item ?item})
                     (?item :grocery/done* ?done)
                     (?done boolean-not ?flipped)}
          :retract #{(?item :grocery/done* ?done)}
          :assert  #{(?item :grocery/done* ?flipped)}})";
 
+/// A node's entries and the parts of their keys, read of the tree, and a node
+/// that must not be of a kind.
+const TREE: &str = "(concept :look/open :the demo.look/open :as entity)
+(concept :entry/part :the demo.entry/part :as text)
+(deduce {:when   #{(_ :look/open* ?node)
+                   (?node tree-entry {:entry ?entry :key ?key})
+                   (?key key-part {:kind \"attribute\" :text ?text})
+                   (unless (?node tree-node {:kind \"index\"}))}
+         :assert #{(?entry :entry/part* ?text)}})";
+
 /// A rule writing two entities from one match.
-const PAIR: &str = r#"(claim :pair/left* :the demo.pair/left :as text)
-(claim :pair/right* :the demo.pair/right :as text)
-(claim :pair/with* :the demo.pair/with :as entity)
+const PAIR: &str = r#"(concept :pair/left :the demo.pair/left :as text)
+(concept :pair/right :the demo.pair/right :as text)
+(concept :pair/with :the demo.pair/with :as entity)
 (induce {:when   #{(?a :pair/with* ?b)}
          :assert #{(?a :pair/right* "seen") (?b :pair/left* "seen")}})"#;
 
 /// A retraction of whatever a cell holds, in the layer it names.
-const CLEAR: &str = "(claim :grocery/done* :the demo.grocery/done :as boolean)
-(claim :grocery/clear :the demo.grocery/clear :as {:item entity})
+const CLEAR: &str = "(concept :grocery/done :the demo.grocery/done :as boolean)
+(concept :grocery/clear :the demo.grocery/clear :as {:item entity})
 (induce {:when    #{(_ :grocery/clear! {:item ?item})}
          :retract #{(:memory claim-many {:the :demo.grocery/done :of ?item :is _})}})";
 
 /// A read of a keyed collection's entries, each by its key.
-const KEYED: &str = "(claim :list/item :the app.list.item :as {text entity})
-(claim :todo/listed* :the app.todo/listed :as text)
+const KEYED: &str = "(concept :list/item :the app.list.item :as {text entity})
+(concept :todo/listed :the app.todo/listed :as text)
 (induce {:when   #{(?list :list/item {?position ?todo})}
          :assert #{(?todo :todo/listed* ?position)}})";
 
 /// A deduction folding its writes' values over each list's entries: the
 /// titles in the order of their positions, and how many there are.
-const FOLDED: &str = "(claim :list/item :the app.list.item :as {text entity})
-(claim :todo/title :the app.todo/title :as text)
-(claim :list/titles :the app.list/titles :as any)
-(claim :list/size :the app.list/size :as natural)
+const FOLDED: &str = "(concept :list/item :the app.list.item :as {text entity})
+(concept :todo/title :the app.todo/title :as text)
+(concept :list/titles :the app.list/titles :as any)
+(concept :list/size :the app.list/size :as natural)
 (deduce {:when   #{(?list :list/item {?position ?todo}) (?todo :todo/title ?title)}
          :assert #{(?list :list/titles (list ?title :by ?position))
                    (?list :list/size (count ?todo))}})";
@@ -111,10 +121,10 @@ const SIZED: &str = r#"(induce {:when   #{(_ claim-many {:the :demo.grocery/item
 
 /// A command declared, sent from a rule, received, and sent from a
 /// handler.
-const PING: &str = r#"(claim :demo/ping :the demo.test/ping :as {:n text})
-(claim :demo/heard* :the demo.test/heard :as text)
-(claim :demo/go :the demo.test/go :as text)
-(claim :demo/button :the demo.test/button :as {:html any})
+const PING: &str = r#"(concept :demo/ping :the demo.test/ping :as {:n text})
+(concept :demo/heard :the demo.test/heard :as text)
+(concept :demo/go :the demo.test/go :as text)
+(concept :demo/button :the demo.test/button :as {:html any})
 (induce {:when   #{(?task :demo/ping! {:n ?n})}
          :assert #{(?task :demo/heard* ?n)}})
 (induce {:when   #{(?x :demo/go ?n)}
@@ -125,11 +135,11 @@ const PING: &str = r#"(claim :demo/ping :the demo.test/ping :as {:n text})
 
 /// A command whose payload holds a member that may be missing, sent from
 /// a rule and received under its invocation.
-const SCHEDULE: &str = r#"(claim :todo/due :the app.todo/due :as text)
-(claim :todo/plan :the app.todo/plan :as {:todo entity})
-(claim :todo/schedule :the app.todo/schedule
+const SCHEDULE: &str = r#"(concept :todo/due :the app.todo/due :as text)
+(concept :todo/plan :the app.todo/plan :as {:todo entity})
+(concept :todo/schedule :the app.todo/schedule
   :as {:todo entity :due (option text)})
-(claim :todo/scheduled* :the app.todo/scheduled :as entity)
+(concept :todo/scheduled :the app.todo/scheduled :as entity)
 (induce {:when   #{(_ :todo/plan! {:todo ?todo})
                    (?todo :todo/due (option ?due))}
          :assert #{(:todo/schedule! {:todo ?todo :due (option ?due)})}})
@@ -184,9 +194,16 @@ fn round_trip(text: &str) -> Result<Vec<Result<String>>> {
 /// reads and writes.
 fn labeled(mut shown: Definition, rule: &InductiveRule) -> Result<Definition> {
     if let Some(trigger) = &rule.label().trigger {
-        let [keyword] = dialog_notation::parse(&format!(":{trigger}"))?
+        let relations: Vec<String> = (trigger.relations())
+            .map(|relation| format!(":{relation}"))
+            .collect();
+        let on = match relations.as_slice() {
+            [one] => one.clone(),
+            several => format!("#{{{}}}", several.join(" ")),
+        };
+        let [keyword] = dialog_notation::parse(&on)?
             .try_into()
-            .map_err(|_| anyhow!("one keyword"))?;
+            .map_err(|_| anyhow!("one form"))?;
         shown.keys.push(("on".into(), keyword));
     }
     Ok(shown)
@@ -506,6 +523,7 @@ fn it_reads_back_each_fixtures_rules_as_the_primitive_forms_they_were() -> Resul
         ("grocery", GROCERY, 2),
         ("haiku-todo", TODO, 5),
         ("toggle", TOGGLE, 1),
+        ("tree", TREE, 1),
         ("pair", PAIR, 1),
         ("ping", PING, 2),
         ("schedule", SCHEDULE, 2),
@@ -671,7 +689,7 @@ fn it_shows_each_fixtures_claims_back_as_they_were_written() -> Result<()> {
         let mut shown = 0;
         for tree in phase::read(text)?
             .iter()
-            .filter(|tree| tree.applies() == Some("claim"))
+            .filter(|tree| tree.applies() == Some("concept"))
         {
             let claim =
                 phase::Claim::read(tree).map_err(|(_, error)| anyhow!("{name}: {error}"))?;
@@ -689,7 +707,7 @@ fn it_shows_each_fixtures_claims_back_as_they_were_written() -> Result<()> {
                 !same(&written, &reparsed(&claim.spelled())?, Renaming::default()).is_empty(),
                 "{name}: the claim is not shown as written:\n    written {written}\n    shown   {back}"
             );
-            let again = phase::Claim::read(&reparsed(&claim.form)?)
+            let again = phase::Claim::read(&reparsed(&claim.spelled())?)
                 .map_err(|(_, error)| anyhow!("{name}: {error}"))?;
             assert_eq!(again, claim, "{name}");
             shown += 1;

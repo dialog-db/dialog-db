@@ -8,13 +8,12 @@
 //!
 //! | written | expands to | step |
 //! |---|---|---|
-//! | `(effect head attribute… premise… (assert fact)… (retract fact)…)` | `(induce {:when #{head premise…} :assert #{fact…} :retract #{fact…} :on relation attribute…})`, the head's relation its trigger; no head or no write, refused | `effect` |
-//! | `(deduce head attribute… premise…)`, `(deduce* [head…] …)` | refused, with the `assert` or the `deduce` of a map that says it | `deduce`, `deduce*` |
-//! | `(assert (?s :rel {:f ?h}) premise… (?h = [:h1 …]))`, a head field bound to a list by one `=`, whatever the field | `(assert (?s :rel {:f [:h1 …]}) premise…)`, the list in the head and put wherever else `?h` is written; bound twice, refused `Error::BoundTwice`; read where the list cannot stand, `Error::Unsubstituted` | `bound` |
-//! | `(assert (?s :rel {:rank (max ?rank) …}) premise…)`, one field of the head's record `(max ?var)` | a `deduce` keeping every candidate record of each subject and its rank, many-valued, and the concept reading the candidate of the greatest rank (`claim-max`) as the whole record: design A3 | `max-field` |
-//! | `(assert (?s :rel {:at (min ?at) …}) premise…)`, one field of the head's record `(min ?var)` | as `max-field`, the concept reading the candidate of the least rank (`claim-min`) as the whole record: design A3, extended 2026-12-13 | `min-field` |
-//! | `(assert head attribute… premise…)` | `(deduce {… :name relation})`, and the claim of a relation written in full | `assert` |
-//! | `(view/html head attribute… premise…)` | `(assert head attribute… premise…)`, its markup in its head and each handler in it the event a page posts, checked as a page reads them: a built-in macro ([`builtin`], `phase/view.rs`) | `view/html` |
+//! | `(rule head attribute… premise… (assert fact)… (retract fact)…)` | `(induce {:when #{head premise…} :assert #{fact…} :retract #{fact…} :on relation attribute…})`, the head's relation its trigger; no head or no write, refused | `effect` |
+//! | `(deduce head attribute… premise…)`, `(deduce {:when #{…} :assert #{head…}})` | refused, with the `assert` or the `deduce` of a map that says it | `deduce`, `deduce*` |
+//! | `(rule (deduce (?s :rel {:f ?h})) premise… (?h = [:h1 …]))`, a head field bound to a list by one `=`, whatever the field | `(rule (deduce (?s :rel {:f [:h1 …]})) premise…)`, the list in the head and put wherever else `?h` is written; bound twice, refused `Error::BoundTwice`; read where the list cannot stand, `Error::Unsubstituted` | `bound` |
+//! | `(rule (deduce (?s :rel {:rank (max ?rank) …})) premise…)`, one field of the head's record `(max ?var)` or `(min ?var)` | `(deduce {… :assert #{(?s :rel (max {:rank ?rank …} :by ?rank))}})`, the whole record of the greatest or the least rank among the rows of this rule | `assert` |
+//! | `(rule (deduce head) attribute… premise…)` | `(deduce {… :name relation})`, and the claim of a relation written in full | `assert` |
+//! | `(view/html head attribute… premise…)` | `(rule (deduce head) attribute… premise…)`, its markup in its head and each handler in it the event a page posts, checked as a page reads them: a built-in macro ([`builtin`], `phase/view.rs`) | `view/html` |
 //!
 //! An attribute is a keyword and a value written right after the head,
 //! `:the :demo.grocery/entry`. It is a key of the core form beside
@@ -37,7 +36,7 @@
 //! may define them" and "Forms inside a form", says what holds:
 //!
 //! - The form around is expanded first. A word reads the parts of its
-//!   form as they were written: an `effect` takes its `(assert …)` as
+//!   form as they were written: a `rule` takes its `(assert …)` as
 //!   what it writes, and no word sees that part on its own.
 //! - Once no word takes the form, each form inside it is expanded where
 //!   it stands, and nothing else of the form changes. What a step made
@@ -51,8 +50,8 @@
 //! - What a rule about syntax holds, its pattern and its templates, is
 //!   syntax, and so is what is quoted: no form in it is expanded where
 //!   it stands. Nor is a form inside what is no core form, which the
-//!   notation reads itself: `(retract (effect :todo/toggle! :name
-//!   :app.todo/flip))` names an effect.
+//!   notation reads itself: nothing in `(uninstall (rule …))` is a
+//!   definition to expand, and the notation refuses it.
 //! - A member of the core form that a word made of a form inside is
 //!   said where that form was written ([`Member::made`]).
 //!
@@ -169,7 +168,6 @@ pub(crate) const SPARE: usize = 1024;
 /// `list` and `fact` the kind of node it is, as written (specification
 /// 001, "Premises beside the pattern"); `relation`, a relation written
 /// in full, is one the specification does not have.
-#[cfg(feature = "repository")]
 pub(crate) const SHAPES: [&str; 9] = [
     "keyword",
     "text",
@@ -692,8 +690,8 @@ fn parts(form: &Syntax) -> (Option<Syntax>, Option<Syntax>) {
     let mut core = None;
     let mut claim = None;
     for form in forms {
-        match form.word() {
-            Some("claim") => claim = Some(form),
+        match form.applies() {
+            Some("concept") => claim = Some(form),
             Some(word) if Kind::of(word).is_some() => core = Some(form),
             _ => {}
         }
@@ -1324,8 +1322,8 @@ impl Words {
     /// built-in macro, at any depth of a core form: among its premises,
     /// under `unless`, in its head, in markup. A form that is no core
     /// form is the notation's own to read, and nothing inside it is
-    /// expanded: `(retract (effect :todo/toggle! :name :app.todo/flip))`
-    /// names an effect and writes none. Neither is what a rule about
+    /// expanded: `(uninstall (rule …))` defines no effect, and the notation
+    /// refuses it. Neither is what a rule about
     /// syntax holds, its pattern and its templates, nor what is quoted.
     ///
     /// The form around is expanded first, so a rule reads the parts of
@@ -1407,7 +1405,7 @@ impl Words {
             let Some(node) = super::node_at(&whole, &inner.path) else {
                 continue;
             };
-            let held = match node.word() {
+            let held = match node.applies() {
                 // What a backtick holds is syntax a rule holds, and what
                 // is quoted is data: no form in it is expanded where it
                 // stands.
@@ -1722,8 +1720,8 @@ impl Words {
         let mut claims = Vec::new();
         let of_several = forms.len() > 1;
         for each in forms {
-            match each.word() {
-                Some("claim") => claims.push(each),
+            match each.applies() {
+                Some("concept") => claims.push(each),
                 Some(word) if Kind::of(word).is_some() => written.push(each),
                 // A command on its own is the write of it.
                 None if matches!(Core::read(&each), Ok(Some(_))) => written.push(each),
@@ -1837,7 +1835,7 @@ pub(crate) fn owned(claims: &[Syntax], core: &Core) -> Option<Syntax> {
     claims
         .iter()
         .find(|claim| {
-            claim
+            super::claim::in_head(claim)
                 .operand()
                 .and_then(|operand| operand.items.get(1))
                 .and_then(|attributes| match attributes {
@@ -1893,6 +1891,10 @@ pub(crate) fn stray_handler(form: &Syntax) -> Option<Error> {
 
 /// The first handler anywhere in `tree` ([`stray_handler`]).
 fn stray(tree: &Syntax) -> Option<String> {
+    // What follows `:syntax` is of a definition, whatever that holds.
+    if super::ask::asks_stored(tree) {
+        return None;
+    }
     match tree {
         Syntax::Tuple(items) => {
             // A name as a tag or an attribute writes it, `:button`.

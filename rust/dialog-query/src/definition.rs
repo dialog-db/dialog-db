@@ -21,6 +21,8 @@
 //!             |  {:domain :domain :name term}
 //!             |  {:domain :domain :name term :by :position}
 //! fold       ::= (count ?0) | (distinct ?0) | (list ?0 by ?1)
+//!             |  (max ?0 of?) | (max ?0 by ?1 of?)          and min
+//! of         ::= as shape                    of blanks and constants alone
 //! formula    ::= (shape name shape)          dialog/math-sum, dialog/coalesce, …
 //! constraint ::= (shape name shape)          dialog/=, dialog/<, dialog/<=,
 //!                                            dialog/>, dialog/>=, dialog/starts-with
@@ -123,7 +125,9 @@ use std::collections::BTreeSet;
 
 mod built;
 mod canonical;
+mod divided;
 mod error;
+mod lower;
 mod named;
 mod names;
 mod number;
@@ -140,6 +144,7 @@ mod word;
 mod write;
 
 pub use error::{BuildError, CanonicalError, Part, ReadError, Unsayable, WriteError};
+pub use lower::{LowerError, Lowered, OfSyntax, Place};
 pub use named::{NamedDefinition, NamedError, SIZE, VERSION, names_definition, version_of};
 pub use names::{Claimed, Names};
 pub use word::{NodeWord, TypeWord};
@@ -193,9 +198,9 @@ pub struct Induce {
     /// `:retract`: the facts it retracts. Left out where there is none. One
     /// of the two holds a fact.
     pub retract: Vec<Write>,
-    /// `:on`: of the relations its premises read, the one whose arrival fires
-    /// the rule.
-    pub on: Option<Relation>,
+    /// `:on`: of the relations its premises read, those whose arrival fires
+    /// the rule: one, or a set of several. Empty where it is not written.
+    pub on: Vec<Relation>,
 }
 
 /// A member of `:when`.
@@ -306,6 +311,20 @@ pub enum Fold {
         /// The position.
         by: Term,
     },
+    /// `(max ?0)`, `(min ?0)`, or `(max ?0 by ?1)`: the one of them that
+    /// ranks greatest, or least, by itself or by what stands after `by`.
+    Pick {
+        /// Whether the greatest stands, or the least.
+        greatest: bool,
+        /// Of what.
+        of: Term,
+        /// What each is ranked by, where not by itself.
+        by: Option<Term>,
+        /// What the one picked has to be, `as ([:low :mid] _)`, where the
+        /// relation does not hold every value: a shape that names no
+        /// variable.
+        fits: Option<Shape>,
+    },
 }
 
 impl Fold {
@@ -314,6 +333,7 @@ impl Fold {
         match self {
             Fold::Count(of) | Fold::Distinct(of) => vec![of],
             Fold::List { of, by } => vec![of, by],
+            Fold::Pick { of, by, .. } => [Some(of), by.as_ref()].into_iter().flatten().collect(),
         }
     }
 }

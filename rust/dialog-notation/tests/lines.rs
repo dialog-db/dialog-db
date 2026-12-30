@@ -25,8 +25,8 @@ async fn it_writes_a_domain_through_a_line_in_every_write() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     notebook
         .submit(
-            "(claim :n/v :the xyz.n/v :as integer)
-             (claim :n/w :the xyz.n/w :as integer)
+            "(concept :n/v :the xyz.n/v :as integer)
+             (concept :n/w :the xyz.n/w :as integer)
              (assert (x:1 :n/v 3))
              (assert (x:1 :n/v 4))",
         )
@@ -35,7 +35,7 @@ async fn it_writes_a_domain_through_a_line_in_every_write() -> Result<()> {
     assert_eq!(report(&mut notebook, read).await?, vec!["(x:1 :n/v 4)"]);
     notebook
         .submit(
-            "(induce {:when   #{(?x :n/v ?v)}
+            "(induce {:when   #{(?x :n/v ?v) (unless (?x :n/w ?v))}
                       :assert #{(?x :n/w ?v)}})
              (assert (x:1 :n/v 6))",
         )
@@ -54,9 +54,9 @@ async fn it_derives_a_domain_through_a_line() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     notebook
         .submit(
-            "(claim :n/v :the xyz.n/v :as integer)
-             (claim :out/v :the xyz.out/v :as integer)
-             (assert (?t :out/v ?v) (?t :n/v ?v))
+            "(concept :n/v :the xyz.n/v :as integer)
+             (concept :out/v :the xyz.out/v :as integer)
+             (rule (deduce (?t :out/v ?v)) (?t :n/v ?v))
              (assert (x:1 :n/v 3))",
         )
         .await?;
@@ -74,10 +74,10 @@ async fn it_elects_a_derived_attributes_value_as_a_line_does() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     notebook
         .submit(
-            "(claim :item/list :the xyz.item/list :as entity)
-             (claim :item/size :the xyz.item/size :as integer)
-             (claim :list/size* :the xyz.list/size :as integer)
-             (assert (?l :list/size* ?n)
+            "(concept :item/list :the xyz.item/list :as entity)
+             (concept :item/size :the xyz.item/size :as integer)
+             (concept :list/size :the xyz.list/size :as integer)
+             (rule (deduce (?l :list/size* ?n))
                (?i :item/list ?l)
                (?i :item/size ?n))
              (assert (item:a :item/list list:home :item/size 3))
@@ -102,10 +102,10 @@ async fn it_lists_a_derived_attributes_cases_as_a_line_does() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     notebook
         .submit(
-            "(claim :item/list :the xyz.item/list :as entity)
-             (claim :item/state :the xyz.item/state :as [:open :done])
-             (claim :list/state* :the xyz.list/state :as [:open :done])
-             (assert (?l :list/state* ?s)
+            "(concept :item/list :the xyz.item/list :as entity)
+             (concept :item/state :the xyz.item/state :as [:open :done])
+             (concept :list/state :the xyz.list/state :as [:open :done])
+             (rule (deduce (?l :list/state* ?s))
                (?i :item/list ?l)
                (?i :item/state ?s))
              (assert (item:a :item/list list:home :item/state :open))
@@ -125,17 +125,17 @@ async fn it_lists_a_derived_attributes_cases_as_a_line_does() -> Result<()> {
 }
 
 /// Waits for A2 (ranked order): electing by the listing order of a listed
-/// type `[:open :done]` rather than scalar order.
+/// type `[:open :done]`. Until then it is refused (`unranked_listing.rs`).
 #[dialog_common::test]
 #[ignore = "waits for A2 (ranked order)"]
 async fn it_elects_a_derived_attributes_cases_by_their_listing() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     notebook
         .submit(
-            "(claim :item/list :the xyz.item/list :as entity)
-             (claim :item/state :the xyz.item/state :as [:open :done])
-             (claim :list/state* :the xyz.list/state :as [:open :done])
-             (assert (?l :list/state* ?s)
+            "(concept :item/list :the xyz.item/list :as entity)
+             (concept :item/state :the xyz.item/state :as [:open :done])
+             (concept :list/state :the xyz.list/state :as [:open :done])
+             (rule (deduce (?l :list/state* ?s))
                (?i :item/list ?l)
                (?i :item/state ?s))
              (assert (item:a :item/list list:home :item/state :open))

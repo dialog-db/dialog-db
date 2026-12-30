@@ -25,7 +25,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use super::all::AttributeQueryAll;
-use super::beside::{Answered, Beside, beside};
+use super::beside::{Ahead, Answered, Beside, beside};
 use super::only::AttributeQueryOnly;
 use crate::attribute::{AttributeDescriptor, Keyed, The};
 use crate::concept::descriptor::{ConceptDescriptor, ConceptFieldDescriptor};
@@ -147,6 +147,14 @@ impl DynamicAttributeQuery {
         match self {
             DynamicAttributeQuery::All(q) => q.is(),
             DynamicAttributeQuery::Only(q) => q.is(),
+        }
+    }
+
+    /// This query with `is` for the value it reads.
+    pub(crate) fn with_value(self, is: Term<Any>) -> Self {
+        match self {
+            DynamicAttributeQuery::All(q) => DynamicAttributeQuery::All(q.with_value(is)),
+            DynamicAttributeQuery::Only(q) => DynamicAttributeQuery::Only(q.with_value(is)),
         }
     }
 
@@ -425,21 +433,22 @@ impl DynamicAttributeQuery {
         // A read of written facts alone, a concept's scan of its stored
         // claims among them, is the scan, and builds nothing more.
         if self.written_only() {
-            return self.scan(env, selection);
+            return self.scan(env, selection, descent.is_partial());
         }
         let Some(reach) = self.reach() else {
-            return self.scan(env, selection);
+            return self.scan(env, selection, descent.is_partial());
         };
+        let partial = descent.is_partial();
         Box::pin(try_stream! {
             // The stored facts are read whatever the answer, so the scan
             // sets out while a question that is not answered from memory
             // is on its way.
             let question = Provider::<DerivesRelation>::execute(env, reach);
             let answered =
-                beside(question, selection, |rows| self.clone().scan(env, rows)).await?;
+                beside(question, selection, |rows| self.clone().scan(env, rows, partial)).await?;
             let rows = match answered {
                 Answered::Read(rows) => rows,
-                Answered::Known(false, selection) => self.scan(env, selection),
+                Answered::Known(false, selection) => self.scan(env, selection, partial),
                 Answered::Known(true, selection) => {
                     let selection: Pin<Box<dyn Selection + 'a>> = Box::pin(selection);
                     self.deduced_too(env, selection, name_blanks, descent).await?
@@ -624,18 +633,22 @@ impl DynamicAttributeQuery {
 
     /// The read of a relation some rule may derive: the relation's
     /// candidates as its attribute concept gathers them, written and
-    /// deduced, or the scan when the rules found for it are none.
-    async fn derived<'a, Env, M: Selection + 'a>(
+    /// deduced, or the scan when the rules found for it are none. The rules
+    /// may be a round trip away, and the rows it reads by are asked for
+    /// meanwhile.
+    async fn derived<'a, Env>(
         self,
         env: &'a Env,
-        selection: M,
+        selection: Pin<Box<dyn Selection + 'a>>,
         descent: Descent<'a>,
     ) -> Result<Pin<Box<dyn Selection + 'a>>, EvaluationError>
     where
         Env: crate::Scope<'a>,
     {
+        let mut selection = Ahead::new(selection);
         if let Some((read, ranking)) = self.relation_read() {
-            let rules = Provider::<SelectRules>::execute(env, read.predicate.clone()).await?;
+            let rules = Provider::<SelectRules>::execute(env, read.predicate.clone());
+            let rules = selection.while_waiting(rules).await?;
             if !rules.installed().is_empty() {
                 return Ok(read.read_relation(rules, ranking, selection, env, descent));
             }
@@ -645,7 +658,8 @@ impl DynamicAttributeQuery {
         // key the attribute names, or at every key, each row then binding
         // the attribute variable to the entry it read.
         if let Some((read, ranking, attribute)) = self.collection_read() {
-            let rules = Provider::<SelectRules>::execute(env, read.predicate.clone()).await?;
+            let rules = Provider::<SelectRules>::execute(env, read.predicate.clone());
+            let rules = selection.while_waiting(rules).await?;
             if !rules.installed().is_empty() {
                 let rows = read.read_relation(rules, ranking, selection, env, descent);
                 return Ok(match attribute {
@@ -654,22 +668,24 @@ impl DynamicAttributeQuery {
                 });
             }
         }
-        Ok(self.scan(env, selection))
+        Ok(self.scan(env, selection, descent.is_partial()))
     }
 
     /// The scan of the facts written under the relation, dispatching to
-    /// the cardinality variant.
+    /// the cardinality variant. Its rows may be left before the last where
+    /// it is `partial` ([`Descent::in_part`]).
     fn scan<'a, Env, M: Selection + 'a>(
         self,
         env: &'a Env,
         selection: M,
+        partial: bool,
     ) -> Pin<Box<dyn Selection + 'a>>
     where
         Env: crate::Scope<'a>,
     {
         match self {
-            DynamicAttributeQuery::All(query) => query.evaluate(env, selection),
-            DynamicAttributeQuery::Only(query) => query.evaluate(env, selection),
+            DynamicAttributeQuery::All(query) => query.evaluate_as(env, selection, partial),
+            DynamicAttributeQuery::Only(query) => query.evaluate_as(env, selection, partial),
         }
     }
 
@@ -1112,23 +1128,10 @@ impl Application for DynamicAttributeQuery {
     }
 
     fn binds(&self) -> Option<Vec<&str>> {
-        let mut names = Vec::new();
-        for name in [
-            self.the().name(),
-            self.of().name(),
-            self.is().name(),
-            self.cause().name(),
-            self.layer().name(),
-            self.deduced().name(),
-        ]
-        .into_iter()
-        .flatten()
-        {
-            if !names.contains(&name) {
-                names.push(name);
-            }
+        match self {
+            DynamicAttributeQuery::All(q) => q.binds(),
+            DynamicAttributeQuery::Only(q) => q.binds(),
         }
-        Some(names)
     }
 
     fn restrict(&self, entity: &Entity) -> Restriction<Self> {

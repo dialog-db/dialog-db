@@ -328,7 +328,7 @@ mod load;
 pub use load::Load;
 
 /// Errors that can occur during archive operations.
-#[derive(Debug, Error, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, Error, serde::Serialize, serde::Deserialize)]
 pub enum ArchiveError {
     /// The request was not authorized.
     ///
@@ -346,6 +346,12 @@ pub enum ArchiveError {
     /// Storage backend error.
     #[error("Storage error: {0}")]
     Storage(String),
+
+    /// The replica set this value aside: no remote it can ask holds it (see
+    /// [`Load`]). Only a replica says so, of what it set aside itself, and
+    /// never a store or a remote.
+    #[error("{0} is held nowhere this replica can ask")]
+    Unheld(Blake3Hash),
 }
 
 impl AuthorizationFailure for ArchiveError {

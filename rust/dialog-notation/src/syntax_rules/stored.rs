@@ -10,9 +10,9 @@
 //! or by a spelling of it.
 //!
 //! ```clj
-//! (claim :app.do/part* :the app.do.form/part :as any)
+//! (concept :app-do/part :the app.do.form/part :as any)
 //! (deduce {:when   #{(?f :syntax-form `(app/do ?part))}
-//!          :assert #{(?f :app.do/part* ?part)}})
+//!          :assert #{(?f :app-do/part* ?part)}})
 //! ; is stored as
 //! (deduce {:version "1"
 //!          :when   #{(_ dialog/claim-one {:the :dialog.syntax/form :of ?0
@@ -24,7 +24,7 @@
 //! template means is stored beside them, by the claim of the rule's author:
 //!
 //! ```clj
-//! (claim :app/greeting :the demo.app/greeting :as text)
+//! (concept :app/greeting :the demo.app/greeting :as text)
 //! (deduce {:when   #{(?f :syntax-form `(app/greet ?who ?text))}
 //!          :assert #{(?f :syntax-expansion*
 //!                        `(assert (?who :app/greeting ?text)))}})
@@ -64,6 +64,7 @@ use super::ahead;
 use super::approval::Approvals;
 
 use super::engine::{Expanded, Gathered, Rules};
+use super::lower::Conclusion;
 use super::names::{self, NAMES};
 use super::reading::{Reading, Readings};
 use super::{Eval, lower};
@@ -87,10 +88,25 @@ const KEPT: &str = "dialog.syntax/";
 /// The value reads back as the rule: one that would not is refused here,
 /// and so is one the driver refuses.
 pub fn stored(rule: &Syntax, claims: &[Syntax]) -> Result<SyntaxRule, Error> {
+    stored_by(rule, claims, &claimed_by(claims))
+}
+
+/// [`stored`], where a document that writes `rule` is not refused for the names
+/// its templates write ([`misnamed`]).
+pub(crate) fn saved(rule: &Syntax, claims: &[Syntax]) -> Result<SyntaxRule, Error> {
+    let relations = claimed_by(claims);
+    match misnamed(rule, &relations) {
+        Some(error) => Err(error),
+        None => stored_by(rule, claims, &relations),
+    }
+}
+
+/// The relations `claims` say.
+fn claimed_by(claims: &[Syntax]) -> Relations {
     let mut relations = Relations::new();
     let read = claims.iter().filter_map(|claim| Claim::read(claim).ok());
     read.for_each(|claim| relations.declare(claim));
-    stored_by(rule, claims, &relations)
+    relations
 }
 
 /// Whether `premise` reads a form by a pattern after a backtick.
@@ -254,15 +270,16 @@ pub(super) fn by_author(mut read: lower::Read, relations: &Relations) -> lower::
     read
 }
 
-/// Why `rule` is refused, where its templates name a relation that neither it
-/// nor `relations` claim ([`names::unclaimed`]).
-pub(super) fn unclaimed(rule: &Syntax, relations: &Relations) -> Option<Error> {
+/// Why `rule` is refused for the relations its templates name: one that
+/// neither it nor `relations` claim ([`names::unclaimed`]), or one claimed by
+/// a name no document may declare ([`names::unspelled`]).
+pub(super) fn misnamed(rule: &Syntax, relations: &Relations) -> Option<Error> {
     // One that does not read is refused for that.
     let mut read = lower::read(rule, &phase::Words::new()).ok()?;
     if let Some(said) = names::said(&read.core).ok()? {
         read.names = said;
     }
-    names::unclaimed(&read, relations)
+    names::unspelled(&read, relations).or_else(|| names::unclaimed(&read, relations))
 }
 
 /// `rule` with what `relations` say of the names its templates write said in it,
@@ -316,9 +333,9 @@ pub fn told<'a>(rules: impl IntoIterator<Item = &'a SyntaxRule>) -> Result<Vec<S
     let mut claims = BTreeSet::new();
     let mut told = Vec::new();
     for rule in rules {
-        for (the, many) in named(rule.definition()) {
+        for (the, _) in named(rule.definition()) {
             if !the.starts_with(KEPT) {
-                claims.insert(format!("(claim (:{} any) :{the})", called(&the, many)));
+                claims.insert(format!("(concept :{} :the {the} :as any)", short_of(&the)));
             }
         }
         told.push(form(rule)?);
@@ -760,15 +777,17 @@ fn named(rule: &Definition) -> BTreeSet<(String, bool)> {
 }
 
 /// The attribute each relation `claims` declare is kept under, by its name
-/// as it is written, with its star. A claim whose relation has no stored form
-/// is an error of the rule that names it, and of no other.
+/// as it is used: a claim is of its name with a star and without. A claim whose
+/// relation has no stored form is an error of the rule that names it, and of no other.
 pub(super) type Kept = BTreeMap<String, Result<String, Error>>;
 
 pub(super) fn attributes(claims: &[Syntax]) -> Kept {
     let mut kept = Kept::new();
     for claim in claims {
         let read = in_head(claim);
-        let parts = read.operand().filter(|_| claim.applies() == Some("claim"));
+        let parts = read
+            .operand()
+            .filter(|_| claim.applies() == Some("concept"));
         let Some([head, attribute]) = parts.map(|parts| parts.items.as_slice()) else {
             continue;
         };
@@ -792,17 +811,20 @@ pub(super) fn attributes(claims: &[Syntax]) -> Kept {
         };
         let attribute = match (said.as_label(), any) {
             (Some(attribute), true) => Ok(attribute.to_string()),
-            _ => Err(unsupported(claim, "a claim of a type other than `any`")),
+            _ => Err(unsupported(claim, "a concept of a type other than `any`")),
         };
-        // A name claimed twice is claimed for one of them only as `any` is.
-        match kept.get(name) {
-            Some(Ok(known)) if attribute.as_ref() != Ok(known) => {
-                let twice = unsupported(claim, "a relation claimed twice");
-                kept.insert(name.to_string(), Err(twice));
-            }
-            Some(_) => {}
-            None => {
-                kept.insert(name.to_string(), attribute);
+        let bare = name.trim_end_matches('*');
+        for name in [bare.to_string(), format!("{bare}*")] {
+            // A name claimed twice is claimed for one of them only as `any` is.
+            match kept.get(&name) {
+                Some(Ok(known)) if attribute.as_ref() != Ok(known) => {
+                    let twice = unsupported(claim, "a relation declared twice");
+                    kept.insert(name, Err(twice));
+                }
+                Some(_) => {}
+                None => {
+                    kept.insert(name, attribute.clone());
+                }
             }
         }
     }
@@ -872,11 +894,20 @@ fn premise(written: &Syntax, kept: &Kept) -> Result<Value, Error> {
         (None, Some(of)) => format!("{KEPT}{of}"),
         (None, None) => {
             return Err(Error::Refused(format!(
-                "{written}: no claim says what `:{name}` is kept under"
+                "{written}: no concept says what `:{name}` is kept under"
             )));
         }
     };
-    let is = data(&value.form())?;
+    let mut is = data(&value.form())?;
+    if attribute == Conclusion::Expansion.attribute()
+        && let Some((QUASIQUOTE, held)) = after_mark(&is)
+        && !matches!(&held, Value::Composite(held) if held.is_list() || held.is_set())
+    {
+        is = shape(&held)?.ok_or_else(|| unsupported(written, BETWEEN))?;
+    }
+    if holds_marked(&is) {
+        return Err(unsupported(written, MARKED));
+    }
     if !attribute.starts_with(KEPT) && quotes_a_value(&is) {
         return Err(unsupported(written, QUOTED_VALUE));
     }
@@ -1094,22 +1125,32 @@ fn compared(parts: &[Value]) -> Option<String> {
     Some(format!("({} {name} {})", operand(first)?, operand(last)?))
 }
 
-/// What the driver is given a relation kept under `the` as: one of syntax by the
-/// name it is written by, any other by its attribute. A claim of one value
-/// refuses an attribute for a name, so there the domain is written with no `.`,
-/// and in a way that tells every two apart.
+/// What the driver is given a relation kept under `the` as, with a star where
+/// every value is meant.
 fn called(the: &str, many: bool) -> String {
-    let name = match (the.strip_prefix(KEPT), the.split_once('/')) {
-        (Some(name), _) => format!("{WRITTEN}{name}"),
-        (None, Some((domain, name))) if !many => {
-            let domain = domain.replace('-', "-0").replace('.', "-1");
-            format!("{domain}/{name}")
-        }
-        _ => the.to_string(),
-    };
+    let name = short_of(the);
     match many {
         true => format!("{name}*"),
         false => name,
+    }
+}
+
+/// The short name of a relation kept under `the`: one of syntax by the name it
+/// is written by, any other by its attribute with no `.` in the domain, as a
+/// claim refuses an attribute for a name, and in a way that tells every two
+/// apart.
+fn short_of(the: &str) -> String {
+    match (the.strip_prefix(KEPT), the.split_once('/')) {
+        (Some(name), _) => format!("{WRITTEN}{name}"),
+        (None, Some((domain, name))) => {
+            let domain = domain.replace('-', "-0").replace('.', "-1");
+            // A claim's name holds no `--`, and an attribute's may.
+            match name.contains("--") {
+                true => format!("{domain}-2/{}", name.replace('-', "-0")),
+                false => format!("{domain}/{name}"),
+            }
+        }
+        (None, None) => the.to_string(),
     }
 }
 
@@ -1174,6 +1215,74 @@ fn each(
 /// What a rule says that has no stored form of its own: see
 /// [`quotes_a_value`].
 const QUOTED_VALUE: &str = "a value written after `'`";
+
+/// What an expansion says that has no stored form: see [`shape`].
+const BETWEEN: &str = "an element with a part after its `... ?rest`, or a map with a variable for \
+                       a key,";
+
+/// What only an expansion says and has stored: see [`holds_marked`].
+const MARKED: &str = "a value after a backtick that is no call and no set";
+
+/// `held`, an element, a map or a value alone that an expansion has after a
+/// backtick, as it is stored: with no backtick, which says no more there, and
+/// with one before each call and each set in it. A part that names no variable
+/// is a constant. `None` for what is said after a backtick alone.
+fn shape(held: &Value) -> Result<Option<Value>, Error> {
+    let marked = |mark: &str| list(vec![symbol(mark)?, held.clone()]).map(Some);
+    let Value::Composite(parts) = held else {
+        return Ok(Some(held.clone()));
+    };
+    if !holds_variable(held) {
+        return marked(QUOTE);
+    }
+    let is_rest = |value: &Value| word(value) == Some(REST);
+    let takes = |value: &Value| word(value).is_some() && holds_variable(value) && !is_rest(value);
+    if parts.is_map() {
+        let mut entries = Vec::new();
+        for (key, value) in parts.entries() {
+            let value = match is_rest(&key) {
+                true => Some(value).filter(takes),
+                false if holds_variable(&key) => None,
+                false => shape(&value)?,
+            };
+            let Some(value) = value else {
+                return Ok(None);
+            };
+            entries.push((key, value));
+        }
+        return composite(Composite::map(entries)).map(Some);
+    }
+    if !parts.is_tuple() {
+        return marked(QUASIQUOTE);
+    }
+    let items: Vec<Value> = parts.items().collect();
+    let mut shapes = Vec::with_capacity(items.len());
+    for (at, item) in items.iter().enumerate() {
+        let rest_ends = at + 2 == items.len() && items.last().is_some_and(takes);
+        let shape = match is_rest(item) {
+            true => rest_ends.then(|| item.clone()),
+            false => shape(item)?,
+        };
+        let Some(shape) = shape else {
+            return Ok(None);
+        };
+        shapes.push(shape);
+    }
+    composite(Composite::tuple(shapes)).map(Some)
+}
+
+/// Whether a value that is no call and no set stands after a backtick in
+/// `value`, `{:at `[:p ?x]}`. Stored it would have none, and be another value.
+fn holds_marked(value: &Value) -> bool {
+    match (after_mark(value), value) {
+        (Some((QUOTE, _)), _) => false,
+        (Some((_, held)), _) => {
+            !matches!(held, Value::Composite(held) if held.is_list() || held.is_set())
+        }
+        (None, Value::Composite(held)) => parts(held).iter().any(holds_marked),
+        (None, _) => false,
+    }
+}
 
 /// Whether a value stands after a quote in `value`, `'[4 5]`, or a form does
 /// in a part of it that names no variable, `['(a 4) 5]`. A stored constant is

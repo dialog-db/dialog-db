@@ -63,7 +63,7 @@ const LAYERED_TRIPS: usize = 7;
 
 pub(super) type Env = Counting<Peer<VolatileSpace, Session>>;
 
-fn fact(the: &str, of: &str, is: Value) -> Result<Instruction> {
+pub(super) fn fact(the: &str, of: &str, is: Value) -> Result<Instruction> {
     Ok(Instruction::Assert(
         Fact {
             the: the.parse()?,
@@ -149,7 +149,7 @@ async fn cold_replica() -> Result<(Env, Branch)> {
 }
 
 /// The entity `at`, spread over the tree.
-fn entity(at: usize) -> String {
+pub(super) fn entity(at: usize) -> String {
     format!("id:{:08x}", (at as u32).wrapping_mul(2_654_435_761))
 }
 
@@ -169,6 +169,26 @@ pub(super) async fn replica_of(
 /// As [`replica_of`], of an upstream that `write` writes from other branches
 /// of its repository too.
 pub(super) async fn replica_in(
+    keys: &Seed,
+    write: impl AsyncFnOnce(
+        &Repository<SignerCredential>,
+        &Branch,
+        &Peer<VolatileSpace, Session>,
+    ) -> Result<()>,
+) -> Result<(Env, Branch)> {
+    let (env, branch) = tracking(keys, write).await?;
+    branch
+        .pull(Download::MinimalRanges)
+        .perform(&env)
+        .await?
+        .context("the replica adopts the head")?;
+    env.reset();
+    Ok((env, branch))
+}
+
+/// As [`replica_in`], before the replica's first pull: its branch tracks the
+/// upstream and holds nothing.
+pub(super) async fn tracking(
     keys: &Seed,
     write: impl AsyncFnOnce(
         &Repository<SignerCredential>,
@@ -227,14 +247,7 @@ pub(super) async fn replica_in(
     let branch = replica.branch("main").open().perform(&session).await?;
     let tracked = origin.branch("main").open().perform(&session).await?;
     branch.set_upstream(tracked).perform(&session).await?;
-    let env = Counting::new(session);
-    branch
-        .pull(Download::MinimalRanges)
-        .perform(&env)
-        .await?
-        .context("the replica adopts the head")?;
-    env.reset();
-    Ok((env, branch))
+    Ok((Counting::new(session), branch))
 }
 
 #[dialog_common::test]
@@ -628,6 +641,27 @@ async fn it_retracts_a_number_through_its_type_in_no_more_trips() -> Result<()> 
         }
     }
     assert!(more.is_empty(), "{}", more.join("\n"));
+    Ok(())
+}
+
+/// An effect that writes more cells than are read ahead at once takes the
+/// same round trips each time: which are read first is not left to chance.
+#[dialog_common::test]
+async fn it_writes_many_cells_of_an_effect_in_the_same_trips_each_time() -> Result<()> {
+    const MANY: usize = 200;
+    for act in [Act::RetractStored, Act::Retract(4), Act::Write(5)] {
+        let mut trips = Vec::new();
+        for _ in 0..6 {
+            let order = Order::Together;
+            let rounds = number_trips(Way::Effect, act, MANY, 1, order, REPLICA).await?;
+            trips.push(rounds.len());
+        }
+        let first = trips[0];
+        assert!(
+            trips.iter().all(|each| *each == first),
+            "{act:?}: {trips:?}"
+        );
+    }
     Ok(())
 }
 

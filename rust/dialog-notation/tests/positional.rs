@@ -1,6 +1,6 @@
 //! A positional relation in the notation (`design/views/
-//! differential-subscriptions.md`, §3.1): declared `(claim
-//! (:list/item* {position entity}) :app.list.item)`, read `(?l
+//! differential-subscriptions.md`, §3.1): declared `(concept
+//! :list/item :the app.list/item :as {position entity})`, read `(?l
 //! :list/item* {?at ?t})` with any of its parts bound, and written at a
 //! position the engine's `position` formula makes, so that one
 //! member inserted between the same neighbours on two replicas lands at
@@ -16,7 +16,7 @@ use dialog_notation::compiler::check;
 use dialog_notation::live::Live;
 use dialog_notation::view::mount::Mount;
 use dialog_notation::view::shape::Subscription;
-use dialog_notation::{Analyzer, Error, Step};
+use dialog_notation::{Analyzer, Error};
 
 #[path = "support/session.rs"]
 mod session;
@@ -31,17 +31,17 @@ use session::Notebook;
 /// and B between their positions. A move is a retract of the member at
 /// its old position and an assert at its new one.
 pub const LIST: &str = r#"
-(claim :list/name :the app.list/name :as text)
-(claim :list/item* :the app.list.item :as {position entity})
-(claim :todo/title :the app.todo/title :as text)
-(claim :list/view :the app.list/view :as any)
-(claim :list/insert :the app.list/insert :as {:list entity :item entity :after text :before text})
-(claim :list/append :the app.list/append :as {:list entity :item entity})
-(claim :list/move :the app.list/move :as {:list entity :item entity :after text :before text})
+(concept :list/name :the app.list/name :as text)
+(concept :list/item :the app.list.item :as {position entity})
+(concept :todo/title :the app.todo/title :as text)
+(concept :list/view :the app.list/view :as any)
+(concept :list/insert :the app.list/insert :as {:list entity :item entity :after text :before text})
+(concept :list/append :the app.list/append :as {:list entity :item entity})
+(concept :list/move :the app.list/move :as {:list entity :item entity :after text :before text})
 
 ; The greatest position of a list.
-(claim :list/last :the app.list/last :as {:at any})
-(assert (?l :list/last {:at (max ?at)})
+(concept :list/last :the app.list/last :as {:at any})
+(rule (deduce (?l :list/last {:at (max ?at)}))
   (?l :list/item* {?at _}))
 
 (induce {:when   #{(_ :list/insert! {:list ?l :item ?t :after ?lo :before ?hi})
@@ -62,7 +62,7 @@ pub const LIST: &str = r#"
                     (?l :list/item* {?was ?t})}
          :retract #{(?l :list/item* {?was ?t})}})
 
-(assert (?l :list/view {:name ?n :items [... {?at {:title ?title}}]})
+(rule (deduce (?l :list/view {:name ?n :items [... {?at {:title ?title}}]}))
   (?l :list/name ?n)
   (?l :list/item* {?at ?t})
   (?t :todo/title ?title))
@@ -83,13 +83,9 @@ pub async fn folded(notebook: &Notebook) -> Result<String> {
         &analyzer,
         &format!("{LIST}\n(select (list:1 :list/view ?v))"),
     );
-    let subscription: Subscription = checked
-        .steps()
-        .iter()
-        .find_map(|step| match step {
-            Step::Subscribed(subscription) => Some((**subscription).clone()),
-            _ => None,
-        })
+    let subscription: Subscription = Subscription::edits(&analyzer, &checked)?
+        .into_iter()
+        .next()
         .context("a subscription")?;
     let mut leveled = Live::new(notebook.branch.clone()).watch(&subscription)?;
     let mut mount = Mount::new(leveled.chains().to_vec())?;
@@ -322,14 +318,14 @@ async fn it_elects_the_least_and_greatest_position_in_the_relations_order() -> R
     let mut notebook = listed().await?;
     notebook
         .submit(
-            "(claim :list/first-member* :the app.list/first-member :as entity)
-             (claim :list/last-member* :the app.list/last-member :as entity)
-             (claim :list/first :the app.list/first :as {:at any})
-             (assert (?l :list/first {:at (min ?at)})
+            "(concept :list/first-member :the app.list/first-member :as entity)
+             (concept :list/last-member :the app.list/last-member :as entity)
+             (concept :list/first :the app.list/first :as {:at any})
+             (rule (deduce (?l :list/first {:at (min ?at)}))
                (?l :list/item* {?at _}))
-             (assert (?l :list/first-member* ?t)
+             (rule (deduce (?l :list/first-member* ?t))
                (?l :list/first {:at ?at}) (?l :list/item* {?at ?t}))
-             (assert (?l :list/last-member* ?t)
+             (rule (deduce (?l :list/last-member* ?t))
                (?l :list/last {:at ?at}) (?l :list/item* {?at ?t}))",
         )
         .await?;
@@ -390,7 +386,7 @@ async fn it_elects_the_least_and_greatest_position_in_the_relations_order() -> R
 async fn it_refuses_a_positional_relation_without_a_star() -> Result<()> {
     let mut notebook = listed().await?;
     notebook
-        .submit("(claim :list/slot :the app.list.slot :as {position entity})")
+        .submit("(concept :list/slot :the app.list.slot :as {position entity})")
         .await?;
     for used in [
         "(assert (list:1 :list/slot {\"N\" todo:a}))",
@@ -481,12 +477,12 @@ async fn it_keys_a_member_by_a_place_beside_a_malformed_bound_whatever_carries_i
     for (path, rules, reads) in [
         (
             "a concept",
-            "(assert (?t :c/pl {:at ?p}) BODY)",
+            "(rule (deduce (?t :c/pl {:at ?p})) BODY)",
             "(?t :c/pl {:at ?k})",
         ),
         (
             "a deduced text",
-            "(assert (?t :c/text ?p) BODY)",
+            "(rule (deduce (?t :c/text ?p)) BODY)",
             "(?t :c/text ?k)",
         ),
         (
@@ -496,7 +492,7 @@ async fn it_keys_a_member_by_a_place_beside_a_malformed_bound_whatever_carries_i
         ),
         (
             "a text put together",
-            "(assert (?t :c/pl {:at ?p}) BODY)",
+            "(rule (deduce (?t :c/pl {:at ?p})) BODY)",
             r#"(?t :c/pl {:at ?p}) ({:first ?p :second "1"} text-concatenate ?k)"#,
         ),
     ] {
@@ -505,12 +501,12 @@ async fn it_keys_a_member_by_a_place_beside_a_malformed_bound_whatever_carries_i
             let body = "(?t :w/a {:l ?l :lo ?lo :hi ?hi}) \
                         ({:member ?t :after ?lo :before ?hi} position ?p)";
             let program = format!(
-                r#"(claim :l/i* :the pz.l.i :as {{position entity}})
-                   (claim :w/a :the pz.w/a :as {{:l entity :lo text :hi text}})
-                   (claim :e/add :the pz.e/add :as {{:item entity}})
-                   (claim :e/keep :the pz.e/keep :as {{:item entity}})
-                   (claim :c/pl :the pz.c/pl :as {{:at text}})
-                   (claim :c/text :the pz.c/text :as text)
+                r#"(concept :l/i :the pz.l.i :as {{position entity}})
+                   (concept :w/a :the pz.w/a :as {{:l entity :lo text :hi text}})
+                   (concept :e/add :the pz.e/add :as {{:item entity}})
+                   (concept :e/keep :the pz.e/keep :as {{:item entity}})
+                   (concept :c/pl :the pz.c/pl :as {{:at text}})
+                   (concept :c/text :the pz.c/text :as text)
                    {}
                    (induce {{:when #{{(_ :e/add! {{:item ?t}}) (?t :w/a {{:l ?l}}) {reads}}}
                             :assert #{{(?l :l/i* {{?k ?t}})}}}})"#,
@@ -544,8 +540,8 @@ async fn it_places_a_member_before_small_letters_and_after_positions() -> Result
     for (last, after) in [("c", false), ("C", true)] {
         let mut notebook = Notebook::open().await?;
         for submitted in [
-            r#"(claim :row/at :the app.row/at :as text)
-               (claim :row/add :the app.row/add :as {:row entity :after text})
+            r#"(concept :row/at :the app.row/at :as text)
+               (concept :row/add :the app.row/add :as {:row entity :after text})
                (induce {:when   #{(_ :row/add! {:row ?r :after ?last})
                                   ({:member ?r :after ?last :before ""} position ?at)}
                         :assert #{(?r :row/at ?at)}})"#
