@@ -1184,7 +1184,7 @@ The node is then read **in place**: the archive decodes the frame's rows once, a
 
 ## Changing the name
 
-Alice buys the bigger carton and changes the name to `"Oat milk, 2 L"`. Under `Pick::Last`, the commit retracts the old claim and asserts the new one, so the root's buffer gains both:
+Alice buys the bigger carton and changes the name to `"Oat milk, 2 L"`. Under `Pick::Last`, the commit retracts the old fact and asserts the new one, so the root's buffer gains both:
 
 <figure class="dg">
 <svg class="dg" viewBox="0 0 760 200" width="760" height="200" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Changing the name: the old value&#x27;s entries are written again as retractions beside the new value&#x27;s">
