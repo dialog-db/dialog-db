@@ -125,13 +125,28 @@ enum Way {
 type Rows = HashMap<Entity, Vec<Match>>;
 
 /// `partial` with each of the rows of `kept` for the entity it holds for `by`.
-fn combined(partial: &Match, by: &Term<Any>, kept: &Rows) -> Vec<Match> {
+/// `None` where that is no entity.
+fn combined(partial: &Match, by: &Term<Any>, kept: &Rows) -> Option<Vec<Match>> {
     let Ok(Binding::Present(Value::Entity(entity))) = partial.lookup(by) else {
-        return Vec::new();
+        return None;
     };
     let rows = kept.get(&entity).into_iter().flatten();
-    rows.filter_map(|row| partial.clone().combine(row))
-        .collect()
+    let rows = rows.filter_map(|row| partial.clone().combine(row));
+    Some(rows.collect())
+}
+
+/// Whether `premise` reads a relation or a concept and finds nothing for what
+/// is not there: a field that may be absent is found so for one row and not
+/// for another, by what the row holds.
+fn finds_what_holds(premise: &Premise) -> bool {
+    match premise {
+        Premise::Assert(Proposition::Attribute(_)) => true,
+        Premise::Assert(Proposition::Concept(query)) => {
+            let mut fields = query.predicate.with().iter();
+            !query.widens() && !fields.any(|(_, field)| field.is_optional())
+        }
+        _ => false,
+    }
 }
 
 /// What came of the attempt to keep the rows of a stage.
@@ -159,11 +174,7 @@ impl Reused {
         let mut joined = Environment::new();
         let by = loop {
             let premise = left.next()?;
-            let reads = matches!(
-                premise,
-                Premise::Assert(Proposition::Attribute(_) | Proposition::Concept(_))
-            );
-            if !reads {
+            if !finds_what_holds(&premise) {
                 return None;
             }
             let needs = Needs::of(&premise);
@@ -229,18 +240,18 @@ impl Reused {
                     .await?;
             }
             let rows = match &self.way {
-                // What the plan reads by a value of another type is no entity's.
-                Way::Tied(kept, rest) => {
-                    let joined = combined(&partial, &self.by, kept);
-                    match rest {
-                        Some(rest) => evaluate_stage(rest, joined, env, descent).await?,
-                        None => joined,
+                Way::Tied(kept, rest) => match (combined(&partial, &self.by, kept), rest) {
+                    (Some(joined), Some(rest)) => {
+                        evaluate_stage(rest, joined, env, descent).await?
                     }
-                }
+                    (Some(joined), None) => joined,
+                    (None, _) => evaluate_stage(plan, vec![partial], env, descent).await?,
+                },
                 Way::Among(first, by, kept, rest) => {
                     let found = evaluate_stage(first, vec![partial], env, descent).await?;
-                    let joined = found.iter().flat_map(|row| combined(row, by, kept));
-                    let joined = joined.collect();
+                    // Each that is kept holds an entity, and goes with no other.
+                    let joined = found.iter().filter_map(|row| combined(row, by, kept));
+                    let joined = joined.flatten().collect();
                     match rest {
                         Some(rest) => evaluate_stage(rest, joined, env, descent).await?,
                         None => joined,
@@ -316,9 +327,17 @@ impl Reused {
                 let first = plan_stage(split, tie, &self.scope, false)?;
                 let kept = self.premises[..self.tie].iter().map(Needs::of);
                 let kept: Vec<Needs> = kept.collect();
-                let shared = |name: &&str| kept.iter().any(|it| it.joins().any(|own| own == *name));
+                let shared = |name: &&str| kept.iter().any(|it| it.names().any(|own| own == *name));
                 let needs = Needs::of(&self.premises[self.tie]);
-                match needs.joins().find(shared).map(Term::var) {
+                // By one variable here too: rows are paired by what they hold,
+                // and a read goes by what a value equals.
+                let mut ties: Vec<&str> = needs.names().filter(shared).collect();
+                ties.dedup();
+                let one = match ties[..] {
+                    [one] if needs.joins().any(|name| name == one) => Some(Term::var(one)),
+                    _ => None,
+                };
+                match one {
                     Some(by) => {
                         let mut binds = first.binds.clone();
                         for needs in &kept {

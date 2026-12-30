@@ -298,7 +298,8 @@ async fn follows(name: &str, rules: &[Rule]) -> Result<()> {
         }
         let expected = by_hand(&whole, rules);
         assert!(expected.len() > 40, "{name}, commit {at}: a recursion");
-        let asked = stack.query().select(every()?).perform(&session);
+        let reader = stack.query();
+        let asked = reader.select(every()?).perform(&session);
         assert_eq!(
             pairs(&asked.try_vec().await?),
             expected,
