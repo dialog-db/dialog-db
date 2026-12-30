@@ -367,7 +367,7 @@ This is the state of the branch `feat/notation-integration` at the end of Decemb
 
 <div class="aside">
 
-**What is still open.** In what order the parts of a canonical form are sorted, and how that numbers the variables ([#1614](https://github.com/dialog-db/dialog-db/issues/1614)). The numbers above only show the idea. How the canonical form writes `:on`, and a form taken as data, as in a rule about syntax ([#1613](https://github.com/dialog-db/dialog-db/issues/1613)).
+**What is still open.** The numbers above only show the idea of numbering the variables. The release of 0.6 settles how it is done. How the canonical form writes `:on`, and a form taken as data, as in a rule about syntax ([#1613](https://github.com/dialog-db/dialog-db/issues/1613)).
 
 </div>
 

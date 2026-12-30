@@ -1701,7 +1701,7 @@ async fn it_draws_a_list_whose_only_form_says_it_reads_more() -> Result<()> {
         for step in views.steps() {
             let Step::Shaped(shaped) = step else { continue };
             for rule in &shaped.stored {
-                rule.assert(&mut changes);
+                rule.rule.clone().assert(&mut changes);
             }
             let rule = shaped.rule().context("a rule")?.this();
             let mut form = shaped.source.clone().context("a form")?;
@@ -1884,7 +1884,7 @@ async fn it_draws_what_a_read_answers_where_a_plain_rule_closes_a_circle() -> Re
             for step in checked.steps() {
                 let Step::Shaped(shaped) = step else { continue };
                 for rule in &shaped.stored {
-                    rule.assert(&mut views);
+                    rule.rule.clone().assert(&mut views);
                 }
                 let rule = shaped.rule().context("a rule")?.this();
                 let form = shaped.source.as_ref().context("a form")?;
@@ -1894,7 +1894,7 @@ async fn it_draws_what_a_read_answers_where_a_plain_rule_closes_a_circle() -> Re
             let mut plain = Changes::new();
             for step in checked.steps() {
                 if let Step::Deduce(rule) = step {
-                    (**rule).clone().assert(&mut plain);
+                    rule.rule.clone().assert(&mut plain);
                 }
             }
 
@@ -2039,7 +2039,7 @@ async fn it_goes_on_beside_a_rule_that_folds_its_view() -> Result<()> {
             let mut stored = 0;
             for step in checked.steps() {
                 if let Step::Deduce(rule) = step {
-                    (**rule).clone().assert(&mut changes);
+                    rule.rule.clone().assert(&mut changes);
                     stored += 1;
                 }
             }
