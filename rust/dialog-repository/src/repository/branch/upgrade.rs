@@ -374,6 +374,7 @@ pub struct OrderedLayer {
 }
 
 /// A rule body decoded from what a branch stores.
+#[allow(clippy::large_enum_variant)]
 pub(crate) enum Decoded {
     Deductive(DeductiveRule),
     Inductive(InductiveRule),
@@ -383,6 +384,7 @@ pub(crate) enum Decoded {
 }
 
 /// What reading a stored rule body came to.
+#[allow(clippy::large_enum_variant)]
 pub(crate) enum Read {
     /// The rule, decoded as stored or rewritten from an earlier format.
     Rule(Decoded),

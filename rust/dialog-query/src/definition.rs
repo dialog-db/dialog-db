@@ -214,6 +214,7 @@ pub struct Induce {
 
 /// A member of `:when`.
 #[derive(Clone, Debug, PartialEq)]
+#[allow(clippy::large_enum_variant)]
 pub enum Member {
     /// A premise that must hold.
     Holds(Premise),

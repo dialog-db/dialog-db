@@ -21,6 +21,7 @@
 //! [`BuildError`] that names the premise or the write.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::slice;
 
 use super::divided::Divided;
 use super::error::{BuildError, Unsayable, shown};
@@ -882,7 +883,7 @@ fn collected(premises: &[EnginePremise], said: &BTreeSet<String>) -> BTreeMap<St
             EnginePremise::Assert(Proposition::Constraint(EngineConstraint::Coalesce(held))) => {
                 again.extend(held.is.name().map(String::from));
             }
-            other => again.extend(rename::variables(std::slice::from_ref(other))),
+            other => again.extend(rename::variables(slice::from_ref(other))),
         }
     }
     found.retain(|name, _| !again.contains(name));

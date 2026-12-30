@@ -886,6 +886,7 @@ impl Error for RuleError {}
 
 /// A stored body read as the rule it is: deductive or inductive.
 #[derive(Clone, Debug)]
+#[allow(clippy::large_enum_variant)]
 pub(crate) enum Hydrated {
     /// A deductive rule.
     Deductive(DeductiveRule),

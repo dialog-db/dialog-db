@@ -125,7 +125,7 @@ fn gathered(when: &mut [Member]) -> Result<bool, WriteError> {
             });
             keyed.push(((said(bare)?, said(fact.clone())?), fact));
         }
-        keyed.sort_by(|(one, _), (other, _)| one.cmp(other));
+        keyed.sort_by_key(|(one, _)| *one);
         let all = keyed.len();
         keyed.dedup_by(|(one, _), (other, _)| one == other);
         twice |= keyed.len() < all;

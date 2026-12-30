@@ -89,6 +89,7 @@ pub use write::{Deduce, DeduceDescriptor, Induce, InduceDescriptor, Write, Write
 /// reference the in-progress rule via this enum so the same error
 /// type works for both kinds.
 #[derive(Debug, Clone, PartialEq)]
+#[allow(clippy::large_enum_variant)]
 pub enum Rule {
     /// A deductive rule: yields tuples on query.
     Deductive(DeductiveRule),

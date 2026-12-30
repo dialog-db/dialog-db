@@ -693,7 +693,7 @@ fn unrun(bodies: &[(Entity, Value)], came: &[Instruction]) -> Replacing {
         }
     }
     let mut went = BTreeMap::new();
-    for ran in left.into_iter().filter_map(|body| moved(body)) {
+    for ran in left.into_iter().filter_map(moved) {
         if now.contains(&ran.identity()) {
             unrun.remove(&ran.identity());
         } else if matches!(ran, Decoded::Inductive(_)) {

@@ -50,6 +50,10 @@ pub(super) fn once(when: &mut Vec<Member>, written: &BTreeSet<String>) -> Result
         // A layer stays the variable it is: with `_` the read would find what
         // rules conclude too. Its place comes before those of the terms.
         let mut at = LAYER;
+        #[allow(
+            clippy::explicit_counter_loop,
+            reason = "the terms of a premise count too"
+        )]
         for premise in held.premises_mut() {
             blank(at);
             terms(premise, &mut |term, _| {
@@ -165,6 +169,10 @@ impl Rule {
         // of a set stand in one order ([`gathered`]), so the places are the
         // same however the set was written.
         let mut stands = LAYER;
+        #[allow(
+            clippy::explicit_counter_loop,
+            reason = "the terms of a premise count too"
+        )]
         for premise in bare.premises_mut() {
             if let Premise::Fact(Fact { layer, .. }) | Premise::Gathered(Gathered { layer, .. }) =
                 premise
