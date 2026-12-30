@@ -18704,8 +18704,9 @@ What this changes for you:
   less wherever the two were waited for one after the other, on a branch and
   through open layers. None takes more, and no block is asked for twice.
 - It applies to a query for one relation that gives neither the entity nor
-  the value. A query of a relation's layer, of a range of its values, or of
-  a concept of several fields asks as before.
+  the value, and to one for the entry of a collection that a written-out key
+  names. A query of a relation's layer, of a range of its values, or of a
+  concept of several fields asks as before.
 
 Why: which names an application gives its entities decided whether the two
 came in one block, so the same query took longer over some names than over
