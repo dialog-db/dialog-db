@@ -87,8 +87,7 @@ pub struct MissedCycle {
 /// reports them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Unsettled {
-    /// The concepts of the recursion, sorted, then the entries of a keyed
-    /// collection it goes through, by which two of one collection differ.
+    /// The concepts of the recursion, sorted.
     pub component: Vec<crate::Entity>,
     /// The rules left out of it, in the order they were installed.
     pub rules: Vec<Quarantine>,
@@ -108,8 +107,7 @@ pub struct Unsettled {
 /// that a rule reads, answers the default. One that fails ends the evaluation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Settled {
-    /// The concepts of the recursion, sorted, then the entries of a keyed
-    /// collection it goes through, by which two of one collection differ.
+    /// The concepts of the recursion, sorted.
     pub component: Vec<crate::Entity>,
 }
 

@@ -12,11 +12,8 @@ use std::fmt::Write as _;
 use std::ops::Range;
 
 use anyhow::{Context as _, Result};
-use dialog_capability::Provider;
 use dialog_common::helpers::entropy;
-use dialog_corpus::{
-    Cardinality, Changes, FetchBudget, Speculation, Statement as _, Update as _, Value,
-};
+use dialog_corpus::{Cardinality, Changes, Statement as _, Update as _, Value};
 use dialog_effects::credential::prelude::*;
 use dialog_effects::storage::{Directory, Location};
 use dialog_notation::compiler::check;
@@ -128,17 +125,6 @@ async fn costs_over(
     texts: &[(&str, Range<u64>)],
     layers: usize,
 ) -> Result<Vec<Cost>> {
-    costs_within(None, stored, texts, layers).await
-}
-
-/// [`costs_over`], each replica fetching no more ahead than `budget`, where
-/// one is given.
-async fn costs_within(
-    budget: Option<FetchBudget>,
-    stored: &str,
-    texts: &[(&str, Range<u64>)],
-    layers: usize,
-) -> Result<Vec<Cost>> {
     simulation::configure(None);
     let seed = Seed::new(1682);
     let _entropy: entropy::Seeded = seed.entropy();
@@ -232,10 +218,6 @@ async fn costs_within(
     let mut costs = Vec::with_capacity(texts.len());
     for (text, failing) in texts {
         let (session, peer) = Seed::new(1683).session_with_peer().await;
-        if let Some(budget) = budget {
-            let speculation = Provider::<Speculation>::execute(&session, ()).await;
-            speculation.set_budget(budget);
-        }
         peer.access()
             .save(
                 repository
@@ -387,99 +369,6 @@ async fn it_reads_definitions_beside_their_claims() -> Result<()> {
             costs[0].trips
         );
     }
-    Ok(())
-}
-
-/// What the rules of an entry read is asked for at once: more of them wait
-/// for no more trips, and a loop beside them starts with them, not after.
-#[tokio::test(start_paused = true)]
-async fn it_asks_at_once_for_what_the_rules_of_an_entry_read() -> Result<()> {
-    let _alone = simulation::counting().await;
-    let concluding = |of: usize| {
-        (0..of).fold(String::new(), |mut rules, at| {
-            let _ = writeln!(
-                rules,
-                "(rule (deduce (?t :e/s {{\"d\" ?x}})) (?t :k{}/v ?x))",
-                relation(at, 8)
-            );
-            rules
-        })
-    };
-    let claimed =
-        "(concept :e/s :the app.es :as {text text}) (concept :e/up :the app.e/up :as entity)";
-    // What `costs_over` stores is checked by itself, and `asked` knows these.
-    let held = claims();
-    let looped = "(rule (deduce (?t :e/s {\"a\" ?x})) (?t :e/up ?u) (?u :e/s {\"a\" ?x}))
-        (rule (deduce (?t :e/s {\"a\" ?x})) (?t :k399/v ?x))
-        (rule (deduce (?t :e/s {\"d\" ?x})) (?t :e/s {\"a\" ?x}))";
-    let asked = "(select (?t :e/s* {\"d\" ?x}))";
-    let mut dearer = Vec::new();
-    for layers in [1, 3] {
-        for (beside, of) in [("", 1), (looped, 0)] {
-            let mut trips = Vec::new();
-            for rules in [of, 5] {
-                let stored = format!("{claimed} {held} {beside} {}", concluding(rules));
-                let text = format!("{claimed} {asked}");
-                let costs = costs_over(&stored, &[(text.as_str(), 0..0)], layers).await?;
-                let rows = costs[0].answers.iter().flatten().count();
-                // Seen with `--nocapture`.
-                println!(
-                    "{layers} layers, {rules} rules: {} trips, {rows} rows",
-                    costs[0].trips
-                );
-                let read = rules + usize::from(!beside.is_empty());
-                assert!(rows >= read * FACTS, "{rows} rows of {read} relations");
-                trips.push(costs[0].trips);
-            }
-            if trips[1] > trips[0] + 1 {
-                dearer.push((layers, beside.is_empty(), trips));
-            }
-        }
-    }
-    assert!(dearer.is_empty(), "{dearer:?}");
-    Ok(())
-}
-
-/// A replica that fetches nothing on a guess asks at once how large the reads
-/// of all the rules beside a loop are, by which each is joined. Asked by one
-/// rule after the other, each more is waited for by itself.
-#[tokio::test(start_paused = true)]
-async fn it_sizes_at_once_what_the_rules_beside_a_loop_join() -> Result<()> {
-    let _alone = simulation::counting().await;
-    let claimed =
-        "(concept :e/s :the app.es :as {text text}) (concept :e/up :the app.e/up :as entity)";
-    let looped = "(rule (deduce (?t :e/s {\"a\" ?x})) (?t :e/up ?u) (?u :e/s {\"a\" ?x}))";
-    let feeding = |of: usize| {
-        (0..of).fold(String::new(), |mut rules, at| {
-            let (held, other) = (relation(at, 8), relation(at, 8) + 25);
-            let _ = write!(
-                rules,
-                "(rule (deduce (?t :e/s {{\"f{at}\" ?x}})) (?t :k{held}/v ?x) (?t :k{other}/v ?y))
-                 (rule (deduce (?t :e/s {{\"a\" ?x}})) (?t :e/s {{\"f{at}\" ?x}}))"
-            );
-            for of in 0..FACTS {
-                let _ = write!(rules, "(assert (id:{held}-{of} :k{other}/v \"both\"))");
-            }
-            rules
-        })
-    };
-    let held = claims();
-    let text = format!("{claimed} (select (?t :e/s {{\"a\" ?x}}))");
-    let mut found = Vec::new();
-    for layers in [1, 3] {
-        let mut trips = Vec::new();
-        for rules in [2, 6] {
-            let stored = format!("{claimed} {held} {looped} {}", feeding(rules));
-            let budget = Some(FetchBudget::ZERO);
-            let costs = costs_within(budget, &stored, &[(text.as_str(), 0..0)], layers).await?;
-            let rows = costs[0].answers.iter().flatten().count();
-            assert_eq!(rows, rules * FACTS);
-            trips.push(costs[0].trips);
-        }
-        found.push(trips);
-    }
-    // One rule after the other it is `[[4, 7], [7, 10]]`.
-    assert_eq!(found, [[4, 4], [6, 7]]);
     Ok(())
 }
 

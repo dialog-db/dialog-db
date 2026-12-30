@@ -14,13 +14,7 @@ use crate::{Selector, VALUE_KEY_TAG, encode_bytes};
 /// that value's attributes in order, and one that begins past the attribute
 /// asked for, or ends before it, holds none of its facts.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct UnderAttribute {
-    /// The attribute asked for, encoded as the index's keys hold it.
-    attribute: Option<Vec<u8>>,
-    /// Whether the caller reads the range to its end
-    /// ([`Selector::read_whole`]).
-    whole: bool,
-}
+pub struct UnderAttribute(Option<Vec<u8>>);
 
 impl UnderAttribute {
     /// What a scan for `selector` is after: the facts of its attribute where
@@ -32,18 +26,11 @@ impl UnderAttribute {
                 || selector.value_upper().is_some()
                 || selector.value_prefix().is_some());
         let attribute = selector.attribute().filter(|_| ranges);
-        let whole = match (selector.value_lower(), selector.value_upper()) {
-            (Some(lower), Some(upper)) => lower.whole && upper.whole,
-            _ => false,
-        };
-        UnderAttribute {
-            attribute: attribute.map(|attribute| {
-                let mut encoded = Vec::new();
-                encode_bytes(attribute.as_str().as_bytes(), &mut encoded);
-                encoded
-            }),
-            whole,
-        }
+        UnderAttribute(attribute.map(|attribute| {
+            let mut encoded = Vec::new();
+            encode_bytes(attribute.as_str().as_bytes(), &mut encoded);
+            encoded
+        }))
     }
 }
 
@@ -60,7 +47,7 @@ fn attribute_at(key: &[u8]) -> Option<usize> {
 
 impl Relevance for UnderAttribute {
     fn may_hold(&self, from: Option<&[u8]>, to: Option<&[u8]>) -> bool {
-        let (Some(attribute), Some(from), Some(to)) = (&self.attribute, from, to) else {
+        let (Some(attribute), Some(from), Some(to)) = (&self.0, from, to) else {
             return true;
         };
         let Some(at) = attribute_at(from) else {
@@ -79,10 +66,6 @@ impl Relevance for UnderAttribute {
     }
 
     fn selects(&self) -> bool {
-        self.attribute.is_some()
-    }
-
-    fn reads_whole(&self) -> bool {
-        self.whole
+        self.0.is_some()
     }
 }
