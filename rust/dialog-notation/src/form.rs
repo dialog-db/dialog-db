@@ -475,7 +475,7 @@ fn tokens(text: &str) -> (Vec<Token>, Tail, Option<Misread>) {
                 } else {
                     while chars
                         .peek()
-                        .is_some_and(|&c| !c.is_whitespace() && !"()[]{};,\"".contains(c))
+                        .is_some_and(|&c| !c.is_whitespace() && !"#()[]{};,\"".contains(c))
                     {
                         take(&mut chars, &mut here);
                     }
@@ -704,14 +704,11 @@ fn record_argument(head: &Form, parts: &mut Vec<Part>, mark: &mut Mark) {
 
 fn tag_name(token: &str) -> Option<&str> {
     let name = token.strip_prefix('#')?;
-    if matches!(name, "route" | "text") {
-        return Some(name);
-    }
     application_tag(name).then_some(name)
 }
 
 /// Application tags also exclude Dialog's own operators under `dialog/`.
-pub(crate) fn application_tag(name: &str) -> bool {
+fn application_tag(name: &str) -> bool {
     name.contains('/')
         && !name.starts_with("dialog/")
         && !name.contains(['#', '?', '@', '\'', '`'])
@@ -721,7 +718,7 @@ pub(crate) fn application_tag(name: &str) -> bool {
         )
 }
 
-/// A tag takes one form. Adjacent forms constitute a single quoted tuple.
+/// Each adjacent form gives the call one argument.
 /// All positions belong to the original parts, including the end of the last.
 fn tagged(
     token: &Token,
@@ -749,59 +746,29 @@ fn tagged(
         ));
     };
     no_comma(first)?;
-    let (mut value, mut inside) = form(tokens, at, depth + 1, false)?;
-    let adjacent = |at: usize| {
-        tokens.get(at).is_some_and(|next| {
-            next.span.start == tokens[at - 1].span.end
-                && !matches!(next.text.as_str(), ")" | "]" | "}")
-        })
-    };
-    if adjacent(*at) {
-        let mut values = vec![value];
-        let mut marks = vec![inside];
-        while adjacent(*at) {
-            let (part, place) = form(tokens, at, depth + 1, false)?;
-            values.push(part);
-            marks.push(place);
-        }
-        let span = Span {
-            start: first.span.start,
-            end: tokens[*at - 1].span.end,
-        };
-        value = Form::application(
-            Form::symbol("quote"),
-            vec![Part::Bare(Form::Vector(values))],
-        );
-        inside = Mark {
-            span,
-            implied: true,
-            labels: vec![None],
-            parts: vec![
-                Mark {
-                    span: first.span,
-                    ..Mark::default()
-                },
-                Mark {
-                    span,
-                    implied: true,
-                    parts: marks,
-                    ..Mark::default()
-                },
-            ],
-            ..Mark::default()
-        };
-    }
     mark.raw = token.raw.clone();
-    mark.span.end = inside.span.end;
-    mark.after = inside.after.take();
     mark.parts.push(Mark {
         span: token.span,
         ..Mark::default()
     });
-    mark.parts.push(inside);
-    mark.labels.push(None);
     let head = Form::symbol(name);
-    let mut parts = vec![Part::Bare(value)];
+    let mut parts = Vec::new();
+    loop {
+        let (part, mut inside) = form(tokens, at, depth + 1, false)?;
+        let more = tokens.get(*at).is_some_and(|next| {
+            next.span.start == inside.span.end && !matches!(next.text.as_str(), ")" | "]" | "}")
+        });
+        if !more {
+            mark.span.end = inside.span.end;
+            mark.after = inside.after.take();
+        }
+        mark.parts.push(inside);
+        mark.labels.push(None);
+        parts.push(Part::Bare(part));
+        if !more {
+            break;
+        }
+    }
     record_argument(&head, &mut parts, mark);
     Ok(Form::application(head, parts))
 }
@@ -1506,8 +1473,8 @@ mod tests {
     fn it_reads_tagged_templates() {
         for (source, call) in [
             (
-                r#"#route "/notes/"(entity ?note)"/edit""#,
-                r#"(route '["/notes/" (entity ?note) "/edit"])"#,
+                r#"#shop/path "/notes/"(entity ?note)"/edit""#,
+                r#"(shop/path "/notes/" (entity ?note) "/edit")"#,
             ),
             ("#shop/price 3", "(shop/price 3)"),
             (
@@ -1515,16 +1482,28 @@ mod tests {
                 "(shop/item {:of ?x :price 2})",
             ),
             ("#shop/tag #shop/tag :a", "(shop/tag (shop/tag :a))"),
+            (r#"#shop/path "/a"{:x 1}"#, r#"(shop/path "/a" {:x 1})"#),
+            ("#shop/tag#{1 2}", "(shop/tag #{1 2})"),
             ("#shop/tag #{1 2}", "(shop/tag #{1 2})"),
             ("#shop/tag '[x]", "(shop/tag '[x])"),
             ("[#shop/tag (f ?x) [3]]", "[(shop/tag (f ?x)) [3]]"),
-            ("#shop/tag (f ?x)[3] ; end", "(shop/tag '[(f ?x) [3]])"),
+            ("#shop/tag (f ?x)[3] ; end", "(shop/tag (f ?x) [3])"),
             ("#shop/tag ; x\n  3", "(shop/tag 3)"),
         ] {
             assert_eq!(read(source).unwrap(), read(call).unwrap(), "{source}");
             let (trees, written) = crate::parse_written(source).unwrap();
             assert_eq!(trees, crate::parse(call).unwrap());
             assert_eq!(crate::print(&trees, &written), source);
+        }
+    }
+
+    #[test]
+    fn it_prints_the_current_arguments_and_operator_of_a_tag() {
+        let (_, written) = crate::parse_written(r#"#shop/p "a"(f)"#).unwrap();
+        for call in ["(shop/p 3)", "(shop/q 3)", "(shop/p)", "(shop/p 3 4 5)"] {
+            let trees = crate::parse(call).unwrap();
+            let printed = crate::print(&trees, &written);
+            assert_eq!(crate::parse(&printed).unwrap(), trees, "{printed}");
         }
     }
 
@@ -1551,6 +1530,8 @@ mod tests {
             "#1 x",
             "#dialog/claim x",
             "#rule x",
+            "#text ?y",
+            "#route x",
             "#inst \"2026\"",
             "#(a)",
             "#\"x\"",

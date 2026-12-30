@@ -144,21 +144,17 @@ impl Printer<'_> {
         };
         let mut told = 0;
         match tree {
-            // The quote and tuple of a tagged template have no delimiters
-            // in the text. Each part keeps its own spelling and position.
+            // If the call changed shape, its old tag and part positions
+            // cannot reliably delimit the new arguments. Write a plain call.
             Syntax::Application(_, operand)
-                if note.is_some_and(|note| note.spelling.as_deref() == Some("")) =>
+                if let Some(note) = note
+                    && let Some(tag) =
+                        note.spelling.as_deref().and_then(|s| s.strip_prefix('#'))
+                    && (tree.applies() != Some(tag)
+                        || !said.is_empty()
+                        || note.order.len() != operand.items.len() + operand.terms.len()) =>
             {
-                let [Syntax::Tuple(parts)] = operand.items.as_slice() else {
-                    return;
-                };
-                path.push(Segment::Item(0));
-                for (index, part) in parts.iter().enumerate() {
-                    path.push(Segment::Item(index));
-                    self.node(part, path, false);
-                    path.pop();
-                }
-                path.pop();
+                self.token(start, &tree.to_string());
             }
             // `'x`, where it was written so: the reader's sugar for
             // `(quote x)`. A backtick before a form likewise, its sugar

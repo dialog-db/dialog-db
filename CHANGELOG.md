@@ -19,7 +19,7 @@ says how to cut a release.
 [#2607](https://github.com/dialog-db/dialog-db/pull/2607), for [#2555](https://github.com/dialog-db/dialog-db/issues/2555).
 
 A document can write `#shop/cents 315` for `(shop/cents 315)`. Where
-several forms touch after a tag, the call takes one quoted list of them.
+several forms touch after a tag, each gives the call one argument.
 
 **What this changes for you:**
 
