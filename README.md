@@ -157,3 +157,7 @@ At 48aafd223, against integration at f07e76176.
 ### For the second look at #1831
 
 At 7fe291892, against integration at 19dc3647f. `1831/range_review.rs` is the probe of `wip/1831-review-probe` with `joins_by_value` mended (it read only the first fact a select prints, and never compiled there); put it and its `range_review/` in place as there. `large.txt` with `SIZES=20000:1`, `recursion.txt` with `SIZES="300:1 300:3"`, and no `QUERIES` with `ALL=1`. `fix-*` is the head, `base-*` integration; `compare.py` shows them side by side. `way-tests-moved.patch` is the cure tried.
+
+### For the review of #2554
+
+At 51f8a9f73, against a477a3826. `2554/zz_run.rs` runs a file of programs (`SCRIPT=`): put it in `rust/dialog-notation/tests/` with a `[[test]]` of its name. `{RULE}` is the rule the last error named, `repeat N|form` the form N times, `layered LAYER|CLAIMS|RULE` a rule stored in a layer. `zz_save.rs` counts what a save and a command cost an empty replica (`trips-*.txt`). `first-both.txt` shows both commits.

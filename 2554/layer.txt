@@ -1,0 +1,8 @@
+(concept :l/at :the xyz.l.at :as {position entity}) (concept :l/seen :the xyz.l/seen :as entity) (concept :r/key :the xyz.r/key :as any) (concept :e/add :the xyz.e/add :as {:item entity}) (concept :e/place :the xyz.e/place :as {:item entity :key text}) (concept :e/tidy :the xyz.e/tidy :as entity) (concept :p/key :the xyz.p/key :as any) (concept :c/note :the xyz.c/note :as text) (concept :rule/aside :the dialog.rule/set-aside :as text)
+layered memory:drafts|(concept :l/at :the xyz.l.at :as {position entity}) (concept :l/seen :the xyz.l/seen :as entity) (concept :r/key :the xyz.r/key :as any) (concept :e/add :the xyz.e/add :as {:item entity}) (concept :e/place :the xyz.e/place :as {:item entity :key text}) (concept :e/tidy :the xyz.e/tidy :as entity) (concept :p/key :the xyz.p/key :as any) (concept :c/note :the xyz.c/note :as text) (concept :rule/aside :the dialog.rule/set-aside :as text)|(rule (_ :e/place! {:item ?t :key ?k}) (assert (l:1 :l/at* {?k ?t})))
+(:e/place! {:item t:9 :key "N9"})
+(select (?l :l/at* {?k ?t}))
+(select (?l :l/at* {?k ?t} :in memory:drafts))
+(:e/place! {:item t:9 :key "zz"})
+(uninstall {RULE})
+(:e/place! {:item t:9 :key "zz"})

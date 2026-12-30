@@ -1,0 +1,205 @@
+## A a peer stored one bad key; my command files every note
+   (rule (_ :e/tidy! _) (?t :r/key ?k) (assert (l:1 :l/at* {?k ?t}))) 
+       both -> []
+   (rule (_ :e/tidy! ?x) (assert (l:1 :l/seen* ?x))) 
+       both -> []
+   (assert (t:1 :r/key "N1")) 
+       both -> []
+   (concept :l/at :the xyz.l.at :as {position entity}) (concept :l/seen :the xyz.l/seen :as entity) (concept :r/key :the xyz.r/key :as any) (concept :e/a 
+       both -> []
+   (assert (t:2 :r/key "zz")) 
+       both -> []
+   (:e/tidy! x:1) 
+       HERE !! nothing of this was stored, as a rule that acts on a command it sends cannot write what it is to: key "zz" is not a valid Sequence key for collection xyz.l.at. `(uninstall rule:HYgbcrJM1936A6wFThTtgDpHtFbWx7RY5vShV2AtVYQH)` takes that rule out 
+       WAS  -> []
+   (select (?l :l/at* {?k ?t})) 
+       HERE -> [] 
+       WAS  -> ["(l:1 :l/at* {\"N1\" t:1})"]
+   (select (?l :l/seen* ?t)) 
+       HERE -> [] 
+       WAS  -> ["(l:1 :l/seen* x:1)"]
+   (select (?r :rule/aside* ?w)) 
+       both -> []
+   (assert (n:1 :c/note "a save")) 
+       both -> []
+   (select (n:1 :c/note ?t)) 
+       both -> ["(n:1 :c/note \"a save\")"]
+## A2 the bad key is of another note than my command names
+   (rule (_ :e/add! {:item ?t}) (?t :r/key ?k) (assert (l:1 :l/at* {?k ?t}))) 
+       both -> []
+   (assert (t:1 :r/key "N1")) 
+       both -> []
+   (assert (t:2 :r/key "zz")) 
+       both -> []
+   (:e/add! {:item t:1}) 
+       both -> []
+   (select (?l :l/at* {?k ?t})) 
+       both -> ["(l:1 :l/at* {\"N1\" t:1})"]
+   (select (?l :l/seen* ?t)) 
+       both -> []
+   (select (?r :rule/aside* ?w)) 
+       both -> []
+   (:e/add! {:item t:2}) 
+       HERE !! nothing of this was stored, as a rule that acts on a command it sends cannot write what it is to: key "zz" is not a valid Sequence key for collection xyz.l.at. `(uninstall rule:33uDoDKnRLtPP8QtfKBekVuNzaxdmxn3CtpYc25gV6kd)` takes that rule out 
+       WAS  -> []
+   (select (?l :l/at* {?k ?t})) 
+       both -> ["(l:1 :l/at* {\"N1\" t:1})"]
+   (select (?l :l/seen* ?t)) 
+       both -> []
+   (select (?r :rule/aside* ?w)) 
+       both -> []
+## B a deduction of my command and of stored facts, one of them bad
+   (rule (deduce (?t :p/key* ?k)) (?t :r/key ?k)) 
+       both -> []
+   (rule (deduce (?t :p/key* ?k)) (_ :e/place! {:item ?t :key ?k})) 
+       both -> []
+   (rule (?t :p/key* ?k) (assert (l:1 :l/at* {?k ?t}))) 
+       both -> []
+   (assert (t:1 :r/key "N1")) 
+       both -> []
+   (concept :l/at :the xyz.l.at :as {position entity}) (concept :l/seen :the xyz.l/seen :as entity) (concept :r/key :the xyz.r/key :as any) (concept :e/a 
+       both -> []
+   (assert (t:2 :r/key "zz")) 
+       both -> []
+   (select (?r :rule/aside* ?w)) 
+       both -> []
+   (:e/place! {:item t:9 :key "N9"}) 
+       both -> []
+   (select (?l :l/at* {?k ?t})) 
+       both -> ["(l:1 :l/at* {\"N9\" t:9})"]
+   (select (?l :l/seen* ?t)) 
+       both -> []
+   (select (?r :rule/aside* ?w)) 
+       both -> []
+## C taking out at a bad key
+   (rule (_ :e/place! {:item ?t :key ?k}) (retract (l:1 :l/at* {?k ?t}))) 
+       both -> []
+   (rule (_ :e/place! {:item ?t :key ?k}) (assert (l:1 :l/seen* ?t))) 
+       both -> []
+   (:e/place! {:item t:9 :key "zz"}) 
+       HERE !! nothing of this was stored, as a rule that acts on a command it sends cannot write what it is to: key "zz" is not a valid Sequence key for collection xyz.l.at. `(uninstall rule:7cQusVKmcdmh75bUmeHfQVy7rpDxbkx3Pk43KJiJK4cU)` takes that rule out 
+       WAS  -> []
+   (select (?l :l/at* {?k ?t})) 
+       both -> []
+   (select (?l :l/seen* ?t)) 
+       HERE -> [] 
+       WAS  -> ["(l:1 :l/seen* t:9)"]
+   (select (?r :rule/aside* ?w)) 
+       both -> []
+## D into the session
+   (rule (_ :e/tidy! ?x) (assert (l:1 :l/seen* ?x :in session:))) 
+       both -> []
+   (rule (_ :e/tidy! ?x) (assert (l:2 :l/seen* ?x))) 
+       both -> []
+   (:e/tidy! x:1) 
+       both -> []
+   (select (?l :l/seen* ?t)) 
+       both -> ["(l:2 :l/seen* x:1)"]
+## F a save beside the command; the uninstall beside the command
+   (rule (_ :e/place! {:item ?t :key ?k}) (assert (l:1 :l/at* {?k ?t}))) 
+       both -> []
+   (assert (n:1 :c/note "kept?")) (:e/place! {:item t:9 :key "zz"}) 
+       HERE !! nothing of this was stored, as a rule that acts on a command it sends cannot write what it is to: key "zz" is not a valid Sequence key for collection xyz.l.at. `(uninstall rule:EkWnpAZueMpbRYTGQyohJxLJjK9rNk6UKdPcncNesytk)` takes that rule out 
+       WAS  -> []
+   (select (n:1 :c/note ?t)) 
+       HERE -> [] 
+       WAS  -> ["(n:1 :c/note \"kept?\")"]
+   (uninstall rule:EkWnpAZueMpbRYTGQyohJxLJjK9rNk6UKdPcncNesytk) (:e/place! {:item t:9 :key "zz"}) 
+       HERE -> [] no rule reads this command 
+       WAS  !! line 1, column 1: (uninstall) names no definition: one is uninstalled by its entity, `(uninstall rule:…)`
+   (select (?l :l/at* {?k ?t})) 
+       both -> []
+   (select (?l :l/seen* ?t)) 
+       both -> []
+   (select (?r :rule/aside* ?w)) 
+       both -> []
+## G a rule a peer wrote, into a layer not declared
+   (concept :l/at :the xyz.l.at :as {position entity}) (concept :l/seen :the xyz.l/seen :as entity) (concept :r/key :the xyz.r/key :as any) (concept :e/a 
+       both -> []
+   (rule (_ :e/tidy! ?x) (assert (l:1 :l/seen* ?x :in memory:drafts))) 
+       both -> []
+   (rule (_ :e/tidy! ?x) (assert (l:2 :l/seen* ?x))) 
+       both -> []
+   (:e/tidy! x:1) 
+       HERE !! nothing of this was stored, as a rule that acts on a command it sends cannot write what it is to: Attribute xyz.l/seen is placed on layer memory:drafts, which this stack does not hold. `(uninstall rule:9krjkqiRSSLdhYHxfa6Bghm642nSjPWi4tUX3gL1ipEj)` takes that rule out 
+       WAS  -> []
+   (select (?l :l/at* {?k ?t})) 
+       both -> []
+   (select (?l :l/seen* ?t)) 
+       HERE -> [] 
+       WAS  -> ["(l:2 :l/seen* x:1)"]
+   (select (?r :rule/aside* ?w)) 
+       both -> []
+   (uninstall rule:9krjkqiRSSLdhYHxfa6Bghm642nSjPWi4tUX3gL1ipEj) 
+       HERE -> [] 
+       WAS  !! line 1, column 1: (uninstall) names no definition: one is uninstalled by its entity, `(uninstall rule:…)`
+   (:e/tidy! x:2) 
+       both -> []
+   (select (?l :l/at* {?k ?t})) 
+       both -> []
+   (select (?l :l/seen* ?t)) 
+       HERE -> ["(l:2 :l/seen* x:2)"] 
+       WAS  -> ["(l:2 :l/seen* x:1)", "(l:2 :l/seen* x:2)"]
+   (select (?r :rule/aside* ?w)) 
+       both -> []
+## H a retraction in a layer not declared
+   (rule (_ :e/tidy! ?x) (retract (l:1 :l/seen* ?x :in memory:drafts))) 
+       both -> []
+   (rule (_ :e/tidy! ?x) (assert (l:2 :l/seen* ?x))) 
+       both -> []
+   (:e/tidy! x:1) 
+       both -> []
+   (select (?l :l/at* {?k ?t})) 
+       both -> []
+   (select (?l :l/seen* ?t)) 
+       both -> ["(l:2 :l/seen* x:1)"]
+   (select (?r :rule/aside* ?w)) 
+       both -> []
+## I the move of #2507
+   (assert (l:1 :l/at* {"N5" t:5})) 
+       both -> []
+   (rule (_ :e/place! {:item ?t}) (l:1 :l/at* {?k ?t}) (retract (l:1 :l/at* {?k ?t}))) 
+       both -> []
+   (rule (_ :e/place! {:item ?t :key ?k}) (assert (l:1 :l/at* {?k ?t}))) 
+       both -> []
+   (:e/place! {:item t:5 :key "zz"}) 
+       HERE !! nothing of this was stored, as a rule that acts on a command it sends cannot write what it is to: key "zz" is not a valid Sequence key for collection xyz.l.at. `(uninstall rule:EkWnpAZueMpbRYTGQyohJxLJjK9rNk6UKdPcncNesytk)` takes that rule out 
+       WAS  -> []
+   (select (?l :l/at* {?k ?t})) 
+       HERE -> ["(l:1 :l/at* {\"N5\" t:5})"] 
+       WAS  -> []
+   (select (?l :l/seen* ?t)) 
+       both -> []
+   (select (?r :rule/aside* ?w)) 
+       both -> []
+   (:e/place! {:item t:5 :key "N7"}) 
+       both -> []
+   (select (?l :l/at* {?k ?t})) 
+       both -> ["(l:1 :l/at* {\"N7\" t:5})"]
+   (select (?l :l/seen* ?t)) 
+       both -> []
+   (select (?r :rule/aside* ?w)) 
+       both -> []
+## J a peer fact and a rule of two premises, the first the command
+   (rule (_ :e/add! {:item ?t}) (?t :r/key ?k) (assert (l:1 :l/at* {?k ?t}))) 
+       both -> []
+   (rule (_ :e/add! {:item ?t}) (assert (l:1 :l/seen* ?t))) 
+       both -> []
+   (assert (t:1 :r/key "N1")) 
+       both -> []
+   (:e/add! {:item t:1}) 
+       both -> []
+   (concept :l/at :the xyz.l.at :as {position entity}) (concept :l/seen :the xyz.l/seen :as entity) (concept :r/key :the xyz.r/key :as any) (concept :e/a 
+       both -> []
+   (assert (t:3 :r/key "zz")) 
+       both -> []
+   (:e/add! {:item t:3}) 
+       HERE !! nothing of this was stored, as a rule that acts on a command it sends cannot write what it is to: key "zz" is not a valid Sequence key for collection xyz.l.at. `(uninstall rule:33uDoDKnRLtPP8QtfKBekVuNzaxdmxn3CtpYc25gV6kd)` takes that rule out 
+       WAS  -> []
+   (select (?l :l/at* {?k ?t})) 
+       both -> ["(l:1 :l/at* {\"N1\" t:1})"]
+   (select (?l :l/seen* ?t)) 
+       HERE -> ["(l:1 :l/seen* t:1)"] 
+       WAS  -> ["(l:1 :l/seen* t:1)", "(l:1 :l/seen* t:3)"]
+   (select (?r :rule/aside* ?w)) 
+       both -> []
