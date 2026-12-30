@@ -5,6 +5,7 @@ use super::transaction::induction_ignores;
 use crate::repository::archive::erased;
 use crate::repository::archive::persist;
 use crate::repository::branch::induction::Inherited;
+use crate::repository::branch::transaction::succession::Deferred;
 use crate::repository::source::{Live, View};
 use crate::{
     Branch, CommitError, Index, PublishError, RemoteSite, RepositoryMemoryExt as _, Revision,
@@ -441,6 +442,7 @@ where
                 canonicalize: self.canonicalize,
                 amend: None,
                 told: None,
+                deferred: None,
                 rebuild: self.rebuild,
                 entry: None,
             }
@@ -574,6 +576,7 @@ where
             canonicalize: self.canonicalize,
             amend: None,
             told: None,
+            deferred: None,
             rebuild: self.rebuild,
             entry: None,
         }
@@ -716,6 +719,9 @@ pub(crate) struct Mint<'a, Changes> {
     /// held it: what a transaction asked with
     /// [`Transaction::tell`](crate::Transaction::tell) is answered from.
     pub(crate) told: Option<&'a mut Vec<(Fact, bool)>>,
+    /// The writes left to the tree, asked of those it did nothing for, and
+    /// where the rules set aside in finding out go.
+    pub(crate) deferred: Option<(&'a Deferred<'a>, &'a mut Vec<(Entity, String)>)>,
     /// The tree to build on in place of the base revision's. See
     /// [`Commit::rebuilding`].
     pub(crate) rebuild: Option<Index>,
@@ -887,62 +893,63 @@ where
             Some(amended) => take(&mut amended.replaced),
             None => Replaced::default(),
         };
-        let batch = match (self.told, &self.amend) {
-            (Some(told), amend) => {
-                let stamp = match amend {
-                    Some(_) => Stamp::Amend(version),
-                    None => Stamp::Fresh(version),
-                };
-                dialog_corpus::BufferedBatch::apply_telling(
-                    source.spine(),
-                    &tree,
+        let (mut unchanged, mut recorded) = (Vec::new(), Vec::new());
+        // Whether the version stands in the tree already.
+        let stamp = match &self.amend {
+            Some(_) => Stamp::Amend(version),
+            None => Stamp::Fresh(version),
+        };
+        let deferring = self.deferred.is_some();
+        let mut batch = dialog_corpus::BufferedBatch::apply_telling(
+            source.spine(),
+            &tree,
+            &store,
+            stamp,
+            replaced,
+            changes,
+            self.scope,
+            dialog_corpus::tree::Told {
+                retracted: self.told,
+                unchanged: deferring.then_some(&mut unchanged),
+                recorded: deferring.then_some(&mut recorded),
+            },
+        )
+        .await?;
+        // What the tree did nothing for is a change after all where a rule
+        // concludes another value over the one stored: it lands in this
+        // batch, under its version. The batch is large: it stays where it is
+        // unless more is written to it.
+        if let Some((deferred, aside)) = self.deferred
+            && !unchanged.is_empty()
+        {
+            let (landing, without) = Box::pin(deferred.judge(unchanged)).await?;
+            aside.extend(without);
+            if !landing.is_empty() {
+                batch = Box::pin(batch.then_apply_telling(
                     &store,
                     stamp,
-                    replaced,
-                    changes,
+                    stream::iter(landing),
                     self.scope,
-                    told,
-                )
-                .await?
+                    dialog_corpus::tree::Told {
+                        recorded: Some(&mut recorded),
+                        ..Default::default()
+                    },
+                ))
+                .await?;
             }
-            (None, Some(_)) => {
-                dialog_corpus::BufferedBatch::amend_reusing(
-                    source.spine(),
-                    &tree,
-                    &store,
-                    version,
-                    replaced,
-                    changes,
-                    self.scope,
-                )
-                .await?
-            }
-            (None, None) => {
-                dialog_corpus::BufferedBatch::apply_reusing(
-                    source.spine(),
-                    &tree,
-                    &store,
-                    Some(version),
-                    changes,
-                    self.scope,
-                )
-                .await?
-            }
-        };
-        let mut batch = if self.machinery.is_empty() {
-            batch
-        } else {
+        }
+        if !self.machinery.is_empty() {
             // Boxed: the second pass over the write path is a large future.
             // It writes under the version the first pass just used, so it
             // amends that version.
-            Box::pin(batch.then_apply(
+            batch = Box::pin(batch.then_apply(
                 &store,
                 Stamp::Amend(version),
                 stream::iter(self.machinery),
                 WriteScope::Machinery,
             ))
-            .await?
-        };
+            .await?;
+        }
         // Machinery entries count as changes: a commit carrying only a
         // blob-index tombstone still advances the head.
         let changed = batch.changed() || !self.entries.is_empty();
