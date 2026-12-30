@@ -21,6 +21,46 @@ pub(crate) struct HeldClaims {
     /// The numbers written that a claim held for another number, `(held,
     /// written)`: an integer 4 over a 4.3 (#1510).
     through: HashMap<Place, Vec<(Value, Value)>>,
+    /// What the round makes of each cell it writes under cardinality one that
+    /// holds values of several types.
+    mixed: HashMap<Place, Mixed>,
+}
+
+/// What a round's matches make of a cell that holds values of several types.
+/// Each is settled alone, and the round is one write of the cell: what it holds
+/// stands as it is where one match leaves it so, or writes a value the cell
+/// does not hold ([`Cardinality::stands`](dialog_corpus::Cardinality::stands)).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct Mixed {
+    /// Whether a match leaves what the cell holds as it is.
+    pub(crate) stands: bool,
+    /// The claims a match asserted again only because a value of another type
+    /// is newer, each with the value written.
+    pub(crate) renewed: Vec<(Value, Value)>,
+}
+
+impl Mixed {
+    /// Take out of `novelty`, what the round writes, what it asserts again in
+    /// the cell at `place`, where that stands as it is.
+    fn settle(self, (layer, the, of): &Place, novelty: &mut Changes) {
+        let round = novelty.cell(layer.as_ref(), the, of);
+        let asserted: Vec<Value> = round.iter().filter_map(Change::asserted).cloned().collect();
+        let again = |value: &Value| self.renewed.iter().any(|(_, written)| written == value);
+        if !self.stands && asserted.iter().all(again) {
+            return;
+        }
+        for (held, written) in &self.renewed {
+            // Beside another value of its type the round replaces the claim.
+            let stratum = written.stratum();
+            let mut others = asserted.iter().filter(|value| *value != written);
+            if others.any(|value| value.stratum() == stratum) {
+                continue;
+            }
+            novelty.retain_cell(layer.as_ref(), the, of, |change| {
+                change.asserted() != Some(written) && !(held != written && retracts(change, held))
+            });
+        }
+    }
 }
 
 impl HeldClaims {
@@ -48,6 +88,18 @@ impl HeldClaims {
         associate(&mut self.exact, layer, the, of, held);
     }
 
+    /// Note what a match makes of a cell that holds values of several types.
+    pub(crate) fn mix(&mut self, layer: Option<&Entity>, the: &Relation, of: &Entity, more: Mixed) {
+        let place = (layer.cloned(), the.clone(), of.clone());
+        let noted = self.mixed.entry(place).or_default();
+        noted.stands |= more.stands;
+        for renewed in more.renewed {
+            if !noted.renewed.contains(&renewed) {
+                noted.renewed.push(renewed);
+            }
+        }
+    }
+
     /// Note that a write under cardinality one succeeds the claim `held`.
     pub(crate) fn succeed(
         &mut self,
@@ -66,6 +118,9 @@ impl HeldClaims {
     /// Add what `firing`, one rule's firing, says.
     pub(crate) fn absorb(&mut self, firing: HeldClaims) {
         super::absorb(&mut self.exact, firing.exact);
+        for ((layer, the, of), mixed) in firing.mixed {
+            self.mix(layer.as_ref(), &the, &of, mixed);
+        }
         for (place, pairs) in firing.through {
             let noted = self.through.entry(place).or_default();
             for pair in pairs {
@@ -110,6 +165,9 @@ impl HeldClaims {
             for written in landing {
                 associate(novelty, layer.as_ref(), &the, &of, written);
             }
+        }
+        for (place, mixed) in self.mixed {
+            mixed.settle(&place, novelty);
         }
     }
 }

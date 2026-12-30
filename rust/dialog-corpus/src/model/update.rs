@@ -158,7 +158,8 @@ impl Change {
                 if self.elects() {
                     let lens = self.lens();
                     let read = held.last(is, lens);
-                    if read.is_some_and(|value| value.reads_through(is, lens)) {
+                    let over = |value| lens.is_none() && held.values().next_back() != Some(value);
+                    if read.is_some_and(|value| value.reads_through(is, lens) && !over(value)) {
                         return vec![self];
                     }
                     if let Some(newest) = held.last(is, None).cloned() {
@@ -392,42 +393,170 @@ impl Cardinality {
     }
 
     /// What a write of `asserted` under cardinality one, through the number
-    /// type `lens` if any, does to a cell holding `claims`.
+    /// type `lens` if any, does to a cell holding `claims`, of every kind of
+    /// value.
     ///
-    /// The write changes nothing where a read through its type returns
-    /// `asserted` already: that read elects among the claims the type sees,
-    /// so a `300`, which `natural:8` does not see, does not stand in the way.
-    /// Any other write succeeds the newest claim, seen or not. Without a type
-    /// every claim is seen, as the number it is ([`Value::reads_as`]).
-    pub fn settle<'a, I>(claims: I, asserted: &Value, lens: Option<ValueDataType>) -> Settled
+    /// The write succeeds a claim of its own kind alone ([`Value::stratum`]):
+    /// one of another kind stays beside it.
+    ///
+    /// Through a type it changes nothing where a read through that type
+    /// returns `asserted` already: that read elects among the claims the type
+    /// sees, so neither a text nor a `300`, which `natural:8` does not see,
+    /// stands in the way. Without one the number is read as it is
+    /// ([`Value::reads_as`]), and a read of any value may be what shows it, so
+    /// the write changes nothing only where no claim of another kind is newer
+    /// ([`Settled::Renews`]). Any other write succeeds the newest claim of
+    /// its kind, seen or not.
+    ///
+    /// This is a write alone in its commit, or beside writes of its own kind
+    /// alone. One beside a write of another kind is settled with it
+    /// ([`stands`](Self::stands)).
+    pub fn settle<'a, I>(claims: I, asserted: &'a Value, lens: Option<ValueDataType>) -> Settled
     where
         I: IntoIterator<Item = Contender<'a>> + Clone,
     {
-        let sees = |value: &Value| lens.is_none_or(|lens| value.clone().viewed_as(lens).is_some());
-        let Some(newest) = Self::One.elect(claims.clone()) else {
+        let alone = Written {
+            value: asserted,
+            cardinality: Some(Cardinality::One),
+            lens,
+        };
+        let stands = Self::stands(claims.clone(), [alone]);
+        Self::settle_beside(claims, asserted, lens, stands)
+    }
+
+    /// Whether what a cell holding `claims` holds of `writes`, those one commit
+    /// makes into it, stands as it is.
+    ///
+    /// The writes of one commit are one question, whatever order they are
+    /// named in. A claim is written again only so that a read of any value
+    /// shows what the commit wrote. So it stands where the commit writes a
+    /// value the cell does not hold, which that read shows, and where the read
+    /// shows one of theirs already. Written again it would stand over what
+    /// another replica has written since, though its writer changed nothing of
+    /// it.
+    ///
+    /// This is asked of writes of several kinds ([`Written::several`]).
+    pub fn stands<'a, I, W>(claims: I, writes: W) -> bool
+    where
+        I: IntoIterator<Item = Contender<'a>>,
+        W: IntoIterator<Item = Written<'a>>,
+    {
+        let writes: Vec<Written<'a>> = writes.into_iter().collect();
+        let retracted = |value: &Value| {
+            let mut retractions = writes.iter().filter(|write| write.cardinality.is_none());
+            retractions.any(|write| write.value == value)
+        };
+        let claims = claims.into_iter();
+        let left: Vec<Contender<'a>> = claims.filter(|(value, _)| !retracted(value)).collect();
+        let mut held = Vec::new();
+        for write in &writes {
+            match write.cardinality {
+                None => continue,
+                Some(Cardinality::Many) => return true,
+                Some(Cardinality::One) => {}
+            }
+            let claims = left.iter().copied();
+            match Self::settle_beside(claims, write.value, write.lens, true) {
+                Settled::Held(index) => held.push(index),
+                Settled::Renews(_) | Settled::Succeeds(_) => return true,
+            }
+        }
+        let shown = Self::One.elect(left.iter().copied());
+        shown.is_none_or(|shown| held.contains(&shown))
+    }
+
+    /// [`settle`](Self::settle) of one of the writes a commit makes to a cell,
+    /// of which `stands` tells whether those the cell holds stand as they are
+    /// ([`stands`](Self::stands)). One through a type always does.
+    pub fn settle_beside<'a, I>(
+        claims: I,
+        asserted: &Value,
+        lens: Option<ValueDataType>,
+        stands: bool,
+    ) -> Settled
+    where
+        I: IntoIterator<Item = Contender<'a>> + Clone,
+    {
+        let again = |index| match stands || lens.is_some() {
+            true => Settled::Held(index),
+            false => Settled::Renews(index),
+        };
+        let stratum = asserted.stratum();
+        let newest_of = |kept: &dyn Fn(&Value) -> bool| {
+            let claims = claims.clone().into_iter().enumerate();
+            claims
+                .filter(|(_, (value, _))| kept(value))
+                .reduce(|best, claim| match Self::newer(claim.1, best.1) {
+                    true => claim,
+                    false => best,
+                })
+        };
+        let Some((newest, claim)) = newest_of(&|value| value.stratum() == stratum) else {
             return Settled::Succeeds(None);
         };
-        let mut unseen = false;
-        if let Some((value, _)) = claims.clone().into_iter().nth(newest) {
-            if value.reads_through(asserted, lens) {
-                return Settled::Held(newest);
-            }
-            unseen = !sees(value);
+        if claim.0.reads_through(asserted, lens) {
+            return again(newest);
         }
-        if unseen {
-            let seen: Vec<(usize, Contender<'a>)> = claims
-                .into_iter()
-                .enumerate()
-                .filter(|(_, (value, _))| sees(value))
-                .collect();
-            if let Some(at) = Self::One.elect(seen.iter().map(|(_, claim)| *claim)) {
-                let (index, (value, _)) = seen[at];
-                if value.reads_through(asserted, lens) {
-                    return Settled::Held(index);
-                }
+        if let Some(lens) = lens {
+            let sees = |value: &Value| value.clone().viewed_as(lens).is_some();
+            if !sees(claim.0)
+                && let Some((index, (value, _))) =
+                    newest_of(&|value| value.stratum() == stratum && sees(value))
+                && value.reads_through(asserted, Some(lens))
+            {
+                return again(index);
             }
         }
         Settled::Succeeds(Some(newest))
+    }
+}
+
+/// One write of a cell, as [`Cardinality::stands`] asks for those a commit
+/// makes there.
+#[derive(Debug, Clone, Copy)]
+pub struct Written<'a> {
+    /// The value asserted or retracted.
+    pub value: &'a Value,
+    /// The cardinality it is asserted under. `None` of a retraction.
+    pub cardinality: Option<Cardinality>,
+    /// The number type it is written through, if any.
+    pub lens: Option<ValueDataType>,
+}
+
+impl<'a> Written<'a> {
+    /// Whether `writes`, those one commit makes to a cell, are of several
+    /// kinds of value ([`Value::stratum`]), which stand beside each other: they
+    /// are weighed together ([`Cardinality::stands`]). Those of one kind
+    /// replace one another in the order they are written, so each is weighed
+    /// alone, over what those before it left.
+    pub fn several(writes: impl IntoIterator<Item = Self>) -> bool {
+        let mut kinds = writes.into_iter().map(|write| write.value.stratum());
+        let first = kinds.next();
+        kinds.any(|kind| Some(kind) != first)
+    }
+}
+
+impl<'a> From<&'a Change> for Written<'a> {
+    fn from(change: &'a Change) -> Self {
+        Self {
+            value: change.value(),
+            cardinality: change.cardinality(),
+            lens: change.lens(),
+        }
+    }
+}
+
+impl<'a> From<&'a Instruction> for Written<'a> {
+    fn from(instruction: &'a Instruction) -> Self {
+        Self {
+            value: &instruction.fact().is,
+            cardinality: match instruction {
+                Instruction::Assert(_, cardinality) => Some(*cardinality),
+                Instruction::AssertThrough(..) => Some(Cardinality::One),
+                Instruction::Retract(_) => None,
+            },
+            lens: instruction.lens(),
+        }
     }
 }
 
@@ -437,7 +566,12 @@ impl Cardinality {
 pub enum Settled {
     /// Nothing: this claim already reads as the value written.
     Held(usize),
-    /// It succeeds this claim, the newest, or none in an empty cell.
+    /// It asserts this claim again, which reads as the value written: a newer
+    /// one of another kind of value stands over it, and stays beside it, or
+    /// the commit writes another value into the cell. Written through a type
+    /// the claim is asserted as it is stored, so no digit of it is lost.
+    Renews(usize),
+    /// It succeeds this claim, the newest of its kind, or none in an empty cell.
     Succeeds(Option<usize>),
 }
 
@@ -1341,6 +1475,36 @@ impl Changes {
         facts
             .and_then(|facts| facts.get(of)?.get(the))
             .map_or(&[], Vec::as_slice)
+    }
+
+    /// Drop the writes of the cell of `the` and `of` that `keep` refuses, in
+    /// `layer`, or, where none is named, bound for the primary.
+    pub fn retain_cell(
+        &mut self,
+        layer: Option<&Entity>,
+        the: &Relation,
+        of: &Entity,
+        keep: impl FnMut(&Change) -> bool,
+    ) {
+        let facts = match layer {
+            Some(layer) => self.layers.get_mut(layer),
+            None => Some(&mut self.facts),
+        };
+        let Some(facts) = facts else { return };
+        let Some(attributes) = facts.get_mut(of) else {
+            return;
+        };
+        let Some(cell) = attributes.get_mut(the) else {
+            return;
+        };
+        cell.retain(keep);
+        if cell.is_empty() {
+            attributes.remove(the);
+        }
+        if attributes.is_empty() {
+            facts.remove(of);
+        }
+        self.layers.retain(|_, facts| !facts.is_empty());
     }
 
     /// Whether the batch changes any asset.
@@ -2403,7 +2567,7 @@ mod tests {
                 let contenders = claims.iter().map(|(is, at)| (is, Some(at)));
                 match Cardinality::settle(contenders, value, change.lens()) {
                     Settled::Held(_) => continue,
-                    Settled::Succeeds(Some(newest)) => {
+                    Settled::Renews(newest) | Settled::Succeeds(Some(newest)) => {
                         claims.remove(newest);
                     }
                     Settled::Succeeds(None) => {}
@@ -2666,6 +2830,72 @@ mod tests {
             Cardinality::settle([], &four, Some(SignedInt)),
             Settled::Succeeds(None)
         );
+    }
+
+    /// A cell holds what a commit writes into it where it holds every value
+    /// and a read of any answers the one that wins among equals, whatever
+    /// order they are written in. A value written through a type is read
+    /// through it, and asks no more alone.
+    #[dialog_common::test]
+    fn a_cell_holds_the_writes_of_a_commit_together() {
+        use super::{Cardinality, Change, Edition, Settled, Standing, Value, Written};
+        use crate::ValueDataType::UnsignedInt;
+        let at = |version: u64| Standing::new(Some((Edition::new(version), [0; 32])));
+        let (older, newer) = (at(1), at(2));
+        let mut texts = ["p", "q"].map(|text| Value::String(text.into()));
+        let mut number = Value::UnsignedInt(3);
+        // A text that loses to the number among equals, or a number that
+        // loses to the text.
+        texts.sort_by_key(Value::tiebreak);
+        while texts[0].tiebreak() >= number.tiebreak() {
+            let Value::UnsignedInt(next) = number else {
+                unreachable!("a natural")
+            };
+            number = Value::UnsignedInt(next + 1);
+        }
+        let text = texts[0].clone();
+        let one = |value: &Value| Change::Assert(value.clone(), Cardinality::One);
+        let through = Change::AssertThrough(number.clone(), UnsignedInt);
+        let stands = |text_at, number_at, writes: &[Change]| {
+            let claims = [(&text, Some(text_at)), (&number, Some(number_at))];
+            let forward = Cardinality::stands(claims, writes.iter().map(Written::from));
+            let back = Cardinality::stands(claims, writes.iter().rev().map(Written::from));
+            assert_eq!(forward, back);
+            forward
+        };
+        // Both are held, and a read of any answers one of them.
+        let both = [one(&text), one(&number)];
+        for (text_at, number_at) in [(&older, &older), (&older, &newer), (&newer, &older)] {
+            assert!(stands(text_at, number_at, &both));
+        }
+        // Alone, each has to be the newest.
+        assert!(!stands(&older, &newer, &both[..1]));
+        assert!(stands(&older, &newer, &both[1..]));
+        // Beside a value the cell does not hold, what it holds stands.
+        let other = one(&Value::String("other".into()));
+        assert!(stands(&older, &newer, &[other, one(&number)]));
+        let many = Change::Assert(text.clone(), Cardinality::Many);
+        assert!(stands(&newer, &older, &[many, one(&number)]));
+        // What the commit takes out stands over nothing.
+        let gone = Change::Retract(number.clone());
+        assert!(stands(&older, &newer, &[gone, one(&text)]));
+        // A third value is newer than both: they are written again, but for
+        // one through a type.
+        let third = Value::Boolean(true);
+        let claims = [
+            (&text, Some(&older)),
+            (&number, Some(&older)),
+            (&third, Some(&newer)),
+        ];
+        let writes = [one(&text), through];
+        assert!(!Cardinality::stands(
+            claims,
+            writes.iter().map(Written::from)
+        ));
+        let settle =
+            |write: &Change| Cardinality::settle_beside(claims, write.value(), write.lens(), false);
+        assert_eq!(settle(&writes[0]), Settled::Renews(0));
+        assert_eq!(settle(&writes[1]), Settled::Held(1));
     }
 
     /// A successor stands strictly after the claim it succeeds and
