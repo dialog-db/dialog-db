@@ -1,0 +1,58 @@
+   16380 a reference is left by the old name, its rule removed
+   13344 a save between a pull and its move: refused, then made after it
+   15852 a save between a pull and its move: taken
+   81198 no edit contradicted
+   40815 no edit contradicted: wrong
+     114 nobody edited
+   13842 two people changed the same thing
+    2101 two people changed the same thing: wrong
+rounds until nothing changes: {1: 39500, 2: 55654}  rows with no result: 0
+
+no edit contradicted:
+   20958 what was removed is back: comment, rule.remove, reads old comment
+           72326: 0.5.1 [A:e:rule.remove] 0.6 [ A:f:CAB]
+   20958 what was removed is back: rule, rule.remove, reads on
+           72326: 0.5.1 [A:e:rule.remove] 0.6 [ A:f:CAB]
+   18036 what was removed is back: name, rule.remove, reads old name
+           72326: 0.5.1 [A:e:rule.remove] 0.6 [ A:f:CAB]
+   14964 what was removed is back: ref, ref.remove, reads X
+           26666: 0.5.1 [A:e:ref.remove] 0.6 [ A:f:CAB]
+    8595 an edit is lost: ref, ref.change, reads X
+           3836: 0.5.1 [A:e:ref.change] 0.6 [ A:f:CAB]
+    2922 what was removed is back: name, rule.remove, reads name
+           90648: 0.5.1 [] 0.6 [A:l:rule.remove B:m B:l:rule.name A:f:ABC]
+    2242 an edit is lost: name, rule.name, reads old name
+           49496: 0.5.1 [A:e:rule.name] 0.6 [ A:f:CAB]
+     981 an edit is lost: ref, ref.remove, reads X
+           26843: 0.5.1 [A:e:ref.remove B:e:ref.remove] 0.6 [ A:f:CAB]
+     981 an edit is lost: rule, rule.remove, reads on
+           72797: 0.5.1 [A:e:rule.remove B:e:rule.remove] 0.6 [ A:f:CAB]
+     981 an edit is lost: comment, rule.remove, reads old comment
+           72797: 0.5.1 [A:e:rule.remove B:e:rule.remove] 0.6 [ A:f:CAB]
+     981 an edit is lost: name, rule.remove, reads old name
+           72797: 0.5.1 [A:e:rule.remove B:e:rule.remove] 0.6 [ A:f:CAB]
+     148 an edit is lost: name, rule.name, reads name
+           53580: 0.5.1 [A:e:rule.name A:s B:s B:e:rule.name] 0.6 [ A:f:ABC]
+
+two people changed the same thing:
+    1230 an edit is lost: ref, ref.change/ref.remove, reads X
+           4013: 0.5.1 [A:e:ref.change B:e:ref.remove] 0.6 [ A:f:CAB]
+     447 an edit is lost: name, rule.name, reads old name
+           49820: 0.5.1 [A:e:rule.name B:e:rule.name] 0.6 [ A:f:CAB]
+     424 an edit is lost: ref, ref.change, reads X
+           3866: 0.5.1 [A:e:ref.change B:e:ref.change] 0.6 [ A:f:CAB]
+
+| edit | on 0.5, unsent | on 0.5, sent | 0.6, after the move | 0.6, right after a pull |
+|---|---|---|---|---|
+| ref.change | 3346 of 5316 | 4980 of 11076 | 227 of 7200 | 42 of 6504 |
+| ref.remove | 3946 of 6402 | 5610 of 13236 | 4442 of 8244 | 2928 of 6828 |
+| rule.name | 1618 of 4632 | 772 of 11076 | 0 of 6036 | 0 of 5184 |
+| rule.remove | 5180 of 5898 | 7920 of 18852 | 5800 of 7260 | 4020 of 5868 |
+
+| rows | | wrong | of them with an edit never sent on 0.5 |
+|---|---|---|---|
+| each device pulls, moves and pushes in one go | 6,983 | 1,084 | 1,084 |
+| each pulled first, but two moves crossed: neither device had the other's | 48,163 | 17,377 | 8,865 |
+| a device moved without pulling what had been sent | 40,008 | 24,455 | 6,478 |
+a save right after a pull, refused due=true: 13,344 rows, 5,655 of them wrong at the end
+a save right after a pull, saved due=false: 15,852 rows, 6,291 of them wrong at the end
