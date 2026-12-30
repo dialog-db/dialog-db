@@ -1362,7 +1362,7 @@ async fn it_writes_and_reads_any_claim_with_no_subject() -> Result<()> {
     );
     notebook
         .submit(
-            r#"(induce {:when   #{(:note/card {:title ?t})}
+            r#"(induce {:when   #{(:note/card {:title ?t}) (unless (s:1 :note/seen* ?t))}
                             :assert #{(s:1 :note/seen* ?t)}})"#,
         )
         .await?;

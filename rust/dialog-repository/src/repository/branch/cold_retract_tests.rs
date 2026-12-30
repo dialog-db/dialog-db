@@ -1,19 +1,23 @@
-//! What a retraction costs a replica that holds none of the tree. Under
-//! cardinality one it takes the value a read of the cell returns, and no
-//! other, so the commit reads the cell first. The blocks that read asks for
-//! are the ones the retraction then writes over, so it waits for the round trips
-//! a retraction of a fact by its value alone does, whether the replica held the
-//! cell or not.
+//! What a retraction costs a replica that holds none of the tree. A commit
+//! asks for all it is going to need together, so a retraction of a fact by its
+//! value waits for two round trips. Under cardinality one a retraction takes
+//! the value a read of the cell returns, and no other, so the commit reads the
+//! cell first: one round trip more where the replica holds none of it, and none
+//! where it does. The blocks that read asks for are the ones the retraction then
+//! writes over, so it fetches no more of them.
 
 use anyhow::{Context as _, Result};
 use dialog_common::helpers::entropy;
-use dialog_corpus::{Cardinality, Changes, Entity, Relation, Selector, Update as _, Value};
+use dialog_corpus::{
+    Cardinality, Changes, Entity, Relation, Selector, Statement as _, Update as _, Value,
+};
 use dialog_effects::credential::prelude::*;
 use dialog_effects::storage::{Directory, Location};
 use dialog_peer::helpers::{Seed, test_session_with_peer, unique_name};
 use dialog_peer::{Peer, Session};
-use dialog_query::InductiveRule;
-use dialog_query::rule::InduceDescriptor;
+use dialog_query::query::Output as _;
+use dialog_query::rule::{DeduceDescriptor, InduceDescriptor};
+use dialog_query::{ConceptQuery, InductiveRule, Parameters, Term};
 use dialog_remote_fs::FsAddress;
 use dialog_storage::provider::FileSystem;
 use dialog_storage::provider::storage::VolatileSpace;
@@ -66,10 +70,8 @@ impl Write {
 }
 
 /// A branch on a replica that held none of its tree when it pulled it, and
-/// the env the pull was counted in. The branch holds `effect`, if any.
-async fn cold(
-    effect: Option<InductiveRule>,
-) -> Result<(Branch, Counting<Peer<VolatileSpace, Session>>)> {
+/// the env the pull was counted in. The branch holds `rules`.
+async fn cold(rules: Changes) -> Result<(Branch, Counting<Peer<VolatileSpace, Session>>)> {
     let (session, peer) = test_session_with_peer().await;
     let seed = Seed::new(1955);
     let _entropy: entropy::Seeded = seed.entropy();
@@ -114,8 +116,8 @@ async fn cold(
             .perform(&operator)
             .await?;
     }
-    if let Some(effect) = effect {
-        let commit = upstream.transaction().assert(effect).commit();
+    if !rules.is_empty() {
+        let commit = upstream.transaction().assert(rules).commit();
         commit.publish().perform(&operator).await?;
     }
     upstream.push().perform(&operator).await?.context("push")?;
@@ -176,13 +178,13 @@ async fn tags(
 
 /// The round trips `write` waits for on a cold replica, and on one that has
 /// read the item's tags, in the order blocks are answered in, with the
-/// blocks it fetches cold and the tags it leaves.
-async fn cost(write: Write, order: Order) -> Result<([usize; 2], u64, Vec<String>)> {
+/// blocks it fetches on each and the tags it leaves.
+async fn cost(write: Write, order: Order) -> Result<([usize; 2], [usize; 2], Vec<String>)> {
     let mut waits = [0; 2];
-    let mut fetched = 0;
+    let mut fetched = [0; 2];
     let mut left = Vec::new();
-    for (at, wait) in waits.iter_mut().enumerate() {
-        let (branch, env) = cold(None).await?;
+    for at in 0..2 {
+        let (branch, env) = cold(Changes::new()).await?;
         if at == 1 {
             tags(&branch, &env, ITEM).await?;
         }
@@ -194,38 +196,45 @@ async fn cost(write: Write, order: Order) -> Result<([usize; 2], u64, Vec<String
             .publish();
         let (done, rounds) = env.rounds(order, commit.perform(&env)).await;
         done?;
-        *wait = rounds.len();
-        if at == 0 {
-            fetched = env.count("Hydrate");
-        }
+        waits[at] = rounds.len();
+        fetched[at] = rounds.iter().sum();
         left = tags(&branch, &env, ITEM).await?;
     }
     Ok((waits, fetched, left))
 }
 
-/// The value a read returns is retracted in the trips and blocks its fact
-/// alone is, which are fewer than a replacement takes. One that a read does
-/// not return is left, once the cell is read: nothing is written.
+/// On a cold replica a value is retracted by its fact in two trips and four
+/// blocks, and as the one a read returns in a trip more and the same blocks. A
+/// replica that read the cell waits for one trip for either. A replacement
+/// takes two trips, and one block more. A value that a read does not return is
+/// left, and so is one the cell does not hold: nothing is written. What a new
+/// revision reads of its parent is asked for before that is known, so the
+/// latter fetches a block for nothing, and waits for no trip for it.
 #[dialog_common::test]
-async fn it_retracts_the_last_value_in_the_trips_its_fact_takes() -> Result<()> {
+async fn it_retracts_a_value_in_few_trips_and_no_more_blocks() -> Result<()> {
     for order in Order::ALL {
-        let ([cold, warm], blocks, left) = cost(Write::Exact("newer"), order).await?;
-        assert_eq!(left, ["older"], "{order:?}");
-        let last = cost(Write::Last("newer"), order).await?;
-        assert_eq!(last, ([cold, warm], blocks, left), "{order:?}");
-        let ([replaced, _], ..) = cost(Write::Replace, order).await?;
-        assert!(cold <= replaced, "{order:?}: {cold} and {replaced}");
-
-        // An older value goes by its fact, and stays by the read.
-        let (.., left) = cost(Write::Exact("older"), order).await?;
-        assert_eq!(left, ["newer"], "{order:?}");
-        for name in ["older", "neither"] {
-            let ([unread, read], _, left) = cost(Write::Last(name), order).await?;
-            assert_eq!(left, ["newer", "older"], "{order:?}: {name}");
-            assert!(
-                unread <= cold && read <= warm,
-                "{order:?}: {name} in {unread} trips cold and {read} warm, {cold} and {warm} where it is the last"
-            );
+        for (write, waits, blocks, left) in [
+            (Write::Exact("newer"), [2, 1], [4, 2], vec!["older"]),
+            (Write::Exact("older"), [2, 1], [4, 2], vec!["newer"]),
+            (Write::Last("newer"), [3, 1], [4, 2], vec!["older"]),
+            (Write::Last("older"), [2, 0], [2, 0], vec!["newer", "older"]),
+            (
+                Write::Last("neither"),
+                [3, 1],
+                [4, 2],
+                vec!["newer", "older"],
+            ),
+            (
+                Write::Exact("neither"),
+                [2, 1],
+                [4, 2],
+                vec!["newer", "older"],
+            ),
+            (Write::Replace, [2, 1], [5, 3], vec!["older", "third"]),
+        ] {
+            let left = left.into_iter().map(str::to_string).collect();
+            let took = cost(write, order).await?;
+            assert_eq!(took, (waits, blocks, left), "{order:?}: {write:?}");
         }
     }
     Ok(())
@@ -261,7 +270,9 @@ async fn an_effect_retracts_the_last_value_in_the_trips_its_fact_takes() -> Resu
     for order in Order::ALL {
         let mut waits = Vec::new();
         for cardinality in ["many", "one"] {
-            let (branch, env) = cold(Some(drop_tag(cardinality)?)).await?;
+            let mut rules = Changes::new();
+            drop_tag(cardinality)?.assert(&mut rules);
+            let (branch, env) = cold(rules).await?;
             let mut commands = Changes::new();
             for at in ITEMS {
                 let command: Entity = format!("cmd:{at}").parse()?;
@@ -284,6 +295,129 @@ async fn an_effect_retracts_the_last_value_in_the_trips_its_fact_takes() -> Resu
             }
         }
         assert!(waits[1] <= waits[0], "{order:?}: {waits:?}");
+    }
+    Ok(())
+}
+
+/// The rule that concludes `head` of an entity from its `body`, both of one
+/// text.
+fn concludes(head: &str, body: &str, into: &mut Changes) -> Result<()> {
+    let var = |name: &str| json!({ "?": { "name": name } });
+    let descriptor: DeduceDescriptor = serde_json::from_value(json!({
+        "deduce": [{
+            "attribute": { "the": head, "cardinality": "one" },
+            "of": var("this"),
+            "is": var("text")
+        }],
+        "when": [{
+            "assert": { "the": { "symbol:": body }, "cardinality": "one" },
+            "where": { "of": var("this"), "is": var("text") }
+        }]
+    }))?;
+    descriptor.compile()?.assert(into);
+    Ok(())
+}
+
+/// The tag a read of `of` answers under cardinality one, and by the rules.
+async fn last_tag(
+    branch: &Branch,
+    env: &Counting<Peer<VolatileSpace, Session>>,
+    of: &str,
+) -> Result<Vec<Value>> {
+    let mut terms = Parameters::new();
+    terms.insert("this".into(), Term::from(of.parse::<Entity>()?).into());
+    terms.insert("tag".into(), Term::var("tag"));
+    let predicate = serde_json::from_value(json!({
+        "with": { "tag": { "the": "item/tag", "as": "text:", "cardinality": "one" } }
+    }))?;
+    let query = ConceptQuery { predicate, terms };
+    let rows = branch.query().select(query).perform(env).try_vec().await?;
+    rows.iter()
+        .map(|row| Ok(Value::String(row.get::<String>("tag")?)))
+        .collect()
+}
+
+/// 20 rules that conclude `item/tag`, and a thousand that have nothing to do
+/// with it.
+fn many_rules() -> Result<Changes> {
+    let mut rules = Changes::new();
+    for at in 0..1_000 {
+        concludes(
+            &format!("other.of{at}/name"),
+            &format!("other.of{at}/label"),
+            &mut rules,
+        )?;
+    }
+    for at in 0..20 {
+        concludes("item/tag", &format!("item/label{at}"), &mut rules)?;
+    }
+    Ok(rules)
+}
+
+/// A save of the value an attribute has, by the store and by the 20 rules that
+/// conclude it, learns that it changes nothing from the cell. The replica holds
+/// those rules, as it read another item, and not the index of what a thousand
+/// others watch, two levels deep: the save asks for that beside the cell, and
+/// waits for the cell alone. It writes no revision.
+#[dialog_common::test]
+async fn it_waits_for_the_cell_alone_to_save_what_is_there() -> Result<()> {
+    let rules = many_rules()?;
+    for order in Order::ALL {
+        let (branch, env) = cold(rules.clone()).await?;
+        let env = env.on_demand().await;
+        assert_eq!(
+            last_tag(&branch, &env, "id:2900").await?,
+            [tag("newer", 2900)]
+        );
+        let head = branch.revision();
+        let mut saved = Changes::new();
+        saved.associate(
+            "item/tag".parse()?,
+            ITEM.parse()?,
+            tag("newer", 1500),
+            Cardinality::One,
+        );
+        env.reset();
+        let commit = branch.transaction().integrate(saved).commit().publish();
+        let (done, rounds) = env.rounds(order, commit.perform(&env)).await;
+        done?;
+        assert_eq!(rounds.len(), 1, "{order:?}: {rounds:?}");
+        assert_eq!(branch.revision(), head, "{order:?}: nothing was written");
+        assert_eq!(last_tag(&branch, &env, ITEM).await?, [tag("newer", 1500)]);
+    }
+    Ok(())
+}
+
+/// A save of another value than the one stored asks for no rule: what a rule
+/// concludes does not decide whether it is a change. So the rules that conclude
+/// the attribute are still to be fetched after it, all but the two blocks of
+/// the index that says a rule concludes it. A save of the stored value needs the
+/// rules, and a read after it has them.
+#[dialog_common::test]
+async fn it_fetches_the_rules_only_to_save_what_is_stored() -> Result<()> {
+    let rules = many_rules()?;
+    for order in Order::ALL {
+        let mut fetched = Vec::new();
+        for saved in [None, Some(tag("third", 0)), Some(tag("newer", 1500))] {
+            let (branch, env) = cold(rules.clone()).await?;
+            let env = env.on_demand().await;
+            tags(&branch, &env, ITEM).await?;
+            if let Some(value) = saved {
+                let mut changes = Changes::new();
+                changes.associate("item/tag".parse()?, ITEM.parse()?, value, Cardinality::One);
+                let commit = branch.transaction().integrate(changes).commit().publish();
+                commit.perform(&env).await?;
+            }
+            env.reset();
+            let (read, rounds) = env.rounds(order, last_tag(&branch, &env, ITEM)).await;
+            read?;
+            fetched.push(rounds.iter().sum::<usize>());
+        }
+        let [nothing, another, stored] = fetched[..] else {
+            panic!("three replicas are counted");
+        };
+        assert!(another + 2 >= nothing, "{order:?}: {fetched:?}");
+        assert_eq!(stored, 0, "{order:?}: {fetched:?}");
     }
     Ok(())
 }

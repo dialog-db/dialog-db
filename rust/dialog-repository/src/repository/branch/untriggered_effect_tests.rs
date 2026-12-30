@@ -15,8 +15,8 @@ use dialog_effects::credential::prelude::*;
 use dialog_effects::storage::{Directory, Location};
 use dialog_peer::helpers::{Seed, test_session_with_peer, unique_name};
 use dialog_peer::{Peer, PeerSpace, Session};
-use dialog_query::InductiveRule;
 use dialog_query::rule::canonical::Label;
+use dialog_query::{DeductiveRule, InductiveRule};
 use dialog_remote_fs::FsAddress;
 use dialog_storage::provider::FileSystem;
 use dialog_storage::resource::Resource as _;
@@ -25,7 +25,7 @@ use serde_json::json;
 
 #[cfg(not(target_arch = "wasm32"))]
 use crate::helpers::filesystem_session_with_peer;
-use crate::helpers::{Counting, Order, connect};
+use crate::helpers::{Counting, Order, connect, test_repo};
 use crate::{Branch, Download, RepositoryExt as _, SiteAddress};
 
 #[cfg(target_arch = "wasm32")]
@@ -38,6 +38,31 @@ enum Holds {
     OneTrigger(usize),
     /// This many, each on a trigger of its own.
     OwnTriggers(usize),
+    /// One that reads `plain/name` and is written with no trigger, or with
+    /// that one.
+    Reads(Option<&'static str>, Copied),
+}
+
+/// What the rule of [`Holds::Reads`] copies.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Copied {
+    /// The facts of `plain/name`.
+    Stored,
+    /// Those of an entity `plain/gone` says nothing of.
+    Unhidden,
+    /// `plain/alias`, which a deductive rule concludes from `plain/name`.
+    Deduced,
+}
+
+impl Copied {
+    const ALL: [Self; 3] = [Self::Stored, Self::Unhidden, Self::Deduced];
+
+    fn relation(self) -> &'static str {
+        match self {
+            Self::Stored | Self::Unhidden => "plain/name",
+            Self::Deduced => "plain/alias",
+        }
+    }
 }
 
 fn text(the: &str, of: &str, is: &str) -> Result<Instruction> {
@@ -70,6 +95,46 @@ fn effect(at: usize, on: &str) -> Result<InductiveRule> {
     Ok(rule.labeled(Label {
         trigger: Some(on.into()),
     })?)
+}
+
+/// The rule that copies what `copied` says into `log.effect/name` where that says
+/// nothing.
+fn copies(trigger: Option<&str>, copied: Copied) -> Result<InductiveRule> {
+    let var = |name: &str| json!({ "?": { "name": name } });
+    let absent = |the: &str| {
+        json!({
+            "assert": { "the": { "symbol:": the }, "cardinality": "one" },
+            "where": { "of": var("this"), "is": { "?": {} }, "in": "memory:" }
+        })
+    };
+    let mut unless = vec![absent("log.effect/name")];
+    if copied == Copied::Unhidden {
+        unless.push(absent("plain/gone"));
+    }
+    let rule: InductiveRule = serde_json::from_value(json!({
+        "assert!": { "with": { "name": { "the": "log.effect/name", "as": "text:" } } },
+        "when": [{
+            "assert": { "the": { "symbol:": copied.relation() }, "cardinality": "one" },
+            "where": { "of": var("this"), "is": var("name"), "in": "memory:" }
+        }],
+        "unless": unless
+    }))?;
+    Ok(rule.labeled(Label {
+        trigger: trigger.map(Into::into),
+    })?)
+}
+
+/// The deductive rule that concludes `plain/alias` from `plain/name`.
+fn alias() -> Result<DeductiveRule> {
+    let var = |name: &str| json!({ "?": { "name": name } });
+    let named = |the: &str| json!({ "with": { "name": { "the": the, "as": "text:" } } });
+    Ok(serde_json::from_value(json!({
+        "deduce": named("plain/alias"),
+        "when": [{
+            "assert": named("plain/name"),
+            "where": { "this": var("this"), "name": var("name") }
+        }]
+    }))?)
 }
 
 /// A branch of `holds` on a replica that held none of its tree when it
@@ -110,9 +175,16 @@ async fn cold<S: PeerSpace>(
     let (count, trigger): (usize, fn(usize) -> String) = match holds {
         Holds::OneTrigger(count) => (count, |_| "cmd.effect/n0".into()),
         Holds::OwnTriggers(count) => (count, |at| format!("cmd.effect/n{at}")),
+        Holds::Reads(..) => (0, |_| String::new()),
     };
     for at in 0..count {
         held = held.assert(effect(at, &trigger(at))?);
+    }
+    if let Holds::Reads(trigger, copied) = holds {
+        held = held.assert(copies(trigger, copied)?);
+        if copied == Copied::Deduced {
+            held = held.assert(alias()?);
+        }
     }
     held.commit().publish().perform(&operator).await?;
     upstream.push().perform(&operator).await?.context("push")?;
@@ -157,7 +229,10 @@ async fn reads_of_commits<S: PeerSpace>(
     peers: (Peer<S, Session>, Peer<S>),
 ) -> Result<Vec<(u64, u64)>> {
     let (branch, env) = cold(holds, peers).await?;
-    let (Holds::OneTrigger(count) | Holds::OwnTriggers(count)) = holds;
+    let count = match holds {
+        Holds::OneTrigger(count) | Holds::OwnTriggers(count) => count,
+        Holds::Reads(..) => 0,
+    };
     let commit = async |the: &str, of: &str| -> Result<(u64, u64)> {
         env.reset();
         branch
@@ -230,16 +305,22 @@ async fn it_reads_nothing_for_effects_nobody_triggers_on_a_filesystem_replica() 
     assert_pays_nothing(|| filesystem_session_with_peer(root.path())).await
 }
 
-/// Saving an effect waits for no more round trips to the remote than any
-/// commit does there, however many effects share its trigger and whether the
-/// branch holds it already: the look at whether it does reads the effect's
-/// own rows, where the commit writes them.
+/// Saving an effect the branch holds already waits for no more round trips to
+/// the remote than any commit does there, however many effects share its
+/// trigger: the look at whether it is held reads the effect's own rows, where
+/// the commit writes them. Saving a new one waits for one more: it fires over
+/// what stands, and only its own rows say that it is new. To read what it
+/// fires over before that is known would fetch it for nothing each time an
+/// effect is saved again.
+///
+/// The round trips themselves are bounded too: of a fact, of an effect saved
+/// again, and of a new one.
 #[dialog_common::test]
 async fn it_saves_an_effect_in_no_more_round_trips_than_a_fact() -> Result<()> {
-    for holds in [
-        Holds::OneTrigger(3),
-        Holds::OneTrigger(300),
-        Holds::OwnTriggers(300),
+    for (holds, [plain, again, new]) in [
+        (Holds::OneTrigger(3), [2, 2, 3]),
+        (Holds::OneTrigger(300), [3, 3, 4]),
+        (Holds::OwnTriggers(300), [3, 3, 4]),
     ] {
         for order in Order::ALL {
             let trips = async |saved: Option<usize>| -> Result<usize> {
@@ -258,14 +339,130 @@ async fn it_saves_an_effect_in_no_more_round_trips_than_a_fact() -> Result<()> {
                 Ok(rounds.len())
             };
             let fact = trips(None).await?;
-            for (case, at) in [("again", 0), ("new", 9_999)] {
+            assert!(
+                fact <= plain,
+                "{holds:?}, {order:?}: a fact in {fact} round trips"
+            );
+            for (case, at, more, most) in [("again", 0, 0, again), ("new", 9_999, 1, new)] {
                 let effect = trips(Some(at)).await?;
                 assert!(
-                    effect <= fact,
+                    effect <= fact + more && effect <= most,
                     "{holds:?}, {order:?}: saved {case} in {effect} round trips, a fact in {fact}"
                 );
             }
         }
+    }
+    Ok(())
+}
+
+/// A rule that reads a relation and has no trigger asks what held before a
+/// commit of what the commit read already: it waits for no more round trips
+/// than one written with that relation for its trigger, which asks nothing.
+#[dialog_common::test]
+async fn it_asks_what_held_before_in_no_more_round_trips() -> Result<()> {
+    for (order, copied) in Order::ALL
+        .into_iter()
+        .flat_map(|order| Copied::ALL.map(|copied| (order, copied)))
+    {
+        let trips = async |trigger| -> Result<Vec<(usize, usize)>> {
+            let holds = Holds::Reads(trigger, copied);
+            let (branch, env) = cold(holds, test_session_with_peer().await).await?;
+            let hidden = text("plain/gone", "id:late", "yes")?;
+            let Instruction::Assert(fact, _) = hidden.clone() else {
+                unreachable!("it is asserted")
+            };
+            let mut trips = Vec::new();
+            for written in [
+                text("plain/name", "id:first", "one")?,
+                text("plain/name", "id:7", "two")?,
+                hidden,
+                text("plain/name", "id:late", "three")?,
+                Instruction::Retract(fact),
+            ] {
+                let commit = branch
+                    .transaction()
+                    .integrate([written].into_iter().collect::<Changes>())
+                    .commit()
+                    .publish();
+                env.reset();
+                let (done, rounds) = env.rounds(order, commit.perform(&env)).await;
+                done?;
+                trips.push((rounds.len(), rounds.iter().sum()));
+            }
+            Ok(trips)
+        };
+        let with = trips(Some(copied.relation())).await?;
+        let without = trips(None).await?;
+        let more = without
+            .iter()
+            .zip(&with)
+            .any(|(without, with)| without.0 > with.0 || without.1 > with.1);
+        assert!(
+            !more,
+            "{order:?}, {copied:?}: round trips and blocks of each commit, {without:?} without a \
+             trigger and {with:?} with one"
+        );
+    }
+    Ok(())
+}
+
+/// A rule with no trigger that reads two facts writes for the one that
+/// changed, also where the commit says the other again.
+#[dialog_common::test]
+async fn it_follows_a_fact_written_beside_one_said_again() -> Result<()> {
+    let var = |name: &str| json!({ "?": { "name": name } });
+    let read = |the: &str, is: &str, kind: &str| {
+        json!({
+            "assert": { "the": { "symbol:": the }, "cardinality": "one" },
+            "where": { "of": var("this"), "is": { "?": { "name": is, "type": { "type": { kind: {} } } } }, "in": "memory:" }
+        })
+    };
+    let rule: InductiveRule = serde_json::from_value(json!({
+        "assert!": { "with": { "name": { "the": "log.effect/name", "as": "text:" } } },
+        "when": [read("plain/name", "name", "text"), read("plain/count", "count", "int")]
+    }))?;
+    let (session, peer) = test_session_with_peer().await;
+    let repository = test_repo(&session, &peer).await;
+    let branch = repository.branch("main").open().perform(&session).await?;
+    branch
+        .transaction()
+        .assert(rule)
+        .commit()
+        .publish()
+        .perform(&session)
+        .await?;
+    for name in ["Milk", "Oat milk", "Skimmed milk"] {
+        let item = [
+            text("plain/name", "item:milk", name)?,
+            Instruction::Assert(
+                Fact {
+                    the: "plain/count".parse()?,
+                    of: "item:milk".parse()?,
+                    is: Value::SignedInt(1),
+                },
+                Cardinality::One,
+            ),
+        ];
+        branch
+            .transaction()
+            .integrate(item.into_iter().collect::<Changes>())
+            .commit()
+            .publish()
+            .perform(&session)
+            .await?;
+        let said = Selector::new().the("log.effect/name".parse()?);
+        let said: Vec<_> = branch
+            .claims()
+            .select(said)
+            .perform(&session)
+            .await?
+            .collect::<Vec<_>>()
+            .await;
+        let said: Vec<_> = said
+            .into_iter()
+            .map(|fact| Ok(fact?.value()?))
+            .collect::<Result<_>>()?;
+        assert_eq!(said, [Value::String(name.into())]);
     }
     Ok(())
 }

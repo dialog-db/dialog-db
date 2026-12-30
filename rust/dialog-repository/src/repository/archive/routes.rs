@@ -26,7 +26,9 @@
 use std::sync::{Arc, Mutex, Weak};
 
 use dialog_capability::{Did, Subject};
+use dialog_common::Blake3Hash;
 use dialog_effects::memory::Version;
+use dialog_network::NetworkAddress;
 pub use dialog_network::{Loan, Route as HydrationRoute, Routes, Routing, Served};
 
 use crate::repository::branch::{Answers, Writer, fallbacks_of};
@@ -143,14 +145,30 @@ impl Routing for Registered {
                 .any(|route| matches!(route, HydrationRoute::Remote { .. }))
         })
     }
+
+    fn lacking(&self, block: &Blake3Hash) -> Option<Vec<HydrationRoute>> {
+        let listed = self.writer.upgrade()?.held_nowhere();
+        let asked = listed.asked(block)?;
+        let mut routes = self.routes();
+        routes.retain(|route| match route {
+            HydrationRoute::Remote {
+                address,
+                subject: at,
+            } => asked.contains(&self::address(address, at)),
+            HydrationRoute::Unavailable { .. } => false,
+        });
+        Some(routes)
+    }
 }
 
 /// Register `branch` on `routes`: while a handle of it is open, a local
 /// miss of its subject's blocks hydrates from what it tracks. Another handle
 /// of it changes nothing: it registers the same writer in the same place.
+/// Another session of the same peer has a writer of its own and these same
+/// routes: its registration stands beside this one, and ends without it.
 pub(crate) fn register(routes: &Routes, branch: &Branch, writer: &Arc<Writer>) {
     let subject = branch.of().clone();
-    let key = format!("{subject}:{}", branch.name());
+    let key = format!("{subject}:{}:{:p}", branch.name(), Arc::as_ptr(writer));
     routes.register(
         key,
         Arc::new(Registered {
@@ -159,6 +177,13 @@ pub(crate) fn register(routes: &Routes, branch: &Branch, writer: &Arc<Writer>) {
             host: branch.subject(),
         }),
     );
+}
+
+/// What the list of what is held nowhere names a remote by: the repository
+/// `subject` at `address`.
+pub(crate) fn address(address: &NetworkAddress, subject: &Did) -> Blake3Hash {
+    let named = serde_ipld_dagcbor::to_vec(&(address, subject));
+    Blake3Hash::hash(&named.unwrap_or_else(|_| format!("{address:?} {subject}").into_bytes()))
 }
 
 /// Where `fallback` hydrates from, as a route: `None` for no remote.
