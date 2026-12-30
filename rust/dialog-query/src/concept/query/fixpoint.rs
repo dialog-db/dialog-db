@@ -5052,24 +5052,40 @@ mod tests {
     /// What a recursion reads grows with the things there are and not with
     /// their square, where its rule names a value that many of them have: that
     /// value says nothing of the row a round is at, so each row went through
-    /// all that have it (#2630). So it is whichever end of the link the value
-    /// is of.
+    /// all that have it (#2630). So it is with the link before the recursion
+    /// and after it, with the value on either end of the link, and as a fact
+    /// and as a concept.
     #[dialog_common::test]
     async fn it_reads_no_relation_whole_for_each_row_of_a_round() -> anyhow::Result<()> {
-        for known in ["this", "p"] {
-            let few = read_of_the_known(48, known).await?;
-            let twice = read_of_the_known(96, known).await?;
-            assert!(
-                twice.0 <= 2 * few.0 + 8 && twice.1 <= 2 * few.1 + 8,
-                "selects and facts by {known}: {few:?} and {twice:?}"
-            );
+        let mut slower = Vec::new();
+        for (link, again) in [
+            (["this", "p"], ["p", "ancestor"]),
+            (["p", "ancestor"], ["this", "p"]),
+        ] {
+            for known in link {
+                for as_fact in [true, false] {
+                    let few = read_of_the_known(48, link, again, known, as_fact).await?;
+                    let twice = read_of_the_known(96, link, again, known, as_fact).await?;
+                    if twice.0 > 2 * few.0 || twice.1 > 2 * few.1 {
+                        slower.push((link, known, as_fact, few, twice));
+                    }
+                }
+            }
         }
+        assert!(slower.is_empty(), "selects and facts: {slower:?}");
         Ok(())
     }
 
-    /// The selects and the facts that [`ancestor_rules`] take over `families`
-    /// chains of three, each person of the kind the step asks of `known`.
-    async fn read_of_the_known(families: usize, known: &str) -> anyhow::Result<(usize, usize)> {
+    /// The selects and the facts it takes to derive the ancestors over
+    /// `families` chains of three, all of one kind, by a step that reads a
+    /// `link`, that `known` is of the kind, and the ancestors `again`.
+    async fn read_of_the_known(
+        families: usize,
+        link: [&str; 2],
+        again: [&str; 2],
+        known: &str,
+        as_fact: bool,
+    ) -> anyhow::Result<(usize, usize)> {
         let (operator, profile) = test_session_with_peer().await;
         let repo = test_repo(&operator, &profile).await;
         let branch = repo.branch("main").open().perform(&operator).await?;
@@ -5094,21 +5110,25 @@ mod tests {
         let mut rules = ancestor_rules(&concept);
         rules.pop().expect("the step, written here with the kind");
         let mut terms = Parameters::new();
-        terms.insert("this".to_string(), Term::<Any>::var("p"));
-        terms.insert("ancestor".to_string(), Term::<Any>::var("ancestor"));
+        terms.insert("this".to_string(), Term::<Any>::var(again[0]));
+        terms.insert("ancestor".to_string(), Term::<Any>::var(again[1]));
+        let read = |the, of: &str, is: Term<Any>| {
+            let of = Term::<Entity>::var(of);
+            match as_fact {
+                true => Premise::Assert(Proposition::Attribute(Box::new(AttributeQuery::new(
+                    Term::from(the),
+                    of,
+                    is,
+                    Term::blank(),
+                    Some(Cardinality::Many),
+                )))),
+                false => reading(the, of, is, Some(Cardinality::Many)),
+            }
+        };
+        let kind = Term::constant("known".to_string());
         let premises = vec![
-            reading(
-                the!("family/parent"),
-                Term::<Entity>::var("this"),
-                Term::var("p"),
-                Some(Cardinality::Many),
-            ),
-            reading(
-                the!("family/kind"),
-                Term::<Entity>::var(known),
-                Term::constant("known".to_string()),
-                Some(Cardinality::Many),
-            ),
+            read(the!("family/parent"), link[0], Term::var(link[1])),
+            read(the!("family/kind"), known, kind),
             Premise::Assert(Proposition::Concept(ConceptQuery {
                 terms,
                 predicate: concept.clone(),
