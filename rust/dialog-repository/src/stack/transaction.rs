@@ -34,8 +34,8 @@ use super::effect::is_lifecycle;
 use super::invoke::InvocationReport;
 use crate::untyped::Untyped;
 use crate::{
-    Branch, CommitError, Line, QueryLayer, RemoteSite, Report, Retractions, Revision, SelectQuery,
-    SnapshotClaims, Stack, StackEnv, Transaction, TransactionBatch, TransactionCommit,
+    Branch, CommitError, FactsRead, Line, QueryLayer, RemoteSite, Report, Retractions, Revision,
+    SelectQuery, SnapshotClaims, Stack, StackEnv, Transaction, TransactionBatch, TransactionCommit,
     TransactionQuery,
 };
 
@@ -177,6 +177,12 @@ impl<L: Line> StackTransaction<L> {
     /// [`channel:`](crate::CHANNEL). See [`Transaction::dispatch`].
     pub fn dispatch<C: Statement>(mut self, claim: C) -> Self {
         self.transaction = self.transaction.dispatch(claim);
+        self
+    }
+
+    /// Stage what a file holds ([`Transaction::import`]).
+    pub fn import(mut self, read: FactsRead) -> Self {
+        self.transaction = self.transaction.import(read);
         self
     }
 

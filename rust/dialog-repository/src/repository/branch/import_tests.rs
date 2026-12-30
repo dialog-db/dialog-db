@@ -273,7 +273,22 @@ async fn spaces<S: PeerSpace>(
     Ok((branches.pop().expect("two"), copy))
 }
 
-async fn round_trip<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
+/// How a file goes in.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Goes {
+    /// By itself, as [`Import::perform`](crate::Import::perform) commits it.
+    Alone,
+    /// In a branch's transaction, with a record of it.
+    Staged,
+    /// In a stack's, with a record of it.
+    Stacked,
+}
+
+async fn round_trip<S: PeerSpace>(
+    session: &Peer<S, Session>,
+    peer: &Peer<S>,
+    goes: Goes,
+) -> Result<()> {
     let (space, copy) = spaces(session, peer).await?;
     let deduced = deducing("doc/label", "doc/title")?;
     let effect = inducing("doc/copied", "doc/title")?;
@@ -293,6 +308,10 @@ async fn round_trip<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) ->
     commit(&space, session, expands("app/twice", "app/made")?).await?;
     let declaring = space.transaction().declare(&titled)?;
     declaring.commit().publish().perform(session).await?;
+    let gone = AttributeDescriptor::new("doc/gone".parse()?, "", Cardinality::One, None);
+    space.refresh(session).await?;
+    let revoking = space.transaction().revoke(&gone)?;
+    revoking.commit().publish().perform(session).await?;
     space.refresh(session).await?;
     let data = Facts(vec![
         fact("doc/title", "doc:1", text("One"))?,
@@ -311,8 +330,29 @@ async fn round_trip<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) ->
 
     let file = exported(&space, session).await?;
     let rows = CsvImporter::from(Cursor::new(file));
-    let imported = copy.import(rows).perform(session).await?;
+    let record = Facts(vec![fact("seed/from", "seed:1", text("the file"))?]);
+    let imported = match goes {
+        Goes::Alone => copy.import(rows).perform(session).await?,
+        _ => {
+            let mut read = copy.import(rows).read().await?;
+            let left_out = std::mem::take(&mut read.left_out);
+            assert_eq!(copy.revision(), None, "reading writes nothing");
+            if goes == Goes::Staged {
+                let staged = copy.transaction().import(read).assert(record);
+                staged.commit().publish().perform(session).await?;
+            } else {
+                let stack = copy.stack().perform(session).await?;
+                let staged = stack.transaction().import(read).assert(record);
+                staged.commit().publish().perform(session).await?;
+            }
+            copy.refresh(session).await?;
+            let revision = copy.revision();
+            ImportedFacts { revision, left_out }
+        }
+    };
     copy.refresh(session).await?;
+    let recorded = held(&copy, session, "seed/from").await?.len();
+    assert_eq!(recorded, usize::from(goes != Goes::Alone));
 
     for the in ["doc/title", "doc/label", "doc/copied"] {
         let texts_of_space = texts(&space, session, the).await?;
@@ -335,6 +375,7 @@ async fn round_trip<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) ->
         "dialog.attribute/type",
         "dialog.attribute/cardinality",
         "dialog.attribute/description",
+        "dialog.attribute/revoked",
     ] {
         let of_space = held(&space, session, the).await?;
         assert!(!of_space.is_empty(), "{the}");
@@ -365,7 +406,10 @@ async fn round_trip<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) ->
 #[dialog_common::test]
 async fn it_answers_in_the_copy_what_the_space_answered_on_a_volatile_branch() -> Result<()> {
     let (session, peer) = test_session_with_peer().await;
-    Box::pin(round_trip(&session, &peer)).await
+    for goes in [Goes::Alone, Goes::Staged, Goes::Stacked] {
+        Box::pin(round_trip(&session, &peer, goes)).await?;
+    }
+    Ok(())
 }
 
 /// Native only: the filesystem provider is. The volatile one covers the web.
@@ -374,7 +418,66 @@ async fn it_answers_in_the_copy_what_the_space_answered_on_a_volatile_branch() -
 async fn it_answers_in_the_copy_what_the_space_answered_on_a_filesystem_branch() -> Result<()> {
     let root = tempfile::tempdir()?;
     let (session, peer) = filesystem_session_with_peer(root.path()).await?;
-    Box::pin(round_trip(&session, &peer)).await
+    for goes in [Goes::Alone, Goes::Staged, Goes::Stacked] {
+        Box::pin(round_trip(&session, &peer, goes)).await?;
+    }
+    Ok(())
+}
+
+/// What a file says and the branch does not take is missing, and the history of
+/// the space it came from is not. Reading writes nothing, so a caller that
+/// wants the whole file or none of it has written none of it.
+#[dialog_common::test]
+async fn it_says_what_is_missing_of_a_file_before_anything_is_written() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    let (_, copy) = spaces(&session, &peer).await?;
+    let title = fact("doc/title", "doc:1", text("One"))?;
+    let history = fact("dialog.db/revision", "db:1", text("of the space"))?;
+    let status = fact("dialog.rule/invalid", "rule:1", text("said"))?;
+    let read = async |facts: Vec<Fact>| {
+        let rows = stream::iter(facts.into_iter().map(Ok::<_, DialogCorpusError>));
+        copy.import(rows).read().await
+    };
+
+    let whole = read(vec![title.clone(), history.clone()]).await?;
+    assert_eq!(whole.left_out.len(), 1);
+    assert!(whole.missing().next().is_none());
+
+    let spoiled = read(vec![title, history, status.clone()]).await?;
+    let missing: Vec<_> = spoiled.missing().collect();
+    assert!(
+        matches!(missing[..], [LeftOut::Fact { fact, .. }] if *fact == status),
+        "{missing:?}"
+    );
+    copy.refresh(&session).await?;
+    assert_eq!(copy.revision(), None);
+    Ok(())
+}
+
+/// A staged file lands with what is staged beside it, or not at all: where the
+/// commit refuses the record, nothing of the file is written.
+#[dialog_common::test]
+async fn it_writes_nothing_of_a_file_whose_record_is_refused() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    let (_, copy) = spaces(&session, &peer).await?;
+    let mut facts = stored(deducing("doc/label", "doc/title")?);
+    facts.push(fact("doc/title", "doc:1", text("One"))?);
+    let rows = stream::iter(facts.into_iter().map(Ok::<_, DialogCorpusError>));
+    let read = copy.import(rows).read().await?;
+    assert!(read.left_out.is_empty(), "{:?}", read.left_out);
+    let record = Facts(vec![fact("dialog.db/revision", "db:1", text("mine"))?]);
+    let staged = copy.transaction().import(read).assert(record);
+    let refused = staged.commit().publish().perform(&session).await;
+    assert!(
+        matches!(
+            refused,
+            Err(CommitError::Fact(DialogCorpusError::ReservedRelation(_)))
+        ),
+        "{refused:?}"
+    );
+    copy.refresh(&session).await?;
+    assert_eq!(copy.revision(), None);
+    Ok(())
 }
 
 /// A file cannot write what Dialog-DB keeps of a space: each stays out with

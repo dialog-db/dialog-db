@@ -36,7 +36,7 @@ use futures_util::TryStreamExt as _;
 use super::session::{Erased, select_from_source};
 use super::transaction::{Line, Transaction};
 use crate::repository::source::Source;
-use crate::{Branch, CommitError};
+use crate::{Branch, CommitError, FactsRead};
 
 /// What a branch declares of some attributes: each attribute its
 /// declarations decode to, and each declaration set aside.
@@ -358,6 +358,9 @@ enum Pending {
     /// it holds of another identifier, and hold it revoked: the entity
     /// then holds exactly its own revocation.
     Revoke(Declaration),
+    /// Hold this revocation, read from a file, as it stands, beside whatever
+    /// else is asked of its entity.
+    Hold(Fact),
 }
 
 /// What a transaction asks of the attributes under one identifier, as
@@ -378,6 +381,7 @@ impl Pending {
             Pending::Declare(declaration)
             | Pending::Revoke(declaration)
             | Pending::Withdraw(declaration) => declaration.entity(),
+            Pending::Hold(fact) => &fact.of,
         }
     }
 }
@@ -403,6 +407,10 @@ impl Declarations {
     pub(crate) fn revoked(&self) -> impl Iterator<Item = &str> {
         self.0.iter().filter_map(|pending| match pending {
             Pending::Revoke(declaration) => Some(declaration.identifier()),
+            Pending::Hold(Fact {
+                is: Value::String(identifier),
+                ..
+            }) => Some(identifier),
             _ => None,
         })
     }
@@ -422,6 +430,9 @@ impl Declarations {
                 Pending::Withdraw(declaration) if declaration.identifier() == identifier => {
                     asked.withdraws = true;
                 }
+                Pending::Hold(fact) if matches!(&fact.is, Value::String(of) if of == identifier) => {
+                    asked.revokes = true;
+                }
                 _ => {}
             }
         }
@@ -434,11 +445,20 @@ impl Declarations {
         let asked = &mut self.0;
         match asked
             .iter_mut()
-            .find(|held| held.entity() == pending.entity())
+            .find(|held| !matches!(held, Pending::Hold(_)) && held.entity() == pending.entity())
         {
             Some(held) => *held = pending,
             None => asked.push(pending),
         }
+    }
+
+    /// Ask what a file holds: each attribute it declares, and each revocation
+    /// as it stands there.
+    pub(crate) fn take(&mut self, declared: Vec<Declaration>, revoked: Vec<Fact>) {
+        for declaration in declared {
+            self.ask(Pending::Declare(declaration));
+        }
+        self.0.extend(revoked.into_iter().map(Pending::Hold));
     }
 
     /// What the commit writes of these declarations over `source`, the
@@ -504,6 +524,11 @@ impl Declarations {
                     })
                     .collect();
             match pending {
+                Pending::Hold(fact) => {
+                    if !held.contains(&fact) {
+                        changes.associate(fact.the, fact.of, fact.is, Cardinality::Many);
+                    }
+                }
                 Pending::Withdraw(_) => {
                     for fact in held {
                         changes.dissociate(fact.the, fact.of, fact.is);
@@ -686,5 +711,22 @@ impl<L: Line> Transaction<L> {
             .declarations_mut()
             .ask(Pending::Revoke(declaration));
         Ok(self)
+    }
+
+    /// Stage what a file holds, as [`Import::read`](crate::Import::read) judged
+    /// it: its facts, rules and other definitions, in one commit with the
+    /// transaction's other writes. What the file holds that stays out is in
+    /// [`FactsRead::left_out`], for the caller to look at before it stages.
+    pub fn import(mut self, read: FactsRead) -> Self {
+        let FactsRead {
+            facts,
+            declared,
+            revoked,
+            left_out: _,
+        } = read;
+        if !declared.is_empty() || !revoked.is_empty() {
+            self.changes.declarations_mut().take(declared, revoked);
+        }
+        self.assert(facts)
     }
 }
