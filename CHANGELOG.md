@@ -12245,9 +12245,13 @@ What this changes for you:
   `4` of a field declared `natural:` finds a stored `4.3`, and `4.3` finds
   nothing. A number that a `float:` field does not hold is read as the float
   nearest it: `9007199254740993` finds the one stored.
-- **A member of a record** is not included. `(?p :a/r {:n 4})` finds no record
-  that holds a `4.3` where the claim says `integer`: such a record does not fit
-  its claim, and a variable in the member does not find it either.
+- **A member of a record** goes by the size of its type. Under a sized one,
+  `natural8` say, `(?p :a/r {:n 4})` finds a record that holds a `4.3` now, as a
+  variable in the member does. Under `integer` and `natural` it finds none, as
+  before: there such a record does not fit its claim, and a variable in the
+  member does not find it either.
+- **A retraction by number** takes what the select finds: `(retract (p:1 :a/i* 4))`
+  under `integer` takes a stored `4.3` as well.
 - **A `count` beside a written number** counts each stored fact read as it: with
   `4` and `4.3` stored, `(count ?w)` beside `(?p :a/i* 4)` gives 2, where it
   gave 1.
