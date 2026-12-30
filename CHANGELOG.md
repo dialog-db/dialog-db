@@ -53,7 +53,6 @@ is read in both formats until the last of them is.
 - Nothing stored is rewritten, and there is nothing to run. An older release
   reading such a mix still answers as it did.
 
-
 ### In a loop of rules, a head that names a type concludes that type alone
 
 [#2427](https://github.com/dialog-db/dialog-db/pull/2427), for [#2334](https://github.com/dialog-db/dialog-db/issues/2334).
@@ -79,6 +78,7 @@ one that reads the loop itself was read as it was written.
 Compatibility and migration: nothing stored changes. A stored rule of this kind,
 your own or a peer's, answers right from the upgrade on, without being written
 again. 0.5.0 answers it with the values too many.
+
 ### A merge writes through the buffers, as a commit does
 
 [#2395](https://github.com/dialog-db/dialog-db/pull/2395), for [#2394](https://github.com/dialog-db/dialog-db/issues/2394).
@@ -103,7 +103,25 @@ What this changes for you:
 
 Why: what a sync uploads should follow what changed, not how large the space is.
 
+### The first save into a shared layer takes a round trip less on some spaces
 
+[#2474](https://github.com/dialog-db/dialog-db/pull/2474), for [#2416](https://github.com/dialog-db/dialog-db/issues/2416).
+
+A commit writes the facts it derives itself after the application's, in the same
+batch. For those it looked up what its own version had recorded already, in the
+stored tree too, which cannot hold anything of a new version. On half of the
+spaces measured that was a round trip of its own. It now looks in the batch
+alone.
+
+What this changes for you:
+
+- The first save after opening a space of 2,000 notes over a shared layer took 5
+  or 6 trips, by how the space's keys fell, and takes 5. The first after a pull
+  took 1 or 2, and takes 1.
+- `Stamp` has a new variant, `Continue`, for further writes of a batch that opened
+  under a version of its own. `Stamp::Amend` is as it was.
+
+Why: no everyday step should take more round trips than in 0.5.1.
 
 ### A command invoked again after another one is the one that holds
 
@@ -170,8 +188,6 @@ into its place. A row was lost and nothing said so.
 
 #### Compatibility and migration
 
-- **A merge that writes through the buffers** rewrites nothing and stores nothing
-  new: commits of 0.5 store and push trees with the same buffers, and read them.
 - Nothing is rewritten. A rule stored with `[?name (option ?note)]` keeps its
   entity and now gives the shorter list too. An older release that reads it
   still loses that row.
@@ -236,6 +252,7 @@ Why: the difference was known and nothing told a page that draws a view it
 did not define. With one view the page and a read agree, and the warning says
 how to get there. A program that defines one of the views is still told
 nothing, and the difference itself is not cured (#2149).
+
 ### Breaking: a list or a record a rule builds reads alike on every device
 
 For [#2314](https://github.com/dialog-db/dialog-db/issues/2314),
@@ -451,6 +468,8 @@ before a release stores either.
 
 #### Compatibility and migration
 
+- **A merge that writes through the buffers** rewrites nothing and stores nothing
+  new: commits of 0.5 store and push trees with the same buffers, and read them.
 - Nothing stored is rewritten. A rule stored with a plain variable there, a
   peer's too, runs and answers as before. It is refused only when its text is
   submitted again. The marked text is another rule, so uninstall the first.
@@ -1013,50 +1032,6 @@ took two kinds of thing.
   upgrade installs neither again.
 - An import takes in a definition out of force as it is.
 - A document that retracts a definition has to be written with `uninstall`.
-
-### The first save into a shared layer takes a round trip less on some spaces
-
-For [#2416](https://github.com/dialog-db/dialog-db/issues/2416).
-
-A commit writes the facts it derives itself after the application's, in the same
-batch. For those it looked up what its own version had recorded already, in the
-stored tree too, which cannot hold anything of a new version. On half of the
-spaces measured that was a round trip of its own. It now looks in the batch
-alone.
-
-What this changes for you:
-
-- The first save after opening a space of 2,000 notes over a shared layer took 5
-  or 6 trips, by how the space's keys fell, and takes 5. The first after a pull
-  took 1 or 2, and takes 1.
-- `Stamp` has a new variant, `Continue`, for further writes of a batch that opened
-  under a version of its own. `Stamp::Amend` is as it was.
-
-Why: no everyday step should take more round trips than in 0.5.1.
-
-### A merge writes through the buffers, as a commit does
-
-[#2395](https://github.com/dialog-db/dialog-db/pull/2395), for [#2394](https://github.com/dialog-db/dialog-db/issues/2394).
-
-A commit leaves its writes in the root of the tree until 256 of them or 64 KiB
-are there. A merge wrote each change into its leaf, so a sync where each side
-had changed one fact wrote a leaf for every index, and pushed them all. A merge
-now leaves its changes in the same buffers. When one is full, it is flushed into
-the nodes that the merge read to resolve its changes.
-
-What this changes for you:
-
-- A sync after a small change on each side uploads less, and mostly in fewer
-  round trips.
-- `TransientTree::integrate` and `integrate_in_turn` give a tree with buffers.
-  Two replicas that merge the same changes hold the same facts, but their
-  trees may have other roots. To compare what two trees hold, use
-  `HitchhikerTree::canonicalize`.
-- `TransientTree::buffer` writes changes that are already resolved the same way.
-- A merge that reads from the upstream's tree what the upstream has seen reads
-  what its own changes meet there at the same time, which spares a trip.
-
-Why: what a sync uploads should follow what changed, not how large the space is.
 
 ### Breaking: a rule that groups rows with a list or a count inside answers alike on every device
 
