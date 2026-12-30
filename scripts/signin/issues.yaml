@@ -1,0 +1,8 @@
+issue!: { this: i:1, title: "The door sticks", description: "It wants oil", type: bug:., priority: high:., status: open:. }
+issue!: { this: i:2, title: "Paint the fence", description: "Green, twice", type: task:., priority: low:., status: progress:. }
+issue!: { this: i:3, title: "A shed", description: "With a window", type: feature:., priority: backlog:., status: fixed:. }
+io.gozala.issue!: { this: i:1, blocks: i:3 }
+notebook!: { this: id:notebook/scratch, block: { P1: id:issues/cell } }
+notebook!: { this: id:notebook/scratch, block: { P5: id:issues/open } }
+notebook/block!: { this: id:issues/cell, notebook: id:notebook/scratch, source: "```dialog-yaml\nissue:\n```" }
+notebook/block!: { this: id:issues/open, notebook: id:notebook/scratch, source: "```dialog-yaml\nissue:\n  title: ?title\n  status: open:.\n```" }

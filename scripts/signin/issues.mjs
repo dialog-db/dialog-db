@@ -1,0 +1,5 @@
+// issues.mjs BASE DEVICE [ID]: opens the space's issues, writes ID where asked, and says which stand after 15 s
+import { device, text } from './dev.mjs'; const [base, name, add] = process.argv.slice(2); const key = 'did:key:z6Mkn9rA5xaBZnrSySZvrhzWYzbGxLfAMdLxUEU5FEr2Jnsu'; const d = await device(name); const { page } = d;
+await page.goto(base); await page.waitForTimeout(6000); await page.goto(`${base}/space/${key}/issue`); await page.waitForTimeout(12000);
+if (add) console.log('writes', await page.evaluate(async ([key, body]) => { const r = await fetch(`/api/repository/${encodeURIComponent(key)}/branch/main/evaluate`, { method: 'POST', body }); return `${r.status} ${r.ok ? '' : (await r.text()).slice(0, 200)}`; }, [key, `issue!: { this: ${add}, title: "From ${name} ${add}", description: "x", type: bug:., priority: high:., status: open:. }`]));
+await page.waitForTimeout(15000); const t = await text(page); const f = t.match(/"[A-Z][^"|]+/g); console.log(name, f ? f.map((x) => x.slice(1)).join(', ') : t.slice(0, 400)); await d.close();

@@ -1,0 +1,5 @@
+// a fresh device signs in at 0.6 and presses the button that stands there
+import { device, watch } from './dev.mjs'; const [base, name] = process.argv.slice(2); const d = await device(name); const { page } = d; const g = page.frameLocator('tonk-site > iframe');
+page.on('console', (m) => { const s = m.text(); if (/fail|error|refus|earlier|convert/i.test(s) && !/integrity|font/.test(s)) console.log('  LOG', s.slice(0, 260)); });
+await page.goto(base); await g.locator('hub-bar:defined [data-account-trigger][href="/account"]').waitFor({ timeout: 90000 }); await g.locator('[data-account-trigger]').click(); await page.locator('#tonk-register-email').fill('e2e-both@hosted-agent.test'); await page.locator('#tonk-register-action:not([hidden]):not([disabled])').click();
+await page.waitForTimeout(15000); let b; for (const f of page.frames()) { const l = f.getByText('Convert this space').locator('visible=true'); if (await l.count().catch(() => 0)) b = l.first(); } console.log('button', !!b, Date.now()); if (b) await b.click(); await watch(page, `${name}-pressed`, 45); await d.close();

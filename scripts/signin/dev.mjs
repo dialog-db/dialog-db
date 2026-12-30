@@ -1,0 +1,16 @@
+// dev.mjs: a device: a browser profile kept on disk, with the account's passkey put into it where there is one
+import { chromium } from 'playwright'; import { existsSync, readFileSync, writeFileSync } from 'node:fs'; import { passkeyOf } from './person.mjs';
+export const R = '/tmp/tonk-sign';
+const graft = (o) => { const u = (t) => Uint8Array.from(atob(t), (c) => c.charCodeAt(0)).buffer; const real = navigator.credentials?.get?.bind(navigator.credentials); if (!real) return; navigator.credentials.get = async (q) => { const c = await real(q); if (q?.publicKey?.extensions?.prf) { const f = c.getClientExtensionResults.bind(c); Object.defineProperty(c, 'getClientExtensionResults', { value: () => { const r = f(); r.prf = { ...r.prf, results: { first: u(o.first), second: u(o.second) } }; return r; } }); } return c; }; };
+export async function device(name) {
+  const context = await chromium.launchPersistentContext(`${R}/${name}`, { channel: 'chromium', headless: true, args: ['--no-sandbox'], viewport: { width: 1280, height: 900 } });
+  const page = context.pages()[0] ?? await context.newPage(); const cdp = await context.newCDPSession(page); await cdp.send('WebAuthn.enable');
+  const { authenticatorId } = await cdp.send('WebAuthn.addVirtualAuthenticator', { options: { protocol: 'ctap2', ctap2Version: 'ctap2_1', transport: 'internal', hasResidentKey: true, hasUserVerification: true, isUserVerified: true, hasPrf: true, automaticPresenceSimulation: true } });
+  const kept = `${R}/passkey.json`; if (existsSync(kept)) { const k = JSON.parse(readFileSync(kept)); for (const credential of k.credentials) await cdp.send('WebAuthn.addCredential', { authenticatorId, credential }); await context.addInitScript(graft, k.prf); }
+  const keep = async () => writeFileSync(kept, JSON.stringify(await passkeyOf({ page, cdp, authenticatorId })));
+  return { context, page, keep, close: () => context.close() };
+}
+const inFrames = async (page, f) => { for (const fr of page.frames()) { try { const v = await fr.evaluate(f); if (v) return v; } catch {} } };
+export const text = async (page) => { const out = []; for (const fr of page.frames()) { try { out.push(await fr.evaluate(() => { const seen = []; const go = (n) => { if (n.nodeType === 3) { const t = n.data.trim(); if (t) seen.push(t); return; } if (n.nodeType !== 1 && n.nodeType !== 11) return; if (n.nodeType === 1 && (/^(SCRIPT|STYLE|TEMPLATE|NOSCRIPT)$/.test(n.tagName) || !n.checkVisibility?.())) return; if (n.shadowRoot) go(n.shadowRoot); n.childNodes.forEach(go); }; go(document.body); return seen.join(' | '); })); } catch {} } return out.filter(Boolean).join(' || '); };
+export async function watch(page, what, secs) { let last = ''; const t0 = Date.now(); while (Date.now() - t0 < secs * 1000) { const s = `${new URL(page.url()).pathname.replace(/did:key:\w+/, '{S}')} ${(await text(page)).slice(0, 700)}`; if (s !== last) { console.log(((Date.now() - t0) / 1000).toFixed(1), s); last = s; } await page.waitForTimeout(400); } await page.screenshot({ path: `${R}/${what}.png` }); }
+export const evaluate = (page, body) => page.evaluate(async (body) => { const { key } = (await (await fetch('/api/profile')).json()).space[0]; const r = await fetch(`/api/repository/${encodeURIComponent(key)}/branch/main/evaluate`, { method: 'POST', body }); return `${r.status} ${await r.text()}`; }, body);
