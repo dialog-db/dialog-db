@@ -33,7 +33,7 @@ use crate::helpers::arrive;
 use crate::rules::source_attr;
 use crate::{
     Branch, CommitError, Download, Entry, Migrated, Migration, PublishError, PushError,
-    ReplicateError, Replicated, Repository, RepositoryExt as _, RuleError,
+    ReplicateError, Replicated, Repository, RepositoryExt as _, Revision, RuleError,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::slice::from_ref;
@@ -1321,6 +1321,46 @@ async fn it_carries_no_reference_over_an_edit_that_came() -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// 0.5.0 copies a head without its format field. One that says a migration is
+/// due still says so to the replica that takes it, which migrates and saves.
+#[dialog_common::test]
+async fn it_waits_under_a_head_an_older_release_copied() -> Result<()> {
+    let store = Store::open(DEVICES).await?;
+    let (main, other) = (store.branch("main").await?, store.branch("other").await?);
+    store
+        .land(
+            &other,
+            &[("plain/note", "id:o", text("o"), Cardinality::One)],
+        )
+        .await?;
+    store.pull(&other, &main).await?;
+    let head = other.revision().expect("a head");
+    let stripped = Revision {
+        format: Default::default(),
+        ..head.clone()
+    };
+    assert_ne!(stripped, head, "a field was left out");
+    assert!(stripped.verify().is_err(), "the signature covers it");
+    assert!(head.format.await_migration(), "{head:?}");
+
+    let copy = store.branch("copy").await?;
+    copy.reset(stripped).perform(&store.session).await?;
+    let taker = store.branch("taker").await?;
+    store.pull(&taker, &copy).await?;
+    assert_eq!(taker.revision(), Some(head));
+    let refused = store.writes(&taker, "plain/note", "id:x", "y").await;
+    assert!(
+        matches!(&refused, Err(CommitError::NeedsMigration(_))),
+        "{refused:?}"
+    );
+    store.migrate(&taker).await?;
+    store.holds(&taker, &KEPT[..2], "migrated").await?;
+    store
+        .writes(&taker, "plain/note", "id:x", "y")
+        .await
+        .map_err(Into::into)
 }
 
 /// 0.5.0 opened a replica again that this release had migrated and written a

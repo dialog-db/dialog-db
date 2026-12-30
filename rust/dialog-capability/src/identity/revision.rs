@@ -497,9 +497,9 @@ impl Revision {
         if !self.format.is_empty() {
             return None;
         }
-        (1..=READS_UP_TO)
-            .map(|level| Self {
-                format: Fields::at_level(level),
+        Fields::every_stated()
+            .map(|format| Self {
+                format,
                 ..self.clone()
             })
             .find(|head| head.verify().is_ok())
@@ -763,6 +763,15 @@ mod tests {
             let head = signed_head(&key(1), |head| head.format = Fields::at_level(level));
             assert_eq!(read(&stripped(&head)).unwrap(), head, "level {level}");
         }
+        for format in Fields::every_stated() {
+            let head = signed_head(&key(1), |head| head.format = format.clone());
+            assert_eq!(read(&stripped(&head)).unwrap(), head, "{format:?}");
+        }
+        // One minted over a head of 0.5.0 says that a migration is due.
+        let due = Fields::minted([&Fields::default()]).unwrap();
+        let head = signed_head(&key(1), |head| head.format = due.clone());
+        let kept = read(&stripped(&head)).unwrap().format;
+        assert!(kept.await_migration() && kept == due, "{kept:?}");
 
         let sent = stripped(&signed_head(&key(1), |_| {}));
 
