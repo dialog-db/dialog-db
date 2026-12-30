@@ -3536,7 +3536,7 @@ fn fixes(premise: &Syntax, fixed: &BTreeSet<String>) -> Vec<String> {
     // others, both of the collection it is given and of nothing else:
     // the variables of its pattern are its own.
     if let Syntax::Application(operator, operand) = premise
-        && operator.as_label() == Some(crate::compile::PARTITION)
+        && operator.as_label() == Some(crate::compile::PARTITION_LABEL)
     {
         return match operand.terms.get("of").is_some_and(all_fixed) {
             true => ["match", "rest"]

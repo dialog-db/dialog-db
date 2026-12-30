@@ -5,6 +5,7 @@ use std::sync::LazyLock;
 
 use dialog_corpus::{Composite, CompositeDraft, CompositeError, CompositePart, Entity, Value};
 
+use crate::compile::{PARTITION, PARTITION_LABEL};
 use crate::diagnostic::Diagnostic;
 use crate::parse::Parsed;
 use crate::primitive::QUOTE;
@@ -266,7 +267,8 @@ impl Syntax {
 /// with each form after a quote as the constant it is there: the value a tree
 /// is kept as while rules are evaluated ([`Syntax::node`]), which is not what
 /// the quote says in a document an author writes. A quote of nothing is the
-/// empty name, which a set keeps each member under.
+/// empty name, which a set keeps each member under. The partition such a rule
+/// parts a collection by is named as the engine's too ([`PARTITION`]).
 pub(crate) fn quoted_as_nodes(mut parsed: Parsed) -> Parsed {
     let mut refused = Vec::new();
     for (at, tree) in parsed.trees.iter_mut().enumerate() {
@@ -289,6 +291,12 @@ fn as_nodes(tree: &mut Syntax) -> Result<(), Error> {
         Syntax::Application(operator, operand) => {
             as_nodes(operator)?;
             operand.items.iter_mut().try_for_each(as_nodes)?;
+            if let (Syntax::Map(_), [Syntax::Reference(name), Syntax::Map(_)]) =
+                (&**operator, operand.items.as_mut_slice())
+                && name == PARTITION_LABEL
+            {
+                *name = PARTITION.into();
+            }
             operand.terms.values_mut().try_for_each(as_nodes)
         }
         Syntax::Map(entries) => entries.iter_mut().try_for_each(|(key, value)| {

@@ -3066,6 +3066,12 @@ pub(crate) const ENGINE_FORMULAS: [(&str, &[&str]); 24] = [
 /// a set pattern.
 pub(crate) const PARTITION: &str = "collection partition";
 
+/// [`PARTITION`] as one word: in the text of a lowered rule, which is read as
+/// the partition there alone (`syntax_rules::quoted_as_nodes`), and as the
+/// label the engine's premise applies. In a document an author writes it is a
+/// formula there is none of.
+pub(crate) const PARTITION_LABEL: &str = "collection-partition";
+
 /// The engine's formulas that split the key of a tree's entry and the
 /// separator of one of its spans. Each gives rows of several cells, as a
 /// resolver does, and is written as one is: `({:of ?key} key-part {:kind
@@ -4229,7 +4235,7 @@ impl Scope {
             // [:assert _] :match ?asserts :rest ?others`. `:by` is a pattern,
             // written here and never a value read as one, and its variables
             // are its own: none of them is a variable of the rule.
-            PARTITION if result.is_none() => {
+            PARTITION_LABEL if result.is_none() => {
                 let by = match formula.at("by").ok_or_else(|| missing("`:by` field"))? {
                     Term::Struct(form) => {
                         // A record of the pattern is read as a record is
