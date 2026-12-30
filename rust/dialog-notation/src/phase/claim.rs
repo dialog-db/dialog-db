@@ -203,6 +203,14 @@ impl Type {
         matches!(self, Type::Keyed { key, .. } if key == POSITION)
     }
 
+    /// What a read of a keyed collection gives its key as: a text, whatever
+    /// the collection says of its keys, `{keyword text}` too. An entry is kept
+    /// under a relation named by the key, and that name is what is read back
+    /// (#2460).
+    pub(crate) fn key_read() -> Type {
+        Type::Word("text".into())
+    }
+
     /// The type word a variable of this type is annotated with,
     /// `(boolean ?done)`: none for `any`, a record or a collection. A
     /// keyword, and a case of an enum, is an entity.

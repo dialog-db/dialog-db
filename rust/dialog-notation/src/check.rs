@@ -2285,6 +2285,8 @@ mod tests {
             Error::Unmarked(..) => "unmarked",
             Error::Circular(..) => "circular",
             Error::BlankInput(..) => "blank-input",
+            Error::OwnFallback(..) => "own-fallback",
+            Error::BuiltOfOptional(..) => "built-of-optional",
             Error::NegatedPattern(..) => "negated-pattern",
             Error::Untriggered(_) => "untriggered",
             Error::EntryTrigger(_) => "entry-trigger",

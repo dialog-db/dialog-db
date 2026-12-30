@@ -58,6 +58,10 @@
 //! `undefined` or `null` as `Absent`, anything else, a number that is not
 //! finite included, as `Unreadable`. It
 //! calls `preventDefault` and `stopPropagation` where the binding says.
+//! A binding's id is of the stream it was given in, and the next stream
+//! gives the same ids to others: an event is sent as one of the stream it
+//! was fired under, however long it waited, and a host refuses it once
+//! that stream is gone.
 //! A `Set` gives an element's bindings again: take the listeners it had
 //! off first. A binding's id stays the same while its element is drawn,
 //! and ends with it. The page is given no command, no field name and no
