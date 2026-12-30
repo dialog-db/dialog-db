@@ -14,6 +14,24 @@ says how to cut a release.
 
 ## Unreleased
 
+### A stored view that holds a drawing is drawn when the app is opened again
+
+[#PR](https://github.com/dialog-db/dialog-db/pull/PR), for [#2513](https://github.com/dialog-db/dialog-db/issues/2513).
+
+A view with an attribute SVG spells with capitals, `:viewBox` or `:gradientUnits`,
+was accepted and drawn by the app that wrote it. Read back from the branch it was
+refused, "an attribute's name is a keyword", and answered whole.
+
+What this changes for you:
+
+- Such a view is drawn by every app that reads the branch. One stored by an
+  earlier build of 0.6 is drawn as well: nothing has to be applied again.
+- A word of yours may make a drawing: a `:syntax-expansion*` that holds
+  `[:svg {:viewBox ?box} …]` was refused where the word was used.
+
+Why: a stored form keeps the name of an attribute as text, and only a lowercase
+one was read back as a name.
+
 ### In a loop of rules, a head that names a type concludes that type alone
 
 [#2427](https://github.com/dialog-db/dialog-db/pull/2427), for [#2334](https://github.com/dialog-db/dialog-db/issues/2334).
