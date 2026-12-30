@@ -715,22 +715,16 @@ impl Conjunction {
             })
             .collect();
         let (queries, selectors): (Vec<_>, Vec<_>) = selectors.into_iter().unzip();
-        // One required scan is balanced with itself, so the optional fields
-        // are weighed whatever it holds, and are estimated beside it. So are
-        // those of a plan that computes, which would loop at once if it were
-        // not weighed: estimated after, they would be a round trip more.
-        let at_once = selectors.len() == 1 || self.steps.iter().any(is_computed);
-        let (beside, after) = match at_once {
-            true => (optional, Vec::new()),
-            false => (Vec::new(), optional),
-        };
+        // The optional fields are weighed against the narrowest required scan,
+        // and estimated beside them all: after, they would be a round trip
+        // more, where a plan that is looped over needs none of it.
         // Asked while the estimates are made, and waited for only where the
         // choice rests on it.
         let mut derived = known;
-        let (sizes, beside) = {
+        let (sizes, optional) = {
             let estimates = pin!(future::join(
                 join_all(selectors.into_iter().map(&estimate)),
-                join_all(beside.into_iter().map(&estimate)),
+                join_all(optional.into_iter().map(&estimate)),
             ));
             match derived {
                 Some(_) => estimates.await,
@@ -793,27 +787,28 @@ impl Conjunction {
             }
         }
         let balances = |size: u64| size <= min_size.saturating_mul(MERGE_COST_BALANCE as u64);
-        if !beside.into_iter().all(balances) {
+        if !optional.into_iter().all(balances) {
             return Ok(false);
         }
-        let told = async {
-            match derived {
-                Some(derived) => Ok(derived),
-                None if reads_more => asking.await,
-                None => Ok(false),
-            }
+        // A plan that reads no more than what is estimated may merge whatever
+        // derives its relations.
+        if !reads_more {
+            return Ok(true);
+        }
+        let derived = match derived {
+            Some(derived) => derived,
+            None => asking.await?,
         };
-        let (after, derived) = future::join(join_all(after.into_iter().map(&estimate)), told).await;
-        Ok(after.into_iter().all(balances) && !(derived? && reads_more))
+        Ok(!derived)
     }
 
     /// Whether to merge, by what `row` binds
     /// ([`scans_balanced_for`](Self::scans_balanced_for)).
     ///
-    /// Where the plan computes, what either way reads is fetched meanwhile, so
-    /// that over a cold replica the choice is no round trip of its own: such a
-    /// plan would loop at once if it were not weighed. Where the estimates
-    /// wait for no block, nothing is begun.
+    /// Where the plan computes or reads an optional field, what either way
+    /// reads is fetched meanwhile, so that over a cold replica the choice is no
+    /// round trip of its own: such a plan would loop at once if it were not
+    /// weighed. Where the estimates wait for no block, nothing is begun.
     ///
     /// The first read is made from its beginning whichever way is chosen: a
     /// merge steps through it and the loop drives from it. The estimates read
@@ -860,7 +855,9 @@ impl Conjunction {
         if let Some(balanced) = estimates.as_mut().now_or_never() {
             return Ok(chosen(balanced?));
         }
-        if !self.steps.iter().any(is_computed) {
+        let reads_beside =
+            |step: &Plan| is_computed(step) || matches!(step, Plan::OptionalScan(..));
+        if !self.steps.iter().any(reads_beside) {
             return Ok(chosen(estimates.await?));
         }
         let mut reading: Option<Pin<Box<dyn Selection + 'a>>> = None;

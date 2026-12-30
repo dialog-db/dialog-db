@@ -325,3 +325,77 @@ async fn it_reads_twelve_optional_fields_in_order() -> Result<()> {
     }
     Ok(())
 }
+
+/// Relations of which few things, or none, hold some.
+const RARE: [(&str, usize); 15] = [
+    ("t/a", 1),
+    ("t/h", 1),
+    ("t/o", 1),
+    ("t/g", 2),
+    ("t/n", 2),
+    ("t/f", 3),
+    ("t/m", 3),
+    ("t/e", 7),
+    ("t/l", 7),
+    ("t/d", 50),
+    ("t/k", 50),
+    ("t/c", 400),
+    ("t/j", 400),
+    ("t/b", usize::MAX),
+    ("t/i", usize::MAX),
+];
+
+/// A concept that has a field few things hold beside one that may be missing is
+/// looked up from the first, and the choice to do so is no round trip of its
+/// own. The most each read takes is what it took where a plan with an optional
+/// field was looked up without a choice, on demand and fetching ahead.
+#[dialog_common::test]
+async fn it_takes_no_trip_to_choose_for_an_optional_field() -> Result<()> {
+    let few: [(&str, [usize; 2]); 6] = [
+        ("b j?", [3, 2]),
+        ("b n?", [3, 2]),
+        ("b c? o? l?", [3, 2]),
+        ("a b i? k? o? l?", [5, 4]),
+        ("c d m? g?", [4, 3]),
+        ("g b c? l? o?", [3, 3]),
+    ];
+    let many: [(&str, [usize; 2]); 6] = [
+        ("b n?", [3, 3]),
+        ("c d m? g?", [4, 4]),
+        ("l c d? f? h?", [8, 8]),
+        ("o j b? h?", [8, 8]),
+        ("m b a c? g? i?", [11, 11]),
+        ("j a g? k? n?", [40, 40]),
+    ];
+    for (things, concepts) in [(300, few), (2_000, many)] {
+        let mut reads = Vec::new();
+        for (fields, _) in concepts {
+            let mut with = serde_json::Map::new();
+            let mut terms = Parameters::new();
+            terms.insert("this".into(), Term::var("this"));
+            for field in fields.split(' ') {
+                let name = field.trim_end_matches('?');
+                let the = format!("t/{name}");
+                let mut read = json!({ "the": the, "as": "natural:", "cardinality": "one" });
+                if name != field {
+                    read["optional"] = json!(true);
+                }
+                with.insert(name.into(), read);
+                terms.insert(name.into(), Term::var(name));
+            }
+            let predicate = serde_json::from_value(json!({ "with": with }))?;
+            reads.push(ConceptQuery { predicate, terms });
+        }
+        for (at, ahead) in [false, true].into_iter().enumerate() {
+            let found = rounds_of(things, &RARE, &[], &reads, ahead).await?;
+            for ((fields, most), (rounds, _)) in concepts.iter().zip(found) {
+                assert!(
+                    rounds.len() <= most[at],
+                    "{things} things, {fields}, ahead {ahead}: {rounds:?}, not {}",
+                    most[at]
+                );
+            }
+        }
+    }
+    Ok(())
+}
