@@ -282,7 +282,7 @@ export function mount(root, fire) {
         return was;
       });
       for (const node of olds) if (!stands.includes(node)) node.remove();
-      order(left, stands, ours);
+      order(left, stands, new Set(olds), ours);
       if (left.tagName === "SELECT" && stands.some((node) => now.has(node))) chosen(left);
     };
     under(root, staged);
@@ -291,24 +291,26 @@ export function mount(root, fire) {
   /**
    * `stands` under `parent` in this order, among nodes that aren't `ours`. A
    * node that is moved loses its focus, so the one that has it stays, and the
-   * others go around it.
+   * others go around it. Those of `there` are under `parent` already: that isn't
+   * asked of `parentNode`, since a page may mount on something that stands for
+   * its root.
    */
-  function order(parent, stands, ours) {
+  function order(parent, stands, there, ours) {
     const beside = (node, step) => {
       let at = node[step];
       while (at && !ours(at)) at = at[step];
       return at;
     };
-    const focus = stands.findIndex((node) => node.parentNode === parent && focused(node));
+    const focus = stands.findIndex((node) => there.has(node) && focused(node));
     const pivot = focus < 0 ? stands.length - 1 : focus;
-    if (stands.length > 0 && stands[pivot].parentNode !== parent) parent.insertBefore(stands[pivot], null);
+    if (stands.length > 0 && !there.has(stands[pivot])) parent.insertBefore(stands[pivot], null);
     for (let at = pivot - 1; at >= 0; at -= 1) {
       const [node, next] = [stands[at], stands[at + 1]];
-      if (node.parentNode !== parent || beside(node, "nextSibling") !== next) parent.insertBefore(node, next);
+      if (!there.has(node) || beside(node, "nextSibling") !== next) parent.insertBefore(node, next);
     }
     for (let at = pivot + 1; at < stands.length; at += 1) {
       const [node, last] = [stands[at], stands[at - 1]];
-      if (node.parentNode !== parent || beside(node, "previousSibling") !== last) {
+      if (!there.has(node) || beside(node, "previousSibling") !== last) {
         parent.insertBefore(node, last.nextSibling);
       }
     }

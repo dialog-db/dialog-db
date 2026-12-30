@@ -1132,6 +1132,15 @@ extern "C" {
 export function plain(kind) { return new Event(kind, { cancelable: true, bubbles: true }); }
 export function custom(kind, detail) { return new CustomEvent(kind, { detail, cancelable: true }); }
 export function pause(wait) { return new Promise((done) => setTimeout(done, wait)); }
+export function stand_in(root) {
+  return {
+    tagName: root.tagName,
+    ownerDocument: root.ownerDocument,
+    get childNodes() { return root.childNodes; },
+    replaceChildren: () => root.replaceChildren(),
+    insertBefore: (node, next) => root.insertBefore(node, next),
+  };
+}
 export function scripted(replies) {
   const posted = [];
   let next = 0;
@@ -1152,6 +1161,10 @@ extern "C" {
     fn plain(kind: &str) -> web_sys::Event;
     /// A custom event of `kind` whose `detail` is `detail`.
     fn custom(kind: &str, detail: &JsValue) -> web_sys::Event;
+
+    /// What stands for `root` where a page puts something between, as tonk's
+    /// does to give elements what they need as they are made.
+    fn stand_in(root: &Element) -> JsValue;
 
     /// Settles after `wait` milliseconds.
     fn pause(wait: u32) -> js_sys::Promise;
@@ -2170,6 +2183,49 @@ fn it_leaves_the_rows_that_did_not_change() -> Result<(), JsValue> {
     Ok(())
 }
 
+/// Rows that stand directly under the root are kept alike, on what stands for
+/// the root too: the one being typed in is not moved, nor does it lose focus.
+#[wasm_bindgen_test]
+fn it_leaves_the_rows_under_a_root_that_something_stands_for() -> Result<(), JsValue> {
+    let drawn = |rows: &[&str]| {
+        let mut ops = vec![serde_json::json!({ "Begin": { "version": 5 } })];
+        for (id, row) in rows.iter().enumerate() {
+            let node = title_of("");
+            ops.push(serde_json::json!({ "Create": { "id": id, "node": node, "row": row } }));
+            ops.push(serde_json::json!({ "Place": { "id": id, "parent": null, "before": null } }));
+        }
+        serde_json::Value::from(ops)
+    };
+    for given in [|root: &Element| JsValue::from(root.clone()), stand_in] {
+        let page = Applied::on(given)?;
+        page.apply(drawn(&["a", "b", "c"]))?;
+        let typing: HtmlInputElement = page.at("input:nth-of-type(2)")?.dyn_into()?;
+        typing.focus()?;
+        typing.set_value("half");
+        let left = std::rc::Rc::new(std::cell::Cell::new(0));
+        let count = left.clone();
+        let blurred = wasm_bindgen::closure::Closure::<dyn FnMut()>::new(move || {
+            count.set(count.get() + 1);
+        });
+        typing.add_event_listener_with_callback("blur", blurred.as_ref().unchecked_ref())?;
+        for (rows, at) in [
+            (&["a", "b", "c"][..], 2),
+            (&["c", "d", "b", "a"], 3),
+            (&["b"], 1),
+            (&["b", "a"], 1),
+        ] {
+            page.apply(drawn(rows))?;
+            let stands = page.at(&format!("input:nth-of-type({at})"))?;
+            assert!(typing.is_same_node(Some(&stands)), "{rows:?}");
+            assert!(focused_on(&typing)?, "{rows:?}");
+            assert_eq!(typing.value(), "half");
+            assert_eq!(page.root.child_element_count() as usize, rows.len());
+        }
+        assert_eq!(left.get(), 0, "never moved");
+    }
+    Ok(())
+}
+
 /// Text whose event failed may be saved or not. It stays, over the next stream
 /// too, and its control is marked until the host says it holds that text or the
 /// person sends it again. A tick is put back, since it can be made again. The
@@ -2714,6 +2770,11 @@ struct Applied {
 
 impl Applied {
     fn new() -> Result<Self, JsValue> {
+        Applied::on(|root| root.clone().into())
+    }
+
+    /// An applier mounted on what `given` makes of the root.
+    fn on(given: impl Fn(&Element) -> JsValue) -> Result<Self, JsValue> {
         let (_, root) = mount_root()?;
         let fired = Posted::default();
         let sent = fired.clone();
@@ -2725,7 +2786,7 @@ impl Applied {
             sent.borrow_mut()
                 .push(serde_json::from_str(&text).unwrap_or(serde_json::Value::Null));
         });
-        let applier = mount_applier(&root, fire.as_ref().unchecked_ref());
+        let applier = mount_applier(given(&root).unchecked_ref(), fire.as_ref().unchecked_ref());
         Ok(Applied {
             root,
             applier,
