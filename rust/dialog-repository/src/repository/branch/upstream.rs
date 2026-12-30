@@ -7,6 +7,7 @@
 //! sync at, the base the next merge with that upstream runs from, in the
 //! branch's `sync` cell.
 
+use super::held_nowhere::SetAside;
 use crate::RemoteFallback;
 use crate::{
     Branch, ConnectedBranch, ConnectedReplica, PublishError, ResolveError, Revision, SiteAddress,
@@ -489,6 +490,10 @@ pub(crate) struct Bases {
     /// what it writes.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     dropped: Vec<RevisionRecord>,
+    /// What the head names and no remote of the branch holds (see
+    /// `held_nowhere`). An older release leaves it out of what it writes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    held_nowhere: Vec<SetAside>,
     /// The heads pulls set aside. An older release leaves them out of what
     /// it writes, and the next pull that meets one puts it back.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -550,6 +555,16 @@ impl Bases {
     /// Hold `records` as those of the dropped merges.
     pub(crate) fn keep_dropped(&mut self, records: Vec<RevisionRecord>) {
         self.dropped = records;
+    }
+
+    /// What the head names and no remote of the branch holds.
+    pub(crate) fn held_nowhere(&self) -> &[SetAside] {
+        &self.held_nowhere
+    }
+
+    /// Hold `list` as what is held nowhere.
+    pub(crate) fn keep_held_nowhere(&mut self, list: Vec<SetAside>) {
+        self.held_nowhere = list;
     }
 
     /// The heads set aside.

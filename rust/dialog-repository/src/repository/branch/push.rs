@@ -1747,7 +1747,7 @@ where
         + ConditionalSync
         + 'static,
 {
-    if target_has_spill(&digest, target, env).await? {
+    if set_aside(&digest, branch, env).await || target_has_spill(&digest, target, env).await? {
         return Ok(());
     }
     let Some(bytes) = spill_from_anywhere(&digest, local, branch, sources, env).await? else {
@@ -1757,6 +1757,23 @@ where
         });
     };
     upload_spill(&digest, &bytes, target, env).await
+}
+
+/// Whether `branch` set the value or blob `digest` aside: a pull asked every
+/// remote for it and none holds it, and it is not here since, as where a commit
+/// of this replica wrote the same. A push that refused it would leave one
+/// fact of a peer between this replica and every commit it makes beside that
+/// fact. The remote it came from names it already, and whoever pulls it from
+/// the target sets it aside as this replica did.
+async fn set_aside<Env>(digest: &NodeHash, branch: &Branch, env: &Env) -> bool
+where
+    Env: Provider<BlobRead> + ConditionalSync,
+{
+    let aside = branch.writer().held_nowhere().lacks(digest) && !branch.holds(digest, env).await;
+    if aside {
+        tracing::warn!(%digest, "pushing a fact whose value is held nowhere");
+    }
+    aside
 }
 
 /// What a push knows of what its remote holds without asking it.
@@ -1888,6 +1905,9 @@ where
         + ConditionalSync
         + 'static,
 {
+    if set_aside(&digest, branch, env).await {
+        return Ok(());
+    }
     let probe = Subject::from(target.did())
         .reader()
         .archive()
