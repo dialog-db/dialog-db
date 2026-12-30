@@ -60,6 +60,8 @@ fn testing_itself(order: Order) -> Result<Vec<(&'static str, DeductiveRule)>> {
     Ok(vec![
         // The rule of #1843.
         ("among others", unless(order, &a, reads(&both))?),
+        // The very concept it concludes.
+        ("as it concludes it", unless(order, &a, reads(&a))?),
         ("by its attribute", unless(order, &a, by_attribute())?),
         ("where it is there", unless(order, &a, optional)?),
         // In the layer it concludes in.

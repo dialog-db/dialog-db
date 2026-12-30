@@ -157,11 +157,13 @@ pub enum RuleKind {
 /// shared analysis pipeline (planner + unbound-variable check).
 pub trait Compile: Sized + Into<Rule> {
     /// Which rule kind this type compiles as. Analysis is shared
-    /// except where the kinds genuinely differ: a deductive rule may
-    /// not negate its own conclusion (a same-instant paradox), while
-    /// for an inductive rule that same shape is the standard
-    /// idempotence guard ("create one unless one exists") because the
-    /// negation reads the pre-transition state.
+    /// except where the kinds genuinely differ. A rule of either kind
+    /// may negate what it concludes: for an inductive rule that is the
+    /// standard idempotence guard ("create one unless one exists"),
+    /// because the negation reads the pre-transition state, and a
+    /// deductive one is a cycle through an absence test, which the
+    /// program analysis sets aside as it does every other, whichever
+    /// way the premise reads the relation.
     const KIND: RuleKind;
 
     /// Build the rule from its analysis. Called by
@@ -186,9 +188,8 @@ pub trait Compile: Sized + Into<Rule> {
 
     /// Analyze a rule's conclusion and premises into a verified,
     /// plannable rule. The default impl is shared by both kinds;
-    /// [`Self::KIND`] parameterizes the one structural check where
-    /// they differ (self-negation), and evaluation semantics differ
-    /// at runtime.
+    /// [`Self::KIND`] parameterizes the checks where they differ, and
+    /// evaluation semantics differ at runtime.
     ///
     /// Runs type inference + narrowing, the required-head and Coalesce
     /// contract checks, and the dependency-graph build (all in
@@ -737,17 +738,7 @@ fn compile_rule_as<T: Compile>(
         }
     }
     let mut analysis =
-        match analyzer::analyze_head(conclusion.clone(), premises, T::KIND, reduce, unshaped)
-            .and_then(|analysis| {
-                let authored = spelling == Spelling::Stored && T::KIND == RuleKind::Deductive;
-                let negated = authored.then(|| {
-                    analyzer::self_negation(&analysis.conclusion, &analysis.premises, unshaped)
-                });
-                match negated.flatten() {
-                    Some(error) => Err(error),
-                    None => Ok(analysis),
-                }
-            }) {
+        match analyzer::analyze_head(conclusion.clone(), premises, T::KIND, reduce, unshaped) {
             Ok(analysis) => analysis,
             Err(err) => {
                 let rule = T::in_progress(conclusion, display_premises);
@@ -767,10 +758,6 @@ fn compile_rule_as<T: Compile>(
                     }
                     AnalysisError::NegatedOptional => TypeError::NegatedOptional {
                         rule: Box::new(rule.into()),
-                    },
-                    AnalysisError::SelfNegation { concept } => TypeError::SelfNegation {
-                        rule: Box::new(rule.into()),
-                        concept,
                     },
                     AnalysisError::SuppliedInRule { formula } => {
                         TypeError::SuppliedInRule { formula }
