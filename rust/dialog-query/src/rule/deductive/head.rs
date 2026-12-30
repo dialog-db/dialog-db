@@ -18,7 +18,9 @@ use crate::attribute::The;
 use crate::concept::descriptor::{ConceptDescriptor, ConceptFieldDescriptor};
 use crate::concept::query::ConceptQuery;
 use crate::constraint::{Constraint, Equality, TypeOf};
+use crate::corpus::Value;
 use crate::error::TypeError;
+use crate::pattern::Pattern;
 use crate::premise::Premise;
 use crate::proposition::Proposition;
 use crate::reduce::{ReduceEntry, ReduceSpec};
@@ -405,13 +407,41 @@ impl DeductiveRule {
                     at,
                     entity: write.of.clone(),
                     value: write.value().clone(),
-                    key: write.key.clone(),
+                    key: write.key.as_ref().map(|key| equal_text(key, premises)),
                 }),
             })),
             Err(TypeError::RequiredHeadFromOptional { .. }) if write.optional => Ok(None),
             Err(error) => Err(error),
         }
     }
+}
+
+/// The text `key`, a head's key, is by a premise that equates it with one,
+/// and `key` itself where none does: 0.5 stored a head that names its key
+/// (`{"a" ?t}`) as one of a variable, beside `?key == "a"`.
+fn equal_text(key: &Term<Any>, premises: &[Premise]) -> Term<Any> {
+    let Some(name) = key.name() else {
+        return key.clone();
+    };
+    let text = premises.iter().find_map(|premise| {
+        let Premise::Assert(Proposition::Constraint(Constraint::Equality(equality))) = premise
+        else {
+            return None;
+        };
+        let sides = [
+            (&equality.this, &equality.is),
+            (&equality.is, &equality.this),
+        ];
+        sides.into_iter().find_map(|sides| match sides {
+            (Pattern::Term(one), Pattern::Term(text @ Term::Constant(Value::String(_))))
+                if one.name() == Some(name) =>
+            {
+                Some(text)
+            }
+            _ => None,
+        })
+    });
+    text.unwrap_or(key).clone()
 }
 
 #[cfg(test)]
@@ -449,6 +479,48 @@ mod tests {
             terms: parameters,
             predicate,
         }))
+    }
+
+    /// The key a head concludes at is the text it names, whether the head says
+    /// it or, as 0.5 stored it, a premise beside a variable key does. A key a
+    /// premise binds to anything else is the variable it is.
+    #[dialog_common::test]
+    fn it_concludes_at_the_key_a_premise_equates_with_a_text() -> anyhow::Result<()> {
+        let list = serde_json::json!({ "domain": "app.list", "keyed": "dictionary" });
+        let var = |name: &str| serde_json::json!({ "?": { "name": name } });
+        let from = serde_json::json!({
+            "assert": { "with": { "title": { "the": "app/title", "as": "text:" } } },
+            "where": { "this": var("this"), "title": var("title") }
+        });
+        let equal = |this: &str, is: serde_json::Value| serde_json::json!({ "assert": "==", "where": { "this": var(this), "is": is } });
+        let key = |premises: Vec<serde_json::Value>| -> anyhow::Result<Term<Any>> {
+            let rule: DeductiveRuleDescriptor = serde_json::from_value(serde_json::json!({
+                "deduce": { "with": { "title": { "the": list, "as": "text:" } } },
+                "when": premises
+            }))?;
+            let heads = rule.compile()?.heads()?;
+            let origin = heads[0].rule.origin().expect("split from the rule");
+            Ok(origin.key.clone().expect("a key"))
+        };
+        let text = Term::Constant(Value::String("a".into()));
+        let named = equal("title/key", serde_json::json!("a"));
+        assert_eq!(key(vec![from.clone(), named])?, text);
+        let bound = key(vec![from.clone(), equal("title/key", var("title"))])?;
+        assert!(bound.name().is_some(), "{bound:?}");
+
+        let today: DeduceDescriptor = serde_json::from_value(serde_json::json!({
+            "deduce": [{
+                "attribute": { "the": list, "as": "text:" },
+                "of": var("this"),
+                "key": "a",
+                "is": var("title")
+            }],
+            "when": [from]
+        }))?;
+        let heads = today.compile()?.heads()?;
+        let origin = heads[0].rule.origin().expect("split from the rule");
+        assert_eq!(origin.key, Some(text));
+        Ok(())
     }
 
     #[dialog_common::test]
