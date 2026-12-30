@@ -11,6 +11,7 @@ use crate::{
     Branch, CommitError, Index, PublishError, RemoteSite, RepositoryMemoryExt as _, Revision,
     Snapshot, TreeReference, origin_of,
 };
+use dialog_capability::identity::Fields;
 use dialog_capability::{Did, Fork, Provider};
 use dialog_common::Blake3Hash as NodeHash;
 use dialog_common::{ConditionalSend, ConditionalSync};
@@ -56,6 +57,7 @@ pub struct Commit<'a, Changes> {
     entries: Vec<(Key, State<Datum>)>,
     merge: bool,
     rebuild: Option<Index>,
+    keeps_level: bool,
 }
 
 impl<'a, Changes> Commit<'a, Changes> {
@@ -69,7 +71,20 @@ impl<'a, Changes> Commit<'a, Changes> {
             entries: Vec::new(),
             merge: false,
             rebuild: None,
+            keeps_level: false,
         }
+    }
+
+    /// Leave a head at format level 0 there, and begin a line with no head
+    /// there, where this release would mint its own level
+    /// ([`MINTS`](dialog_capability::identity::MINTS)): a release that reads
+    /// level 0 alone goes on reading the line. A head past it stays there.
+    ///
+    /// For a commit that writes nothing such a release would misread, which
+    /// is the caller's to know (see [`registry::apply`](super::registry)).
+    pub(crate) fn keeping_level(mut self) -> Self {
+        self.keeps_level = true;
+        self
     }
 
     /// Build on `tree` in place of the base revision's own: the revision
@@ -319,6 +334,7 @@ where
             entries,
             merge,
             rebuild,
+            keeps_level,
         } = self;
         let instructions: Vec<Instruction> = changes.collect().await;
         let mut attempts = 0;
@@ -332,6 +348,7 @@ where
                 entries: entries.clone(),
                 merge,
                 rebuild: rebuild.clone(),
+                keeps_level,
             };
             match Box::pin(attempt.attempt_on_branch(branch, env)).await {
                 Err(CommitError::Publish(PublishError::VersionMismatch { .. }))
@@ -444,6 +461,7 @@ where
                 told: None,
                 deferred: None,
                 rebuild: self.rebuild,
+                keeps_level: self.keeps_level,
                 entry: None,
             }
             .perform(env, |profile, issuer| {
@@ -578,6 +596,7 @@ where
             told: None,
             deferred: None,
             rebuild: self.rebuild,
+            keeps_level: self.keeps_level,
             entry: None,
         }
         .perform(env, |_, issuer| {
@@ -725,6 +744,8 @@ pub(crate) struct Mint<'a, Changes> {
     /// The tree to build on in place of the base revision's. See
     /// [`Commit::rebuilding`].
     pub(crate) rebuild: Option<Index>,
+    /// Mint at format level 0 where the line is not past it. See [`Commit::keeping_level`].
+    pub(crate) keeps_level: bool,
     /// What says beside the induction watermark that the rules ran up to the
     /// revision this mints, written with its blocks.
     pub(crate) entry: Option<Before<'a>>,
@@ -1081,6 +1102,10 @@ where
                 .map_err(DialogCorpusError::from)?,
             None => Revision::new(starting_tree, line_entity.clone(), issuer),
         };
+        if self.keeps_level && base_revision.is_none_or(|base| matches!(base.format.level(), Ok(0)))
+        {
+            revision.format = Fields::at_level(0);
+        }
         debug_assert_eq!(revision.version(), version);
         // Sign the record before it enters the tree: the issuer's signature
         // covers everything the revision states about itself, and readers

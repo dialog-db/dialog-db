@@ -1589,6 +1589,7 @@ name = "dialog-html"
 version = "0.5.0"
 dependencies = [
  "anyhow",
+ "blake3",
  "dialog-common",
  "dialog-corpus",
  "dialog-notation",
@@ -1695,6 +1696,7 @@ dependencies = [
  "dialog-common",
  "dialog-corpus",
  "dialog-credentials",
+ "dialog-csv",
  "dialog-effects",
  "dialog-html",
  "dialog-notation",
@@ -1903,8 +1905,10 @@ dependencies = [
  "dialog-varsig",
  "futures-util",
  "getrandom 0.2.16",
+ "ruzstd",
  "serde",
  "serde_json",
+ "tempfile",
  "thiserror 2.0.18",
  "tokio",
  "wasm-bindgen-test",

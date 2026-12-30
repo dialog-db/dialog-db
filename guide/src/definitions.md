@@ -179,6 +179,8 @@ The `!` became the layer `:channel`, and a fact with no layer is in `:memory`. `
 
 A name is looked up in the text's own concepts first, and then among the concepts the repository stores. Two people may have declared one name. Where their concepts differ in type, a use that fits one of them is read by that one, and the author can say which by writing the type: `(?item :grocery/size (text ?size))`. A use that fits two concepts is refused, and the error lists them, with the concept to write in the text. Once resolved, the choice is part of the rule. A concept that arrives later cannot change it.
 
+Two concepts of one name must differ in more than their attribute. `1` is a `natural` and an `integer`, so with a concept of each nothing could say which of them a written `1` is of. The second is refused where it is written, and the error says how to take the first one back.
+
 Beside the form, resolving keeps a list of **uses**: for each short name, the concept it referred to and the part of the form it produced.
 
 ## Compiling

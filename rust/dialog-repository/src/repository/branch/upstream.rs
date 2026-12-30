@@ -7,6 +7,7 @@
 //! sync at, the base the next merge with that upstream runs from, in the
 //! branch's `sync` cell.
 
+use super::held_nowhere::SetAside;
 use crate::RemoteFallback;
 use crate::{
     Branch, ConnectedBranch, ConnectedReplica, PublishError, ResolveError, Revision, SiteAddress,
@@ -18,6 +19,7 @@ use dialog_corpus::Entity;
 use dialog_corpus::history::{Context, Origin, RevisionRecord, Version, Watermark};
 use dialog_effects::memory::{Publish, Resolve, Version as Edition};
 use serde::{Deserialize, Serialize};
+use std::fmt::{self, Display, Formatter};
 
 use super::twin::{Doubts, Verdict};
 
@@ -31,6 +33,16 @@ pub enum Target {
     Local(String),
     /// A branch on a peer's replica.
     Remote(Entity),
+}
+
+/// The branch's name, or the entity of a branch at a peer.
+impl Display for Target {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Local(name) => f.write_str(name),
+            Self::Remote(entity) => write!(f, "{entity}"),
+        }
+    }
 }
 
 /// An upstream a branch pulls from or pushes to, with the tree the branch
@@ -485,6 +497,10 @@ pub(crate) struct Bases {
     /// pull that merges asks for those records again.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     checked: Vec<(Origin, Watermark)>,
+    /// What the head names and no remote of the branch holds (see
+    /// `held_nowhere`). An older release leaves it out of what it writes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    held_nowhere: Vec<SetAside>,
     /// The heads pulls set aside. An older release leaves them out of what
     /// it writes, and the next pull that meets one puts it back.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -576,6 +592,16 @@ impl Bases {
     /// Hold `records` as those of the dropped merges.
     pub(crate) fn keep_dropped(&mut self, records: Vec<RevisionRecord>) {
         self.dropped = records;
+    }
+
+    /// What the head names and no remote of the branch holds.
+    pub(crate) fn held_nowhere(&self) -> &[SetAside] {
+        &self.held_nowhere
+    }
+
+    /// Hold `list` as what is held nowhere.
+    pub(crate) fn keep_held_nowhere(&mut self, list: Vec<SetAside>) {
+        self.held_nowhere = list;
     }
 
     /// The heads set aside.
