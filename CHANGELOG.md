@@ -1535,7 +1535,9 @@ as the rule `Branch::migrate` makes of it.
 What this changes for you:
 
 - A file of a space that 0.5 wrote makes the space a migration of the original
-  makes, but for what the migration's run of the rules writes.
+  makes, but for what the migration's run of the rules writes. In a file edited
+  by hand, a 0.5 rule with a body and nothing that finds the rule by it goes in
+  out of force, and `left_out` does not name it, where `migrate` puts it in force.
 - An import still runs no rule, and a file does not say what its space had yet to
   run them over: what came from another device after the last save there. The
   rules never write anything for that, not at the next save either, until it is
