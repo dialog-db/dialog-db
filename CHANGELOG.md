@@ -14,6 +14,34 @@ says how to cut a release.
 
 ## Unreleased
 
+### Who a person is across their devices is called a persona
+
+[#2078](https://github.com/dialog-db/dialog-db/pull/2078), for [#2035](https://github.com/dialog-db/dialog-db/issues/2035).
+
+The code called it an account, which reads as something a server keeps. It
+is a key: a top-level vault, which a peer on each device acts for.
+
+What this changes for you:
+
+- `dialog_repository::secrets::PERSONA` is the name of the vault a peer acts
+  for: `state().vault(PERSONA)` where an application said
+  `state().vault("account")`. Its value is still `account`, so the old call
+  goes on working. A vault opened as `"persona"` is another one, which no peer
+  acts for.
+- `Profile::account` is `Profile::persona`, `OperatorExt::account` is
+  `OperatorExt::persona`, and `Authority::with_account` and `account_did`
+  are `with_persona` and `persona_did`.
+
+Why: "Person across devices should be called Persona" (the maintainer,
+2026-12-27).
+
+#### Compatibility and migration
+
+- Nothing stored changes, and there is nothing to run. A peer that 0.5 set up
+  acts for the same persona. Renaming the vault would have been a commit to the
+  peer's state, and 0.5.1 opens no space of a peer whose state 0.6 has written
+  to: run with both on one store.
+
 ### Two revisions of a layer that each claim the other no longer stop a sync
 
 [#2485](https://github.com/dialog-db/dialog-db/pull/2485), for [#2408](https://github.com/dialog-db/dialog-db/issues/2408).
@@ -1689,6 +1717,42 @@ What this changes for you:
 
 Why: what a rule answers does not depend on which program wrote it.
 
+### A command that a rule cannot answer is refused whole
+
+[#2554](https://github.com/dialog-db/dialog-db/pull/2554), for [#2507](https://github.com/dialog-db/dialog-db/issues/2507).
+
+A command can be answered by two rules, one that takes a value out and one that
+puts it elsewhere. Where the second could not write, only the removal landed,
+and the commit reported success.
+
+What this changes for you:
+
+- A command is refused with `CommitError::CommandUnanswered`, and nothing of the
+  commit is stored, where a rule that reads the command itself writes an entry
+  under a key its collection cannot hold, or writes into a layer there is none
+  of. The key or the layer is one the command gives, or the rule writes out. The
+  error names the rule, and its `reason` is the error for the key or the layer.
+  From the notation it is `ApplyError::Unanswered`, which says the
+  `(uninstall rule:…)` that takes the rule out.
+- The same holds for a command that a rule makes of yours.
+- A key or a layer that a stored fact or a deduction gives refuses nothing, as
+  it may be a peer's: what the rule writes for it is set aside and reported under
+  `dialog.rule/set-aside`, and the rest of the command lands.
+- A rule that takes a value out and writes one does both or neither. Where a
+  stored fact gave it a layer that is none by its name, such as `mail:box`, the
+  write was left out, unreported, and the value still taken out. So with a rule
+  that writes twice, once into such a layer: it now writes neither.
+- A plain save lands as before, with what a rule could not write set aside in
+  the same way. So does a rule over facts that a command stored.
+- A rule that can never write, a peer's as well, refuses every use of the
+  command it reads, and of no other. Retract the rule the error names, or
+  declare the layer: neither is refused.
+
+Why: whoever sends a command asks for all of it and is there to be told. 0.5.0
+refused it too. A save must not depend on what a peer's rule makes of it.
+
+Compatibility and migration: nothing stored or synced changes.
+
 ### Breaking: an effect fires when all it reads matches, whichever fact comes last
 
 [#2245](https://github.com/dialog-db/dialog-db/pull/2245), #2239.
@@ -2907,6 +2971,31 @@ What this changes for you:
 Why: a page that shows a tree has to say which nodes this replica holds without
 fetching the others.
 
+### A stored rule that concludes one entry of a collection concludes that entry alone
+
+[#2570](https://github.com/dialog-db/dialog-db/pull/2570), for [#2562](https://github.com/dialog-db/dialog-db/issues/2562).
+
+0.5 stored a head that names its entry, `(?p :k/s {"a" "shut"})`, as one of a
+variable key beside a premise that says the key is `"a"`. The analysis took such
+a rule for one that may conclude any entry, also the one it reads. That closed a
+loop that isn't there, and the newest rule of it could be set aside.
+
+What this changes for you:
+
+- A rule that 0.5 stored answers what the same rule answers when it is written
+  today. It is no longer set aside for a loop of other entries.
+- So does a rule written with a variable key and `(= ?key "a")` beside it.
+- A stored rule that rewrites the entry it reads, whatever its key
+  (`{?k "shut"}` from `{?k "open"}`), is kept, as one written today is.
+
+Why: a stored rule that answered on 0.5 stopped answering on this release.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten, and no rule's identity changes
+  ([#2570](https://github.com/dialog-db/dialog-db/pull/2570)). A rule that was
+  set aside for this answers once the replica runs this release.
+
 ### A long rule compiles in time that follows its length more closely
 
 [#2336](https://github.com/dialog-db/dialog-db/pull/2336), part of [#2249](https://github.com/dialog-db/dialog-db/issues/2249).
@@ -3008,6 +3097,34 @@ What this changes for you:
 
 Why: one word means one thing in every place. The maintainer decided it for
 data and for pages on 2026-12-28.
+
+### A file of facts can be staged in a transaction
+
+[#2588](https://github.com/dialog-db/dialog-db/pull/2588)
+
+`Import::read` judges a file and writes nothing, and `Transaction::import` or
+`StackTransaction::import` stages what it gives.
+
+What this changes for you:
+
+- What a file holds lands in one commit with writes of your own, or neither
+  does. `Import::perform` still commits a file by itself.
+- `FactsRead::missing` names what the file says and the branch would not take.
+  Stage the file only where it is empty to have the whole of it or nothing.
+- The commit of a staged file runs the effects, which `Import::perform` does
+  not.
+- A file goes in beside what the branch holds and takes nothing out, as one
+  imported by itself does. A person's title and the file's are then both stored,
+  and a read of one gives the file's, as the newer.
+- A revocation the branch holds stays stored, but where the file declares the
+  attribute it is in force again, and effects fired on it run. A file imported
+  by itself does the same.
+- A `declare` or `revoke` after the file, in one transaction, wins over it.
+- A file made by another revision of Dialog-DB goes in quietly. Make it with the
+  revision you ship, and compare it with what the text gives in a test.
+
+Why: an app can check its library once, when it is built, and a first visit
+takes the facts that came of it with the record that it is installed.
 
 ### Breaking: a read under `unless` is of the type its variable has outside
 
@@ -3459,6 +3576,31 @@ and what they conclude has to have a place a reader can name.
   whole, are left as they are. Uninstall each and write it again.
 - 0.5.0 reads no rule that this release writes, whatever its head says: rules
   are stored in format 6, and it reads up to 3.
+
+### A save that wakes a rule waits for the store no longer than one that doesn't
+
+[#2597](https://github.com/dialog-db/dialog-db/pull/2597), for [#2305](https://github.com/dialog-db/dialog-db/issues/2305).
+
+A commit whose rules ran writes, before the head moves, how far they ran. A
+branch wrote that beside the commit's blocks. A stack wrote it after them, so
+that each click that woke a rule waited once more. A stack now writes it beside
+the blocks too.
+
+What this changes for you:
+
+- `stack.assert(..)`, `stack.invoke(..)` and a transaction of a stack wait 4
+  times for the store where a rule wakes, where they waited 5. That is what
+  they take where no rule wakes, and what 0.5.0 took. A save into a durable
+  layer waits once more, for that layer's blocks.
+- The first save of a branch waits 3 times, as in 0.5.0, where it waited 5.
+- The first save of a session that wakes a rule waits 5 times, where it waited
+  6. In 0.5.0 it waited 4.
+- Nothing a replica stores changes.
+- A tab closed between any two of the writes leaves what it did: the save is
+  there once the head moved, and each effect fires once.
+
+Why: a page saves through a stack, and in a browser each wait is an IndexedDB
+transaction the next write waits for.
 
 ### A concept concludes a relation a claim declares
 

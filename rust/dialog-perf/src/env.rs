@@ -137,7 +137,7 @@ pub struct Adopter {
 }
 
 /// The branch every scenario works on. Not `main`: opening the space
-/// records its access there (a fresh account key, its encrypted secret
+/// records its access there (a fresh persona key, its encrypted secret
 /// and a delegation, random by design), and a scenario's commits must
 /// land in the same tree on every run for its block counts to repeat.
 pub const SCENARIO_BRANCH: &str = "scenario";
