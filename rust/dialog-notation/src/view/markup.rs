@@ -114,7 +114,7 @@ impl Attribute {
     /// The variables the attribute shows, in the order written.
     pub(crate) fn variables(&self) -> Vec<&str> {
         match self.shown() {
-            Attribute::Variable(name) => vec[name],
+            Attribute::Variable(name) => vec![name],
             Attribute::Parts(pieces) => pieces
                 .iter()
                 .filter_map(|piece| match piece {

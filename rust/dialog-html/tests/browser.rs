@@ -4081,11 +4081,11 @@ fn it_lays_out_a_column_by_a_style_from_facts() -> Result<(), JsValue> {
     let host = BrowserHost::new(root.clone(), || {}).map_err(failed)?;
     let mut page = HtmlMount::new(host, places.clone()).map_err(failed)?;
     let mut mount = Mount::new(places.chains().to_vec()).map_err(failed)?;
-    let first = vec[Broadcast::Snapshot(LevelSnapshot {
+    let first = vec![Broadcast::Snapshot(LevelSnapshot {
         chain: chain.clone(),
         generation: 0,
         lineage: None,
-        rows: vec[row(&column, "inbox", "240px", vec[])],
+        rows: vec![row(&column, "inbox", "240px", vec![])],
     })];
     page.apply(&mount.apply(first).map_err(failed)?)
         .map_err(failed)?;
@@ -4097,16 +4097,16 @@ fn it_lays_out_a_column_by_a_style_from_facts() -> Result<(), JsValue> {
         .enumerate()
     {
         let at = at as u64;
-        let change = vec[Broadcast::Batch(LevelBatch {
+        let change = vec![Broadcast::Batch(LevelBatch {
             chain: chain.clone(),
             from: at,
             to: at + 1,
             from_lineage: None,
             lineage: None,
-            changes: vec[LevelChange::Changed {
+            changes: vec![LevelChange::Changed {
                 parents: Vec::new(),
                 key: key("inbox"),
-                holes: row(&column, "inbox", wide, vec[]).holes,
+                holes: row(&column, "inbox", wide, vec![]).holes,
             }],
         })];
         page.apply(&mount.apply(change).map_err(failed)?)
