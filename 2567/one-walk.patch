@@ -1,0 +1,61 @@
+diff --git a/rust/dialog-query/src/rule/deductive/head.rs b/rust/dialog-query/src/rule/deductive/head.rs
+index b1b605ce4..c1246facd 100644
+--- a/rust/dialog-query/src/rule/deductive/head.rs
++++ b/rust/dialog-query/src/rule/deductive/head.rs
+@@ -10,7 +10,7 @@
+ //!
+ //! See `notes/attribute-heads.md`.
+ 
+-use std::collections::{BTreeMap, BTreeSet, HashSet};
++use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+ use std::iter;
+ 
+ use super::rename::{Rename, fresh_name, rename_premises, rename_term, variables};
+@@ -319,26 +319,30 @@ impl DeductiveRule {
+     /// `?key == ?k` where the body binds it (`{?k ?t}`).
+     pub(crate) fn equated<'a>(&'a self, key: &'a Term<Any>) -> Vec<&'a Term<Any>> {
+         let mut found = vec![key];
++        if key.name().is_none() {
++            return found;
++        }
++        let mut beside: HashMap<&str, Vec<&Term<Any>>> = HashMap::new();
++        for premise in self.analysis().premises() {
++            let Premise::Assert(Proposition::Constraint(Constraint::Equality(equality))) = premise
++            else {
++                continue;
++            };
++            let (Pattern::Term(this), Pattern::Term(is)) = (&equality.this, &equality.is) else {
++                continue;
++            };
++            for (one, other) in [(this, is), (is, this)] {
++                if let Some(name) = one.name() {
++                    beside.entry(name).or_default().push(other);
++                }
++            }
++        }
+         let mut at = 0;
+         while let Some(name) = found.get(at).map(|term| term.name()) {
+             at += 1;
+-            let Some(name) = name else { continue };
+-            for premise in self.analysis().premises() {
+-                let Premise::Assert(Proposition::Constraint(Constraint::Equality(equality))) =
+-                    premise
+-                else {
+-                    continue;
+-                };
+-                let (Pattern::Term(this), Pattern::Term(is)) = (&equality.this, &equality.is)
+-                else {
+-                    continue;
+-                };
+-                for (one, other) in [(this, is), (is, this)] {
+-                    if one.name() == Some(name) && !found.contains(&other) {
+-                        found.push(other);
+-                    }
+-                }
+-            }
++            // Taken out, so each variable is followed once.
++            let others = name.and_then(|name| beside.remove(name));
++            found.extend(others.into_iter().flatten());
+         }
+         found
+     }

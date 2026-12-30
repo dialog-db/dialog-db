@@ -1,0 +1,46 @@
+DIFF own cell, key by a premise raw | base p:1 {a open} p:1 {b open} ASIDE | here p:1 {a shut} p:1 {b open} 
+DIFF own cell, key by a premise upgraded | base p:1 {a open} p:1 {b open} ASIDE | here p:1 {a shut} p:1 {b open} 
+DIFF own cell, read at the text raw | base p:1 {a open} p:1 {b open} ASIDE | here p:1 {a shut} p:1 {b open} 
+DIFF own cell, read at the text upgraded | base p:1 {a open} p:1 {b open} ASIDE | here p:1 {a shut} p:1 {b open} 
+same own cell, any key raw | base p:1 {a open} p:1 {b open} ASIDE | here p:1 {a open} p:1 {b open} ASIDE
+same own cell, any key upgraded | base p:1 {a open} p:1 {b open} ASIDE | here p:1 {a open} p:1 {b open} ASIDE
+DIFF own cell, key by another name raw | base p:1 {a open} p:1 {b open} ASIDE | here p:1 {a shut} p:1 {b open} 
+DIFF own cell, key by another name upgraded | base p:1 {a open} p:1 {b open} ASIDE | here p:1 {a shut} p:1 {b open} 
+DIFF own cell, equality turned raw | base p:1 {a open} p:1 {b open} ASIDE | here p:1 {a shut} p:1 {b open} 
+DIFF own cell, equality turned upgraded | base p:1 {a open} p:1 {b open} ASIDE | here p:1 {a shut} p:1 {b open} 
+same parent, same key raw | base p:1 {a open} p:1 {b open} ASIDE | here p:1 {a open} p:1 {b open} ASIDE
+same parent, same key upgraded | base p:1 {a open} p:1 {b open} ASIDE | here p:1 {a open} p:1 {b open} ASIDE
+same parent, passes on raw | base p:1 {a open} p:1 {b open} p:2 {a open} p:3 {a open}  | here p:1 {a open} p:1 {b open} p:2 {a open} p:3 {a open} 
+same parent, passes on upgraded | base p:1 {a open} p:1 {b open} p:2 {a open} p:3 {a open}  | here p:1 {a open} p:1 {b open} p:2 {a open} p:3 {a open} 
+same one own, premise key raw | base p:1 {a shut} p:1 {b open}  | here p:1 {a shut} p:1 {b open} 
+same one own, premise key upgraded | base p:1 {a shut} p:1 {b open}  | here p:1 {a shut} p:1 {b open} 
+DIFF one own, text read raw | base p:1 {a open} p:1 {b open} ASIDE | here p:1 {a shut} p:1 {b open} 
+DIFF one own, text read upgraded | base p:1 {a open} p:1 {b open} ASIDE | here p:1 {a shut} p:1 {b open} 
+same one own, any raw | base p:1 {a shut} p:1 {b shut}  | here p:1 {a shut} p:1 {b shut} 
+same one own, any upgraded | base p:1 {a shut} p:1 {b shut}  | here p:1 {a shut} p:1 {b shut} 
+DIFF one own, other name raw | base p:1 {a open} p:1 {b open} ASIDE | here p:1 {a shut} p:1 {b open} 
+DIFF one own, other name upgraded | base p:1 {a open} p:1 {b open} ASIDE | here p:1 {a shut} p:1 {b open} 
+same one own, value bound raw | base p:1 {a shut} p:1 {b open}  | here p:1 {a shut} p:1 {b open} 
+same one own, value bound upgraded | base p:1 {a shut} p:1 {b open}  | here p:1 {a shut} p:1 {b open} 
+same one own, turned raw | base p:1 {a shut} p:1 {b open}  | here p:1 {a shut} p:1 {b open} 
+same one own, turned upgraded | base p:1 {a shut} p:1 {b open}  | here p:1 {a shut} p:1 {b open} 
+same one parent, key raw | base p:1 {a open} p:1 {b open} ASIDE | here p:1 {a open} p:1 {b open} ASIDE
+same one parent, key upgraded | base p:1 {a open} p:1 {b open} ASIDE | here p:1 {a open} p:1 {b open} ASIDE
+same one parent, passes raw | base p:1 {a open} p:1 {b open} p:2 {a open} p:3 {a open}  | here p:1 {a open} p:1 {b open} p:2 {a open} p:3 {a open} 
+same one parent, passes upgraded | base p:1 {a open} p:1 {b open} p:2 {a open} p:3 {a open}  | here p:1 {a open} p:1 {b open} p:2 {a open} p:3 {a open} 
+same many own, premise key raw | base p:1 {a shut} p:1 {b open}  | here p:1 {a shut} p:1 {b open} 
+same many own, premise key upgraded | base p:1 {a shut} p:1 {b open}  | here p:1 {a shut} p:1 {b open} 
+same many own, text read raw | base p:1 {a shut} p:1 {b open}  | here p:1 {a shut} p:1 {b open} 
+same many own, text read upgraded | base p:1 {a shut} p:1 {b open}  | here p:1 {a shut} p:1 {b open} 
+same many own, any raw | base p:1 {a shut} p:1 {b shut}  | here p:1 {a shut} p:1 {b shut} 
+same many own, any upgraded | base p:1 {a shut} p:1 {b shut}  | here p:1 {a shut} p:1 {b shut} 
+same many own, other name raw | base p:1 {a shut} p:1 {b open}  | here p:1 {a shut} p:1 {b open} 
+same many own, other name upgraded | base p:1 {a shut} p:1 {b open}  | here p:1 {a shut} p:1 {b open} 
+same many own, value bound raw | base p:1 {a shut} p:1 {b open}  | here p:1 {a shut} p:1 {b open} 
+same many own, value bound upgraded | base p:1 {a shut} p:1 {b open}  | here p:1 {a shut} p:1 {b open} 
+same many own, turned raw | base p:1 {a shut} p:1 {b open}  | here p:1 {a shut} p:1 {b open} 
+same many own, turned upgraded | base p:1 {a shut} p:1 {b open}  | here p:1 {a shut} p:1 {b open} 
+same many parent, key raw | base p:1 {a open} p:1 {b open} p:2 {a shut}  | here p:1 {a open} p:1 {b open} p:2 {a shut} 
+same many parent, key upgraded | base p:1 {a open} p:1 {b open} p:2 {a shut}  | here p:1 {a open} p:1 {b open} p:2 {a shut} 
+same many parent, passes raw | base p:1 {a open} p:1 {b open} p:2 {a open} p:3 {a open}  | here p:1 {a open} p:1 {b open} p:2 {a open} p:3 {a open} 
+same many parent, passes upgraded | base p:1 {a open} p:1 {b open} p:2 {a open} p:3 {a open}  | here p:1 {a open} p:1 {b open} p:2 {a open} p:3 {a open} 
