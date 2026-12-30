@@ -257,9 +257,6 @@ where
     Goes: Fn(&SortKey, &SortKey) -> Ordering + ConditionalSend + 'a,
 {
     async_stream::try_stream! {
-        // What each input answered while another was waited for: nothing,
-        // and never allocated, until one is.
-        let mut ahead: Vec<Answered> = Vec::new();
         // One head slot per input: the stream's current front row paired
         // with its sort key, computed ONCE per row as the slot fills. The
         // minimum-head scan below compares slots by reference and the
@@ -267,7 +264,10 @@ where
         // (the pre-view code re-encoded each head's value once per
         // competing stream per yielded item; the peekable-based merge
         // after it still cloned the winning key on every beat).
-        let mut heads = first_heads(&mut streams, keys, &manifest, order, &mut ahead).await?;
+        let mut heads = first_heads(&mut streams, keys, &manifest).await?;
+        // What each input answered while another was waited for: nothing,
+        // and never allocated, until one is.
+        let mut ahead: Vec<Answered> = Vec::new();
 
         // Fingerprints already yielded within the current (the, of) run.
         // Cleared whenever the run advances to a new group.
@@ -483,9 +483,6 @@ fn read_on(
 /// that has none. A merge yields nothing before it holds all of them, so
 /// they are asked for together: over layers that are not local, the merge
 /// waits as long as the slowest of them takes, not for one after another.
-/// Meanwhile an ascending merge reads on those that have answered
-/// ([`read_on`]), into `ahead`: one whose first row is at hand asks for the
-/// blocks it lacks beside the others, and not after them.
 ///
 /// When some fail, the error is that of the earliest of them in the order
 /// of `streams`, whichever arrives first.
@@ -493,8 +490,6 @@ async fn first_heads(
     streams: &mut [FactStream<'_>],
     keys: MergeKeys,
     manifest: &Manifest,
-    order: Order,
-    ahead: &mut Vec<Answered>,
 ) -> Result<Vec<Option<(SortKey, FactView)>>, DialogCorpusError> {
     let mut heads: Vec<Option<(SortKey, FactView)>> = Vec::with_capacity(streams.len());
     // The streams that have not answered yet, in order. Empty, and never
@@ -539,12 +534,10 @@ async fn first_heads(
             (None, Some(_)) => false,
         };
         if settled {
-            return Poll::Ready(());
+            Poll::Ready(())
+        } else {
+            Poll::Pending
         }
-        if order == Order::Ascending {
-            read_on(streams, &heads, ahead, context);
-        }
-        Poll::Pending
     })
     .await;
     match failed {
