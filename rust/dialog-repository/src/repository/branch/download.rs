@@ -24,9 +24,11 @@ use dialog_effects::archive::{Get, Put};
 use dialog_effects::blob::{Import as BlobImport, Read as BlobRead};
 use dialog_effects::memory::Resolve;
 use futures_util::StreamExt as _;
+use futures_util::future::join;
 
 use dialog_corpus::history::{TreeHistory, extend_skips};
 
+use super::transaction::fetch_watched;
 use crate::HeldCaches;
 use crate::repository::archive::{erased, routes};
 use crate::repository::snapshot::Snapshot;
@@ -234,10 +236,18 @@ impl<'a> DownloadBranch<'a> {
                 let subject = branch.subject();
                 let at =
                     |tree: &TreeReference| Index::at(subject.clone(), NodeHash::from(*tree.hash()));
-                at(&target)
-                    .follow(&at(&held), env)
-                    .await
-                    .map_err(DownloadError::Tree)?;
+                let (from, to) = (at(&held), at(&target));
+                let followed = to.follow(&from, env);
+                // What its rules watch it uses too, whether or not a leaf of it
+                // is held: the first commit after runs them over what came.
+                let watched = async {
+                    if adopted.is_some() {
+                        let store = erased(env);
+                        Box::pin(fetch_watched(branch, &held, &target, store)).await;
+                    }
+                };
+                let (followed, ()) = join(followed, watched).await;
+                followed.map_err(DownloadError::Tree)?;
                 // A commit reads its parent's revision record, to carry the
                 // skip links along. The replica held the record of the head
                 // it stood on, which it wrote or read; the record of the head

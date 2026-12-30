@@ -4,6 +4,7 @@ use dialog_corpus::history::{
 use std::collections::BTreeSet;
 use std::mem;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::Poll;
 
@@ -35,6 +36,7 @@ use super::fetch::examine_one;
 use super::migrate::aligned;
 use super::repair::repaired;
 use super::resolve::resolve;
+use super::transaction::fetch_stretches;
 use super::twin::{self, Doubted, Doubts, Side, Twins};
 use super::upstream::{Damage, HeadSetAside, Target};
 use crate::repository::archive::persist;
@@ -247,13 +249,26 @@ impl<'a> Pull<'a> {
     where
         Env: PullEnv,
     {
-        let mut retries = self.retry;
-        loop {
-            match Box::pin(self.attempt(env)).await {
-                Err(error) if lost_publish(&error) && retries.take() => continue,
-                result => return result,
-            }
+        let over = AtomicBool::new(false);
+        let pull = async {
+            let mut retries = self.retry;
+            let pulled = loop {
+                match Box::pin(self.attempt(env)).await {
+                    Err(error) if lost_publish(&error) && retries.take() => continue,
+                    result => break result,
+                }
+            };
+            over.store(true, Ordering::Relaxed);
+            pulled
+        };
+        if !self.confirm_upstream {
+            return pull.await;
         }
+        // What entered the branch before, and no commit since found here, is
+        // asked for beside it and no longer than it takes: the next pull goes
+        // on with what is still missing.
+        let missing = Box::pin(fetch_stretches(self.branch, &over, env));
+        join(pull, missing).await.0
     }
 
     /// One attempt of [`perform`](Self::perform): prepare and land every

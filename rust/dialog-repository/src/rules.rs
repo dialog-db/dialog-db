@@ -774,6 +774,16 @@ const FOOTPRINTS: usize = 8;
 /// more than a graph carries beside its base.
 const GRAPHS: usize = 2;
 
+/// The trigger footprint at a head.
+#[derive(Debug)]
+struct Footprint {
+    at: Revision,
+    keys: Arc<TriggerFootprint>,
+    /// The head since which no commit filed or withdrew a rule: the rules
+    /// named under a key there are those named at `at`.
+    filed_at: Revision,
+}
+
 #[derive(Debug, Default)]
 struct RuleCacheInner {
     /// Which rule entities derive an attribute, each with the standing
@@ -786,7 +796,7 @@ struct RuleCacheInner {
     /// primary and its durable layers share this cache and each line has
     /// a head of its own, so one slot would be taken by each line in
     /// turn and every dispatch would scan them all again.
-    footprints: VecDeque<(Revision, Arc<TriggerFootprint>)>,
+    footprints: VecDeque<Footprint>,
     /// A superset of the identifiers the committed
     /// `dialog.attribute/revoked` facts name, each set as of a head, the
     /// latest last: at most [`FOOTPRINTS`]. Scanned from a head's tree
@@ -1355,6 +1365,35 @@ pub(crate) struct Selecting {
     pub(crate) descriptor: ConceptDescriptor,
     pub(crate) rule: DeductiveRule,
     pub(crate) exact: Option<Exact>,
+}
+
+impl RuleCacheInner {
+    /// The footprint kept for `head`.
+    fn footprint(&self, head: &Revision) -> Option<&Footprint> {
+        // The latest first, and by tree before the whole revision: a miss
+        // (every commit's new head) is then a hash compare per slot.
+        let mut latest = self.footprints.iter().rev();
+        latest.find(|it| it.at.tree == head.tree && it.at == *head)
+    }
+
+    fn keep_footprint(&mut self, footprint: Footprint) {
+        let at = &footprint.at;
+        self.footprints
+            .retain(|it| it.at.tree != at.tree || it.at != *at);
+        if self.footprints.len() >= FOOTPRINTS {
+            self.footprints.pop_front();
+        }
+        self.footprints.push_back(footprint);
+    }
+
+    /// Whether the rules read under a key at `read_at` are those `head` names
+    /// there.
+    fn files(&self, read_at: &Revision, head: &Revision) -> bool {
+        read_at == head
+            || self
+                .footprint(head)
+                .is_some_and(|it| it.filed_at == *read_at)
+    }
 }
 
 impl RuleCache {
@@ -2091,27 +2130,32 @@ impl RuleCache {
     /// The committed trigger footprint if scanned at `head`; `None` if
     /// absent or stale.
     pub(crate) fn footprint(&self, head: &Revision) -> Option<Arc<TriggerFootprint>> {
-        // The latest first, and by tree before the whole revision: a miss
-        // (every commit's new head) is then a hash compare per slot.
-        self.inner
-            .read()
-            .footprints
-            .iter()
-            .rev()
-            .find(|(scanned_at, _)| scanned_at.tree == head.tree && scanned_at == head)
-            .map(|(_, footprint)| footprint.clone())
+        let inner = self.inner.read();
+        inner.footprint(head).map(|found| found.keys.clone())
     }
 
     /// Record the committed trigger footprint at `head`.
     pub(crate) fn record_footprint(&self, head: Revision, footprint: Arc<TriggerFootprint>) {
+        self.inner.write().keep_footprint(Footprint {
+            filed_at: head.clone(),
+            at: head,
+            keys: footprint,
+        });
+    }
+
+    /// Record that `head` has the footprint of `previous`, and names the same
+    /// rules under each key of it: the commit between files and withdraws none.
+    pub(crate) fn carry_filed(&self, previous: &Revision, head: Revision) {
         let mut inner = self.inner.write();
-        inner
-            .footprints
-            .retain(|(scanned_at, _)| scanned_at.tree != head.tree || *scanned_at != head);
-        if inner.footprints.len() >= FOOTPRINTS {
-            inner.footprints.pop_front();
-        }
-        inner.footprints.push_back((head, footprint));
+        let Some(stood) = inner.footprint(previous) else {
+            return;
+        };
+        let carried = Footprint {
+            at: head,
+            keys: stood.keys.clone(),
+            filed_at: stood.filed_at.clone(),
+        };
+        inner.keep_footprint(carried);
     }
 
     /// A superset of the identifiers the committed revocations name at
@@ -2150,12 +2194,11 @@ impl RuleCache {
     }
 
     /// Cached committed inductive-rule entities watching `on` if
-    /// scanned at `head`.
+    /// scanned at `head`, or carried there.
     pub(crate) fn triggers(&self, on: &Entity, head: &Revision) -> Option<Vec<Entity>> {
-        match self.inner.read().triggers.get(on) {
-            Some((scanned_at, entities)) if scanned_at == head => Some(entities.clone()),
-            _ => None,
-        }
+        let inner = self.inner.read();
+        let (scanned_at, entities) = inner.triggers.get(on)?;
+        inner.files(scanned_at, head).then(|| entities.clone())
     }
 
     /// Record the committed inductive-rule entities watching `on` at
@@ -2164,13 +2207,26 @@ impl RuleCache {
         self.inner.write().triggers.insert(on, (head, entities));
     }
 
+    /// Record what [`record_triggers`](Self::record_triggers) and
+    /// [`record_reads`](Self::record_reads) do of every key at `head`.
+    pub(crate) fn record_filed(
+        &self,
+        head: &Revision,
+        on: BTreeMap<Entity, Vec<Entity>>,
+        reads: BTreeMap<Entity, Vec<Entity>>,
+    ) {
+        let mut inner = self.inner.write();
+        let at = |(key, rules)| (key, (head.clone(), rules));
+        inner.triggers.extend(on.into_iter().map(at));
+        inner.reads.extend(reads.into_iter().map(at));
+    }
+
     /// Cached committed deductive-rule entities reading `on` if
-    /// scanned at `head`.
+    /// scanned at `head`, or carried there.
     pub(crate) fn reads(&self, on: &Entity, head: &Revision) -> Option<Vec<Entity>> {
-        match self.inner.read().reads.get(on) {
-            Some((scanned_at, entities)) if scanned_at == head => Some(entities.clone()),
-            _ => None,
-        }
+        let inner = self.inner.read();
+        let (scanned_at, entities) = inner.reads.get(on)?;
+        inner.files(scanned_at, head).then(|| entities.clone())
     }
 
     /// Record the committed deductive-rule entities reading `on` at

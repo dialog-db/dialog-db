@@ -16,7 +16,7 @@ use thiserror::Error;
 
 use crate::hydrate::fetch_from;
 use crate::repository::branch::resolve::resolve;
-use crate::repository::branch::transaction::probe_lines;
+use crate::repository::branch::transaction::{caught_up, probe_lines};
 use crate::routes::route_of;
 use crate::stack::durable::{Durables, Pinned, merge};
 use crate::stack::invoke::MAX_RERUNS;
@@ -416,6 +416,7 @@ impl<'a> Pass<'a> {
             // stack then holds the layers where the merged pointers name
             // them: a dispatch reads back the pointers it writes itself.
             if merged.is_empty() {
+                catch_up(stack, env).await?;
                 record(stack, env).await?;
                 return Ok(LayersMerged {
                     head: at,
@@ -481,6 +482,17 @@ pub(crate) async fn push<Env: SyncEnv>(
 /// Record in the stack's own layer what moved, where anything did.
 pub(crate) async fn record<Env: SyncEnv>(stack: &Stack, env: &Env) -> Result<(), CommitError> {
     if stack.unrecorded() {
+        Box::pin(stack.syncing().perform(env)).await?;
+    }
+    Ok(())
+}
+
+/// Run the rules over what a pull before this sync brought, where a commit
+/// since recorded that pull and did not find it here, no layer moved, and all
+/// of it is held by now. The sync waits for none of it: what has not come is
+/// asked for beside the next one.
+async fn catch_up<Env: SyncEnv>(stack: &Stack, env: &Env) -> Result<(), CommitError> {
+    if !stack.unrecorded() && caught_up(stack.primary(), env).await {
         Box::pin(stack.invocation().perform(env)).await?;
     }
     Ok(())

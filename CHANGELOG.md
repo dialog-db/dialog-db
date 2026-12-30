@@ -1041,6 +1041,54 @@ common case and is not the only fact that can complete a match.
   reads fires on that relation alone, as it did. Write it again to have it fire
   on each, and uninstall the older one.
 
+### Breaking: a save lands whatever others changed, with the line there or without
+
+[#2425](https://github.com/dialog-db/dialog-db/pull/2425), part of [#2315](https://github.com/dialog-db/dialog-db/issues/2315).
+
+After a pull, the next save ran the effects over all that the pull had adopted.
+Where the pull had not brought it, the save waited for the remote, and without
+the line it was refused. Now a save compares only what is held here. The rest is
+kept as owed, a sync brings it, and each effect it concerns fires then, once.
+
+What this changes for you:
+
+- A save on a device that is offline is no longer refused because the facts others
+  changed, the rules, or what a rule reads are not held here. It is still refused
+  where it writes into a part of the database the device does not hold
+  ([#2322](https://github.com/dialog-db/dialog-db/issues/2322)), and now and then
+  where the root of the tree is full and has to write what it buffers into such
+  a part, the second half of
+  [#2315](https://github.com/dialog-db/dialog-db/issues/2315).
+- After a pull with `Download::QueriedRanges` or `Download::Everything` an effect
+  fires at the first save, as before. After a plain `Branch::pull` with
+  `Download::MinimalRanges` it fires at the first save, or in the first sync,
+  that finds here what it needs. A sync asks for that beside its pull, also where
+  the pull finds nothing new, and runs the effects once all of it is here, so it
+  takes no round trip more.
+- With the line there, the first save after a plain pull asks for less: it no
+  longer reads what others changed, and waits only where it writes into, or an
+  effect it wakes reads, a part that is not held here.
+- Where the rules themselves are not held, a save of facts lands and wakes its
+  effects later. A command, and installing or withdrawing a rule, is refused with
+  the new `CommitError::RulesUnread`, and nothing is written.
+  A `match` over every `CommitError` needs an arm for it.
+- A rule still runs once over all that is stored when it comes in. So a save that
+  installs or withdraws one, and the first save after a pull that brought or took
+  one, first reads all that is owed, as before. With the line gone, installing or
+  withdrawing a rule beside something owed is refused with `RulesUnread`, and a
+  save of facts lands and its effects wait.
+
+Why: what others changed is no reason to keep a person from saving their own
+work.
+
+#### Compatibility and migration
+
+- Nothing stored or synced is rewritten, no identity changes, and there is
+  nothing to run. What is owed is kept in the device's local cell `owed`, which
+  this release adds.
+- An older release does not read that cell: what is owed when a device goes back
+  to one does not fire.
+
 ### Breaking: a count where a row stands is refused
 
 For [#2097](https://github.com/dialog-db/dialog-db/issues/2097).

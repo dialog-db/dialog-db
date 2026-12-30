@@ -91,6 +91,10 @@ pub struct Invocation {
     /// primary as machinery (see [`Stack::repointing`]): what a sync's
     /// merge names. `None` for any dispatch an embedder makes.
     pointers: Option<Pointers>,
+    /// Whether a sync makes the dispatch ([`StackContext::syncing`]).
+    ///
+    /// [`StackContext::syncing`]: crate::repository::branch::transaction::StackContext::syncing
+    syncing: bool,
 }
 
 /// The pointer facts a sync's merge of durable layers names, and the head
@@ -223,6 +227,16 @@ impl Stack {
             sent: Changes::new(),
             body: None,
             pointers: None,
+            syncing: false,
+        }
+    }
+
+    /// A dispatch of a sync, which writes nothing itself: it records what
+    /// moved, and runs the rules over what the sync brought.
+    pub(crate) fn syncing(&self) -> Invocation {
+        Invocation {
+            syncing: true,
+            ..self.invocation()
         }
     }
 
@@ -240,7 +254,7 @@ impl Stack {
                 changes: pointers,
                 at,
             }),
-            ..self.invocation()
+            ..self.syncing()
         }
     }
 
@@ -344,6 +358,7 @@ impl Invocation {
             sent,
             body,
             pointers,
+            syncing,
         } = self;
         let channels = stack.channels();
         let taken: Vec<(Channel, Changes)> = channels
@@ -366,7 +381,7 @@ impl Invocation {
             &changes,
             &transients,
             &received,
-            pointers.as_ref(),
+            (pointers.as_ref(), syncing),
             env,
         ))
         .await;
@@ -492,14 +507,14 @@ impl Debug for InvocationReport {
 /// landed. The publish that wins lands the dispatch's commands in the
 /// stack's `channel:`, as every publish of a transaction through the
 /// stack does. A dispatch of `pointers` runs on the head they were made
-/// at alone, and is not run again.
+/// at alone, and is not run again. One that is `syncing` is a sync's.
 async fn publish<Env: StackEnv>(
     stack: &Stack,
     body: Option<&Body>,
     changes: &Changes,
     transients: &Changes,
     received: &Changes,
-    pointers: Option<&Pointers>,
+    (pointers, syncing): (Option<&Pointers>, bool),
     env: &Env,
 ) -> Result<InvocationReport, CommitError> {
     let mut reruns = 0;
@@ -513,7 +528,7 @@ async fn publish<Env: StackEnv>(
         // compares against the pinned one, so a write computed from a
         // read never lands on a head the read did not see.
         let named = pointers.map(|pointers| pointers.changes.clone());
-        let transaction = stack.repointing(received.clone(), named.unwrap_or_default());
+        let transaction = stack.repointing(received.clone(), named.unwrap_or_default(), syncing);
         if let Some(pointers) = pointers
             && transaction.view().to_source().revision() != pointers.at.as_ref()
         {

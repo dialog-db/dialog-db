@@ -23,6 +23,12 @@
 //! the primary among them. The commit lands without that firing, and the
 //! effect is left behind by its name, as those of an away layer are.
 //!
+//! What entered the primary may not be held here either: a pull adopts a head
+//! by reference. A commit asks no remote for it. It lands, its rules run over
+//! what it writes, and the cell keeps the stretch from the tree the rules last
+//! ran at to the one that did not read ([`Debt::stretch`]), one for each pull
+//! whose blocks have not come.
+//!
 //! A commit moves the head first and the mark after it. Another writer of the
 //! replica that commits between the two, or the next one after a process that
 //! ended there, finds a mark behind a head whose rules did run. So a commit
@@ -157,7 +163,12 @@ impl Late {
     /// What they are owed in all, where the others are owed `layers`.
     pub(crate) fn with(&self, layers: &[Debt]) -> Vec<Debt> {
         let own = |debt: &&Debt| self.owed.iter().any(|own| own.layer == debt.layer);
-        let others = layers.iter().filter(|debt| !own(debt));
+        // A stretch of the primary they do not name came after they ran.
+        let named = |debt: &&Debt| match debt.stretches() {
+            Some(_) => self.owed.contains(debt),
+            None => own(debt),
+        };
+        let others = layers.iter().filter(|debt| !named(debt));
         self.owed.iter().chain(others).cloned().collect()
     }
 }
@@ -373,9 +384,54 @@ pub(crate) struct Debt {
     /// run over that: the rows `wrote` holds and no tree of `beneath` does.
     pub(crate) beneath: Vec<TreeReference>,
     pub(crate) wrote: Option<TreeReference>,
+    /// Of a stretch of the primary: whether no commit since read the durable
+    /// layers, so that where it pointed them elsewhere is owed with it.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub(crate) alone: bool,
+}
+
+fn is_false(it: &bool) -> bool {
+    !it
 }
 
 impl Debt {
+    /// What entered the primary between the trees `since` and `upto`, which
+    /// did not read, met by a commit that reads the durable layers or, where
+    /// `alone`, by one that does not.
+    pub(crate) fn stretch(since: TreeReference, upto: TreeReference, alone: bool) -> Self {
+        Self {
+            unread: vec![upto],
+            alone,
+            ..Self::new(memory_layer(), vec![since])
+        }
+    }
+
+    /// Add to the stretches of `owed` the one from `since` to `upto`, which is
+    /// one with the last where it goes on from there.
+    pub(crate) fn go_on(
+        owed: &mut Vec<Self>,
+        since: &TreeReference,
+        upto: &TreeReference,
+        alone: bool,
+    ) {
+        let mut before = owed.iter_mut().rev();
+        let last = before.find(|debt| debt.stretches().is_some());
+        match last.filter(|last| last.unread.first() == Some(since)) {
+            Some(last) => {
+                last.unread = vec![upto.clone()];
+                last.alone |= alone;
+            }
+            None => owed.push(Self::stretch(since.clone(), upto.clone(), alone)),
+        }
+    }
+
+    /// The trees a stretch of the primary lies between.
+    pub(crate) fn stretches(&self) -> Option<(&TreeReference, &TreeReference)> {
+        let own = self.layer == memory_layer();
+        own.then(|| self.ran.first().zip(self.unread.first()))
+            .flatten()
+    }
+
     /// A debt of `layer`, over whose trees `ran` the rules did run.
     pub(crate) fn new(layer: Entity, ran: Vec<TreeReference>) -> Self {
         Self {
@@ -385,6 +441,7 @@ impl Debt {
             unread: Vec::new(),
             beneath: Vec::new(),
             wrote: None,
+            alone: false,
         }
     }
 
@@ -448,6 +505,9 @@ impl Owing {
     /// it wrote into it.
     pub(crate) fn after(self, wrote: Option<TreeReference>) -> Debt {
         let mut debt = self.debt;
+        if debt.stretches().is_some() {
+            return debt;
+        }
         let Some(wrote) = wrote.filter(|wrote| !self.stands.contains(wrote)) else {
             return debt;
         };
@@ -498,6 +558,10 @@ pub(crate) struct Outstanding {
     /// twice.
     pub(crate) woke: bool,
     pub(crate) alone: Alone,
+    /// Where no rule ran, since which rules there are does not read here: the
+    /// tree of the primary they did run over. Everything from there to what
+    /// the commit leaves is owed.
+    pub(crate) skipped: Option<TreeReference>,
 }
 
 /// What a commit does to the effects known to have met no layer.
@@ -648,6 +712,9 @@ impl Outstanding {
         tip: &Revision,
         wrote: impl Fn(&Entity) -> Option<TreeReference>,
     ) -> Owes {
+        // Where no rule ran, what it wrote is owed as what arrived is.
+        let ran = self.skipped.is_none();
+        let wrote = |layer: &Entity| ran.then(|| wrote(layer)).flatten();
         let stand = |owing: Vec<Owing>| {
             let owed = owing.into_iter().map(|owing| {
                 let wrote = wrote(&owing.debt.layer);
@@ -658,7 +725,10 @@ impl Outstanding {
                 owed: owed.collect(),
             }
         };
-        let now = stand(self.layers);
+        let mut now = stand(self.layers);
+        if let Some(since) = self.skipped {
+            Debt::go_on(&mut now.owed, &since, &tip.tree, true);
+        }
         let mut behind = Vec::new();
         for lagging in self.behind {
             let mut left = lagging.behind;

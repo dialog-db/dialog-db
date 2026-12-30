@@ -1243,12 +1243,13 @@ async fn finds<S: PeerSpace>(
     Ok((asked.asked(), found.len()))
 }
 
-/// The facts an effect is found by may lie in more than one leaf, and a
-/// replica need not hold the ones that did not change. A save beside which one
-/// of those facts leaves lands all the same. The effect waits until the leaf
-/// reads, also where the layer it waited for is back before that, and then
-/// fires, as it is found by others still. A replica that takes such a fact
-/// itself reads all the effect holds, so this is of one a peer took.
+/// The facts an effect is found by lie in more than one leaf of the index by
+/// entity, and a replica need not hold the ones that did not change. A save
+/// beside which one of those facts leaves lands all the same, and asks for none
+/// of those leaves: every commit has the same facts by attribute. The effect
+/// waits for its layer alone, and fires once when that is back, as it is found
+/// by others still. A replica that takes such a fact itself reads all the
+/// effect holds, so this is of one a peer took.
 async fn neighbour<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> Result<()> {
     let repo = test_repo(&operator, &peer).await;
     let minted = mint_apart(&repo, &operator, "rows", note("doc:30")?).await?;
@@ -1301,12 +1302,26 @@ async fn neighbour<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> R
         let leaves = after.intersection(&before);
         let leaves = leaves.filter(|leaf| !reads.contains(*leaf)).cloned();
         let leaves: Vec<_> = leaves.map(|leaf| (leaf, Fault::Away)).collect();
-        assert!(!leaves.is_empty(), "{case}: a commit reads every leaf");
-        let both: Vec<_> = leaves.iter().cloned().chain(layer).collect();
-
         let pull = branch.pull(Download::MinimalRanges).from(&theirs);
         pull.perform(&operator).await?;
         branch.refresh(&operator).await?;
+        // Nor are the ones the effect and this test write in.
+        let written = Failing::new(operator.clone());
+        let head = branch.revision().context("the branch has a head")?;
+        let archive = ArchiveScope::new(branch.subject());
+        for at in 0..100 {
+            for the in ["doc/body", "log/seen"] {
+                let of = format!("doc:{at}").parse()?;
+                on_entity(&archive, &head.tree, &the.parse()?, &of, erased(&written)).await?;
+            }
+        }
+        let written = written.asked();
+        let leaves: Vec<_> = leaves
+            .into_iter()
+            .filter(|(leaf, _)| !written.contains(leaf))
+            .collect();
+        assert!(!leaves.is_empty(), "{case}: a commit reads every leaf");
+        let both: Vec<_> = leaves.iter().cloned().chain(layer).collect();
         if alone {
             HeldCaches::of(&operator).clear();
             let failing = Failing::new(operator.clone());
@@ -1323,15 +1338,16 @@ async fn neighbour<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> R
             commit_without(&repo, &operator, case, away, note).await?;
             let listed = waiting(&repo, &operator, case, away).await?;
             let listed: Vec<_> = listed.into_iter().filter_map(|it| it.effect).collect();
-            assert_eq!(listed, [whole.this()], "{case}: {at}");
+            let waits = if at == 0 { vec![whole.this()] } else { vec![] };
+            assert_eq!(listed, waits, "{case}: {at}");
         }
         HeldCaches::of(&operator).clear();
-        assert_eq!(fired(&branch, &operator).await?, NONE, "{case}: not yet");
         assert_eq!(
-            after_two(&branch, &operator).await?,
+            fired(&branch, &operator).await?,
             [row("doc:2", "a")],
-            "{case}: once"
+            "{case}: with its layer back"
         );
+        assert_eq!(after_two(&branch, &operator).await?, NONE, "{case}: once");
     }
     Ok(())
 }
@@ -1671,8 +1687,8 @@ on_both_providers! {
         it_waits_on_while_one_fact_finds_it_on_a_volatile_replica,
         it_waits_on_while_one_fact_finds_it_on_a_filesystem_replica;
     neighbour:
-        it_waits_on_where_the_facts_it_is_found_by_do_not_read_on_a_volatile_replica,
-        it_waits_on_where_the_facts_it_is_found_by_do_not_read_on_a_filesystem_replica;
+        it_fires_where_facts_it_is_found_by_do_not_read_by_entity_on_a_volatile_replica,
+        it_fires_where_facts_it_is_found_by_do_not_read_by_entity_on_a_filesystem_replica;
     completed:
         it_fires_what_was_completed_while_a_layer_was_away_on_a_volatile_replica,
         it_fires_what_was_completed_while_a_layer_was_away_on_a_filesystem_replica;

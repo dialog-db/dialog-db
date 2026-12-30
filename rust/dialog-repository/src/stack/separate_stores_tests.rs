@@ -91,6 +91,7 @@ use crate::helpers::{Failing, Fault, arrive, connect, reachable_blocks};
 use crate::placement::{branch_revision_attr, branch_tree_attr, tree_value};
 use crate::registry::{apply, pull};
 use crate::schema::Replica;
+use crate::stack::durable::on_entity;
 use crate::stack::durable::{Pointed, context_of, elected, pointed};
 use crate::{
     CommitError, ConnectedReplica, Download, LayerDeclaration, LayerType, PublishError, PullError,
@@ -98,6 +99,7 @@ use crate::{
     SiteAddress, Stack, SyncError, Tracking, TreeReference,
 };
 
+mod entered;
 mod layer_rules_trips;
 mod nested_value_tests;
 mod rewritten_fact_tests;
@@ -3239,12 +3241,28 @@ async fn quiesce_uploading<S: PeerSpace>(replicas: &[Apart<S>]) -> Result<()> {
     Ok(())
 }
 
-/// Whether `error` is a commit that could not read what entered the
-/// primary since the rules last ran over it, for a block of the primary's
-/// own tree that this replica does not hold and cannot fetch now.
-fn unfetched_primary(error: &anyhow::Error) -> bool {
-    let text = error.to_string();
-    text.contains("watermark diff") && text.contains("is not in the local archive")
+/// Whether `replica` does not hold where a commit lands in its primary: the
+/// cells of the pointer of the layer it writes into, and those of `titles`. A
+/// write reads the cell it replaces, and one that does not read there is
+/// refused (#2322).
+async fn lands_unheld<S: PeerSpace>(replica: &Apart<S>, titles: Option<&Changes>) -> bool {
+    let primary = replica.stack.primary();
+    let Some(head) = primary.revision() else {
+        return false;
+    };
+    let pointer = [branch_tree_attr(), branch_revision_attr()].map(|the| (notes(), the));
+    let titles = titles.into_iter().flat_map(Changes::iter);
+    let titles = titles.map(|(of, the, _)| (of.clone(), the.clone()));
+    let (archive, store) = (primary.archive(), crate::erased(&replica.operator));
+    for (of, the) in pointer.into_iter().chain(titles) {
+        if on_entity(&archive, &head.tree, &the, &of, store)
+            .await
+            .is_err()
+        {
+            return true;
+        }
+    }
+    false
 }
 
 /// A commit of a step of [`wide_apart`]: whether it landed, or was
@@ -3355,6 +3373,7 @@ async fn wide_apart<S: PeerSpace>(
         // What the step notes as written or retracted, taken back when
         // its commit is refused.
         let mut noted_as: Option<(bool, String)> = None;
+        let mut titles = None;
         // Whether the step's commit was refused as one into a layer
         // standing at a claim the replica cannot read.
         let mut refused = false;
@@ -3447,6 +3466,7 @@ async fn wide_apart<S: PeerSpace>(
             6 => {
                 let id = format!("{name}{step}");
                 steps.push(format!("{name}: title={id}"));
+                titles = Some(titled(&id));
                 landed(&name, replicas[at].attempt(titled(&id)).await, blocking)
                     .map(|landed| refused = !landed)
             }
@@ -3576,13 +3596,12 @@ async fn wide_apart<S: PeerSpace>(
             replicas[at].trace(last).await;
         }
         let outcome = match outcome {
-            // A commit reads what entered the primary since the rules
-            // last ran over it, and a replica that lost the remote
-            // holding less than the whole of its primary's own tree may
-            // not hold that: the commit fails, saying which block, and
-            // writes nothing. That is the primary's tree, which no claim
-            // names, and not a durable layer's.
-            Err(error) if partial[at] && unfetched_primary(&error) => {
+            // A replica that lost the remote holding less than the whole of
+            // its primary's own tree may not hold where a commit lands: it
+            // is refused and writes nothing. What entered the primary since
+            // the rules last ran is no reason (#2315). That is the primary's
+            // tree, which no claim names, and not a durable layer's.
+            Err(_) if partial[at] && lands_unheld(&replicas[at], titles.as_ref()).await => {
                 steps.push(format!(
                     "{name}: (refused: the primary's tree is not all held)"
                 ));
