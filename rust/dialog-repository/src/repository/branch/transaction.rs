@@ -1,4 +1,6 @@
 mod batch;
+#[cfg(test)]
+mod collection_migration;
 mod induce;
 #[cfg(test)]
 mod invariants;
