@@ -1074,10 +1074,10 @@ async fn it_applies_a_file_of_views_and_waits_no_longer() -> Result<()> {
     let _alone = simulation::counting().await;
     let mut wrong = Vec::new();
     for (count, layers, before, trips, waited) in [
-        (1, 1, Before::Nothing, 5, 5),
+        (1, 1, Before::Nothing, 4, 5),
         (1, 1, Before::Evaluated, 3, 5),
         (1, 1, Before::Again, 0, 0),
-        (1, 3, Before::Nothing, 8, 8),
+        (1, 3, Before::Nothing, 7, 8),
         (1, 3, Before::Evaluated, 6, 8),
         (1, 3, Before::Again, 0, 0),
         (8, 1, Before::Nothing, 6, 6),
