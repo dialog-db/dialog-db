@@ -1,0 +1,105 @@
+---
+(concept :k/s :the x.k.s :as {text text}) (concept :r/to :the x.r/to :as entity) (concept :r/aside :the dialog.rule/quarantined :as any)
+(assert (p:1 :k/s {"a" "open"})) (assert (p:1 :k/s {"b" "open"})) (assert (p:2 :r/to p:1)) (assert (p:3 :r/to p:2))
+(select (p:0 :k/s {"case" "own cell, key by a premise"}))
+json {"deduce": {"with": {"v": {"the": {"domain": "x.k.s", "keyed": "dictionary"}, "as": "text:"}}}, "when": [{"assert": {"with": {"v": {"the": {"domain": "x.k.s", "keyed": "dictionary"}, "as": "text:"}}}, "where": {"this": {"?": {"name": "this"}}, "v": "open", "v/key": {"?": {"name": "v/key"}}}}, {"assert": "==", "where": {"this": {"?": {"name": "v/key"}}, "is": "a"}}, {"assert": "==", "where": {"this": {"?": {"name": "v"}}, "is": "shut"}}]}
+(select (?p :k/s {?k ?v}))
+(select (?x :r/aside* ?y))
+---
+(concept :k/s :the x.k.s :as {text text}) (concept :r/to :the x.r/to :as entity) (concept :r/aside :the dialog.rule/quarantined :as any)
+(assert (p:1 :k/s {"a" "open"})) (assert (p:1 :k/s {"b" "open"})) (assert (p:2 :r/to p:1)) (assert (p:3 :r/to p:2))
+(select (p:0 :k/s {"case" "own cell, key by a premise"}))
+json {"deduce": {"with": {"v": {"the": {"domain": "x.k.s", "keyed": "dictionary"}, "as": "text:"}}}, "when": [{"assert": {"with": {"v": {"the": {"domain": "x.k.s", "keyed": "dictionary"}, "as": "text:"}}}, "where": {"this": {"?": {"name": "this"}}, "v": "open", "v/key": {"?": {"name": "v/key"}}}}, {"assert": "==", "where": {"this": {"?": {"name": "v/key"}}, "is": "a"}}, {"assert": "==", "where": {"this": {"?": {"name": "v"}}, "is": "shut"}}]}
+upgrade
+(select (?p :k/s {?k ?v}))
+(select (?x :r/aside* ?y))
+---
+(concept :k/s :the x.k.s :as {text text}) (concept :r/to :the x.r/to :as entity) (concept :r/aside :the dialog.rule/quarantined :as any)
+(assert (p:1 :k/s {"a" "open"})) (assert (p:1 :k/s {"b" "open"})) (assert (p:2 :r/to p:1)) (assert (p:3 :r/to p:2))
+(select (p:0 :k/s {"case" "own cell, read at the text"}))
+json {"deduce": {"with": {"v": {"the": {"domain": "x.k.s", "keyed": "dictionary"}, "as": "text:"}}}, "when": [{"assert": {"with": {"v": {"the": {"domain": "x.k.s", "keyed": "dictionary"}, "as": "text:"}}}, "where": {"this": {"?": {"name": "this"}}, "v": "open", "v/key": "a"}}, {"assert": "==", "where": {"this": {"?": {"name": "v/key"}}, "is": "a"}}, {"assert": "==", "where": {"this": {"?": {"name": "v"}}, "is": "shut"}}]}
+(select (?p :k/s {?k ?v}))
+(select (?x :r/aside* ?y))
+---
+(concept :k/s :the x.k.s :as {text text}) (concept :r/to :the x.r/to :as entity) (concept :r/aside :the dialog.rule/quarantined :as any)
+(assert (p:1 :k/s {"a" "open"})) (assert (p:1 :k/s {"b" "open"})) (assert (p:2 :r/to p:1)) (assert (p:3 :r/to p:2))
+(select (p:0 :k/s {"case" "own cell, read at the text"}))
+json {"deduce": {"with": {"v": {"the": {"domain": "x.k.s", "keyed": "dictionary"}, "as": "text:"}}}, "when": [{"assert": {"with": {"v": {"the": {"domain": "x.k.s", "keyed": "dictionary"}, "as": "text:"}}}, "where": {"this": {"?": {"name": "this"}}, "v": "open", "v/key": "a"}}, {"assert": "==", "where": {"this": {"?": {"name": "v/key"}}, "is": "a"}}, {"assert": "==", "where": {"this": {"?": {"name": "v"}}, "is": "shut"}}]}
+upgrade
+(select (?p :k/s {?k ?v}))
+(select (?x :r/aside* ?y))
+---
+(concept :k/s :the x.k.s :as {text text}) (concept :r/to :the x.r/to :as entity) (concept :r/aside :the dialog.rule/quarantined :as any)
+(assert (p:1 :k/s {"a" "open"})) (assert (p:1 :k/s {"b" "open"})) (assert (p:2 :r/to p:1)) (assert (p:3 :r/to p:2))
+(select (p:0 :k/s {"case" "own cell, any key"}))
+json {"deduce": {"with": {"v": {"the": {"domain": "x.k.s", "keyed": "dictionary"}, "as": "text:"}}}, "when": [{"assert": {"with": {"v": {"the": {"domain": "x.k.s", "keyed": "dictionary"}, "as": "text:"}}}, "where": {"this": {"?": {"name": "this"}}, "v": "open", "v/key": {"?": {"name": "v/key"}}}}, {"assert": "==", "where": {"this": {"?": {"name": "v"}}, "is": "shut"}}]}
+(select (?p :k/s {?k ?v}))
+(select (?x :r/aside* ?y))
+---
+(concept :k/s :the x.k.s :as {text text}) (concept :r/to :the x.r/to :as entity) (concept :r/aside :the dialog.rule/quarantined :as any)
+(assert (p:1 :k/s {"a" "open"})) (assert (p:1 :k/s {"b" "open"})) (assert (p:2 :r/to p:1)) (assert (p:3 :r/to p:2))
+(select (p:0 :k/s {"case" "own cell, any key"}))
+json {"deduce": {"with": {"v": {"the": {"domain": "x.k.s", "keyed": "dictionary"}, "as": "text:"}}}, "when": [{"assert": {"with": {"v": {"the": {"domain": "x.k.s", "keyed": "dictionary"}, "as": "text:"}}}, "where": {"this": {"?": {"name": "this"}}, "v": "open", "v/key": {"?": {"name": "v/key"}}}}, {"assert": "==", "where": {"this": {"?": {"name": "v"}}, "is": "shut"}}]}
+upgrade
+(select (?p :k/s {?k ?v}))
+(select (?x :r/aside* ?y))
+---
+(concept :k/s :the x.k.s :as {text text}) (concept :r/to :the x.r/to :as entity) (concept :r/aside :the dialog.rule/quarantined :as any)
+(assert (p:1 :k/s {"a" "open"})) (assert (p:1 :k/s {"b" "open"})) (assert (p:2 :r/to p:1)) (assert (p:3 :r/to p:2))
+(select (p:0 :k/s {"case" "own cell, key by another name"}))
+json {"deduce": {"with": {"v": {"the": {"domain": "x.k.s", "keyed": "dictionary"}, "as": "text:"}}}, "when": [{"assert": {"with": {"v": {"the": {"domain": "x.k.s", "keyed": "dictionary"}, "as": "text:"}}}, "where": {"this": {"?": {"name": "this"}}, "v": "open", "v/key": {"?": {"name": "k"}}}}, {"assert": "==", "where": {"this": {"?": {"name": "k"}}, "is": "a"}}, {"assert": "==", "where": {"this": {"?": {"name": "v/key"}}, "is": {"?": {"name": "k"}}}}, {"assert": "==", "where": {"this": {"?": {"name": "v"}}, "is": "shut"}}]}
+(select (?p :k/s {?k ?v}))
+(select (?x :r/aside* ?y))
+---
+(concept :k/s :the x.k.s :as {text text}) (concept :r/to :the x.r/to :as entity) (concept :r/aside :the dialog.rule/quarantined :as any)
+(assert (p:1 :k/s {"a" "open"})) (assert (p:1 :k/s {"b" "open"})) (assert (p:2 :r/to p:1)) (assert (p:3 :r/to p:2))
+(select (p:0 :k/s {"case" "own cell, key by another name"}))
+json {"deduce": {"with": {"v": {"the": {"domain": "x.k.s", "keyed": "dictionary"}, "as": "text:"}}}, "when": [{"assert": {"with": {"v": {"the": {"domain": "x.k.s", "keyed": "dictionary"}, "as": "text:"}}}, "where": {"this": {"?": {"name": "this"}}, "v": "open", "v/key": {"?": {"name": "k"}}}}, {"assert": "==", "where": {"this": {"?": {"name": "k"}}, "is": "a"}}, {"assert": "==", "where": {"this": {"?": {"name": "v/key"}}, "is": {"?": {"name": "k"}}}}, {"assert": "==", "where": {"this": {"?": {"name": "v"}}, "is": "shut"}}]}
+upgrade
+(select (?p :k/s {?k ?v}))
+(select (?x :r/aside* ?y))
+---
+(concept :k/s :the x.k.s :as {text text}) (concept :r/to :the x.r/to :as entity) (concept :r/aside :the dialog.rule/quarantined :as any)
+(assert (p:1 :k/s {"a" "open"})) (assert (p:1 :k/s {"b" "open"})) (assert (p:2 :r/to p:1)) (assert (p:3 :r/to p:2))
+(select (p:0 :k/s {"case" "own cell, equality turned"}))
+json {"deduce": {"with": {"v": {"the": {"domain": "x.k.s", "keyed": "dictionary"}, "as": "text:"}}}, "when": [{"assert": {"with": {"v": {"the": {"domain": "x.k.s", "keyed": "dictionary"}, "as": "text:"}}}, "where": {"this": {"?": {"name": "this"}}, "v": "open", "v/key": {"?": {"name": "v/key"}}}}, {"assert": "==", "where": {"this": "a", "is": {"?": {"name": "v/key"}}}}, {"assert": "==", "where": {"this": {"?": {"name": "v"}}, "is": "shut"}}]}
+(select (?p :k/s {?k ?v}))
+(select (?x :r/aside* ?y))
+---
+(concept :k/s :the x.k.s :as {text text}) (concept :r/to :the x.r/to :as entity) (concept :r/aside :the dialog.rule/quarantined :as any)
+(assert (p:1 :k/s {"a" "open"})) (assert (p:1 :k/s {"b" "open"})) (assert (p:2 :r/to p:1)) (assert (p:3 :r/to p:2))
+(select (p:0 :k/s {"case" "own cell, equality turned"}))
+json {"deduce": {"with": {"v": {"the": {"domain": "x.k.s", "keyed": "dictionary"}, "as": "text:"}}}, "when": [{"assert": {"with": {"v": {"the": {"domain": "x.k.s", "keyed": "dictionary"}, "as": "text:"}}}, "where": {"this": {"?": {"name": "this"}}, "v": "open", "v/key": {"?": {"name": "v/key"}}}}, {"assert": "==", "where": {"this": "a", "is": {"?": {"name": "v/key"}}}}, {"assert": "==", "where": {"this": {"?": {"name": "v"}}, "is": "shut"}}]}
+upgrade
+(select (?p :k/s {?k ?v}))
+(select (?x :r/aside* ?y))
+---
+(concept :k/s :the x.k.s :as {text text}) (concept :r/to :the x.r/to :as entity) (concept :r/aside :the dialog.rule/quarantined :as any)
+(assert (p:1 :k/s {"a" "open"})) (assert (p:1 :k/s {"b" "open"})) (assert (p:2 :r/to p:1)) (assert (p:3 :r/to p:2))
+(select (p:0 :k/s {"case" "parent, same key"}))
+json {"deduce": {"with": {"v": {"the": {"domain": "x.k.s", "keyed": "dictionary"}, "as": "text:"}}}, "when": [{"assert": {"with": {"t": {"the": "x.r/to", "as": "entity:"}}}, "where": {"this": {"?": {"name": "this"}}, "t": {"?": {"name": "o"}}}}, {"assert": {"with": {"v": {"the": {"domain": "x.k.s", "keyed": "dictionary"}, "as": "text:"}}}, "where": {"this": {"?": {"name": "o"}}, "v": "open", "v/key": {"?": {"name": "v/key"}}}}, {"assert": "==", "where": {"this": {"?": {"name": "v/key"}}, "is": "a"}}, {"assert": "==", "where": {"this": {"?": {"name": "v"}}, "is": "shut"}}]}
+(select (?p :k/s {?k ?v}))
+(select (?x :r/aside* ?y))
+---
+(concept :k/s :the x.k.s :as {text text}) (concept :r/to :the x.r/to :as entity) (concept :r/aside :the dialog.rule/quarantined :as any)
+(assert (p:1 :k/s {"a" "open"})) (assert (p:1 :k/s {"b" "open"})) (assert (p:2 :r/to p:1)) (assert (p:3 :r/to p:2))
+(select (p:0 :k/s {"case" "parent, same key"}))
+json {"deduce": {"with": {"v": {"the": {"domain": "x.k.s", "keyed": "dictionary"}, "as": "text:"}}}, "when": [{"assert": {"with": {"t": {"the": "x.r/to", "as": "entity:"}}}, "where": {"this": {"?": {"name": "this"}}, "t": {"?": {"name": "o"}}}}, {"assert": {"with": {"v": {"the": {"domain": "x.k.s", "keyed": "dictionary"}, "as": "text:"}}}, "where": {"this": {"?": {"name": "o"}}, "v": "open", "v/key": {"?": {"name": "v/key"}}}}, {"assert": "==", "where": {"this": {"?": {"name": "v/key"}}, "is": "a"}}, {"assert": "==", "where": {"this": {"?": {"name": "v"}}, "is": "shut"}}]}
+upgrade
+(select (?p :k/s {?k ?v}))
+(select (?x :r/aside* ?y))
+---
+(concept :k/s :the x.k.s :as {text text}) (concept :r/to :the x.r/to :as entity) (concept :r/aside :the dialog.rule/quarantined :as any)
+(assert (p:1 :k/s {"a" "open"})) (assert (p:1 :k/s {"b" "open"})) (assert (p:2 :r/to p:1)) (assert (p:3 :r/to p:2))
+(select (p:0 :k/s {"case" "parent, passes on"}))
+json {"deduce": {"with": {"v": {"the": {"domain": "x.k.s", "keyed": "dictionary"}, "as": "text:"}}}, "when": [{"assert": {"with": {"t": {"the": "x.r/to", "as": "entity:"}}}, "where": {"this": {"?": {"name": "this"}}, "t": {"?": {"name": "o"}}}}, {"assert": {"with": {"v": {"the": {"domain": "x.k.s", "keyed": "dictionary"}, "as": "text:"}}}, "where": {"this": {"?": {"name": "o"}}, "v": {"?": {"name": "v"}}, "v/key": {"?": {"name": "v/key"}}}}, {"assert": "==", "where": {"this": {"?": {"name": "v/key"}}, "is": "a"}}]}
+(select (?p :k/s {?k ?v}))
+(select (?x :r/aside* ?y))
+---
+(concept :k/s :the x.k.s :as {text text}) (concept :r/to :the x.r/to :as entity) (concept :r/aside :the dialog.rule/quarantined :as any)
+(assert (p:1 :k/s {"a" "open"})) (assert (p:1 :k/s {"b" "open"})) (assert (p:2 :r/to p:1)) (assert (p:3 :r/to p:2))
+(select (p:0 :k/s {"case" "parent, passes on"}))
+json {"deduce": {"with": {"v": {"the": {"domain": "x.k.s", "keyed": "dictionary"}, "as": "text:"}}}, "when": [{"assert": {"with": {"t": {"the": "x.r/to", "as": "entity:"}}}, "where": {"this": {"?": {"name": "this"}}, "t": {"?": {"name": "o"}}}}, {"assert": {"with": {"v": {"the": {"domain": "x.k.s", "keyed": "dictionary"}, "as": "text:"}}}, "where": {"this": {"?": {"name": "o"}}, "v": {"?": {"name": "v"}}, "v/key": {"?": {"name": "v/key"}}}}, {"assert": "==", "where": {"this": {"?": {"name": "v/key"}}, "is": "a"}}]}
+upgrade
+(select (?p :k/s {?k ?v}))
+(select (?x :r/aside* ?y))

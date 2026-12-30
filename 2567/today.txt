@@ -1,0 +1,19 @@
+(concept :k/s :the x.k.s :as {text text}) (concept :r/from :the x.r/from :as text) (concept :r/to :the x.r/to :as entity)
+(assert (p:1 :r/from "yes")) (assert (p:1 :r/to p:1)) (assert (p:1 :k/s {"a" "open"})) (assert (p:1 :k/s {"b" "open"}))
+(rule (deduce (?p :k/s {?k "shut"})) (?p :k/s {?k "open"}) (?k = "a"))
+(select (p:1 :k/s {?k ?v}))
+---
+(concept :k/s :the x.k.s :as {text text}) (concept :r/from :the x.r/from :as text) (concept :r/to :the x.r/to :as entity)
+(assert (p:1 :r/from "yes")) (assert (p:1 :k/s {"a" "open"})) (assert (p:1 :k/s {"b" "open"}))
+(rule (deduce (?p :k/s {"a" "shut"})) (?p :k/s {"a" "open"}))
+(select (p:1 :k/s {?k ?v}))
+---
+(concept :k/s :the x.k.s :as {text text}) (concept :r/from :the x.r/from :as text) (concept :r/to :the x.r/to :as entity)
+(assert (p:1 :k/s {"a" "open"})) (assert (p:1 :k/s {"b" "open"}))
+(rule (deduce (?p :k/s {?k "shut"})) (?p :k/s {?k "open"}))
+(select (p:1 :k/s {?k ?v}))
+---
+(concept :k/s :the x.k.s :as {text text}) (concept :r/from :the x.r/from :as text) (concept :r/to :the x.r/to :as entity)
+(assert (p:1 :k/s {"a" "open"})) (assert (p:1 :k/s {"b" "open"}))
+(rule (deduce (?p :k/s {?k "shut"})) (?p :k/s {"a" "open"}) (?k = "a"))
+(select (p:1 :k/s {?k ?v}))
