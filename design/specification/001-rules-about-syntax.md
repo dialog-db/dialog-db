@@ -910,7 +910,7 @@ The warning must:
 A member who means both approves them once, for every form:
 
 ```clj
-(assert (rule:A :syntax-approved-with* rule:B))
+(assert (deduce:1:A :syntax-approved-with* deduce:1:B))
 ```
 
 The fact syncs, and holds whichever of the two it names first. It is about the
@@ -1131,7 +1131,7 @@ Setup: two members each assert a rule for `acme/badge`. The rules expand
 `(acme/badge (?p :app/status ?s))` to different `deduce` forms. Pass: the form
 compiles to both, and one warning names both rules. The text of the warning is
 the same on two replicas that received the rules in opposite orders. After
-`(assert (rule:A :syntax-approved-with* rule:B))` of the two, it is not given.
+`(assert (deduce:1:A :syntax-approved-with* deduce:1:B))` of the two, it is not given.
 
 ### Rules that reach one kind through different operators are both compiled
 

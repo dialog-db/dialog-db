@@ -31,7 +31,7 @@ use std::iter;
 
 use crate::attribute::layer::{HeadLayer, layer_slot};
 use crate::attribute::query::all::{pushes_interval, read_kind};
-use crate::attribute::query::beside::{Beside, asking, setting_out};
+use crate::attribute::query::beside::{Beside, asking, at_end, setting_out};
 use crate::attribute::{LayersRead, The};
 use crate::concept::descriptor::{ConceptDescriptor, ConceptFieldDescriptor};
 use crate::corpus::{CorpusRelation, Type, Value};
@@ -174,7 +174,7 @@ fn extract_concluded(source: &Match, terms: &Parameters) -> Result<Match, Evalua
 
 /// Whether the body of `rule` looks for `value`, a decimal written with its
 /// places, where it is seeded with it as `field`: one read of facts or of a
-/// concept has the field, and nothing else in the body does, and the body
+/// concept has the field, once, and nothing else in the body does, and the body
 /// takes each number as it is or down to the same places. What it reads then
 /// reads as `value` just where what the rule concludes does.
 fn looks_for(rule: &DeductiveRule, field: &str, value: &Value) -> bool {
@@ -187,12 +187,15 @@ fn looks_for(rule: &DeductiveRule, field: &str, value: &Value) -> bool {
         let named = variables(slice::from_ref(*premise));
         named.contains(field)
     });
-    let read = matches!(
-        having.next(),
-        Some(Premise::Assert(
-            Proposition::Attribute(_) | Proposition::Concept(_)
-        ))
-    );
+    let read = match having.next() {
+        Some(Premise::Assert(Proposition::Attribute(_))) => true,
+        // A concept of which two fields are the one value reads it twice.
+        Some(Premise::Assert(Proposition::Concept(query))) => {
+            let named = |term: &Term<Any>| term.name() == Some(field);
+            query.terms.iter().filter(|(_, term)| named(term)).count() == 1
+        }
+        _ => false,
+    };
     read && having.next().is_none()
         && (analysis.type_of(field)).is_none_or(|kind| matching::keeps_places(kind, value))
 }
@@ -1163,11 +1166,14 @@ impl ConceptQuery {
             // of stored claims, the commonest) is alone: nothing is
             // derived inside it, and a read its rows make that some rule
             // derives roots a descent of its own, so it starts none.
-            let alone = !descent.rooted()
-                && rules.installed().is_empty()
-                && rules.recursion().is_none()
-                && rules.reducing().next().is_none()
-                && rules.exact().is_none();
+            let derived = rules.derive();
+            let alone = !descent.rooted() && !derived;
+            // Where nothing derives what is read and the first row is the
+            // only one, the read that set out is the same one.
+            let (same, selection) = match under_way.is_some() && !derived {
+                true => Box::pin(at_end(selection)).await,
+                false => (false, selection),
+            };
             let (identity, descent, input): (_, _, Pin<Box<dyn Selection + 'a>>) = if alone {
                 (
                     None,
@@ -1195,7 +1201,12 @@ impl ConceptQuery {
                 None => Rows::Alone(rows),
                 Some(identity) => Rows::Nested(Nested::within(descent, identity, rows).admitted()),
             };
-            let mut unsorted = Beside::new(unsorted, under_way);
+            // The same read gets to a row first, and what both read is asked
+            // for once. Many rows may be read at once, from other blocks.
+            let mut unsorted = match same {
+                true => Beside::after(unsorted, under_way),
+                false => Beside::new(unsorted, under_way),
+            };
             if sort {
                 let mut rows: Vec<(Vec<u8>, Match)> = Vec::new();
                 let key = |row: &Match| {
@@ -1676,11 +1687,7 @@ impl ConceptQuery {
         let rules = Provider::<SelectRules>::execute(env, read.predicate.clone())
             .await
             .ok()?;
-        let derived = !rules.installed().is_empty()
-            || rules.recursion().is_some()
-            || rules.reducing().next().is_some()
-            || rules.exact().is_some();
-        if derived {
+        if rules.derive() {
             return None;
         }
         let seeds = read.seeds(false);

@@ -601,10 +601,7 @@ fn it_stores_every_spelling_of_a_rule_as_one() -> Result<()> {
                     }
                 }
             }
-            // What a variable tied to a number concludes is that number read as
-            // the variable is, and the number written in its place is itself.
-            let several = *case == "a number concluded" && form == "deduce, core";
-            if (entities.len() == 1) == several {
+            if entities.len() != 1 {
                 wrong.push(format!("{case}, {form}: {} entities", entities.len()));
             }
         }

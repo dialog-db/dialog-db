@@ -1458,12 +1458,13 @@ async fn rules_that_cannot_be_evaluated_together_are_refused_where_they_are_read
 
 /// Rules that give one relation values of two types are used together: each
 /// answers. On a circle of rules a relation has one type, so there they are
-/// refused where they are read, by the places of the ones that differ.
+/// refused where they are read, by the places of the ones that differ. A number
+/// under `any` is of no type there, so beside a text it is read (#1045).
 #[dialog_common::test]
 fn two_rules_that_type_one_relation_apart_are_refused_only_on_a_circle() -> Result<()> {
     let text = "(concept :app/a :the demo.app/a :as any)
 (concept :app/b :the demo.app/b :as any)
-(rule (deduce (?f :app/a* 1)) (?f :syntax-form `(app/overdue ?t)))
+(rule (deduce (?f :app/a* true)) (?f :syntax-form `(app/overdue ?t)))
 (rule (deduce (?f :app/a* \"one\")) (?f :syntax-form `(app/overdue ?t)))
 (rule (deduce (?f :syntax-warning* \"text\")) (?f :app/a* \"one\"))";
     let circle = format!(
@@ -1479,6 +1480,7 @@ fn two_rules_that_type_one_relation_apart_are_refused_only_on_a_circle() -> Resu
             "{eval:?}: {:?}",
             read.as_ref().map(|_| "read").map_err(ToString::to_string)
         );
+        Rules::read_by(&circle.replace("true", "1"), eval).with_context(|| format!("{eval:?}"))?;
     }
     Ok(())
 }

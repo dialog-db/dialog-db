@@ -32,6 +32,8 @@ mod answers;
 mod answers_kept;
 #[path = "any_as_stored.rs"]
 mod any_as_stored;
+#[path = "any_number_heads.rs"]
+mod any_number_heads;
 #[path = "apply.rs"]
 mod apply;
 #[path = "asked_of_a_cycle.rs"]

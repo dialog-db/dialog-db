@@ -403,6 +403,14 @@ impl ConceptRules {
         self
     }
 
+    /// Whether a rule derives what the concept reads.
+    pub(crate) fn derive(&self) -> bool {
+        !self.installed().is_empty()
+            || self.recursion().is_some()
+            || self.reducing().next().is_some()
+            || self.exact().is_some()
+    }
+
     /// Drop what was made of the installed rules, which changed: the
     /// plans and the index by guard. Each is replaced, not emptied, so a clone
     /// holding the rules as they were keeps what was made of those.
