@@ -2219,6 +2219,12 @@ impl Rules {
         kind: Conclusion,
         concluded: &Value,
     ) -> Result<Said, Error> {
+        if kind == Conclusion::Expansion {
+            return self
+                .made(form, held, concluded)
+                .and_then(super::template::converted)
+                .map(Said::Form);
+        }
         if !matches!(kind, Conclusion::Error | Conclusion::Warning) {
             return self.made(form, held, concluded).map(Said::Form);
         }

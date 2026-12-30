@@ -153,6 +153,7 @@ pub mod lower;
 mod mark;
 mod origin;
 mod stored;
+mod template;
 
 /// How the rules about syntax of a text are evaluated.
 ///

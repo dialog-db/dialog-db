@@ -3269,3 +3269,61 @@ async fn a_tag_uses_the_synced_rule_and_loses_it_on_uninstall() -> Result<()> {
     );
     Ok(())
 }
+
+#[dialog_common::test]
+async fn a_pattern_parses_and_formats_after_replication() -> Result<()> {
+    let origin = Origin::new().await?;
+    let mut author = Analyzer::new()?;
+    let definitions = r#"
+(pattern notes/edit #route "/notes/"(entity ?note)"/edit")
+(pattern version/semver #text (natural ?major)"."(natural ?minor)"."(natural ?patch))
+(pattern package/release #text (text ?name)"@"(version/semver ?version))
+(pattern package/path #route "/packages/"(package/release ?release))
+"#;
+    let checked = check(&author, &origin.branch, definitions, &origin.writer).await?;
+    assert!(
+        checked.diagnostics().is_empty(),
+        "{:?}",
+        checked.diagnostics()
+    );
+    apply(&mut author, &origin.branch, &checked, &origin.writer).await?;
+    let (env, branch) = origin.replica().await?;
+    let mut user = Analyzer::new()?;
+    let claim = "(concept :app/example :the demo.app/example :as any)";
+    let uses = r#"
+(assert (example:path :app/example #notes/edit {:note note:123}))
+(assert (example:note :app/example #notes/edit "/notes/note:123/edit"))
+(assert (example:version :app/example #version/semver "1.23.4"))
+(assert (example:text :app/example #version/semver {:major 1 :minor 23 :patch 4}))
+(assert (example:package :app/example #package/path "/packages/dialog@1.23.4"))
+(assert (example:link :app/example #package/path {:release {:name "dialog" :version {:major 1 :minor 23 :patch 4}}}))
+"#;
+    let text = format!("{claim} {uses}");
+    let checked = check(&user, &branch, &text, &env).await?;
+    assert!(
+        checked.diagnostics().is_empty(),
+        "{:?}",
+        checked.diagnostics()
+    );
+    apply(&mut user, &branch, &checked, &env).await?;
+    let rows = held(&branch, "demo.app/example", &env).await?;
+    assert_eq!(rows.len(), 6, "{rows:?}");
+    for expected in [
+        r#"example:path String("/notes/note:123/edit")"#,
+        r#"example:text String("1.23.4")"#,
+        r#"example:link String("/packages/dialog@1.23.4")"#,
+    ] {
+        assert!(rows.iter().any(|row| row == expected), "{rows:?}");
+    }
+    for bad in [
+        r#"#notes/edit {:node note:123}"#,
+        r#"#notes/edit {:note 42}"#,
+        r#"#version/semver "1.two.4""#,
+        r#"#version/semver {:major 1 :minor 23}"#,
+    ] {
+        let text = format!("(assert (example:wrong :app/example {bad}))");
+        let checked = check(&user, &branch, &text, &env).await?;
+        assert!(checked.refusals().next().is_some(), "{bad}");
+    }
+    Ok(())
+}

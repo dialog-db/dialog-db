@@ -80,6 +80,7 @@ pub async fn check_written<E: Reader>(
     env: &E,
 ) -> Result<Checked, Error> {
     let mut parsed = parse_document(text);
+    super::template::declarations(&mut parsed);
     let taken = crate::rule::take(&mut parsed);
     let Some(mut checked) = check_beside(analyzer, parsed, env).await? else {
         return Ok(compiler::check(analyzer, text));
@@ -320,6 +321,7 @@ async fn check_drawn<E: Reader>(
     env: &E,
     by: By,
 ) -> Result<Checked, Error> {
+    super::template::declarations(&mut parsed);
     let taken = crate::rule::take(&mut parsed);
     // The refusals of a rule of several conclusions, which is refused with any
     // of them, and its forms: they are read again as if it was not written.
