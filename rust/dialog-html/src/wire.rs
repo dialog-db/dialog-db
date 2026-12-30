@@ -69,8 +69,15 @@
 //! calls `preventDefault` and `stopPropagation` where the binding says.
 //! A binding's id is of the stream it was given in, and the next stream
 //! gives the same ids to others: an event is sent as one of the stream it
-//! was fired under, however long it waited, and a host refuses it once
-//! that stream is gone.
+//! was fired under, however long it waited, and never by its id to
+//! another. It also sends back the binding's `command`, a digest of what it
+//! posts. A host that is told an event of a stream before its own, as one
+//! that started after a browser stopped the last, takes it where a binding
+//! of its own posts exactly that
+//! ([`HtmlMount::posting`](crate::HtmlMount::posting)), and refuses it
+//! otherwise. An event that was sent once is never sent again, answered or
+//! not: it may have been done. While it waits, its control keeps what it
+//! holds, over a new stream too.
 //! A `Set` gives an element's bindings again: take the listeners it had
 //! off first. A binding's id stays the same while its element is drawn,
 //! and ends with it. The page is given no command, no field name and no
@@ -121,7 +128,7 @@ pub const VERSION: u32 = 5;
 /// serve as a module: `mount(root, fire)` gives an applier whose
 /// `apply(ops)` applies a stream of ops, as serde writes them in JSON,
 /// to `root`, and which calls `fire` with each [`Fired`](crate::Fired),
-/// `{binding, data}`, a bound event sends back. It keeps the contract
+/// `{binding, data, command}`, a bound event sends back. It keeps the contract
 /// above and nothing else: it knows no view, command or row value, and
 /// evaluates nothing it is given.
 ///
