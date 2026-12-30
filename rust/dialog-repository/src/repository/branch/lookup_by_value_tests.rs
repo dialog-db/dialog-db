@@ -98,7 +98,8 @@ fn every(the: &str, kind: Option<&str>) -> Result<ConceptQuery> {
 }
 
 fn thing(at: usize) -> Entity {
-    format!("f:{at}").parse().expect("an entity")
+    let scheme = ZZSCHEME.with(|held| held.borrow().clone());
+    format!("{scheme}:{at}").parse().expect("an entity")
 }
 
 fn installed(rules: impl IntoIterator<Item = Json>) -> Result<Changes> {
@@ -405,6 +406,179 @@ async fn it_fetches_what_its_premises_hold_and_no_more() -> Result<()> {
                 let trips = trips(kinds, stored, asking, order).await?;
                 let place = format!("rules {kinds}, stored {stored}, asking {asking}, {order:?}");
                 assert_eq!(trips, expected, "{place}");
+            }
+        }
+    }
+    Ok(())
+}
+
+thread_local! { static ZZSCHEME: std::cell::RefCell<String> = std::cell::RefCell::new("f".into()); }
+
+/// The round trips of `f/hit` on a replica that holds none of its facts, with
+/// `asking` lookups, in the order `order` answers blocks in.
+async fn zz_count(
+    held: usize,
+    kinds: usize,
+    stored: bool,
+    asking: usize,
+    order: Order,
+) -> Result<usize> {
+    let (env, branch) = replica_of(&Seed::new(REPLICA), async |upstream, operator| {
+        let mut changes = installed(given(kinds).into_iter().chain([hit()]))?;
+        for at in 0..held {
+            let value = || Value::Entity(thing(10_000 + at));
+            let mut facts = vec![("f/raw", at), ("f/other", held + at)];
+            if stored {
+                facts.push(("f/big", 2 * held + at));
+            }
+            if at < asking {
+                facts.push(("f/ask", 3 * held + at));
+            }
+            for (the, of) in facts {
+                changes.associate(the.parse()?, thing(of), value(), Cardinality::Many);
+            }
+        }
+        arrive(upstream, operator, changes).await?;
+        Ok(())
+    })
+    .await?;
+    if std::env::var("ZB").is_ok() {
+        let queue =
+            dialog_capability::Provider::<dialog_corpus::Speculation>::execute(&env, ()).await;
+        queue.set_budget(dialog_corpus::FetchBudget::default());
+    }
+    let source = branch.query();
+    let read = source.select(every("f/hit", ENTITY)?).perform(&env);
+    let (rows, rounds) = env.rounds(order, read.try_collect::<Vec<_>>()).await;
+    let each = 1 + usize::from(kinds == 1) + usize::from(stored);
+    assert_eq!(rows?.len(), asking * each);
+    println!(
+        "ZZP|{}|{held}|{kinds}|{stored}|{asking}|{rounds:?}|{}",
+        ZZSCHEME.with(|it| it.borrow().clone()),
+        env.fetched_blocks().0
+    );
+    Ok(rounds.len())
+}
+
+#[dialog_common::test]
+async fn zz_layout() -> Result<()> {
+    for (kinds, stored, asking) in [
+        (0, false, 1),
+        (0, true, 1),
+        (0, false, 400),
+        (0, true, 400),
+        (1, false, 1),
+        (1, true, 400),
+        (2, false, 1),
+    ] {
+        let mut all = 0;
+        let order = match std::env::var("ZO").as_deref() {
+            Ok("1") => Order::Alone,
+            _ => Order::Together,
+        };
+        for scheme in ["b", "f", "m", "s", "z"] {
+            ZZSCHEME.with(|held| *held.borrow_mut() = scheme.to_string());
+            let mut counts = std::collections::BTreeMap::new();
+            let mut total = 0;
+            for salt in 0..24 {
+                let trips = zz_count(1400 + 37 * salt, kinds, stored, asking, order).await?;
+                *counts.entry(trips).or_insert(0) += 1;
+                total += trips;
+            }
+            all += total;
+            println!(
+                "ZZL rules {kinds} stored {stored} asking {asking} {scheme} {counts:?} total {total}"
+            );
+        }
+        println!("ZZL rules {kinds} stored {stored} asking {asking} ALL {all}");
+    }
+    Ok(())
+}
+
+/// Two concepts joined at the top: `f/link` of x is y, then `f/b2` of y.
+#[dialog_common::test]
+async fn zz_joined() -> Result<()> {
+    use dialog_query::query::PremiseQuery;
+    use dialog_query::{ConceptQuery, Premise, Proposition};
+    let read = |the: &str, this: &str, is: &str| -> Result<Premise> {
+        let ConceptQuery { predicate, .. } = every(the, ENTITY)?;
+        let mut terms = Parameters::new();
+        terms.insert("this".into(), Term::var(this));
+        terms.insert("v".into(), Term::var(is));
+        Ok(Premise::Assert(Proposition::Concept(ConceptQuery {
+            predicate,
+            terms,
+        })))
+    };
+    for held in [3000usize] {
+        for few in [false] {
+            for ahead in [false] {
+                for order in [
+                    Some(Order::Alone),
+                    Some(Order::LastFirstAlone),
+                    Some(Order::Alone),
+                    None,
+                    None,
+                    None,
+                ] {
+                    let (env, branch) =
+                        replica_of(&Seed::new(REPLICA), async |upstream, operator| {
+                            let mut changes = installed(given(0))?;
+                            for at in 0..held {
+                                if !few || at < 40 {
+                                    changes.associate(
+                                        "f/link".parse()?,
+                                        thing(at),
+                                        Value::Entity(thing(50_000 + at)),
+                                        Cardinality::Many,
+                                    );
+                                }
+                                changes.associate(
+                                    "f/b2".parse()?,
+                                    thing(50_000 + at),
+                                    Value::Entity(thing(90_000 + at)),
+                                    Cardinality::Many,
+                                );
+                            }
+                            arrive(upstream, operator, changes).await?;
+                            Ok(())
+                        })
+                        .await?;
+                    if ahead {
+                        let queue =
+                            dialog_capability::Provider::<dialog_corpus::Speculation>::execute(
+                                &env,
+                                (),
+                            )
+                            .await;
+                        queue.set_budget(dialog_corpus::FetchBudget::default());
+                    }
+                    let source = branch.query();
+                    let query = PremiseQuery::new(
+                        vec![read("f/link", "x", "y")?, read("f/b2", "y", "z")?],
+                        ["x", "y", "z"],
+                    )?;
+                    crate::helpers::ZZASKED.store(0, std::sync::atomic::Ordering::SeqCst);
+                    let began = std::time::Instant::now();
+                    let read = source.select(query).perform(&env).try_vec();
+                    let (rows, rounds) = match order {
+                        Some(order) => env.rounds(order, read).await,
+                        None => {
+                            crate::helpers::ZZFAR.store(true, std::sync::atomic::Ordering::SeqCst);
+                            let rows = read.await;
+                            crate::helpers::ZZFAR.store(false, std::sync::atomic::Ordering::SeqCst);
+                            (rows, Vec::new())
+                        }
+                    };
+                    let rows = rows?.len();
+                    println!(
+                        "ZZJ|{held}|{few}|{ahead}|{order:?}|rows {rows}|trips {}|blocks {}|asked {}|{:.3}s",
+                        rounds.len(),
+                        env.fetched_blocks().0,
+                        crate::helpers::ZZASKED.load(std::sync::atomic::Ordering::SeqCst),
+                        began.elapsed().as_secs_f32()
+                    );
+                }
             }
         }
     }

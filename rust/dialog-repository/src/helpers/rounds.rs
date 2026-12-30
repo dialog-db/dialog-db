@@ -194,6 +194,10 @@ impl Gate {
         round: Option<&[Held]>,
         waiting: bool,
     ) -> Option<W::Output> {
+        let zz_at = std::time::Instant::now();
+        let zz_begun = self.0.lock().running;
+        let (mut zz_looks, mut zz_polls, mut zz_woken, mut zz_moved, mut zz_in) =
+            (0u32, 0u32, 0u32, 0u32, std::time::Duration::ZERO);
         let mut still = 0;
         let mut enough = STILL;
         let mut last = self.0.lock().moves;
@@ -204,7 +208,11 @@ impl Gate {
                     asked: asked.clone(),
                     program: cx.waker().clone(),
                 }));
-                match Pin::new(&mut *work).poll(&mut Context::from_waker(&waker)) {
+                let zz_poll = std::time::Instant::now();
+                let zz_out = Pin::new(&mut *work).poll(&mut Context::from_waker(&waker));
+                zz_in += zz_poll.elapsed();
+                zz_polls += 1;
+                match zz_out {
                     Poll::Ready(done) => Poll::Ready(Some(done)),
                     Poll::Pending if round.is_some_and(|all| all.iter().all(Held::settled)) => {
                         Poll::Ready(None)
@@ -213,6 +221,15 @@ impl Gate {
                 }
             });
             if let Either::Left((done, _)) = select(program, pin!(sleep(LOOK))).await {
+                if zz_at.elapsed().as_millis() > 500 {
+                    println!(
+                        "ZZSLOW done {} {:.1}s looks {zz_looks} polls {zz_polls} polling {:.1}s woken {zz_woken} moved {zz_moved} enough {enough} round {:?} waiting {waiting}",
+                        done.is_some(),
+                        zz_at.elapsed().as_secs_f32(),
+                        zz_in.as_secs_f32(),
+                        round.map(|r| r.len())
+                    );
+                }
                 return done;
             }
             let state = self.0.lock();
@@ -228,13 +245,35 @@ impl Gate {
                 _ if made => STILL_MADE,
                 _ => STILL_RUNNING,
             };
-            let goes_on = asked.swap(false, Ordering::SeqCst) || state.moves != last;
+            let zz_a = asked.swap(false, Ordering::SeqCst);
+            zz_looks += 1;
+            zz_woken += u32::from(zz_a);
+            zz_moved += u32::from(state.moves != last);
+            let goes_on = zz_a || state.moves != last;
             let waits = waiting || round.is_some() || !state.held.is_empty();
             match !goes_on && (state.running == 0 || waits) {
                 true => still += 1,
                 false => still = 0,
             }
             last = state.moves;
+        }
+        println!(
+            "ZZSETTLE looks {zz_looks} enough {enough} running {zz_begun}>{} {}us {:?}",
+            self.0.lock().running,
+            zz_at.elapsed().as_micros(),
+            super::ZZNAMES
+                .lock()
+                .iter()
+                .filter(|(_, n)| **n != 0)
+                .collect::<Vec<_>>()
+        );
+        if zz_at.elapsed().as_millis() > 500 {
+            println!(
+                "ZZSLOW still {:.1}s looks {zz_looks} polls {zz_polls} polling {:.1}s woken {zz_woken} moved {zz_moved} enough {enough} round {:?} waiting {waiting}",
+                zz_at.elapsed().as_secs_f32(),
+                zz_in.as_secs_f32(),
+                round.map(|r| r.len())
+            );
         }
         None
     }
@@ -258,6 +297,7 @@ impl Gate {
             let mut held = {
                 let mut state = self.0.lock();
                 let mut held = take(&mut state.held);
+                let zz_all = held.len();
                 held.retain(|read| !read.give.is_closed());
                 assert!(
                     !held.is_empty(),
@@ -266,6 +306,13 @@ impl Gate {
                 );
                 let blocks: HashSet<_> = held.iter().map(|read| read.block.clone()).collect();
                 state.rounds.push(blocks.len());
+                println!(
+                    "ZZROUND {} blocks {} readers {} left {}",
+                    state.rounds.len(),
+                    blocks.len(),
+                    held.len(),
+                    zz_all - held.len()
+                );
                 state.answered.extend(blocks);
                 held
             };

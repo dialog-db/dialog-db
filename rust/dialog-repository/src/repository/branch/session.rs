@@ -2224,6 +2224,10 @@ pub(crate) async fn select_from_source<'a>(
     env: &'a Erased<'a>,
     input: Selector<Constrained>,
 ) -> Result<FactStream<'a>, DialogCorpusError> {
+    #[cfg(test)]
+    if std::env::var("ZZBLOCK").is_ok() {
+        println!("ZZB ask facts {input:?}");
+    }
     let select = crate::Select::from_view(source.as_view(), input);
     // Concurrent reads of one digest share fetch-and-hydrate through
     // the env's own `Load` (see `crate::load_or_hydrate`), with every
@@ -3388,6 +3392,10 @@ impl<'a> QueryEnv<'a> {
         // entity's slice.
         let manifest = &self.format().await?.manifest;
         self.read_rules(&selector, manifest);
+        #[cfg(test)]
+        if std::env::var("ZZBLOCK").is_ok() {
+            println!("ZZB ask rules {selector:?}");
+        }
         // Rule bodies are hydrated from the full fact, so this read
         // genuinely needs owned rows; it is head-cached, not per-query hot.
         let rows = self.rule_rows(source, selector).await?;

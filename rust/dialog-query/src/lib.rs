@@ -281,3 +281,6 @@ pub use dialog_capability::Provider;
 pub use dialog_common::ConditionalSync;
 pub use dialog_effects::archive;
 pub use dialog_macros::{Attribute, Concept, Formula};
+
+#[doc(hidden)]
+pub static REVIEW_OFF: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);

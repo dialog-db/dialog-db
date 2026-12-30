@@ -765,6 +765,7 @@ impl<P> Counting<P> {
             &self.reads
         } else {
             let _running = self.gate.begin(None).await;
+            let _zz = ZzNamed::new(name);
             return self.inner.execute(input).await;
         };
 
@@ -789,7 +790,15 @@ impl<P> Counting<P> {
         // a same-tick read could complete before its sibling is polled,
         // and genuinely concurrent work would measure as serial.
         yield_once().await;
+        let zz_far = fetched.is_some() && ZZFAR.load(Ordering::SeqCst);
+        if fetched.is_some() {
+            ZZASKED.fetch_add(1, Ordering::SeqCst);
+        }
         let running = self.gate.begin(fetched).await;
+        let zz_named = ZzNamed::new(name);
+        if zz_far {
+            sleep(Duration::from_millis(20)).await;
+        }
         if let Some(asked) = &self.late
             && asked.fetch_add(1, Ordering::Relaxed) % 2 == 0
         {
@@ -800,11 +809,18 @@ impl<P> Counting<P> {
             && let Some(Ok(Some(block))) =
                 (&output as &dyn Any).downcast_ref::<<crate::Hydrate as Command>::Output>()
         {
+            if std::env::var("ZZBLOCK").is_ok() {
+                zz_show(
+                    self.gate.rounds_so_far(),
+                    &dialog_common::Buffer::from(block.to_vec()),
+                );
+            }
             let mut fetched = self.fetched.lock();
             if !fetched.iter().any(|held| held == block) {
                 fetched.push(block.clone());
             }
         }
+        drop(zz_named);
         running.answered().await;
         let mut open = gauge.lock();
         open.current -= 1;
@@ -1669,5 +1685,79 @@ mod prune_tests {
             .await?;
         assert_eq!(feature.revision(), cold.revision());
         Ok(())
+    }
+}
+
+fn zz_key(key: &[u8]) -> String {
+    let words: String = key
+        .iter()
+        .skip(1)
+        .map(|b| {
+            if b.is_ascii_graphic() {
+                *b as char
+            } else {
+                ' '
+            }
+        })
+        .collect();
+    let words: Vec<&str> = words.split(' ').filter(|w| w.len() > 1).collect();
+    let words: String = words.join(" ").chars().take(46).collect();
+    format!(
+        "{}/{}",
+        key.first().map_or("-".into(), |it| ["E", "A", "V", "H"]
+            .get(*it as usize)
+            .map_or(it.to_string(), |s| s.to_string())),
+        words
+    )
+}
+
+fn zz_show(round: usize, block: &dialog_common::Buffer) {
+    use dialog_search_tree::NodeBody;
+    let Ok(node) = dialog_corpus::tree::CorpusNode::try_from(block.clone()) else {
+        println!("ZZB round {round} value");
+        return;
+    };
+    let id = node.hash().to_string();
+    let id = &id[id.len() - 6..];
+    match node.body() {
+        NodeBody::Index(index) => {
+            println!(
+                "ZZB round {round} {id} INDEX pending {}",
+                index.novelty_len()
+            );
+            for link in index.links().unwrap() {
+                let it = link.node.to_string();
+                println!(
+                    "ZZB       {} from {}",
+                    &it[it.len() - 6..],
+                    zz_key(link.separator.as_ref())
+                );
+            }
+        }
+        NodeBody::Segment(leaf) => println!(
+            "ZZB round {round} {id} leaf {} .. {}",
+            zz_key(&leaf.first_key::<dialog_corpus::Key>().unwrap()),
+            zz_key(&leaf.last_key::<dialog_corpus::Key>().unwrap())
+        ),
+    }
+}
+
+pub(crate) static ZZFAR: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Remote reads of a block begun, one block asked for twice counted twice.
+pub(crate) static ZZASKED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+pub(crate) static ZZNAMES: Mutex<std::collections::BTreeMap<&'static str, i64>> =
+    parking_lot::const_mutex(std::collections::BTreeMap::new());
+struct ZzNamed(&'static str);
+impl ZzNamed {
+    fn new(name: &'static str) -> Self {
+        *ZZNAMES.lock().entry(name).or_insert(0) += 1;
+        Self(name)
+    }
+}
+impl Drop for ZzNamed {
+    fn drop(&mut self) {
+        *ZZNAMES.lock().entry(self.0).or_insert(0) -= 1;
     }
 }
