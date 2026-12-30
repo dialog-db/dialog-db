@@ -26,3 +26,5 @@ run('a moves and pushes; b stays on 0.5.1, saves, then moves too',[(O,start+shut
  (O,['pull b']+see('b')+[f'cut b {C} id:y @T']+see('b')+['push b']+shut),
  (dev,['pull b','level b','migrate b','level b']+see('b')+['pull b','push b','pull a']+see('a','b')+[f'cut b {C} id:y @B']+noise('b',12,'z')+['push b','pull a']+see('a','b')),
  (O,['pull a']+see('a')+shut)])
+run('both had commits: 0.6 pulls on b and merges, and 0.5.1 opens b, then a',
+ [(O,start+shut),(dev,['level b','pull b','level b']),(O,see('b')),(O,see('a'))])
