@@ -2355,7 +2355,7 @@ mod tests {
     use parking_lot::Mutex;
     use std::collections::HashSet;
 
-    use super::{FlushPolicy, FlushTrigger, HitchhikerTree, RANGE_NODES};
+    use super::{FlushPolicy, FlushTrigger, HitchhikerTree, RANGE_NODES, Settle};
     use crate::helpers::{
         DistributionSimulator, SpecKey, TestStorage as SpecStorage, encode_key, test_storage,
     };

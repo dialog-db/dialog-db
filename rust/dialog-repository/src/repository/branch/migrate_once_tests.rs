@@ -84,7 +84,7 @@ impl Store {
     }
 
     /// The body each rule `branch` stores is stored as.
-    async fn bodies(&self, branch: &Branch) -> Result<BTreeMap<Entity, Vec<u8>>> {
+    pub(super) async fn bodies(&self, branch: &Branch) -> Result<BTreeMap<Entity, Vec<u8>>> {
         let bodies = Selector::new().the(source_attr());
         let bodies = branch.claims().select(bodies).perform(&self.session);
         let bodies: Vec<FactView> = bodies.await?.try_collect().await?;
@@ -96,6 +96,20 @@ impl Store {
             }
         }
         Ok(held)
+    }
+
+    /// Why `branch` does not read each rule it lists as one it does not.
+    pub(super) async fn invalid(&self, branch: &Branch) -> Result<Vec<(Entity, String)>> {
+        let why = json!({ "the": "dialog.rule/invalid", "as": "text:" });
+        let predicate = serde_json::from_value(json!({ "with": { "why": why } }))?;
+        let mut terms = Parameters::new();
+        terms.insert("this".into(), Term::<Any>::var("this"));
+        terms.insert("why".into(), Term::var("why"));
+        let rows = branch.select(ConceptQuery { predicate, terms });
+        let rows = rows.perform(&self.session).try_vec().await?;
+        rows.iter()
+            .map(|row| Ok((row.get::<Entity>("this")?, row.get::<String>("why")?)))
+            .collect()
     }
 
     /// What a read of the reference as one value gives.

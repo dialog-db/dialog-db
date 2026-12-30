@@ -268,6 +268,46 @@ async fn it_migrates_a_registry_the_rules_of_the_release_before_ran_on() -> Resu
     Ok(())
 }
 
+/// A rule that an application on 0.5.0 stored in the registry, on a device
+/// that got it with a sync and never ran one there. Nothing refuses a write
+/// there, as the head does not tell who wrote it. The rule is listed as one
+/// this release does not read, with what cures it, and that does.
+///
+/// Native only, as the replica the rule is from is.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_lists_a_rule_the_release_before_stored_in_a_registry() -> Result<()> {
+    let store = Store::open(DEVICES).await?;
+    let (main, env) = (store.branch("main").await?, &store.session);
+    let stored = store.bodies(&main).await?;
+    let (rule, body) = stored.into_iter().next().context("a rule")?;
+    let mut changes = Changes::new();
+    changes.associate(
+        "dialog.rule/source".parse()?,
+        rule.clone(),
+        Value::Bytes(body),
+        Cardinality::Many,
+    );
+    apply(&registry(&main, env).await?, changes, env).await?;
+    assert_eq!(level(&main, env).await?, 0);
+
+    let held = registry(&main, env).await?;
+    assert!(!held.needs_migration(env).await?);
+    let listed = store.invalid(&held).await?;
+    let [(of, why)] = &listed[..] else {
+        anyhow::bail!("{listed:?}");
+    };
+    assert_eq!(*of, rule);
+    let cure = why.contains("`migrate`");
+    assert!(why.starts_with("older: ") && cure, "{why}");
+
+    held.migrate().perform(env).await?;
+    let held = registry(&main, env).await?;
+    assert_eq!(store.invalid(&held).await?, []);
+    assert_eq!(store.bodies(&held).await?.len(), 1, "and is kept");
+    Ok(())
+}
+
 /// A registry laid out as releases before 0.5 did is written on in the layout
 /// of this one, which 0.5 writes too: it stays at level 0.
 #[dialog_common::test]
