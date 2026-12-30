@@ -360,7 +360,16 @@ where
     Env: Provider<Hydrate> + Holds + ConditionalSync + ?Sized,
 {
     let registry = Routes::of(env);
-    let routes = registry.to(catalog.subject());
+    let mut routes = registry.to(catalog.subject());
+    // A value that was set aside is asked for by a pull (see `unheld`), and
+    // not by each read of it: a read asks only what the pull did not.
+    let lacking = match lane {
+        HydrationLane::Blob => registry.lacking(catalog.subject(), &hash),
+        HydrationLane::Block => None,
+    };
+    if let Some(lacking) = &lacking {
+        routes.retain(|route| !lacking.contains(route));
+    }
     let mut unavailable = None;
     let mut unanswered = None;
     let mut failure = None;
@@ -425,7 +434,10 @@ where
              {reason}"
         )));
     }
-    Ok(None)
+    match lacking {
+        Some(_) => Err(ArchiveError::Unheld(hash)),
+        None => Ok(None),
+    }
 }
 
 /// Fetch one block from the tracked remote and write it back into the
@@ -538,7 +550,9 @@ where
         return Ok(Some(Arc::new(blob.into_vec())));
     }
 
-    let bytes = match remote_blob(env, &address, &subject, &digest).await? {
+    let bytes = remote_blob(env, &address, &subject, &digest).await?;
+    // One that serves other bytes than the address names does not hold it.
+    let bytes = match bytes.filter(|bytes| digest.matches(bytes)) {
         Some(bytes) => bytes,
         None => {
             match subject
@@ -549,6 +563,7 @@ where
                 .fork(&address)
                 .perform(env)
                 .await?
+                .filter(|bytes| digest.matches(bytes))
             {
                 Some(bytes) => bytes,
                 None => return Ok(None),

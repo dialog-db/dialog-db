@@ -6965,6 +6965,59 @@ finish reading.
 - Nothing is rewritten. What an older replica holds reads as before, and it
   reads what this release writes, at the cost it had.
 
+### A value that no remote holds costs itself and not the pull
+
+[#2205](https://github.com/dialog-db/dialog-db/pull/2205), for [#2021](https://github.com/dialog-db/dialog-db/issues/2021).
+
+A peer can publish a head with a fact whose value, or whose blob, is at no
+remote. A pull that brings content local (`Download::Operational`,
+`Download::Everything`, `Download::Ranges`) then failed for good, and with it
+all else the head brings. It now adopts the head and sets that value aside,
+once every remote of the branch was asked for it and said that it does not hold
+it.
+
+What this changes for you:
+
+- `Branch::held_nowhere()` lists what the head names and no remote holds: each
+  `HeldNowhere` says the address, whether it is a value or a blob, and the fact
+  that names it. `Pull::report` answers a `Pulled`, with the head and that
+  list. A query can ask for `dialog.fact/held-nowhere`.
+- A read passes over a fact on the list, as over one whose value does not
+  decode. **In a cell of one value an older value then answers**, though the
+  head holds a newer one. A value that is not on the list stays an error.
+- Each pull asks the remotes it pulls from again for what is on the list, beside
+  its first request and at no round trip more, for up to 16 values in one pull.
+  It asks no other remote for it, and waits for none. A pull with an empty list
+  is as before.
+- A remote the branch tracks later may hold such a value.
+  `HeldNowhere::unasked` names the ones not asked yet, a read asks them, and the
+  first pull from one asks it for the whole list.
+- An entry leaves the list once a remote holds the value, once this replica
+  holds it (by a commit of its own, say), or once the head no longer names it.
+- A remote that cannot be reached, or refuses, fails the pull as before: it may
+  hold the value. So does a tree node or the record of a revision that is held
+  nowhere.
+- `Download::MinimalRanges` and `Download::QueriedRanges` promise no content and
+  set nothing aside. After such a pull a read of the value fails, and so does
+  a commit where it is the body of a rule, until
+  `Branch::download(Download::Operational)` has looked for it.
+- `Branch::push` leaves out what is on the list and not here, where it failed
+  for it.
+- Where two sessions of a peer have one branch open and one closes it, the other
+  still fetches what it holds by reference. Before this change it had no remote
+  left to ask, with or without a value held nowhere.
+- `ArchiveError` and `DownloadError` have a new variant each, `Unheld` and
+  `Publish`. `PullEnv` also asks for `Provider<Fork<RemoteSite, Get>>`.
+
+Why: one fact that a peer wrote may not keep a replica from everything else.
+
+#### Compatibility and migration
+
+- What no remote holds is on a list in the cell where a branch keeps its sync
+  bases, on this replica alone. It is not synced, and nothing stored is
+  rewritten. An older release does not read the list and drops it when it
+  writes that cell; its pull of such a head fails, as it did.
+
 ### A delegation this replica cannot read costs itself and no other
 
 [#2076](https://github.com/dialog-db/dialog-db/pull/2076), for [#2061](https://github.com/dialog-db/dialog-db/issues/2061) and [#2091](https://github.com/dialog-db/dialog-db/issues/2091).
@@ -6996,6 +7049,7 @@ What this changes for you:
 
 Why: what one peer writes may not take the grants of a holder away, or the time to
 prove them.
+
 ### Breaking: what a formula makes is compared by its value, and has no operand's size
 
 [#1883](https://github.com/dialog-db/dialog-db/pull/1883), for [#1785](https://github.com/dialog-db/dialog-db/issues/1785) and [#1845](https://github.com/dialog-db/dialog-db/issues/1845).
