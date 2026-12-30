@@ -62,6 +62,28 @@ What this changes for you:
 
 Why: an attribute takes text and single values, and another view's element drew
 as a text nobody wrote.
+### A constant tied to a made value that another relation reads has one verdict in every form
+
+[#2410](https://github.com/dialog-db/dialog-db/pull/2410), for [#2163](https://github.com/dialog-db/dialog-db/issues/2163).
+
+A body that ties a constant to what an arithmetic formula makes and also reads
+that variable from another relation, `(?p :z/nat ?r) ({:of ?r :with 1}
+math-sum ?k) (?q :z/raw ?k) (?k = 128)`, was accepted by a relation-head or
+record-head rule (whose closure substitutes the constant before type checking)
+and refused by `select`, a `deduce` map, and `induce` with "reads `?k` as
+`any`, no one number type". The arithmetic check now checks a made variable
+tied to a numeric constant by `=` against that constant in every form.
+
+What this changes for you:
+
+- `select`, `deduce` map, `induce`, and relation-head / record-head rules all
+  accept such a body in every premise order and answer the same rows.
+- Without the constant tie, all five forms still refuse the body as before.
+- Rules accepted before keep their names, stored forms, and answers unchanged.
+
+Compatibility and migration: nothing stored or synced changes.
+
+Why: whether a body is accepted should not depend on which form holds it.
 
 ### In a loop of rules, a head that names a type concludes that type alone
 
