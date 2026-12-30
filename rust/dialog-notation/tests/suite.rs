@@ -150,6 +150,8 @@ mod equalities;
 mod evaluation_trips;
 #[path = "every_problem.rs"]
 mod every_problem;
+#[path = "failed_frames.rs"]
+mod failed_frames;
 #[path = "fallback_types.rs"]
 mod fallback_types;
 #[path = "fired_numbers.rs"]
