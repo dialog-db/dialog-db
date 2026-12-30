@@ -53,7 +53,7 @@ use dialog_effects::blob::Import as BlobImport;
 use dialog_effects::blob::Load as BlobLoad;
 use dialog_effects::blob::Read as BlobRead;
 use dialog_effects::memory::{Publish, Resolve};
-use dialog_query::attribute::declaration::{description_attr, revocation, revoked_attr};
+use dialog_query::attribute::declaration::{revocation, revoked_attr};
 use dialog_query::attribute::{Declaration, DeclarationError};
 use dialog_search_tree::nodes;
 use futures_util::{StreamExt as _, stream};
@@ -64,6 +64,7 @@ use crate::rules::{source_attr, transient_attr};
 use crate::{Branch, CommitError, RemoteSite, Revision, RuleCache};
 use dialog_query::rule::statement::index_attrs;
 
+use super::attributes::stored;
 use super::transaction::refuse_unwritable_value;
 
 /// What an import did.
@@ -111,17 +112,7 @@ impl FactsRead {
     /// All that goes in, for a commit that takes it as it stands.
     fn into_instructions(self) -> Vec<Instruction> {
         let mut instructions = self.facts.into_instructions();
-        let declared = self.declared.iter().flat_map(|declared| {
-            let described = declared
-                .description()
-                .map(|is| (description_attr(), is.clone()));
-            let said = declared.facts().iter().cloned().chain(described);
-            said.map(|(the, is)| Fact {
-                the,
-                of: declared.entity().clone(),
-                is,
-            })
-        });
+        let declared = self.declared.iter().flat_map(stored);
         let facts = declared.chain(self.revoked);
         instructions.extend(facts.map(|fact| Instruction::Assert(fact, Cardinality::Many)));
         instructions
@@ -384,9 +375,11 @@ impl<I: Importer + Unpin + ConditionalSend> Import<'_, I> {
     /// effect that would go on matching a fact of the file is refused there
     /// ([`CommitError::EffectHolds`]), though the space the file came from took
     /// it before it held the fact.
-    /// Each value goes in beside what the branch holds and takes the place of
-    /// none, so only on an empty branch is it sure to leave what a commit of
-    /// the text the file was made from would.
+    ///
+    /// Two things nothing here can tell, and a caller has to see to: that the
+    /// branch holds something the file speaks of, and that the file was made by
+    /// another revision of Dialog-DB. See
+    /// [`Transaction::import`](crate::Transaction::import).
     ///
     /// Fails with [`DialogCorpusError::Input`] where the importer says that
     /// what it reads cannot be trusted as a whole.

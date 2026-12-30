@@ -180,7 +180,8 @@ impl<L: Line> StackTransaction<L> {
         self
     }
 
-    /// Stage what a file holds ([`Transaction::import`]).
+    /// Stage what a file holds. See [`Transaction::import`] for what it leaves
+    /// of a branch that holds something, and what it cannot tell of a file.
     pub fn import(mut self, read: FactsRead) -> Self {
         self.transaction = self.transaction.import(read);
         self

@@ -41,7 +41,7 @@ use tokio::io::{AsyncRead, ReadBuf, Result as IoResult};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::helpers::filesystem_session_with_peer;
 use crate::helpers::test_repo;
-use crate::{Branch, CommitError, ImportedFacts, LeftOut, RuleError, Transient};
+use crate::{Branch, CommitError, ImportedFacts, LeftOut, RuleError, Transaction, Transient};
 
 use super::rule_layer_tests::rule_facts;
 use super::syntax_rule_tests::expands;
@@ -491,6 +491,162 @@ async fn it_writes_nothing_of_a_file_whose_record_is_refused() -> Result<()> {
     );
     copy.refresh(&session).await?;
     assert_eq!(copy.revision(), None);
+    Ok(())
+}
+
+/// On a branch that holds something of what the file says, a staged file leaves
+/// what the file imported by itself does: a person's revocation, description
+/// and value all stand beside the file's.
+#[dialog_common::test]
+async fn it_stages_a_file_beside_what_the_branch_holds() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    let described = |the: &str, said: &str| -> Result<AttributeDescriptor> {
+        let the = the.parse()?;
+        Ok(AttributeDescriptor::new(
+            the,
+            said,
+            Cardinality::Many,
+            Some(Type::String),
+        ))
+    };
+    let gone = described("doc/gone", "")?;
+    let (space, _) = spaces(&session, &peer).await?;
+    let transaction = space.transaction();
+    let transaction = transaction
+        .declare(&gone)?
+        .declare(&described("doc/kept", "theirs")?)?;
+    transaction.commit().publish().perform(&session).await?;
+    let rows = Collect::default();
+    space.export(rows.clone()).perform(&session).await?;
+    let mut declared = take(&mut *rows.0.lock());
+    declared.retain(|fact| fact.the.as_str().starts_with("dialog.attribute/"));
+    let of = declared
+        .iter()
+        .find(|fact| fact.is == text("doc/gone"))
+        .map(|fact| fact.of.clone())
+        .expect("the attribute was exported");
+    let revocation = Fact {
+        the: "dialog.attribute/revoked".parse()?,
+        of,
+        is: text("doc/gone"),
+    };
+
+    for revokes in [false, true] {
+        let mut facts = declared.clone();
+        facts.push(fact("doc/title", "doc:1", text("Theirs"))?);
+        facts.extend(revokes.then(|| revocation.clone()));
+        let mut left = Vec::new();
+        for goes in [Goes::Alone, Goes::Staged, Goes::Stacked] {
+            let (_, copy) = spaces(&session, &peer).await?;
+            let mine = copy.transaction().revoke(&gone)?;
+            let mine = mine.declare(&described("doc/kept", "mine")?)?;
+            mine.commit().publish().perform(&session).await?;
+            copy.refresh(&session).await?;
+            let title = Facts(vec![fact("doc/title", "doc:1", text("Mine"))?]);
+            commit(&copy, &session, title).await?;
+
+            let rows = stream::iter(facts.clone().into_iter().map(Ok::<_, DialogCorpusError>));
+            match goes {
+                Goes::Alone => {
+                    copy.import(rows).perform(&session).await?;
+                }
+                Goes::Staged => {
+                    let read = copy.import(rows).read().await?;
+                    let staged = copy.transaction().import(read).commit();
+                    staged.publish().perform(&session).await?;
+                }
+                Goes::Stacked => {
+                    let read = copy.import(rows).read().await?;
+                    let stack = copy.stack().perform(&session).await?;
+                    let staged = stack.transaction().import(read).commit();
+                    staged.publish().perform(&session).await?;
+                }
+            }
+            copy.refresh(&session).await?;
+            let mut stands = Vec::new();
+            for the in [
+                "doc/title",
+                "dialog.attribute/identifier",
+                "dialog.attribute/description",
+                "dialog.attribute/revoked",
+            ] {
+                let mut held: Vec<String> = held(&copy, &session, the)
+                    .await?
+                    .iter()
+                    .map(|fact| format!("{:?}", fact.is))
+                    .collect();
+                held.sort();
+                stands.push(held);
+            }
+            assert_eq!(stands[0].len(), 2, "{goes:?}: both titles");
+            assert_eq!(stands[1].len(), 2, "{goes:?}: both attributes declared");
+            assert_eq!(stands[2].len(), 2, "{goes:?}: both descriptions");
+            assert_eq!(stands[3].len(), 1, "{goes:?}: still revoked");
+            left.push(stands);
+        }
+        assert_eq!(left[1], left[0], "staged, as by itself");
+        assert_eq!(left[2], left[0], "through a stack, as by itself");
+    }
+    Ok(())
+}
+
+/// A file declares an attribute beside what the transaction asked of it before,
+/// and takes nothing of that back; what is asked after the file wins over it.
+#[dialog_common::test]
+async fn it_declares_an_attribute_beside_what_was_asked_before() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    let the = "doc/gone";
+    let attribute =
+        AttributeDescriptor::new(the.parse()?, "", Cardinality::Many, Some(Type::String));
+    let revoked = "dialog.attribute/revoked";
+    let identifier = "dialog.attribute/identifier";
+
+    for (declares, revokes) in [(true, false), (false, true), (true, true)] {
+        let (space, copy) = spaces(&session, &peer).await?;
+        // Declared, then revoked beside it, as two peers leave it.
+        let facts = {
+            let transaction = space.transaction().declare(&attribute)?;
+            transaction.commit().publish().perform(&session).await?;
+            let rows = Collect::default();
+            space.export(rows.clone()).perform(&session).await?;
+            let mut facts = take(&mut *rows.0.lock());
+            facts.retain(|fact| fact.the.as_str().starts_with("dialog.attribute/"));
+            let of = facts[0].of.clone();
+            if !declares {
+                facts.clear();
+            }
+            if revokes {
+                let the = revoked.parse()?;
+                let is = text("doc/gone");
+                facts.push(Fact { the, of, is });
+            }
+            facts
+        };
+        let rows = || stream::iter(facts.clone().into_iter().map(Ok::<_, DialogCorpusError>));
+        let left = async |transaction: Transaction<&Branch>, copy: &Branch| {
+            transaction.commit().publish().perform(&session).await?;
+            copy.refresh(&session).await?;
+            let declared = held(copy, &session, identifier).await?.len();
+            let revoked = held(copy, &session, revoked).await?.len();
+            anyhow::Ok((declared, revoked))
+        };
+
+        let read = copy.import(rows()).read().await?;
+        assert_eq!(read.missing().count(), 0);
+        let transaction = copy.transaction().revoke(&attribute)?.import(read);
+        let before = left(transaction, &copy).await?;
+        assert_eq!(before, (usize::from(declares), 1), "revoked, then the file");
+
+        let (_, copy) = spaces(&session, &peer).await?;
+        let read = copy.import(rows()).read().await?;
+        let transaction = copy.transaction().import(read).declare(&attribute)?;
+        assert_eq!(left(transaction, &copy).await?, (1, 0), "then declared");
+
+        let (_, copy) = spaces(&session, &peer).await?;
+        let read = copy.import(rows()).read().await?;
+        let transaction = copy.transaction().import(read).revoke(&attribute)?;
+        assert_eq!(left(transaction, &copy).await?, (0, 1), "then revoked");
+    }
     Ok(())
 }
 
