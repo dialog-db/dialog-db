@@ -140,7 +140,7 @@ async fn waiting_scenario<S: PeerSpace>(
     let Program { i1, i2, r, .. } = Program::new(order)?;
     let waiting = waiting_copy(order, "x/v", "x/s")?;
     let apart = waiting_copy(order, "z/b", "x/m")?;
-    let deriving = copy(order, "q/d", None, "x/m", None)?;
+    let deriving = needed()?.0;
     for (name, together) in [("apart", false), ("together", true)] {
         let branch = seeded(&repo, operator, name).await?;
         install(&branch, operator, &[&i1, &i2, &r]).await?;
@@ -255,7 +255,7 @@ async fn stored_scenario<S: PeerSpace>(
 ) -> Result<()> {
     let repo = test_repo(operator, peer).await;
     let itself = copy(order, "x/v", Some("integer:"), "x/v", Some("integer:"))?;
-    let deriving = copy(order, "q/d", None, "x/m", None)?;
+    let deriving = needed()?.0;
     let mut later = [0; 2];
     for at in 0..12 {
         let from = format!("x/q{at}");
@@ -408,7 +408,9 @@ async fn by_itself_scenario<S: PeerSpace>(
     let other = repo.branch("reaching").open().perform(operator).await?;
     let reaching = copy(order, "z/o", None, "x/v", None)?;
     plant(&other, operator, &[&reaching]).await?;
-    let unread = copy(order, "x/v", None, "x/f", None)?.needing(vec!["q/d".to_string()])?;
+    let unread = copy(order, "x/v", None, "x/f", None)?
+        .laid()
+        .needing(vec![needed()?.1])?;
     let laid = [&i1, &t, &closing, &unread];
     let mut subscription = branch.subscribe(query("z/o", None, None)?);
     for rule in laid {

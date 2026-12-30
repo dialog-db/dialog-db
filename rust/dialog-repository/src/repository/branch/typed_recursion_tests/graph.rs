@@ -149,11 +149,9 @@ async fn following_scenario<S: PeerSpace>(
 /// A premise whose relation is a variable closes no cycle: the program
 /// analysis draws no edge for one, so a relation typed twice only through
 /// such a premise is on no cycle, whichever rule comes first, and no rule
-/// is set aside. The graph leads nowhere from one either, and what it
-/// clears here the program, asked of every rule as after every commit of
-/// this suite, clears too. The same rule naming the relation is refused.
-/// So it is of a peer's rules: the variable sets none aside, and the name
-/// one.
+/// is set aside. No definition says such a rule: it is laid over the read,
+/// and the body of one that a branch sets aside counts for nothing. The same
+/// rule naming the relation is refused, and laid, or a peer's, set aside.
 async fn any_relation_scenario<S: PeerSpace>(
     operator: &Peer<S, Session>,
     peer: &Peer<S>,
@@ -162,22 +160,34 @@ async fn any_relation_scenario<S: PeerSpace>(
     let any = reading_anything("a/r", Some("integer:"))?;
     let text = copy(Order::Written, "a/r", Some("text:"), "x/s", Some("text:"))?;
     let named = link("a/r", "a/r")?;
-    for (name, rules) in [("any-first", [&any, &text]), ("any-last", [&text, &any])] {
+    let (alice, _) = entities()?;
+    // The `x/n` of 1, the `x/f` of 2.5 as the integer it reads as, and the text.
+    let both = ["integer:1", "integer:2", "text:one"].map(|value| row(&alice, value));
+    for name in ["any-first", "any-last"] {
         let branch = seeded(&repo, operator, name).await?;
-        for rule in rules {
-            assert!(cleared(&branch, operator, &[rule]).await?, "{name}");
+        if name == "any-first" {
+            assert_never_held(&branch, operator, &any).await?;
         }
-        assert_eq!(set_aside(&branch, operator).await?, (vec![], vec![]));
+        let cleared = cleared(&branch, operator, &[&text]).await?;
+        // A body the branch cannot read may be of any rule, so the graph
+        // clears no commit beside one, and the program judges it.
+        assert_eq!(cleared, name == "any-last", "{name}");
+        if name == "any-last" {
+            assert_never_held(&branch, operator, &any).await?;
+        }
+        assert!(set_aside(&branch, operator).await?.0.is_empty(), "{name}");
+        let read = ("a/r", None);
+        answers_without(&branch, operator, &[&any], read, &both, &[], name).await?;
+        let (laid, aside) = ([&any, &named], [named.this()]);
+        answers_without(&branch, operator, &laid, read, &both, &aside, name).await?;
         let before = branch.revision();
         let committed = install(&branch, operator, &[&named]).await;
         assert_eq!(refused_on("a/r", name, &committed), named.this());
         assert_eq!(branch.revision(), before, "{name}: nothing is written");
 
         let peers = seeded(&repo, operator, &format!("{name}-peer")).await?;
-        for rule in rules {
-            plant(&peers, operator, &[rule]).await?;
-        }
-        assert_eq!(set_aside(&peers, operator).await?, (vec![], vec![]));
+        plant(&peers, operator, &[&any, &text]).await?;
+        assert!(set_aside(&peers, operator).await?.0.is_empty(), "{name}");
         plant(&peers, operator, &[&named]).await?;
         let (aside, _) = set_aside(&peers, operator).await?;
         assert_eq!(aside.len(), 1, "{name}: {aside:?}");
@@ -185,7 +195,8 @@ async fn any_relation_scenario<S: PeerSpace>(
     Ok(())
 }
 
-/// A premise whose relation is a variable reads the facts stored, and none
+/// A premise whose relation is a variable, in a rule laid over the read, reads
+/// the facts stored, and none
 /// a rule derives, which one naming the relation does read. That is why it
 /// is no edge of the program analysis nor of the rule graph
 /// (`ProgramAnalysis::names`): if such a read ever answers what rules
@@ -243,11 +254,15 @@ async fn stored_alone_scenario<S: PeerSpace>(
         .publish()
         .perform(operator)
         .await?;
-    install(&branch, operator, &[&derived, &any, &named]).await?;
+    install(&branch, operator, &[&derived, &named]).await?;
     let named = answered::<_, Entity>(&branch, operator, "z/named", "entity:").await?;
     assert_eq!(named, vec![(alice.clone(), "id:secret".parse()?)]);
-    let any = answered::<_, Entity>(&branch, operator, "z/any", "entity:").await?;
-    assert_eq!(any, vec![(alice, "id:stored".parse()?)]);
+    let any = laying(branch.query(), [&any])
+        .select(query("z/any", Some("entity:"), None)?)
+        .perform(operator)
+        .try_vec()
+        .await?;
+    assert_eq!(spelled(&any)?, vec![row(&alice, "Entity(id:stored)")]);
     Ok(())
 }
 

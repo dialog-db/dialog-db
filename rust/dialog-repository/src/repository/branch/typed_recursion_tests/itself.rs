@@ -176,7 +176,8 @@ async fn answers_as_held<S: PeerSpace>(
 
 /// From a peer it is set aside and reported, and every read answers as it
 /// did without it, a commit and a pull later too. It refuses no commit, not
-/// even one writing it again.
+/// even one writing it again. One no definition says is no rule of the branch,
+/// and is left out of a read it is laid over.
 async fn arriving_scenario<S: PeerSpace>(
     operator: &Peer<S, Session>,
     peer: &Peer<S>,
@@ -196,6 +197,27 @@ async fn arriving_scenario<S: PeerSpace>(
                 held,
             )
             .await?;
+            if unsaid(&theirs).is_some() {
+                assert_never_held(&branch, operator, &theirs).await?;
+                assert!(set_aside(&branch, operator).await?.0.is_empty(), "{name}");
+                answers_as_held(&branch, operator, held, name).await?;
+                let layer = laying(branch.query(), [&theirs]);
+                let answer = layer
+                    .select(query("y/a", Some("text:"), None)?)
+                    .perform(operator);
+                let report = answer.report();
+                let rows = spelled(&answer.try_vec().await?)?;
+                assert_eq!(rows, answers(held), "{name}: laid");
+                let entries = report.entries();
+                assert!(
+                    entries.iter().any(|entry| matches!(
+                        entry,
+                        Entry::RuleSkipped { rule, .. } if *rule == theirs.this()
+                    )),
+                    "{name}: laid: {entries:?}"
+                );
+                continue;
+            }
             plant(&branch, operator, &[&theirs]).await?;
 
             let left_out = async |when: &str| {

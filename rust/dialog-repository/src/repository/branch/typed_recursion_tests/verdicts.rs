@@ -207,7 +207,7 @@ async fn waiting_scenario<S: PeerSpace>(
     let Program { i1, i2, r, .. } = Program::new(order)?;
     let integers = [&i1, &i2, &r];
     let waiting = waiting_copy(order, "x/v", "x/s")?;
-    let deriving = copy(order, "q/d", None, "x/m", None)?;
+    let deriving = needed()?.0;
     let other = copy(order, "z/i", None, "x/m", None)?;
     let integer = vec![row(&alice, "integer:1")];
 
@@ -300,6 +300,26 @@ fn from_attribute(order: Order, unless: bool) -> Result<DeductiveRule> {
             "where": { "of": { "?": { "name": "this" } }, "is": is }
         })
     };
+    from_read(order, unless, read)
+}
+
+/// [`from_attribute`], the premise naming the entry of the dictionary `k.d`.
+fn from_entry_read(order: Order, unless: bool) -> Result<DeductiveRule> {
+    from_read(order, unless, |is| {
+        serde_json::json!({
+            "assert": { "the": { "domain": "k.d", "keyed": "dictionary" }, "cardinality": "many" },
+            "where": { "of": { "?": { "name": "this" } }, "key": { "text:": "c" }, "is": is }
+        })
+    })
+}
+
+/// `x/v` of an entity as an integer from what `read` gives; under `unless`,
+/// from its `x/n` where it gives nothing.
+fn from_read(
+    order: Order,
+    unless: bool,
+    read: impl Fn(serde_json::Value) -> serde_json::Value,
+) -> Result<DeductiveRule> {
     let deduce = serde_json::json!({ "with": { "v": field("x/v", Some("integer:")) } });
     order.rule(match unless {
         false => serde_json::json!({ "deduce": deduce, "when": [read(serde_json::json!({ "?": { "name": "v" } }))] }),
@@ -358,13 +378,17 @@ fn own_of_entry(order: Order) -> Result<DeductiveRule> {
     }))
 }
 
-/// `k.d/c` read by a premise naming the attribute, beside rules
-/// concluding the relation and rules concluding the entry: the read runs
-/// the collection's rules when none of the relation's is in force, so it
-/// closes a cycle through the entry whether one is held, waits or is in
-/// force. A rule typing that cycle a second time is refused, and from a
-/// peer set aside, before any read; the same read under `unless` closes a
-/// cycle through absence, which is set aside before any read too.
+/// The entry of `k.d` under `c` read by a premise, beside rules concluding the
+/// relation `k.d/c` and rules concluding the entry: the read runs the
+/// collection's rules, so it closes a cycle through the entry whether a rule
+/// of the relation is held, waits or is in force. A rule typing that cycle a
+/// second time is refused, and from a peer set aside, before any read; the
+/// same read under `unless` closes a cycle through absence, which is set aside
+/// before any read too.
+///
+/// A premise that names the relation runs the collection's rules as well,
+/// where the rule is laid over the read. Its definition reads the relation
+/// alone (#1082).
 async fn attribute_scenario<S: PeerSpace>(
     operator: &Peer<S, Session>,
     peer: &Peer<S>,
@@ -373,14 +397,18 @@ async fn attribute_scenario<S: PeerSpace>(
     let repo = test_repo(operator, peer).await;
     let (alice, _) = entities()?;
     let pool = pool(order)?;
+    let (reads, tests) = (
+        from_entry_read(order, false)?,
+        from_entry_read(order, true)?,
+    );
+    let by_attribute = pool["x-of-attribute"].clone().laid();
     for (own, name) in [
         (None, "none"),
         (Some("own-waiting"), "waits"),
         (Some("own"), "holds"),
     ] {
-        let mut names = vec!["i1", "entry-of-x", "x-of-attribute"];
-        names.extend(own);
-        let base: Vec<&DeductiveRule> = names.iter().map(|name| &pool[name]).collect();
+        let mut base = vec![&pool["i1"], &pool["entry-of-x"], &reads];
+        base.extend(own.map(|own| &pool[own]));
         let every: Vec<&DeductiveRule> = base.iter().copied().chain([&pool["t"]]).collect();
         let branch = seeded(&repo, operator, name).await?;
         install(&branch, operator, &base).await?;
@@ -415,8 +443,27 @@ async fn attribute_scenario<S: PeerSpace>(
             "{name}"
         );
 
-        names[2] = "x-unless-attribute";
-        let absent: Vec<&DeductiveRule> = names.iter().map(|name| &pool[name]).collect();
+        let under = seeded(&repo, operator, &format!("{name}-laid")).await?;
+        base.remove(2);
+        install(&under, operator, &base).await?;
+        let layer = laying(under.query(), [&by_attribute, &pool["t"]]);
+        let answer = layer.select(query("x/v", None, None)?).perform(operator);
+        let report = answer.report();
+        answer.try_vec().await?;
+        let entries = report.entries();
+        assert!(
+            entries.iter().any(|entry| matches!(
+                entry,
+                Entry::RuleSkipped {
+                    reason: RuleError::TypedRecursion { .. },
+                    ..
+                }
+            )),
+            "{name}, laid: {entries:?}"
+        );
+
+        let mut absent = base;
+        absent.push(&tests);
         let branch = seeded(&repo, operator, &format!("{name}-unless")).await?;
         install(&branch, operator, &absent).await?;
         let (aside, errors) = set_aside(&branch, operator).await?;
@@ -471,7 +518,7 @@ fn pool(order: Order) -> Result<BTreeMap<&'static str, DeductiveRule>> {
             )?,
         ),
         ("waiting", waiting_copy(order, "x/v", "x/m")?),
-        ("deriving", copy(order, "q/d", None, "x/m", None)?),
+        ("deriving", needed()?.0),
         ("entry", entry_from(order, &named, "integer:", "y/w")?),
         ("entry-text", entry_from(order, &named, "text:", "x/s")?),
         ("from-entry", from_entry(order, "integer:", true)?),
