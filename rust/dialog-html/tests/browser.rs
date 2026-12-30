@@ -1926,6 +1926,33 @@ async fn it_keeps_text_typed_again_after_its_event_was_answered() -> Result<(), 
     Ok(())
 }
 
+/// Two events that hold the same text, the first refused by another stream and
+/// the second saved: the text stays, since the second still waited for it.
+#[wasm_bindgen_test]
+async fn it_keeps_text_that_a_later_event_still_sends() -> Result<(), JsValue> {
+    let (_, root) = mount_root()?;
+    let replies = serde_json::json!([
+        told(200, "7", &[title_of("old")]),
+        told(409, "8", &[title_of("old")]),
+        { "status": 200, "json": { "nonce": "8", "from": 3, "ops": [
+            { "Set": { "id": 0, "node": title_of("new") } }
+        ] } },
+    ]);
+    let host = scripted(&js_sys::JSON::parse(&replies.to_string())?);
+    let say = js_sys::Function::new_no_args("");
+    let page = connect_page(&root, &host.transport(), &say);
+    wasm_bindgen_futures::JsFuture::from(page.poll()).await?;
+    let title: HtmlInputElement = root.query_selector("input")?.ok_or("a title")?.dyn_into()?;
+    title.focus()?;
+    title.set_value("new");
+    title.dispatch_event(&plain("change"))?;
+    title.dispatch_event(&plain("change"))?;
+    wasm_bindgen_futures::JsFuture::from(page.settled()).await?;
+    assert_eq!(title.value(), "new");
+    root.remove();
+    Ok(())
+}
+
 /// A choice among radios that is refused gives back the one it took away.
 #[wasm_bindgen_test]
 fn it_gives_back_the_radio_that_a_refused_choice_took_away() -> Result<(), JsValue> {
