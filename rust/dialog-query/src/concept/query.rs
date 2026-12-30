@@ -1449,20 +1449,41 @@ impl ConceptQuery {
         }
     }
 
-    /// The key ranges a comparison with a constant gives this read's scans
-    /// for the values `row` binds ([`bounds`](Self::bounds)): none where the
-    /// rule proved nothing, or where `ranged` is false, for a read that
-    /// elects or widens.
+    /// The ranges this read's scans take for the values `row` binds: those a
+    /// comparison with a constant gives, where the rule proved one
+    /// ([`bounds`](Self::bounds)), and the one entry a key written in the read
+    /// names ([`written_keys`](Self::written_keys)). None where `ranged` is
+    /// false, for a read that elects or widens.
     fn proved_bounds(
         &self,
         row: &Match,
         ranges: Option<&Ranges>,
         ranged: bool,
     ) -> Vec<(String, Kind)> {
-        match ranges.and_then(|ranges| ranges.proved.as_ref()) {
-            Some(proved) if ranged => self.bounds(row, proved),
-            _ => Vec::new(),
+        if !ranged {
+            return Vec::new();
         }
+        let proved = ranges.and_then(|ranges| ranges.proved.as_ref());
+        let mut bounds = proved.map_or_else(Vec::new, |proved| self.bounds(row, proved));
+        bounds.extend(self.written_keys());
+        bounds
+    }
+
+    /// The bound a key written as a text gives the scan of its collection:
+    /// that key and no other, as [`key_bound`](Self::key_bound) gives it for a
+    /// range of a key that is a variable.
+    fn written_keys(&self) -> impl Iterator<Item = (String, Kind)> + '_ {
+        self.predicate.with().iter().filter_map(|(name, field)| {
+            let entries = field.the().kind()?;
+            let key = match self.terms.get(&The::key_operand(name))? {
+                Term::Constant(key @ Value::String(_)) => Kind::from(Type::String)
+                    .with_interval(key, true, true)?
+                    .with_interval(key, true, false)?,
+                _ => return None,
+            };
+            let attribute = field.the().entries_within(entries, &key)?;
+            Some((The::attribute_variable(name), attribute))
+        })
     }
 
     /// The plan of this read's `rules` for `row`, its scans ranged by
