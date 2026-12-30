@@ -19,10 +19,10 @@ use crate::helpers::{Order, test_repo};
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
-/// The types a rule's body and its head may give a number. `number:` has no
-/// word in a definition, so a rule that says it is refused as it is compiled.
-const TYPES: [Option<&str>; 7] = [
+/// The types a rule's body and its head may give a number.
+const TYPES: [Option<&str>; 8] = [
     None,
+    Some("number:"),
     Some("natural:"),
     Some("integer:"),
     Some("float:"),
@@ -218,17 +218,15 @@ async fn it_finds_a_concept_by_a_number_its_rule_reads_down() -> Result<()> {
             {
                 let relation = format!("{sources}{at}x{to}");
                 let every = rows(&branch, &env, (&relation, read), None).await?;
-                // A number written out is met by the number concluded, and not
-                // by what the type of the read makes of it.
-                let concluded = rows(&branch, &env, (&relation, None), None).await?;
                 for size in numbers() {
                     asked += 1;
                     let found = rows(&branch, &env, (&relation, read), Some(&size)).await?;
-                    let expected: Vec<_> = concluded
+                    // A number written out is met by what the read makes of
+                    // the number concluded.
+                    let expected: Vec<_> = every
                         .iter()
-                        .filter(|(_, other)| other.reads_as(&size))
+                        .filter(|(_, read)| read.reads_as(&size))
                         .map(|(this, _)| this)
-                        .filter(|this| every.iter().any(|(other, _)| other == *this))
                         .collect();
                     let found: Vec<_> = found.iter().map(|(this, _)| this).collect();
                     if found != expected {
@@ -332,7 +330,7 @@ async fn it_concludes_every_number_as_its_head_reads_it() -> Result<()> {
             ("decimal:", "float:"),
         ]
     );
-    for body in ["decimal:", "decimal:2"] {
+    for body in ["number:", "decimal:"] {
         let relation = format!("concluded{}", rules.len());
         let rule = derive_from_attribute(&relation, body, "natural:8")?;
         rules.push((relation, Some(body), Some("natural:8"), rule));
@@ -361,12 +359,6 @@ async fn it_concludes_every_number_as_its_head_reads_it() -> Result<()> {
         Ok(())
     })
     .await?;
-    for (body, head) in [(Some("number:"), None), (None, Some("number:"))] {
-        assert!(
-            derive("concluded", body, head).is_none(),
-            "{body:?} {head:?}"
-        );
-    }
     let mut wrong = Vec::new();
     for (relation, body, head, _) in &rules {
         let found = rows(&branch, &env, (relation, *head), None).await?;

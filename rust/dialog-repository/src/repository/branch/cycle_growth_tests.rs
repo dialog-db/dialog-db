@@ -98,8 +98,8 @@ async fn answered<S: PeerSpace>(
 }
 
 /// The rules of `rules` come from a peer, in each arrival, beside one of
-/// `mail/number` that reads `c/n`: `aside` of them are set aside, none of
-/// `kept` among them, and every relation answers.
+/// `mail/number` that reads `c/n` and with `p:1` its own `p/w`: `aside` of
+/// them are set aside, none of `kept` among them, and every relation answers.
 async fn arrives<S: PeerSpace>(
     session: &Peer<S, Session>,
     peer: &Peer<S>,
@@ -122,6 +122,12 @@ async fn arrives<S: PeerSpace>(
                 of: "p:1".parse::<Entity>()?,
                 is: Value::UnsignedInt(3),
                 cardinality: Some(Cardinality::Many),
+            })
+            .assert(AttributeStatement {
+                the: Relation::from("p/w".parse::<CorpusRelation>()?),
+                of: "p:1".parse::<Entity>()?,
+                is: Value::Entity("p:1".parse()?),
+                cardinality: Some(Cardinality::One),
             })
             .assert(&rule("mail/number", "many", &[read("c/n", "many", "v")])?)
             .commit()

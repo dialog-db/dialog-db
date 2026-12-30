@@ -16,6 +16,7 @@
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::Result;
+use base58::ToBase58 as _;
 use dialog_corpus::{Cardinality, Change, Changes, Entity, Statement as _, Update as _, Value};
 use dialog_peer::helpers::test_session_with_peer;
 use dialog_peer::{Peer, PeerSpace, Session};
@@ -89,7 +90,8 @@ fn uncompiled(kind: &str, heads: usize) -> Result<Option<(Entity, Value)>> {
         second("x/b"),
         second("z/b"),
     ));
-    let entity = format!("deduce:1:{}", written.reference()).parse()?;
+    let name = written.reference().as_bytes().to_base58();
+    let entity = format!("deduce:1:{name}").parse()?;
     Ok(Some((entity, written)))
 }
 

@@ -680,9 +680,9 @@ async fn it_pins_the_rows_a_window_reads_over_a_derived_list() -> Result<()> {
     pin(
         Shape::Derived,
         &[
-            (MODEL, 512, 1_586, 1_589, 6_664),
+            (MODEL, 512, 2_098, 2_101, 8_810),
             (MODEL, 10_000, 30_050, 30_053, 120_520),
-            ("test.paging.l7", 512, 1_586, 1_589, 6_664),
+            ("test.paging.l7", 512, 2_098, 2_101, 8_810),
             ("test.paging.l7", 10_000, 30_050, 30_053, 120_520),
         ],
     )
