@@ -969,3 +969,245 @@ fn zz_loops() -> Result<()> {
     }
     Ok(())
 }
+
+// Which value stands (#2636 with #2424). Rules of the keyed collection `k.x`,
+// some with a variable for the key, in circles and out, and beside each the same
+// rule over relations of their own, `s.x/a` to `s.x/d`. Two devices install them,
+// each its own, and write and retract. After each sync the entry and the relation
+// must hold the same, read as one value and as many, on both devices and on a
+// replica that has only pulled.
+
+const KEYS: [&str; 4] = ["a", "b", "c", "d"];
+
+#[derive(Clone, Debug)]
+enum At { Key(usize), Any }
+
+/// A rule told once, for both families.
+#[derive(Clone, Debug)]
+struct Told {
+    head: At,
+    /// The link that leads to another thing, where one does.
+    through: Option<usize>,
+    /// An entry read, or a link.
+    from: std::result::Result<At, usize>,
+    /// Of a key read from a fact.
+    keyed_by_fact: bool,
+    unless: Option<usize>,
+    /// Concludes the tag an `unless` asks for.
+    tags: bool,
+}
+
+impl Told {
+    fn rules(&self, one: bool) -> Result<Vec<DeductiveRule>> {
+        let tag = |family: &str| format!("g/tag-{family}");
+        let build = |key: Option<usize>, plain: bool| -> Result<DeductiveRule> {
+            let read = |at: &At, of: Json, is: Json| match (at, plain) {
+                (At::Key(it), false) => entry_is(json!({ "text:": KEYS[*it] }), of, is),
+                (At::Any, false) => entry_is(var("k"), of, is),
+                (At::Key(it), true) => when_is(&format!("s.x/{}", KEYS[*it]), of, is),
+                (At::Any, true) => when_is(&format!("s.x/{}", KEYS[key.unwrap()]), of, is),
+            };
+            let of = if self.through.is_some() { var("u") } else { var("x") };
+            let mut when = Vec::new();
+            if let Some(link) = self.through { when.push(when_is(&format!("g/link{link}"), var("x"), var("u"))) }
+            if self.keyed_by_fact {
+                let is = if plain { json!({ "text:": KEYS[key.unwrap()] }) } else { var("k") };
+                when.push(when_is("g/key", var("x"), is));
+            }
+            let mut last = match &self.from {
+                Ok(at) => read(at, of, var("v")),
+                Err(link) => when_is(&format!("g/link{link}"), of, var("v")),
+            };
+            if one { last["assert"]["cardinality"] = json!("one") }
+            when.push(last);
+            let family = if plain { "s" } else { "k" };
+            let unless = self.unless.map(|_| when_is(&tag(family), var("x"), var("v"))).into_iter().collect();
+            if self.tags { return concludes(json!(tag(family)), None, when, unless) }
+            match (plain, &self.head) {
+                (false, At::Key(it)) => concludes(json!({ "domain": "k.x", "keyed": "dictionary" }), Some(json!({ "text:": KEYS[*it] })), when, unless),
+                (false, At::Any) => concludes(json!({ "domain": "k.x", "keyed": "dictionary" }), Some(var("k")), when, unless),
+                (true, At::Key(it)) => concludes(json!(format!("s.x/{}", KEYS[*it])), None, when, unless),
+                (true, At::Any) => concludes(json!(format!("s.x/{}", KEYS[key.unwrap()])), None, when, unless),
+            }
+        };
+        let mut all = vec![build(None, false)?];
+        match self.head {
+            At::Any => for key in 0..KEYS.len() { all.push(build(Some(key), true)?) },
+            At::Key(_) => all.push(build(None, true)?),
+        }
+        Ok(all)
+    }
+}
+
+fn told(dice: &mut Dice, absent: bool) -> Told {
+    let some = |dice: &mut Dice| At::Key(dice.up_to(4));
+    let mut it = Told { head: some(dice), through: None, from: Err(dice.up_to(3)), keyed_by_fact: false, unless: None, tags: false };
+    match dice.up_to(8) {
+        0 | 1 => {}
+        2 => { it.head = At::Any; it.keyed_by_fact = true }
+        3 | 4 => { it.head = At::Any; it.through = Some(dice.up_to(3)); it.from = Ok(At::Any) }
+        5 => it.from = Ok(some(dice)),
+        6 => { it.from = Ok(some(dice)); it.through = Some(dice.up_to(3)) }
+        _ => { it.head = At::Any; it.from = Ok(some(dice)); it.keyed_by_fact = true }
+    }
+    if absent {
+        if dice.odds(35) { it.unless = Some(0) }
+        else if dice.odds(25) && matches!(it.head, At::Key(_)) { it.tags = true }
+    }
+    it
+}
+
+/// What stands of every thing: of each family, by key, as one value and as many.
+async fn stands<Env>(stack: &Stack, env: &Env) -> Result<[Vec<String>; 4]>
+where
+    Env: dialog_repository::StackEnv + Clone + dialog_common::ConditionalSend,
+{
+    let mut all: [Vec<String>; 4] = Default::default();
+    let row = |key: &str, row: &PremiseRow| {
+        let text = format!("{row:?}");
+        let of = |name: &str| text.split(&format!("\"{name}\": ")).nth(1).map(|it| it.split(['}', ',']).next().unwrap_or_default().to_string()).unwrap_or_default();
+        let key = if key.is_empty() { of("k").trim_start_matches("String(\"").trim_end_matches("\")").to_string() } else { key.to_string() };
+        format!("{key} {} {}", of("x"), of("v"))
+    };
+    for (at, cardinality) in ["one", "many"].into_iter().enumerate() {
+        let read = json!({ "assert": { "the": { "domain": "k.x", "keyed": "dictionary" }, "cardinality": cardinality },
+            "where": { "of": var("x"), "is": var("v"), "key": var("k") } });
+        let query = PremiseQuery::new(premises(vec![read])?, ["x", "v", "k"])?;
+        let rows: Vec<PremiseRow> = stack.query().select(query).perform(env).try_vec().await?;
+        all[at * 2] = rows.iter().map(|it| row("", it)).collect();
+        for key in KEYS {
+            let read = json!({ "assert": { "the": { "symbol:": format!("s.x/{key}") }, "cardinality": cardinality },
+                "where": { "of": var("x"), "is": var("v") } });
+            let query = PremiseQuery::new(premises(vec![read])?, ["x", "v"])?;
+            let rows: Vec<PremiseRow> = stack.query().select(query).perform(env).try_vec().await?;
+            all[at * 2 + 1].extend(rows.iter().map(|it| row(key, it)));
+        }
+    }
+    all.iter_mut().for_each(|it| { it.sort(); it.dedup() });
+    Ok(all)
+}
+
+async fn circles(seed: u64) -> Result<[u64; 5]> {
+    let _entropy = entropy::seed(DEFAULT_SEED);
+    let mut dice = Dice(seed.wrapping_mul(0x1234_5678_9abc_def1));
+    let absent = seed % 3 == 2;
+    let scenario = Scenario {
+        kind: Kind::Join, entities: 1, commits: 1, members: 1, network: None, network_label: "none".into(),
+        vault_dir: std::env::temp_dir().join("dialog-soak-zz-writes-live"), seed: DEFAULT_SEED,
+    };
+    let site = Site::seed(&scenario).await?;
+    let things = 12;
+    let link = |dice: &mut Dice| Stored {
+        the: ["g/link0", "g/link1", "g/link2"][dice.up_to(3)], of: node(dice.up_to(things)), is: spelled(dice.up_to(things), 1), one: false, layer: None,
+    };
+    let key = |dice: &mut Dice| Stored { the: "g/key", of: node(dice.up_to(things)), is: Value::String(KEYS[dice.up_to(4)].into()), one: false, layer: None };
+    // An entry stored, in both families.
+    let entry = |dice: &mut Dice| {
+        let (at, of, is) = (dice.up_to(4), node(dice.up_to(things)), spelled(dice.up_to(things), 1));
+        [["k.x/a", "k.x/b", "k.x/c", "k.x/d"][at], ["s.x/a", "s.x/b", "s.x/c", "s.x/d"][at]]
+            .map(|the| Stored { the, of: of.clone(), is: is.clone(), one: false, layer: None })
+    };
+    let mut held: Vec<Vec<Stored>> = Vec::new();
+    let mut fresh = |dice: &mut Dice, held: &mut Vec<Vec<Stored>>| {
+        let it = match dice.up_to(10) { 0..6 => vec![link(dice)], 6 | 7 => vec![key(dice)], _ => entry(dice).into() };
+        held.push(it.clone());
+        it
+    };
+    let mut first = Vec::new();
+    for _ in 0..30 { first.extend(fresh(&mut dice, &mut held).into_iter().map(|it| (true, it))) }
+    let writer = site.branch.stack().perform(&site.operator).await?;
+    Save("first", first).perform(&writer, &site.operator).await?;
+    site.branch.push().perform(&site.operator).await?;
+    let (one, one_env) = site.mount("a").await?;
+    let (other, other_env) = site.mount("b").await?;
+    one.pull(Download::MinimalRanges).perform(&one_env).await?;
+    other.pull(Download::MinimalRanges).perform(&other_env).await?;
+    let here = one.stack().perform(&one_env).await?;
+    let there = other.stack().perform(&other_env).await?;
+    let mut installed: Vec<Vec<DeductiveRule>> = Vec::new();
+    let mut known = std::collections::BTreeSet::new();
+    let mut says = String::new();
+    // Reads, apart by replica, by family as one value, as many, refused.
+    let mut found = [0; 5];
+    for round in 0..3 {
+        for (side, branch, stack, env) in [("A", &one, &here, &one_env), ("B", &other, &there, &other_env)] {
+            for _ in 0..1 + dice.up_to(4) {
+                match dice.up_to(10) {
+                    0..6 => {
+                        let it = told(&mut dice, absent);
+                        let elects = dice.odds(std::env::var("ZZ_ELECT").ok().and_then(|it| it.parse().ok()).unwrap_or(0));
+                        let rules = it.rules(elects)?;
+                        // A rule told before, of which this one is a part, would
+                        // be one rule over the relations and two over the entries.
+                        if rules.iter().any(|it| !known.insert(it.this().to_string())) { continue }
+                        match branch.transact(async |mut to| { for rule in &rules { to = to.assert(rule) } Ok::<_, CommitError>(to) }).perform(env).await {
+                            Ok(_) => { says += &format!("{side}+{it:?}{} ", if elects { " one" } else { "" }); installed.push(rules) }
+                            Err(_) => found[4] += 1,
+                        }
+                    }
+                    6 if !installed.is_empty() => {
+                        let at = dice.up_to(installed.len());
+                        let rules = installed[at].clone();
+                        says += &format!("{side}-rule {at} ");
+                        branch.transact(async |mut to| { for rule in &rules { to = to.retract(rule.clone()) } Ok::<_, CommitError>(to) }).perform(env).await?;
+                    }
+                    7 => {
+                        let gone = held[dice.up_to(held.len())].clone();
+                        let save = Save("retract", gone.into_iter().map(|it| (false, it)).collect());
+                        says += &format!("{side} {} ", save.says());
+                        save.perform(stack, env).await?;
+                    }
+                    _ => {
+                        let new = fresh(&mut dice, &mut held);
+                        let save = Save("fact", new.into_iter().map(|it| (true, it)).collect());
+                        says += &format!("{side} {} ", save.says());
+                        save.perform(stack, env).await?;
+                    }
+                }
+            }
+        }
+        one.push().perform(&one_env).await?;
+        other.pull(Download::MinimalRanges).perform(&other_env).await?;
+        other.push().perform(&other_env).await?;
+        one.pull(Download::MinimalRanges).perform(&one_env).await?;
+        says += "SYNC ";
+        let (cold, cold_env) = site.mount(&format!("cold{round}")).await?;
+        cold.pull(Download::MinimalRanges).perform(&cold_env).await?;
+        let afar = cold.stack().perform(&cold_env).await?;
+        let all = [stands(&here, &one_env).await?, stands(&there, &other_env).await?, stands(&afar, &cold_env).await?];
+        found[0] += 1;
+        let differ = |a: &[String], b: &[String]| -> Vec<String> {
+            a.iter().filter(|it| !b.contains(it)).map(|it| format!("<{it}")).chain(b.iter().filter(|it| !a.contains(it)).map(|it| format!(">{it}"))).take(4).collect()
+        };
+        if all[0] != all[1] || all[0] != all[2] {
+            found[1] += 1;
+            println!("REPLICAS seed {seed} round {round} absent {absent} AB {:?} AC {:?} | {says}", (0..4).map(|at| differ(&all[0][at], &all[1][at])).collect::<Vec<_>>(), (0..4).map(|at| differ(&all[0][at], &all[2][at])).collect::<Vec<_>>());
+        }
+        let read = premises(vec![when_is("dialog.rule/quarantined", var("x"), var("v"))])?;
+        let gone = asked(&here, &one_env, &PremiseQuery::new(read, ["x", "v"])?).await?;
+        let aside = installed.iter().filter(|rules| gone.iter().any(|it| it.contains(&rules[0].this().to_string()))).count();
+        for (at, name) in [(0, "one"), (2, "many")] {
+            if all[0][at] != all[0][at + 1] {
+                found[2 + at / 2] += 1;
+                println!("FAMILIES seed {seed} round {round} absent {absent} as {name} aside {aside} of {} rows {} {:?} | {says}", gone.len(), all[0][at].len(), differ(&all[0][at], &all[0][at + 1]));
+            }
+        }
+    }
+    std::fs::remove_dir_all(&site.run_dir)?;
+    Ok(found)
+}
+
+#[test]
+fn zz_circles() -> Result<()> {
+    let get = |name: &str, or: u64| std::env::var(name).ok().and_then(|it| it.parse().ok()).unwrap_or(or);
+    let first = get("ZZ_FIRST", 0);
+    let mut all = [[0; 5]; 2];
+    for seed in first..first + get("ZZ_COUNT", 1) {
+        match tokio::runtime::Builder::new_current_thread().enable_all().start_paused(true).build()?.block_on(circles(seed)) {
+            Ok(it) => (0..5).for_each(|at| all[usize::from(seed % 3 == 2)][at] += it[at]),
+            Err(error) => println!("FAILED seed {seed} {error:#}"),
+        }
+    }
+    println!("CIRCLES [syncs, replicas apart, families apart as one, as many, installs refused] without absence {:?} with {:?}", all[0], all[1]);
+    Ok(())
+}
