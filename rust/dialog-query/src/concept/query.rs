@@ -1316,6 +1316,13 @@ impl ConceptQuery {
         Env: crate::Scope<'a>,
     {
         let app = self;
+        // An entry of a collection others of which are on a cycle evaluates as
+        // any relation, by the rules of the type it is read under. Settled here
+        // and not in the stream, which would have room for the rules twice.
+        let rules = match app.is_off_every_cycle(&rules) {
+            true => app.off_every_cycle(rules),
+            false => rules,
+        };
 
         try_stream! {
             let mut selection = selection;
@@ -1334,9 +1341,6 @@ impl ConceptQuery {
             // does not hold the layers its fields are in.
             let several = app.predicate.attribute_field().is_none();
             let binds = several && LayersRead::of(&app.predicate, None).binds();
-            // An entry of a collection others of which are on a cycle evaluates
-            // as any relation, by the rules of the type it is read under.
-            let rules = app.off_every_cycle(rules);
             if let Some(analysis) = rules.recursion().filter(|_| !binds) {
                 // Boxed, as the relation below is. The caller boxes this
                 // stream, and a stream has room for the largest thing each
@@ -1546,16 +1550,19 @@ impl ConceptQuery {
         }
     }
 
-    /// `rules` for this read where no cycle yields what it reads: those a
-    /// read off every cycle takes, of the type it is read under. The rules of
-    /// a concept on a cycle are of every type.
+    /// Whether this reads an entry on no cycle of a collection `rules` holds
+    /// as one on some. Asked for each row the read is given, so it says no by
+    /// itself where no collection is taken apart.
+    fn is_off_every_cycle(&self, rules: &ConceptRules) -> bool {
+        let analysis = rules.recursion().filter(|it| it.takes_apart());
+        analysis.is_some_and(|analysis| analysis.yielding(self) == Yielded::TopDown)
+    }
+
+    /// `rules` for this read, which [no cycle yields](Self::is_off_every_cycle):
+    /// those a read off every cycle takes, of the type it is read under. The
+    /// rules of a concept on a cycle are of every type.
     fn off_every_cycle(&self, rules: ConceptRules) -> ConceptRules {
-        let off =
-            (rules.recursion()).is_some_and(|analysis| analysis.yielding(self) == Yielded::TopDown);
-        match off {
-            true => self.of_type(rules).without_recursion(),
-            false => rules,
-        }
+        self.of_type(rules).without_recursion()
     }
 
     /// The rules of `rules` a read under this read's type takes.
@@ -1565,13 +1572,14 @@ impl ConceptQuery {
         rules.only(|rule| rule.concludes_for(read))
     }
 
-    /// Every candidate the cycles yield for this read: of a collection read
+    /// Every candidate the cycles `on` yield for this read: of a collection read
     /// whole, each entry's from the cycle that yields it. A standing query's
     /// are those of the things its changes moved, unless `whole` or what no
     /// cycle yields ([`beside_cycles`](Self::beside_cycles)) asks for all.
     async fn cycles<'a, Env>(
         &self,
         rules: &ConceptRules,
+        on: &Yielded,
         whole: bool,
         env: &'a Env,
         descent: &Descent<'a>,
@@ -1582,10 +1590,10 @@ impl ConceptQuery {
         let Some(analysis) = rules.recursion() else {
             return Ok(Vec::new());
         };
-        let (cycles, part) = match analysis.yielding(self) {
-            Yielded::TopDown => (Vec::new(), false),
-            Yielded::By(on) => (vec![on], false),
-            Yielded::InPart(cycles) => (cycles, true),
+        let (cycles, part) = match on {
+            Yielded::TopDown => (&[][..], false),
+            Yielded::By(on) => (slice::from_ref(on), false),
+            Yielded::InPart(cycles) => (&cycles[..], true),
         };
         let continuation = rules
             .continuation()
@@ -1595,7 +1603,7 @@ impl ConceptQuery {
             });
         let root = &self.predicate;
         let mut table = Vec::new();
-        for on in cycles {
+        for &on in cycles {
             let mut rows = match &continuation {
                 Some(continuation) => {
                     Box::pin(continuation.rows(root, analysis, on, env, descent)).await?
@@ -1609,16 +1617,21 @@ impl ConceptQuery {
                     entry_named(answer).is_some_and(|key| analysis.yields(root, key, on))
                 });
             }
-            table.extend(rows);
+            // The rows of one cycle alone are moved, not copied.
+            match table.is_empty() {
+                true => table = rows,
+                false => table.extend(rows),
+            }
         }
         Ok(table)
     }
 
     /// The rules of the entries no cycle yields, for a read of a whole
-    /// collection that cycles yield some of; `None` for any other read.
-    fn beside_cycles(&self, rules: &ConceptRules) -> Option<ConceptRules> {
+    /// collection that the cycles `on` yield some of; `None` for any other
+    /// read.
+    fn beside_cycles(&self, rules: &ConceptRules, on: &Yielded) -> Option<ConceptRules> {
         let analysis = rules.recursion()?;
-        let Yielded::InPart(cycles) = analysis.yielding(self) else {
+        let Yielded::InPart(cycles) = on else {
             return None;
         };
         let concluded = |rule: &DeductiveRule| match rule.origin()?.key.as_ref()? {
@@ -2793,7 +2806,10 @@ impl ConceptQuery {
         // A read in a layer no rule concludes in is of stored facts alone, and
         // on no cycle.
         let rules = rules.concluding_in(&LayersRead::of(&self.predicate, Some(&self.terms)));
-        let rules = self.off_every_cycle(rules);
+        let rules = match self.is_off_every_cycle(&rules) {
+            true => self.off_every_cycle(rules),
+            false => rules,
+        };
         let asks = self.terms.get(DEDUCED).is_some() || self.terms.get(CAUSE).is_some();
         let settled = rules.recursion().is_some();
         if settled && !asks {

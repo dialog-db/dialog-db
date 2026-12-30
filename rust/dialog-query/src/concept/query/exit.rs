@@ -180,9 +180,9 @@ impl Exit {
     /// What `reading` reads of the concept `query` asks for, by the fixpoint
     /// of the cycle that `rules` found it on in `analysis`, evaluated once a
     /// query. Of a keyed collection read whole that is each entry by the cycle
-    /// that yields it, and beside them the entries no cycle yields. One kept up by a subscription is carried over its changes
-    /// instead, and its rows are kept for one read that asks for that
-    /// ([`Descent::keeping`]).
+    /// that yields it, and beside them the entries no cycle yields. One kept up
+    /// by a subscription is carried over its changes instead, and its rows are
+    /// kept for one read that asks for that ([`Descent::keeping`]).
     pub(crate) async fn of<'a, Env>(
         query: &ConceptQuery,
         rules: &ConceptRules,
@@ -211,7 +211,7 @@ impl Exit {
         // has its rows kept has none.
         let typed = matches!(&reading, Exiting::Elected { lens: Some(_), .. });
         let whole = rules.continuation().is_none() || typed || descent.keeps();
-        let rows = Box::pin(query.cycles(rules, whole, env, descent)).await?;
+        let rows = Box::pin(query.cycles(rules, &way.on, whole, env, descent)).await?;
         // The cycle holds the newest stored value of a cell, whatever its
         // type, and not the one the caller's type elects.
         let rows = match &reading {
@@ -229,7 +229,7 @@ impl Exit {
             _ => rows,
         };
         let mut rows = reading.take(rows, concept)?;
-        if let Some(rest) = query.beside_cycles(rules) {
+        if let Some(rest) = query.beside_cycles(rules, &way.on) {
             let (lens, ranking) = (reading.lens(), reading.ranking());
             let read = query.read_off(rest, lens, ranking, env, descent);
             let mut rest = Box::pin(read).await?;

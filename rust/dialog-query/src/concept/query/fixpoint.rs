@@ -1978,20 +1978,21 @@ fn in_component(
         }
         _ => return Ok(None),
     };
-    let target = ProgramAnalysis::node(&query.predicate);
     if analysis.yielding(&query) != Yielded::By(on) || !analysis.reaches(&query.predicate) {
         return Ok(None);
     }
+    let target = || ProgramAnalysis::node(&query.predicate);
     if absence {
         return Err(EvaluationError::AbsenceThroughRecursion {
             concept: root.to_string(),
-            target: target.to_string(),
+            target: target().to_string(),
         });
     }
     if !plain {
         return Err(EvaluationError::Store(format!(
-            "an attribute read of `{target}` inside its own cycle of rules asks for a fact's \
-             cause, pick or whether it was deduced, which the cycle's rows do not keep"
+            "an attribute read of `{}` inside its own cycle of rules asks for a fact's \
+             cause, pick or whether it was deduced, which the cycle's rows do not keep",
+            target()
         )));
     }
     Ok(Some(query))
@@ -2140,7 +2141,7 @@ where
         // The type the cycle gives the concept: what is read with it takes
         // the rules of that type, as a read of it off the cycle does.
         let typed = (bundle.installed().iter())
-            .filter(|rule| analysis.is_on(rule, on))
+            .filter(|rule| analysis.takes_apart() && analysis.is_on(rule, on))
             .find_map(|rule| rule.conclusion().attribute_field()?.1.content_type());
         let mut rules = Vec::new();
         let installs = iter::once(None).chain(bundle.installs().iter().cloned().map(Some));
