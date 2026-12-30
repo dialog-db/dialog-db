@@ -30,7 +30,10 @@ use dialog_peer::helpers::test_session_with_peer;
 use dialog_peer::{Peer, Session};
 use dialog_query::attribute::Relation;
 use dialog_query::query::Output as _;
-use dialog_query::{Attribute, AttributeStatement, Cardinality, Concept, InductiveRule, Query};
+use dialog_query::rule::DeduceDescriptor;
+use dialog_query::{
+    Attribute, AttributeStatement, Cardinality, Concept, DeductiveRule, InductiveRule, Query,
+};
 use dialog_storage::provider::storage::VolatileSpace;
 use futures_util::{StreamExt as _, TryStreamExt as _};
 use std::future::Future;
@@ -358,17 +361,34 @@ fn succeed_age(of: &Entity, value: u64) -> AttributeStatement {
     }
 }
 
+/// A rule that concludes nothing the paths read.
+fn rule_apart() -> Result<DeductiveRule> {
+    let var = |name: &str| serde_json::json!({ "?": { "name": name } });
+    let rule: DeduceDescriptor = serde_json::from_value(serde_json::json!({
+        "deduce": [{
+            "attribute": { "the": "summary/named", "cardinality": "one" },
+            "of": var("this"),
+            "is": var("name")
+        }],
+        "when": [{
+            "assert": { "the": { "symbol:": "person/name" }, "cardinality": "one" },
+            "where": { "of": var("this"), "is": var("name") }
+        }]
+    }))?;
+    Ok(rule.compile()?)
+}
+
 /// The settlement of a transaction's choosing writes: one `last` write
-/// per person, settled over the line's claims (the session overlay
-/// holding one of the cells is what makes the settlement read them).
+/// per person, settled over the line's claims (a rule among the writes
+/// is what makes the settlement read them, and not leave them to the tree).
 /// What each write succeeds is what the settlement read.
 fn succession<'a>(
     env: &'a Env,
     branch: &'a Branch,
 ) -> Pin<Box<dyn Future<Output = Result<Rows>> + 'a>> {
     Box::pin(async move {
-        branch.overlay().assert(Age::of(person(0)).is(Age(1000)))?;
         let mut staged = Staged::default();
+        staged.assert(rule_apart()?);
         for index in 0..PEOPLE {
             staged.assert(succeed_age(&person(index), 200 + index));
         }
@@ -379,6 +399,7 @@ fn succession<'a>(
             settle(Composite::of(view.into_source()), overlay, &staged, env).await?;
         let mut rows: Rows = settled
             .iter()
+            .filter(|(_, the, _)| **the == age())
             .map(|(of, the, change)| format!("{of} {the} {change:?}"))
             .collect();
         rows.sort();

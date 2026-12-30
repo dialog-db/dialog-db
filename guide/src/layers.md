@@ -178,6 +178,8 @@ With a variable, the answer has a row for each layer that holds a value; the row
 
 The value `_` picks is not always the one written last. Layers share no clock. Each counts its own commits, and the pick goes to the value whose layer had counted higher when it was written. Say `:memory` holds a shop too, written long ago, and Bob then enters the bakery in a session that has seen few commits. The answer is the old shop until the session has counted further, and what it counts may be about anything. A program that cares which layer wins names it, `:in :session`, or reads each with `:in ?layer` and chooses.
 
+The same count decides where a rule concludes a value into a layer from what another layer holds: a value saved into `memory:notes` can stay under one that a rule concludes there from `:memory`, and a read of `memory:notes` then goes on giving the concluded one. A rule that reads its premise in the layer it concludes into does not do this.
+
 For a relation that takes `any` type of value, one layer may hold a text and another a number. A value written in a question that says `:in _`, such as `"Eggs"`, is looked for among the texts alone, and is found. The same value in a variable that another premise gives is looked for among all of them, and is not found where the number is the one picked.
 
 Both include the channel. A question with neither never sees a command.

@@ -67,7 +67,8 @@ use dialog_effects::memory::Resolve;
 use dialog_query::query::{Application, Output};
 use dialog_search_tree::nodes;
 
-use super::succession::name_retracted;
+use super::succession::{name_retracted, settle_repeated};
+use crate::channel_layer;
 use crate::repository::branch::session::{
     Capabilities, CollectionKeys, Composite, Erased, KeysRequest, QueryEnv, refuse_laid,
     refused_laid, shared_metadata,
@@ -207,7 +208,7 @@ impl<'a> TransactionQuery<'a> {
             Ephemeral::holding(overlay)
         };
         let mut composite = composite.unwrap_or_else(|| Composite::of(view.into_source()));
-        let layers = named(layers, &mut composite, &overlay, env).await?;
+        let layers = settled(layers, &mut composite, &overlay, env).await?;
         Ok(QueryEnv::over(composite, overlay, env).with_layers(layers))
     }
 
@@ -240,24 +241,28 @@ impl<'a> TransactionQuery<'a> {
 }
 
 /// `layers`, a transaction's writes, with each retraction as the commit
-/// makes it: one of each fact it takes
-/// (see [`name_retracted`]). A share so named is read as the layer of
-/// `composite` it lands in with the share applied, as any other is. Nothing
-/// is read where no write is such a retraction.
-async fn named(
+/// makes it, one of each fact it takes (see [`name_retracted`]), and each
+/// write that repeats what a memory layer holds settled as the commit settles
+/// it (see [`settle_repeated`]). A share is then read as the layer of
+/// `composite` it lands in with the share applied, where it holds that layer.
+/// Nothing is read where no write is either.
+async fn settled(
     layers: Vec<Staged>,
     composite: &mut Composite,
     overlay: &Ephemeral,
     env: &Erased<'_>,
 ) -> Result<Vec<Staged>, DialogCorpusError> {
     let through = |layer: &Staged| !layer.cells_retracted_through().is_empty();
-    if !layers.iter().any(through) {
+    let elects = |layer: &Staged| {
+        layer.has_successions() && layer.layer().is_some_and(|layer| *layer != channel_layer())
+    };
+    if !layers.iter().any(|layer| through(layer) || elects(layer)) {
         return Ok(layers);
     }
     let failed = |error: CommitError| DialogCorpusError::Storage(error.to_string());
     let mut read = Vec::with_capacity(layers.len());
     for mut staged in layers {
-        if !through(&staged) {
+        if !through(&staged) && !elects(&staged) {
             read.push(staged);
             continue;
         }
@@ -285,7 +290,10 @@ async fn named(
         ))
         .await
         .map_err(failed)?;
-        let [(layer, share)] = shares;
+        let [(layer, mut share)] = shares;
+        Box::pin(settle_repeated(composite, overlay, &layer, &mut share, env))
+            .await
+            .map_err(failed)?;
         if !composite.absorb(&layer, &share, Moment::PENDING) {
             read.push(Staged::from(share).in_layer(layer));
         }
@@ -437,7 +445,7 @@ impl<'a, Q: Application> TransactionSelectQuery<'a, Q> {
                 // tombstones, schema metadata, and deductive-rule
                 // resolution all share one implementation.
                 let mut composite = composite.unwrap_or_else(|| Composite::of(view.into_source()));
-                let layers = named(layers, &mut composite, &overlay, env).await?;
+                let layers = settled(layers, &mut composite, &overlay, env).await?;
                 let sources = composite.sources.clone();
                 let query_env =
                     QueryEnv::reporting(composite, overlay, env, reporting).with_layers(layers);
