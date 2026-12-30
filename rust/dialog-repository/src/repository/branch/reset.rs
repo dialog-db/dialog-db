@@ -107,7 +107,8 @@ impl Reset<'_> {
             .revision
             .publish(self.revision)
             .perform(env)
-            .await
+            .await?;
+        self.branch.unlooked().head_replaced(env).await
     }
 
     /// Move the head to the revision without checking that it holds the
@@ -120,7 +121,7 @@ impl Reset<'_> {
     /// pushes on this release have to meet them.
     pub(crate) async fn perform_unchecked<Env>(self, env: &Env) -> Result<(), PublishError>
     where
-        Env: Provider<Publish>,
+        Env: Provider<Publish> + Provider<Resolve>,
     {
         let writer = self.branch.writer();
         let _writing = writer.lock().await;
@@ -128,7 +129,8 @@ impl Reset<'_> {
             .revision
             .publish(self.revision)
             .perform(env)
-            .await
+            .await?;
+        self.branch.unlooked().head_replaced(env).await
     }
 }
 

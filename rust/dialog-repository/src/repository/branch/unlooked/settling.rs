@@ -16,7 +16,38 @@ use crate::repository::branch::context::{full_context, head_observes, held, reca
 use crate::repository::branch::pull::{move_head, record_merge};
 use crate::repository::branch::repair::repaired;
 use crate::repository::branch::resolve::ResolveEnv;
-use crate::{Branch, Index, PublishError, PullError, Revision, TreeReference};
+use crate::repository::memory::Checkpoint;
+use crate::{
+    Branch, FetchError, Index, PublishError, PullError, Revision, TreeReference, Upstream,
+};
+use dialog_effects::memory::Current;
+
+/// What to do where a note is open.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Settling {
+    /// Settle it, in a head minted on top.
+    Mints,
+    /// Say that the head [`moved`]: for a caller that holds the write lock,
+    /// under which nothing is to be read of a remote.
+    Refuses,
+}
+
+/// A head with no note open.
+pub(crate) struct Settled {
+    /// To publish through what is made of it: a save that lands meanwhile may
+    /// have written without a look, and fails that publish.
+    pub(crate) head: Checkpoint<Revision>,
+    pub(crate) revision: Option<Revision>,
+}
+
+/// The head is not the one that was settled: what meant to use it runs again,
+/// as after any lost publish.
+pub(crate) fn moved() -> PullError {
+    PullError::Publish(PublishError::VersionMismatch {
+        expected: None,
+        current: Current::Unknown,
+    })
+}
 
 /// Settle every write of `branch`'s head that was made without a look: what it
 /// hid is put back beside it, or covered where it was taken out since, in a
@@ -32,12 +63,17 @@ use crate::{Branch, Index, PublishError, PullError, Revision, TreeReference};
 /// is judged again.
 ///
 /// With no note open this reads the cell that says so, and nothing else.
-pub(crate) async fn settle<Env: ResolveEnv>(branch: &Branch, env: &Env) -> Result<(), PullError> {
+pub(crate) async fn settle<Env: ResolveEnv>(
+    branch: &Branch,
+    settling: Settling,
+    env: &Env,
+) -> Result<Settled, PullError> {
     let unlooked = branch.unlooked();
     loop {
         let head = branch.revision.checkpoint();
         let Some(local) = branch.revision() else {
-            return Ok(());
+            let revision = None;
+            return Ok(Settled { head, revision });
         };
         let standing = unlooked.standing(env).await?;
         let mut notes: Vec<Unlooked> = Vec::new();
@@ -56,7 +92,11 @@ pub(crate) async fn settle<Env: ResolveEnv>(branch: &Branch, env: &Env) -> Resul
         }
         if notes.is_empty() {
             unlooked.passed(&standing);
-            return Ok(());
+            let revision = Some(local);
+            return Ok(Settled { head, revision });
+        }
+        if settling == Settling::Refuses {
+            return Err(moved());
         }
 
         let store = erased(env);
@@ -67,7 +107,12 @@ pub(crate) async fn settle<Env: ResolveEnv>(branch: &Branch, env: &Env) -> Resul
         let revision = local
             .advance(local.tree.clone(), line, authority.did())
             .map_err(DialogCorpusError::from)?;
-        let (entries, outcomes) = settled(&tree, &writes, &revision.version(), &store).await?;
+        let settled = settled(&tree, &writes, &revision.version(), &store).await;
+        let (entries, outcomes) = settled.map_err(|error| PullError::Unsettled {
+            branch: branch.name().to_string(),
+            facts: said(&notes),
+            reason: error,
+        })?;
         let (mut hid, mut void) = (Vec::new(), Vec::new());
         for ((note, outcome), certain) in notes.into_iter().zip(outcomes).zip(seen) {
             match outcome {
@@ -82,8 +127,8 @@ pub(crate) async fn settle<Env: ResolveEnv>(branch: &Branch, env: &Env) -> Resul
         if entries.is_empty() {
             let by = local.version();
             unlooked.settle(&hid, &void, by, env).await?;
-            unlooked.passed(&standing);
-            return Ok(());
+            let revision = Some(local);
+            return Ok(Settled { head, revision });
         }
 
         let (contexts, history) = (branch.contexts(), branch.history(env));
@@ -113,22 +158,23 @@ pub(crate) async fn settle<Env: ResolveEnv>(branch: &Branch, env: &Env) -> Resul
         persist(&subject, &mut delta, env).await?;
 
         let writer = branch.writer();
-        let moved = {
+        let landed = {
             let _landing = writer.lock().await;
-            move_head(branch, head, &revision, env).await
+            let landing = move_head(branch, head, &revision, env).await;
+            landing.map(|_| branch.revision.checkpoint())
         };
-        match moved {
+        let head = match landed {
             Err(PullError::Publish(PublishError::VersionMismatch { .. })) => continue,
-            moved => moved?,
-        }
+            landed => landed?,
+        };
         branch
             .contexts()
             .insert(revision.version(), Arc::new(context));
         unlooked
             .settle(&hid, &void, revision.version(), env)
             .await?;
-        unlooked.passed(&standing);
-        return Ok(());
+        let revision = Some(revision);
+        return Ok(Settled { head, revision });
     }
 }
 
@@ -158,4 +204,14 @@ async fn is_open<Env: ResolveEnv>(
         }
     }
     Ok(Some(seen.is_some()))
+}
+
+/// What `notes` are about, as an error says it: the first few.
+fn said(notes: &[Unlooked]) -> String {
+    const SAID: usize = 3;
+    let mut facts: Vec<String> = notes.iter().take(SAID).map(Unlooked::said).collect();
+    if notes.len() > SAID {
+        facts.push(format!("{} more", notes.len() - SAID));
+    }
+    facts.join(", ")
 }

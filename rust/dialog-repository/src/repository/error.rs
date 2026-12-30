@@ -863,6 +863,24 @@ pub enum PullError {
         reason: String,
     },
 
+    /// The branch holds facts that were written with the remote away, over
+    /// whatever may stand there, and what does could not be read. That comes
+    /// before anything is merged into the branch or taken from it. Nothing
+    /// was moved, and the same pull may succeed once the remote answers (see
+    /// [`unfetched`](Self::unfetched)).
+    #[error(
+        "Branch {branch} is not merged: {facts} was written with the remote away, and what stood there before cannot be read yet: {reason}"
+    )]
+    Unsettled {
+        /// The branch that wrote them: the one that pulls, or one of this
+        /// device that it pulls from.
+        branch: String,
+        /// The entities and relations written, the first few.
+        facts: String,
+        /// Why what stood there does not read.
+        reason: DialogCorpusError,
+    },
+
     /// Branch has no configured upstream to pull from.
     #[error("Branch {branch} has no upstream to pull from")]
     BranchHasNoUpstream {
@@ -1688,6 +1706,18 @@ impl CommitError {
 impl From<IdentityError> for CommitError {
     fn from(error: IdentityError) -> Self {
         Self::Fact(error.into())
+    }
+}
+
+impl PullError {
+    /// Whether the pull was refused because it has to settle what was written
+    /// with the remote away, and the remote still does not answer. Nothing was
+    /// moved, and the same pull may succeed once it does.
+    pub fn unfetched(&self) -> bool {
+        let Self::Unsettled { reason, .. } = self else {
+            return false;
+        };
+        matches!(reason, DialogCorpusError::Rejected(why) if why.is_transient())
     }
 }
 

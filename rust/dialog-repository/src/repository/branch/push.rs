@@ -30,7 +30,7 @@ use std::ops::RangeInclusive;
 
 use super::context::{full_context, head_observes, rival};
 use super::resolve::resolve;
-use super::unlooked::settling::settle;
+use super::unlooked::settling::{Settling, settle};
 use super::upstream::{Damage, Target};
 use crate::RemoteFallback;
 use crate::ResolveEnv;
@@ -159,6 +159,10 @@ impl Branch {
     /// Create a command to push local changes to every branch this one
     /// pushes to.
     ///
+    /// What was written here with the remote away, where this device could not
+    /// see what stood there, is settled before it leaves the device, in a commit
+    /// of its own on top of the head.
+    ///
     /// Chain [`Push::to`] to push to one branch alone instead.
     pub fn push(&self) -> Push<'_> {
         Push::new(self)
@@ -221,9 +225,6 @@ impl Push<'_> {
         let (carrying, replacing) = (self.carrying, self.replacing);
         let served = self.served;
         resolve(branch, env).await?;
-        settle(branch, env)
-            .await
-            .map_err(|error| PushError::Unsettled(Box::new(error)))?;
 
         // Push to the given target -- the tracked entry for it, or, for
         // one not tracked yet, a fresh entry whose empty sync base only
@@ -469,9 +470,18 @@ where
         + Provider<Fork<RemoteSite, BlobRead>>,
 {
     {
-        let revision = match branch.revision() {
-            Some(revision) => revision,
-            None => return Ok(None),
+        // What was written here without a look is settled before it leaves the
+        // device. Another branch of the device steps forward to this head, and
+        // finds in it what is still to be settled.
+        let revision = if matches!(upstream_state, Upstream::Local { .. }) {
+            branch.revision()
+        } else {
+            let settling = settle(branch, Settling::Mints, env).await;
+            let settled = settling.map_err(|error| PushError::Unsettled(Box::new(error)))?;
+            settled.revision
+        };
+        let Some(revision) = revision else {
+            return Ok(None);
         };
         let base = upstream_state.tree().cloned();
 

@@ -17,7 +17,14 @@
 //!
 //! The open notes are kept apart from the settled ones, so that a sync reads no
 //! more than what is open. The settled ones are looked through by a branch only
-//! when their number has changed since it last did.
+//! when some were settled, or a head was replaced, since it last did.
+//!
+//! Nothing is merged into a head with a note open, and no such head is merged
+//! into another: what was taken out in the line that comes in would look as if
+//! this device had taken it out. Another branch of the device may step forward
+//! to such a head, and finds the note open in its turn.
+//!
+//! [`Told::unlooked`]: dialog_corpus::tree::Told::unlooked
 
 use std::collections::BTreeSet;
 use std::fmt::Debug;
@@ -29,6 +36,7 @@ use dialog_common::{Blake3Hash as NodeHash, ConditionalSend, ConditionalSync};
 use dialog_corpus::Key;
 use dialog_corpus::history::Version;
 use dialog_corpus::tree::hidden::Unseen;
+use dialog_corpus::{Datum, Fact};
 use dialog_effects::memory::prelude::SpaceScope;
 use dialog_effects::memory::{Publish, Resolve};
 use serde::de::DeserializeOwned;
@@ -65,9 +73,24 @@ impl Unlooked {
         }
     }
 
+    /// The key written.
+    #[cfg(test)]
+    pub(crate) fn key(&self) -> &[u8] {
+        &self.key
+    }
+
     /// The version the write was made under.
     pub(crate) fn version(&self) -> Version {
         self.version
+    }
+
+    /// The entity and the relation written.
+    fn said(&self) -> String {
+        let key = Key::from(self.key.clone());
+        match Fact::from_key_datum_placeholder(&key, &Datum::default()) {
+            Ok(fact) => format!("({} {})", fact.of, fact.the),
+            Err(_) => "a fact this release does not read".into(),
+        }
     }
 
     /// The write, to look for: `None` where the note is no key or root this
@@ -82,7 +105,8 @@ impl Unlooked {
     }
 }
 
-/// The notes that no branch has settled yet, and how many were settled.
+/// The notes that no branch has settled yet, and a number that grows whenever a
+/// handle that looked through the settled ones has to look again.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 struct Open {
     notes: BTreeSet<Unlooked>,
@@ -105,8 +129,8 @@ pub(crate) struct UnlookedCell(Arc<Cells>);
 struct Cells {
     open: Cell<Open>,
     settled: Cell<Vec<SettledNote>>,
-    /// How many settled notes there were when this handle last looked through
-    /// them and had none left open.
+    /// What [`Open::settled`] was when this handle last looked through the
+    /// settled notes and had none left open.
     seen: AtomicU64,
 }
 
@@ -120,7 +144,6 @@ pub(crate) struct Noted {
 /// What a handle read of the notes.
 pub(crate) struct Standing {
     pub(crate) notes: Vec<Noted>,
-    /// How many were settled at the time.
     settled: u64,
 }
 
@@ -223,15 +246,37 @@ impl UnlookedCell {
         })
     }
 
+    /// Whether nothing was ever written without a look in this space.
+    pub(crate) async fn none<Env>(&self, env: &Env) -> Result<bool, ResolveError>
+    where
+        Env: Provider<Resolve>,
+    {
+        self.0.open.resolve().perform(env).await?;
+        Ok(self.0.open.content().is_none())
+    }
+
     /// None of what `standing` read is open for the branch any more.
     pub(crate) fn passed(&self, standing: &Standing) {
         self.0.seen.store(standing.settled, Ordering::Release);
     }
 
-    /// The branch takes another line, whose head may be older than the last
-    /// look through the settled notes: they are looked through again.
-    pub(crate) fn takes_a_line(&self) {
-        self.0.seen.store(u64::MAX, Ordering::Release);
+    /// The branch's head is replaced by one that may lack what settled a note
+    /// its handles looked at: each looks through the settled notes again. Where
+    /// none is settled this writes nothing.
+    pub(crate) async fn head_replaced<Env>(&self, env: &Env) -> Result<(), PublishError>
+    where
+        Env: Provider<Publish> + Provider<Resolve>,
+    {
+        rewrite::<_, _, PullError>(&self.0.open, env, |open| {
+            let settled = open.settled > 0;
+            open.settled += u64::from(settled);
+            settled
+        })
+        .await
+        .map_err(|error| match error {
+            PullError::Publish(error) => error,
+            error => PublishError::Storage(error.to_string()),
+        })
     }
 
     /// `notes` were settled by the commit `by`, which a head holds already: a
@@ -250,7 +295,6 @@ impl UnlookedCell {
     where
         Env: Provider<Publish> + Provider<Resolve>,
     {
-        let mut count = 0;
         if !notes.is_empty() {
             let settle = |settled: &mut Vec<SettledNote>| {
                 let mut changed = false;
@@ -266,7 +310,6 @@ impl UnlookedCell {
                         }
                     };
                 }
-                count = settled.len() as u64;
                 changed
             };
             rewrite::<_, _, PullError>(&self.0.settled, env, settle).await?;
@@ -275,11 +318,11 @@ impl UnlookedCell {
             return Ok(());
         }
         let close = |open: &mut Open| {
-            let before = (open.notes.len(), open.settled);
+            let before = open.notes.len();
             let done = |note: &Unlooked| notes.contains(note) || void.contains(note);
             open.notes.retain(|note| !done(note));
-            open.settled = open.settled.max(count);
-            before != (open.notes.len(), open.settled)
+            open.settled += u64::from(!notes.is_empty());
+            !notes.is_empty() || before != open.notes.len()
         };
         rewrite(&self.0.open, env, close).await
     }

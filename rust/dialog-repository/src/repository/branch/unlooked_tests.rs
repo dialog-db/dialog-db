@@ -1,7 +1,7 @@
 //! A device that holds a part of the tree saves with the remote away, and
 //! notes each key it wrote without having looked at what stood there.
 
-use anyhow::{Context as _, Result};
+use anyhow::{Context as _, Result, bail};
 use dialog_common::helpers::entropy;
 use dialog_corpus::{Cardinality, Changes, Fact, Selector, Update as _, Value};
 use dialog_effects::credential::prelude::*;
@@ -13,14 +13,21 @@ use dialog_storage::provider::FileSystem;
 use dialog_storage::provider::storage::VolatileSpace;
 use dialog_storage::resource::Resource as _;
 use futures_util::TryStreamExt as _;
+use futures_util::future::join;
+use std::collections::BTreeSet;
 
-use crate::helpers::{Failing, Refusal, connect};
-use crate::{Branch, CommitError, Download, RepositoryExt as _, SiteAddress};
+use super::unlooked::settling::{Settling, settle};
+use crate::helpers::{Counting, Failing, Refusal, connect};
+use crate::repository::memory::RepositoryMemoryExt as _;
+use crate::{
+    Branch, CommitError, ConnectedBranch, Download, PullError, RepositoryExt as _, Revision,
+    SiteAddress, Upstream,
+};
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
-type Env = Failing<Peer<VolatileSpace, Session>>;
+type Env = Failing<Counting<Peer<VolatileSpace, Session>>>;
 
 /// How many entities upstream holds, each with a text of a length that takes
 /// the tree to a few levels.
@@ -41,6 +48,10 @@ async fn part() -> Result<(Branch, Env)> {
 /// The device that wrote what upstream holds and so has all of it, and one that
 /// is as [`part`] says.
 async fn devices() -> Result<((Branch, Env), (Branch, Env))> {
+    devices_of(ENTITIES).await
+}
+
+async fn devices_of(entities: usize) -> Result<((Branch, Env), (Branch, Env))> {
     let (session, peer) = test_session_with_peer().await;
     let seed = Seed::new(2322);
     let _entropy: entropy::Seeded = seed.entropy();
@@ -68,7 +79,7 @@ async fn devices() -> Result<((Branch, Env), (Branch, Env))> {
     let served = remote.branch("main").open().perform(&operator).await?;
     upstream.set_upstream(served).perform(&operator).await?;
     let mut held = Changes::new();
-    for at in 0..ENTITIES {
+    for at in 0..entities {
         held.associate(
             "note/text".parse()?,
             format!("id:{at}").parse()?,
@@ -89,10 +100,13 @@ async fn devices() -> Result<((Branch, Env), (Branch, Env))> {
     let branch = replica.branch("main").open().perform(&session).await?;
     let tracked = origin.branch("main").open().perform(&session).await?;
     branch.set_upstream(tracked).perform(&session).await?;
-    let env = Failing::new(session);
+    let env = Failing::new(Counting::new(session));
     let pull = branch.pull(Download::MinimalRanges);
     pull.perform(&env).await?.context("the head is adopted")?;
-    Ok(((upstream, Failing::new(operator)), (branch, env)))
+    Ok((
+        (upstream, Failing::new(Counting::new(operator))),
+        (branch, env),
+    ))
 }
 
 fn says(of: &str, is: Value, cardinality: Cardinality) -> Result<Changes> {
@@ -165,6 +179,20 @@ async fn it_notes_a_key_before_the_head_moves() -> Result<()> {
     Ok(())
 }
 
+/// The branch at the remote that `branch` syncs with.
+async fn remote_of(branch: &Branch, env: &Env) -> Result<ConnectedBranch> {
+    let upstream = branch.pulls().iter().next().cloned();
+    let Some(Upstream::Remote { remote, branch, .. }) = upstream else {
+        bail!("no remote is tracked");
+    };
+    Ok(remote.branch(branch).open().perform(env).await?)
+}
+
+async fn pull(into: &Branch, from: &Branch, env: &Env) -> Result<Option<Revision>, PullError> {
+    let pull = into.pull(Download::MinimalRanges).from(from);
+    pull.perform(env).await
+}
+
 async fn take_out(branch: &Branch, env: &Env, of: &str, is: Value) -> Result<()> {
     let mut changes = Changes::new();
     changes.dissociate("note/text".parse()?, of.parse()?, is);
@@ -189,9 +217,6 @@ async fn sync(devices: [(&Branch, &Env); 2]) -> Result<()> {
 /// same on both devices, and to what the person did last: a value that was
 /// there already and is written again stays, one that is written again and
 /// taken out is gone, whoever wrote it first.
-///
-/// Without the settling the last is wrong: the retraction covers the one
-/// version its writer saw, and the value the other device wrote comes back.
 #[dialog_common::test]
 async fn it_comes_to_the_same_on_both_devices() -> Result<()> {
     for cardinality in [Cardinality::Many, Cardinality::One] {
@@ -212,6 +237,9 @@ async fn it_comes_to_the_same_on_both_devices() -> Result<()> {
         save(&branch, &env, says("aa:gone", mine.clone(), cardinality)?).await?;
         take_out(&branch, &env, "aa:gone", mine).await?;
         assert_ne!(branch.unlooked().noted(&env).await?.len(), 0);
+        // The other device writes meanwhile, so that it has to merge what comes,
+        // and does not take the tree as it is.
+        save(&other, &there, says("id:20", text(1), cardinality)?).await?;
         env.offline(false);
 
         sync([(&branch, &env), (&other, &there)]).await?;
@@ -230,5 +258,279 @@ async fn it_comes_to_the_same_on_both_devices() -> Result<()> {
         let tree = |branch: &Branch| branch.revision().map(|head| head.tree);
         assert_eq!(tree(&branch), tree(&other));
     }
+    Ok(())
+}
+
+/// A save that stops before its head moves has written its note, and leaves its
+/// version to the next commit. The note says nothing of that commit: what the
+/// stopped save would have written again stays, on both devices.
+#[dialog_common::test]
+async fn it_takes_no_version_used_again_for_the_write_that_stopped() -> Result<()> {
+    let mut stopped = false;
+    for at in 1..8 {
+        let ((other, there), (branch, env)) = devices().await?;
+        save(&branch, &env, says("id:7", text(1), Cardinality::Many)?).await?;
+        env.offline(true);
+        let before = branch.revision();
+        env.refuse(Refusal::Cell, at);
+        let again = says("id:1200", text(1200), Cardinality::Many)?;
+        let saved = save(&branch, &env, again).await;
+        env.heal();
+        branch.refresh(&env).await?;
+        if branch.revision() != before || branch.unlooked().noted(&env).await?.is_empty() {
+            continue;
+        }
+        stopped = true;
+        assert!(matches!(saved, Err(CommitError::Publish(_))), "{saved:?}");
+
+        // What is seen here, so that this commit has no note of its own.
+        save(&branch, &env, says("id:7", text(2), Cardinality::Many)?).await?;
+        assert_eq!(branch.unlooked().noted(&env).await?.len(), 1);
+        save(&other, &there, says("id:20", text(1), Cardinality::Many)?).await?;
+        env.offline(false);
+        sync([(&branch, &env), (&other, &there)]).await?;
+        assert_eq!(branch.unlooked().noted(&env).await?.len(), 0);
+        for (device, env) in [(&branch, &env), (&other, &there)] {
+            assert_eq!(held(device, env, "id:1200").await?, [text(1200)]);
+        }
+    }
+    assert!(stopped, "no save stopped between its note and its head");
+    Ok(())
+}
+
+/// A branch started from a revision older than the settling finds the note open
+/// again, though another branch of the device settled it, and so does one that
+/// was reset to that revision under a handle that had looked before.
+#[dialog_common::test]
+async fn it_settles_again_for_a_branch_of_an_older_revision() -> Result<()> {
+    let ((other, there), (branch, env)) = devices().await?;
+    save(&branch, &env, says("id:7", text(1), Cardinality::Many)?).await?;
+    let later = branch
+        .subject()
+        .branch("later")
+        .open()
+        .perform(&env)
+        .await?;
+    later
+        .pull(Download::MinimalRanges)
+        .from(&branch)
+        .perform(&env)
+        .await?;
+
+    env.offline(true);
+    let again = says("id:1200", text(1200), Cardinality::Many)?;
+    save(&branch, &env, again).await?;
+    let older = branch.revision().context("a head")?;
+    env.offline(false);
+    save(&other, &there, says("id:20", text(1), Cardinality::Many)?).await?;
+    sync([(&branch, &env), (&other, &there)]).await?;
+    assert_eq!(branch.unlooked().noted(&env).await?.len(), 0);
+    // It looks through the settled notes, and none is open for its head.
+    let settled = settle(&later, Settling::Refuses, &env).await?;
+    assert_eq!(settled.revision, later.revision());
+
+    later.reset(older).perform(&env).await?;
+    take_out(&later, &env, "id:1200", text(1200)).await?;
+    branch
+        .pull(Download::MinimalRanges)
+        .from(&later)
+        .perform(&env)
+        .await?;
+    sync([(&branch, &env), (&other, &there)]).await?;
+    for (device, env) in [(&branch, &env), (&other, &there)] {
+        assert_eq!(held(device, env, "id:1200").await?, []);
+    }
+    Ok(())
+}
+
+/// Writes more than any other device of a test does, so that a merge into
+/// `branch` starts from its tree.
+async fn write_much(branch: &Branch, env: &Env) -> Result<()> {
+    for at in 0..8 {
+        let of = format!("side:{at}");
+        save(branch, env, says(&of, text(at), Cardinality::Many)?).await?;
+    }
+    Ok(())
+}
+
+/// A value written again without a look and then taken out is gone from every
+/// device, also where a branch that still holds the older one takes from the
+/// remote for the first time, and has written more than came: what the remote
+/// changed is then taken into its own tree, and what only that holds stays
+/// unless a record covers it. Without the settling the retraction covers only
+/// what its writer saw, and the value stands there for good.
+#[dialog_common::test]
+async fn it_takes_out_what_it_did_not_see_where_a_merge_has_no_base() -> Result<()> {
+    for cardinality in [Cardinality::Many, Cardinality::One] {
+        let ((other, there), (branch, env)) = devices().await?;
+        save(&branch, &env, says("id:7", text(1), cardinality)?).await?;
+        let side = other
+            .subject()
+            .branch("side")
+            .open()
+            .perform(&there)
+            .await?;
+        side.pull(Download::MinimalRanges)
+            .from(&other)
+            .perform(&there)
+            .await?;
+        write_much(&side, &there).await?;
+
+        env.offline(true);
+        save(&branch, &env, says("id:1300", text(1300), cardinality)?).await?;
+        take_out(&branch, &env, "id:1300", text(1300)).await?;
+        env.offline(false);
+        branch.push().perform(&env).await?;
+
+        let remote = remote_of(&other, &there).await?;
+        side.pull(Download::MinimalRanges)
+            .from(remote)
+            .perform(&there)
+            .await?;
+        assert_eq!(held(&side, &there, "id:1300").await?, []);
+        assert_eq!(held(&side, &there, "side:0").await?, [text(0)]);
+    }
+    Ok(())
+}
+
+/// With the remote away and a note open, no branch of the device merges with
+/// another, whichever of the two wrote: the pull is refused, says what for and
+/// that it may be tried again, and moves neither head. With the remote there it
+/// settles, and goes through.
+#[dialog_common::test]
+async fn it_merges_no_head_with_a_note_open() -> Result<()> {
+    let (branch, env) = part().await?;
+    save(&branch, &env, says("id:7", text(1), Cardinality::Many)?).await?;
+    let draft = branch
+        .subject()
+        .branch("draft")
+        .open()
+        .perform(&env)
+        .await?;
+    pull(&draft, &branch, &env).await?;
+    save(&draft, &env, says("id:7", text(2), Cardinality::Many)?).await?;
+
+    env.offline(true);
+    save(
+        &branch,
+        &env,
+        says("id:1200", text(1200), Cardinality::Many)?,
+    )
+    .await?;
+    let heads = (draft.revision(), branch.revision());
+    for (into, from) in [(&draft, &branch), (&branch, &draft)] {
+        let refused = pull(into, from, &env).await;
+        let error = refused.expect_err("a note is open");
+        assert!(error.unfetched(), "{error:?}");
+        let PullError::Unsettled { branch, facts, .. } = &error else {
+            panic!("{error:?}");
+        };
+        assert_eq!(
+            (branch.as_str(), facts.as_str()),
+            ("main", "(id:1200 note/text)")
+        );
+        into.refresh(&env).await?;
+        from.refresh(&env).await?;
+    }
+    assert_eq!((draft.revision(), branch.revision()), heads);
+
+    env.offline(false);
+    pull(&draft, &branch, &env).await?;
+    assert_eq!(branch.unlooked().noted(&env).await?.len(), 0);
+    assert_eq!(held(&draft, &env, "id:1200").await?, [text(1200)]);
+    assert_eq!(held(&draft, &env, "id:7").await?.len(), 3);
+    Ok(())
+}
+
+/// A pull that only steps forward, and a push to another branch of the device,
+/// merge nothing, so they go through with the remote away. The branch that got
+/// the head finds the note open, and settles it when it syncs.
+#[dialog_common::test]
+async fn it_hands_a_head_with_a_note_open_to_another_branch() -> Result<()> {
+    for pushes in [false, true] {
+        let ((other, there), (branch, env)) = devices().await?;
+        save(&branch, &env, says("id:7", text(1), Cardinality::Many)?).await?;
+        let sibling = branch
+            .subject()
+            .branch("sibling")
+            .open()
+            .perform(&env)
+            .await?;
+        sibling
+            .pull(Download::MinimalRanges)
+            .from(&branch)
+            .perform(&env)
+            .await?;
+        let side = other
+            .subject()
+            .branch("side")
+            .open()
+            .perform(&there)
+            .await?;
+        side.pull(Download::MinimalRanges)
+            .from(&other)
+            .perform(&there)
+            .await?;
+        write_much(&side, &there).await?;
+
+        env.offline(true);
+        save(
+            &branch,
+            &env,
+            says("id:1300", text(1300), Cardinality::Many)?,
+        )
+        .await?;
+        if pushes {
+            branch.push().to(&sibling).perform(&env).await?;
+        } else {
+            sibling
+                .pull(Download::MinimalRanges)
+                .from(&branch)
+                .perform(&env)
+                .await?;
+        }
+        sibling.refresh(&env).await?;
+        assert_eq!(sibling.revision(), branch.revision());
+        assert_eq!(branch.unlooked().noted(&env).await?.len(), 1);
+        env.offline(false);
+        take_out(&sibling, &env, "id:1300", text(1300)).await?;
+
+        let remote = remote_of(&branch, &env).await?;
+        sibling.push().to(remote).perform(&env).await?;
+        assert_eq!(branch.unlooked().noted(&env).await?.len(), 0);
+        let remote = remote_of(&other, &there).await?;
+        side.pull(Download::MinimalRanges)
+            .from(remote)
+            .perform(&there)
+            .await?;
+        assert_eq!(held(&side, &there, "id:1300").await?, []);
+    }
+    Ok(())
+}
+
+/// Two handles of a branch that save at once each keep their note.
+#[dialog_common::test]
+async fn it_keeps_the_notes_of_two_handles_that_save_at_once() -> Result<()> {
+    let (branch, env) = part().await?;
+    save(&branch, &env, says("id:7", text(1), Cardinality::Many)?).await?;
+    let beside = branch.subject().branch("main").open().perform(&env).await?;
+    env.offline(true);
+    let (one, two) = join(
+        save(&branch, &env, says("aa:one", text(1), Cardinality::Many)?),
+        save(&beside, &env, says("aa:two", text(2), Cardinality::Many)?),
+    )
+    .await;
+    // One may lose the head to the other, and is then saved again.
+    if one.is_err() {
+        branch.refresh(&env).await?;
+        save(&branch, &env, says("aa:one", text(1), Cardinality::Many)?).await?;
+    }
+    if two.is_err() {
+        beside.refresh(&env).await?;
+        save(&beside, &env, says("aa:two", text(2), Cardinality::Many)?).await?;
+    }
+    let noted = branch.unlooked().noted(&env).await?;
+    let keys: BTreeSet<Vec<u8>> = noted.iter().map(|note| note.key().to_vec()).collect();
+    assert_eq!(keys.len(), 2);
     Ok(())
 }
