@@ -72,8 +72,10 @@ async fn asked(word: &str, many: &str, derived: bool) -> Result<Vec<String>> {
     );
     let written = match derived {
         true => {
-            document += "(concept :x/source :the nb.x/source :as any)\n\
-                 (rule (deduce (?p :x/all ?v)) (?p :x/source* ?v))\n";
+            document += &format!(
+                "(concept :x/source :the nb.x/source :as any)\n\
+                 (rule (deduce (?p :x/all{many} ?v)) (?p :x/source{many} ?v))\n"
+            );
             ":x/source"
         }
         false => ":x/all",
