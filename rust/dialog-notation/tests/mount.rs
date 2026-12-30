@@ -5,7 +5,9 @@
 //! the view's layers) would send them: the tests read the mount's input
 //! type alone, so they run unchanged over either producer.
 
-use anyhow::Result;
+use std::collections::BTreeMap;
+
+use anyhow::{Context as _, Result};
 use dialog_corpus::Value;
 use dialog_notation::view::mount::{
     Broadcast, Chain, Edit, Frame, Holes, LevelBatch, LevelChange, LevelRow, LevelSnapshot, Mount,
@@ -918,5 +920,225 @@ fn it_measures_a_first_frame_and_a_one_row_edit() -> Result<()> {
         let insert = started.elapsed();
         println!("{cards} rows: first frame {first:?}, one set {sets:?}, one insert {insert:?}");
     }
+    Ok(())
+}
+
+/// The rows and holes a chain says, by the names of the rows above each: of
+/// `parent`, the to-dos, and of `child`, its names under the to-dos it shares.
+type Said = BTreeMap<Vec<String>, String>;
+
+/// The rows of `said` right under `parents`, with all below them.
+fn rows_of(said: &Said, parents: &[String]) -> Vec<LevelRow> {
+    let below = said
+        .iter()
+        .filter(|(path, _)| path.len() == parents.len() + 1 && path.starts_with(parents));
+    let below = below.filter_map(|(path, hole)| {
+        let name = path.last()?;
+        Some(LevelRow {
+            key: key(name),
+            holes: holes(&[("hole", hole)]),
+            children: rows_of(said, path),
+        })
+    });
+    below.collect()
+}
+
+/// What the engine says of a chain that held `was` and holds `now`.
+fn changes(was: &Said, now: &Said) -> Vec<LevelChange> {
+    let above = |path: &[String]| -> Vec<RowKey> {
+        let above = path.split_last().map_or(&[][..], |(_, above)| above);
+        above.iter().map(|name| key(name)).collect()
+    };
+    let topmost = |in_other: &Said, path: &[String]| {
+        path.len() == 1 || in_other.contains_key(&path[..path.len() - 1])
+    };
+    let mut changes = Vec::new();
+    for (path, hole) in now {
+        let name = path.last().map_or("", String::as_str);
+        match was.get(path) {
+            None if topmost(was, path) => changes.push(LevelChange::Asserted {
+                parents: above(path),
+                row: LevelRow {
+                    key: key(name),
+                    holes: holes(&[("hole", hole)]),
+                    children: rows_of(now, path),
+                },
+            }),
+            Some(held) if held != hole => changes.push(LevelChange::Changed {
+                parents: above(path),
+                key: key(name),
+                holes: holes(&[("hole", hole)]),
+            }),
+            _ => {}
+        }
+    }
+    for path in was.keys() {
+        if !now.contains_key(path) && topmost(now, path) {
+            changes.push(LevelChange::Retracted {
+                parents: above(path),
+                key: key(path.last().map_or("", String::as_str)),
+            });
+        }
+    }
+    changes
+}
+
+/// Rows of two chains, the second under the to-dos of the first.
+fn drawn(random: &mut impl FnMut(u64) -> u64) -> [Said; 2] {
+    let mut said = [Said::new(), Said::new()];
+    for todo in ["a", "b", "c"] {
+        if random(3) == 0 {
+            continue;
+        }
+        let hole = random(2).to_string();
+        for (chain, said) in said.iter_mut().enumerate() {
+            said.insert(vec![todo.to_string()], hole.clone());
+            for name in ["x", "y"] {
+                if random(2) == 0 {
+                    let path = vec![todo.to_string(), format!("{name}{chain}")];
+                    said.insert(path.clone(), random(2).to_string());
+                    if random(2) == 0 {
+                        said.insert([path, vec!["z".to_string()]].concat(), "0".to_string());
+                    }
+                }
+            }
+        }
+    }
+    said
+}
+
+/// A frame that says a chain several times, in batches and in snapshots,
+/// leaves the rows its broadcasts leave taken one after another: those a mount
+/// given the last state alone holds.
+#[dialog_common::test]
+fn it_leaves_what_the_broadcasts_of_a_frame_leave_one_after_another() -> Result<()> {
+    let ids = ["parent", "child"];
+    let chains = || {
+        Mount::new(vec![
+            Chain {
+                id: ids[0].into(),
+                parent: None,
+                shared: 0,
+                order: Vec::new(),
+                gathered: None,
+            },
+            Chain {
+                id: ids[1].into(),
+                parent: Some(ids[0].into()),
+                shared: 1,
+                order: Vec::new(),
+                gathered: None,
+            },
+        ])
+    };
+    let mut state = 7u64;
+    let mut random = |below: u64| {
+        state = state
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        (state >> 33) % below
+    };
+    for run in 0..300 {
+        let mut mount = chains()?;
+        let mut log = TextLog::default();
+        let mut held = [Said::new(), Said::new()];
+        let mut generations = [0, 0];
+        let whole = |chain: usize, held: &Said, generation| {
+            snapshot(ids[chain], generation, rows_of(held, &[]))
+        };
+        let first: Frame = (0..2).map(|chain| whole(chain, &held[chain], 0)).collect();
+        log.apply(&mount.apply(first)?)?;
+        for step in 0..6 {
+            // Each round one chain may say nothing yet of what moved; the
+            // last says it for both, so that the frame ends at one state.
+            let mut frame = Frame::new();
+            let rounds = 1 + random(3);
+            for round in 1..=rounds {
+                let now = drawn(&mut random);
+                for (chain, now) in now.into_iter().enumerate() {
+                    if round < rounds && random(3) == 0 {
+                        continue;
+                    }
+                    generations[chain] += 1;
+                    if random(4) == 0 {
+                        frame.push(whole(chain, &now, generations[chain]));
+                    } else {
+                        let said = changes(&held[chain], &now);
+                        frame.push(batch(ids[chain], generations[chain] - 1, said));
+                    }
+                    held[chain] = now;
+                }
+            }
+            let at = format!("run {run}, step {step}: {frame:?}");
+            let edits = mount.apply(frame).with_context(|| at.clone())?;
+            log.apply(&edits).with_context(|| at.clone())?;
+            let mut fresh = chains()?;
+            let mut anew = TextLog::default();
+            let last = (0..2).map(|chain| whole(chain, &held[chain], 0));
+            anew.apply(&fresh.apply(last.collect())?)?;
+            assert_eq!(log.render(), anew.render(), "{at}");
+        }
+    }
+    Ok(())
+}
+
+/// A row that comes with one broadcast of a frame and goes with the next is
+/// not in the rows it leaves, and is no edit (#2464).
+#[dialog_common::test]
+fn it_edits_nothing_for_a_row_that_comes_and_goes_in_one_frame() -> Result<()> {
+    let (mut mount, _) = mounted()?;
+    let comes = asserted(&["work"], card("Call", &["c"]));
+    let edits = mount.apply(vec![
+        batch("notebooks", 3, vec![comes]),
+        batch("notebooks", 4, vec![retracted(&["work"], "card")]),
+    ])?;
+    assert_eq!(edits, vec![]);
+    assert_eq!(mount.generation("notebooks"), Some(5));
+    Ok(())
+}
+
+/// A batch is checked against the rows the one before it leaves, and a frame
+/// refused changes nothing.
+#[dialog_common::test]
+fn it_refuses_a_row_an_earlier_batch_of_the_frame_took_away() -> Result<()> {
+    let (mut mount, _) = mounted()?;
+    let goes = || retracted(&["home"], "card");
+    let twice = mount.apply(vec![
+        batch("notebooks", 3, vec![goes()]),
+        batch("notebooks", 4, vec![goes()]),
+    ]);
+    assert!(matches!(twice, Err(MountError::Missing(_))), "{twice:?}");
+    assert_eq!(mount.generation("notebooks"), Some(3));
+    assert_eq!(
+        mount
+            .apply(vec![batch("notebooks", 3, vec![goes()])])?
+            .len(),
+        1
+    );
+    Ok(())
+}
+
+/// Where a chain takes a row away and puts it in again in one batch, what a
+/// snapshot says a chain under it holds there stands in the new one.
+#[dialog_common::test]
+fn it_keeps_what_a_snapshot_holds_under_a_row_put_in_again() -> Result<()> {
+    let mut mount = sibling_chains()?;
+    let ids: Vec<String> = mount
+        .chains()
+        .iter()
+        .map(|chain| chain.id.clone())
+        .collect();
+    let mut log = TextLog::default();
+    let todo = |below| vec![row("t", &[("title", "Milk")], below)];
+    let list = |generation| snapshot(&ids[1], generation, todo(vec![row("x", &[], vec![])]));
+    log.apply(&mount.apply(vec![snapshot(&ids[0], 1, todo(vec![])), list(1)])?)?;
+    let before = log.render();
+    assert!(before.contains('x'), "{before}");
+    let again = vec![
+        retracted(&[], "t"),
+        asserted(&[], row("t", &[("title", "Milk")], vec![])),
+    ];
+    log.apply(&mount.apply(vec![batch(&ids[0], 1, again), list(2)])?)?;
+    assert_eq!(log.render(), before);
     Ok(())
 }

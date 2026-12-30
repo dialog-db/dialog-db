@@ -30,7 +30,7 @@ use dialog_effects::blob::{Import as BlobImport, Read as BlobRead};
 use dialog_effects::branch::{self as branch_fx, BranchError, BranchRecord};
 use dialog_effects::memory::{MemoryError, Publish, Resolve, Retract};
 use dialog_effects::method;
-use dialog_repository::registry::{active, forget, list, record, switch};
+use dialog_repository::registry::{SwitchError, active, forget, list, record, switch};
 use dialog_repository::schema::{Branch as BranchConcept, Replica};
 use dialog_repository::{
     Branch, LEGACY_EMPTY_ROOT, PublishError, REGISTRY, RemoteSite, RepositoryMemoryExt,
@@ -366,7 +366,10 @@ where
         let operator = self.build_authority(subject);
         switch(&registry, &operator, branch, self)
             .await
-            .map_err(failed)?;
+            .map_err(|error| match error {
+                SwitchError::NotABranch(branch) => BranchError::NotABranch { branch },
+                SwitchError::Commit(error) => failed(error),
+            })?;
 
         Ok(())
     }
@@ -1183,7 +1186,7 @@ mod tests {
         let (operator, profile) = test_session_with_peer().await;
         let repo = test_repo(&operator, &profile).await;
         let did = repo.did();
-        let elsewhere: Entity = "did:key:zElsewhere".parse()?;
+        let elsewhere = dialog_repository::branch_of(&did, &did, "elsewhere");
 
         Subject::from(did.clone())
             .writer()
@@ -1193,6 +1196,40 @@ mod tests {
             .await?;
 
         assert_eq!(active(&operator, &did).await?, vec![elsewhere]);
+        Ok(())
+    }
+
+    /// An entity that is no branch's identity is refused by name, and the
+    /// active branch and the registry's head stay: 0.5 reads the label `A:`
+    /// as `a:` and cannot decode `on/click:` (#2401).
+    #[dialog_common::test]
+    async fn it_refuses_to_switch_to_what_is_no_branch() -> anyhow::Result<()> {
+        let (operator, profile) = test_session_with_peer().await;
+        let repo = test_repo(&operator, &profile).await;
+        let did = repo.did();
+        let main = entity(&operator, &did, "main").await?;
+        let switch = |branch: &Entity| {
+            let branches = Subject::from(did.clone()).writer().branches();
+            branches.switch(branch.clone()).perform(&operator)
+        };
+        switch(&main).await?;
+        let before = head(&operator, &did, REGISTRY).await?;
+
+        let others = ["A:", "on/click:", "main:", "id:main", "did:web:tonk.dev"];
+        for given in others.into_iter().chain(["did:key:zElsewhere"]) {
+            let given: Entity = given.parse()?;
+            let refused = switch(&given).await;
+            assert!(
+                matches!(&refused, Err(BranchError::NotABranch { branch }) if *branch == given),
+                "{given}: {refused:?}"
+            );
+            assert_eq!(
+                active(&operator, &did).await?,
+                vec![main.clone()],
+                "{given}"
+            );
+            assert_eq!(head(&operator, &did, REGISTRY).await?, before, "{given}");
+        }
         Ok(())
     }
 
