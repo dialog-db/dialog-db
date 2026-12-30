@@ -498,8 +498,13 @@ fn is_not_found_error(value: &JsValue) -> bool {
 }
 
 /// How many times the contents of a file are asked for where another writer
-/// replaces the file each time. A writer that did nothing else was in the way
-/// of a quarter of all reads, and never of more than three in a row.
+/// replaces the file each time.
+///
+/// Measured in Chromium against one writer that did nothing else: up to 27% of
+/// the reads of a small file were refused, never more than three in a row, and
+/// about 40% of those of 1 MB, one at a time. Three such writers at once were
+/// in the way up to 20 times in a row. A cell is written by one at a time,
+/// under a lock ([`swap`]), so this many is enough there.
 const TRIES: usize = 10;
 
 /// Whether a file's contents were refused because the file was replaced or
