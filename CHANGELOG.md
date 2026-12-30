@@ -761,7 +761,7 @@ Why: what a program knew of a rule decided what the same facts and rules answere
 
 ### A rule over a list reads the list once, however many fields are asked
 
-For [#2680](https://github.com/dialog-db/dialog-db/issues/2680).
+[#2682](https://github.com/dialog-db/dialog-db/pull/2682), for [#2680](https://github.com/dialog-db/dialog-db/issues/2680).
 
 A rule that joins each entry of a keyed collection to the fields of what it
 holds was evaluated once for each field of its head, and the fields were joined
