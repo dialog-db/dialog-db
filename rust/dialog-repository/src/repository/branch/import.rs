@@ -21,7 +21,10 @@
 //!   delegations it held, where its layers stood, the assets it had.
 //!
 //! What stays out is given to the caller, each with why ([`LeftOut`]), and
-//! the rest goes in, as one commit.
+//! the rest goes in, as one commit ([`Import::perform`]). A caller that wants
+//! it in a commit with writes of its own, or not at all where something of the
+//! file is missing, reads the file first ([`Import::read`]) and stages what it
+//! gave ([`Transaction::import`](crate::Transaction::import)).
 //!
 //! A file that cannot be trusted as a whole is refused as a whole, with the
 //! [`InputError`](dialog_corpus::InputError) that says why, and nothing of it
@@ -35,10 +38,14 @@ use std::mem::take;
 
 use dialog_capability::{Fork, Provider};
 use dialog_common::{ConditionalSend, ConditionalSync};
+use dialog_corpus::history::REVISION_ATTRIBUTE;
 use dialog_corpus::tree::{
     CLAIM_VALUE, CorpusNode, META, is_attribute_storage, is_reserved, is_rule_storage,
 };
-use dialog_corpus::{Cardinality, DialogCorpusError, Entity, Fact, Importer, Instruction, Value};
+use dialog_corpus::{
+    Cardinality, Changes, DialogCorpusError, Entity, Fact, Importer, Instruction, Update as _,
+    Value,
+};
 use dialog_effects::archive::Load as ArchiveLoad;
 use dialog_effects::archive::{Get, Import as ArchiveImport, Put};
 use dialog_effects::authority::{Attest, Identify};
@@ -46,7 +53,7 @@ use dialog_effects::blob::Import as BlobImport;
 use dialog_effects::blob::Load as BlobLoad;
 use dialog_effects::blob::Read as BlobRead;
 use dialog_effects::memory::{Publish, Resolve};
-use dialog_query::attribute::declaration::{description_attr, revocation, revoked_attr};
+use dialog_query::attribute::declaration::{revocation, revoked_attr};
 use dialog_query::attribute::{Declaration, DeclarationError};
 use dialog_search_tree::nodes;
 use futures_util::{StreamExt as _, stream};
@@ -57,6 +64,7 @@ use crate::rules::{source_attr, transient_attr};
 use crate::{Branch, CommitError, RemoteSite, Revision, RuleCache};
 use dialog_query::rule::statement::index_attrs;
 
+use super::attributes::stored;
 use super::transaction::refuse_unwritable_value;
 
 /// What an import did.
@@ -67,6 +75,48 @@ pub struct ImportedFacts {
     pub revision: Option<Revision>,
     /// What did not go in, each with why, in no order that means anything.
     pub left_out: Vec<LeftOut>,
+}
+
+/// What a file holds for a branch, judged and not yet written
+/// ([`Import::read`]).
+#[derive(Debug)]
+pub struct FactsRead {
+    /// What goes in but for the two below, which no statement writes.
+    pub(super) facts: Changes,
+    /// The attributes declared.
+    pub(super) declared: Vec<Declaration>,
+    /// The revocations of attributes, as the file holds them.
+    pub(super) revoked: Vec<Fact>,
+    /// What does not go in, each with why.
+    pub(super) left_out: Vec<LeftOut>,
+}
+
+impl FactsRead {
+    /// What does not go in, each with why, in no order that means anything.
+    pub fn left_out(&self) -> &[LeftOut] {
+        &self.left_out
+    }
+
+    /// What does not go in and was part of what the file says, not of the space
+    /// it came from. An export holds the revisions of its space, which no
+    /// import takes over, so every import leaves those out. A caller that
+    /// expects the whole of a file stages it where this gives nothing.
+    pub fn missing(&self) -> impl Iterator<Item = &LeftOut> {
+        let history = |left: &&LeftOut| match left {
+            LeftOut::Fact { fact, .. } => fact.the.as_str() == REVISION_ATTRIBUTE,
+            _ => false,
+        };
+        self.left_out.iter().filter(move |left| !history(left))
+    }
+
+    /// All that goes in, for a commit that takes it as it stands.
+    fn into_instructions(self) -> Vec<Instruction> {
+        let mut instructions = self.facts.into_instructions();
+        let declared = self.declared.iter().flat_map(stored);
+        let facts = declared.chain(self.revoked);
+        instructions.extend(facts.map(|fact| Instruction::Assert(fact, Cardinality::Many)));
+        instructions
+    }
 }
 
 /// One thing an import did not take over.
@@ -134,7 +184,9 @@ fn is_claim(value: &Value) -> bool {
 /// A file's facts, sorted by what each is to a branch.
 #[derive(Default)]
 struct Sorted {
-    taken: Vec<Instruction>,
+    taken: Changes,
+    declared: Vec<Declaration>,
+    revoked: Vec<Fact>,
     left_out: Vec<LeftOut>,
     /// What is stored of each rule.
     rules: BTreeMap<Entity, Vec<Fact>>,
@@ -145,9 +197,14 @@ struct Sorted {
 }
 
 impl Sorted {
+    /// Take `fact` in, one under `dialog.` as what it was judged to be: a
+    /// commit refuses it as an application's.
     fn take(&mut self, fact: Fact) {
-        self.taken
-            .push(Instruction::Assert(fact, Cardinality::Many));
+        let Fact { the, of, is } = fact;
+        match is_reserved(the.as_str()) {
+            true => self.taken.record(the, of, is, Cardinality::Many),
+            false => self.taken.associate(the, of, is, Cardinality::Many),
+        }
     }
 
     fn leave(&mut self, fact: Fact, reason: CommitError) {
@@ -187,7 +244,7 @@ impl Sorted {
             self.take(fact);
         } else if fact.the == revoked_attr() {
             match revocation(&fact.is) {
-                Ok(_) => self.take(fact),
+                Ok(_) => self.revoked.push(fact),
                 Err(reason) => self.left_out.push(LeftOut::Attribute {
                     attribute: fact.of,
                     reason,
@@ -214,7 +271,7 @@ impl Sorted {
                 continue;
             }
             match install(&rule, &body.is, cache) {
-                Ok(changes) => installed = Some(changes.into_instructions()),
+                Ok(changes) => installed = Some(changes),
                 // A body of 0.5 is left out here (`RuleError::Older`). What
                 // rewrites one belongs in this place: it would give the rule
                 // under the entity it has now, installed as any other, and
@@ -222,7 +279,7 @@ impl Sorted {
                 Err(reason) => refused.push((body, reason)),
             }
         }
-        let Some(installed) = installed else {
+        let Some(mut installed) = installed else {
             let nearness = |reason: &CommitError| match reason {
                 CommitError::InvalidRule { reason, .. } => reason.nearness(),
                 _ => u8::MAX,
@@ -246,17 +303,16 @@ impl Sorted {
         // One uninstalled where the file was written is found by nothing there,
         // and is taken in as it was.
         let indexes = index_attrs();
-        let finds = |fact: &Fact| indexes.contains(&fact.the);
-        let mut installed = installed;
-        if !said.iter().any(finds) {
-            installed.retain(|written| !finds(written.fact()));
+        if !said.iter().any(|fact| indexes.contains(&fact.the)) {
+            installed.take_cells(|the| indexes.contains(the));
         }
         for fact in said {
-            if !installed.iter().any(|written| *written.fact() == fact) {
+            let mut written = installed.cell(None, &fact.the, &fact.of).iter();
+            if !written.any(|written| *written.value() == fact.is) {
                 self.withhold(fact);
             }
         }
-        self.taken.extend(installed);
+        self.taken.merge(installed);
     }
 
     /// Declare the attribute stored on `attribute` as `facts`, or say why not.
@@ -269,17 +325,8 @@ impl Sorted {
                     attribute: attribute.clone(),
                     reason,
                 }));
-                let declared = Declaration::of(&decoded.attribute);
-                match declared {
-                    Ok(declared) => {
-                        let said = declared.facts().iter().cloned();
-                        let described =
-                            (declared.description()).map(|is| (description_attr(), is.clone()));
-                        for (the, is) in said.chain(described) {
-                            let of = attribute.clone();
-                            self.take(Fact { the, of, is });
-                        }
-                    }
+                match Declaration::of(&decoded.attribute) {
+                    Ok(declared) => self.declared.push(declared),
                     Err(reason) => self.left_out.push(LeftOut::Attribute { attribute, reason }),
                 }
             }
@@ -301,6 +348,72 @@ impl<'a, I> Import<'a, I> {
 }
 
 impl<I: Importer + Unpin + ConditionalSend> Import<'_, I> {
+    /// Read the file and judge what it holds, and write nothing: what goes in
+    /// is for the caller to stage, beside writes of its own and in one commit
+    /// with them ([`Transaction::import`](crate::Transaction::import),
+    /// [`StackTransaction::import`](crate::StackTransaction::import)).
+    ///
+    /// ```no_run
+    /// # use dialog_corpus::Importer;
+    /// # async fn example(
+    /// #     branch: &dialog_repository::Branch,
+    /// #     file: impl Importer + Unpin + dialog_common::ConditionalSend,
+    /// #     record: dialog_corpus::Changes,
+    /// # ) -> anyhow::Result<()> {
+    /// let read = branch.import(file).read().await?;
+    /// anyhow::ensure!(read.missing().next().is_none(), "not the whole file");
+    /// // The file and the record of it land together, or neither does.
+    /// let commit = branch.transaction().import(read).assert(record).commit();
+    /// # let _ = commit;
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
+    /// A staged import is a write like any other: its commit runs the effects,
+    /// those of the file among them, over what it writes, where
+    /// [`perform`](Self::perform) takes the file as it stands and runs none. An
+    /// effect that would go on matching a fact of the file is refused there
+    /// ([`CommitError::EffectHolds`]), though the space the file came from took
+    /// it before it held the fact.
+    ///
+    /// Two things nothing here can tell, and a caller has to see to: that the
+    /// branch holds something the file speaks of, and that the file was made by
+    /// another revision of Dialog-DB. See
+    /// [`Transaction::import`](crate::Transaction::import).
+    ///
+    /// Fails with [`DialogCorpusError::Input`] where the importer says that
+    /// what it reads cannot be trusted as a whole.
+    pub async fn read(self) -> Result<FactsRead, CommitError> {
+        let mut sorted = Sorted::default();
+        let mut rows = self.importer.enumerate();
+        while let Some((at, row)) = rows.next().await {
+            match row {
+                Ok(fact) => sorted.add(fact),
+                Err(reason @ DialogCorpusError::Input(_)) => return Err(reason.into()),
+                Err(reason) => sorted.left_out.push(LeftOut::Row {
+                    row: at + 1,
+                    reason,
+                }),
+            }
+        }
+        let cache = self.branch.rule_cache();
+        for (rule, facts) in take(&mut sorted.rules) {
+            sorted.install(rule, facts, &cache);
+        }
+        for (attribute, facts) in take(&mut sorted.attributes) {
+            sorted.declare(attribute, facts);
+        }
+        for said in take(&mut sorted.meta) {
+            sorted.take(said);
+        }
+        Ok(FactsRead {
+            facts: sorted.taken,
+            declared: sorted.declared,
+            revoked: sorted.revoked,
+            left_out: sorted.left_out,
+        })
+    }
+
     /// Execute the import: commit what of it goes in, and say what does not.
     ///
     /// Fails with [`DialogCorpusError::Input`], and writes nothing, where the
@@ -328,37 +441,16 @@ impl<I: Importer + Unpin + ConditionalSend> Import<'_, I> {
             + ConditionalSync
             + 'static,
     {
-        let mut sorted = Sorted::default();
-        let mut rows = self.importer.enumerate();
-        while let Some((at, row)) = rows.next().await {
-            match row {
-                Ok(fact) => sorted.add(fact),
-                Err(reason @ DialogCorpusError::Input(_)) => return Err(reason.into()),
-                Err(reason) => sorted.left_out.push(LeftOut::Row {
-                    row: at + 1,
-                    reason,
-                }),
-            }
-        }
-        let cache = self.branch.rule_cache();
-        for (rule, facts) in take(&mut sorted.rules) {
-            sorted.install(rule, facts, &cache);
-        }
-        for (attribute, facts) in take(&mut sorted.attributes) {
-            sorted.declare(attribute, facts);
-        }
-        for said in take(&mut sorted.meta) {
-            sorted.take(said);
-        }
-        let Sorted {
-            taken, left_out, ..
-        } = sorted;
+        let branch = self.branch;
+        let mut read = self.read().await?;
+        let left_out = take(&mut read.left_out);
+        let taken = read.into_instructions();
         if taken.is_empty() {
             let revision = None;
             return Ok(ImportedFacts { revision, left_out });
         }
         // The facts under `dialog.` among them are those let through above.
-        let commit = self.branch.commit(stream::iter(taken)).machinery();
+        let commit = branch.commit(stream::iter(taken)).machinery();
         let revision = Some(Box::pin(commit.perform(env)).await?);
         Ok(ImportedFacts { revision, left_out })
     }
