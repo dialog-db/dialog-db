@@ -52,22 +52,22 @@ use crate::{
 };
 
 /// A replica of one repository, on storage of its own.
-struct Replica<S: PeerSpace> {
-    session: Peer<S, Session>,
-    branch: Branch,
+pub(super) struct Replica<S: PeerSpace> {
+    pub(super) session: Peer<S, Session>,
+    pub(super) branch: Branch,
     /// The branch at each remote, in the order of [`World::remotes`].
-    remotes: Vec<ConnectedBranch>,
+    pub(super) remotes: Vec<ConnectedBranch>,
 }
 
 /// One repository, the remotes it is synced through, and the keys its
 /// replicas write under.
-struct World {
+pub(super) struct World {
     seed: Seed,
     remotes: Vec<SiteAddress>,
 }
 
 impl World {
-    async fn new(remotes: usize) -> Result<Self> {
+    pub(super) async fn new(remotes: usize) -> Result<Self> {
         let seed = Seed::new(1832);
         let space = seed.credential("space").await?;
         let mut addresses = Vec::new();
@@ -92,7 +92,11 @@ impl World {
 
     /// A replica with nothing local, that writes as `writer`: two of one
     /// writer mint under one origin, as a backup and its original do.
-    async fn replica<S: PeerSpace>(&self, writer: &str, disk: Disk<S>) -> Result<Replica<S>> {
+    pub(super) async fn replica<S: PeerSpace>(
+        &self,
+        writer: &str,
+        disk: Disk<S>,
+    ) -> Result<Replica<S>> {
         let credential = self.seed.credential(writer).await?;
         let peer = Peer::new(credential.clone())
             .at(Location::new(disk.base.clone(), "home"))
@@ -128,7 +132,7 @@ impl World {
     }
 }
 
-fn note(of: &str) -> Result<Instruction> {
+pub(super) fn note(of: &str) -> Result<Instruction> {
     let fact = Fact {
         the: "note/body".parse()?,
         of: format!("note:{of}").parse()?,
@@ -147,12 +151,12 @@ fn noted(of: &str) -> Result<Changes> {
 }
 
 /// Where a replica keeps what it holds.
-struct Disk<S: Clone> {
+pub(super) struct Disk<S: Clone> {
     storage: Storage<S>,
     base: Directory,
 }
 
-async fn volatile() -> Result<Disk<VolatileSpace>> {
+pub(super) async fn volatile() -> Result<Disk<VolatileSpace>> {
     Ok(Disk {
         storage: test_storage().await,
         base: Directory::Temp,
@@ -160,7 +164,7 @@ async fn volatile() -> Result<Disk<VolatileSpace>> {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-async fn directory(root: &tempfile::TempDir) -> Result<Disk<NativeSpace>> {
+pub(super) async fn directory(root: &tempfile::TempDir) -> Result<Disk<NativeSpace>> {
     let path = root.path().join(unique_name("disk"));
     fs::create_dir_all(&path)?;
     Ok(Disk {
@@ -170,7 +174,7 @@ async fn directory(root: &tempfile::TempDir) -> Result<Disk<NativeSpace>> {
 }
 
 impl<S: PeerSpace> Replica<S> {
-    async fn write(&self, of: &str) -> Result<()> {
+    pub(super) async fn write(&self, of: &str) -> Result<()> {
         self.branch
             .commit(stream::iter(vec![note(of)?]))
             .perform(&self.session)
@@ -178,7 +182,7 @@ impl<S: PeerSpace> Replica<S> {
         Ok(())
     }
 
-    async fn write_all(&self, who: &str, many: usize) -> Result<Vec<String>> {
+    pub(super) async fn write_all(&self, who: &str, many: usize) -> Result<Vec<String>> {
         let mut written = Vec::new();
         for at in 0..many {
             let of = format!("{who}{at}");
@@ -188,7 +192,7 @@ impl<S: PeerSpace> Replica<S> {
         Ok(written)
     }
 
-    async fn pull(&self, remote: usize) -> Result<Option<Revision>, PullError> {
+    pub(super) async fn pull(&self, remote: usize) -> Result<Option<Revision>, PullError> {
         self.branch
             .pull(Download::MinimalRanges)
             .from(&self.remotes[remote])
@@ -196,7 +200,7 @@ impl<S: PeerSpace> Replica<S> {
             .await
     }
 
-    async fn push(&self, remote: usize) -> Result<Option<Revision>, PushError> {
+    pub(super) async fn push(&self, remote: usize) -> Result<Option<Revision>, PushError> {
         self.branch
             .push()
             .to(&self.remotes[remote])
@@ -293,7 +297,7 @@ impl<S: PeerSpace> Replica<S> {
     }
 
     /// What this replica reads.
-    async fn notes(&self) -> Result<Vec<String>> {
+    pub(super) async fn notes(&self) -> Result<Vec<String>> {
         let mut notes: Vec<String> = self
             .branch
             .claims()
@@ -309,7 +313,7 @@ impl<S: PeerSpace> Replica<S> {
     }
 
     /// Pull and push `remote` as a sync loop does, both of which land.
-    async fn sync(&self, remote: usize) -> Result<()> {
+    pub(super) async fn sync(&self, remote: usize) -> Result<()> {
         self.pull(remote).await?;
         self.push(remote).await?;
         Ok(())
@@ -1451,5 +1455,43 @@ async fn it_asks_no_round_trip_of_a_merge() -> Result<()> {
     expect("a second merge of them", took, 4);
 
     assert!(excess.is_empty(), "{excess:#?}");
+    Ok(())
+}
+
+/// A merge that has to read what the upstream has seen from its tree reads
+/// what our own changes meet there beside it, and not after it. Nor does it
+/// wait for that: where the merge needs other nodes, it reads them at once.
+#[dialog_common::test]
+async fn it_reads_what_our_changes_meet_beside_the_context() -> Result<()> {
+    let _entropy: entropy::Seeded = Seed::new(7).entropy();
+    let mut taken = Vec::new();
+    for (held, changed, rounds) in [(1_200, 1, 1), (4_000, 60, 8)] {
+        let world = World::new(1).await?;
+        let one = world.replica("one", volatile().await?).await?;
+        let two = world.replica("two", volatile().await?).await?;
+        write_many(&one, "base", held).await?;
+        one.push(0).await?;
+        two.sync(0).await?;
+        let mut trips = Vec::new();
+        for round in 0..rounds {
+            write_many(&one, &format!("one{round}x"), changed).await?;
+            write_many(&two, &format!("two{round}x"), changed).await?;
+            one.sync(0).await?;
+            trips.push(cost(&two, 0).await?.1);
+            two.push(0).await?;
+            one.pull(0).await?;
+        }
+        taken.push(trips);
+    }
+
+    // Read after the context, they take the first merge of each to 2 and 3
+    // trips. A merge that waits for them takes the fourth and the last of the
+    // eight to 3.
+    let most = [vec![1], vec![2, 3, 2, 2, 2, 2, 2, 2]];
+    let excess = taken
+        .iter()
+        .zip(&most)
+        .any(|(taken, most)| taken.iter().zip(most).any(|(taken, most)| taken > most));
+    assert!(!excess, "took {taken:?}, where {most:?} are allowed");
     Ok(())
 }

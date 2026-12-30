@@ -166,6 +166,7 @@ macro_rules! alone {
 }
 
 mod behind;
+mod damaged;
 mod once;
 mod past;
 mod saved;

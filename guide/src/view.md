@@ -41,7 +41,7 @@ It has the shape of the rules in the data model: a fact, and the conditions unde
 
 The row is a derived fact about the flour. Its value is a record with the markup under `:html`, which is where `view/html` puts it. No page exists yet, and nothing has been drawn. This is data, and any question or rule can read it.
 
-`view/html` does one more thing a plain rule would not: it checks the markup while the view is defined. An element that HTML does not have is refused there, with a message that names it, and so is an attribute a page must not be handed. A view needs no concept, since `view/html` knows what its relation holds. It brings one, which is stored beside it, so another device can ask for the view by its name.
+`view/html` does one more thing a plain rule would not: it checks the markup while the view is defined. An element that HTML does not have is refused there, with a message that names it, and so is an attribute a page must not be handed. A view may draw too: `[:svg …]` holds the shapes, text and gradients of SVG, and is refused if anything in it runs, animates or loads. An `:id` there belongs to the whole page, so a row that refers to its own gradient by `url(#…)` writes the row into the name, `:id ["sky-" ?x]`. A view needs no concept, since `view/html` knows what its relation holds. It brings one, which is stored beside it, so another device can ask for the view by its name.
 
 ## A handler is a fact
 
@@ -82,6 +82,8 @@ Three things are new.
 
 **A handler can read what was typed.** The form's handler gives the command's `:shop` from the row and its `:name` from the event: `.currentTarget.elements.name.value` is the text in the field called `name`. A handler may read a short, fixed set of such paths, the value of a field among them, and any other is refused. A view is data that someone else's device may have written, and it cannot read a cookie. `:prevent-default true` keeps the browser from sending the form anywhere.
 
+**`distinct` is a set.** Each row is there once, by what it shows, and the rows stand in the order of that. In `[:ul ... (distinct [:li ?name])]` two items called "Milk" are one line, which goes when the last of them does. The rows here send their item from a button, so two of one name are two lines, and each stays the same element when its item is called something else. It is the same around a list inside a row: two shops called "Corner" are one row with the items of both. To keep them apart, show the shop itself in the row, or place a view of the shop, `... (distinct ?card)`: each card has the items of its own shop. (Such cards have one limit: two that are alike to the last item are drawn twice.) For another order, name what to order by: `... {?name ?row}`.
+
 The page is the shops, spread the same way:
 
 ```clj
@@ -121,7 +123,7 @@ The mark goes around what should be gone when the value is:
 | `[:li ?name [:b (option ?n)]]` | `<li>Eggs<b></b></li>` |
 | `[:li {:title (option ?n)} ?name]` | the attribute is left out |
 | `[:li {:title (option ["Get " ?n])} ?name]` | the same, with the text around it |
-| `(:grocery/note! {:item ?item :n (option ?n)})` | the command is sent without `:n` |
+| `(:grocery/note! {:item ?item :n (option ?n)})` | the command is invoked without `:n` |
 | `{:onclick (option (:grocery/note! {:item ?item :n ?n}))}` | there is no handler |
 
 What is marked is left out as a whole when any plain variable in it has no value. A mark further in speaks for its own part only: `(option [:b ?n (option ?unit)])` needs `?n`, and shows the unit where there is one.
@@ -235,7 +237,7 @@ So far there is one phone and one person. The next chapter brings in Alice.
 |---|---|
 | `(view/html (?e :name MARKUP) condition…)` | A rule whose fact holds markup, checked as HTML, under `:html` |
 | `[:tag {attributes} inside…]` | An element. The record of attributes may be left out |
-| `... (distinct ?x)` in markup | Every `?x` the conditions give, one after another |
+| `... (distinct ?x)` in markup | Every `?x` the conditions give, each once, one after another |
 | `(option FORM)` in markup | Left out where a plain variable in it has no value |
 | `(?e :name {:html ?x})` as a condition | The markup of another view |
 | `:onclick (:command! {…})` | When the event happens, invoke the command, built from this row |

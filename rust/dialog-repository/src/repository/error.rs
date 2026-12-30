@@ -37,6 +37,11 @@ pub enum FetchRemoteBranchError {
     /// Persisting the fetched revision to the local cache failed.
     #[error("Failed to persist fetched revision to local cache: {0}")]
     Publish(#[from] PublishError),
+
+    /// The remote's head is one this release does not take: another release
+    /// wrote it, or it is damaged or forged. Nothing was recorded.
+    #[error("The remote's head cannot be used: {0}")]
+    Fact(#[from] DialogCorpusError),
 }
 
 /// Errors returned by the observe remote branch command.
@@ -815,9 +820,10 @@ pub enum CommitError {
     /// A read the transaction made failed with what the rules or the data
     /// it read raise, the store aside: one the body of a
     /// [`Stack::transact`](crate::Stack::transact) made through the stack,
-    /// or the read of what rules derive of a cell a write of cardinality
-    /// one succeeds. The transaction writes nothing. A rule's firing that
-    /// meets one is set aside instead and never fails the commit.
+    /// which writes nothing. A write settled against what rules derive of
+    /// its cell never fails with one: the rules are set aside for it and
+    /// reported, or, for a write an inductive rule makes, the match that
+    /// makes it.
     #[error("A read the transaction made failed: {0}")]
     Read(#[from] dialog_query::EvaluationError),
 

@@ -49,6 +49,7 @@
 //! A trigger is kept as a relation and not as a premise, so an effect
 //! reading one relation twice fires on either.
 
+use std::borrow::Borrow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ops::Range;
 use std::pin::pin;
@@ -511,7 +512,7 @@ impl Trigger {
     pub(super) fn is_lifted(
         &self,
         retracted: &BTreeSet<Relation>,
-        asserted: &[Fact],
+        asserted: &[impl Borrow<Fact>],
         derived: &BTreeSet<Reach>,
     ) -> bool {
         self.guards
@@ -586,6 +587,75 @@ impl Trigger {
             })
             .map(|(_, fact)| fact.clone())
             .collect()
+    }
+
+    /// The relations the premises read of the entity a row of the trigger is
+    /// about.
+    pub(super) fn beside(&self) -> BTreeSet<Relation> {
+        let concepts = self.premises.iter().filter_map(|premise| match premise {
+            Premise::Assert(Proposition::Concept(query)) => Some(query),
+            _ => None,
+        });
+        concepts
+            .filter(|query| {
+                let this = query.terms.get("this");
+                this.is_some_and(|this| self.reads.iter().any(|read| read.of == *this))
+            })
+            .flat_map(|query| query.predicate.with().iter())
+            .filter_map(|(_, field)| match Reach::of(field.descriptor().the()) {
+                Reach::Relation(the) => Some(the),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The relations `rule` replaces the value of at the entity a row of the
+    /// trigger is about.
+    pub(super) fn replaces(&self, rule: &InductiveRule) -> BTreeSet<Relation> {
+        let writes = rule.writes().assert.iter();
+        let replaced = writes.filter(|write| {
+            let of = write.of.name();
+            write.attribute.cardinality() == Cardinality::One
+                && of.is_some()
+                && self.reads.iter().any(|read| read.of.name() == of)
+        });
+        replaced
+            .filter_map(|write| write.the().attribute())
+            .collect()
+    }
+
+    /// The cells `rule` is taken to read of the entities that wake it, among
+    /// `rows`, all that arrived: what its premises read there, and where the
+    /// trigger is derived what it replaces there too. No row says then which
+    /// entity that is, so it is taken to be each that a row is about, but for
+    /// the rows of a relation another premise reads. Such a row's own cell is
+    /// read again.
+    ///
+    /// Each entity is paired with what the rule names alone, never with the
+    /// relations of the other rows: a peer chooses how many those are.
+    pub(super) fn cells(
+        &self,
+        rule: &InductiveRule,
+        rows: &[Fact],
+        stimulus: &Stimulus,
+        derived: &BTreeSet<Reach>,
+    ) -> HashSet<(Relation, Entity)> {
+        let mut around = self.beside();
+        let mut cells = HashSet::new();
+        let woken: BTreeSet<Entity> = match self.derived(derived) {
+            true => {
+                let moved = rows.iter().filter(|row| !around.contains(&row.the));
+                let moved: Vec<&Fact> = moved.collect();
+                cells.extend(moved.iter().map(|row| (row.the.clone(), row.of.clone())));
+                around.extend(self.replaces(rule));
+                moved.into_iter().map(|row| row.of.clone()).collect()
+            }
+            false => self.rows(stimulus).into_iter().map(|row| row.of).collect(),
+        };
+        for of in woken {
+            cells.extend(around.iter().map(|the| (the.clone(), of.clone())));
+        }
+        cells
     }
 
     /// Every variable the body binds.
@@ -725,10 +795,14 @@ impl Trigger {
                 asserted.extend(now);
                 retracted.extend(then);
             }
-            let at = affected_by_premise(&premise, &asserted, &retracted, JOINED, view, || {
-                Some(before)
-            })
-            .await?;
+            // Who links to a document takes a lookup for each that may. They
+            // are asked for ahead of one another, so somebody has to drive
+            // them: both states share what they ask for ahead.
+            let reached =
+                affected_by_premise(&premise, &asserted, &retracted, JOINED, view, || {
+                    Some(before)
+                });
+            let at = view.drive(reached).await?;
             match at {
                 Some(at) if at.len() <= MOST => moved.insert(read.at, at),
                 _ => return Ok(None),
@@ -743,12 +817,12 @@ impl Guard {
     fn is_lifted(
         &self,
         retracted: &BTreeSet<Relation>,
-        asserted: &[Fact],
+        asserted: &[impl Borrow<Fact>],
         derived: &BTreeSet<Reach>,
     ) -> bool {
         self.reaches.iter().any(|read| {
             retracted.iter().any(|the| read.covers(the))
-                || self.asserted && asserted.iter().any(|fact| read.covers(&fact.the))
+                || self.asserted && asserted.iter().any(|fact| read.covers(&fact.borrow().the))
                 || derived.iter().any(|reach| read.overlaps(reach))
         })
     }
@@ -1005,11 +1079,9 @@ async fn matches_at(
     }
     let found = view
         .setting_aside(|| {
-            let rows = plans.iter().map(|(plan, seed)| {
-                plan.clone()
-                    .evaluate(seed.clone().seed(), view)
-                    .try_collect()
-            });
+            let rows = plans
+                .iter()
+                .map(|(plan, seed)| view.collect(plan.clone().evaluate(seed.clone().seed(), view)));
             try_join_all(rows.collect::<Vec<_>>())
         })
         .await

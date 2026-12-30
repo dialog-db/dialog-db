@@ -166,7 +166,7 @@ First the layer the fact is in. Then how its values are picked: `claim-one` wher
 ```clj
 (induce
   {:when   #{(:channel claim-one
-               {:the :demo.grocery/toggle :of _ :is {:item (entity ?item)}})
+               {:the :demo.grocery/toggle :of _ :is {:item (entity ?item) ... _}})
              (:memory claim-one
                {:the :demo.grocery/done :of ?item :is (boolean ?done)})
              (?done boolean-not ?flipped)}
@@ -225,7 +225,7 @@ The first rule, the one that deduces, takes the same steps. It expands to a `ded
 
 The record is one value of one relation. A reader that wants only the name takes that member, `(?item :grocery/item {:name ?name})`. What a rule derives is in `:memory` unless its conclusion names [another layer](./layers.md), and the canonical form writes `_` there for `:memory`.
 
-If a head holds `(max ?x)`, the rule picks: `(rule (deduce (?shop :grocery/newest {:at (max ?at) :item ?item})) …)` gives each shop the one record with the greatest `:at`. It picks among what that rule finds. If a second rule concludes `:grocery/newest` too, each has its own pick, and a plain read shows the latest of them, as for any relation. To pick among what several rules find, let them conclude one starred relation and have one rule pick from it. `(min ?x)` picks the least, and `(count ?x)` and `(distinct ?x)` gather. What is picked by needs an order. The cases of a listed type have none, so `(max ?state)` over `[:open :done]` is refused: give each case a number, `{:rank 0 :state :open}`, and pick by that. A rule picks first, and its claim's type is asked of the one it picked: where the claim lists `[:open :done]` and what ranks greatest is `:gone`, the rule concludes nothing, not the best of those listed. To leave such a value out of the pick, read it by a claim of that type.
+If a head holds `(max ?x)`, the rule picks: `(rule (deduce (?shop :grocery/newest {:at (max ?at) :item ?item})) …)` gives each shop the one record with the greatest `:at`. It picks among what that rule finds. If a second rule concludes `:grocery/newest` too, each has its own pick, and a plain read shows the latest of them, as for any relation. To pick among what several rules find, let them conclude one starred relation and have one rule pick from it. `(min ?x)` picks the least, and `(count ?x)` and `(distinct ?x)` gather. What is picked by needs an order. The cases of a listed type have none, so `(max ?state)` over `[:open :done]` is refused: give each case a number, `{:rank 0 :state :open}`, and pick by that. A rule picks first, and its concept's type is asked of the one it picked: where the concept lists `[:open :done]` and what ranks greatest is `:gone`, the rule concludes nothing, not the best of those listed. To leave such a value out of the pick, read it by a concept of that type.
 
 The view becomes a rule first. Its markup is a value like any other: a tuple that starts with the element's name. `view/html` puts it under the key `:html`, checks the elements, their attributes and the handlers, and leaves the rest to the rule, with the concept of `:grocery/row` that a view brings with it:
 
@@ -297,6 +297,17 @@ A record that a rule writes says it too. The same goes for a command that a rule
 
 The eggs are printed without a quantity. A plain `?n` in the command is refused, because the premise says that there may be none. If `:grocery/print` needed a quantity, there would be nothing to send for the eggs. The rule would then ask for the items that have one, with the premise `(natural ?n)`, and write `?n` plainly.
 
+A list says it of its last part, and ends before it where there is nothing:
+
+```clj
+(concept :grocery/line :the demo.grocery/line :as any)
+
+(rule (deduce (?item :grocery/line [?name (option ?n)]))
+  (?item :grocery/name ?name :grocery/quantity (option ?n)))
+```
+
+The oat milk gives `["Oat milk" 2]` and the eggs give `["Eggs"]`. Only the last part can be left out, since anything behind it would move into its place. `[(option ?n) ?name]` is refused, and a record says it instead: `{:quantity (option ?n) :name ?name}`.
+
 A variable is only missing where `(option …)` is the one thing that reads it. The `?name` above is always there, since an item without a name does not match.
 
 The mark also works on a concept that is not optional: `(option ?name)` keeps the items with no name. A plain `?name` there skips them, as it always has. A rule that was stored before a concept became optional keeps running and answers as it did. It has to say `(option …)` only when it is written again.
@@ -351,7 +362,6 @@ This is the state of the branch `feat/notation-integration` at the end of Decemb
 | Dialog's own words, such as `rule`, are rules about syntax too | They are written in Rust. An app's own rules run as described, stored and synced | [#1234](https://github.com/dialog-db/dialog-db/issues/1234) |
 | The identity is `induce:1:…`, the hash of the canonical form | It is `rule:…`, the hash of an older form. A rule about syntax has the new one already | [#1613](https://github.com/dialog-db/dialog-db/issues/1613), [#1630](https://github.com/dialog-db/dialog-db/issues/1630) |
 | `( )` is a list and `[ ]` a tuple | They are two values, and `[ ]` writes a tuple. A list cannot be written as a value yet | [#1573](https://github.com/dialog-db/dialog-db/issues/1573) |
-| `1` and `1.0` are one rule where the type is `integer` | They are one in a premise, and still two in what a rule concludes | [#1592](https://github.com/dialog-db/dialog-db/issues/1592) |
 | A replica fetches only the rules it uses | It fetches something of every rule on its first read or commit | [#1305](https://github.com/dialog-db/dialog-db/issues/1305) |
 
 <div class="aside">

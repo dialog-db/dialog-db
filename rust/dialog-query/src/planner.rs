@@ -35,6 +35,7 @@ use crate::type_system::Type as Kind;
 use crate::types::Any;
 use crate::{Environment, Premise, Term};
 use core::mem;
+use std::collections::HashSet;
 use std::sync::Arc;
 
 /// Greedily orders a rule's premises into an execution plan.
@@ -366,11 +367,13 @@ impl Planner {
             Some(proved) => entry_keys(&self.premises, proved, &types),
             None => Vec::new(),
         };
-        let negated = self
-            .premises
-            .iter()
-            .any(|premise| matches!(premise, Premise::Unless(_)));
-        let tied = match negated {
+        let asks = self.premises.iter().any(|premise| {
+            matches!(
+                premise,
+                Premise::Unless(_) | Premise::Assert(Proposition::Formula(_))
+            )
+        });
+        let tied = match asks {
             true => plan::tied_numbers(&self.premises, &types),
             false => Vec::new(),
         };
@@ -378,7 +381,7 @@ impl Planner {
         for premise in self.premises.drain(..) {
             let premise = match tied.is_empty() {
                 true => premise,
-                false => plan::unless_tied(premise, &tied),
+                false => plan::operands_tied(plan::unless_tied(premise, &tied), &tied),
             };
             match within_keys(apply_types(premise, &types), &keys) {
                 Premise::Assert(Proposition::Attribute(query))
@@ -457,62 +460,41 @@ fn awaited_layers(premises: &[Premise]) -> Vec<Option<&str>> {
     if premises.len() < 2 || premises.iter().all(|it| widened_layer(it).is_none()) {
         return Vec::new();
     }
-    let names = |other: &Premise, layer: &str| {
-        if matches!(other, Premise::Unless(_)) || widened_layer(other) == Some(layer) {
-            return false;
+    // What the premises name, each but for the layer it widens by itself.
+    let mut named: HashSet<String> = HashSet::new();
+    for premise in premises {
+        if matches!(premise, Premise::Unless(_)) {
+            continue;
         }
         let (binds, requires) = categorize(
-            &other.schema(),
-            &other.parameters(),
+            &premise.schema(),
+            &premise.parameters(),
             false,
             &Environment::new(),
         );
-        binds.contains(layer) || requires.contains(layer)
-    };
+        let own = widened_layer(premise);
+        let names = binds.iter().chain(requires.iter());
+        named.extend(names.filter(|name| Some(*name) != own).map(String::from));
+    }
     let layers = premises.iter().map(widened_layer);
     layers
-        .map(|layer| layer.filter(|layer| premises.iter().any(|other| names(other, layer))))
+        .map(|layer| layer.filter(|layer| named.contains(*layer)))
         .collect()
 }
 
-/// How many comparisons among `remaining`, other than the premise at
-/// `at`, cannot run under `bound` and can once that premise adds `binds`.
-fn enabled_filters(
-    remaining: &[Premise],
-    at: usize,
-    bound: &Environment,
-    binds: &Environment,
-) -> usize {
-    if binds.is_empty() {
-        return 0;
-    }
-    remaining
-        .iter()
-        .enumerate()
-        .filter(|(index, premise)| {
-            if *index == at {
-                return false;
-            }
-            let Premise::Assert(Proposition::Constraint(constraint)) = premise else {
-                return false;
-            };
-            let (of, with) = match constraint {
-                Constraint::LessThan(compare) => (&compare.of, &compare.with),
-                Constraint::AtMost(compare) => (&compare.of, &compare.with),
-                Constraint::GreaterThan(compare) => (&compare.of, &compare.with),
-                Constraint::AtLeast(compare) => (&compare.of, &compare.with),
-                _ => return false,
-            };
-            // A comparison runs once both its sides are bound.
-            let names = [of.name(), with.name()];
-            let unbound = |name: &&str| !bound.contains(name);
-            names.iter().flatten().any(unbound)
-                && names
-                    .iter()
-                    .flatten()
-                    .all(|name| bound.contains(name) || binds.contains(name))
-        })
-        .count()
+/// The sides of the comparison `premise` is, where it is one that must hold.
+fn compared(premise: &Premise) -> Option<[Option<&str>; 2]> {
+    let Premise::Assert(Proposition::Constraint(constraint)) = premise else {
+        return None;
+    };
+    let (of, with) = match constraint {
+        Constraint::LessThan(compare) => (&compare.of, &compare.with),
+        Constraint::AtMost(compare) => (&compare.of, &compare.with),
+        Constraint::GreaterThan(compare) => (&compare.of, &compare.with),
+        Constraint::AtLeast(compare) => (&compare.of, &compare.with),
+        _ => return None,
+    };
+    Some([of.name(), with.name()])
 }
 
 /// The cost of a concept read that a comparison with a constant narrows: one

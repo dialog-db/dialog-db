@@ -27,6 +27,9 @@ use dialog_remote_fs::FsAddress;
 use dialog_storage::provider::FileSystem;
 use dialog_storage::provider::storage::VolatileSpace;
 use dialog_storage::resource::Resource as _;
+use futures_util::FutureExt as _;
+use futures_util::future::join;
+use tokio::sync::oneshot;
 
 use super::merge_history_tests::notes;
 #[cfg(not(target_arch = "wasm32"))]
@@ -436,7 +439,9 @@ async fn sides_of(served: &Served, branches: [&Branch; 2]) -> Result<Sides> {
         let contexts = ContextCache::default();
         sides.push((
             Blake3Hash::from(*revision.tree.hash()),
-            context_of(&revision, &contexts, &subject, erased(&served.operator)).await?,
+            context_of(&revision, &contexts, &subject, erased(&served.operator))
+                .await?
+                .context,
         ));
     }
     sides.try_into().ok().context("two sides")
@@ -572,16 +577,53 @@ async fn it_loses_no_write_that_lands_upstream_during_a_sync() -> Result<()> {
 
         let env = Interposing::new(session.clone());
         let (racing, writer) = (upstream.clone(), operator.clone());
+        // The sync may give up the read this runs under. The other replica
+        // does not notice, and goes on beside the sync: held still, it would
+        // read on from a file the sync has since replaced, which a browser
+        // refuses. Answers whether the remote took it.
+        let published = async move {
+            match write(&racing, noted(["racing".into()]), &writer).await {
+                Ok(()) => true,
+                Err(error) => match error.downcast_ref() {
+                    Some(PushError::NonFastForward { .. }) => false,
+                    _ => panic!("the other replica publishes: {error:?}"),
+                },
+            }
+        }
+        .shared();
+        let publishing = published.clone();
+        let (begin, begun) = oneshot::channel();
         env.under(Under::NodeRead, at, move |_| {
             Box::pin(async move {
-                write(&racing, noted(["racing".into()]), &writer)
-                    .await
-                    .expect("the other replica publishes");
+                let _ = begin.send(());
+                publishing.await;
             })
         });
-        let synced = stack.sync(Download::MinimalRanges).perform(&env).await;
-        if !env.fired() {
+        // The action is dropped unrun where the sync takes fewer reads.
+        let other = async {
+            match begun.await {
+                Ok(()) => Some(published.await),
+                Err(_) => None,
+            }
+        };
+        let sync = async {
+            let synced = stack.sync(Download::MinimalRanges).perform(&env).await;
+            env.disarm();
+            synced
+        };
+        let (synced, published) = join(sync, other).await;
+        let Some(published) = published else {
             break;
+        };
+        if !published {
+            // This sync landed before the other replica pushed, which has to
+            // sync then.
+            assert!(synced.is_ok(), "read {at}: {synced:?}");
+            let other = upstream.stack().perform(operator).await?;
+            other
+                .sync(Download::MinimalRanges)
+                .perform(operator)
+                .await?;
         }
         match synced {
             Ok(()) => landed += 1,
