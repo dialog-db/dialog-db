@@ -234,7 +234,13 @@ impl ConceptRules {
         self.recursion.as_ref()
     }
 
-    /// Attach a standing subscription's retained fixpoint. Only
+    /// These rules for a read no cycle of the program yields.
+    pub(crate) fn without_recursion(mut self) -> Self {
+        self.recursion = None;
+        self
+    }
+
+    /// Attach a standing subscription's retained fixpoints. Only
     /// consulted when the concept is recursive.
     pub fn with_continuation(mut self, continuation: Continuation) -> Self {
         self.continuation = Some(continuation);
@@ -458,6 +464,15 @@ impl ConceptRules {
         match kept.contains(&true) {
             true => self.keeping(&kept),
             false => self.stored_alone(),
+        }
+    }
+
+    /// These rules, of the installed ones those `keep` holds for alone.
+    pub(crate) fn only(self, keep: impl Fn(&DeductiveRule) -> bool) -> Self {
+        let kept: Vec<bool> = self.installed.iter().map(keep).collect();
+        match kept.contains(&false) {
+            true => self.keeping(&kept),
+            false => self,
         }
     }
 
