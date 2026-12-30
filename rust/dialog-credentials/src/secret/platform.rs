@@ -27,9 +27,11 @@ const SEAL: u8 = 0x00;
 /// Distinct from [`SEAL`] so the two uses of one agreement key stay disjoint
 /// by structure: a derivation's `info` never collides with a sealing's while
 /// neither label holds the byte of [`SEAL`] or of [`DERIVE`]. No constant
-/// label holds either, and a host that takes a label from code it does not
-/// trust, with [`Context::from_bytes`], must refuse one that does.
+/// label holds either, and [`Context::from_bytes`] refuses one that does.
 const DERIVE: u8 = 0x01;
+
+/// The bytes that end a label in an `info` string, which no label holds.
+pub(super) const ENDS_LABEL: [u8; 2] = [SEAL, DERIVE];
 
 /// Build the HKDF `info` string binding a key to its purpose and participants.
 ///
@@ -53,8 +55,7 @@ fn info(context: Context<'_>, ephemeral: &[u8; 32], recipient: &[u8; 32]) -> Vec
 /// the concatenation stays injective in the label without a length prefix.
 /// It stays injective in the tag only while no tag holds the byte of
 /// [`DERIVE`]: then the first such byte ends the tag. No constant label holds
-/// it, and a host that takes a label from code it does not trust, with
-/// [`Context::from_bytes`], must refuse one that does before it derives.
+/// it, and [`Context::from_bytes`] refuses one that does.
 fn derivation_info(context: Context<'_>, identity: &[u8; 32], label: &[u8]) -> Vec<u8> {
     let tag = context.as_bytes();
     let mut info = Vec::with_capacity(tag.len() + 33 + label.len());

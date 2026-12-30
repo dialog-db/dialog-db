@@ -62,9 +62,6 @@ pub use message::SealedSecret;
 /// that names its own contexts, takes the label as bytes with
 /// [`Context::from_bytes`]. The bytes bind exactly as the bytes of a constant
 /// label do, so a secret sealed under a constant opens under the same bytes.
-/// Such a host refuses a label that holds the byte `0x00` or `0x01`: a seal
-/// ends its label with the one, and a derivation with the other, so either
-/// byte in a label could make one label, or one use, stand for another.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Context<'a>(&'a [u8]);
 
@@ -78,9 +75,18 @@ impl Context<'static> {
 
 impl<'a> Context<'a> {
     /// Create a context from the bytes of a label.
-    #[must_use]
-    pub const fn from_bytes(label: &'a [u8]) -> Self {
-        Self(label)
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SecretError::InvalidContext`] if the label holds the byte
+    /// `0x00` or `0x01`. A seal ends its label with the one, and a derivation
+    /// with the other, so either byte in a label could make one label, or one
+    /// use, stand for another.
+    pub fn from_bytes(label: &'a [u8]) -> Result<Self, SecretError> {
+        if label.iter().any(|byte| platform::ENDS_LABEL.contains(byte)) {
+            return Err(SecretError::InvalidContext);
+        }
+        Ok(Self(label))
     }
 
     /// Get the bytes of the label.
@@ -298,7 +304,7 @@ mod tests {
     async fn a_context_from_bytes_binds_as_its_constant() {
         let profile = signer(1).await;
         let label = b"dialog/vault/v1".to_vec();
-        let from_bytes = Context::from_bytes(&label);
+        let from_bytes = Context::from_bytes(&label).unwrap();
 
         let sealed = profile
             .ed25519_did()
@@ -322,11 +328,33 @@ mod tests {
         let other = b"dialog/vault/v2".to_vec();
         assert!(matches!(
             profile
-                .secret(Context::from_bytes(&other))
+                .secret(Context::from_bytes(&other).unwrap())
                 .reveal(&sealed)
                 .await,
             Err(SecretError::Failed)
         ));
+    }
+
+    /// A label that holds a byte that ends one is refused, wherever the byte
+    /// stands in it, and any other label is taken, text or not.
+    #[dialog_common::test]
+    fn a_context_from_bytes_holds_no_byte_that_ends_a_label() {
+        for label in [
+            &b"\x00"[..],
+            b"\x01",
+            b"a\x00b",
+            b"a\x01b",
+            b"ab\x00",
+            b"ab\x01",
+        ] {
+            assert!(
+                matches!(Context::from_bytes(label), Err(SecretError::InvalidContext)),
+                "{label:?}"
+            );
+        }
+        for label in [&b""[..], b"a\x02b", b"\xff\xfe", "\u{e9}".as_bytes()] {
+            assert_eq!(Context::from_bytes(label).unwrap().as_bytes(), label);
+        }
     }
 
     /// Both derivations give the same identity; only extractability differs.
