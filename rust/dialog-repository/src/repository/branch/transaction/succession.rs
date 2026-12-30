@@ -688,6 +688,11 @@ impl ReadSettlement {
                 // carry its size.
                 let (rules, beside) = Box::pin(try_join(rules, beside)).await?;
                 concluded = rules;
+                // Within a layer the other layers' rows are not read, so
+                // which candidate a rule alone offers is not known.
+                if within.is_none() {
+                    concluded.tell_apart(&beside, &cell.live);
+                }
                 concluded.candidates.extend(cell.beside(beside));
             }
             for raised in &concluded.raised {
@@ -812,6 +817,7 @@ pub(crate) async fn resolve_against(
             };
             let (rules, beside) = try_join(rules, claims_of(view, &the, &of)).await?;
             concluded = rules;
+            concluded.tell_apart(&beside, &cell.live);
             concluded.candidates.extend(cell.beside(beside));
         }
         if let Some(raised) = concluded.raised.first() {
@@ -857,6 +863,10 @@ struct Candidate {
     value: Value,
     standing: Option<Standing>,
     claim: bool,
+    /// A rule concludes it and no layer holds its value: where it stands
+    /// equal with a stored row a read returns the row (#2149). Not said of a
+    /// candidate whose source is not known, which ties by its value.
+    derived: bool,
 }
 
 impl Candidate {
@@ -963,6 +973,7 @@ async fn claims_in(
             standing: Some(Standing::new(row.standing())),
             value: fact.is,
             claim,
+            derived: false,
         });
     }
     Ok(claims)
@@ -1308,6 +1319,19 @@ struct Concluded {
     raised: Vec<Raised>,
 }
 
+impl Concluded {
+    /// Says of each candidate whether a rule alone offers it: its value is
+    /// none that `stored`, the rows every layer holds of the cell, or `live`,
+    /// the cell's own, holds. A read of the relation returns stored rows and
+    /// concluded ones alike, and does not say which is which.
+    fn tell_apart(&mut self, stored: &[Candidate], live: &[Candidate]) {
+        for candidate in &mut self.candidates {
+            let mut held = stored.iter().chain(live);
+            candidate.derived = !held.any(|row| row.value.same_number(&candidate.value));
+        }
+    }
+}
+
 /// What rules deriving a cell raised: an error of theirs or of the data they
 /// read, not of the store.
 #[derive(Clone)]
@@ -1494,6 +1518,7 @@ async fn candidates_of(
                     .standing_of(ConceptDescriptor::VALUE)
                     .or_else(|| row.standing()),
                 claim: false,
+                derived: false,
             }),
             _ => None,
         })
@@ -1618,6 +1643,26 @@ impl Cell {
         let pool: Vec<&Candidate> = pool
             .filter(|candidate| candidate.value.stratum() == stratum)
             .collect();
+        // What is stored stands over what a rule alone concludes where the
+        // two stand equal, as it does in a read (#2149), so such a candidate
+        // is none the read returns. A read through the write's number type
+        // elects among the values the type sees: a stored row it does not see
+        // leaves a candidate it does see standing.
+        let lens = change.lens();
+        let sees = |value: &Value| lens.is_none_or(|lens| value.clone().viewed_as(lens).is_some());
+        let outranked = |candidate: &Candidate| {
+            candidate.derived
+                && pool.iter().any(|row| {
+                    !row.derived
+                        && row.standing == candidate.standing
+                        && (sees(&row.value) || !sees(&candidate.value))
+                })
+        };
+        let pool: Vec<&Candidate> = pool
+            .iter()
+            .copied()
+            .filter(|candidate| !outranked(candidate))
+            .collect();
         match settle_among(&pool, change) {
             Settled::Held(index) if pool[index].claim => Returned::Claim,
             Settled::Held(_) => Returned::Beside,
@@ -1677,6 +1722,7 @@ impl Cell {
             standing: Some(Standing::new(Some((edition, [0; 32])))),
             value: value.clone(),
             claim: true,
+            derived: false,
         };
         match change {
             Change::Assert(value, Cardinality::Many) => {
@@ -1898,6 +1944,7 @@ mod tests {
                 [0; 32],
             )))),
             claim: true,
+            derived: false,
         }
     }
 
@@ -1929,6 +1976,50 @@ mod tests {
                 dialog_corpus::Cardinality::Many
             )]
         );
+        Ok(())
+    }
+
+    /// A stored number and a rule's number that stand equal: a read returns
+    /// the stored one, so writing through an integer type the number it reads
+    /// as is no change, whichever value's hash is the greater. Settled by
+    /// the hash, the write would replace the stored 4.3 by 4 where the
+    /// rule's number wins. A candidate whose source is not known still ties
+    /// by its value.
+    #[dialog_common::test]
+    fn it_keeps_a_stored_number_that_ties_with_a_rules() -> Result<()> {
+        use dialog_corpus::ValueDataType;
+
+        let standing = Some(super::Standing::new(Some((Edition::from(1u64), [0; 32]))));
+        let stored = Value::Float(4.3);
+        let write = Change::AssertThrough(Value::SignedInt(4), ValueDataType::SignedInt);
+        let settle = |number: i128, derived: bool| {
+            let mut cell = super::Cell::over(vec![super::Candidate {
+                value: stored.clone(),
+                standing: standing.clone(),
+                claim: true,
+                derived: false,
+            }]);
+            let concluded = super::Concluded {
+                candidates: vec![super::Candidate {
+                    value: Value::SignedInt(number),
+                    standing: standing.clone(),
+                    claim: false,
+                    derived,
+                }],
+                raised: Vec::new(),
+            };
+            cell.write(&write, &concluded, Edition::from(7u64))
+        };
+        let mut greater = 0;
+        for number in 9..60 {
+            if Value::SignedInt(number).tiebreak() < stored.tiebreak() {
+                continue;
+            }
+            greater += 1;
+            assert_eq!(settle(number, true), vec![], "a rule's {number}");
+            assert_ne!(settle(number, false), vec![], "a stored {number}");
+        }
+        assert!(greater > 0, "a number whose hash is the greater");
         Ok(())
     }
 
