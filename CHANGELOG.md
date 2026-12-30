@@ -35,7 +35,7 @@ What this changes for you:
 - Two separate reads with such a filter are read as before.
 - Which answers a query gives does not change. Rows may come in another order.
 
-Why: 0.5.1 read every filter this way, and a list with a loose filter opened
+Why: 0.5.1 read every such list whole, and one with a loose filter opened
 much slower than there.
 
 Compatibility and migration: nothing stored changes, and no API does. A replica
