@@ -31,6 +31,9 @@ What this changes for you:
   title that 200 of 2,000 documents link to took ten, and now takes three, for
   the same blocks: what 256 of the entities hold is asked for at once. In 0.5.1
   the concept query took ten as well.
+- So does one that follows many changes at once: 200 titles changed by one pull,
+  with 40 of 8,000 documents linking to each, took 43 round trips and now take
+  nine.
 - A subscription to an attribute query now reports the rows that moved. A new
   subscription over the same branch always answered right, and so did one to a
   concept or to a `PremiseQuery`, which is what a notation `select` runs.
