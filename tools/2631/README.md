@@ -2,7 +2,7 @@
 
 Two patches, each with the same program as a test module of `dialog-repository`.
 
-- `on-2631.patch`: on c758a6bb1b2541e9d8ca747bee7ef9164351c8d1.
+- `on-2631.patch`: on 5558cf845750ca5a36dcd93ee33d89c591caf581.
 - `on-integration.patch`: on f63ff79e242a1a541170da156b10141b6bd899ab, without
   #2631. It has only the random schedules, and what of the helpers they need.
 
@@ -25,7 +25,9 @@ Apply one, then:
   compares by whether a step answered an error, so it still counts a stopped
   save that landed as left out.
 
-`on-2631.patch` applies to fcf6f7423. Since the look at c758a6bb1 it has `r9` to `r13`:
+Since the look at c758a6bb1 it has `r9` to `r13`:
 
 - `r11`, `r12` a part of the tree is gone from the remote, and the other device writes too: which pulls fail.
 - `r9`, `r10`, `r13` two branches merge while no branch that tracks the remote is open: what a dropped note costs.
+- `REVIEW_BEHIND=1` with `r6`: the part of the tree a save did not look for is absent at the remote, or other
+  bytes, for a while: it comes and goes during the schedule, and is there at the end.

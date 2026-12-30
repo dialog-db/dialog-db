@@ -12,11 +12,11 @@ index 6c4772b44b..1ea2a52d14 100644
      claim.extend_from_slice(key.as_ref().get(1 + VERSION_LENGTH..)?);
      Some(Key::from(claim))
 diff --git a/rust/dialog-repository/src/repository/branch/unlooked/settling.rs b/rust/dialog-repository/src/repository/branch/unlooked/settling.rs
-index 9214d1494f..7b5b6da2af 100644
+index c8c289f39b..aa96c09eb7 100644
 --- a/rust/dialog-repository/src/repository/branch/unlooked/settling.rs
 +++ b/rust/dialog-repository/src/repository/branch/unlooked/settling.rs
-@@ -94,6 +94,7 @@ pub(crate) async fn settle<Env: ResolveEnv>(
-                 seen.push(certain);
+@@ -109,6 +109,7 @@ pub(crate) async fn settle<Env: ResolveEnv>(
+                 waits.push(!noted.late);
              }
          }
 +        if std::env::var_os("REVIEW_NO_SETTLE").is_some() { notes.clear(); }
@@ -24,7 +24,7 @@ index 9214d1494f..7b5b6da2af 100644
              unlooked.passed(&local.tree);
              let revision = Some(local);
 diff --git a/rust/dialog-repository/src/repository/branch/unlooked_tests.rs b/rust/dialog-repository/src/repository/branch/unlooked_tests.rs
-index ba688f52bc..d01eae67bf 100644
+index 2585d3afd5..e34ab8594c 100644
 --- a/rust/dialog-repository/src/repository/branch/unlooked_tests.rs
 +++ b/rust/dialog-repository/src/repository/branch/unlooked_tests.rs
 @@ -36,6 +36,7 @@ use crate::{
@@ -37,10 +37,10 @@ index ba688f52bc..d01eae67bf 100644
  
 diff --git a/rust/dialog-repository/src/repository/branch/unlooked_tests/review.rs b/rust/dialog-repository/src/repository/branch/unlooked_tests/review.rs
 new file mode 100644
-index 0000000000..d34355e054
+index 0000000000..785edf81bb
 --- /dev/null
 +++ b/rust/dialog-repository/src/repository/branch/unlooked_tests/review.rs
-@@ -0,0 +1,733 @@
+@@ -0,0 +1,751 @@
 +//! A review's own programs for #2631.
 +use std::collections::BTreeMap;
 +
@@ -405,7 +405,13 @@ index 0000000000..d34355e054
 +    let steps = plan(&mut rng);
 +    let mut world = World::new().await?;
 +    let (mut taken, mut noted, mut wrong) = (vec![], 0, vec![]);
++    let behind = std::env::var_os("REVIEW_BEHIND").is_some();
++    let fault = if seed % 2 == 0 { crate::helpers::Fault::Absent } else { crate::helpers::Fault::Tampered };
++    let mut aside: BTreeSet<String> = BTreeSet::new();
 +    for step in steps {
++        // The part of the tree a save did not look at turns up, for a while.
++        if behind && rng.below(6) == 0 { world.envs[0].heal(); }
++        let asked = world.envs[0].asked();
 +        let before = world.at[0].unlooked().noted(&world.envs[0]).await?;
 +        let heads: Vec<_> = world.at.iter().map(|b| b.revision()).collect();
 +        let ran = world.run(step, &keys).await.is_ok();
@@ -417,8 +423,18 @@ index 0000000000..d34355e054
 +            step if ran => taken.push(step),
 +            _ => {}
 +        }
-+        noted += world.at[0].unlooked().noted(&world.envs[0]).await?.difference(&before).count();
++        let more = world.at[0].unlooked().noted(&world.envs[0]).await?.difference(&before).count();
++        noted += more;
++        if behind {
++            if more > 0 { for name in world.envs[0].asked().difference(&asked) {
++                let read = dialog_search_tree::nodes::Read::<dialog_corpus::tree::CorpusNode>::new(world.at[0].subject(), name.clone());
++                if read.locally().perform(&world.envs[0]).await?.is_none() { world.envs[0].fault(name.clone(), fault); }
++            } }
++            let now: BTreeSet<String> = world.at[0].unlooked().aside().iter().map(|noted| format!("{:?}", noted.note)).collect();
++            aside.extend(now);
++        }
 +    }
++    world.envs[0].heal();
 +    let found = match world.end(&keys).await { Ok(found) => found, Err(e) => return Ok((noted, vec![format!("the last syncs fail: {e:#} after {taken:?}")])) };
 +    if found.iter().any(|f| f != &found[0]) { wrong.push(format!("branches differ {found:?}")); }
 +    for at in [0, 3] {
@@ -427,6 +443,8 @@ index 0000000000..d34355e054
 +            if !lost.is_empty() { wrong.push(format!("branch {at} id:{key}: {} neither live nor covered", lost.len())); }
 +        }
 +    }
++    if behind { println!("R6 seed {seed}: {} set aside", aside.len()); }
++    if !world.at[0].unlooked().aside().is_empty() { wrong.push("something is still set aside".into()); }
 +    let mut ideal = World::new().await?;
 +    for step in &taken {
 +        if !matches!(step, Do::Away(_)) {
