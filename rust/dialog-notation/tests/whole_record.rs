@@ -195,13 +195,6 @@ async fn it_takes_what_the_refusal_says_to_write() -> Result<()> {
             vec!["(c:1 :out/r* {:a \"o\"})"],
         ),
         (
-            "",
-            "(?x :in/any* ?v)",
-            "out/l*",
-            false,
-            vec!["(c:1 :out/l* {:a :x})"],
-        ),
-        (
             one,
             "(?x :app.k/w ?v)",
             "out/r*",
@@ -285,81 +278,195 @@ async fn it_takes_what_the_refusal_says_to_write() -> Result<()> {
     Ok(())
 }
 
-/// A member read as `any` is narrowed to the claim's type where it is written
-/// by name, and not inside a record written whole, so such a record goes into
-/// a claim of `any` for the member alone; and a value of `any` into no claim
-/// of a record. What the refusal says to write concludes what fits alone.
+/// The identities of the rules `checked` installs.
+fn identities(checked: &dialog_notation::Checked) -> Vec<String> {
+    checked
+        .steps()
+        .iter()
+        .filter_map(|step| match step {
+            Step::Deduce(rule) => Some(rule.this().to_string()),
+            Step::Induce(rule) => Some(rule.this().to_string()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A record written whole is narrowed to the claim it is written into, as a
+/// member written by its name is: of what is read as `any`, itself or a member
+/// of it, the records the claim describes are written and no other, in every
+/// kind of rule, through an equality and through a `coalesce` (#1576). Each is
+/// the rule it is with the type written on what it reads.
 #[dialog_common::test]
-async fn it_refuses_a_whole_record_of_what_is_read_as_any() -> Result<()> {
-    let facts =
-        "(concept :in/w :the xyz.in/w :as any) (concept :out/any :the xyz.out/any :as {:a any})
-         (assert (c:3 :in/any* {:a 1})) (assert (c:3 :in/any* {:a \"t\"}))
-         (assert (c:3 :in/w* 5)) (assert (c:3 :in/w* {:b 1})) (assert (c:3 :in/w* {:a \"w\"}))
-         (assert (c:3 :in/w* {:a 7})) (assert (c:3 :in/w* {:a :zz}))
-         (concept :k/any :the demo.k/any :as {:a any})
-         (rule (deduce (?x :k/any* ?v)) (?x :in/any* ?v)) (concept :k/w :the demo.k/w :as any)
-          (rule (deduce (?x :k/w* ?v)) (?x :in/w* ?v))";
-    for (read, expected) in [
-        ("(?x :in/any* ?v)", Some("(c:3 :out/r* {:a \"t\"})")),
-        ("(?x :in/w* ?v)", Some("(c:3 :out/r* {:a \"w\"})")),
-        ("(?x :k/any* ?v)", Some("(c:3 :out/r* {:a \"t\"})")),
-        ("(?x :k/w* ?v)", Some("(c:3 :out/r* {:a \"w\"})")),
-        ("(?x :in/any* {:a ?q}) (?v = {:a ?q})", None),
-        ("(?x :in/w* ?w) (?v = ?w)", None),
+async fn it_narrows_a_whole_record_to_the_claim_it_is_written_into() -> Result<()> {
+    const FACTS: &str = "(concept :in/w :the xyz.in/w :as any)
+         (concept :out/k :the xyz.out/k :as {:a keyword})
+         (concept :out/every :the xyz.out/r :as any)
+         (concept :out/every-l :the xyz.out/l :as any)
+         (concept :out/every-k :the xyz.out/k :as any)
+         (concept :out/every-may :the xyz.out/may :as any)
+         (concept :do/go :the xyz.do/go :as {:on entity})
+         (assert (c:1 :in/t \"here\"))
+         (assert (c:1 :in/any* {:a 1})) (assert (c:1 :in/any* {:a \"t\"}))
+         (assert (c:1 :in/any* {:a :x})) (assert (c:1 :in/any* {:a :zz}))
+         (assert (c:1 :in/w* 5)) (assert (c:1 :in/w* {:b 1})) (assert (c:1 :in/w* {:a 7}))
+         (assert (c:1 :in/w* {:a \"t\"})) (assert (c:1 :in/w* {:a :x})) (assert (c:1 :in/w* {:a :zz}))";
+    let text = ["{:a \"t\"}"];
+    let mut wrong = Vec::new();
+    for (out, all, takes, expected) in [
+        ("out/r*", "out/every*", "{:a text}", &text[..]),
+        ("out/l*", "out/every-l*", "{:a [:x :y]}", &["{:a :x}"]),
         (
-            "(?x :in/w* (option ?u)) ({:source ?u :fallback {:a \"f\"}} coalesce ?v)",
-            None,
+            "out/k*",
+            "out/every-k*",
+            "{:a keyword}",
+            &["{:a :x}", "{:a :zz}"],
+        ),
+        (
+            "out/may*",
+            "out/every-may*",
+            "{:a text :b (option natural)}",
+            &text[..],
         ),
     ] {
-        let program = format!("{facts} (rule (deduce (?x :out/r* ?v)) {read})");
-        let misfit = misfit(&program).await?;
-        let Some(expected) = expected else {
-            // What a `coalesce` gives is said by the check of what it gives.
-            assert_eq!(misfit.given.is_some(), read.contains("coalesce"), "{read}");
-            continue;
-        };
-        let whole = misfit.whole.expect("a record is written");
-        let quoted = quoted(&whole);
-        let [of, as_written] = quoted[quoted.len() - 2..] else {
-            panic!("{whole}");
-        };
-        let followed = format!(
-            "{facts} (rule (deduce (?x :out/r* {as_written})) {})",
-            read.replace("?v", of)
-        );
-        assert_eq!(concluded(&followed, "out/r*").await?, [expected], "{whole}");
+        for (read, typed) in [
+            ("(?x :in/any* ?v)", "(?x :in/any* (TYPE ?v))"),
+            ("(?x :in/w* ?v)", "(?x :in/w* (TYPE ?v))"),
+            (
+                "(?x :in/w* ?w) (?v = ?w)",
+                "(?x :in/w* (TYPE ?w)) (?v = ?w)",
+            ),
+            (
+                "(?x :in/w* ?w) (?w = ?u) (?u = ?v)",
+                "(?x :in/w* (TYPE ?w)) (?w = ?u) (?u = ?v)",
+            ),
+            ("(?x :in/any* {:a ?q}) (?v = {:a ?q})", ""),
+            (
+                "(?x :in/t _) (?x :in/w* (option ?u)) (?f = FALLBACK) ({:source ?u :fallback ?f} coalesce ?v)",
+                "(?x :in/t _) (?x :in/w* (option (TYPE ?u))) (?f = FALLBACK) ({:source ?u :fallback ?f} coalesce ?v)",
+            ),
+        ] {
+            let read = read.replace("FALLBACK", expected[0]);
+            for (kind, rule) in [
+                ("deduce", "(rule (deduce (?x :OUT ?v)) READ)"),
+                (
+                    "induce",
+                    "(induce {:when #{READ (unless (?x :OUT _))} :assert #{(?x :OUT ?v)}} @name :app.n/i)",
+                ),
+                (
+                    "effect",
+                    "(rule (_ :do/go! {:on ?x}) READ (assert (?x :OUT ?v)) @name :app.n/e)",
+                ),
+            ] {
+                let written = |read: &str| rule.replace("OUT", out).replace("READ", read);
+                let rule = written(&read);
+                let mut notebook = Notebook::open().await?;
+                notebook.submit(CLAIMS).await?;
+                notebook.submit(FACTS).await?;
+                let checked = notebook.check(&rule);
+                let refused: Vec<String> = checked
+                    .refusals()
+                    .map(|said| said.message.clone())
+                    .collect();
+                if !refused.is_empty() {
+                    wrong.push(format!("{rule}: refused: {refused:?}"));
+                    continue;
+                }
+                if !typed.is_empty() {
+                    // A member no read has is not typed on it.
+                    let takes = match read.contains(":in/any*") {
+                        true => takes.replace(" :b (option natural)", ""),
+                        false => takes.to_string(),
+                    };
+                    let typed = typed
+                        .replace("TYPE", &takes)
+                        .replace("FALLBACK", expected[0]);
+                    let one = notebook.check(&written(&typed));
+                    assert_eq!(one.refusals().count(), 0, "{typed}");
+                    if identities(&one) != identities(&checked) {
+                        wrong.push(format!("{rule}: another rule than {typed}"));
+                    }
+                }
+                notebook.submit(&rule).await.with_context(|| rule.clone())?;
+                if kind != "deduce" {
+                    notebook.submit("(assert (d:1 :do/go! {:on c:1}))").await?;
+                }
+                let (rows, _) = notebook.submit(&format!("(select (?x :{all} ?v))")).await?;
+                let expected: Vec<String> = expected
+                    .iter()
+                    .map(|value| format!("(c:1 :{all} {value})"))
+                    .collect();
+                if rows != expected {
+                    wrong.push(format!("{rule}: {rows:?}"));
+                }
+            }
+        }
     }
-    // A keyword is no type word, and is written with its type as they are.
-    let into = format!("{facts} (concept :out/k :the xyz.out/k :as {{:a keyword}})");
-    for read in ["(?x :in/w* ?v)", "(?x :k/w* ?v)"] {
-        let program = format!("{into} (rule (deduce (?x :out/k* ?v)) {read})");
-        let whole = misfit(&program).await?.whole.expect("a record is written");
-        let quoted = quoted(&whole);
-        let [of, as_written] = quoted[quoted.len() - 2..] else {
-            panic!("{whole}");
-        };
-        let followed = format!(
-            "{into} (rule (deduce (?x :out/k* {as_written})) {})",
-            read.replace("?v", of)
-        );
-        assert_eq!(
-            concluded(&followed, "out/k*").await?,
-            ["(c:3 :out/k* {:a :zz})"],
-            "{whole}"
-        );
+    assert!(
+        wrong.is_empty(),
+        "{} wrong:\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
+    // A fallback is not narrowed where it is read: that would leave out the
+    // rows whose source is there.
+    let fallback = "(concept :in/w :the xyz.in/w :as any)
+        (rule (deduce (?x :out/r* ?v))
+          (?x :in/w* ?f) (?x :in/same* (option ?u)) ({:source ?u :fallback ?f} coalesce ?v))";
+    assert!(misfit(fallback).await?.given.is_some());
+    // What is retracted is read through the concept it is retracted from.
+    let retracted = "(concept :in/w :the xyz.in/w :as any)
+        (induce {:when #{(?x :in/w* ?v)} :retract #{(?x :out/r* ?v)}} @name :app.n/r)";
+    assert!(misfit(retracted).await?.whole.is_some());
+    Ok(())
+}
+
+/// Two writes of one value ask of its read together, so the rule is one rule,
+/// or one refusal, in either order; and what no record is of both is refused.
+#[dialog_common::test]
+fn it_narrows_a_record_written_twice_alike_in_either_order() -> Result<()> {
+    let base = format!(
+        "{CLAIMS} (concept :in/w :the xyz.in/w :as any)
+         (concept :out/s :the xyz.out/s :as {{:a text}})
+         (concept :out/e :the xyz.out/e :as {{:a any}})"
+    );
+    for (one, other, taken) in [
+        ("out/r*", "out/s*", true),
+        ("out/r*", "out/e*", true),
+        ("out/r*", "out/may*", false),
+        ("out/r*", "out/l*", false),
+    ] {
+        let mut found = Vec::new();
+        for (first, second) in [(one, other), (other, one)] {
+            let text = format!(
+                "{base} (induce {{:when #{{(?x :in/w* ?v)}}
+                                  :assert #{{(?x :{first} ?v) (?x :{second} ?v)}}}} @name :app.n/two)"
+            );
+            let checked = check(&Analyzer::new()?, &text);
+            let mut said: Vec<String> = checked
+                .refusals()
+                .map(|told| match &told.refusal {
+                    Some(Error::Mistyped(misfit)) => misfit.whole.clone().unwrap_or_default(),
+                    other => panic!("{text}: {other:?}"),
+                })
+                .collect();
+            assert_eq!(said.is_empty(), taken, "{text}: {said:?}");
+            said.sort();
+            found.push((identities(&checked), said));
+        }
+        assert_eq!(found[0], found[1], "{one} and {other}");
     }
-    // A member a concept never gives has no read by name to say.
-    let program = "(concept :k/w :the demo.k/w :as {:a text})
-                   (rule (deduce (?x :k/w* {:a ?a})) (?x :in/same* {:a ?a}))
-         (rule (deduce (?x :out/both* ?v)) (?x :k/w* ?v))";
-    let whole = misfit(program).await?.whole.expect("a record is written");
-    assert!(whole.contains("with `:b` bound by a premise"), "{whole}");
-    let into_any = format!("{facts} (rule (deduce (?x :out/any* ?v)) (?x :in/any* ?v))");
-    assert_eq!(concluded(&into_any, "out/any*").await?.len(), 4);
-    // Shown to fit by another premise, it is taken.
-    let shown =
-        format!("{facts} (rule (deduce (?x :out/r* ?v)) (?x :in/any* ?v) (_ :in/same* ?v))");
-    assert!(concluded(&shown, "out/r*").await?.is_empty());
+    // One value that two members of a record give, whichever is written first.
+    let mut found = Vec::new();
+    for record in ["{:m ?q :n ?q}", "{:n ?q :m ?q}"] {
+        let text = format!(
+            "{base} (concept :out/two :the xyz.out/two :as {{:m natural :n integer}})
+             (rule (deduce (?x :out/two* ?v)) (?x :in/any* {{:a ?q}}) (?v = {record}))"
+        );
+        let checked = check(&Analyzer::new()?, &text);
+        assert_eq!(checked.refusals().count(), 0, "{text}");
+        found.push(identities(&checked));
+    }
+    assert_eq!(found[0], found[1]);
     Ok(())
 }
 
@@ -540,8 +647,9 @@ async fn it_judges_both_values_a_coalesce_gives() -> Result<()> {
 }
 
 /// A retraction of a record its claim does not describe is refused, and says
-/// so: the record is read through the claim it is retracted from, which takes
-/// back one stored before that does not fit too.
+/// so: the record is read through the claim it is retracted from. One stored
+/// before that does not fit is no record of that claim, and is read and taken
+/// back through a concept of `any`.
 #[dialog_common::test]
 async fn it_takes_back_a_record_through_the_claim_it_is_retracted_from() -> Result<()> {
     let retract = |read: &str| {
@@ -575,6 +683,18 @@ async fn it_takes_back_a_record_through_the_claim_it_is_retracted_from() -> Resu
         assert_eq!(stored.len(), 2, "{stored:?}");
         notebook
             .submit("(assert (d:1 :do/clean! {:on c:1}))")
+            .await?;
+        let left = notebook.submit("(select (?t :raw/r* ?v))").await?.0;
+        assert_eq!(left, ["(c:1 :raw/r* {:b 1})"], "{rule}");
+        notebook
+            .submit(
+                &rule
+                    .replace(":out/r*", ":raw/r*")
+                    .replace("app.out/clean", "app.raw/clean"),
+            )
+            .await?;
+        notebook
+            .submit("(assert (d:2 :do/clean! {:on c:1}))")
             .await?;
         let left = notebook.submit("(select (?t :raw/r* ?v))").await?.0;
         assert_eq!(left, Vec::<String>::new(), "{rule}");
@@ -625,6 +745,9 @@ fn fits(sources: &[[Written; 2]], target: &[Written; 2]) -> Option<bool> {
     if !(0..2).all(shared) {
         return None;
     }
+    // Whether a record there can be has each member, and whether one has it as
+    // the claim does: a member never so is refused, whatever is narrowed.
+    let (mut held, mut fitting) = ([false; 2], [false; 2]);
     let mut any = false;
     for a in VALUES[0] {
         for b in VALUES[1] {
@@ -635,14 +758,22 @@ fn fits(sources: &[[Written; 2]], target: &[Written; 2]) -> Option<bool> {
             }
             any = true;
             for at in 0..2 {
-                let taken = of(record[at], &target[at]);
+                held[at] |= record[at].is_some();
+                fitting[at] |= record[at].is_some() && of(record[at], &target[at]);
+            }
+            for at in 0..2 {
+                // One read as any is narrowed to what the claim takes.
+                let open = |kinds: &[Written; 2]| matches!(kinds[at], Some(("any", _)));
+                let narrowed =
+                    record[at].is_some() && target[at].is_some() && sources.iter().any(open);
+                let taken = narrowed || of(record[at], &target[at]);
                 if !taken {
                     return Some(false);
                 }
             }
         }
     }
-    any.then_some(true)
+    any.then(|| (0..2).all(|at| fitting[at] || !held[at]))
 }
 
 /// Every record of two members, each of six types, optional or not, read
@@ -781,23 +912,24 @@ async fn it_judges_no_write_into_a_relation_claimed_as_any() -> Result<()> {
 }
 
 /// A rule that writes a record whole and is taken compiles to the rule it
-/// was, so one a replica holds is the one its document writes again: the
-/// identities are those of integration before the check, which stored a
-/// `deduce`'s member that names no layer as one written `:in _` is now.
+/// was, so one a replica holds is the one its document writes again. The
+/// read of the record says the type of its claim (#1891), which moved each of
+/// these once.
 #[dialog_common::test]
 fn it_keeps_the_identity_of_a_rule_it_takes() -> Result<()> {
+    let mut moved = Vec::new();
     for (rule, expected) in [
         (
             "(rule (deduce (?t :out/r* ?v)) (?t :in/same* ?v :in _))",
-            "rule:4qyHC12iJpvcXWfBPVKZK9A8MidkyQqwovdwN5bJCMAk",
+            "rule:CWRVnaecE7YpCoGpUa6uoxT1TVcFP69CGdqq5bEf6vNP",
         ),
         (
             "(rule (deduce (?t :out/may* ?v)) (?t :in/more* ?v :in _))",
-            "rule:52sEQe5ER1dUxU5KDVh9KoNecJpx11Xq3ScTR2B74Nbn",
+            "rule:8jbC6d8GvgwR5S2tQufGXFHEMD2Bng5856Q6rGVSp7Yy",
         ),
         (
             "(induce {:when #{(?t :in/same* ?v)} :assert #{(?t :out/r* ?v)}})",
-            "rule:6nLSfUXqz2iEkRE6zV3u9i7oLeuA6TShWuYP7LrFY46r",
+            "rule:GJyF5uzyXn1xgvJ55KxAp9wf65UmBxYouD91JxLPwmMu",
         ),
     ] {
         let checked = check(&Analyzer::new()?, &format!("{CLAIMS} {rule}"));
@@ -811,7 +943,10 @@ fn it_keeps_the_identity_of_a_rule_it_takes() -> Result<()> {
                 _ => None,
             })
             .collect();
-        assert_eq!(found, [expected], "{rule}");
+        if found != [expected] {
+            moved.push(format!("{rule}: {found:?}"));
+        }
     }
+    assert!(moved.is_empty(), "{moved:#?}");
     Ok(())
 }

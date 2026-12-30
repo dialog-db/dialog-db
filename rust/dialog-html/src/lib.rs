@@ -34,8 +34,9 @@
 //! What [`Html`] does with the names such libraries read:
 //! - **Refused by its shape:**
 //!   - a hyphenated name that is not `data-…`, `aria-…`, HTML's own, or
-//!     one the page lists for its custom element ([`Html::listing`], which
-//!     lists no `x-…`, `hx-…`, `v-…` or `ng-…`): htmx's `hx-get`, `hx-post`, `hx-vals`, `hx-on`; Alpine's
+//!     one the page lists for its custom element ([`Html::listing`]), or on
+//!     an element that is not the page's ([`Html::owning`]), neither of which
+//!     takes `x-…`, `hx-…`, `v-…` or `ng-…`: htmx's `hx-get`, `hx-post`, `hx-vals`, `hx-on`; Alpine's
 //!     `x-data`, `x-init`, `x-bind`; Vue's `v-bind`; `ng-click`;
 //!   - any name with `:`, `@` or an empty segment: `hx-on:click`,
 //!     `@click`, `data-hx-on--click`.
@@ -184,6 +185,18 @@ pub trait HtmlHost {
     type Node: Clone;
     /// Create a detached node.
     fn create(&mut self, value: HtmlNode) -> Result<Self::Node, HtmlError>;
+    /// [`create`](Self::create) of the outermost node of a row, which its
+    /// repeat's `chain` and its `key` tell from every other row under the
+    /// same one: for a host whose page outlives it, and has to know again
+    /// whose row it shows.
+    fn create_row(
+        &mut self,
+        value: HtmlNode,
+        _chain: &str,
+        _key: &RowKey,
+    ) -> Result<Self::Node, HtmlError> {
+        self.create(value)
+    }
     /// Change local content without replacing the node or its children.
     /// `value` lists the same attribute names as the node's `create`, a
     /// template's names being fixed: set each that has a value, remove
@@ -466,11 +479,13 @@ fn local(element: &Element, holes: &Holes, ids: &[u32]) -> Result<(HtmlNode, boo
                         _ => None,
                     })
                     .collect::<Result<_, _>>()?;
+                let posts = event.command.is_some() && there(&event.sends, holes);
                 Ok(Binding {
                     kind: event.kind.clone(),
                     binding: *id,
                     reads,
-                    posts: event.command.is_some() && there(&event.sends, holes),
+                    posts,
+                    command: posts.then(|| event::posts(event, holes)).flatten(),
                     prevent_default: event.prevent_default,
                     stop_propagation: event.stop_propagation,
                 })
@@ -698,7 +713,13 @@ impl<H: HtmlHost> HtmlMount<H> {
         if left {
             row.left.insert(at.clone());
         }
-        let node = self.host.create(drawn)?;
+        // The row's outermost element says whose row it is.
+        let step = path.last().filter(|_| at.is_empty());
+        let chain = step.and_then(|step| Some((self.places.chains().get(step.chain)?, &step.key)));
+        let node = match chain {
+            Some((chain, key)) => self.host.create_row(drawn, &chain.id, key)?,
+            None => self.host.create(drawn)?,
+        };
         row.bindings.insert(at.clone(), ids);
         for (index, child) in element.children.iter().enumerate() {
             if cut
@@ -801,6 +822,28 @@ impl<H: HtmlHost> HtmlMount<H> {
             name: name.clone(),
             fields,
         })
+    }
+
+    /// The binding that posts what `fired` says its own did
+    /// ([`Fired::command`]): the same command, with the same row values and
+    /// the same reads, whatever stream `fired` is of and wherever the row
+    /// stands by now. An event of another stream that names one by its number
+    /// alone, or whose command no row posts any more, has none, and is never
+    /// to be taken for another.
+    pub fn posting(&self, fired: &Fired) -> Option<u32> {
+        let command = fired.command.as_ref()?;
+        let posts = |id: u32| {
+            let (path, at, index) = self.bound.get(&id)?;
+            let row = self.rows.get(path)?;
+            let event = element_at(&self.repeat(path).ok()?.markup, at)?
+                .events
+                .get(*index)?;
+            let bound = there(&event.needs, &row.holes) && there(&event.sends, &row.holes);
+            bound.then(|| event::posts(event, &row.holes)).flatten()
+        };
+        std::iter::once(fired.binding)
+            .chain(self.bound.keys().copied())
+            .find(|id| posts(*id).as_ref() == Some(command))
     }
 
     /// The node of the element `binding` is bound on, where the binding

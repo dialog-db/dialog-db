@@ -179,6 +179,8 @@ impl From<ArchiveError> for DialogCorpusError {
         match error {
             ArchiveError::Authorization(error) => Self::Authorization(error),
             ArchiveError::Rejected(error) => Self::Rejected(error),
+            // Set aside, so read as every claim this replica cannot read yet.
+            error @ ArchiveError::Unheld(_) => Self::CorruptEntry(error.to_string()),
             error => Self::Storage(error.to_string()),
         }
     }

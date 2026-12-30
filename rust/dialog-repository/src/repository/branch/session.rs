@@ -61,6 +61,7 @@ use std::sync::{Arc, LazyLock};
 use std::task::Poll;
 use tokio::sync::OnceCell;
 
+use super::held_nowhere::{held_nowhere_attr, listed};
 use crate::CommitError;
 use crate::REGISTRY;
 use crate::layer::{
@@ -302,6 +303,15 @@ impl Composite {
         }
     }
 
+    /// Read each durable layer as a query does
+    /// ([`DurableLayer::read`]): at its tree also where a commit missed a
+    /// block of it.
+    pub(crate) fn read_missed(&mut self, durables: &[DurableLayer]) {
+        for (source, durable) in self.sources.iter_mut().skip(1).zip(durables) {
+            *source = durable.read();
+        }
+    }
+
     /// Read none of `layers`, durable layers of a stack's composite: as the
     /// stack does once it holds them no more.
     pub(crate) fn drop_durables(&mut self, layers: &[Entity]) {
@@ -535,7 +545,7 @@ impl<'a> QueryLayer<'a> {
                     .map(|_| None)
                     .chain(durables.layers().iter().cloned().map(Some))
                     .collect();
-                sources.extend(durables.lines(pinned).iter().map(DurableLayer::source));
+                sources.extend(durables.lines(pinned).iter().map(DurableLayer::read));
                 names
             }
             _ => Vec::new(),
@@ -5213,6 +5223,9 @@ static ERROR: LazyLock<CorpusRelation> = LazyLock::new(error_attr);
 /// The `dialog.source/invalid` attribute, compared on every select.
 static SOURCE_INVALID: LazyLock<CorpusRelation> = LazyLock::new(source_invalid_attr);
 
+/// The `dialog.fact/held-nowhere` attribute, compared on every select.
+static HELD_NOWHERE: LazyLock<CorpusRelation> = LazyLock::new(held_nowhere_attr);
+
 /// The `dialog.rule/dormant` attribute, compared on every select.
 static DORMANT: LazyLock<CorpusRelation> = LazyLock::new(dormant_attr);
 
@@ -5243,6 +5256,7 @@ fn is_report(the: &CorpusRelation) -> bool {
         &INVALID,
         &ERROR,
         &SOURCE_INVALID,
+        &HELD_NOWHERE,
         &WARNING,
         &DORMANT,
     ]
@@ -5297,6 +5311,7 @@ impl<'a> QueryEnv<'a> {
             Some(the) if *the == *INVALID => self.select_invalid(input).await,
             Some(the) if *the == *ERROR => self.select_error(input).await,
             Some(the) if *the == *SOURCE_INVALID => self.select_source_invalid(input).await,
+            Some(the) if *the == *HELD_NOWHERE => self.select_held_nowhere(input).await,
             Some(the) if *the == *WARNING => self.select_warning(input).await,
             _ => self.select_dormant(input).await,
         }
@@ -6399,6 +6414,41 @@ impl<'a> QueryEnv<'a> {
             }
         }
         Ok(errors)
+    }
+
+    /// `dialog.fact/held-nowhere` rows: one per value or blob that the head
+    /// of the branch read names and no remote of it holds, of the entity
+    /// of the fact that names it (of the blob where none does) and valued
+    /// with what is missing, narrowed by the selector's entity and value.
+    async fn select_held_nowhere(
+        &self,
+        input: Selector<Constrained>,
+    ) -> Result<FactStream<'a>, DialogCorpusError> {
+        let mut rows: Vec<Fact> = Vec::new();
+        for source in &self.sources {
+            let view = source.as_view();
+            let Some(branch) = view.named() else {
+                continue;
+            };
+            let listed = listed(branch, view.revision(), self.env)
+                .await
+                .map_err(|error| DialogCorpusError::Storage(format!("held nowhere: {error}")))?;
+            for entry in listed {
+                rows.push(Fact {
+                    the: HELD_NOWHERE.clone(),
+                    of: entry.of()?,
+                    is: Value::String(entry.to_string()),
+                });
+            }
+        }
+        rows.retain(|row| {
+            input.entity().is_none_or(|of| *of == row.of)
+                && input.value().is_none_or(|is| *is == row.is)
+        });
+        rows.dedup();
+        Ok(Box::pin(stream::iter(
+            rows.into_iter().map(|row| Ok(row.into())),
+        )))
     }
 
     /// `dialog.source/invalid` rows: one per source map the layers hold
@@ -7878,17 +7928,38 @@ impl<'a> QueryEnv<'a> {
                 }
                 return Ok(());
             }
-            let read = env
+            let (read, underived) = env
                 .asking_derives(|derives| {
+                    let underived = RefCell::new(BTreeSet::new());
+                    let derives = |name: &str| {
+                        let derived = derives(name);
+                        if !derived {
+                            underived.borrow_mut().insert(name.to_string());
+                        }
+                        derived
+                    };
                     let derived = |the: &The| derives_name(the).is_some_and(|name| derives(&name));
-                    bundle
+                    let read = bundle
                         .installed()
                         .iter()
-                        .flat_map(|rule| ProgramAnalysis::reads(rule, derives, &derived, &known))
-                        .collect::<Vec<_>>()
+                        .flat_map(|rule| ProgramAnalysis::reads(rule, &derives, &derived, &known))
+                        .collect::<Vec<_>>();
+                    (read, underived.into_inner())
                 })
                 .await?;
             queue.extend(read);
+            // The first rule that derives one of these may close a cycle, and
+            // be left out for it. So its key is rule demand, though the body
+            // may stop before it reads the relation. A commit's verdict keeps
+            // no rule set and is no live query.
+            if env.verdict_on().is_none() && !underived.is_empty() {
+                let manifest = &env.format().await?.manifest;
+                for name in &underived {
+                    if let Ok(on) = format!("on:{name}").parse() {
+                        env.read_rules(&Index::Deriving.selector(&on), manifest);
+                    }
+                }
+            }
             Ok(())
         }
 
