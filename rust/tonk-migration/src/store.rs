@@ -16,7 +16,7 @@ use serde::Deserialize;
 use sha2::{Digest as _, Sha256};
 
 use crate::migrate::DOMAIN;
-use crate::names::{address_now, hashed};
+use crate::names::{HOME, address_now, hashed};
 use crate::{Cell, Rule, Space};
 
 /// Every domain a definition of 0.5 has a fact in.
@@ -130,9 +130,11 @@ pub(crate) fn defining(fact: &Fact) -> bool {
     })
 }
 
-/// Whether `branch` holds a definition of tonk's as 0.5 stored it.
+/// Whether `branch` holds a definition of tonk's as 0.5 stored it. A view or a
+/// route names a concept of one.
 pub(crate) async fn defines<E: Reader>(branch: &Branch, env: &E) -> Result<bool, ReadError> {
-    Ok(!facts(branch, "db.attribute", env).await?.is_empty())
+    let attributes = facts(branch, "db.attribute", env).await?;
+    Ok(!attributes.is_empty() || !facts(branch, "db.concept.with", env).await?.is_empty())
 }
 
 /// What reading a space fails with: the store did not answer.
@@ -150,14 +152,23 @@ pub(crate) async fn facts<E: Reader>(
     Ok(facts.await?.try_collect().await?)
 }
 
-/// The facts that name a definition by its address in 0.5, as `moved` gives
-/// them, each with what it says in 0.6: those with the address as their value,
-/// and those said of it beside its definition, the words that say a command.
+/// Whether `fact` says which page the space opens on. It is stored as the
+/// name of a definition is, and read as any fact that names one.
+pub(crate) fn opens(fact: &Fact) -> bool {
+    fact.the.to_string() == "db.name/referent"
+        && fact.of.to_string().strip_prefix("id:") == Some(HOME)
+}
+
+/// The facts that name a definition of `space` by its address in 0.5, each
+/// with what it says in 0.6: those with the address as their value, and those
+/// said of it beside its definition, the words that say a command. One that
+/// names what has no name in 0.6 says what it did.
 pub(crate) async fn naming<E: Reader>(
     branch: &Branch,
-    moved: &BTreeMap<String, String>,
+    space: &Space,
     env: &E,
 ) -> Result<Vec<(Fact, Fact)>, ReadError> {
+    let moved = crate::moved(space);
     // A name, `:xyz.pets/feed`, is stored as the entity `xyz.pets/feed:`. One
     // that is none, a peer's, names nothing.
     let moved_to: BTreeMap<Entity, Entity> = moved
@@ -167,7 +178,11 @@ pub(crate) async fn naming<E: Reader>(
             Some((address.parse().ok()?, now.parse().ok()?))
         })
         .collect();
-    let reads = moved_to.keys().flat_map(|address| {
+    let own = space.concepts.keys();
+    let own = own.filter(|address| !space.library.contains(*address));
+    let mut named: BTreeSet<Entity> = own.filter_map(|address| address.parse().ok()).collect();
+    named.extend(moved_to.keys().cloned());
+    let reads = named.iter().flat_map(|address| {
         let said = hashed(&address.to_string());
         let said = said.then(|| Selector::new().of(address.clone()));
         let named = Selector::new().is(Value::Entity(address.clone()));
@@ -186,16 +201,22 @@ pub(crate) async fn naming<E: Reader>(
     let mut said = Vec::new();
     for was in found.into_iter().flatten() {
         // What defines a thing stands under its address still.
-        if defining(&was) {
+        if defining(&was) && !opens(&was) {
             continue;
         }
         let mut now = was.clone();
+        // Where two devices gave the space a page each, one is read.
+        if opens(&was)
+            && let Some(read) = last(branch, &was.the, &was.of, env).await?
+        {
+            now = read;
+        }
         if hashed(&was.of.to_string())
             && let Some(of) = moved_to.get(&was.of)
         {
             now.of = of.clone();
         }
-        if let Value::Entity(is) = &was.is
+        if let Value::Entity(is) = &now.is
             && let Some(is) = moved_to.get(is)
         {
             now.is = Value::Entity(is.clone());

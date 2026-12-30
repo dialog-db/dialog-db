@@ -11,7 +11,7 @@ use serde_json::Value;
 
 use crate::concept::{own, quoted, variable};
 use crate::html::{Element, Node, Segment, parse, segments, spelled};
-use crate::names::{Claim, Field, Names, Record};
+use crate::names::{Claim, Field, HOME, Names, Record};
 use crate::{Converted, Event, Kept, Note, Origin, Outcome, Space, View};
 
 /// Where an element or a text is: its place among its parent's children,
@@ -64,6 +64,8 @@ struct Facet<'a> {
     /// The fields of which an attribute says by being there that they are
     /// true.
     held: BTreeSet<String>,
+    /// Whether it draws the page the space opens on.
+    home: bool,
     notes: Vec<Note>,
 }
 
@@ -105,6 +107,7 @@ impl<'a> Facet<'a> {
             keys: BTreeSet::new(),
             unsaid: BTreeSet::new(),
             held: BTreeSet::new(),
+            home: false,
             notes: Vec::new(),
         })
     }
@@ -169,7 +172,7 @@ impl<'a> Facet<'a> {
         };
         // The premises are for the rows: with none, the page is there
         // before the first entity is.
-        let premises = match self.directory && row.is_none() {
+        let premises = match self.directory && row.is_none() && !self.home {
             true => String::new(),
             false => self.premises()?,
         };
@@ -401,6 +404,11 @@ impl<'a> Facet<'a> {
         }
         if key == "model" && element.name.starts_with("tonk-") {
             match parts.as_slice() {
+                // Whichever page that is by then.
+                [Segment::Text(name)] if name == HOME => {
+                    self.home = true;
+                    return Ok((key, "?home-of-space".into()));
+                }
                 [Segment::Text(name)] => return Ok((key, self.model(name)?)),
                 [Segment::Field(name)] if name == "dom.host/model" => {
                     return Ok((key, format!(":{}", self.record.full)));
@@ -720,6 +728,9 @@ impl<'a> Facet<'a> {
             }
             out += "\n  ";
             out += &claim.read("?this", field.pick, &value, " :in _");
+        }
+        if self.home {
+            out += &format!("\n  (id:{HOME} :name/referent ?home-of-space)");
         }
         for name in &self.held {
             let name = own(name);

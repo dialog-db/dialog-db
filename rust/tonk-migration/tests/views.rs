@@ -414,3 +414,13 @@ fn it_shows_a_flag_by_its_being_there() {
         assert!(text.contains(part), "{part} in {text}");
     }
 }
+
+/// A view that draws the page a space opens on draws whichever that is.
+#[test]
+fn it_draws_the_home_of_a_space() {
+    let drawn = "<tonk-display model=tonk/space entity={this} />";
+    let text = shown(&doors("ui", drawn)).expect("a text").text;
+    assert!(text.contains(":model ?home-of-space"), "{text}");
+    let home = "\n  (id:tonk/space :name/referent ?home-of-space)";
+    assert!(text.contains(home), "{text}");
+}

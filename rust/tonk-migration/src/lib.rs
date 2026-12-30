@@ -28,7 +28,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 pub use migrate::{
-    Changed, Entry, Install, Library, MigrationError, Report, beside, changed, migrate, needed,
+    Changed, Entry, Install, Library, MigrationError, Report, Standing, beside, changed, migrate,
+    needed, standing,
 };
 pub use store::{ReadError, space};
 
@@ -181,6 +182,11 @@ pub enum Origin {
     Cell(String),
     /// A route, by its address.
     Route(String),
+    /// A field's definition that is of no concept, by its address.
+    Attribute(String),
+    /// A fact that names a definition which is kept, by its entity and its
+    /// relation. It is none of [`convert`]'s.
+    Fact(String, String),
 }
 
 /// What became of one thing the space holds.
@@ -248,6 +254,9 @@ pub enum Kept {
         /// What it says.
         said: String,
     },
+    /// No concept of the space has this field, and 0.6 defines one with the
+    /// concept that does.
+    Unused,
     /// What it needs was not converted itself.
     Needs {
         /// What was kept.
@@ -277,6 +286,7 @@ impl fmt::Display for Kept {
             Kept::Missing { name } => write!(f, "it names {name}, which is not here"),
             Kept::Unreadable { found } => write!(f, "it does not read: {found}"),
             Kept::NoCounterpart { said } => write!(f, "nothing says it now: {said}"),
+            Kept::Unused => write!(f, "it is a field that no concept has"),
             Kept::Needs { origin } => write!(f, "it needs {origin}, which is kept as it was"),
             Kept::Refused { said } => write!(f, "refused: {said}"),
         }
@@ -292,6 +302,8 @@ impl fmt::Display for Origin {
             Origin::View(of, facet) => write!(f, "the view {facet} of {of}"),
             Origin::Cell(of) => write!(f, "the cell {of}"),
             Origin::Route(of) => write!(f, "the route {of}"),
+            Origin::Attribute(of) => write!(f, "the field {of}"),
+            Origin::Fact(of, the) => write!(f, "{the} of {of}"),
         }
     }
 }
@@ -320,6 +332,8 @@ pub fn moved(space: &Space) -> BTreeMap<String, String> {
 /// '[:notes (text ?entity)]))`, where `:page/path` is `router.dialog/path`.
 /// What 0.5 stored of it stays.
 ///
+/// A field that no concept has is kept: 0.6 defines a field with its concept.
+///
 /// A rule that reads no command is not here: Dialog's own migration moves
 /// it as it is stored. One that names a definition as a value, a shortcut for
 /// a command, is: what it names has another address in 0.6, `:xyz.pets/feed`.
@@ -338,6 +352,21 @@ pub fn convert(space: &Space) -> Vec<Outcome> {
     out.extend(view::outcomes(space, &names));
     out.extend(cell::outcomes(space, &names));
     out.extend(route::outcomes(space, &names));
+    let fields: BTreeSet<&String> = space
+        .concepts
+        .values()
+        .flat_map(|concept| concept.fields.values())
+        .collect();
+    let unused = space.attributes.keys();
+    let unused = unused.filter(|address| {
+        !fields.contains(address)
+            && !space.library.contains(*address)
+            && !space.unreadable.contains_key(*address)
+    });
+    out.extend(unused.map(|address| Outcome {
+        of: Origin::Attribute(address.clone()),
+        result: Err(Kept::Unused),
+    }));
     // What is neither of these is a rule that does not decode.
     let rules = space.unreadable.iter().filter(|(address, _)| {
         !space.concepts.contains_key(*address)

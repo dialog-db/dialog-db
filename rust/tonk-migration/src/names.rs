@@ -187,7 +187,8 @@ impl Names {
         let known: BTreeMap<&String, &Known> = space
             .names
             .iter()
-            .filter(|(_, address)| space.library.contains(*address))
+            // The home is no name of the page it is.
+            .filter(|(name, address)| *name != HOME && space.library.contains(*address))
             .filter_map(|(name, address)| Some((address, library.concepts.get(name)?)))
             .collect();
         let taken = library.taken.clone();
@@ -558,6 +559,9 @@ pub(crate) fn address_now(space: &Space, address: &str) -> Option<String> {
     (now != address).then_some(now)
 }
 
+/// The name of the page a space opens on, `id:tonk/space`.
+pub(crate) const HOME: &str = "tonk/space";
+
 /// Whether an address is of what it holds, and so names a definition alone.
 pub(crate) fn hashed(address: &str) -> bool {
     address.starts_with("concept:") || address.starts_with("the:")
@@ -642,11 +646,13 @@ fn record(space: &Space, address: &str, concept: &Concept) -> Result<Record, Kep
             },
         );
     }
-    let name = space
-        .names
-        .iter()
-        .find(|(_, entity)| *entity == address)
-        .map(|(name, _)| name.clone())
+    let called = space.names.iter().filter(|(_, entity)| *entity == address);
+    let mut called: Vec<&String> = called.map(|(name, _)| name).collect();
+    // That it is the space's home is no name of its own where it has one.
+    called.sort_by_key(|name| *name == HOME);
+    let name = called
+        .first()
+        .map(|name| (*name).clone())
         .unwrap_or_else(|| {
             let hash = address.rsplit(':').next().unwrap_or(address);
             format!(

@@ -24,8 +24,8 @@ use dialog_varsig::Principal as _;
 use futures_util::{FutureExt as _, TryStreamExt as _};
 use tempfile::TempDir;
 use tonk_migration::{
-    Changed, Entry, Install, Kept, Library, MigrationError, Origin, Report, beside, changed,
-    migrate, needed,
+    Changed, Entry, Install, Kept, Library, MigrationError, Origin, Report, Standing, beside,
+    changed, migrate, needed, standing,
 };
 
 const GARDEN: &[u8] = include_bytes!("stores/garden.json.zst");
@@ -1265,5 +1265,210 @@ async fn it_runs_in_a_send_future() -> Result<()> {
     let run = migrate(&main, &install, &analyzer, &garden.session);
     assert!(sent(run).await?.is_some());
     assert!(!sent(changed(&main, &garden.session)).await?.is_empty());
+    Ok(())
+}
+
+/// What an import or a peer leaves in a space: `rows`, as they are stored and
+/// not through what checks a document (#2563).
+async fn brings(garden: &Garden, branch: &Branch, rows: &[(&str, &str, Value)]) -> Result<()> {
+    let far = garden.branch("far").await?;
+    let mut transaction = far.transaction();
+    for (the, of, is) in rows {
+        transaction = transaction.assert(Said(Fact {
+            the: the.parse()?,
+            of: of.parse()?,
+            is: is.clone(),
+        }));
+    }
+    let batch = transaction.commit().perform(&garden.session).await?;
+    batch.publish().perform(&garden.session).await?;
+    far.refresh(&garden.session).await?;
+    garden.pull(branch, &far).await
+}
+
+fn entity(name: &str) -> Value {
+    Value::Entity(name.parse().expect("an entity"))
+}
+
+/// The three rows of a field that 0.5 defined.
+fn field(of: &'static str, id: &str) -> Vec<(&'static str, &'static str, Value)> {
+    vec![
+        ("db.attribute/id", of, Value::String(id.into())),
+        ("db.attribute/as", of, entity("text:")),
+        ("db.attribute/pick", of, entity("last:")),
+    ]
+}
+
+/// A space that 0.6 made.
+async fn new(garden: &Garden) -> Result<Branch> {
+    let new = garden.branch("new").await?;
+    garden.says(&new, LIBRARY[0]).await?;
+    garden
+        .says(&new, r#"(assert (g:1 :app/title "Garden"))"#)
+        .await?;
+    Ok(new)
+}
+
+/// Where a field of a person's own is stored.
+const STRAY: &str = "the:7cVfgArCheMR6Cs4t6vz5rfnqd56vZq4ndaBrY5xkxXy";
+
+const TITLES: &str = "(select (?this :app/title ?title))";
+
+/// A field of 0.5 that a peer brings to a space of 0.6 does not make it one of
+/// 0.5: it is set aside, with why, and the space goes on (#2563).
+#[tokio::test]
+async fn it_sets_a_stray_field_aside_in_a_space_of_its_own_release() -> Result<()> {
+    let garden = Garden::open().await?;
+    let new = new(&garden).await?;
+    let session = &garden.session;
+    assert_eq!(standing(&new, session).await?, Standing::Current);
+    let titles = garden.says(&new, TITLES).await?;
+    assert_eq!(titles.len(), 1);
+
+    // One that tonk's own library of 0.5 defined says nothing here.
+    let of = "the:1ZfMCHYrHP1bYBS5y5VFdekM9hxhH4ZzXiGJ4cKxgXB";
+    let rows = field(of, "xyz.tonk.agent-connection/status");
+    brings(&garden, &new, &rows).await?;
+    assert_eq!(standing(&new, session).await?, Standing::Current);
+    assert_eq!(garden.says(&new, TITLES).await?, titles);
+
+    let of = STRAY;
+    brings(&garden, &new, &field(of, "xyz.late.plant/name")).await?;
+    assert_eq!(standing(&new, session).await?, Standing::Late);
+    assert_eq!(garden.says(&new, TITLES).await?, titles);
+
+    let (report, versions) = garden.install(&new, LIBRARY, &[]).await?;
+    let report = report.context("a report")?;
+    assert_eq!(
+        kept(&report),
+        [(&Origin::Attribute(of.into()), &Kept::Unused)]
+    );
+    // The library is not put in a second time.
+    assert!(versions.is_empty(), "{versions:?}");
+    let said = garden.facts(&new, "xyz.tonk.migration/kept").await?;
+    assert_eq!(said.len(), 1);
+    assert!(said.iter().all(|said| said.contains(of)), "{said:?}");
+    assert_eq!(standing(&new, session).await?, Standing::Current);
+    assert_eq!(garden.says(&new, TITLES).await?, titles);
+    let head = new.revision();
+    assert_eq!(garden.migrate(&new, LIBRARY).await?.map(drop), None);
+    assert_eq!(new.revision(), head);
+    Ok(())
+}
+
+/// The same of a space that was converted, and of a concept: it is converted
+/// as it comes, and once its fields are there.
+#[tokio::test]
+async fn it_converts_a_concept_that_comes_late() -> Result<()> {
+    let garden = Garden::open().await?;
+    let main = garden.branch("main").await?;
+    let session = &garden.session;
+    assert_eq!(standing(&main, session).await?, Standing::Earlier);
+    garden.migrate(&main, LIBRARY).await?.context("a report")?;
+    assert_eq!(standing(&main, session).await?, Standing::Current);
+    let concept = "concept:4oTTKR2tBU7uRYcDKhVFYZWDvVpEXXLR8DPVvpkSVYH8";
+    let of = STRAY;
+    let mut rows = vec![
+        ("db.meta/concept", concept, entity(concept)),
+        ("db.name/referent", "id:late/plant", entity(concept)),
+        ("db.concept.with/name", concept, entity(of)),
+        (
+            "xyz.late.plant/name",
+            "plant:1",
+            Value::String("Fern".into()),
+        ),
+    ];
+    brings(&garden, &main, &rows).await?;
+    assert_eq!(standing(&main, session).await?, Standing::Late);
+    let report = garden.migrate(&main, LIBRARY).await?.context("a report")?;
+    let of_it = |report: &Report| {
+        let mut entries = report.entries.iter();
+        let entry = entries.find(|entry| entry.of == Origin::Concept(concept.into()));
+        entry.map(|entry| entry.became.clone())
+    };
+    let kept = of_it(&report).context("the concept")?;
+    assert!(matches!(kept, Err(Kept::Missing { .. })), "{kept:?}");
+    assert_eq!(standing(&main, session).await?, Standing::Current);
+
+    rows = field(of, "xyz.late.plant/name");
+    brings(&garden, &main, &rows).await?;
+    assert_eq!(standing(&main, session).await?, Standing::Late);
+    let report = garden.migrate(&main, LIBRARY).await?.context("a report")?;
+    assert_eq!(of_it(&report), Some(Ok(Vec::new())));
+    let plants = garden
+        .says(&main, "(select (?p :late/plant ?plant))")
+        .await?;
+    assert!(
+        plants.len() == 1 && plants[0].contains("Fern"),
+        "{plants:?}"
+    );
+    assert_eq!(standing(&main, session).await?, Standing::Current);
+    let marks = garden.facts(&main, "xyz.tonk.migration/kept").await?;
+    assert!(
+        !marks.iter().any(|mark| mark.contains(concept)),
+        "{marks:?}"
+    );
+    Ok(())
+}
+
+/// The page a space opens on names its concept as it is called now, once, and
+/// whenever another device says it again. A fact that names a concept which is
+/// kept says what it did (#2573).
+#[tokio::test]
+async fn it_opens_on_its_own_page() -> Result<()> {
+    let garden = Garden::open().await?;
+    let session = &garden.session;
+    let page = |of: &'static str| ("db.name/referent", "id:tonk/space", entity(of));
+    let main = garden.branch("main").await?;
+    let plain = garden.device("plain").await?;
+    garden.migrate(&plain, LIBRARY).await?.context("a report")?;
+    let said = garden.facts(&plain, "db.name/referent").await?;
+    let blank = said.iter().find(|said| said.starts_with("id:tonk/space "));
+    assert!(blank.is_some_and(|said| said.contains("(xyz.tonk/blank:)")));
+    let mut rows = field(STRAY, "xyz.late.plant/name");
+    rows.extend([
+        ("db.meta/concept", "space:home", entity("space:home")),
+        ("db.concept.with/name", "space:home", entity(STRAY)),
+        ("db.name/referent", "id:zoo/home", entity("space:home")),
+        page("space:home"),
+    ]);
+    brings(&garden, &main, &rows).await?;
+    garden.migrate(&main, LIBRARY).await?.context("a report")?;
+    let home = async || -> Result<Vec<String>> {
+        let named = garden.facts(&main, "db.name/referent").await?;
+        let home = named.into_iter();
+        Ok(home
+            .filter(|said| said.starts_with("id:tonk/space "))
+            .collect())
+    };
+    let own = home().await?;
+    assert!(own.len() == 1 && own[0].contains("zoo/home:"), "{own:?}");
+    assert_eq!(standing(&main, session).await?, Standing::Current);
+
+    brings(&garden, &main, &[page("space:home")]).await?;
+    assert_eq!(standing(&main, session).await?, Standing::Late);
+    garden.migrate(&main, LIBRARY).await?.context("a report")?;
+    assert_eq!(home().await?, own);
+    assert_eq!(standing(&main, session).await?, Standing::Current);
+
+    // One whose concept lacks a field.
+    let lost = [
+        ("db.meta/concept", "space:lost", entity("space:lost")),
+        ("db.concept.with/name", "space:lost", entity("the:lost")),
+        ("xyz.pets/likes", "pet:lost", entity("space:lost")),
+    ];
+    brings(&garden, &main, &lost).await?;
+    let report = garden.migrate(&main, LIBRARY).await?.context("a report")?;
+    let of = Origin::Fact("pet:lost".into(), "xyz.pets/likes".into());
+    let kept = kept(&report);
+    let said = kept.iter().find(|(origin, _)| **origin == of);
+    assert!(matches!(said, Some((_, Kept::Needs { .. }))), "{kept:?}");
+    let likes = garden.facts(&main, "xyz.pets/likes").await?;
+    let likes = likes.iter().any(|said| said.contains("space:lost"));
+    assert!(likes);
+    let marks = garden.facts(&main, "xyz.tonk.migration/kept").await?;
+    let marked = marks.iter().any(|mark| mark.starts_with("pet:lost "));
+    assert!(marked, "{marks:?}");
+    assert_eq!(standing(&main, session).await?, Standing::Current);
     Ok(())
 }

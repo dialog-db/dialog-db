@@ -6,30 +6,34 @@
 //! A line of SCRIPT is a document: `w` applies it, `>` prints its rows, `=`
 //! draws it, and `r RELATION` prints the facts of a relation.
 //!
+//! With `NAMES` set it lists the facts that name a concept or a command as 0.5
+//! does, before and after: by its address, by its name `id:…`, or as text.
+//!
 //! With `DIALOG` set, Dialog's own migration has run before, by itself.
 #![cfg(not(target_arch = "wasm32"))]
 
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::{env, fs, io};
 
 use anyhow::{Context as _, Result, bail};
 use dialog_capability::Subject;
-use dialog_corpus::Selector;
 use dialog_corpus::history::Version;
+use dialog_corpus::{Selector, Value};
 use dialog_effects::storage::{Directory, Location};
 use dialog_html::{Html, HtmlMount, StringHost};
-use dialog_notation::live::Live;
+use dialog_notation::live::{Live, Reader};
 use dialog_notation::view::mount::Mount;
 use dialog_notation::view::places::Places;
 use dialog_notation::view::policy::{Policies, UI};
 use dialog_notation::{Analyzer, Step, answer, apply, check, check_on};
 use dialog_peer::helpers::{test_grant, test_state, test_system};
 use dialog_peer::{OpenCredential, Peer};
-use dialog_repository::RepositoryExt as _;
+use dialog_repository::{Branch, RepositoryExt as _};
 use dialog_storage::provider::storage::{CredentialStore, NativeSpace, Storage};
 use dialog_varsig::Principal as _;
 use futures_util::TryStreamExt as _;
-use tonk_migration::{Install, Library, migrate, space};
+use tonk_migration::{Install, Library, migrate, space, standing};
 
 fn copy(from: &Path, to: &Path) -> io::Result<()> {
     fs::create_dir_all(to)?;
@@ -42,6 +46,34 @@ fn copy(from: &Path, to: &Path) -> io::Result<()> {
         }
     }
     Ok(())
+}
+
+/// The facts, but for those that define, whose value is one of `named`.
+async fn naming<E: Reader>(
+    branch: &Branch,
+    named: &BTreeMap<String, String>,
+    env: &E,
+) -> Result<Vec<String>> {
+    const DEFINING: [&str; 4] = ["db.concept", "db.meta", "xyz.tonk.view", "dialog.rule"];
+    let mut found = Vec::new();
+    for (called, of) in named {
+        let entity = called.parse().ok().map(Value::Entity);
+        for is in [entity, Some(Value::String(called.clone()))] {
+            let Some(is) = is else { continue };
+            let facts = branch.claims().select(Selector::new().is(is.clone()));
+            let facts = facts.to_owned().perform(env);
+            let facts: Vec<_> = facts.await?.try_collect().await?;
+            for fact in facts {
+                let domain = fact.the.domain().to_string();
+                if !DEFINING.iter().any(|of| domain.starts_with(of)) {
+                    let (the, by) = (&fact.the, &fact.of);
+                    found.push(format!("{the} {by} {is:?} {of}"));
+                }
+            }
+        }
+    }
+    found.sort();
+    Ok(found)
 }
 
 #[tokio::main(flavor = "current_thread")]
@@ -118,6 +150,26 @@ async fn main() -> Result<()> {
     if let Ok(path) = env::var("SPACE") {
         fs::write(path, serde_json::to_string_pretty(&held)?)?;
     }
+    let own = held.concepts.keys().map(|address| {
+        let of = match held.library.contains(address) {
+            true => "library",
+            false => "own",
+        };
+        (address.clone(), of.to_string())
+    });
+    let mut named: BTreeMap<String, String> = own.collect();
+    for (name, address) in &held.names {
+        if let Some(of) = named.get(address).cloned() {
+            named.insert(format!("id:{name}"), of.clone());
+            named.insert(name.clone(), of);
+        }
+    }
+    let listing = env::var("NAMES").is_ok();
+    if listing {
+        for line in naming(&branch, &named, &session).await? {
+            println!("names before {line}");
+        }
+    }
     let started = std::time::Instant::now();
     let report = migrate(&branch, &install, &analyzer, &session).await?;
     let report = report.context("it needs no migration")?;
@@ -131,7 +183,15 @@ async fn main() -> Result<()> {
     }
     println!("  rules {:?}", report.migrated.rules);
     println!("  set aside {:?}", report.migrated.set_aside);
+    if listing {
+        for line in naming(&branch, &named, &session).await? {
+            println!("names after {line}");
+        }
+    }
     let head = branch.revision();
+    let started = std::time::Instant::now();
+    println!("standing {:?}", standing(&branch, &session).await?);
+    println!("stood in {:?}", started.elapsed());
     let again = migrate(&branch, &install, &analyzer, &session).await?;
     println!(
         "again: {}, the head {}",
