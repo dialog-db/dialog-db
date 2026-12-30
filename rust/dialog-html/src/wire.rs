@@ -52,10 +52,14 @@
 //!   these properties focused or not, while the control still holds what
 //!   it held when the event fired: a host answers an event that changed
 //!   nothing the element shows with a `Set` of it as the data draws it,
-//!   so what was typed or ticked is put back, and what was typed after
-//!   the event stays. The event is forgotten once its answer was applied,
-//!   whether or not it set the element (the promise the page's `fire`
-//!   gives back settles), so no later `Set` is taken for its answer.
+//!   so what was ticked is put back, and what was typed after the event
+//!   stays. A `Set` of text that an event sent waits until the event is
+//!   answered. A refused text stays in its field, marked `data-unsaved`,
+//!   whatever the data says by then, until it is sent again; so does each
+//!   text field of a form that a refused event of the form read. The
+//!   event is forgotten once its answer was applied, whether or not it
+//!   set the element (the promise the page's `fire` gives back settles),
+//!   so no later `Set` is taken for its answer.
 //! - **`Place { id, parent, before }`**: put the node `id` under
 //!   `parent`, or under the mount root where it is `None`, before the
 //!   node `before`, or last where it is `None`. A node already placed is
