@@ -609,14 +609,14 @@ async fn cost_of(
 /// last column, what it waited for with its names told while what applying it
 /// reads was not asked for ahead (commit `1c3645d70`).
 const WAITS: [(&str, [[u128; 3]; 2]); 10] = [
-    ("claims all", [[8, 8, 8], [11, 11, 11]]),
+    ("claims all", [[6, 6, 8], [9, 9, 11]]),
     ("one name", [[3, 4, 7], [6, 7, 10]]),
-    ("one name read", [[2, 3, 3], [5, 6, 6]]),
+    ("one name read", [[2, 2, 3], [5, 5, 6]]),
     ("one name written", [[3, 4, 6], [6, 7, 9]]),
-    ("16 names", [[8, 9, 13], [11, 12, 16]]),
+    ("16 names", [[7, 8, 13], [10, 11, 16]]),
     ("every fact of one name", [[2, 3, 3], [5, 6, 6]]),
     ("every fact of 16 names", [[2, 3, 4], [5, 6, 7]]),
-    ("a rule that reads a name", [[4, 5, 4], [7, 8, 7]]),
+    ("a rule that reads a name", [[3, 4, 4], [6, 7, 7]]),
     ("rule and effect", [[5, 6, 7], [7, 8, 9]]),
     ("a stored word and a name", [[3, 3, 7], [6, 6, 10]]),
 ];
@@ -624,9 +624,7 @@ const WAITS: [(&str, [[u128; 3]; 2]); 10] = [
 /// What applying a document reads first is asked for together, its names told
 /// or looked up. A lookup is asked for beside what does not wait for it, so it
 /// is one round trip more at most, and the document waits no longer than it
-/// did when it was told its names and read nothing ahead. One that makes a
-/// rule of a name is the exception, by that one trip: the rule is stored under
-/// what it says, the relation included.
+/// did when it was told its names and read nothing ahead.
 #[tokio::test(start_paused = true)]
 async fn it_waits_at_most_once_more_for_the_names_of_a_document() -> Result<()> {
     let _alone = simulation::counting().await;
@@ -644,8 +642,7 @@ async fn it_waits_at_most_once_more_for_the_names_of_a_document() -> Result<()> 
                 }
             }
             assert!(told <= looked_up && looked_up <= told + 1, "{name}");
-            let more = u128::from(name == "a rule that reads a name");
-            assert!(told <= before && looked_up <= before + more, "{name}");
+            assert!(told <= before && looked_up <= before, "{name}");
         }
     }
     assert_eq!(wrong, []);
@@ -715,20 +712,25 @@ async fn it_pulls_a_space_in_one_trip_however_many_claims_it_stores() -> Result<
 #[tokio::test(start_paused = true)]
 async fn it_waits_no_longer_for_names_looked_up_before() -> Result<()> {
     let _alone = simulation::counting().await;
-    assert_eq!(dearer(Before::Names, documents()).await?, []);
+    let mut dearer = dearer(Before::Names, documents()).await?;
+    // Told its name, this one waits for its rule and its claims at once.
+    // Looked up, the rule waits for the name, as it always did.
+    dearer.retain(|(_, name, more)| (*name, *more) != ("a rule that reads a name", 1));
+    assert_eq!(dearer, []);
     Ok(())
 }
 
 /// The round trips each document of [`primitives`] waits for with the claims of
 /// its relations looked up, and what it waited for while nothing was looked up
 /// for it (#1296): on a replica that holds nothing and on one that read other
-/// claims, each over one layer and over three.
+/// claims, each over one layer and over three. A document that brings a rule
+/// waits once less over one layer where fetching ahead is on.
 type RelationWaits = [[[u128; 2]; 2]; 2];
 const RELATION_WAITS: [(&str, RelationWaits); 8] = [
     ("one relation written", [[[4, 6], [7, 9]], [[3, 4], [3, 4]]]),
     (
         "16 relations written",
-        [[[9, 12], [12, 15]], [[8, 10], [8, 10]]],
+        [[[8, 12], [11, 15]], [[6, 10], [6, 10]]],
     ),
     ("one relation read", [[[3, 3], [6, 6]], [[1, 1], [1, 1]]]),
     (
@@ -742,7 +744,7 @@ const RELATION_WAITS: [(&str, RelationWaits); 8] = [
     ("a primitive rule", [[[8, 9], [10, 11]], [[6, 7], [5, 6]]]),
     (
         "a primitive rule and a name",
-        [[[9, 12], [11, 14]], [[6, 9], [5, 8]]],
+        [[[8, 12], [11, 14]], [[6, 9], [5, 8]]],
     ),
     (
         "a relation that no claim is of",
@@ -777,6 +779,11 @@ async fn it_waits_no_longer_for_the_claims_of_a_relation() -> Result<()> {
                 println!(
                     "{before:?}, {layers} layers, ahead {ahead}, {name}: {told:?}, looked up {stored:?}"
                 );
+                let sooner = ahead && layers == 1 && name.starts_with("a primitive rule");
+                let expected = match expected {
+                    0 => 0,
+                    expected => expected - u128::from(sooner),
+                };
                 if stored.trips != expected || stored.trips > told.trips + 1 {
                     wrong.push((before, layers, ahead, name, told.trips, stored.trips));
                 }
