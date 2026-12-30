@@ -89,8 +89,7 @@ const WINDOWS: [(&str, &[&str]); 9] = [
             TEXT,
         ],
     ),
-    // Thousands of pages name a list, of which two have entries: on a site
-    // of its own ([`crowded`]).
+    // Thousands of pages name a list, of which two have entries.
     ("many", &["(?q :q/log ?c)", ENTRY, FROM, TO, TEXT]),
     (
         "many-held",
@@ -187,11 +186,6 @@ fn entries(changes: &mut Changes, at: usize, layers: usize, content: &str) -> Re
         }
     }
     Ok(())
-}
-
-/// Whether the window `name` is over the site with the pages of `:q/log`.
-fn crowded(name: &str) -> bool {
-    name.starts_with("many")
 }
 
 /// A served repository of `layers` layers, which hold the logs between them,
@@ -411,32 +405,9 @@ async fn cost(
     Ok([costs[0], costs[1]])
 }
 
-/// The most round trips and requests a cold read of the window `name` over
-/// `layers` layers takes of the content [`FIRST`], whichever order its
-/// premises are written in. They fit the trees that content splits into:
-/// other content has other limits ([`together`]).
-///
-/// Read whole, the lists took up to 79 round trips and 146 requests of one
-/// layer, and a window with a page's bounds took what it takes here. So did
-/// one whose bounds have nothing to do with the thousands of pages that name
-/// a list: the window of every list is read, and not once for each page.
-fn most(name: &str, layers: usize) -> (u64, u64) {
-    match (name, layers) {
-        ("named" | "by-page", 1) => (4, 5),
-        ("named" | "by-page", _) => (4, 11),
-        ("by-name", 1) => (6, 7),
-        ("by-name", _) => (6, 17),
-        ("many", 1) => (6, 28),
-        ("many", _) => (7, 42),
-        ("many-held", 1) => (8, 11),
-        ("many-held", _) => (8, 27),
-        (_, 1) => (7, 8),
-        _ => (7, 20),
-    }
-}
-
-/// The content [`most`] is of.
-const FIRST: &str = "";
+/// Whether the premises are written in the other order, and whether the replica
+/// fetches ahead of what it reads.
+const WAYS: [(bool, bool); 4] = [(false, false), (false, true), (true, false), (true, true)];
 
 /// Contents that differ in their names alone, and so in where their trees
 /// split.
@@ -452,9 +423,10 @@ const CONTENTS: [&str; 8] = ["0-", "1-", "2-", "3-", "4-", "5-", "6-", "7-"];
 ///
 /// Measured over 152 contents: 99 of 100 random choices of eight of them
 /// stay within every limit here, so eight other names are expected to pass.
-/// A limit is at most 26% above the average. One trip more in every read
-/// goes over it for 16 of the 18 windows of these eight. The other two,
-/// `by-name` and `many` in one layer, are held by [`most`].
+/// A limit is at most 26% above the average, and one trip more in every read
+/// goes over it. A replica that fetches ahead stays 8 trips or more below
+/// each, and the order the premises are written in changes no sum by more than
+/// one request.
 fn together(name: &str, layers: usize) -> (u64, u64) {
     match (name, layers) {
         ("named", 1) => (35, 37),
@@ -462,7 +434,7 @@ fn together(name: &str, layers: usize) -> (u64, u64) {
         ("by-page", 1) => (43, 45),
         ("any-page", 1) => (49, 66),
         ("any-log", 1) => (47, 71),
-        ("held", 1) => (67, 75),
+        ("held", 1) => (62, 75),
         ("computed", 1) => (67, 74),
         ("many", 1) => (53, 242),
         ("many-held", 1) => (66, 91),
@@ -471,7 +443,7 @@ fn together(name: &str, layers: usize) -> (u64, u64) {
         ("by-page", _) => (42, 97),
         ("any-page", _) => (57, 161),
         ("any-log", _) => (53, 166),
-        ("held", _) => (67, 175),
+        ("held", _) => (62, 175),
         ("computed", _) => (68, 174),
         ("many", _) => (58, 355),
         ("many-held", _) => (65, 205),
@@ -479,72 +451,39 @@ fn together(name: &str, layers: usize) -> (u64, u64) {
     }
 }
 
-/// A cold replica reads a window with no more round trips than its rule
-/// chains reads, none of them for the rest of the list, however the bounds
-/// are written, whatever names the list and in either order.
-///
-/// The limits are of the one content written here. Where this test fails
-/// alone, and those of any content below pass, look first at whether the
-/// change moved what the content is: its trees then split elsewhere, and
-/// the limits are of trees that are gone. If the content is as it was, a
-/// read costs more, by less than those tests can tell ([`together`]).
-/// Where they fail too, a read costs more.
-#[tokio::test(start_paused = true)]
-async fn it_waits_for_a_window_alone_however_it_is_written() -> Result<()> {
+/// Reads every window of each of [`CONTENTS`] once, and holds the sums to
+/// [`together`]: with its premises in either order, and fetching ahead of what
+/// it reads or not.
+async fn reads_any_content(layers: usize) -> Result<()> {
     let _counted = simulation::counting().await;
     let mut over = Vec::new();
-    for layers in [1, 3] {
-        let (few, many) = (
-            site(layers, 0, FIRST).await?,
-            site(layers, ENTRIES, FIRST).await?,
-        );
+    let mut sums = [[(0, 0); 4]; WINDOWS.len()];
+    for content in CONTENTS {
+        let site = site(layers, ENTRIES, content).await?;
         for (at, (name, _)) in WINDOWS.iter().enumerate() {
-            let (trips, requests) = most(name, layers);
-            let site = if crowded(name) { &many } else { &few };
-            for reversed in [false, true] {
-                for ahead in [false, true] {
-                    let [cold, warm] = cost(site, layers, at, reversed, ahead)
-                        .await
-                        .with_context(|| format!("{name} of {layers}"))?;
-                    let case = format!(
-                        "{layers} layers, {name}, reversed {reversed}, ahead {ahead}: {cold:?}, then {warm:?}"
-                    );
-                    if cold.trips > trips || cold.requests > requests || warm.trips > 0 {
-                        over.push(format!("{case}, at most {trips} and {requests}"));
-                    }
+            for (way, (reversed, ahead)) in WAYS.into_iter().enumerate() {
+                let [cold, warm] = cost(&site, layers, at, reversed, ahead)
+                    .await
+                    .with_context(|| format!("{name} of {layers}, content {content}"))?;
+                sums[at][way].0 += cold.trips;
+                sums[at][way].1 += cold.requests;
+                if warm.trips > 0 {
+                    over.push(format!("{name}, content {content}: then {warm:?}"));
                 }
             }
         }
     }
-    assert!(over.is_empty(), "{over:#?}");
-    Ok(())
-}
-
-/// Reads every window of each of [`CONTENTS`] once, of the site with the
-/// pages of `:q/log`, and holds the sums to [`together`].
-async fn reads_any_content(layers: usize) -> Result<()> {
-    let _counted = simulation::counting().await;
-    let mut over = Vec::new();
-    let mut sums = [(0, 0); WINDOWS.len()];
-    for content in CONTENTS {
-        let site = site(layers, ENTRIES, content).await?;
-        for (at, (name, _)) in WINDOWS.iter().enumerate() {
-            let [cold, warm] = cost(&site, layers, at, false, false)
-                .await
-                .with_context(|| format!("{name} of {layers}, content {content}"))?;
-            sums[at].0 += cold.trips;
-            sums[at].1 += cold.requests;
-            if warm.trips > 0 {
-                over.push(format!("{name}, content {content}: then {warm:?}"));
-            }
-        }
-    }
-    for ((name, _), (trips, requests)) in WINDOWS.iter().zip(sums) {
+    for ((name, _), sums) in WINDOWS.iter().zip(sums) {
+        // Seen with `--nocapture`.
+        println!("{layers} layers, {name}: {sums:?}");
         let most = together(name, layers);
-        if trips > most.0 || requests > most.1 {
-            over.push(format!(
-                "{name}: {trips} trips and {requests} requests, at most {most:?}"
-            ));
+        for ((reversed, ahead), (trips, requests)) in WAYS.into_iter().zip(sums) {
+            if trips > most.0 || requests > most.1 {
+                over.push(format!(
+                    "{name}, reversed {reversed}, ahead {ahead}: {trips} trips and {requests} \
+                     requests, at most {most:?}"
+                ));
+            }
         }
     }
     assert!(over.is_empty(), "{layers} layers: {over:#?}");

@@ -3361,10 +3361,11 @@ from what the compile had made of it.
 
 #### Compatibility and migration
 
-- **Run `Branch::upgrade_rules` when a store of an earlier release is first opened,
-  before the application installs its rules.** It moves each rule with its command
-  marks and what is said of it, and lists what it moved. Until then a rule of an
-  earlier release answers nothing and fires nothing, and is reported.
+- **`Branch::migrate`, which a store of an earlier release needs before it can be
+  written, carries its rules.** Run it before the application installs its own. It
+  moves each rule with its command marks and what is said of it, and lists what it
+  moved. Until then a rule of an earlier release answers nothing and fires nothing,
+  and is reported.
 - A rule the upgrade can't carry is left as it is, and the report says why. All 143
   rules in the stores we have from 0.5 are carried.
 - A rule stored by a build of 0.6 between the merge of this change and the tag may
