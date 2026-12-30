@@ -41,6 +41,25 @@ Why: "Person across devices should be called Persona" (the maintainer,
   acts for the same persona. Renaming the vault would have been a commit to the
   peer's state, and 0.5.1 opens no space of a peer whose state 0.6 has written
   to: run with both on one store.
+### A text that was not saved stays in its field
+
+[#2617](https://github.com/dialog-db/dialog-db/pull/2617), for [#2318](https://github.com/dialog-db/dialog-db/issues/2318).
+
+Where a host refused what someone typed, the field went back to the stored
+value and the text was gone.
+
+What this changes for you:
+
+- The text stays, also where the stored value changed meanwhile, and the field
+  has `data-unsaved` until the person types again or it is saved. The same goes
+  for the fields of a form that was sent, and where no answer came.
+- A tick or a choice that sends itself goes back as before: it takes one click
+  to make again. One in a form that was refused stays as it was made.
+- A page that calls the applier's `mount` itself gives `fire` a promise that
+  settles with `false` where the event was refused. `fire` gets the event as its
+  third argument.
+
+Why: a form that was refused could be sent again only by typing it all again.
 
 ### Two revisions of a layer that each claim the other no longer stop a sync
 
