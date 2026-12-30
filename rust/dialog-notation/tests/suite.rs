@@ -144,6 +144,8 @@ mod election;
 mod engine_rules;
 #[path = "entry_elections.rs"]
 mod entry_elections;
+#[path = "entry_loops.rs"]
+mod entry_loops;
 #[path = "entry_restated.rs"]
 mod entry_restated;
 #[path = "entry_trips.rs"]
