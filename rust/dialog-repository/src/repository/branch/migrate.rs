@@ -677,7 +677,7 @@ async fn stored_rules(
                 continue;
             }
             Read::Rule(rule) => rule.concludes(),
-            Read::Unmapped(_) | Read::Undecodable => Vec::new(),
+            Read::Unmapped(_) | Read::Undecodable(_) => Vec::new(),
         };
         match rules.iter_mut().find(|rule| rule.entity == entity) {
             Some(held) => held.concludes.extend(concludes),

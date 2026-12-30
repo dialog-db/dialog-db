@@ -386,6 +386,8 @@ mod unread_record_tests;
 #[cfg(test)]
 mod untriggered_effect_tests;
 #[cfg(test)]
+mod upgrade_keyed_tests;
+#[cfg(test)]
 mod upgrade_unsettled_tests;
 #[cfg(test)]
 mod variable_relation_tests;

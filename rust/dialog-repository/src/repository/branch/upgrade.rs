@@ -199,10 +199,10 @@ use dialog_corpus::{
 use dialog_query::ConceptDescriptor;
 use dialog_query::attribute::The;
 use dialog_query::migration::{
-    Rewritten, SizedFloats, Unmapped, concept_identity_v0, concept_identity_v1,
+    EarlierReads, Rewritten, Unmapped, concept_identity_v0, concept_identity_v1,
     concept_identity_v1_of, holds_single_float, rewrite_body,
 };
-use dialog_query::rule::body::{TERMS_FORMAT, format_of, says_list};
+use dialog_query::rule::body::{BodyError, Stamp, TERMS_FORMAT, format_of, says_list};
 use dialog_query::rule::statement::RuleFact;
 use dialog_query::rule::statement::{name_attr, source_attr};
 use dialog_query::rule::{DeductiveRule, InductiveRule};
@@ -245,10 +245,11 @@ pub struct RulesUpgraded {
     /// tuple. They are left as they are, and every other rule is upgraded.
     pub undecodable: Vec<Entity>,
     /// Rule entities an earlier release stored whose body reads some
-    /// attribute in a way no cardinality reproduces: under `max`, `min`
-    /// or `top`, or over a chain of relations. Each is left as it is,
-    /// inert, with what keeps it from being rewritten. A ranked read is
-    /// now a rule folding with that aggregator, for the author to write.
+    /// attribute in a way no field does now: over a chain of relations, or
+    /// a keyed collection under `max`, `min` or `top`. So is one whose head
+    /// names its layer by a variable, which 0.5.0 did not store whole. Each is
+    /// left as it is, inert, with what keeps it from being rewritten and what
+    /// to write in its place.
     pub unmapped: Vec<(Entity, Vec<Unmapped>)>,
     /// Rule entities whose body named an earlier release's loopback,
     /// `control:`, or a `control:<name>`, as a layer, in a head or a
@@ -389,16 +390,26 @@ pub(crate) enum Read {
     /// A body an earlier release stored that no rewriting reads with
     /// its meaning.
     Unmapped(Vec<Unmapped>),
-    /// A body that decodes as no rule.
-    Undecodable,
+    /// A body that decodes as no rule, with why.
+    Undecodable(String),
 }
 
 impl Decoded {
-    fn decode(bytes: &[u8]) -> Option<Self> {
-        if let Ok(rule) = DeductiveRule::decode(bytes) {
-            return Some(Decoded::Deductive(rule));
-        }
-        InductiveRule::decode(bytes).ok().map(Decoded::Inductive)
+    fn decode(bytes: &[u8]) -> Result<Self, String> {
+        let stamp = Stamp::of(bytes);
+        let deductive = match DeductiveRule::read_stamped(stamp) {
+            Ok(rule) => return Ok(Decoded::Deductive(rule)),
+            Err(error) => error,
+        };
+        let inductive = match InductiveRule::read_stamped(stamp) {
+            Ok(rule) => return Ok(Decoded::Inductive(rule)),
+            Err(error) => error,
+        };
+        // The kind that decodes and does not compile is the one it is.
+        Err(match (deductive, inductive) {
+            (BodyError::IllTyped(why), _) | (_, BodyError::IllTyped(why)) => why,
+            (BodyError::Undecodable(why), _) => why,
+        })
     }
 
     /// The rule `bytes` hold. A body in an earlier format is rewritten
@@ -412,8 +423,8 @@ impl Decoded {
             match rewrite_body(bytes) {
                 Ok(Rewritten::Rewritten(rewritten)) => {
                     return match Decoded::decode(&rewritten) {
-                        Some(rule) => Read::Rule(rule),
-                        None => Read::Undecodable,
+                        Ok(rule) => Read::Rule(rule),
+                        Err(why) => Read::Undecodable(why),
                     };
                 }
                 Ok(Rewritten::Unmapped(unmapped)) => return Read::Unmapped(unmapped),
@@ -421,8 +432,8 @@ impl Decoded {
             }
         }
         match Decoded::decode(bytes) {
-            Some(rule) => Read::Rule(rule),
-            None => Read::Undecodable,
+            Ok(rule) => Read::Rule(rule),
+            Err(why) => Read::Undecodable(why),
         }
     }
 
@@ -535,9 +546,9 @@ pub(crate) enum Left {
     /// Its head writes what no commit lets a rule write, as said here
     /// ([`RulesUpgraded::undecodable`]).
     Refused(String),
-    /// It holds no rule this release reads, or one a commit refuses
-    /// ([`RulesUpgraded::undecodable`]).
-    Undecodable,
+    /// It holds no rule this release reads, or one a commit refuses, as said
+    /// here ([`RulesUpgraded::undecodable`]).
+    Undecodable(String),
 }
 
 impl Display for Left {
@@ -549,7 +560,9 @@ impl Display for Left {
             }
             Left::UnknownLayer(layer) => write!(f, "it names {layer}, which is no layer"),
             Left::Refused(why) => f.write_str(why),
-            Left::Undecodable => f.write_str("it holds no rule this release can store"),
+            Left::Undecodable(why) => {
+                write!(f, "it holds no rule this release can store: {why}")
+            }
         }
     }
 }
@@ -584,7 +597,9 @@ fn carry(entity: &Entity, read: Decoded, bytes: &[u8]) -> Result<Carried, Left> 
     // author wrote. It is under an entity that is not that
     // rule's, and stays there, inert and reported.
     if rule.identity() != *entity && says_list(bytes) {
-        return Err(Left::Undecodable);
+        return Err(Left::Undecodable(
+            "a build of 0.6 wrote it, with a tuple under the word of a list".to_string(),
+        ));
     }
     let written = rule.encode();
     // Nor is one whose head writes what no rule may, a relation under
@@ -622,7 +637,7 @@ fn carry(entity: &Entity, read: Decoded, bytes: &[u8]) -> Result<Carried, Left> 
             | RuleError::Placed { .. }
             | RuleError::Reserved { .. },
         ) => true,
-        Err(_) => return Err(Left::Undecodable),
+        Err(why) => return Err(Left::Undecodable(why.to_string())),
     };
     Ok(Carried {
         rule,
@@ -640,7 +655,7 @@ fn carry(entity: &Entity, read: Decoded, bytes: &[u8]) -> Result<Carried, Left> 
 pub fn moved_to(body: &[u8]) -> Option<Entity> {
     match Decoded::read(body) {
         Read::Rule(rule) => Some(rule.renamed().unwrap_or(rule).identity()),
-        Read::Unmapped(_) | Read::Undecodable => None,
+        Read::Unmapped(_) | Read::Undecodable(_) => None,
     }
 }
 
@@ -650,7 +665,7 @@ pub(crate) fn left_behind(entity: &Entity, bytes: &[u8]) -> Option<Left> {
     match Decoded::read(bytes) {
         Read::Rule(rule) => carry(entity, rule, bytes).err(),
         Read::Unmapped(unmapped) => Some(Left::Unmapped(unmapped)),
-        Read::Undecodable => Some(Left::Undecodable),
+        Read::Undecodable(why) => Some(Left::Undecodable(why)),
     }
 }
 
@@ -782,7 +797,7 @@ pub(super) async fn convert<Env: MigrateEnv>(
     let mut transaction = batch.transaction().restating();
     // What the upgrade withdraws past the gate, as machinery.
     let mut withdrawn: Vec<Instruction> = Vec::new();
-    let mut conclusions: Vec<(ConceptDescriptor, SizedFloats)> = Vec::new();
+    let mut conclusions: Vec<(ConceptDescriptor, EarlierReads)> = Vec::new();
     // What each concept a rule concludes was called, and those whose rule is
     // converted by this run.
     let mut concepts: Vec<(Entity, Entity)> = Vec::new();
@@ -811,7 +826,7 @@ pub(super) async fn convert<Env: MigrateEnv>(
                 left.push(stored.of);
                 continue;
             }
-            Read::Undecodable => {
+            Read::Undecodable(_) => {
                 upgraded.undecodable.push(stored.of.clone());
                 left.push(stored.of);
                 continue;
@@ -839,7 +854,7 @@ pub(super) async fn convert<Env: MigrateEnv>(
                             known.push((stored.of.clone(), layer));
                         }
                     }
-                    Left::Unmapped(_) | Left::Refused(_) | Left::Undecodable => {
+                    Left::Unmapped(_) | Left::Refused(_) | Left::Undecodable(_) => {
                         if !upgraded.undecodable.contains(&stored.of) {
                             upgraded.undecodable.push(stored.of.clone());
                         }
@@ -969,12 +984,12 @@ pub(super) async fn convert<Env: MigrateEnv>(
             continue;
         };
         let identity = rule.identity();
-        let floats = SizedFloats::of_head(bytes);
+        let reads = EarlierReads::of_head(bytes);
         if !conclusions
             .iter()
-            .any(|(known, read)| *read == floats && known.this() == rule.conclusion().this())
+            .any(|(known, read)| *read == reads && known.this() == rule.conclusion().this())
         {
-            conclusions.push((rule.conclusion().clone(), floats));
+            conclusions.push((rule.conclusion().clone(), reads));
         }
         if identity == stored.of {
             // Under its identity: rewritten if its body is in an
