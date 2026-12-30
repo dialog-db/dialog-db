@@ -143,8 +143,8 @@ async fn it_finds_the_claim_beside_the_rules_stored_over_it() -> Result<()> {
 }
 
 /// A case the claim does not list, stored through another claim of the same
-/// relation, is told to whoever reads the relation and is concluded into no
-/// claim that does not list it.
+/// relation, answers no read through the claim and is concluded into no claim
+/// that does not list it. A claim that lists it reads it.
 #[dialog_common::test]
 async fn it_concludes_no_case_the_claim_does_not_list() -> Result<()> {
     let mut notebook = Notebook::open().await?;
@@ -160,9 +160,10 @@ async fn it_concludes_no_case_the_claim_does_not_list() -> Result<()> {
         &mut notebook,
         &[
             (
-                "(select (?x :job/state* ?s))",
-                &["(x:4 :job/state* :later)", "(x:5 :job/state* :open)"],
+                "(select (?x :wide/state* ?s))",
+                &["(x:4 :wide/state* :later)", "(x:5 :wide/state* :open)"],
             ),
+            ("(select (?x :job/state* ?s))", &["(x:5 :job/state* :open)"]),
             ("(select (?x :job/seen ?s))", &["(x:5 :job/seen :open)"]),
             (
                 "(select (?x :job/view {:html ?h}))",

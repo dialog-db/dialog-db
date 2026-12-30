@@ -938,10 +938,11 @@ async fn it_fires_on_the_value_a_retraction_uncovers() -> Result<()> {
     notebook
         .submit(
             "(concept :t/seen :the demo.t/seen :as any)
-             (induce {:when #{(?p :a/score ?n)} :assert #{(?p :t/seen ?n)}})
-             (assert (p:2 :a/score 8.5))",
+             (induce {:when #{(?p :a/score ?n)} :assert #{(?p :t/seen ?n)}})",
         )
         .await?;
+    // After the rule: one installed over a fact it holds for has to end.
+    notebook.submit("(assert (p:2 :a/score 8.5))").await?;
     beside(&mut notebook, &[4.3, 4.7]).await?;
     notebook
         .submit("(assert (p:1 :t/seen 0)) (assert (p:2 :t/seen 0))")
