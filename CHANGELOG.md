@@ -2907,6 +2907,31 @@ What this changes for you:
 Why: a page that shows a tree has to say which nodes this replica holds without
 fetching the others.
 
+### A stored rule that concludes one entry of a collection concludes that entry alone
+
+[#2570](https://github.com/dialog-db/dialog-db/pull/2570), for [#2562](https://github.com/dialog-db/dialog-db/issues/2562).
+
+0.5 stored a head that names its entry, `(?p :k/s {"a" "shut"})`, as one of a
+variable key beside a premise that says the key is `"a"`. The analysis took such
+a rule for one that may conclude any entry, also the one it reads. That closed a
+loop that isn't there, and the newest rule of it could be set aside.
+
+What this changes for you:
+
+- A rule that 0.5 stored answers what the same rule answers when it is written
+  today. It is no longer set aside for a loop of other entries.
+- So does a rule written with a variable key and `(= ?key "a")` beside it.
+- A stored rule that rewrites the entry it reads, whatever its key
+  (`{?k "shut"}` from `{?k "open"}`), is kept, as one written today is.
+
+Why: a stored rule that answered on 0.5 stopped answering on this release.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten, and no rule's identity changes
+  ([#2570](https://github.com/dialog-db/dialog-db/pull/2570)). A rule that was
+  set aside for this answers once the replica runs this release.
+
 ### A long rule compiles in time that follows its length more closely
 
 [#2336](https://github.com/dialog-db/dialog-db/pull/2336), part of [#2249](https://github.com/dialog-db/dialog-db/issues/2249).
