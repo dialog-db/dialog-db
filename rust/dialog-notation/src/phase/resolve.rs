@@ -266,6 +266,55 @@ pub(crate) fn resolve_written_whole(
     Ok(resolved)
 }
 
+/// The rules `core` is stored as: one for each group of its conclusions that
+/// are concluded of the same body.
+///
+/// Each conclusion of a `deduce` answers what it does in a rule of its own
+/// (#2365). What a conclusion takes a value as types the body it is concluded
+/// of: a read of `any`, and with it what the body compares and joins, or the
+/// cases it may be. So where two ask unlike of one body, no one body is both,
+/// and each is a rule of its own. Those that agree stay one rule, the one they
+/// always were, and any other form is one rule.
+///
+/// A conclusion that is refused alone is a rule of its own here, so it is
+/// refused for itself and not for what stands beside it.
+pub(crate) fn apart(core: &Core, relations: &Relations, judged: Judged) -> Vec<Core> {
+    if core.kind != Kind::Deduce || core.assert.len() < 2 {
+        return vec![core.clone()];
+    }
+    let given = super::subject::given(&super::optional::present(core)).core;
+    let when: Vec<Syntax> = given
+        .when
+        .iter()
+        .map(|member| member.form.clone())
+        .collect();
+    let bound = super::view::bound_types(&when, relations);
+    let mut groups: Vec<(Option<Body>, Core)> = Vec::new();
+    for (written, conclusion) in core.assert.iter().zip(&given.assert) {
+        let alone = Core {
+            assert: vec![conclusion.clone()],
+            ..given.clone()
+        };
+        let body = resolve_given(&alone, relations, judged)
+            .ok()
+            .map(|resolved| (resolved.primitive.when, resolved.primitive.unless));
+        let same = groups
+            .iter_mut()
+            .find(|(other, _)| body.is_some() && *other == body);
+        match same {
+            Some((_, group)) => group.assert.push(written.clone()),
+            None => {
+                let group = Core {
+                    assert: vec![written.clone()],
+                    ..core.clone()
+                };
+                groups.push((body, group));
+            }
+        }
+    }
+    groups.into_iter().map(|(_, group)| group).collect()
+}
+
 /// [`resolve`], where every fact `core` asserts names its entity.
 fn resolve_given(core: &Core, relations: &Relations, judge: Judged) -> Result<Resolved, Refusals> {
     let mut uses = Vec::new();
@@ -311,10 +360,6 @@ fn resolve_given(core: &Core, relations: &Relations, judge: Judged) -> Result<Re
             });
             let member = near.as_ref().unwrap_or(member);
             let (mut premise, used, kind) = narrowed_premise(member, relations, &demanded, &types)?;
-            if set == "when" {
-                kept_apart(member, &demanded, relations)
-                    .map_err(|error| (member.written(&[]), error))?;
-            }
             if let (Premise::Fact(fact), Some(kind), "when") = (&mut premise, kind, set) {
                 fact.is = guarded(&fact.is, &kind, &guards, Guard::Open);
                 read_as.push((at, kind));
@@ -1479,205 +1524,13 @@ struct Demands {
     always: Asks,
     /// Those a read or a formula binds, narrowed there where at all.
     bound: std::collections::BTreeSet<String>,
-    /// Those the conclusions of a `deduce` ask unlike each other, and that one
-    /// body can not give each of them.
-    unlike: std::collections::BTreeMap<String, Unlike>,
 }
-
-/// The cases each variable may be ([`guards`]).
-type Cases = std::collections::BTreeMap<String, std::collections::BTreeSet<String>>;
 
 /// The types `core`'s writes demand of the variables they write
 /// ([`Demands`]): what a read of a relation typed `any` is narrowed to
 /// (the maintainer, 2026-12-14: "inference should narrow down any to a
 /// type it will be sent to").
-///
-/// Each conclusion of a `deduce` answers what it would in a rule of its own.
-/// So where several demand unlike types of one variable, or one demands none,
-/// its read is left as it is, and the engine reads the value for each. One
-/// that a claim lists the cases of, or that a conclusion puts inside a
-/// record, the engine reads for the body they share: it is narrowed by all of
-/// them, and refused where that is not what each asks ([`read_unlike`]).
 fn demands(core: &Core, relations: &Relations) -> Demands {
-    let mut demanded = demands_together(core, relations);
-    if core.kind != Kind::Deduce || core.assert.len() < 2 {
-        return demanded;
-    }
-    let alone: Vec<(Asks, Cases)> = core
-        .assert
-        .iter()
-        .map(|conclusion| {
-            let alone = Core {
-                assert: vec![conclusion.clone()],
-                ..core.clone()
-            };
-            let asked = demands_together(&alone, relations).always;
-            (asked, guards(&alone, relations))
-        })
-        .collect();
-    let listed = guards(core, relations);
-    let mut within = Asks::default();
-    for (_, value, claim) in conclusions(core, relations) {
-        let mut parts = Vec::new();
-        placed_within(&value, &claim.value, &mut parts);
-        for (part, kind) in parts {
-            if let Syntax::Variable(name) = option(part).unwrap_or(part) {
-                let asked = within.entry(name.clone()).or_default();
-                asked.push((kind, value.to_string()));
-            }
-        }
-    }
-    aliased(&core.when, false, &mut within);
-    let asks = |name: &str, (asked, cases): &(Asks, Cases)| {
-        let word = narrowing(name, asked).ok().flatten();
-        (word, cases.get(name).cloned())
-    };
-    demanded.always.retain(|name, _| {
-        let mut words = alone.iter().map(|alone| asks(name, alone).0);
-        let first = words.next().flatten();
-        listed.contains_key(name)
-            || within.contains_key(name)
-            || first.is_some() && words.all(|word| word == first)
-    });
-    for name in listed.keys().chain(within.keys()) {
-        let each: Vec<_> = alone.iter().map(|alone| asks(name, alone)).collect();
-        let typed = each
-            .iter()
-            .position(|(word, cases)| word.is_some() || cases.is_some());
-        let other = typed.and_then(|at| each.iter().position(|asked| *asked != each[at]));
-        if let (Some(typed), Some(other)) = (typed, other) {
-            let unlike = Unlike {
-                typed: core.assert[typed].form.to_string(),
-                other: core.assert[other].form.to_string(),
-            };
-            demanded.unlike.insert(name.clone(), unlike);
-        }
-    }
-    demanded
-}
-
-/// The parts of `value`, written where a value of `kind` stands, that stand
-/// inside a record or as the key of an entry, with the type each is given.
-fn placed_within<'a>(value: &'a Syntax, kind: &'a Type, found: &mut Vec<(&'a Syntax, Type)>) {
-    let value = option(value).unwrap_or(value);
-    match (value, kind) {
-        (Syntax::Map(_), Type::Record(_)) => typed_parts(value, kind, found),
-        (Syntax::Map(entries), Type::Keyed { value: kind, .. }) => {
-            for (key, entry) in entries {
-                found.push((key, Type::Word("text".into())));
-                placed_within(entry, kind, found);
-            }
-        }
-        _ => {}
-    }
-}
-
-/// Two conclusions of one `deduce` that read a variable unlike each other,
-/// where the body they share is typed for both.
-#[derive(Clone)]
-struct Unlike {
-    /// The conclusion that asks a type of it, and one that asks another.
-    typed: String,
-    other: String,
-}
-
-/// Refuse `member`, a premise of `:when`, where it binds a variable that the
-/// conclusions of a `deduce` ask unlike each other ([`read_unlike`]).
-fn kept_apart(member: &Member, demanded: &Demands, relations: &Relations) -> Result<(), Error> {
-    if demanded.unlike.is_empty() {
-        return Ok(());
-    }
-    if let Some((left, "=", right)) = formula_parts(&member.form) {
-        // What a read binds is asked where it is read.
-        let taken = |name: &String| !demanded.bound.contains(name);
-        let mut unlike = demanded.unlike.clone();
-        unlike.retain(|name, _| taken(name));
-        return [left, right]
-            .into_iter()
-            .filter(|side| matches!(side, Syntax::Map(_) | Syntax::Tuple(_)))
-            .try_for_each(|side| read_unlike(side, &Type::Any, &unlike));
-    }
-    let Some((fact, _, claim)) = resolved(member, relations, Role::Read)
-        .ok()
-        .filter(|_| is_fact(&member.form))
-    else {
-        return Ok(());
-    };
-    let kind = match &claim.value {
-        Type::Keyed { value, .. } => value.as_ref(),
-        kind => kind,
-    };
-    read_unlike(&fact.is, kind, &demanded.unlike)
-}
-
-/// Refuse `is`, a value of `kind` as a premise reads it, where it binds a
-/// variable of `unlike` as wide as one conclusion alone would read it: it is
-/// read for every conclusion as the narrower takes it, and the rows the other
-/// is due would be missing without a word.
-fn read_unlike(
-    is: &Syntax,
-    kind: &Type,
-    unlike: &std::collections::BTreeMap<String, Unlike>,
-) -> Result<(), Error> {
-    if unlike.is_empty() || listing(is).is_some() {
-        return Ok(());
-    }
-    if let Some(inner) = ["option", "distinct"]
-        .iter()
-        .find_map(|word| super::wrapped(is, word))
-    {
-        return read_unlike(inner, kind, unlike);
-    }
-    match (is, kind) {
-        (Syntax::Variable(name), _) => {
-            let Some(found) = unlike.get(name) else {
-                return Ok(());
-            };
-            match *kind == Type::Any {
-                true => Err(Error::Refused(format!(
-                    "{} takes fewer of the values ?{name} may have than {} does, and one \
-                     `deduce` reads them once for both, so the second would be left without \
-                     some of its facts: write a rule for each of the two",
-                    found.typed, found.other
-                ))),
-                false => Ok(()),
-            }
-        }
-        (Syntax::Map(entries), Type::Record(members)) => {
-            entries.iter().try_for_each(|(key, value)| {
-                let field = member(key)
-                    .and_then(|name| members.iter().find(|(known, _)| known == name))
-                    .map(|(_, field)| &field.kind);
-                field.map_or(Ok(()), |field| read_unlike(value, field, unlike))
-            })
-        }
-        (Syntax::Map(entries), Type::Any) => entries
-            .iter()
-            .try_for_each(|(_, value)| read_unlike(value, kind, unlike)),
-        (Syntax::Tuple(items), Type::Any) => items
-            .iter()
-            .try_for_each(|item| read_unlike(item, kind, unlike)),
-        _ => Ok(()),
-    }
-}
-
-/// Each fact `core` asserts, with its value as the one claim that fits it
-/// writes it.
-fn conclusions<'a>(
-    core: &'a Core,
-    relations: &'a Relations,
-) -> Vec<(&'a Member, Syntax, &'a Claim)> {
-    let named = core.assert.iter().filter_map(|member| {
-        let (subject, relation, value) = fact_parts(&member.form)?;
-        let subject = subject.cloned().unwrap_or(Syntax::Blank);
-        let claim = relations.fitting(relation.as_label()?, &subject, &value, false);
-        Some((member, value, claim.ok()?))
-    });
-    named.chain(claimed_primitives(core, relations)).collect()
-}
-
-/// What the conclusions of `core` demand together.
-fn demands_together(core: &Core, relations: &Relations) -> Demands {
     fn handlers<'a>(tree: &'a Syntax, found: &mut Vec<&'a Syntax>) {
         match tree {
             Syntax::Map(entries) => {
@@ -1802,9 +1655,18 @@ impl Demands {
 /// come from the rule's text and its targets alone, so no order of arrival
 /// changes them. What is retracted is not asked: an unlisted case stored
 /// before can be retracted. Claims with no case in common ask nothing here.
-fn guards(core: &Core, relations: &Relations) -> Cases {
+fn guards(
+    core: &Core,
+    relations: &Relations,
+) -> std::collections::BTreeMap<String, std::collections::BTreeSet<String>> {
     let mut asked = Asks::default();
-    for (member, value, claim) in conclusions(core, relations) {
+    let named = core.assert.iter().filter_map(|member| {
+        let (subject, relation, value) = fact_parts(&member.form)?;
+        let subject = subject.cloned().unwrap_or(Syntax::Blank);
+        let claim = relations.fitting(relation.as_label()?, &subject, &value, false);
+        Some((member, value, claim.ok()?))
+    });
+    for (member, value, claim) in named.chain(claimed_primitives(core, relations)) {
         let mut found = Vec::new();
         typed_parts(&value, &claim.value, &mut found);
         for (part, kind) in found {

@@ -1,5 +1,6 @@
 //! A `deduce` with several conclusions gives each of them what a rule of that
-//! conclusion alone gives, whatever types they take one value as (#2365).
+//! conclusion alone gives, whatever types they take one value as (#2365). It
+//! is stored as one rule for each group of them that is concluded of one body.
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
@@ -12,197 +13,234 @@ use dialog_notation::{Analyzer, Error, Step};
 mod session;
 use session::Notebook;
 
-/// A concept of each type a number is read as, and of others, with an `any`
-/// that holds one value of each.
-const TYPED: &str = "(concept :n/any :the z.n/n :as any)
-    (concept :w/any :the z.w/any :as any)
-    (concept :w/a :the z.w/a :as natural8)
-    (concept :w/b :the z.w/b :as natural)
-    (concept :w/c :the z.w/c :as integer)
-    (concept :w/d :the z.w/d :as float)
-    (concept :w/text :the z.w/text :as text)
-    (concept :w/ent :the z.w/ent :as entity)
-    (concept :w/byte :the z.w/byte :as natural8)
-    (concept :w/pair :the z.w/pair :as {:x natural8 :y any})
-    (concept :w/state :the z.w/state :as [:done :todo])
-    (concept :w/also :the z.w/also :as [:done :todo])
-    (assert (p:1 :n/any* 4.3)) (assert (p:2 :n/any* 300)) (assert (p:3 :n/any* -4))
-    (assert (p:4 :n/any* \"x\")) (assert (p:5 :n/any* e:1))";
-
-/// Each conclusion, with what a rule of it alone answers.
-const EACH: [(&str, &str, &str); 8] = [
-    ("w/a", "(?p :w/a* ?n)", r#"(p:1 :w/a* 4)"#),
-    ("w/b", "(?p :w/b* ?n)", r#"(p:1 :w/b* 4) (p:2 :w/b* 300)"#),
-    (
-        "w/c",
-        "(?p :w/c* ?n)",
-        r#"(p:1 :w/c* 4) (p:2 :w/c* 300) (p:3 :w/c* -4)"#,
-    ),
-    (
-        "w/d",
-        "(?p :w/d* ?n)",
-        r#"(p:1 :w/d* 4.3) (p:2 :w/d* 300.0) (p:3 :w/d* -4.0)"#,
-    ),
-    ("w/text", "(?p :w/text* ?n)", r#"(p:4 :w/text* "x")"#),
-    ("w/ent", "(?p :w/ent* ?n)", r#"(p:5 :w/ent* e:1)"#),
-    (
-        "w/any",
-        "(?p :w/any* ?n)",
-        r#"(p:1 :w/any* 4.3) (p:2 :w/any* 300) (p:3 :w/any* -4) (p:4 :w/any* "x") (p:5 :w/any* e:1)"#,
-    ),
-    (
-        "w/any",
-        "(?p :w/any* 1)",
-        r#"(p:1 :w/any* 1) (p:2 :w/any* 1) (p:3 :w/any* 1) (p:4 :w/any* 1) (p:5 :w/any* 1)"#,
-    ),
+/// The types a conclusion takes a value as, each by the name of its concept.
+const TYPES: [(&str, &str); 9] = [
+    ("a", "natural8"),
+    ("b", "natural"),
+    ("c", "integer"),
+    ("d", "float"),
+    ("text", "text"),
+    ("ent", "entity"),
+    ("any", "any"),
+    ("state", "[:done :todo]"),
+    ("pair", "{:x natural8 :y any}"),
 ];
 
-/// The rows of every relation in `names` once `rule` is installed.
-async fn answers(rule: &str, names: &[&str]) -> Result<Vec<String>> {
-    let mut notebook = Notebook::open().await?;
-    notebook.submit(TYPED).await?;
-    notebook.submit(rule).await?;
-    let mut all = Vec::new();
-    for name in names {
-        let (mut rows, _) = notebook
-            .submit(&format!("(select (?p :{name}* ?v))"))
-            .await?;
-        rows.sort();
-        all.push(rows.join(" "));
-    }
-    Ok(all)
+/// What the bodies read: `:n/any` holds a value of each kind.
+const READ: &str = "(concept :n/any :the z.n/any :as any)
+    (concept :n/nat :the z.n/nat :as natural)
+    (concept :n/float :the z.n/float :as float)
+    (concept :k/any :the z.k/any :as any)
+    (assert (p:1 :n/any* 4.3)) (assert (p:2 :n/any* 300)) (assert (p:3 :n/any* -4))
+    (assert (p:4 :n/any* \"x\")) (assert (p:5 :n/any* e:1)) (assert (p:6 :n/any* :done))
+    (assert (p:7 :n/any* 4)) (assert (p:8 :n/any* {:x 4.3}))
+    (assert (p:1 :n/nat* 7)) (assert (p:2 :n/nat* 300))
+    (assert (p:1 :n/float* 4.3)) (assert (p:2 :n/float* -1.5)) (assert (p:3 :n/float* 300.0))
+    (assert (q:1 :k/any* 4)) (assert (q:2 :k/any* \"x\")) (assert (q:3 :k/any* 300))";
+
+/// The bodies a value is concluded of, that use it as well as read it.
+const BODIES: [&str; 17] = [
+    "(?p :n/any* ?n)",
+    "(?p :n/any* ?m) (?m = ?n)",
+    "(?m = ?n) (?p :n/any* ?m)",
+    "(?p :n/any* ?n) (?n > 4)",
+    "(?p :n/any* ?n) (?n < 5)",
+    "(?p :n/any* ?n) (?n = 4)",
+    "(?p :n/any* ?n) (?q :k/any* ?n)",
+    "(?p :n/any* ?n) (unless (?n = 4))",
+    "(?p :n/any* ?n) (unless (?n > 4))",
+    "(?p :n/any* ?n) (unless (_ :k/any* ?n))",
+    "(?p :n/any* {:x ?n})",
+    "(?p :n/any* ?n) (?p :n/any* ?m) (?m > 4)",
+    "(?p :n/nat* ?n)",
+    "(?p :n/nat* ?n) (?n > 7)",
+    "(?p :n/float* ?n)",
+    "(?p :n/float* ?n) (?n > 4)",
+    "(?p :n/float* ?m) ({:of ?m :with 1} math-sum ?n)",
+];
+
+/// The conclusion of `?n` into the concept `name` of `domain`.
+fn conclusion(domain: &str, name: &str) -> String {
+    let value = match name {
+        "pair" => "{:x ?n :y 1}",
+        "one" => "1",
+        _ => "?n",
+    };
+    format!("(?p :{domain}/{name}* {value})")
+}
+
+/// The concepts concluded into, one of each type in `domain`.
+fn concluded(domain: &str) -> String {
+    let concept = |(name, kind): &(&str, &str)| {
+        format!("(concept :{domain}/{name} :the z.{domain}/{name} :as {kind})\n")
+    };
+    let typed = TYPES.iter().map(concept);
+    typed.chain([concept(&("one", "any"))]).collect()
+}
+
+fn deduce(when: &str, conclusions: &[String]) -> String {
+    let conclusions = conclusions.join(" ");
+    format!("(deduce {{:when #{{{when}}} :assert #{{{conclusions}}}}})")
+}
+
+fn refusals(rule: &str) -> Result<Vec<Error>> {
+    let (w, o) = (concluded("w"), concluded("o"));
+    let checked = check(&Analyzer::new()?, &format!("{READ} {w} {o} {rule}"));
+    let refused = checked.refusals();
+    Ok(refused.filter_map(|said| said.refusal.clone()).collect())
+}
+
+/// The rules `rule` is stored as.
+fn stored(rule: &str) -> Result<Vec<String>> {
+    let checked = check(
+        &Analyzer::new()?,
+        &format!("{READ} {} {rule}", concluded("w")),
+    );
+    let refused = checked.refusals().next();
+    assert!(refused.is_none(), "{rule}: {refused:?}");
+    let named = checked.steps().iter().filter_map(|step| match step {
+        Step::Deduce(rule) => Some(rule.this().to_string()),
+        _ => None,
+    });
+    Ok(named.collect())
 }
 
 /// Each conclusion of a `deduce` answers what a rule of it alone does,
-/// whatever type another concludes the same value as, in either order, and
-/// with an equality between the read and the conclusions (#2365).
+/// whatever the others take the same value as, in either order, and whatever
+/// the body does with the value beside reading it.
 #[dialog_common::test]
 async fn it_gives_each_conclusion_what_a_rule_of_its_own_gives() -> Result<()> {
-    for when in [
-        "(?p :n/any* ?n)",
-        "(?p :n/any* ?m) (?m = ?n)",
-        "(?m = ?n) (?p :n/any* ?m)",
-    ] {
-        for (at, (name, head, rows)) in EACH.iter().enumerate() {
-            let alone = format!("(deduce {{:when #{{{when}}} :assert #{{{head}}}}})");
-            assert_eq!(answers(&alone, &[name]).await?, [*rows], "{alone}");
-            for (other, (beside, second, theirs)) in EACH.iter().enumerate() {
-                if at == other || name == beside {
-                    continue;
+    let names = || TYPES.iter().map(|(name, _)| *name).chain(["one"]);
+    let mut answered = 0;
+    for when in BODIES {
+        let mut taken: Vec<&str> = Vec::new();
+        for name in names() {
+            if refusals(&deduce(when, &[conclusion("o", name)]))?.is_empty() {
+                taken.push(name);
+            }
+        }
+        for reversed in [false, true] {
+            let mut notebook = Notebook::open().await?;
+            let concepts = format!("{READ} {} {}", concluded("w"), concluded("o"));
+            notebook.submit(&concepts).await?;
+            let mut together: Vec<_> = taken.iter().map(|name| conclusion("w", name)).collect();
+            if reversed {
+                together.reverse();
+            }
+            notebook.submit(&deduce(when, &together)).await?;
+            for name in &taken {
+                let alone = deduce(when, &[conclusion("o", name)]);
+                notebook.submit(&alone).await?;
+                let mut rows = Vec::new();
+                for domain in ["w", "o"] {
+                    let select = format!("(select (?p :{domain}/{name}* ?v))");
+                    let (mut found, _) = notebook.submit(&select).await?;
+                    found.sort();
+                    let plain = found
+                        .iter()
+                        .map(|row| row.replace(&format!(":{domain}/"), ":"));
+                    rows.push(plain.collect::<Vec<_>>());
                 }
-                let both = format!("(deduce {{:when #{{{when}}} :assert #{{{head} {second}}}}})");
-                let found = answers(&both, &[name, beside]).await?;
-                assert_eq!(found, [*rows, *theirs], "{both}");
+                assert_eq!(rows[0], rows[1], "{when}: {name}, reversed {reversed}");
+                answered += rows[0].len();
+            }
+        }
+    }
+    assert!(answered > 500, "{answered} rows");
+    Ok(())
+}
+
+/// Any two conclusions of one value read of an `any`, by themselves.
+#[dialog_common::test]
+async fn it_gives_each_of_any_two_its_own_rows() -> Result<()> {
+    let rows = |name: &str| match name {
+        "a" => vec!["(p:1 :w/a* 4)", "(p:7 :w/a* 4)"],
+        "b" => vec!["(p:1 :w/b* 4)", "(p:2 :w/b* 300)", "(p:7 :w/b* 4)"],
+        "text" => vec![r#"(p:4 :w/text* "x")"#],
+        _ => vec!["(p:6 :w/state* :done)"],
+    };
+    let names = ["a", "b", "text", "state"];
+    for one in names {
+        for other in names.into_iter().filter(|other| *other != one) {
+            let mut notebook = Notebook::open().await?;
+            notebook
+                .submit(&format!("{READ} {}", concluded("w")))
+                .await?;
+            let both = [conclusion("w", one), conclusion("w", other)];
+            notebook.submit(&deduce("(?p :n/any* ?n)", &both)).await?;
+            for name in [one, other] {
+                let (mut found, _) = notebook
+                    .submit(&format!("(select (?p :w/{name}* ?v))"))
+                    .await?;
+                found.sort();
+                assert_eq!(found, rows(name), "{both:?}");
             }
         }
     }
     Ok(())
 }
 
-/// A value of one conclusion that its type does not hold takes no other
-/// conclusion with it, where each has a variable of its own.
+/// A `deduce` whose conclusions agree on the body is the one rule it was, with
+/// the read typed for all of them, and one whose conclusions do not is the
+/// rules they are alone, no other.
 #[dialog_common::test]
-async fn it_concludes_beside_a_number_that_does_not_fit() -> Result<()> {
-    let rule = "(deduce {:when #{(?p :n/any* ?n) (?p :n/any* ?m)} \
-         :assert #{(?p :w/a* ?n) (?p :w/any* ?m)}})";
-    let (_, _, any) = EACH[6];
+async fn it_stores_a_rule_for_each_body_and_no_new_kind() -> Result<()> {
+    let of = |when: &str, names: &[&str]| {
+        let conclusions: Vec<_> = names.iter().map(|name| conclusion("w", name)).collect();
+        stored(&deduce(when, &conclusions))
+    };
+    let any = "(?p :n/any* ?n)";
+    // A type the read has, or that every value it has is one of, is no
+    // narrowing.
+    let nat = "(?p :n/nat* ?n)";
+    let agree = of(nat, &["b", "c", "any", "one"])?;
+    assert_eq!(agree.len(), 1);
+    // One given the type by the author is the rule it is given by the check.
+    let typed = of("(?p :n/any* (natural8 ?n))", &["a", "one"])?;
+    assert_eq!(typed.len(), 1);
+
+    let mut alone = [of(any, &["a"])?, of(any, &["b"])?, of(any, &["text"])?].concat();
+    let mut together = of(any, &["a", "b", "text"])?;
+    alone.sort();
+    together.sort();
+    assert_eq!(together, alone);
+    // One conclusion is one rule, whatever its members take a value as.
+    let record = deduce(any, &["(?p :w/pair* {:x ?n :y ?n})".into()]);
+    assert_eq!(stored(&record)?.len(), 1);
+    // Two that agree beside one that does not.
+    let grouped = of(any, &["any", "a", "one"])?;
     assert_eq!(
-        answers(rule, &["w/a", "w/any"]).await?,
-        ["(p:1 :w/a* 4)", any]
+        grouped,
+        [of(any, &["any", "one"])?, of(any, &["a"])?].concat()
     );
     Ok(())
 }
 
-/// A rule an older release stored from the same text, with the read typed by
-/// the narrowest conclusion, stands beside the new one, and they answer
-/// together what the new one does.
+/// A conclusion refused alone is refused beside another for the same reason,
+/// said once, and not for what the other takes the value as.
 #[dialog_common::test]
-async fn it_answers_beside_the_rule_an_older_release_stored() -> Result<()> {
-    let rule = |read: &str| {
-        format!(
-            "(deduce {{:when #{{(?p :n/any* {read})}} :assert #{{(?p :w/a* ?n) (?p :w/b* ?n)}}}})"
-        )
-    };
-    let both = format!("{} {}", rule("(natural8 ?n)"), rule("?n"));
-    let found = answers(&both, &["w/a", "w/b"]).await?;
-    assert_eq!(found, [EACH[0].2, EACH[1].2]);
-    Ok(())
-}
-
-/// The refusals of `rule`, checked beside [`TYPED`], and the names of the
-/// rules that are taken.
-fn checked(rule: &str) -> Result<(Vec<Error>, Vec<String>)> {
-    let checked = check(&Analyzer::new()?, &format!("{TYPED} {rule}"));
-    let refused = checked
-        .refusals()
-        .filter_map(|said| said.refusal.clone())
-        .collect();
-    let names = checked.steps().iter().filter_map(|step| match step {
-        Step::Deduce(rule) => Some(rule.this().to_string()),
-        _ => None,
-    });
-    Ok((refused, names.collect()))
-}
-
-/// A listing of cases and a member of a record are asked of the body that all
-/// conclusions share, so a row that is not of them would be missing from the
-/// others. A `deduce` that says so is refused, and each in a rule of its own
-/// is taken.
-#[dialog_common::test]
-async fn it_refuses_a_conclusion_that_takes_rows_from_another() -> Result<()> {
-    for (when, one, other) in [
-        ("(?p :n/any* ?n)", "(?p :w/state* ?n)", "(?p :w/any* ?n)"),
-        ("(?p :n/any* ?n)", "(?p :w/state* ?n)", "(?p :w/any* 1)"),
-        (
-            "(?p :n/any* ?n) (?p :n/any* ?m)",
-            "(?p :w/state* ?n)",
-            "(?p :w/any* ?m)",
-        ),
-        (
-            "(?p :n/any* ?m) (?m = ?n)",
-            "(?p :w/state* ?n)",
-            "(?p :w/any* ?n)",
-        ),
-        (
-            "(?p :n/any* ?n)",
-            "(?p :w/pair* {:x ?n :y 1})",
-            "(?p :w/any* ?n)",
-        ),
-    ] {
-        for heads in [format!("{one} {other}"), format!("{other} {one}")] {
-            let rule = format!("(deduce {{:when #{{{when}}} :assert #{{{heads}}}}})");
-            let (refused, _) = checked(&rule)?;
-            assert!(
-                matches!(refused.as_slice(), [Error::Refused(why)]
-                    if why.contains("write a rule for each of the two")
-                        && why.starts_with(one) && why.contains(other)),
-                "{rule}: {refused:?}"
-            );
-        }
-        for head in [one, other] {
-            let rule = format!("(deduce {{:when #{{{when}}} :assert #{{{head}}}}})");
-            assert_eq!(checked(&rule)?.0, [], "{rule}");
+fn it_refuses_a_conclusion_for_itself() -> Result<()> {
+    let text = conclusion("w", "text");
+    for wrong in ["(?p :w/b* \"x\")", "(?p :w/none* ?n)", "(?r :w/b* ?n)"] {
+        let alone = refusals(&deduce("(?p :n/any* ?n)", &[wrong.into()]))?;
+        assert_eq!(alone.len(), 1, "{wrong}: {alone:?}");
+        for both in [[wrong.into(), text.clone()], [text.clone(), wrong.into()]] {
+            assert_eq!(refusals(&deduce("(?p :n/any* ?n)", &both))?, alone);
         }
     }
-    // Two that list the same cases take the same rows.
-    let agree = "(deduce {:when #{(?p :n/any* ?n)} :assert #{(?p :w/state* ?n) (?p :w/also* ?n)}})";
-    assert_eq!(checked(agree)?.0, []);
-    Ok(())
-}
+    // A text is never greater than 4, so the rule of it alone concludes nothing.
+    let greater = "(?p :n/any* ?n) (?n > 4)";
+    let alone = refusals(&deduce(greater, std::slice::from_ref(&text)))?;
+    assert!(
+        matches!(alone.as_slice(), [Error::Mistyped(why)] if why.write == text),
+        "{alone:?}"
+    );
+    let both = [conclusion("w", "b"), text.clone()];
+    assert_eq!(refusals(&deduce(greater, &both))?, alone);
 
-/// A rule whose conclusions take a value as one type is stored as it was, and
-/// one whose conclusions differ leaves the read as it is written.
-#[dialog_common::test]
-async fn it_names_a_rule_of_agreeing_conclusions_as_before() -> Result<()> {
-    let named = |read: &str, heads: &str| {
-        checked(&format!(
-            "(deduce {{:when #{{(?p :n/any* {read})}} :assert #{{{heads}}}}})"
-        ))
-    };
-    let agree = "(?p :w/a* ?n) (?p :w/byte* ?n)";
-    let differ = "(?p :w/a* ?n) (?p :w/b* ?n)";
-    assert_eq!(named("?n", agree)?, named("(natural8 ?n)", agree)?);
-    assert_ne!(named("?n", differ)?.1, named("(natural8 ?n)", differ)?.1);
-    assert_eq!(named("?n", differ)?.1.len(), 1);
+    let premise = "(?p :n/none* ?n)";
+    let both = [conclusion("w", "a"), text];
+    let alone = refusals(&deduce(premise, &both[..1]))?;
+    assert_eq!(refusals(&deduce(premise, &both))?, alone);
     Ok(())
 }
