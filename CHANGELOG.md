@@ -84,6 +84,53 @@ What this changes for you:
 Compatibility and migration: nothing stored or synced changes.
 
 Why: whether a body is accepted should not depend on which form holds it.
+### Breaking: a concept is refused beside one of its name that a written value could be of as well
+
+[#2232](https://github.com/dialog-db/dialog-db/pull/2232), for [#1187](https://github.com/dialog-db/dialog-db/issues/1187).
+
+A name may be declared twice, as `text` and as `natural`, and a use is of the
+one its value fits. Where the types share values, as `natural` and `integer`
+share `1`, both were accepted and then no write of `1` was: it fits both,
+and there is no way to write which. Such a concept is now refused where
+it is declared.
+
+What this changes for you:
+
+- `(concept :k/a :the xyz.k/a :as natural)` beside
+  `(concept :k/a :the xyz.k/b :as integer)` is refused, in one document or in a
+  later one, in either order and in the same words. So is any other pair where a
+  value of one, written out in full, is taken for one of the other:
+  - two number types; `keyword`, `entity` and a listing; two listings that share a
+    case; `any` and anything;
+  - two records, where one has every member the other requires, of types that
+    share values: `{:x natural}` and `{:x natural :y text}`.
+- So is a claim of the same attribute as before under another type that shares
+  values with the first, `:as natural` and later `:as integer`. To change a type,
+  take the first claim back. The refusal says how: `(uninstall concept:…)`, in the
+  same document, before or after the new claim, or in an earlier one. As any
+  `uninstall`, it is refused where the claim is out already, so take the line out
+  of a document that is evaluated again. Or keep the first claim in the document
+  and the line below it: that may be evaluated any number of times.
+- A session forgets a claim that is taken back in the text that makes another of
+  its name. It used to hold both until it was opened anew, and then took or
+  refused a value by the one that was out.
+- Claims whose types share no value, `text` and `natural`, stand beside each other
+  as before.
+- A claim is not refused for one that only the database holds, since a peer may
+  have made it. A document that claims such a name is evaluated, with a warning in
+  `DocumentReport::diagnostics` that names the other claim and the line that
+  takes it back. It waits for no round trip more.
+- What was compiled keeps the claim it was compiled with, and nothing stored is
+  rewritten or refused: a replica that holds two such claims reads both, as
+  before.
+- `Error::Overlapping(name, claims, taking_back)` is new, `overlapping` where
+  refusals are named, with the lines that take the other back in a `TakingBack`:
+  `before`, which may stand anywhere, and `again`, which stand below. It takes
+  over from `Error::Supplants` where neither claim is a concept's. `Error::Supplants(claim, relation)` is for a claim that would take
+  the place of a concept's, and has lost its third field, which said so.
+
+Why: what the check accepts has to work. The author learned that two claims could
+not be told apart at some later write, far from the claim that caused it.
 
 ### In a loop of rules, a head that names a type concludes that type alone
 
@@ -2401,7 +2448,7 @@ on a use says every value where no star says the last.
 What this changes for you:
 
 - `:x` and `:x*` are names of one relation. Claims of the two, of one type and
-  under different attributes, are refused with `Error::Supplants` in one text:
+  under different attributes, are refused with `Error::Overlapping` in one text:
   rename one. Claims of the two of different types are both of either name, as
   two claims of one name are: a use that fits both says a type, or one is
   renamed.

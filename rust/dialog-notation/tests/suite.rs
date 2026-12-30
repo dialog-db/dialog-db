@@ -388,6 +388,8 @@ mod optional_through_concept;
 mod optional_two_types;
 #[path = "optional_written.rs"]
 mod optional_written;
+#[path = "overlapping_claims.rs"]
+mod overlapping_claims;
 #[path = "own_name.rs"]
 mod own_name;
 #[path = "paged_query.rs"]
