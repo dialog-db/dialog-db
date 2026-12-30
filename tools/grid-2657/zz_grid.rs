@@ -22,7 +22,7 @@ use dialog_query::query::Output as _;
 use dialog_query::{Any, ConceptQuery, DeductiveRule, Parameters, Term};
 use dialog_remote_fs::FsAddress;
 use dialog_repository::{
-    Branch, Download, Repository, RepositoryExt as _, SiteAddress, contact,
+    Branch, ConnectedBranch, Download, Repository, RepositoryExt as _, SiteAddress, contact,
 };
 use dialog_storage::provider::FileSystem;
 use dialog_storage::provider::storage::{NativeSpace, Storage};
@@ -574,17 +574,67 @@ async fn case(held: &Files, those: &str, steps: &str) -> Result<Json> {
         devices.push(Device::open(who, false).await?);
     }
     let mut notes: Vec<String> = Vec::new();
+    let throws = std::env::var("GRID_BACK").is_ok();
+    let aside = std::env::var("GRID_SIDE").is_ok();
+    let mut sides: Vec<Side> = devices
+        .iter()
+        .map(|_| Side { branch: None, waits: Vec::new(), names: 0 })
+        .collect();
+    let mut back: Vec<Before> = devices.iter().map(|_| None).collect();
     for step in steps.split_whitespace() {
         let said = step;
         let step: Vec<&str> = step.split(':').collect();
-        let device = &devices[who(step[0])?];
+        let at = who(step[0])?;
+        if matches!(step[1], "s" | "l") {
+            notes.extend(settle(&mut devices, &mut back, at).await.context(said.to_string())?);
+        }
+        let device = &devices[at];
+        if aside && step[1] != "f" {
+            let side = &mut sides[at];
+            match step[1] {
+                "m" => side.begin(device).await.context(said.to_string())?,
+                "s" => side.sync(device, &mut notes).await.context(said.to_string())?,
+                // An edit where the move is not pushed yet, or a pull just
+                // brought what has to be moved: refused on main, and waits.
+                "e" | "l" => {
+                    if step[1] == "l" {
+                        side.end(device, &mut notes).await.context(said.to_string())?;
+                        device.pull().await.context(said.to_string())?;
+                    }
+                    let due = ver::due(device).await?;
+                    match device.edit(step[2]).await {
+                        Ok(true) => notes.push(format!("saved due={due}")),
+                        Ok(false) if !due => notes.push(format!("void {said}")),
+                        other => {
+                            let why = other.err().map(|error| format!("{error:#}"));
+                            notes.push(format!("refused due={due} {why:?}"));
+                            side.waits.push(step[2].to_string());
+                        }
+                    }
+                    if step[1] == "l" {
+                        side.sync(device, &mut notes).await.context(said.to_string())?;
+                    }
+                }
+                other => bail!("no step {other}"),
+            }
+            continue;
+        }
         match step[1] {
             "e" => {
                 if !device.edit(step[2]).await.context(said.to_string())? {
                     notes.push(format!("void {said}"));
                 }
             }
-            "m" => ver::migrate(device).await.context(said.to_string())?,
+            "m" => {
+                let mut held = Files::new();
+                if throws {
+                    files(&root().join(device.who), &root(), &mut held)?;
+                }
+                ver::migrate(device).await.context(said.to_string())?;
+                if throws {
+                    back[at] = Some((held, device.head().await?));
+                }
+            }
             "s" => sync(device).await.context(said.to_string())?,
             // A save between a pull and the move that is due then.
             "l" => {
@@ -609,21 +659,36 @@ async fn case(held: &Files, those: &str, steps: &str) -> Result<Json> {
             // The order the rounds go in, until one changes nothing.
             "f" => {
                 let mut rounds = 0;
+                let mut quiet = false;
                 loop {
                     let mut before = Vec::new();
                     for device in &devices {
                         before.push(device.head().await?);
                     }
                     for at in step[2].chars() {
-                        let device = &devices[who(&at.to_string())?];
+                        let at = who(&at.to_string())?;
+                        notes.extend(settle(&mut devices, &mut back, at).await?);
+                        let device = &devices[at];
+                        if aside {
+                            let synced = sides[at].sync(device, &mut notes).await;
+                            synced.context(format!("round {rounds}"))?;
+                            continue;
+                        }
                         sync(device).await.context(format!("round {rounds}"))?;
                     }
                     let mut after = Vec::new();
                     for device in &devices {
                         after.push(device.head().await?);
                     }
-                    if before == after {
+                    // A push moves no head here, so a round that moved none can
+                    // still have brought what a device before it has to pull.
+                    let same = after.iter().all(|head| *head == after[0]);
+                    if before == after && (same || quiet) {
                         break;
+                    }
+                    quiet = before == after;
+                    if quiet {
+                        continue;
                     }
                     rounds += 1;
                     if rounds == 12 {
@@ -647,6 +712,127 @@ async fn case(held: &Files, those: &str, steps: &str) -> Result<Json> {
         reads.truncate(1);
     }
     Ok(json!({ "notes": notes, "reads": reads }))
+}
+
+/// What a device held before it moved the space, and its head after the move.
+type Before = Option<(Files, String)>;
+
+/// `GRID_BACK`: a move that loses the race is thrown away. A device that wrote
+/// nothing since its move pushes it first. Where that is refused, for the
+/// remote's head moved, its files are what they were before the move, and it
+/// is opened again. A branch goes back in no other way: `Branch::reset` only
+/// moves it forward.
+async fn settle(devices: &mut [Device], back: &mut [Before], at: usize) -> Result<Option<String>> {
+    let Some((held, moved)) = back[at].take() else {
+        return Ok(None);
+    };
+    if devices[at].head().await? != moved {
+        return Ok(None);
+    }
+    let Err(refused) = devices[at].push().await else {
+        return Ok(Some("the move is pushed".into()));
+    };
+    let who = devices[at].who;
+    fs::remove_dir_all(root().join(who))?;
+    lay(&held)?;
+    devices[at] = Device::open(who, false).await?;
+    Ok(Some(format!("the move is thrown away: {refused:#}")))
+}
+
+/// `GRID_SIDE`: the move is made on a branch of its own, with a name never used
+/// before, which is pushed to the remote's `main`. The space's `main` goes
+/// forward to it once the push is accepted, and is not touched until then.
+struct Side {
+    /// The branch that holds the move, not pushed yet.
+    branch: Option<Branch>,
+    /// What a person wrote meanwhile, refused on `main`: it waits.
+    waits: Vec<String>,
+    names: usize,
+}
+
+impl Side {
+    /// The remote's `main`.
+    async fn there(&self, device: &Device) -> Result<ConnectedBranch> {
+        let origin = contact("origin").connect().repository(device.space.did());
+        let origin = origin.open().perform(&device.env).await?;
+        Ok(origin.branch("main").open().perform(&device.env).await?)
+    }
+
+    /// Make the move on a branch of its own.
+    async fn begin(&mut self, device: &Device) -> Result<()> {
+        self.names += 1;
+        let name = format!("move-{}", self.names);
+        let side = device.space.branch(name.as_str()).open().perform(&device.env).await?;
+        let head = device.branch().await?.revision().context("a head")?;
+        side.reset(head).perform(&device.env).await.context("reset the side")?;
+        // A push of a branch that never synced with the remote's is refused, and
+        // a block this device doesn't hold is fetched from an upstream.
+        let how = std::env::var("GRID_SIDE")?;
+        let there = self.there(device).await?;
+        if how == "upstream" {
+            side.set_upstream(there.clone()).perform(&device.env).await?;
+        }
+        if how != "bare" {
+            let pull = side.pull(Download::MinimalRanges).from(there);
+            pull.perform(&device.env).await.context("pull to the side")?;
+        }
+        if side.needs_migration(&device.env).await? {
+            side.migrate().perform(&device.env).await.context("move the side")?;
+        }
+        self.branch = Some(side);
+        Ok(())
+    }
+
+    /// Push the move, and take `main` to it; where the push is refused the
+    /// move is dropped.
+    async fn end(&mut self, device: &Device, notes: &mut Vec<String>) -> Result<()> {
+        let Some(side) = self.branch.take() else {
+            return Ok(());
+        };
+        let there = self.there(device).await?;
+        if let Err(refused) = side.push().to(there).perform(&device.env).await {
+            notes.push(format!("the side is dropped: {refused:#}"));
+            return Ok(());
+        }
+        let head = side.revision().context("a head")?;
+        let main = device.branch().await?;
+        main.reset(head).perform(&device.env).await.context("take main forward")?;
+        // `reset` leaves what `main` knows of the remote too: until it pulled
+        // again its push is refused.
+        device.pull().await.context("pull to main")?;
+        if ver::due(device).await? {
+            // `main` goes by its own note of where its rules last ran, which
+            // `reset` leaves: a move there finds nothing, and writes the note.
+            let before = device.head().await?;
+            ver::migrate(device).await.context("move main")?;
+            let now = device.branch().await?.revision().context("a head")?;
+            let same = side.revision().is_some_and(|side| side.tree == now.tree);
+            let wrote = (device.head().await? != before, same);
+            let due = ver::due(device).await?;
+            notes.push(format!("main is due after the reset, (wrote, same tree)={wrote:?}, due then={due}"));
+        }
+        notes.push("the side is main".into());
+        Ok(())
+    }
+
+    /// The sync of an application that moves this way.
+    async fn sync(&mut self, device: &Device, notes: &mut Vec<String>) -> Result<()> {
+        self.end(device, notes).await?;
+        // Where a move is due already the pull is made on the side too.
+        if !ver::due(device).await? {
+            device.pull().await.context("pull")?;
+        }
+        if ver::due(device).await? {
+            self.begin(device).await?;
+            self.end(device, notes).await?;
+        }
+        for edit in std::mem::take(&mut self.waits) {
+            if !device.edit(&edit).await.context("what waited")? {
+                notes.push(format!("void {edit}"));
+            }
+        }
+        device.push().await.context("push")
+    }
 }
 
 /// What an application does: pull, move where it is due, push.

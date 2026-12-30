@@ -46,3 +46,13 @@ concept, and as a control `meet/tag`, from the nick alone. Both are stored by
 hand after. Its rows: `grid.py lines /tmp/over 2
 label.change,label.remove,tag.change,tag.remove,text.change`, 6,125 of them.
 Two runs at a time need directories of their own, the number `ns.sh` is given.
+
+Two other ways to move, by the environment `all.sh` is run with (#2676):
+
+- `GRID_BACK=1`: a move that loses the race is thrown away, by files copied
+  before it.
+- `GRID_SIDE=from`: the move is made on a branch of its own, pushed to the
+  remote's `main`, and `main` goes forward to it once that is accepted.
+
+`versus.py <dir> <prefix> <other>` lays two runs side by side, `split.py` and
+`odd.py` say what the wrong rows of one have in common.
