@@ -195,10 +195,17 @@ fn premise(value: &Value) -> Result<Premise, ReadError> {
         },
         Some([layer, pick, body]) if word::pick(pick).is_some() => {
             let pick = word::pick(pick).unwrap_or(Pick::One);
-            let [the, of, is, deduced] =
-                fields(FACT, Part::Premise, body, ["the", "of", "is", "deduced"])?;
+            let [the, of, is, deduced, among] = fields(
+                FACT,
+                Part::Premise,
+                body,
+                ["the", "of", "is", "deduced", "among"],
+            )?;
             if let Some(is) = is.as_ref().map(fold).transpose()?.flatten() {
-                if deduced.is_some() || matches!(is, Fold::List { .. } | Fold::Pick { .. }) {
+                if deduced.is_some()
+                    || among.is_some()
+                    || matches!(is, Fold::List { .. } | Fold::Pick { .. })
+                {
                     return expected(Part::Premise, value);
                 }
                 return Ok(Premise::Gathered(Gathered {
@@ -216,6 +223,11 @@ fn premise(value: &Value) -> Result<Premise, ReadError> {
                 of: term(&present(FACT, "of", of)?)?,
                 is: shape(&present(FACT, "is", is)?)?,
                 deduced: deduced.as_ref().map(term).transpose()?,
+                among: match &among {
+                    None => Vec::new(),
+                    Some(among) if matches!(pick, Pick::Max | Pick::Min) => listed(among)?,
+                    Some(among) => return expected(Part::Listed, among),
+                },
             }))
         }
         Some([left, Value::Symbol(name), right]) => {
@@ -244,6 +256,26 @@ fn premise(value: &Value) -> Result<Premise, ReadError> {
             }))
         }
         _ => expected(Part::Premise, value),
+    }
+}
+
+/// The values `value` lists, at least one, each a constant.
+fn listed(value: &Value) -> Result<Vec<Value>, ReadError> {
+    let Value::Composite(composite) = value else {
+        return expected(Part::Listed, value);
+    };
+    let mut listed = Vec::new();
+    if composite.is_tuple() {
+        for item in composite.items() {
+            match term(&item)? {
+                Term::Constant(value) => listed.push(value),
+                _ => return expected(Part::Listed, value),
+            }
+        }
+    }
+    match listed.is_empty() {
+        true => expected(Part::Listed, value),
+        false => Ok(listed),
     }
 }
 
@@ -283,13 +315,18 @@ fn write(value: &Value, layered: bool) -> Result<Write, ReadError> {
     if !held.is_written(layered) {
         return expected(Part::Layer, layer);
     }
-    let [the, of, is] = fields(FACT, Part::Write, body, ["the", "of", "is"])?;
+    let [the, of, is, among] = fields(FACT, Part::Write, body, ["the", "of", "is", "among"])?;
     Ok(Write {
         layer: held,
         pick,
         the: relation(&present(FACT, "the", the)?)?,
         of: term(&present(FACT, "of", of)?)?,
         is: written(&present(FACT, "is", is)?)?,
+        among: match &among {
+            None => Vec::new(),
+            Some(among) if layered => listed(among)?,
+            Some(among) => return expected(Part::Listed, among),
+        },
     })
 }
 

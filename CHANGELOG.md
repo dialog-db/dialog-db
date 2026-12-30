@@ -2156,10 +2156,8 @@ What this changes for you:
   as a map where the rule concludes several facts, names no entity, has a
   `:name`, or ties a number by `=`.
 - `(assert HEAD … (?n = 4))` puts the number in the place of `?n`, as `concept`
-  did, and a `deduce` keeps the two apart. Under a claim of `integer` a stored
-  `4.3` is found by the `deduce` and not by the `assert`, until
-  [#1592](https://github.com/dialog-db/dialog-db/issues/1592). So such a rule
-  keeps its answers as a map.
+  did, and a `deduce` keeps the two apart. Both find the same rows, since
+  [#1592](https://github.com/dialog-db/dialog-db/issues/1592).
 - `concept` is still read as `assert` is, and each form that writes it is
   warned of. Whoever uses a stored macro whose template writes it is not.
 - `scripts/respell-rules.py PATH…` rewrites both words, to a map where one is
@@ -8458,7 +8456,7 @@ A number was matched by a different rule in each place that matched one. The nat
 
 There is one definition now, and every read asks it:
 
-- **A number written out** matches the stored numbers that are that number, exactly, whatever the claim's type. The sized types are the exception, below. [#1592](https://github.com/dialog-db/dialog-db/issues/1592) is to read them through the claim's type instead.
+- **A number written out** matches the stored numbers that are that number, exactly, whatever the claim's type. The sized types are the exception, below. Since [#1592](https://github.com/dialog-db/dialog-db/issues/1592) it is read through the claim's type instead, as the entry for it says.
 - **A number another read bound** matches the rows whose type reads that same number, exactly. A type reads a number as before: a whole type rounds down (R69), a float reads the nearest float.
 
 What this changes for you:
@@ -8667,6 +8665,36 @@ be acted on.
   earlier check accepted from a concept-first document of the refused
   kind stays stored and keeps deriving; only checking such a document
   again is refused.
+
+### A join of written values begins with the one that few things have
+
+[#2439](https://github.com/dialog-db/dialog-db/pull/2439), for
+[#2292](https://github.com/dialog-db/dialog-db/issues/2292).
+
+`(select (?p :shop/sells "salt") (?p :shop/city "Oslo"))` finds the shops that
+have one of the two values, and looks each of them up for the other. It began
+with the value that sorts first. Where a thousand shops sell salt and two are in
+Oslo, that is a thousand to look up. It now begins with the two.
+
+What this changes for you:
+
+- On a device that holds none of the database, such a join waits for fewer round
+  trips where one value is far rarer: 3 for a pair of texts over 16,000 things,
+  where it was 11 or 12. Of 1,832 joins counted none waits for more. Together they
+  take 3,068 trips where they took 5,144, and 21,481 blocks where they took 48,692.
+- It begins as before unless it learns in time that another value saves
+  something: that nothing has it, or that far fewer things have it than the first,
+  which more than 256 have. So a join of two rare values is as it was, and so is
+  one where both are about as common.
+- To learn it, a few blocks are read of the values it does not begin with. Of
+  the joins that wait as long as before, one in five fetches 1 to 3 blocks more.
+- The rows are the same, and in the same order. It is decided each time the
+  query runs, so a rule, its identity and the order it is written in stay out of
+  it. Only what is stored is compared: a join with a relation that a rule
+  derives begins as before.
+
+Why: each thing looked up on a device that holds nothing is fetched over the
+network.
 
 ### Breaking: a pull between two writers under one key is refused at any edition
 
@@ -12259,6 +12287,70 @@ What this changes for you:
 
 Why: a value of any size may arrive from a peer, and no value may stop a
 replica from reading.
+
+### Breaking: a number written in a read is seen through the claim's type
+
+[#1802](https://github.com/dialog-db/dialog-db/pull/1802), for
+[#1592](https://github.com/dialog-db/dialog-db/issues/1592) and
+[#1281](https://github.com/dialog-db/dialog-db/issues/1281).
+
+`(?p :a/i 4)` under a claim of `integer` finds every stored number an
+`integer` reads as `4`, a `4.3` among them. It found the `4` and the `4.0`
+only, while `(?p :a/i ?v) (?v = 4)` found the `4.3` as well.
+
+What this changes for you:
+
+- **The two spellings find the same things**, and are one rule: in a select, a
+  rule, an effect, under `unless`, and in a live query. They differ in one
+  place: a select of one relation of many values gives a row for each fact it
+  finds where the number is written, and one row where it is tied. With `4`,
+  `4.3` and `4.5` stored of one thing, `(?p :a/i* 4)` gives three.
+- **Under `any`** the answers are as they were: a number is found as it is
+  stored.
+- **Under `float`**, `9007199254740993` finds a stored `9007199254740993`,
+  which a `float` reads as the float nearest it. No number written out found
+  it.
+- **A number the type does not hold** is refused where it is written, as
+  before: `4.3` under `integer`, `-4` under `natural`.
+- **What a rule concludes** of a number tied to a `float` read is the float
+  read: `(rule (deduce (?p :k/d {:v ?v})) (?p :a/f ?v) (?v = 9007199254740993))`
+  gives `9007199254740992`. A rule written with `assert` or `concept` gave the
+  number as written.
+- **Rust:** a number given to a concept's field is met by what the field reads:
+  `4` of a field declared `natural:` finds a stored `4.3`, and `4.3` finds
+  nothing.
+- **A member of a record** is not included. `(?p :a/r {:n 4})` finds no record
+  that holds a `4.3` where the claim says `integer`: such a record does not fit
+  its claim, and a variable in the member does not find it either.
+- **A `count` beside a written number** counts each stored fact read as it: with
+  `4` and `4.3` stored, `(count ?w)` beside `(?p :a/i* 4)` gives 2, where it
+  gave 1.
+- **Cost.** On a new replica, a read that finds the rows it found before waits
+  at most one round trip more. It asks for the range of numbers the type reads
+  as the one written, where it asked for that number alone, and other
+  attributes' numbers in the range are fetched as well: 16,000 fractions of one
+  are about 45 blocks ([#1889](https://github.com/dialog-db/dialog-db/issues/1889)).
+  A row that is found now and was not costs what any row found costs: under
+  cardinality one its cell is read, to see which value wins, and the trips grow
+  with the rows: 4 for 1,000 entities that hold a fraction of 4, and 48 for
+  16,000, as in 0.5.0.
+- **A read over several layers** goes on in the layers that have answered while
+  it waits for the others, and takes fewer round trips for it.
+
+Why: a type says how a relation's numbers are seen. That a written `4` and a
+variable that is `4` found different rows was a surprise in every form.
+
+#### Compatibility and migration
+
+- **Facts** are as they were.
+- **A rule stored before** keeps its identity and its meaning: a number in its
+  body finds the numbers that are that number.
+- **The same text submitted again** is another rule, for its body names the
+  type. The older one stays and answers beside it until it is retracted. Under
+  `any` a number written in the read makes the rule it was, and an `assert` that
+  ties a number by `=` is another rule there too.
+- **An older release** reads such a rule as it reads `(?v = 4)` beside a
+  variable, for it is stored in the same bytes. No new form is stored.
 
 ### A concept that reads another concept's optional field keeps the rows without it
 

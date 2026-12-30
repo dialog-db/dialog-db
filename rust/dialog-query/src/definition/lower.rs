@@ -56,16 +56,24 @@ use crate::selective::{Ranking, Selective};
 use crate::term::Term as EngineTerm;
 use crate::type_system::{Primitive, Type as Kind};
 use crate::types::Any;
-use crate::{Aggregator, Cardinality};
+use crate::{Aggregator, Cardinality, Schema};
 use dialog_corpus::Relation;
 use dialog_corpus::position::Position;
 use dialog_corpus::{is_channel, is_layer, memory_layer};
 
 pub(super) const QUOTIENT: &str = "math/quotient";
 
+/// The formula that divides two whole numbers as whole ones, 9 by 2 is 4, and
+/// any others as `dialog/math-quotient` does: the engine's own quotient, which
+/// a rule built in Rust or stored before holds.
+pub(super) const DIVIDE: &str = "dialog/math-divide";
+
 /// The engine's name of what `formula` applies, which it says in full:
 /// `math/sum` of `dialog/math-sum`.
 fn engine_name(formula: &Formula) -> Option<&'static str> {
+    if formula.name == DIVIDE {
+        return Some(QUOTIENT);
+    }
     name::engine(&formula.name)
 }
 
@@ -1057,6 +1065,7 @@ impl Body {
             the,
             cardinality,
             pick,
+            among: &fact.among,
             layer: read_in(&fact.layer),
             is: &fact.is,
             key,
@@ -1142,7 +1151,7 @@ impl Body {
         Ok(Shaped::read(Read {
             the,
             cardinality,
-            pick: pick.map(|pick| Ranking::new(pick, Vec::new())),
+            pick: pick.map(|pick| Ranking::new(pick, fact.among.clone())),
             optional,
             of: entity(&fact.of)?,
             is: pattern(is, Sets::Parted)?,
@@ -1200,23 +1209,9 @@ impl Body {
             _ => {}
         }
         let resolver = resolver(name);
-        let schema = match &resolver {
-            Some(resolver) => resolver.schema(),
-            None => {
-                let registered = FormulaQuery::registered().into_iter();
-                registered
-                    .filter(|(known, _)| *known == name)
-                    .map(|(_, schema)| schema)
-                    .next()
-                    .ok_or_else(|| LowerError::UnknownFormula(said()))?
-            }
-        };
+        let schema = schema_of(name).ok_or_else(|| LowerError::UnknownFormula(said()))?;
         let known = || schema.iter().map(|(cell, _)| cell.as_str());
-        let inputs: Vec<&str> = schema
-            .iter()
-            .filter(|(cell, field)| *cell != OUTPUT && field.requirement().is_required())
-            .map(|(cell, _)| cell.as_str())
-            .collect();
+        let inputs = required(&schema);
         let gives = |cell: &str| schema.contains(cell);
         let mut cells: Vec<(String, &Shape)> = Vec::new();
         // One input stands bare or under its cell. What `entity/from` is given
@@ -1295,7 +1290,8 @@ impl Body {
             });
         }
         if ARITHMETIC.contains(&name) {
-            return self.arithmetic(name, cells);
+            let floats = name == QUOTIENT && formula.name != DIVIDE;
+            return self.arithmetic(name, floats, cells);
         }
         let mut parameters = Parameters::new();
         for (cell, held) in cells {
@@ -1326,10 +1322,12 @@ impl Body {
         }
     }
 
-    /// `cells` of the arithmetic `name`, each operand a term.
+    /// `cells` of the arithmetic `name`, each operand a term, read as a float
+    /// where `floats` says so.
     fn arithmetic(
         &mut self,
         name: &str,
+        floats: bool,
         cells: Vec<(String, &Shape)>,
     ) -> Result<Proposition, LowerError> {
         let mut parameters = Parameters::new();
@@ -1340,13 +1338,13 @@ impl Body {
                 if cell == OUTPUT {
                     passes = self.passed.contains(variable) || self.once.contains(variable);
                     self.numbers.insert(variable.clone());
-                } else if name == QUOTIENT {
+                } else if floats {
                     self.divided.insert(variable.clone());
                 }
             }
             parameters.insert(cell, term);
         }
-        if name == QUOTIENT {
+        if floats {
             parameters = self.quotient(parameters)?;
         }
         // The result is compared with what the rest of the rule reads by an
@@ -1651,6 +1649,9 @@ impl Body {
             }
         };
         let mut attribute = AttributeDescriptor::over(the, "", cardinality, kind);
+        if !write.among.is_empty() {
+            attribute = attribute.with_domain(write.among.clone());
+        }
         if let Some(layer) = layer {
             attribute = attribute.in_layer(layer);
         }
@@ -1707,6 +1708,15 @@ impl Body {
     }
 }
 
+/// Whether `name` is one that lowering made for a variable the definition does
+/// not have.
+pub(super) fn is_made(name: &str) -> bool {
+    let number = name
+        .strip_prefix("?[")
+        .and_then(|name| name.strip_suffix(']'));
+    number.is_some_and(|number| number.bytes().all(|byte| byte.is_ascii_digit()))
+}
+
 /// The name the engine knows the definition's variable `name` by: none the
 /// engine makes itself starts so.
 fn named(name: &str) -> String {
@@ -1733,15 +1743,44 @@ fn kind_of(said: &Said) -> Result<Kind, LowerError> {
 }
 
 /// The cells `formula` gives, where it gives several by name: those of the
-/// tree's own nodes do. None of what answers with one value, nor of a name the
-/// engine has no formula for.
+/// tree's own nodes and those that part a key do. None of what answers with one
+/// value, nor of a name the engine has no formula for.
 pub(super) fn given_by_name(formula: &Formula) -> Option<Vec<String>> {
-    let resolver = engine_name(formula).and_then(resolver)?;
-    let schema = resolver.schema();
+    let name = engine_name(formula).filter(|name| *name != COALESCE)?;
+    let schema = schema_of(name).filter(|schema| !schema.contains(OUTPUT))?;
     let given = schema
         .iter()
         .filter(|(_, field)| !field.requirement().is_required());
     Some(given.map(|(cell, _)| cell.clone()).collect())
+}
+
+/// The one cell `formula` takes, where it takes one alone: what stands bare
+/// for it. None of `entity/from`, which is given a record itself, nor of a name
+/// the engine has no formula for.
+pub(super) fn one_taken(formula: &Formula) -> Option<String> {
+    let name = engine_name(formula).filter(|name| *name != ENTITY_FROM && *name != COALESCE)?;
+    match required(&schema_of(name)?).as_slice() {
+        [one] => Some(one.to_string()),
+        _ => None,
+    }
+}
+
+/// The cells of the engine's `name`. `None` where it has nothing of the name.
+fn schema_of(name: &str) -> Option<Schema> {
+    if let Some(resolver) = resolver(name) {
+        return Some(resolver.schema());
+    }
+    let mut registered = FormulaQuery::registered().into_iter();
+    registered.find_map(|(known, schema)| (known == name).then_some(schema))
+}
+
+/// The cells of `schema` that have to be given.
+fn required(schema: &Schema) -> Vec<&str> {
+    schema
+        .iter()
+        .filter(|(cell, field)| *cell != OUTPUT && field.requirement().is_required())
+        .map(|(cell, _)| cell.as_str())
+        .collect()
 }
 
 /// The resolver `name`, of nothing yet. What the notation supplies is one no
@@ -1821,6 +1860,7 @@ struct Field<'a> {
     the: Attribute,
     cardinality: Cardinality,
     pick: Option<Selective>,
+    among: &'a [Value],
     layer: EngineTerm<Entity>,
     is: &'a Shape,
     key: Option<EngineTerm<Any>>,
@@ -1857,6 +1897,9 @@ fn concept_of(of: EngineTerm<Entity>, fields: Vec<Field<'_>>) -> Result<Proposit
             None => field.cardinality,
         };
         let mut attribute = AttributeDescriptor::over(field.the, "", cardinality, kind);
+        if !field.among.is_empty() {
+            attribute = attribute.with_domain(field.among.to_vec());
+        }
         match field.layer {
             EngineTerm::Variable { name: None, .. } => {}
             EngineTerm::Variable { .. } => {

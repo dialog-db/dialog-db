@@ -100,7 +100,7 @@ fn induced(text: &str) -> Result<Vec<InductiveRule>> {
         .steps()
         .iter()
         .filter_map(|step| match step {
-            Step::Induce(rule) => Some((**rule).clone()),
+            Step::Induce(rule) => Some(rule.rule.clone()),
             _ => None,
         })
         .collect())
@@ -829,8 +829,8 @@ fn swap(claims: &str, out: &str, into: &str) -> Result<dialog_corpus::Changes> {
         for step in check(&analyzer, rules).steps() {
             if let Step::Deduce(rule) = step {
                 match retracted {
-                    true => (**rule).clone().retract(&mut changes),
-                    false => (**rule).clone().assert(&mut changes),
+                    true => rule.rule.clone().retract(&mut changes),
+                    false => rule.rule.clone().assert(&mut changes),
                 }
             }
         }

@@ -320,9 +320,10 @@ async fn trips(kinds: usize, stored: bool, asking: usize, order: Order) -> Resul
 /// take more of them by what is stored to ask with alone.
 #[dialog_common::test]
 async fn it_fetches_what_its_premises_hold_and_no_more() -> Result<()> {
+    let mut other = Vec::new();
     for (kinds, stored, one, many) in [
-        (0, false, 6, 7),
-        (0, true, 6, 7),
+        (0, false, 6, 6),
+        (0, true, 6, 6),
         (1, false, 7, 9),
         (1, true, 7, 8),
         (2, false, 10, 14),
@@ -331,9 +332,12 @@ async fn it_fetches_what_its_premises_hold_and_no_more() -> Result<()> {
             for order in Order::ALL {
                 let trips = trips(kinds, stored, asking, order).await?;
                 let place = format!("rules {kinds}, stored {stored}, asking {asking}, {order:?}");
-                assert_eq!(trips, expected, "{place}");
+                if trips != expected {
+                    other.push(format!("{place}: {trips} trips and not {expected}"));
+                }
             }
         }
     }
+    assert!(other.is_empty(), "{other:#?}");
     Ok(())
 }

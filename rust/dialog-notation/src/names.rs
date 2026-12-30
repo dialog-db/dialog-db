@@ -458,14 +458,14 @@ pub(crate) fn definitions(step: &Step) -> Vec<(Entity, Vec<(Relation, Value)>)> 
         Some((of, facts.collect::<Vec<_>>()))
     };
     let one = match step {
-        Step::Deduce(rule) => stored(&|changes| rule.as_ref().clone().assert(changes)),
-        Step::Induce(rule) => stored(&|changes| rule.as_ref().clone().assert(changes)),
+        Step::Deduce(rule) => stored(&|changes| rule.rule.clone().assert(changes)),
+        Step::Induce(rule) => stored(&|changes| rule.rule.clone().assert(changes)),
         Step::Syntax(rule) => stored(&|changes| rule.as_ref().clone().assert(changes)),
         Step::Transient(concept) => stored(&|changes| Transient(concept.clone()).assert(changes)),
         Step::Shaped(shaped) => {
             let rules = shaped.stored.iter();
             let mut rules: Vec<_> = rules
-                .filter_map(|rule| stored(&|changes| rule.clone().assert(changes)))
+                .filter_map(|rule| stored(&|changes| rule.rule.clone().assert(changes)))
                 .collect();
             // The form a page draws it by, which stands beside the author's.
             if let (Some((_, facts)), Some(source)) = (rules.last_mut(), &shaped.source) {
@@ -702,7 +702,11 @@ pub(crate) async fn standing<S: Read<E>, E: Reader>(
             Step::Induce(rule) => vec![rule.this()],
             Step::Shaped(shaped) => {
                 let replaced = shaped.replaced.as_deref();
-                let rules = shaped.stored.iter().chain(replaced);
+                let rules = shaped
+                    .stored
+                    .iter()
+                    .map(|stored| &stored.rule)
+                    .chain(replaced);
                 rules.map(|rule| rule.this()).collect()
             }
             _ => Vec::new(),

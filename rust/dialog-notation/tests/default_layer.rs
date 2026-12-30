@@ -305,7 +305,7 @@ async fn it_answers_a_rule_stored_with_a_blank_premise_as_stored() -> Result<()>
             .steps()
             .iter()
             .find_map(|step| match step {
-                Step::Induce(rule) => Some(rule.clone()),
+                Step::Induce(rule) => Some(Box::new(rule.rule.clone())),
                 _ => None,
             })
             .ok_or_else(|| anyhow::anyhow!("{:?}", checked.diagnostics()))

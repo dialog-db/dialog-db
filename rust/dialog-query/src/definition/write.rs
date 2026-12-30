@@ -127,6 +127,7 @@ fn premise(premise: &Premise) -> Result<Draft, WriteError> {
             of,
             is,
             deduced,
+            among,
         }) => {
             let mut entries = vec![
                 (text("the"), relation(the)?),
@@ -135,6 +136,12 @@ fn premise(premise: &Premise) -> Result<Draft, WriteError> {
             ];
             if let Some(deduced) = deduced {
                 entries.push((text("deduced"), term(deduced)?));
+            }
+            if !among.is_empty() {
+                if !matches!(pick, Pick::Max | Pick::Min) {
+                    return unwritable(Part::Listed, format!("{among:?}"));
+                }
+                entries.push((text("among"), listed(among)?));
             }
             fact(layer, *pick, entries)
         }
@@ -196,6 +203,12 @@ fn fact(layer: &Layer, pick: Pick, entries: Vec<(Value, Draft)>) -> Result<Draft
     ])
 }
 
+fn listed(among: &[Value]) -> Result<Draft, WriteError> {
+    let among = among.iter().cloned().map(Term::Constant);
+    let among: Result<Vec<Draft>, WriteError> = among.map(|value| term(&value)).collect();
+    Ok(Draft::Tuple(among?))
+}
+
 fn write(write: &Write, layered: bool) -> Result<Draft, WriteError> {
     if !write.layer.is_written(layered) {
         return unwritable(Part::Layer, format!("{:?}", write.layer));
@@ -207,11 +220,17 @@ fn write(write: &Write, layered: bool) -> Result<Draft, WriteError> {
         Written::Each(held) => shape(held)?,
         Written::Fold(held) => fold(held)?,
     };
-    let entries = vec![
+    let mut entries = vec![
         (text("the"), relation(&write.the)?),
         (text("of"), term(&write.of)?),
         (text("is"), is),
     ];
+    if !write.among.is_empty() {
+        if !layered {
+            return unwritable(Part::Listed, format!("{:?}", write.among));
+        }
+        entries.push((text("among"), listed(&write.among)?));
+    }
     fact(&write.layer, write.pick, entries)
 }
 

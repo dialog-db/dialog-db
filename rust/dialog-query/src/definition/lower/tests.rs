@@ -2,7 +2,7 @@ use super::*;
 use crate::attribute::AttributeStatement;
 use crate::corpus::CorpusRelation;
 use crate::definition::tests::{collect, replaced, value};
-use crate::definition::{BuildError, Claimed, Names, TypeWord, Unsayable};
+use crate::definition::{BuildError, Claimed, Names, Part, ReadError, TypeWord, Unsayable};
 use crate::premise::Premise as EnginePremise;
 use crate::query::{Application as _, Output as _};
 use crate::session::RuleRegistry;
@@ -1189,6 +1189,8 @@ fn it_ties_a_result_once() -> anyhow::Result<()> {
     for when in [
         format!("{read} {sum}"),
         format!("{read} {sum} (?2 dialog/= ?3)"),
+        format!("{read} {sum} {beside}"),
+        twice,
     ] {
         let first = Definition::try_from(&deduced(&concluding(&when, "?2")))?;
         let again = Definition::try_from(&rule(&first))?;
@@ -1572,12 +1574,13 @@ fn it_gives_back_the_definition_of_arithmetic() {
     }
 }
 
-/// The engine's own quotient of two whole numbers is a whole number, which no
-/// quotient of a definition is, so a rule that holds one has none.
+/// The engine's own quotient of two whole numbers is a whole number, 9 by 2 is
+/// 4, as a rule stored by an earlier release has it. It has a word of its own
+/// beside the quotient of floats, and comes back answering the same.
 #[dialog_common::test]
-fn it_has_no_definition_of_a_quotient_of_whole_numbers() {
+async fn it_says_a_quotient_of_whole_numbers() -> anyhow::Result<()> {
     let quotient = |kind: &str, by: Json| {
-        said_by_the_engine(
+        spelled(
             json!([
                 read("a/n", "one", var("?0"), json!({ "?": { "name": "?2", "type": { kind: {} } } })),
                 { "assert": "math/quotient", "where": { "of": var("?2"), "by": by, "is": var("?1") } },
@@ -1590,15 +1593,31 @@ fn it_has_no_definition_of_a_quotient_of_whole_numbers() {
         quotient("float", json!(2)),
         quotient("natural", var("?2")),
     ] {
-        let why = match rule.compile() {
-            Err(TypeError::NoDefinition { why, .. }) => match *why {
-                BuildError::Premise { why, .. } => why,
-                other => panic!("{other:?}"),
-            },
-            other => panic!("{other:?}"),
+        let said = format!("{:?}", rule.stored());
+        assert!(said.contains("dialog/math-divide"), "{said}");
+        let restored = DeductiveRule::restore(&rule.stored())?;
+        assert_eq!(restored.this(), rule.this());
+        let facts = [
+            Value::UnsignedInt(9),
+            Value::UnsignedInt(0),
+            Value::Float(4.5),
+        ];
+        let answered = async |rule| -> anyhow::Result<BTreeSet<String>> {
+            let answered = concluded(vec![rule], &facts).await?;
+            Ok(answered.iter().map(|value| format!("{value:?}")).collect())
         };
-        assert!(matches!(why, Unsayable::WholeQuotient), "{why}");
+        assert_eq!(answered(restored).await?, answered(rule).await?);
     }
+    let nine = quotient("natural", json!(2));
+    let answered = concluded(vec![nine], &[Value::UnsignedInt(9)]).await?;
+    let halves = "(_ dialog/claim-one {:the :a/n :of ?0 :is (natural ?2)})
+                  ({:of ?2 :by 2} dialog/math-quotient ?1)";
+    let floats = rule(&definition(&concluding(halves, "?1")));
+    assert_ne!(
+        answered,
+        concluded(vec![floats], &[Value::UnsignedInt(9)]).await?
+    );
+    Ok(())
 }
 
 /// The numbers a `coalesce` falls back on and gives can be of two types, as
@@ -1844,7 +1863,7 @@ async fn it_says_what_a_form_may_leave_out_and_data_like_a_variable() -> anyhow:
                 retract: Vec::new(),
                 needs: Vec::new(),
                 label: Label {
-                    trigger: Trigger::new(std::iter::once("a/b".to_string())),
+                    trigger: Trigger::new(["a/b".to_string()]),
                 },
             },
         };
@@ -2348,4 +2367,138 @@ fn it_reads_the_facts_an_effect_has_of_one_entity_together() {
         let rule = deduced(&concluding(&when, "?2"));
         assert_eq!(fields(&rule.analysis().premises), [1, 1, 1], "{when}");
     }
+}
+
+/// A read of an attribute that lists its values takes the first or the last of
+/// them that is held, and its definition says the list. `top` is `min` over it,
+/// so the two are one rule; the other order, or the other end, is another.
+#[dialog_common::test]
+fn it_says_the_values_a_read_ranks_by() -> anyhow::Result<()> {
+    let reading = |listed: Json, pick: &str, denied: bool| -> anyhow::Result<DeductiveRule> {
+        let read = json!({
+            "assert": { "with": { "v": { "the": "in/v", "as": listed, "pick": pick } } },
+            "where": { "this": var("this"), "v": if denied { json!("a") } else { var("v") } },
+        });
+        let every = json!({
+            "assert": { "with": { "v": { "the": "in/w" } } },
+            "where": { "this": var("this"), "v": var("v") },
+        });
+        let head = json!({ "with": { "v": { "the": "out/v" } } });
+        Ok(serde_json::from_value(match denied {
+            true => json!({ "deduce": head, "when": [every], "unless": [read] }),
+            false => json!({ "deduce": head, "when": [read] }),
+        })?)
+    };
+    for denied in [false, true] {
+        let first = reading(json!(["a", "b"]), "min", denied)?;
+        let rules = [
+            first.this(),
+            reading(json!(["a", "b"]), "max", denied)?.this(),
+            reading(json!(["b", "a"]), "min", denied)?.this(),
+            reading(json!("text:"), "min", denied)?.this(),
+        ];
+        assert_eq!(rules.iter().collect::<BTreeSet<_>>().len(), rules.len());
+        assert_eq!(
+            first.this(),
+            reading(json!(["a", "b"]), "top", denied)?.this()
+        );
+        let restored = DeductiveRule::restore(&first.stored())?;
+        assert_eq!(restored.this(), first.this());
+    }
+    let said = |body: &str, pick: &str| {
+        let rule = value(&format!(
+            "(deduce {{:when #{{(memory: dialog/claim-{pick} {{:the :in/v :of ?0 :is ?1 {body}}})}} \
+             :assert #{{(_ dialog/claim-one {{:the :out/v :of ?0 :is ?1}})}}}})"
+        ));
+        Definition::read(&rule).map(|definition| definition.write() == Ok(rule))
+    };
+    for pick in ["min", "max"] {
+        assert_eq!(said(r#":among ["b" "a"]"#, pick), Ok(true));
+        for wrong in [":among []", ":among ?1", ":among [?1]", r#":among "a""#] {
+            let refused = said(wrong, pick);
+            assert!(
+                matches!(
+                    &refused,
+                    Err(ReadError::Expected {
+                        expected: Part::Listed,
+                        ..
+                    })
+                ),
+                "{wrong}: {refused:?}"
+            );
+        }
+    }
+    let refused = said(r#":among ["b" "a"]"#, "one");
+    assert!(
+        matches!(
+            &refused,
+            Err(ReadError::Expected {
+                expected: Part::Listed,
+                ..
+            })
+        ),
+        "{refused:?}"
+    );
+    Ok(())
+}
+
+/// A command is known by the claim it is written through, which the values the
+/// claim lists are a part of, so an effect says them. What a rule concludes is
+/// found by its relation and type, whatever a claim lists.
+#[dialog_common::test]
+fn it_says_the_values_an_effect_writes_among() -> anyhow::Result<()> {
+    let rule = |kind: &str, listed: Json| {
+        json!({
+            kind: { "with": { "v": { "the": "out/v", "as": listed } } },
+            "when": [{
+                "assert": { "with": { "v": { "the": "in/v", "as": "text:" } } },
+                "where": { "this": var("this"), "v": var("v") },
+            }],
+        })
+    };
+    let lists = [json!("text:"), json!(["a", "b"]), json!(["b", "a"])];
+    let mut effects = BTreeSet::new();
+    for kind in ["assert!", "retract!"] {
+        for listed in &lists {
+            let effect: InductiveRule = serde_json::from_value(rule(kind, listed.clone()))?;
+            let restored = InductiveRule::restore(&effect.stored())?;
+            assert_eq!(restored.conclusion().this(), effect.conclusion().this());
+            assert_eq!(restored.this(), effect.this());
+            effects.insert(effect.this());
+        }
+    }
+    assert_eq!(effects.len(), 6);
+    let mut deductions = BTreeSet::new();
+    for listed in &lists {
+        let deduction: DeductiveRule = serde_json::from_value(rule("deduce", listed.clone()))?;
+        deductions.insert(deduction.this());
+    }
+    assert_eq!(deductions.len(), 1);
+    Ok(())
+}
+
+/// A field read in each layer, with the layer bound to nothing, is said with a
+/// variable of its own: `_` would read what rules conclude too.
+#[dialog_common::test]
+fn it_names_the_layer_a_read_of_each_layer_leaves_unbound() -> anyhow::Result<()> {
+    let reading = |layer: Option<&str>| -> anyhow::Result<DeductiveRule> {
+        let mut read = json!({
+            "assert": { "with": { "v": { "the": "in/v", "in": var("where") } } },
+            "where": { "this": var("this"), "v": var("v") },
+        });
+        if let Some(layer) = layer {
+            read["where"]["where"] = var(layer);
+        }
+        Ok(serde_json::from_value(json!({
+            "deduce": { "with": { "v": { "the": "out/v" } } },
+            "when": [read],
+        }))?)
+    };
+    let unbound = reading(None)?;
+    assert_eq!(unbound.this(), reading(Some("l"))?.this());
+    assert_eq!(
+        DeductiveRule::restore(&unbound.stored())?.this(),
+        unbound.this()
+    );
+    Ok(())
 }

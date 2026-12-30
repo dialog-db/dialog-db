@@ -256,7 +256,7 @@ pub use apply::{
 };
 pub use check::Checked;
 pub use claimed::{Aside, SetAside, StoredClaim, Taken};
-pub use compile::{Premised, Query, Step, Write, compile};
+pub use compile::{Defined, Premised, Query, Step, Write, compile};
 pub use declare::{Concept, Declaration, DeclarationSource, DeclaredClaim, Key, Line};
 pub use diagnostic::{Diagnostic, LeftOut, REFIRES, Severity, UNORDERED};
 pub use form::{Form, Part, read};

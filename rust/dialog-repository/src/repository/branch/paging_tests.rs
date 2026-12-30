@@ -646,8 +646,8 @@ async fn it_pins_the_rows_a_window_reads_over_a_field() -> Result<()> {
     pin(
         Shape::Field,
         &[
-            ("test.paging.l1", 512, 150, 565, 2_517),
-            ("test.paging.l1", 10_000, 150, 10_053, 40_469),
+            ("test.paging.l1", 512, 150, 565, 2_515),
+            ("test.paging.l1", 10_000, 150, 10_053, 40_467),
         ],
     )
     .await
@@ -664,8 +664,8 @@ async fn it_pins_the_rows_a_window_reads_over_a_field_listed_body_first() -> Res
     pin(
         Shape::Field,
         &[
-            ("test.paging.l7", 512, 150, 565, 2_517),
-            (MODEL, 10_000, 150, 10_053, 40_469),
+            ("test.paging.l7", 512, 150, 565, 2_515),
+            (MODEL, 10_000, 150, 10_053, 40_467),
         ],
     )
     .await
@@ -700,7 +700,7 @@ async fn it_pins_the_rows_a_window_reads_over_a_derived_list() -> Result<()> {
 async fn it_pins_the_rows_a_window_reads_over_a_keyed_collection() -> Result<()> {
     pin(
         Shape::Keyed,
-        &[(MODEL, 512, 200, 206, 919), (MODEL, 10_000, 200, 206, 919)],
+        &[(MODEL, 512, 200, 206, 918), (MODEL, 10_000, 200, 206, 918)],
     )
     .await
 }
@@ -750,7 +750,7 @@ async fn it_reads_a_window_s_worth_of_a_keyed_collection_under_constant_bounds()
 async fn it_pins_the_rows_a_window_reads_over_an_induced_collection() -> Result<()> {
     pin(
         Shape::Induced,
-        &[(MODEL, 512, 200, 206, 919), (MODEL, 10_000, 200, 206, 919)],
+        &[(MODEL, 512, 200, 206, 918), (MODEL, 10_000, 200, 206, 918)],
     )
     .await
 }
@@ -902,7 +902,7 @@ async fn it_reads_a_window_s_worth_of_a_collection_as_a_window_held_as_facts_mov
         assert_eq!(small, large, "{shape:?}: rows read at 512 and at 10,000");
         assert_eq!(
             small,
-            vec![206, 919, 1_164, 1_164, 1_164],
+            vec![206, 918, 1_114, 1_114, 1_114],
             "{shape:?}: rows read"
         );
     }
@@ -962,7 +962,7 @@ async fn it_reads_each_window_by_its_own_bounds() -> Result<()> {
     let expected: Vec<u64> = (100..100 + WIDTH).chain(9_000..9_000 + WIDTH).collect();
     let (answered, read) = two_windows(Shape::Keyed, Held::FactEachWindowOfList).await?;
     assert_eq!(answered, expected);
-    assert_eq!(read, 416, "two windows of {WIDTH} over 10,000 entries");
+    assert_eq!(read, 412, "two windows of {WIDTH} over 10,000 entries");
     Ok(())
 }
 
@@ -995,7 +995,7 @@ async fn it_reads_a_window_s_worth_of_entries_read_by_an_attribute_premise() -> 
     let small = walk(Shape::Entries, 512).await?;
     let large = walk(Shape::Entries, 10_000).await?;
     assert_eq!(small, large, "rows read at 512 and at 10,000");
-    assert_eq!(small, vec![206, 919, 1_164, 1_164, 1_164], "rows read");
+    assert_eq!(small, vec![206, 918, 1_114, 1_114, 1_114], "rows read");
     Ok(())
 }
 
@@ -1004,13 +1004,13 @@ async fn it_reads_a_window_s_worth_of_entries_read_by_an_attribute_premise() -> 
 /// window answers its own rows and the two read two windows' worth. A scan
 /// ranged by the first row's bounds for every row would answer the first
 /// window's rows twice and lose the second's. They read what the concept
-/// premise reads (see the tests above): 416 rows with the list named, 412
-/// with nothing named.
+/// premise reads (see the tests above): 412 rows, with the list
+/// named and with nothing named.
 #[dialog_common::test]
 async fn it_reads_each_window_of_entries_by_its_own_bounds() -> Result<()> {
     let expected: Vec<u64> = (100..100 + WIDTH).chain(9_000..9_000 + WIDTH).collect();
     for (held, rows) in [
-        (Held::FactEachWindowOfList, 416),
+        (Held::FactEachWindowOfList, 412),
         (Held::FactEachWindow, 412),
     ] {
         let (answered, read) = two_windows(Shape::Entries, held).await?;
@@ -1130,7 +1130,7 @@ async fn it_moves_a_window_alike_whatever_order_its_rule_lists_its_premises_in()
         let written = walk_in(shape, 10_000, Order::Written).await?;
         assert_eq!(
             written,
-            vec![206, 919, 1_164, 1_164, 1_164],
+            vec![206, 918, 1_114, 1_114, 1_114],
             "{shape:?}: rows read as written"
         );
         for order in RESPELLED {

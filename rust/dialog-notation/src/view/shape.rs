@@ -38,12 +38,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use dialog_corpus::Value;
+use dialog_query::DeductiveRule;
 use thiserror::Error;
 
 use super::lower::{Hole, Level, Line};
 use super::mount::{Chain, Edit, Holes, Path, RowKey};
 use super::plan::{Condition, Layer, Layered, Why};
 use crate::Error;
+use crate::compile::Defined;
 use crate::phase::primitive::Fact;
 use crate::primitive::{DISTINCT, FOLDS, IN, LIST, OPTIONAL, QUASIQUOTE, QUOTE};
 use crate::syntax::{Parameters, Syntax};
@@ -143,9 +145,9 @@ pub struct Shaped {
     /// laid on the overlay while its levels are kept, as a standing
     /// select lays its own: a peer that takes the stored fold rule away
     /// never makes a view count `0` or gather nothing.
-    pub laid: Vec<dialog_query::DeductiveRule>,
+    pub laid: Vec<DeductiveRule>,
     /// The rules it is stored as, the author's last ([`super::stored`]).
-    pub stored: Vec<dialog_query::DeductiveRule>,
+    pub stored: Vec<Defined<DeductiveRule>>,
     /// What [`stored`](Self::stored) was made of: its value and premises as
     /// written, a read of another shape a read, and the fact it concludes.
     pub(crate) stored_of: Option<Arc<(Syntax, Vec<Syntax>, Fact)>>,
@@ -154,7 +156,7 @@ pub struct Shaped {
     pub source: Option<Value>,
     /// The rule of the shape this one supersedes, taken back where this one
     /// is stored: one program keeps one shape of a relation.
-    pub replaced: Option<Box<dialog_query::DeductiveRule>>,
+    pub replaced: Option<Box<DeductiveRule>>,
     /// The relations of other shapes its premises read, whether as calls or
     /// not.
     pub(crate) reads: BTreeSet<String>,
@@ -165,8 +167,8 @@ pub struct Shaped {
 
 impl Shaped {
     /// The rule its author wrote, of the rules it is stored as.
-    pub fn rule(&self) -> Option<&dialog_query::DeductiveRule> {
-        self.stored.last()
+    pub fn rule(&self) -> Option<&DeductiveRule> {
+        self.stored.last().map(|stored| &stored.rule)
     }
 }
 

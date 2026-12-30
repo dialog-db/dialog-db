@@ -460,8 +460,8 @@ async fn it_moves_every_body_of_a_rule_from_beside_one_that_stays_on_a_filesyste
 
 /// A rule reading `ping` and `pong` of one thing in one layer, whichever
 /// it is: the two slots are bound to `?layer`, which nothing else reads.
-fn pinged_in_one_layer() -> Result<DeductiveRule> {
-    let rule: DeductiveRuleDescriptor = serde_json::from_value(serde_json::json!({
+fn pinged_in_one_layer() -> Result<DeductiveRuleDescriptor> {
+    Ok(serde_json::from_value(serde_json::json!({
         "deduce": { "with": {
             "seen": { "the": "log/seen", "as": "entity:" },
             "heard": { "the": "log/heard", "as": "entity:" }
@@ -479,8 +479,7 @@ fn pinged_in_one_layer() -> Result<DeductiveRule> {
                 "b": { "?": { "name": "layer" } }
             }
         }]
-    }))?;
-    Ok(rule.compile()?)
+    }))?)
 }
 
 /// The claim that `of` has `the` as `is`, written into the primary
@@ -551,12 +550,12 @@ async fn one_layer_scenario<S: PeerSpace>(
         .perform(session)
         .await?;
 
-    let rule = pinged_in_one_layer()?;
-    let running = DeductiveRule::new(
+    let rule = pinged_in_one_layer()?.compile()?;
+    let running = DeductiveRule::unstored(
         rule.conclusion().clone(),
         rule.analysis().premises().cloned().collect(),
     )?;
-    let stored = DeductiveRule::decode(&rule.encode()).map_err(anyhow::Error::msg)?;
+    let stored = DeductiveRule::restore(&rule.stored()).map_err(anyhow::Error::msg)?;
     let mut expected = vec![together, primary];
     expected.sort();
     assert_eq!(
@@ -587,7 +586,8 @@ enum Stamp {
 /// A rule concluding what `this` pings and marks, given (or, when
 /// `negated`, unless) `this` holds a stamp read as `stamp` says. A slot
 /// named like the stamp is one the premise leaves unbound, whatever it
-/// binds the stamp to, and no definition says that. A slot bound to the stamp's variable reads it in the layer its value
+/// binds the stamp to, as `main` runs it: the stamp is read in any layer.
+/// A slot bound to the stamp's variable reads it in the layer its value
 /// names.
 fn pinged_by_stamp(negated: bool, stamp: Stamp) -> Result<DeductiveRule> {
     let var = |name: &str| serde_json::json!({ "?": { "name": name } });
@@ -656,19 +656,23 @@ async fn seen<S: PeerSpace>(
     Ok(things)
 }
 
-/// [`pinged_by_stamp`], its slot bound, is stored in a body that decodes to it,
+/// [`pinged_by_stamp`], each way, is stored in a body that decodes to it,
 /// and the commit installing it lands: the branch holds its body under its
 /// identity. Of three things that ping and mark the session layer, one
 /// holds no stamp, one a stamp naming the session layer held there, and
-/// one the same stamp held in the primary. Read in a slot bound to
+/// one the same stamp held in the primary. Read in the slot named like
+/// it, with a blank or the mark's value, the stamp is read in any layer:
+/// given, the two stamped things are concluded; under `unless`, only the
+/// unstamped one, the negation binding nothing. Read in a slot bound to
 /// the mark's value, the stamp must be held in the layer it names: given,
 /// only the thing holding it there; under `unless`, the other two.
 async fn stamp_scenario<S: PeerSpace>(
     session: &Peer<S, Session>,
     peer: &Peer<S>,
     negated: bool,
+    stamp: Stamp,
 ) -> Result<()> {
-    let rule = pinged_by_stamp(negated, Stamp::Joined)?;
+    let rule = pinged_by_stamp(negated, stamp)?;
     let repo = test_repo(session, peer).await;
     let branch = repo.branch("main").open().perform(session).await?;
     branch
@@ -707,15 +711,17 @@ async fn stamp_scenario<S: PeerSpace>(
         .publish()
         .perform(session)
         .await?;
-    let mut expected = match negated {
-        false => vec![stamped],
-        true => vec![unstamped, elsewhere],
+    let mut expected = match (negated, stamp) {
+        (false, Stamp::Blank | Stamp::Marked) => vec![stamped, elsewhere],
+        (true, Stamp::Blank | Stamp::Marked) => vec![unstamped],
+        (false, Stamp::Joined) => vec![stamped],
+        (true, Stamp::Joined) => vec![unstamped, elsewhere],
     };
     expected.sort();
     assert_eq!(
         seen(&stack, session, &rule).await?,
         expected,
-        "unless {negated}"
+        "unless {negated}, {stamp:?}"
     );
     Ok(())
 }
@@ -816,14 +822,15 @@ fn pinged_twice_beside_an_optional_pong(layered: bool) -> Result<DeductiveRule> 
     Ok(rule.compile()?)
 }
 
-/// [`pinged_twice_beside_an_optional_pong`], in no slot, is stored in a
+/// [`pinged_twice_beside_an_optional_pong`], each way, is stored in a
 /// body that decodes to it, the commit installing it lands, and it
 /// concludes what a thing pings, with a `pong` or without.
 async fn twice_optional_scenario<S: PeerSpace>(
     session: &Peer<S, Session>,
     peer: &Peer<S>,
+    layered: bool,
 ) -> Result<()> {
-    let rule = pinged_twice_beside_an_optional_pong(false)?;
+    let rule = pinged_twice_beside_an_optional_pong(layered)?;
     let repo = test_repo(session, peer).await;
     let branch = repo.branch("main").open().perform(session).await?;
     branch
@@ -857,15 +864,22 @@ async fn twice_optional_scenario<S: PeerSpace>(
         .await?;
     let mut expected = vec![alone, answered];
     expected.sort();
-    assert_eq!(seen(&stack, session, &rule).await?, expected);
+    assert_eq!(
+        seen(&stack, session, &rule).await?,
+        expected,
+        "layered {layered}"
+    );
     Ok(())
 }
 
 #[dialog_common::test]
 async fn it_installs_and_fires_a_premise_written_twice_beside_an_optional_field_on_a_volatile_branch()
 -> Result<()> {
-    let (session, peer) = test_session_with_peer().await;
-    twice_optional_scenario(&session, &peer).await
+    for layered in [false, true] {
+        let (session, peer) = test_session_with_peer().await;
+        twice_optional_scenario(&session, &peer, layered).await?;
+    }
+    Ok(())
 }
 
 /// Native only, as below; the web run of
@@ -875,14 +889,18 @@ async fn it_installs_and_fires_a_premise_written_twice_beside_an_optional_field_
 #[dialog_common::test]
 async fn it_installs_and_fires_a_premise_written_twice_beside_an_optional_field_on_a_filesystem_branch()
 -> Result<()> {
-    let root = tempfile::tempdir()?;
-    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
-    twice_optional_scenario(&session, &peer).await
+    for layered in [false, true] {
+        let root = tempfile::tempdir()?;
+        let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+        twice_optional_scenario(&session, &peer, layered).await?;
+    }
+    Ok(())
 }
 
 /// A rule concluding what `this` pings, given it holds a stamp read in
-/// the slot `this` (`in: ?this`): the premise binds `this` to the thing, not
-/// to a layer, so the slot is one it leaves unbound.
+/// the slot `this` (`in: ?this`), as `main` reads it: the premise binds
+/// `this` to the thing, not to a layer, so the slot is one it leaves
+/// unbound, and the stamp is read in any layer.
 fn pinged_stamped_in_this() -> Result<DeductiveRule> {
     let var = |name: &str| serde_json::json!({ "?": { "name": name } });
     let rule: DeductiveRuleDescriptor = serde_json::from_value(serde_json::json!({
@@ -903,28 +921,80 @@ fn pinged_stamped_in_this() -> Result<DeductiveRule> {
     Ok(rule.compile()?)
 }
 
-/// A field read in a slot that binds no layer, because it is named like a
-/// field or `this`, has no definition: `_` reads what rules conclude too, and
-/// such a slot reads what is stored in each layer. It is refused where the
-/// rule is written, and never read as a layer the value names.
+/// [`pinged_stamped_in_this`] installs, and concludes a thing stamped in
+/// the primary and one stamped in the session layer, and not one holding
+/// no stamp.
+async fn stamped_in_this_scenario<S: PeerSpace>(
+    session: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    let rule = pinged_stamped_in_this()?;
+    let repo = test_repo(session, peer).await;
+    let branch = repo.branch("main").open().perform(session).await?;
+    branch
+        .transaction()
+        .assert(&rule)
+        .commit()
+        .publish()
+        .perform(session)
+        .await?;
+    assert_eq!(
+        sources(&repo, session, &rule.this()).await?,
+        vec![rule.stored()],
+        "installed"
+    );
+    let stack = branch.stack().perform(session).await?;
+    let own = crate::session_layer();
+    let signal = Entity::new()?;
+    let (unstamped, primary, layered) = (Entity::new()?, Entity::new()?, Entity::new()?);
+    let mut transaction = stack.transaction();
+    for thing in [&unstamped, &primary, &layered] {
+        transaction = transaction.assert(ping("cmd/ping", thing, &signal));
+    }
+    transaction
+        .assert(ping("cmd/stamp", &primary, &signal))
+        .assert(ping("cmd/stamp", &layered, &signal).at(own.clone()))
+        .commit()
+        .publish()
+        .perform(session)
+        .await?;
+    let mut expected = vec![primary, layered];
+    expected.sort();
+    assert_eq!(seen(&stack, session, &rule).await?, expected);
+    Ok(())
+}
+
 #[dialog_common::test]
-fn it_refuses_a_field_read_in_a_slot_that_binds_no_layer() -> Result<()> {
-    let refused = [
-        pinged_by_stamp(false, Stamp::Blank),
-        pinged_by_stamp(false, Stamp::Marked),
-        pinged_by_stamp(true, Stamp::Blank),
-        pinged_by_stamp(true, Stamp::Marked),
-        pinged_twice_beside_an_optional_pong(true),
-        pinged_stamped_in_this(),
-    ];
-    for (at, rule) in refused.into_iter().enumerate() {
-        let error = rule
+async fn it_reads_a_field_in_the_slot_this_in_any_layer_on_a_volatile_branch() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    stamped_in_this_scenario(&session, &peer).await
+}
+
+/// Native only, as below; the web run of
+/// `it_reads_a_field_in_the_slot_this_in_any_layer_on_a_volatile_branch`
+/// pins the same scenario there.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_reads_a_field_in_the_slot_this_in_any_layer_on_a_filesystem_branch() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+    stamped_in_this_scenario(&session, &peer).await
+}
+
+/// An `unless` binds nothing, so it has no variable for the layer of a slot
+/// that binds none, and no definition says that it asks each layer for what is
+/// stored there. It is refused where the rule is written, and never read as a
+/// layer the value names.
+#[dialog_common::test]
+fn it_refuses_an_unless_of_a_field_read_in_a_slot_that_binds_no_layer() -> Result<()> {
+    for stamp in [Stamp::Blank, Stamp::Marked] {
+        let error = pinged_by_stamp(true, stamp)
             .err()
             .and_then(|error| error.downcast::<TypeError>().ok());
         assert!(
             matches!(&error, Some(TypeError::NoDefinition { why, .. })
                 if why.to_string().contains("binds no variable to the layer")),
-            "{at}: {error:?}"
+            "{stamp:?}: {error:?}"
         );
     }
     Ok(())
@@ -1144,8 +1214,9 @@ async fn concluded<S: PeerSpace>(
 /// refused (`BodyError::IllTyped`), and nothing derives from it.
 ///
 /// Two fields in different layers are two cells, and the rule answers each
-/// from its own. One of them in a channel makes the rule no rule: laid over
-/// the query by its caller it is refused, `EvaluationError::RefusedRule`
+/// from its own. One of them in a channel makes the rule no rule: it has no
+/// definition to be stored by, and laid over the query by its caller it is
+/// refused, `EvaluationError::RefusedRule`
 /// (`channel-conclusion`), before the read is asked.
 async fn twice_headed_scenario<S: PeerSpace>(
     session: &Peer<S, Session>,
@@ -1198,8 +1269,18 @@ async fn twice_headed_scenario<S: PeerSpace>(
                 );
                 continue;
             }
-            let rule = descriptor.compile()?;
-            let stored = DeductiveRule::decode(&rule.encode()).map_err(anyhow::Error::msg)?;
+            let compiled = descriptor.clone().compile();
+            if layers.contains(&Some("channel:")) {
+                assert!(
+                    matches!(&compiled, Err(TypeError::NoDefinition { .. })),
+                    "{layers:?} {names:?}: {compiled:?}"
+                );
+            } else {
+                compiled?;
+            }
+            let rule = descriptor.compile_unstored()?;
+            let stored = DeductiveRule::read_unstored(&rule.encode())
+                .ok_or_else(|| anyhow::anyhow!("a body this release reads"))?;
             for (read, rule) in [("written", &rule), ("stored", &stored)] {
                 let answered = concluded(&stack, session, rule).await;
                 if layers.contains(&Some("channel:")) {
@@ -1263,26 +1344,36 @@ async fn it_installs_and_fires_a_rule_dropping_an_optional_field_from_a_shared_s
 }
 
 #[dialog_common::test]
-async fn it_installs_and_fires_a_rule_reading_a_field_in_the_layer_it_binds_on_a_volatile_branch()
+async fn it_installs_and_fires_a_rule_reading_a_field_in_the_slot_named_like_it_on_a_volatile_branch()
 -> Result<()> {
     for negated in [false, true] {
-        let (session, peer) = test_session_with_peer().await;
-        stamp_scenario(&session, &peer, negated).await?;
+        for stamp in [Stamp::Blank, Stamp::Marked, Stamp::Joined] {
+            if negated && !matches!(stamp, Stamp::Joined) {
+                continue;
+            }
+            let (session, peer) = test_session_with_peer().await;
+            stamp_scenario(&session, &peer, negated, stamp).await?;
+        }
     }
     Ok(())
 }
 
 /// Native only, as below; the web run of
-/// `it_installs_and_fires_a_rule_reading_a_field_in_the_layer_it_binds_on_a_volatile_branch`
+/// `it_installs_and_fires_a_rule_reading_a_field_in_the_slot_named_like_it_on_a_volatile_branch`
 /// pins the same scenario there.
 #[cfg(not(target_arch = "wasm32"))]
 #[dialog_common::test]
-async fn it_installs_and_fires_a_rule_reading_a_field_in_the_layer_it_binds_on_a_filesystem_branch()
+async fn it_installs_and_fires_a_rule_reading_a_field_in_the_slot_named_like_it_on_a_filesystem_branch()
 -> Result<()> {
     for negated in [false, true] {
-        let root = tempfile::tempdir()?;
-        let (session, peer) = filesystem_session_with_peer(root.path()).await?;
-        stamp_scenario(&session, &peer, negated).await?;
+        for stamp in [Stamp::Blank, Stamp::Marked, Stamp::Joined] {
+            if negated && !matches!(stamp, Stamp::Joined) {
+                continue;
+            }
+            let root = tempfile::tempdir()?;
+            let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+            stamp_scenario(&session, &peer, negated, stamp).await?;
+        }
     }
     Ok(())
 }

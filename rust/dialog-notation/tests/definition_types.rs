@@ -780,7 +780,7 @@ async fn answers_a_peers_reader_once_its_member_is_defined<E: Writer>(
         let mut changes = Changes::new();
         for step in checked.steps() {
             if let Step::Deduce(rule) = step {
-                (**rule).clone().assert(&mut changes);
+                rule.rule.clone().assert(&mut changes);
             }
         }
         (identities(&checked), changes)
@@ -890,7 +890,7 @@ async fn reads_beside_a_typed_rule_of_a_peer<E: Writer>(mut notebook: Notebook<E
     let mut changes = Changes::new();
     for step in checked.steps() {
         if let Step::Deduce(rule) = step {
-            (**rule).clone().assert(&mut changes);
+            rule.rule.clone().assert(&mut changes);
         }
     }
     dialog_repository::helpers::arrive(&notebook.branch, &notebook.operator, changes).await?;

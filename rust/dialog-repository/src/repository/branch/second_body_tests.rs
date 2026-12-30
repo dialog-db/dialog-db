@@ -98,16 +98,17 @@ enum Place {
 /// read in the order of their bytes, so these begin apart.
 fn another(other: Other, n: u8) -> Result<Value> {
     Ok(match other {
-        // Bytes are read before a definition, and a tuple after one.
+        // Both are read before a definition.
         Other::Garbage if n % 2 == 0 => Value::Bytes([&[n][..], b"no rule"].concat()),
         Other::Garbage => Composite::tuple(["no rule".to_string().into()])?.into(),
         Other::Rule => {
             let domain = char::from(b'a' + n % 26);
-            deducing(
-                &format!("{domain}{n}/name"),
-                &format!("{domain}{n}.of/name"),
-            )?
-            .stored()
+            let (to, from) = (format!("{domain}{n}/name"), format!("{domain}{n}.of/name"));
+            // One that deduces is read before one that induces.
+            match n % 2 {
+                0 => deducing(&to, &from)?.stored(),
+                _ => inducing(&to, &from)?.stored(),
+            }
         }
         Other::Newer if n % 2 == 0 => {
             Value::Bytes(serde_ipld_dagcbor::to_vec(&BTreeMap::from([(
@@ -179,7 +180,7 @@ async fn placed<S: PeerSpace>(
             return Ok(body);
         }
     }
-    anyhow::bail!("no body of 32 is read {place:?} the rule's own")
+    anyhow::bail!("no body of 32 is read {place:?} the rule's own: {other:?}")
 }
 
 /// The names a query's rows hold, sorted.
@@ -251,10 +252,10 @@ async fn person<S: PeerSpace>(
     Ok(())
 }
 
-/// Every kind of body, at each place.
-const CASES: [(Other, Place); 6] = [
+/// Every kind of body, at each place it can be. A rule's own body is a list,
+/// which bytes and tuples come before.
+const CASES: [(Other, Place); 5] = [
     (Other::Garbage, Place::Before),
-    (Other::Garbage, Place::After),
     (Other::Rule, Place::Before),
     (Other::Rule, Place::After),
     (Other::Newer, Place::Before),

@@ -513,6 +513,25 @@ async fn bound_spelling_scenario<S: PeerSpace>(
     Ok(())
 }
 
+#[dialog_common::test]
+async fn it_refuses_a_bound_written_whole_or_as_a_float_and_keeps_a_stored_one_on_a_volatile_branch()
+-> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    bound_spelling_scenario(&session, &peer).await
+}
+
+/// Native only, as above; the web run of
+/// `it_refuses_a_bound_written_whole_or_as_a_float_and_keeps_a_stored_one_on_a_volatile_branch`
+/// pins the same scenario there.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_refuses_a_bound_written_whole_or_as_a_float_and_keeps_a_stored_one_on_a_filesystem_branch()
+-> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+    bound_spelling_scenario(&session, &peer).await
+}
+
 /// A rule keeping each value of a thing whose `demo.t/other` is
 /// `other`, a constant in a premise.
 fn keeping_where_other_is(other: serde_json::Value) -> Result<DeductiveRule> {
@@ -536,10 +555,9 @@ fn keeping_where_other_is(other: serde_json::Value) -> Result<DeductiveRule> {
 }
 
 /// A constant in a premise written as a whole number and as its float
-/// (#1006) is one rule with two bodies, so installing both stores two
-/// bodies under one entity. Retracting either withdraws both, with every
-/// index, so the rule derives nothing and `upgrade_rules` finds nothing
-/// to reinstall.
+/// (#1006) is one rule with one body, so installing both stores one.
+/// Retracting either withdraws it, with every index, so the rule derives
+/// nothing and `upgrade_rules` finds nothing to reinstall.
 async fn two_constant_spellings_scenario<S: PeerSpace>(
     session: &Peer<S, Session>,
     peer: &Peer<S>,
@@ -547,7 +565,7 @@ async fn two_constant_spellings_scenario<S: PeerSpace>(
     let whole = keeping_where_other_is(serde_json::json!(5))?;
     let float = keeping_where_other_is(serde_json::json!(5.0))?;
     assert_eq!(whole.this(), float.this(), "one identity");
-    assert_ne!(whole.encode(), float.encode(), "two bodies");
+    assert_eq!(whole.stored(), float.stored(), "one body");
 
     let repo = test_repo(session, peer).await;
     let branch = repo.branch("main").open().perform(session).await?;
@@ -580,8 +598,8 @@ async fn two_constant_spellings_scenario<S: PeerSpace>(
         .await?;
     assert_eq!(
         sources(&repo, session, &whole.this()).await?.len(),
-        2,
-        "two bodies under one entity"
+        1,
+        "one body under one entity"
     );
     assert_eq!(
         kept(&repo, session, &whole).await?,
@@ -601,7 +619,7 @@ async fn two_constant_spellings_scenario<S: PeerSpace>(
     assert_eq!(
         rule_facts(&branch, session, &whole.this()).await?,
         Vec::<Fact>::new(),
-        "both bodies and every index withdrawn"
+        "the body and every index withdrawn"
     );
     assert_eq!(
         kept(&repo, session, &whole).await?,
@@ -614,18 +632,18 @@ async fn two_constant_spellings_scenario<S: PeerSpace>(
 }
 
 #[dialog_common::test]
-async fn it_withdraws_both_bodies_of_a_constant_written_whole_and_as_a_float_on_a_volatile_branch()
+async fn it_withdraws_the_body_of_a_constant_written_whole_and_as_a_float_on_a_volatile_branch()
 -> Result<()> {
     let (session, peer) = test_session_with_peer().await;
     two_constant_spellings_scenario(&session, &peer).await
 }
 
 /// Native only, as above; the web run of
-/// `it_withdraws_both_bodies_of_a_constant_written_whole_and_as_a_float_on_a_volatile_branch`
+/// `it_withdraws_the_body_of_a_constant_written_whole_and_as_a_float_on_a_volatile_branch`
 /// pins the same scenario there.
 #[cfg(not(target_arch = "wasm32"))]
 #[dialog_common::test]
-async fn it_withdraws_both_bodies_of_a_constant_written_whole_and_as_a_float_on_a_filesystem_branch()
+async fn it_withdraws_the_body_of_a_constant_written_whole_and_as_a_float_on_a_filesystem_branch()
 -> Result<()> {
     let root = tempfile::tempdir()?;
     let (session, peer) = filesystem_session_with_peer(root.path()).await?;
@@ -1688,11 +1706,9 @@ fn below_zero(attribute: Option<&str>, kind: Option<&str>) -> Result<DeductiveRu
 /// premise reads:
 ///
 /// - a variable typed `int` keeps -3;
-/// - a variable typed `uint` keeps -3 as well: the type a variable is
-///   given where an attribute premise binds it holds back no value the
-///   attribute holds (the release before named types read such a premise
-///   so too: its typed premises derive every value), so the comparison
-///   alone filters, and -3 is below zero;
+/// - a variable typed `uint` keeps nothing: a definition says the type at the
+///   read, `(natural ?0)`, which means there what it means anywhere, and no
+///   natural is below zero;
 /// - an attribute declared `natural:` reads naturals alone, and keeps
 ///   nothing.
 #[dialog_common::test]
@@ -1714,8 +1730,8 @@ async fn it_compiles_a_typed_variable_compared_below_zero() -> Result<()> {
     let uint = below_zero(None, Some("uint"))?;
     assert_eq!(
         derived_from(&session, &peer, &uint, &values).await?,
-        vec![Value::SignedInt(-3)],
-        "the variable's type holds back no value the attribute holds"
+        Vec::<Value>::new(),
+        "a read of naturals reads no -3"
     );
     let natural = below_zero(Some("natural:"), None)?;
     assert_eq!(

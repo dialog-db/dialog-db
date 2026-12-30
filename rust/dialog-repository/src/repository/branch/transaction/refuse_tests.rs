@@ -230,7 +230,7 @@ async fn it_refuses_a_rule_body_whose_spelling_does_not_plan() -> Result<()> {
             Err(CommitError::InvalidRule {
                 reason: RuleError::IllTyped { reason },
                 ..
-            }) if reason.contains("math/sum")
+            }) if reason.contains(r#"Required binding "of" can not be blank"#)
         ),
         "{refused:?}"
     );
@@ -400,11 +400,11 @@ fn unreadable() -> Result<[(&'static str, DeductiveRule); 3]> {
     let label = json!({ "the": "doc/label", "as": "text:" });
     Ok([
         (
-            "ill-typed",
+            "stored",
             reading(json!({ "n": { "the": "doc/n", "as": "natural:", "pick": "max" } }))?,
         ),
         (
-            "undecodable",
+            "stored",
             reading(json!({ "state": {
                 "the": "doc/state",
                 "as": [{ "text:": "final" }, { "text:": "draft" }],
@@ -416,8 +416,9 @@ fn unreadable() -> Result<[(&'static str, DeductiveRule); 3]> {
 }
 
 /// A rule the engine builds to read by, whose body no release reads back,
-/// is stored by nobody: a commit asserting one is refused as ill-typed or
-/// undecodable, and nothing of it is written. One a peer stored is set
+/// is stored by nobody: a commit asserting one is refused as ill-typed, and
+/// nothing of it is written. One that ranks what it reads is a definition
+/// like any other. One a peer stored is set
 /// aside and reported, and the branch reads and commits as before.
 #[dialog_common::test]
 async fn it_stores_no_rule_whose_body_does_not_read_back() -> Result<()> {
@@ -431,6 +432,12 @@ async fn it_stores_no_rule_whose_body_does_not_read_back() -> Result<()> {
             .publish()
             .perform(&operator)
             .await;
+        if kind == "stored" {
+            refused?;
+            assert!(set_aside(&branch, &operator).await?.is_empty());
+            assert_eq!(DeductiveRule::restore(&rule.stored())?.this(), rule.this());
+            continue;
+        }
         let Err(CommitError::InvalidRule {
             rule: named,
             reason,
@@ -439,13 +446,7 @@ async fn it_stores_no_rule_whose_body_does_not_read_back() -> Result<()> {
             panic!("{refused:?}");
         };
         assert_eq!(*named, rule.this());
-        assert!(
-            match kind {
-                "ill-typed" => matches!(reason, RuleError::IllTyped { .. }),
-                _ => matches!(reason, RuleError::Undecodable { .. }),
-            },
-            "{reason:?}"
-        );
+        assert!(matches!(reason, RuleError::IllTyped { .. }), "{reason:?}");
         assert_eq!(written(&branch, &operator).await?, (0, false));
 
         let mut peer = Changes::new();
