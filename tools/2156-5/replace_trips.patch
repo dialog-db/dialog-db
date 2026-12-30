@@ -1,0 +1,34 @@
+diff --git a/rust/dialog-remote-fs/Cargo.toml b/rust/dialog-remote-fs/Cargo.toml
+index 377ee6b59d..dba51e1566 100644
+--- a/rust/dialog-remote-fs/Cargo.toml
++++ b/rust/dialog-remote-fs/Cargo.toml
+@@ -40,6 +40,8 @@ getrandom = { workspace = true, features = ["js"] }
+ tokio = { workspace = true, features = ["sync"] }
+ 
+ [dev-dependencies]
++dialog-query = { workspace = true }
++tempfile = { workspace = true }
+ # The integration tests use the `helpers` test facilities on every target,
+ # including the web archive, which builds with no features.
+ dialog-remote-fs = { path = ".", features = ["helpers"] }
+diff --git a/rust/dialog-repository/src/repository/branch.rs b/rust/dialog-repository/src/repository/branch.rs
+index cc9ef6e66f..fdd1f3ee8a 100644
+--- a/rust/dialog-repository/src/repository/branch.rs
++++ b/rust/dialog-repository/src/repository/branch.rs
+@@ -1183,6 +1183,16 @@ impl Branch {
+         self.spill_cache.clone()
+     }
+ 
++    /// Say that the rules last ran at `at`, as a device of 0.5.0 left it.
++    pub async fn zz_mark<Env>(&self, at: Revision, env: &Env) -> Result<(), crate::CommitError>
++    where
++        Env: Provider<dialog_effects::memory::Resolve> + Provider<dialog_effects::memory::Publish>,
++    {
++        self.induction.resolve().perform(env).await?;
++        self.induction.publish(at).perform(env).await?;
++        Ok(())
++    }
++
+     /// A shared handle to this branch's deductive-rule cache.
+     pub(crate) fn induction_cell(&self) -> &Cell<Revision> {
+         &self.induction

@@ -43,3 +43,21 @@ moved before and after a save is tried, and `zz_two_first_saves` (R17), two
 handles that make the first save of one branch at once.
 
 All of it ran again at 5b58d8da (batch 11 joined), with the same patch.
+
+## A library replaced on another device, in round trips
+
+`replace_trips.rs` counts what a device of 0.5.0 waits up to its first and
+second save, on a checkout with the migration and on one without. Its top says
+how to run it; `replace_trips.patch` gives it `Branch::zz_mark`. The spaces are
+the player's:
+
+    write a app.in/r0 id:one zero
+    write a app.in/r1 id:one one
+    write a plain/note id:one first
+    library a <rules>
+    write a app.out/r1 id:one Edited
+    push a
+
+each in a directory named by the number of rules, with `shared` a link to `.`.
+`replace_trips_sum.py <dir>` counts runs kept there as `m-new-1.txt` and
+`m-old-1.txt`.
