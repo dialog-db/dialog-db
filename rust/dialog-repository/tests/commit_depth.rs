@@ -12,9 +12,16 @@
 //! here, with `overflow evaluating the requirement` (E0275), before it fails
 //! in the crates that use this one. The cure is a future whose type is erased
 //! where the chain the error lists is longest, not a higher limit here.
-//! Raising the limit gives away the room that is left. On the web nothing
-//! asks for `Send`, so there the file builds whatever the depth, and only the
-//! commit is checked.
+//! Raising the limit gives away the room that is left.
+//!
+//! The commit must stay the only thing this crate builds. The compiler keeps
+//! what it has proved, so a crate that also opens a space, which commits to
+//! the registry, may prove a rule's read there by a shorter way, and the
+//! commit's own way to it is then never walked. So the test makes no peer and
+//! runs no commit: it only has one compiled.
+//!
+//! On the web nothing asks for `Send`, so there the file builds whatever the
+//! depth, and the test says nothing.
 
 #![recursion_limit = "112"]
 
