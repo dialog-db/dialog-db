@@ -2111,9 +2111,9 @@ where
         }
     }
 
-    /// Whether the cell of `cell`, a fact asserted under cardinality one
-    /// through `lens`, holds already what the batch writes there, and whether
-    /// that is the answer for the writes after it too: where those are of
+    /// Whether what the cell of `cell`, a fact asserted under cardinality one
+    /// through `lens`, holds of the batch's writes there stands as it is, and
+    /// whether that is the answer for the writes after it too: where those are of
     /// several kinds of value they are weighed together
     /// ([`Written::several`]). A batch names a cell's writes one after the
     /// other.
@@ -2144,8 +2144,8 @@ where
         let writes = once(next).chain(after.map(Written::from));
         let claims = claims.iter().copied();
         match Written::several(writes.clone()) {
-            true => (Cardinality::stands(claims, writes).is_some(), true),
-            false => (Cardinality::stands(claims, [next]).is_some(), false),
+            true => (Cardinality::stands(claims, writes), true),
+            false => (Cardinality::stands(claims, [next]), false),
         }
     }
 
@@ -2365,8 +2365,8 @@ where
         manifest,
         versioned: version.is_some(),
     };
-    // The last fact asserted under cardinality many, and whether the cell the
-    // last write under one is of held already all the batch writes there,
+    // The last fact asserted under cardinality many, and whether what the cell
+    // of the last write under one holds of the batch's writes stands as it is,
     // where those are of several kinds of value.
     let mut landed: Option<Fact> = None;
     let mut judged: Option<(crate::Relation, crate::Entity, bool)> = None;
@@ -2440,9 +2440,8 @@ where
                     .await?;
                 landed = Some(fact);
             }
-            Instruction::Assert(mut fact, Cardinality::One)
-            | Instruction::AssertThrough(mut fact, _) => {
-                let mut entity_key = EntityKey::from_fact(&fact, manifest);
+            Instruction::Assert(fact, Cardinality::One) | Instruction::AssertThrough(fact, _) => {
+                let entity_key = EntityKey::from_fact(&fact, manifest);
 
                 // Scan the cell's claims against the in-flight write target,
                 // so writes from earlier instructions in this batch are
@@ -2541,9 +2540,9 @@ where
                 // Any other write succeeds the claim a read returns over these
                 // priors, the written value's own claim among them when the
                 // cell holds it.
-                // Whether it is held is asked of all the batch writes into the
-                // cell at once, before the first of them lands, where those
-                // are of several kinds of value.
+                // Whether one held stands as it is is asked of all the batch
+                // writes into the cell at once, before the first of them
+                // lands, where those are of several kinds of value.
                 let claims: Vec<Contender<'_>> = priors
                     .iter()
                     .map(|(_, _, value, standing)| (value, Some(standing)))
@@ -2558,7 +2557,7 @@ where
                                 && landed.of == fact.of
                                 && landed.is.stratum() != fact.is.stratum()
                         });
-                        let stands = stands && !beside;
+                        let stands = stands || beside;
                         if all {
                             judged = Some((fact.the.clone(), fact.of.clone(), stands));
                         }
@@ -2569,19 +2568,13 @@ where
                 let elected = match Cardinality::settle_beside(claims, &fact.is, lens, stands) {
                     Settled::Succeeds(elected) => elected,
                     // At the written key it takes the commit's version. At
-                    // another it is succeeded, as any claim is, but for one
-                    // read through a type, which is asserted as it is stored.
-                    // One at the commit's version already stands as high as
-                    // the batch can raise it.
+                    // another it is succeeded, as any claim is. One at the
+                    // commit's version already stands as high as the batch can
+                    // raise it.
                     Settled::Renews(index) => {
-                        let (key, versions, is, _) = &priors[index];
+                        let (key, versions, ..) = &priors[index];
                         if version.is_some_and(|version| versions.contains(&version)) {
                             continue;
-                        }
-                        if lens.is_some() {
-                            fact.is = is.clone();
-                            entity_key = EntityKey::from_fact(&fact, manifest);
-                            held_versions.clone_from(versions);
                         }
                         (key.as_ref() != entity_key.as_ref()).then_some(index)
                     }

@@ -7908,17 +7908,15 @@ What this changes for you:
   text field saved unchanged takes over what a read of `any` answers from a
   number written since, and a number field saved unchanged does not.
 - The values one commit writes into one cell are one question. A form with a
-  text and an entity over one relation changes nothing where the cell holds
-  both and a read of `any` answers what it would had both just been written.
-  Otherwise all of them are stored again, one through a number type as it is
-  stored already. Saving the same form once more then changes nothing. The
-  same holds of what the rules of one round write into a cell of the primary.
-- Where one device saves a value again while another edits it, both values are
-  stored once they have synced, and a read of `any` may answer the one saved
-  again. The save wrote nothing before, so the edit was answered.
+  text and an entity over one relation leaves what the cell holds of them
+  alone where a read of `any` answers one of them already, and where the form
+  writes a new value, which that read then answers. Saving a form again changes
+  nothing, and a field left as it was takes no part against an edit another
+  device made to it. The same holds of what the rules of one round write into a
+  cell of the primary.
 - `Cardinality::settle` answers `Settled::Renews` for a claim to assert again.
-  `Cardinality::stands` and `Cardinality::settle_beside` settle the writes one
-  commit makes to a cell.
+  `Cardinality::stands`, `Cardinality::settle_beside` and `Written` settle the
+  writes one commit makes to a cell.
 
 Why: a save that is not read back is lost, and nothing said so.
 
