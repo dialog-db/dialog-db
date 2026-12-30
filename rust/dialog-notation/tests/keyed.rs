@@ -741,7 +741,7 @@ async fn it_refuses_an_entry_at_a_key_that_is_no_text_whatever_its_value() -> Re
         // it would write nothing else either.
         let retracting = |from: &str| {
             format!(
-                "(induce {{:when #{{(?p {from} ?b)}} :assert #{{(?p :o/t 5)}} :retract #{{(?p {listing} {{?b 9}})}}}})"
+                "(induce {{:when #{{(?p {from} ?b) (unless (?p :o/t 5))}} :assert #{{(?p :o/t 5)}} :retract #{{(?p {listing} {{?b 9}})}}}})"
             )
         };
         let error = refused(&mut notebook, &retracting(":k/kw")).await;

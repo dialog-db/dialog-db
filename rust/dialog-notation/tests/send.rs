@@ -34,7 +34,7 @@ const DOCUMENT: &str = r#"
     (concept :todo/title :the xyz.todo/title :as text)
     (concept :todo/seen :the xyz.todo/seen :as boolean)
     (assert (todo:1 :todo/title "Buy milk"))
-    (induce {:when   #{(?t :todo/title ?title)}
+    (induce {:when   #{(?t :todo/title ?title) (unless (?t :todo/seen _))}
              :assert #{(?t :todo/seen true)}})
     (select (?t :todo/seen ?s))
 "#;
