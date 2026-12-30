@@ -1718,10 +1718,10 @@ and the commit reported success.
 What this changes for you:
 
 - A command is refused with `CommitError::CommandUnanswered`, and nothing of the
-  commit is stored, where a rule that reads it writes an entry under a key its
-  collection cannot hold, or writes into a layer there is none of. The key or the
-  layer is one the command gives, or the rule writes out. The error names the
-  rule, and its `reason` is the error for the key or the layer.
+  commit is stored, where a rule that reads the command itself writes an entry
+  under a key its collection cannot hold, or writes into a layer there is none
+  of. The key or the layer is one the command gives, or the rule writes out. The
+  error names the rule, and its `reason` is the error for the key or the layer.
   From the notation it is `ApplyError::Unanswered`, which says the
   `(uninstall rule:…)` that takes the rule out.
 - The same holds for a command that a rule makes of yours.
