@@ -3035,7 +3035,8 @@ What this changes for you:
   a pattern with `:size (option ?n)`, where nothing uses `?n`, one whose `:size` is
   2.5 and the concept says `(option natural)`. Read whole, neither is a match.
 - A rule that reads one variable through two concepts whose listings share no case is
-  refused, `Error::Disjoint`, naming both listings: no value is in the two.
+  refused, `Error::Disjoint`, naming both listings: no value is in the two. Where
+  each reads it as `(option ?v)` it is taken as before, and answers what has neither.
 - You can write the type of a record on what reads it, `(?s :s/any ({:rank natural} ?v))`,
   as you can a word or a listing. In a head or a write it types nothing, and is
   refused, `Error::TypesNoRead`. The message of that error now begins "says what a value
