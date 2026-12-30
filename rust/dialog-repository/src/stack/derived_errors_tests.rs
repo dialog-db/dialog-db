@@ -20,15 +20,17 @@
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
-use anyhow::Result;
+use anyhow::{Context as _, Result};
 use base58::ToBase58 as _;
 use dialog_corpus::tree::APPROVED_WITH;
 use dialog_corpus::{
-    Cardinality, Changes, DialogCorpusError, Entity, Selector, Statement as _, Update as _, Value,
+    Cardinality, Changes, Composite, DialogCorpusError, Entity, MAX_DEPTH, Selector,
+    Statement as _, Update as _, Value,
 };
 use dialog_peer::helpers::test_session_with_peer;
 use dialog_peer::{Peer, PeerSpace, Session};
 use dialog_query::query::Output as _;
+use dialog_query::rule::DeduceDescriptor;
 use dialog_query::{AttributeQuery, DeductiveRule, InductiveRule, Relation, Term, the};
 use futures_util::StreamExt as _;
 use serde_json::{Value as Json, json};
@@ -1071,13 +1073,13 @@ async fn per_seed_evaluation_scenario<S: PeerSpace>(
     Ok(())
 }
 
-/// A peer's deduction of `log/mark` of an entity, a command that pinged
-/// it, where it has a `probe/height`.
-fn marked() -> Result<DeductiveRule> {
+/// A peer's deduction of `log.mark/bad` of an entity, a command that pinged
+/// it, where `read` answers of the entity.
+fn marked(read: Json) -> Result<DeductiveRule> {
     Ok(serde_json::from_value(json!({
-        "deduce": { "with": { "cmd": { "the": "log/mark", "as": "Entity" } } },
+        "deduce": { "with": { "cmd": { "the": "log.mark/bad", "as": "Entity" } } },
         "when": [
-            climbed_read(),
+            read,
             {
                 "assert": { "with": { "target": { "the": "cmd.ping/target", "as": "Entity" } } },
                 "where": { "this": var("cmd"), "target": var("this") }
@@ -1086,41 +1088,135 @@ fn marked() -> Result<DeductiveRule> {
     }))?)
 }
 
-/// A rule marking each pinged target with the command, under `last`.
-fn marking() -> Result<InductiveRule> {
+/// A rule marking each pinged target with the command, under `last`, as the
+/// entry of `log.mark` the command names.
+fn marking_entries() -> Result<InductiveRule> {
     Ok(serde_json::from_value(json!({
         "assert!": { "with": { "mark": {
-            "the": "log/mark", "as": "Entity", "cardinality": "one"
+            "the": { "domain": "log.mark", "keyed": "dictionary" },
+            "as": "Entity",
+            "cardinality": "one"
         } } },
         "when": [{
-            "assert": { "with": { "target": { "the": "cmd.ping/target", "as": "Entity" } } },
-            "where": { "this": var("mark"), "target": var("this") }
+            "assert": { "with": {
+                "target": { "the": "cmd.ping/target", "as": "Entity" },
+                "entry": { "the": "cmd.ping/entry", "as": "text:" }
+            } },
+            "where": { "this": var("mark"), "target": var("this"), "entry": var("mark/key") }
         }]
     }))?)
 }
 
-/// A head of cardinality one elects the claim it succeeds among what the
-/// rules deriving its cell derive: an evaluation error one of them raises
-/// for one target (one whose height climbs for ever) sets aside that match
-/// alone, and the other target's mark lands.
+/// [`marking_entries`], of the entry `bad` alone.
+fn marking_bad() -> Result<InductiveRule> {
+    let mut rule = serde_json::to_value(marking_entries()?)?;
+    let when = rule["when"].as_array_mut().context("premises")?;
+    when.push(json!({ "assert": "==", "where": { "this": var("mark/key"), "is": "bad" } }));
+    Ok(serde_json::from_value(rule)?)
+}
+
+/// What the primary stores under the entries `bad` and `good` of `log.mark`.
+async fn marks<S: PeerSpace>(branch: &Branch, session: &Peer<S, Session>) -> Result<Vec<String>> {
+    let mut marks = stored(branch, session, "log.mark/bad").await?;
+    marks.extend(stored(branch, session, "log.mark/good").await?);
+    Ok(marks)
+}
+
+/// A rule a peer wrote: `probe/parts` of an entity is the list of its
+/// `probe/part`, by its `probe/place`. Where a part nests as deep as a value
+/// may, the list would nest one deeper, and its row is left out.
+fn listing() -> Result<DeductiveRule> {
+    let parts: DeduceDescriptor = serde_json::from_value(json!({
+        "deduce": [{
+            "attribute": { "the": "probe/parts", "cardinality": "one" },
+            "of": var("this"),
+            "is": var("part"),
+            "fold": { "apply": "list", "by": var("place") }
+        }],
+        "when": [
+            {
+                "assert": { "the": { "symbol:": "probe/part" }, "cardinality": "many" },
+                "where": { "of": var("this"), "is": var("part") }
+            },
+            {
+                "assert": { "the": { "symbol:": "probe/place" }, "cardinality": "one" },
+                "where": { "of": var("this"), "is": var("place") }
+            }
+        ]
+    }))?;
+    Ok(parts.compile()?)
+}
+
+/// `id:d`, whose `probe/part` is a list as deep as a value may be, in the
+/// primary.
+fn parts() -> Result<Changes> {
+    let mut deepest = Value::UnsignedInt(1);
+    for _ in 0..MAX_DEPTH {
+        deepest = Value::Composite(Composite::list([deepest])?);
+    }
+    let mut changes = Changes::new();
+    for (the, is) in [
+        ("probe/part", deepest),
+        ("probe/place", Value::UnsignedInt(1)),
+    ] {
+        changes.associate(the.parse()?, entity("id:d"), is, Cardinality::Many);
+    }
+    Ok(changes)
+}
+
+/// The read of `probe/parts` of `?this` as `?value`.
+fn listed_read() -> Json {
+    json!({
+        "assert": { "with": {
+            "value": { "the": "probe/parts", "cardinality": "one" }
+        } },
+        "where": { "this": var("this"), "value": var("value") }
+    })
+}
+
+/// A head of cardinality one that writes the value its cell stores already
+/// asks the rules deriving the cell whether a read returns it. `raising` and
+/// `data` make [`marked`], which reads `read` and concludes the entry `bad`,
+/// raise, saying `why`; no rule concludes the entry `good`. The bad mark is
+/// stored, and a commit pings for a mark of each, one match of one rule for
+/// either. The good mark lands. The match writing the bad one is set aside
+/// alone, and the rule that made it is reported. A write of the bad mark by
+/// the commit itself lands, and the deduction is reported. Where the read
+/// leaves out a row and raises nothing (no `why`), the marks land alike, and
+/// neither rule is set aside.
 async fn succession_evaluation_scenario<S: PeerSpace>(
     session: &Peer<S, Session>,
     peer: &Peer<S>,
+    (raising, read): (Vec<DeductiveRule>, Json),
+    mut data: Changes,
+    why: Option<&str>,
 ) -> Result<()> {
-    let rule = marking()?;
+    let rule = marking_entries()?;
+    let deduction = marked(read)?;
     let mut rules = Changes::new();
-    for deduced in climbing()? {
+    for deduced in raising {
         deduced.assert(&mut rules);
     }
-    marked()?.assert(&mut rules);
+    deduction.clone().assert(&mut rules);
     rule.clone().assert(&mut rules);
     let branch = planted(session, peer, rules).await?;
     fail_recursion(&branch, "probe/climb");
     let unrelated = stored(&branch, session, "doc/note").await?;
     let stack = branch.stack().perform(session).await?;
+    let mark = |mark: &str| -> Result<Changes> {
+        let mut changes = Changes::new();
+        changes.associate(
+            "log.mark/bad".parse()?,
+            entity("id:d"),
+            Value::Entity(entity(mark)),
+            Cardinality::One,
+        );
+        Ok(changes)
+    };
+    data.merge(mark("cmd:1")?);
     stack
         .transaction()
-        .assert(climbers())
+        .assert(data)
         .commit()
         .publish()
         .perform(session)
@@ -1128,31 +1224,76 @@ async fn succession_evaluation_scenario<S: PeerSpace>(
     stack
         .transaction()
         .assert(ping("cmd:1", "id:d"))
+        .assert(
+            the!("cmd.ping/entry")
+                .of(entity("cmd:1"))
+                .is("bad".to_string()),
+        )
         .assert(ping("cmd:2", "id:e"))
+        .assert(
+            the!("cmd.ping/entry")
+                .of(entity("cmd:2"))
+                .is("good".to_string()),
+        )
         .commit()
         .publish()
         .perform(session)
         .await?;
     assert_eq!(
-        stored(&branch, session, "log/mark").await?,
-        vec![seen("id:e", "cmd:2")],
-        "the other target's mark lands"
+        marks(&branch, session).await?,
+        vec![seen("id:d", "cmd:1"), seen("id:e", "cmd:2")]
     );
     assert_eq!(
         stored(&branch, session, "log/seen").await?,
         vec![seen("cmd:1", "id:d"), seen("cmd:2", "id:e")]
     );
+    let said = reasons(&own(&stack), &deduction.this());
+    assert_eq!(said, Vec::<String>::new());
     let said = reasons(&own(&stack), &rule.this());
-    assert_eq!(said.len(), 1, "{said:?}");
+    assert_eq!(said.len(), usize::from(why.is_some()), "{said:?}");
     assert!(
-        said[0].contains("succession") && said[0].contains("did not converge"),
+        why.is_none_or(|why| said[0].contains("succession") && said[0].contains(why)),
         "{said:?}"
     );
+    if why.is_some() {
+        // A match set aside so wrote nothing, and has nothing to end: a rule
+        // that has only such matches is installed over them.
+        let installed = marking_bad()?;
+        stack
+            .transaction()
+            .assert(installed.clone())
+            .commit()
+            .publish()
+            .perform(session)
+            .await?;
+        let said = reasons(&own(&stack), &installed.this());
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(said[0].contains("succession"), "{said:?}");
+    }
+    // The commit writes the mark stored, which asks the rules, and then
+    // another, which asks none and takes its place.
+    for written in ["cmd:1", "cmd:3"] {
+        stack
+            .transaction()
+            .assert(mark(written)?)
+            .commit()
+            .publish()
+            .perform(session)
+            .await?;
+        assert_eq!(
+            marks(&branch, session).await?,
+            vec![seen("id:d", written), seen("id:e", "cmd:2")]
+        );
+    }
+    let said = reasons(&own(&stack), &deduction.this());
+    assert_eq!(said.len(), usize::from(why.is_some()), "{said:?}");
+    assert!(why.is_none_or(|why| said[0].contains(why)), "{said:?}");
     assert_eq!(stored(&branch, session, "doc/note").await?, unrelated);
     Ok(())
 }
 
-/// `cmd.step/<from>` of `n:1` plus one into `cmd.step/<to>`.
+/// `cmd.step/<from>` of `n:1` plus one into `cmd.step/<to>`, where it is not
+/// there.
 fn stepping(from: &str, to: &str) -> Result<InductiveRule> {
     Ok(serde_json::from_value(json!({
         "assert!": { "with": { "next": {
@@ -1166,17 +1307,23 @@ fn stepping(from: &str, to: &str) -> Result<InductiveRule> {
                 "where": { "this": var("this"), "n": var("n") }
             },
             { "assert": "math/sum", "where": { "of": var("n"), "with": 1, "is": var("next") } }
-        ]
+        ],
+        "unless": [{
+            "assert": { "with": { "next": { "the": format!("cmd.step/{to}"), "as": "integer:" } } },
+            "where": { "this": var("this"), "next": var("next") }
+        }]
     }))?)
 }
 
 /// A rule this commit installs ping-ponging with a peer's: each alone
-/// settles, together they count up past the round bound, both deriving
-/// every round from the two counters the commit stages. The commit is
-/// not refused for the peer's rule: the peer's is set aside and reported,
-/// and the commit lands with the rule it installs, which derives. A
-/// commit installing a rule that does not settle by itself is still
-/// refused (`self_feeding_tests.rs`).
+/// settles, together they count up past the round bound, from the two counters
+/// the commit stages. Of a cycle the rule installed last is set aside (#1363),
+/// and here that is the commit's own: every commit after it would set it aside,
+/// so its writer is told, and nothing is written. The peer's rule keeps
+/// running, and the same counters without the new rule land.
+///
+/// (Before #1363 the peer's was set aside for this commit, and the next one to
+/// turn the cycle set aside whichever derived last.)
 async fn ping_pong_scenario<S: PeerSpace>(
     session: &Peer<S, Session>,
     peer: &Peer<S>,
@@ -1196,6 +1343,7 @@ async fn ping_pong_scenario<S: PeerSpace>(
             Cardinality::One,
         );
     }
+    let again = zero.clone();
     let committed = branch
         .transaction()
         .assert(ours)
@@ -1204,23 +1352,94 @@ async fn ping_pong_scenario<S: PeerSpace>(
         .publish()
         .perform(session)
         .await;
-    assert!(committed.is_ok(), "{committed:?}");
-    assert_eq!(
-        stored(&branch, session, "cmd.step/b").await?,
-        vec![format!("n:1 {:?}", Value::UnsignedInt(1))],
-        "the rule this commit installs derives"
+    let Err(CommitError::InductionDivergence(said)) = committed else {
+        panic!("{committed:?}");
+    };
+    assert_eq!(said.rule.as_ref(), Some(&installed));
+    assert_eq!(said.beside, [theirs.this()]);
+    // The text is for whoever wrote the rule, who wrote no identity.
+    let text = said.to_string();
+    assert!(
+        text.contains("and another keep firing one another"),
+        "{text}"
     );
+    assert!(!text.contains("rule:"), "{text}");
+    for the in ["cmd.step/a", "cmd.step/b"] {
+        assert_eq!(stored(&branch, session, the).await?, Vec::<String>::new());
+    }
     let bodies = stored(&branch, session, &source_attr().to_string()).await?;
     assert!(
-        bodies
+        !bodies
             .iter()
             .any(|body| body.starts_with(&installed.to_string())),
-        "the rule is installed"
+        "the rule is not installed"
     );
-    let said = reasons(branch.overlay(), &theirs.this());
-    assert_eq!(said.len(), 1, "{said:?}");
-    assert!(said[0].contains("did not settle"), "{said:?}");
+    assert!(reasons(branch.overlay(), &theirs.this()).is_empty());
     assert!(reasons(branch.overlay(), &installed).is_empty());
+
+    branch
+        .transaction()
+        .assert(again)
+        .commit()
+        .publish()
+        .perform(session)
+        .await?;
+    assert_eq!(
+        stored(&branch, session, "cmd.step/a").await?,
+        vec![format!("n:1 {:?}", Value::UnsignedInt(1))],
+        "the peer's rule derives"
+    );
+    Ok(())
+}
+
+/// The rule [`ping_pong_scenario`] refuses, installed with nothing for the two
+/// to count: whether they settle is of the data, so the commit is accepted.
+/// The first counters to turn the cycle land, and the rule installed last is
+/// set aside for them and reported, naming the other.
+async fn ping_pong_later_scenario<S: PeerSpace>(
+    session: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    let theirs = stepping("b", "a")?;
+    let mut rules = Changes::new();
+    theirs.clone().assert(&mut rules);
+    let branch = planted(session, peer, rules).await?;
+    let ours = stepping("a", "b")?;
+    let installed = ours.this();
+    branch
+        .transaction()
+        .assert(ours)
+        .commit()
+        .publish()
+        .perform(session)
+        .await?;
+    assert!(reasons(branch.overlay(), &installed).is_empty());
+
+    let mut zero = Changes::new();
+    for the in ["cmd.step/a", "cmd.step/b"] {
+        zero.associate(
+            the.parse()?,
+            entity("n:1"),
+            Value::SignedInt(0),
+            Cardinality::One,
+        );
+    }
+    branch
+        .transaction()
+        .assert(zero)
+        .commit()
+        .publish()
+        .perform(session)
+        .await?;
+    let said = reasons(branch.overlay(), &installed);
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(said[0].contains(theirs.this().as_str()), "{said:?}");
+    assert!(reasons(branch.overlay(), &theirs.this()).is_empty());
+    assert_eq!(
+        stored(&branch, session, "cmd.step/a").await?,
+        vec![format!("n:1 {:?}", Value::UnsignedInt(1))],
+        "the peer's rule derives"
+    );
     Ok(())
 }
 
@@ -1356,19 +1575,49 @@ macro_rules! cases {
             }
 
             #[dialog_common::test]
-            async fn it_sets_aside_the_match_whose_succession_fails()
+            async fn it_lands_the_match_whose_succession_leaves_a_row_out()
             -> Result<()> {
                 let $root = $make;
                 let (session, peer) = $session;
-                succession_evaluation_scenario(&session, &peer).await
+                succession_evaluation_scenario(
+                    &session,
+                    &peer,
+                    (vec![listing()?], listed_read()),
+                    parts()?,
+                    None,
+                )
+                .await
             }
 
             #[dialog_common::test]
-            async fn it_sets_aside_a_peers_rule_ping_ponging_with_one_being_installed()
+            async fn it_sets_aside_the_match_whose_succession_does_not_converge()
+            -> Result<()> {
+                let $root = $make;
+                let (session, peer) = $session;
+                succession_evaluation_scenario(
+                    &session,
+                    &peer,
+                    (climbing()?.into(), climbed_read()),
+                    climbers(),
+                    Some("did not converge"),
+                )
+                .await
+            }
+
+            #[dialog_common::test]
+            async fn it_refuses_installing_a_rule_ping_ponging_with_a_peers()
             -> Result<()> {
                 let $root = $make;
                 let (session, peer) = $session;
                 ping_pong_scenario(&session, &peer).await
+            }
+
+            #[dialog_common::test]
+            async fn it_sets_aside_a_rule_ping_ponging_at_the_first_value_that_turns_it()
+            -> Result<()> {
+                let $root = $make;
+                let (session, peer) = $session;
+                ping_pong_later_scenario(&session, &peer).await
             }
 
             #[dialog_common::test]

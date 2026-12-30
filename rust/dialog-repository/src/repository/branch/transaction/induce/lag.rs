@@ -842,7 +842,7 @@ async fn wake<Env: RuleEnv>(
                             %error,
                             "effects that wait for a block do not read without it"
                         );
-                        let next = lacking(&reads, changes, &error, false, erased(env)).await;
+                        let next = lacking(&reads, &error, None, erased(env)).await;
                         let known = |next: &Missing| lack.blocks.contains(next);
                         lack.blocks.extend(next.filter(|next| !known(next)));
                         Some(lack)
@@ -1991,6 +1991,14 @@ async fn difference(
             // A claim whose key does not parse, such as one of a value type
             // this release does not know, induces nothing.
             Err(DialogCorpusError::CorruptEntry(reason)) => {
+                dialog_corpus::pass_over(Some(entry.key.as_ref()), reason);
+                continue;
+            }
+            // One that left, and whose value is held nowhere: it was read
+            // by nothing here, so nothing it held is to be taken back. What
+            // the head does not name is not on the list of what is set
+            // aside, so this is said as a value that is missing.
+            Err(DialogCorpusError::InvalidValue(reason)) if !arriving => {
                 dialog_corpus::pass_over(Some(entry.key.as_ref()), reason);
                 continue;
             }
