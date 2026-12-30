@@ -53,7 +53,7 @@ use crate::stack::durable::{
     Here, Local, Noting, Pointed, Unread, cell, claims as indexed, corrupt, first_standing, judge,
     missing_block, on_entity, read_claim, read_failure, tree_named, unreadable_claim,
 };
-use crate::{CommitError, Index, Revision, Routes, TreeEnv, TreeReference};
+use crate::{Branch, CommitError, Index, REGISTRY, Revision, Routes, TreeEnv, TreeReference};
 
 /// What entered the branch since the last inducing instant.
 #[derive(Default)]
@@ -336,7 +336,7 @@ pub(crate) async fn arrivals<'a, Env: RuleEnv>(
     let mark = owed
         .beside(branch.induction_cell(), Some(head), env)
         .await?;
-    if !migrating && awaits_migration(mark.as_ref().map(|(mark, _)| mark), head) {
+    if !migrating && awaits_migration(branch, mark.as_ref().map(|(mark, _)| mark), head) {
         return Err(unmigrated());
     }
     let Some((watermark, owes)) = mark else {
@@ -522,13 +522,19 @@ pub(crate) fn unmigrated() -> CommitError {
     )
 }
 
-/// Whether the rules an earlier release stored have yet to be migrated on a
-/// branch whose rules last ran at `mark`: that release ran them, or the `head`
-/// says that what it wrote is under it ([`Fields::await_migration`]).
+/// Whether the rules an earlier release stored have yet to be migrated on
+/// `branch`, whose rules last ran at `mark`: that release ran them, or the
+/// `head` says that what it wrote is under it ([`Fields::await_migration`]).
+///
+/// The head of a [`REGISTRY`] says nothing of it: this release keeps one at
+/// level 0 as well, in a space no other release has written. There the mark
+/// alone says it, which a release leaves where an application wrote its own
+/// records into the registry in a transaction.
 ///
 /// [`Fields::await_migration`]: dialog_capability::identity::Fields::await_migration
-pub(crate) fn awaits_migration(mark: Option<&Revision>, head: &Revision) -> bool {
-    head.format.await_migration() || mark.is_some_and(stored_before)
+pub(crate) fn awaits_migration(branch: &Branch, mark: Option<&Revision>, head: &Revision) -> bool {
+    let told = branch.name() != REGISTRY && head.format.await_migration();
+    told || mark.is_some_and(stored_before)
 }
 
 /// Whether `at` was minted by a release before this one: at format level 0.

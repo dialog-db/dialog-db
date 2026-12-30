@@ -318,6 +318,10 @@ impl Branch {
     /// head that release wrote since they ran, or where the head's tree is laid
     /// out as a release before that wrote it.
     ///
+    /// Of a space's registry of branches, [`REGISTRY`], only the first and the
+    /// last are asked: this release leaves its head as the one before wrote
+    /// it, so the head does not tell who did.
+    ///
     /// So a device still on the earlier release that pushes after this one
     /// migrated brings the refusal back, and the same migration runs again over
     /// what it brought. Once a migrated head is pushed that release can neither
@@ -363,7 +367,7 @@ impl Branch {
     {
         let mark = self.owed().beside(self.induction_cell(), Some(head), env);
         let mark = mark.await?.map(|(mark, _)| mark);
-        Ok(awaits_migration(mark.as_ref(), head))
+        Ok(awaits_migration(self, mark.as_ref(), head))
     }
 
     /// Rewrite the head's tree under `value_encoding` and publish the

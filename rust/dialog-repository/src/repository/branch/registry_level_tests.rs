@@ -11,9 +11,11 @@ use dialog_corpus::{Cardinality, Changes, Update as _, Value};
 use dialog_effects::authority::{Attest, Identify, OperatorExt as _};
 use dialog_peer::helpers::test_session_with_peer;
 use dialog_peer::{Peer, PeerSpace, Session};
+use futures_util::stream;
 
 #[cfg(not(target_arch = "wasm32"))]
 use super::migrate_once_tests::{DEVICES, Store};
+use super::twin_tests::{World, volatile};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::CommitError;
 #[cfg(not(target_arch = "wasm32"))]
@@ -21,7 +23,7 @@ use crate::helpers::filesystem_session_with_peer;
 use crate::helpers::test_repo;
 use crate::registry::{apply, forget, list, record, switch};
 use crate::schema::{Branch as BranchConcept, Replica};
-use crate::{Branch, RepositoryMemoryExt as _};
+use crate::{Branch, Download, REGISTRY, RepositoryMemoryExt as _};
 
 /// The registry of the space `branch` is of, read again.
 async fn registry<S: PeerSpace>(branch: &Branch, env: &Peer<S, Session>) -> Result<Branch> {
@@ -135,6 +137,74 @@ async fn it_leaves_the_registry_of_the_release_before_at_level_0() -> Result<()>
     let written = main.revision().context("a head")?;
     assert_eq!(written.format.level()?, MINTS);
     assert_eq!(level(&main, env).await?, 0);
+    Ok(())
+}
+
+/// The registry of a space only this release wrote is at the level of the one
+/// before, and asks for no migration: an application's transaction on it lands,
+/// and moves it on. So does one here under a head that says one is due, which a
+/// raw write over level 0 leaves.
+#[dialog_common::test]
+async fn it_asks_no_migration_of_a_registry_this_release_began() -> Result<()> {
+    for raw in [false, true] {
+        let (env, peer) = test_session_with_peer().await;
+        let repo = test_repo(&env, &peer).await;
+        let main = repo.branch("main").open().perform(&env).await?;
+        let identity = Identify.perform(&env).await?;
+        record(&registry(&main, &env).await?, &identity, "beside", &env).await?;
+        assert_eq!(level(&main, &env).await?, 0);
+
+        let held = registry(&main, &env).await?;
+        assert!(!held.needs_migration(&env).await?, "{raw}");
+        if raw {
+            let commit = held.commit(stream::empty()).allow_empty();
+            let over = commit.perform(&env).await?;
+            assert!(over.format.await_migration(), "minted over level 0");
+            assert!(!held.needs_migration(&env).await?, "as before");
+        }
+        write(&held, &env).await?;
+        assert_eq!(level(&main, &env).await?, MINTS);
+        let held = registry(&main, &env).await?;
+        assert!(!held.needs_migration(&env).await?, "{raw}, written");
+        write(&held, &env).await?;
+        let listed = list(&held, &identity, &env).await?;
+        assert!(listed.iter().any(|branch| branch.name.0 == "beside"));
+    }
+    Ok(())
+}
+
+/// The registry of branches syncs while it is at the level of the release
+/// before, where this release keeps it: its head says nothing of a migration.
+#[dialog_common::test]
+async fn it_syncs_a_registry_at_the_level_of_the_release_before() -> Result<()> {
+    let world = World::new(1).await?;
+    let us = world.replica("us", volatile().await?).await?;
+    let them = world.replica("them", volatile().await?).await?;
+    let mut heads = Vec::new();
+    for device in [&us, &them] {
+        let (session, main) = (&device.session, &device.branch);
+        let subject = Subject::from(main.of().clone());
+        let registry = subject.registry().open().perform(session).await?;
+        let identity = Identify.perform(session).await?;
+        record(&registry, &identity, "beside", session).await?;
+        registry.refresh(session).await?;
+        let there = device.remotes[0].repository().branch(REGISTRY).open();
+        let there = there.perform(session).await?;
+        registry
+            .pull(Download::MinimalRanges)
+            .from(&there)
+            .perform(session)
+            .await?;
+        registry.refresh(session).await?;
+        assert!(!registry.needs_migration(session).await?);
+        registry.push().to(&there).perform(session).await?;
+        let head = registry.revision().context("a head")?;
+        there.publish(head.clone()).perform(session).await?;
+        assert_eq!(there.revision(), Some(head.clone()));
+        heads.push(head);
+    }
+    assert_eq!(heads[0].format.level()?, 0);
+    assert_ne!(heads[0], heads[1], "the second one is a merge");
     Ok(())
 }
 

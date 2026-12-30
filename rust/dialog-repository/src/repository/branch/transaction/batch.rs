@@ -290,7 +290,7 @@ impl TransactionBatch {
             .owed()
             .beside(branch.induction_cell(), Some(&tip), env);
         let mark = mark.await?.map(|(mark, _)| mark);
-        let needed = awaits_migration(mark.as_ref(), &tip);
+        let needed = awaits_migration(branch, mark.as_ref(), &tip);
         let authority = Identify.perform(env).await?;
         let (line, _) = branch.commit_identity(authority.profile(), &authority.did());
         let arrived = arrivals(&view, reads, &Changes::new(), true, env).await?;

@@ -2688,7 +2688,9 @@ mod tests {
         });
         blocks.reset();
         let live = HitchhikerTree::open(&written).with_flush_policy(FlushPolicy::Immediate);
-        let live = live.write_with(writes.collect(), &remote, true).await?;
+        let live = live
+            .write_with(writes.collect(), &remote, Settle::Now)
+            .await?;
         let waited = waited(&blocks);
         assert!(waited <= levels, "{waited} for {levels} levels");
         for at in 0..40 {
@@ -2763,13 +2765,13 @@ mod tests {
                 }
                 blocks.reset();
                 if together {
-                    live = live.write_with(writes, &remote, true).await?;
+                    live = live.write_with(writes, &remote, Settle::Now).await?;
                     // At most once a level, and once more for what lies beside.
                     let waited = waited(&blocks);
                     assert!(waited <= most, "{waited}");
                 } else {
                     for write in writes {
-                        live = live.write_with(vec![write], &remote, true).await?;
+                        live = live.write_with(vec![write], &remote, Settle::Now).await?;
                     }
                     assert_eq!(blocks.peak_reads_in_flight(), 1);
                 }
