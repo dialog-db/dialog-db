@@ -19,8 +19,8 @@ use rkyv::{
 use crate::nodes::{Preload, Read};
 use crate::{
     Change, DialogSearchTreeError, Differential, Distribution, Entry, Geometric, IndexView, Key,
-    Manifest, NodeBody, NoveltyOp, PersistentNode, Prefetch, Reading, Relevance, SearchOptions,
-    SearchResult, TreeDifference, TreeWalker, Value, Wanted, into_owned,
+    Manifest, NodeBody, NoveltyOp, PersistentNode, Prefetch, RangeExtent, Reading, Relevance,
+    SearchOptions, SearchResult, TreeDifference, TreeWalker, Value, Wanted, into_owned,
 };
 use dialog_capability::{Provider, Subject};
 
@@ -29,7 +29,7 @@ use dialog_capability::{Provider, Subject};
 type Cut<'a> = (Blake3Hash, Option<&'a [u8]>, Option<&'a [u8]>);
 
 /// What the index over a key range says of it, its leaves unread (see
-/// [`PersistentTree::range_extent`]). Advisory, as a [`Scale`](crate::Scale)
+/// [`PersistentTree::measure_range`]). Advisory, as a [`Scale`](crate::Scale)
 /// is: for choosing what to read, and never for deciding what is there.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Extent {
@@ -632,6 +632,13 @@ where
         Ok(Some(total))
     }
 
+    /// The key range `[lower, upper)` of this tree, to be told apart from
+    /// others by how many entries it holds ([`Extents`](crate::Extents)).
+    /// Nothing is read of it yet.
+    pub fn range_extent(&self, lower: Vec<u8>, upper: Vec<u8>) -> RangeExtent {
+        RangeExtent::new(self.stored_root(), self.reading.clone(), lower, upper)
+    }
+
     /// How many entries of `node` between `lower` and `upper` can be told
     /// from the node alone: each of a leaf, and of an index node the scales
     /// of the children the range covers whole. The children an edge cuts
@@ -677,7 +684,7 @@ where
     /// range then has the whole index over it.
     ///
     /// Returns `None` for an empty tree that was never persisted.
-    pub async fn range_extent<Env>(
+    pub async fn measure_range<Env>(
         &self,
         lower: &[u8],
         upper: &[u8],
@@ -971,7 +978,8 @@ where
     /// [`stream_range`](Self::stream_range) in reverse: the entries within
     /// `range`, the greatest key first. A reader that stops after a few
     /// entries reads about the leaves that hold them, from the end of the
-    /// range down: one path of the tree, no read-ahead.
+    /// range down: one path of the tree while it is in the first leaf. Past
+    /// that, the walk asks ahead for as many leaves as it has read.
     pub fn stream_range_reverse<R, Env>(
         &self,
         range: R,
@@ -1565,7 +1573,7 @@ mod tests {
             // Every node read: with the index nodes the range covers, the
             // count of leaves is exact.
             let extent = tree
-                .range_extent(&from.to_be_bytes(), &to.to_be_bytes(), indexes, &storage)
+                .measure_range(&from.to_be_bytes(), &to.to_be_bytes(), indexes, &storage)
                 .await?
                 .expect("a populated tree has an extent");
             assert_eq!(extent.leaves, touched.len() as u64, "{from}..{to}");
@@ -1574,7 +1582,7 @@ mod tests {
             assert!(extent.within <= extent.entries, "{from}..{to}: {extent:?}");
             // The edges alone tell the leaves within a third.
             let edges = tree
-                .range_extent(&from.to_be_bytes(), &to.to_be_bytes(), 0, &storage)
+                .measure_range(&from.to_be_bytes(), &to.to_be_bytes(), 0, &storage)
                 .await?
                 .expect("a populated tree has an extent");
             assert!(

@@ -38,7 +38,7 @@ use dialog_common::{Blake3Hash as NodeHash, ConditionalSend, ConditionalSync};
 use dialog_effects::archive::prelude::ArchiveScope;
 use dialog_search_tree::{
     Buffer, DialogSearchTreeError, Entry, Manifest, NodeCache, PersistentNode, PersistentTree,
-    Value as TreeValue,
+    RangeExtent, Value as TreeValue,
 };
 use futures_util::stream::Fuse;
 use futures_util::{Stream, StreamExt, poll};
@@ -953,13 +953,28 @@ pub trait CorpusExt {
             + Clone;
 
     /// How many facts and leaves the range of what is `asked` spans, no leaf
-    /// being read (see `PersistentTree::range_extent`). Returns `None` for
+    /// being read (see `PersistentTree::measure_range`). Returns `None` for
     /// an empty tree.
-    async fn extent<S>(
+    async fn measure<S>(
         self,
         store: S,
         asked: crate::Measuring,
     ) -> Result<Option<crate::Extent>, DialogCorpusError>
+    where
+        Self: Sized,
+        S: Provider<nodes::Read<CorpusNode>>
+            + Provider<nodes::Preload<CorpusNode>>
+            + ConditionalSend
+            + ConditionalSync
+            + Clone;
+
+    /// The key range of `selector` as [`Extents`](dialog_search_tree::Extents)
+    /// compares it with others. Reads the root, for the format of its keys.
+    async fn extent<S>(
+        self,
+        store: S,
+        selector: Selector<Constrained>,
+    ) -> Result<RangeExtent, DialogCorpusError>
     where
         Self: Sized,
         S: Provider<nodes::Read<CorpusNode>>
@@ -1222,7 +1237,7 @@ impl CorpusExt for Corpus {
         }
     }
 
-    async fn extent<S>(
+    async fn measure<S>(
         self,
         store: S,
         asked: crate::Measuring,
@@ -1237,8 +1252,30 @@ impl CorpusExt for Corpus {
         let tree = self;
         let (lower, upper) = half_open(&tree, &store, asked.selector).await?;
         Ok(tree
-            .range_extent(&lower, &upper, asked.nodes, &store)
+            .measure_range(&lower, &upper, asked.nodes, &store)
             .await?)
+    }
+
+    async fn extent<S>(
+        self,
+        store: S,
+        selector: Selector<Constrained>,
+    ) -> Result<RangeExtent, DialogCorpusError>
+    where
+        S: Provider<nodes::Read<CorpusNode>>
+            + Provider<nodes::Preload<CorpusNode>>
+            + ConditionalSend
+            + ConditionalSync
+            + Clone,
+    {
+        let manifest = self.manifest(&store).await?;
+        let selector = selector.for_manifest(&manifest);
+        let range = selector_range(&selector, &manifest);
+        // Half-open, as in [`estimate`](Self::estimate).
+        let lower = range.start().as_ref().to_vec();
+        let mut upper = range.end().as_ref().to_vec();
+        upper.push(0);
+        Ok(self.range_extent(lower, upper))
     }
 
     async fn read_shared_route<S>(

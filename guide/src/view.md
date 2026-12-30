@@ -229,7 +229,7 @@ So the app is not a program that walks the data and paints it. It is the rules t
 
 A view is stored and synced as every rule is. A phone that never read Bob's text can [ask for the list and draw it](./sharing.md#what-arrives): the view layer finds the view among the synced facts, checks its markup and its handlers as it checks one written there, and draws it with the same edits. A view with markup the page does not allow is not drawn. The select still answers it, with a warning that says why.
 
-So far there is one phone and one person. The next chapter brings in Alice.
+So far the app is one page. The next chapter gives it several, each with an address.
 
 ## The forms so far
 

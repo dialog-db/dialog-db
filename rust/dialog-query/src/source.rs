@@ -206,6 +206,11 @@ pub(crate) mod test {
         holds: Vec<Selector<Constrained>>,
         /// What it was asked to fetch ahead of the reads of it.
         asked: Mutex<Vec<Selector<Constrained>>>,
+        /// Which read of several finds fewest, where that is not read: what
+        /// it says, and after how many polls. None for never.
+        narrowest: Option<Option<(usize, Option<usize>)>>,
+        /// How many times it was asked that.
+        compared: Arc<AtomicUsize>,
     }
 
     /// What evaluation keeps between queries is the operator's to hold.
@@ -240,7 +245,16 @@ pub(crate) mod test {
                 at_hand: true,
                 holds: Vec::new(),
                 asked: Mutex::new(Vec::new()),
+                narrowest: None,
+                compared: Arc::default(),
             }
+        }
+
+        /// This env, saying of any reads that `told` finds fewest, once it
+        /// was polled so many times, or never saying it.
+        pub fn telling_narrowest(mut self, told: Option<(usize, Option<usize>)>) -> Self {
+            self.narrowest = Some(told);
+            self
         }
 
         /// This env, saying that nothing it reads is held locally.
@@ -278,6 +292,11 @@ pub(crate) mod test {
         /// [`reset`](Self::reset).
         pub fn selects(&self) -> usize {
             self.selects.load(Ordering::SeqCst)
+        }
+
+        /// How many times it was asked which read of several finds fewest.
+        pub fn compared(&self) -> usize {
+            self.compared.load(Ordering::Relaxed)
         }
 
         /// Start counting streamed facts and selects from zero.
@@ -413,8 +432,31 @@ pub(crate) mod test {
             self.branch
                 .claims()
                 .select(input.selector)
-                .extent_perform(input.nodes, self.operator)
+                .measure_perform(input.nodes, self.operator)
                 .await
+        }
+    }
+
+    #[dialog_capability::provider]
+    impl Provider<dialog_corpus::Narrowest> for TestEnv<'_> {
+        async fn execute(
+            &self,
+            input: Vec<Selector<Constrained>>,
+        ) -> Result<Option<usize>, DialogCorpusError> {
+            self.compared.fetch_add(1, Ordering::Relaxed);
+            match self.narrowest {
+                Some(Some((polls, told))) => {
+                    for _ in 0..polls {
+                        tokio::task::yield_now().await;
+                    }
+                    Ok(told)
+                }
+                Some(None) => std::future::pending().await,
+                None => {
+                    let claims = self.branch.claims();
+                    claims.narrowest(input, self.operator).await
+                }
+            }
         }
     }
 

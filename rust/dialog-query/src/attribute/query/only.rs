@@ -494,7 +494,7 @@ where
     try_stream! {
         for await base in rows {
             let base = base?;
-            let held = Holding { before: 0, now: 0 };
+            let held = Holding::default();
             let outlook = Provider::<Lookahead>::execute(env, held).await;
             if let Some(likelihood) = outlook.likelihood
                 && !selector.absent_blocked(&base)
@@ -1132,7 +1132,7 @@ impl AttributeQueryOnly {
                     } else {
                         let pinned = scan.pinned_layer();
                         let opening = Provider::<Select<'_>>::execute(env, input);
-                        let mut rest = Rest::new(env, rest);
+                        let mut rest = Rest::new(rest);
                         let mut stream = selection.during(asked.beside(opening)).await?;
                         let mut window: Option<FactView> = None;
                         while let Some(fact) = selection.during(asked.beside(stream.next())).await {
@@ -1141,7 +1141,7 @@ impl AttributeQueryOnly {
                             };
                             if let Some(extension) = elected(&selector, &resolved, electing, &mut placement, &base, winner, pinned)? {
                                 yield extension;
-                                rest.taken().await;
+                                rest.taken(&mut selection).await;
                             }
                         }
                         let last = window
@@ -1166,7 +1166,7 @@ impl AttributeQueryOnly {
                         true => Some(Box::new(selector.selecting(&resolved, &base)?)),
                         false => None,
                     };
-                    let mut rest = Rest::new(env, rest);
+                    let mut rest = Rest::new(rest);
                     // Secondary lookup path (Box::pin to avoid stack overflow).
                     let candidates = match found.take() {
                         Some(found) => found,
@@ -1220,7 +1220,7 @@ impl AttributeQueryOnly {
                             {
                                 answered.insert(cell.clone());
                                 yield row?;
-                                rest.taken().await;
+                                rest.taken(&mut selection).await;
                             }
                             continue;
                         }
@@ -1229,7 +1229,7 @@ impl AttributeQueryOnly {
                             selection.during(candidates.during(verified.next())).await
                         {
                             yield v?;
-                            rest.taken().await;
+                            rest.taken(&mut selection).await;
                         }
                     }
                 }

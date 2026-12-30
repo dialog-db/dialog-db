@@ -10,7 +10,9 @@ use dialog_effects::archive::Get;
 use dialog_effects::archive::Load as ArchiveLoad;
 use dialog_effects::blob::Load as BlobLoad;
 use dialog_search_tree::nodes;
-use dialog_search_tree::{DialogSearchTreeError, Manifest, NodeBody, Traversable as _, Visit};
+use dialog_search_tree::{
+    DialogSearchTreeError, Manifest, NodeBody, RangeExtent, Traversable as _, Visit,
+};
 use dialog_storage::Blake3Hash;
 use futures_util::{Stream, StreamExt as _, TryStreamExt as _, pin_mut};
 use std::ops::{Bound, RangeInclusive};
@@ -281,8 +283,8 @@ impl Select<'_> {
     }
 
     /// The extent of this selector's range, picking a store the same way
-    /// [`perform`](Self::perform) does. See [`extent`](Self::extent).
-    pub async fn extent_perform<Env>(
+    /// [`perform`](Self::perform) does. See [`measure`](Self::measure).
+    pub async fn measure_perform<Env>(
         self,
         nodes: usize,
         env: &Env,
@@ -299,7 +301,7 @@ impl Select<'_> {
             + Holds
             + ConditionalSync,
     {
-        self.extent(nodes, erased(env)).await
+        self.measure(nodes, erased(env)).await
     }
 
     /// An advisory upper-bound estimate of how many facts this selector's
@@ -334,9 +336,9 @@ impl Select<'_> {
     }
 
     /// How many facts and leaves this selector's range spans, no leaf being
-    /// read (see [`CorpusExt::extent`](dialog_corpus::tree::CorpusExt::extent)).
+    /// read (see [`CorpusExt::measure`](dialog_corpus::tree::CorpusExt::measure)).
     /// Of the line's tree only, as [`estimate`](Self::estimate) is.
-    pub async fn extent<S>(
+    pub async fn measure<S>(
         self,
         nodes: usize,
         store: S,
@@ -359,7 +361,24 @@ impl Select<'_> {
         };
         let tree = Index::at(self.view.subject(), NodeHash::from(tree_hash));
         let selector = self.selector;
-        tree.extent(store, Measuring { selector, nodes }).await
+        tree.measure(store, Measuring { selector, nodes }).await
+    }
+
+    /// This selector's range as it is compared with those of other reads of
+    /// this line, or `None` for a line with no tree.
+    pub(crate) async fn extent<S>(self, store: S) -> Result<Option<RangeExtent>, DialogCorpusError>
+    where
+        S: Provider<nodes::Read<CorpusNode>>
+            + Provider<nodes::Preload<CorpusNode>>
+            + ConditionalSend
+            + ConditionalSync
+            + Clone,
+    {
+        let Some(tree_hash) = self.tree_hash() else {
+            return Ok(None);
+        };
+        let tree = Index::at(self.view.subject(), NodeHash::from(tree_hash));
+        tree.extent(store, self.selector).await.map(Some)
     }
 
     /// Whether this replica holds every block a scan of this selector's range
