@@ -46,6 +46,7 @@ use super::core::{Core, Kind};
 use super::view::Bound;
 use super::{fact_parts, formula_parts, is_data, member, option, wrapped, written_type};
 use crate::Error;
+use crate::pattern::collected::CollectedError;
 use crate::pattern::rest_of;
 use crate::primitive::{LIST, listed};
 use crate::syntax::{Syntax, unwritten};
@@ -63,10 +64,60 @@ pub(crate) fn unsaid(premises: &[&Syntax], relations: &Relations) -> Vec<(usize,
         .collect();
     unsaid.extend(unmarked_equal(premises, relations));
     for (at, premise) in premises.iter().enumerate() {
-        let inside = misplaced(premise).into_iter();
+        let inside = misplaced(premise).into_iter().chain(unaligned(premise));
         unsaid.extend(inside.map(|error| (at, error)));
     }
     unsaid
+}
+
+/// The refusal of each `... PATTERN` in `read` that marks a variable
+/// `(option …)`: a variable of it holds what it took of every item side by
+/// side, and an item without the part would give nothing to stand there. The
+/// item itself is always there, so `[... (option ?x)]` is `[... ?x]`.
+fn unaligned(read: &Syntax) -> Vec<Error> {
+    if is_data(read) || is_rows(read) {
+        return Vec::new();
+    }
+    let each = rest_of(read).map(|each| option(each).unwrap_or(each));
+    if let Some(each) = each
+        && let Some(name) = marked_within(each)
+    {
+        return vec![Error::Collected(CollectedError::MemberMissing {
+            name: name.into(),
+            part: read.to_string().into(),
+            each: each.to_string().into(),
+        })];
+    }
+    match read {
+        Syntax::Tuple(items) => items.iter().flat_map(unaligned).collect(),
+        Syntax::Map(entries) => entries
+            .iter()
+            .filter(|(key, _)| member(key) != Some(PAGE))
+            .flat_map(|(_, value)| unaligned(value))
+            .collect(),
+        Syntax::Application(_, operand) => {
+            let parts = operand.items.iter().chain(operand.terms.values());
+            parts.flat_map(unaligned).collect()
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// The first variable `read` names under the mark, `(option ?note)`.
+fn marked_within(read: &Syntax) -> Option<&str> {
+    if let Some(held) = option(read) {
+        return plain(held);
+    }
+    match read {
+        _ if is_data(read) => None,
+        Syntax::Tuple(items) => items.iter().find_map(marked_within),
+        Syntax::Map(entries) => entries.iter().find_map(|(_, value)| marked_within(value)),
+        Syntax::Application(_, operand) => {
+            let mut parts = operand.items.iter().chain(operand.terms.values());
+            parts.find_map(marked_within)
+        }
+        _ => None,
+    }
 }
 
 /// The refusal of each equality of `premises` between a variable and a
