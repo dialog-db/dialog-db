@@ -49,6 +49,7 @@ use std::slice;
 use dialog_capability::Provider;
 use dialog_common::ConditionalSync;
 use futures_util::TryStreamExt as _;
+use futures_util::future::poll_immediate;
 use futures_util::stream::FuturesUnordered;
 
 use crate::attribute::LayersRead;
@@ -457,15 +458,19 @@ where
             };
             asked.push((side, plan, matched, env));
         }
-        // None waits for another's answer, so the next is asked for as soon as
-        // one is done, and not when all before it are.
+        // None waits for another's answer, so while those begun wait for a
+        // read, the next is begun. One that finds what it reads at hand is
+        // done before the next begins, and never held beside the others.
         let head = &head;
         let mut asked = asked.into_iter();
         let mut waiting = FuturesUnordered::new();
         loop {
-            while waiting.len() < TOGETHER
-                && let Some((side, plan, matched, env)) = asked.next()
-            {
+            let next = if waiting.len() < TOGETHER {
+                asked.next()
+            } else {
+                None
+            };
+            let done = if let Some((side, plan, matched, env)) = next {
                 waiting.push(async move {
                     let found = sideways_heads(plan, matched, head, self.most, env).await;
                     match side {
@@ -473,22 +478,27 @@ where
                         Side::After => found.map(|found| (side, found)),
                     }
                 });
-            }
-            let Some((side, found)) = waiting.try_next().await? else {
-                return Ok(Some(heads));
+                match poll_immediate(waiting.try_next()).await {
+                    Some(done) => done?,
+                    None => continue,
+                }
+            } else {
+                waiting.try_next().await?
             };
-            match found {
-                Some(found) => heads.on(side).extend(found),
-                None => return Ok(None),
+            match done {
+                Some((side, Some(found))) => heads.on(side).extend(found),
+                Some((_, None)) => return Ok(None),
+                None => return Ok(Some(heads)),
             }
         }
     }
 }
 
-/// How many joins are asked for at once. A pull can change hundreds of facts,
-/// and each is joined on both sides: with too few at once, the poll after it
-/// waits for one group after another. What of this is read from a remote at
-/// once is bounded where the reads are made.
+/// How many joins may wait for a read at once. A pull can change hundreds of
+/// facts, and each is joined on both sides: with too few at once, the poll
+/// after it waits for one group after another. Each that waits holds about a
+/// hundred kilobytes, so this bounds that too. What of it is read from a
+/// remote at once is bounded where the reads are made.
 const TOGETHER: usize = 1024;
 
 /// What a change bound into one premise of a body, for the rest to be joined
