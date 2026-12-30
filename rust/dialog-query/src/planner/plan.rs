@@ -308,7 +308,7 @@ impl Plan {
     {
         let made = self.made();
         match self {
-            Plan::Scan(header, query) => scan(*query, header, selection, env, descent),
+            Plan::Scan(header, query) => scan(*query, header, Box::pin(selection), env, descent),
             Plan::OptionalScan(_, query) => query.evaluate_within(env, selection, descent),
             Plan::Concept(header, query) => {
                 query.evaluate_proved(selection, env, header.ranges, header.narrowing, descent)
@@ -414,15 +414,15 @@ impl Plan {
     where
         Env: crate::Scope<'a>,
     {
-        self.evaluate_boxed_within(selection, env, Descent::default())
+        self.evaluate_boxed_within(Box::pin(selection), env, Descent::default())
     }
 
     /// [`evaluate_boxed`](Self::evaluate_boxed), the reads this step
     /// makes polled on `descent`: that of the read whose body the step
     /// is a premise of.
-    pub(crate) fn evaluate_boxed_within<'a, Env, M: Selection + 'a>(
+    pub(crate) fn evaluate_boxed_within<'a, Env>(
         self,
-        selection: M,
+        selection: Pin<Box<dyn Selection + 'a>>,
         env: &'a Env,
         descent: Descent<'a>,
     ) -> Pin<Box<dyn Selection + 'a>>
@@ -479,10 +479,10 @@ fn telling<'a, Env: crate::Scope<'a>>(
 /// row by the key range that row binds
 /// ([`DynamicAttributeQuery::evaluate_each_row`]); every other scan reads
 /// as it is.
-fn scan<'a, Env, M: Selection + 'a>(
+fn scan<'a, Env>(
     query: DynamicAttributeQuery,
     header: Header,
-    selection: M,
+    selection: Pin<Box<dyn Selection + 'a>>,
     env: &'a Env,
     descent: Descent<'a>,
 ) -> Pin<Box<dyn Selection + 'a>>

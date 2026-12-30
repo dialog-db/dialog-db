@@ -220,6 +220,9 @@ where
     /// several. A store holding one layer ignores it; a read over several
     /// takes rows from this one alone.
     layer: Option<Entity>,
+    /// Whether the facts of an entity are looked for among those of the
+    /// attribute (see [`by_attribute`](Self::by_attribute)).
+    by_attribute: bool,
     state_type: PhantomData<State>,
 }
 
@@ -248,6 +251,7 @@ struct SelectorIdentity<'a> {
     value_lower: Option<(Vec<u8>, bool)>,
     value_upper: Option<(Vec<u8>, bool)>,
     layer: Option<&'a Entity>,
+    by_attribute: bool,
 }
 
 impl<State> Selector<State>
@@ -274,12 +278,13 @@ where
             value_lower: bound(&self.value_lower),
             value_upper: bound(&self.value_upper),
             layer: self.layer.as_ref(),
+            by_attribute: self.by_attribute,
         }
     }
 }
 
-/// Two selectors are equal when they select the same facts: every
-/// constraint agrees, values compared by their key encoding. This is what
+/// Two selectors are equal when they select the same facts from the same
+/// keys: every constraint agrees, values compared by their key encoding. This is what
 /// lets a queue of speculative preloads hold one entry per range.
 impl<State> PartialEq for Selector<State>
 where
@@ -319,6 +324,7 @@ impl Selector<Unconstrained> {
             value_lower: None,
             value_upper: None,
             layer: None,
+            by_attribute: false,
             state_type: PhantomData,
         }
     }
@@ -355,6 +361,7 @@ where
             value_lower: None,
             value_upper: None,
             layer: self.layer.clone(),
+            by_attribute: self.by_attribute,
             state_type: PhantomData,
         })
     }
@@ -432,6 +439,23 @@ where
         self
     }
 
+    /// Look for the facts of one attribute of one entity beside the same
+    /// attribute's facts of other entities, and not beside the entity's other
+    /// facts, where they are found otherwise. It selects the same facts, and
+    /// changes nothing for a selector that does not name both. For a reader
+    /// that looks up many entities under one attribute, or that holds the
+    /// index over the attribute already.
+    pub fn by_attribute(mut self) -> Selector<State> {
+        self.by_attribute = true;
+        self
+    }
+
+    /// Whether the facts of an entity are looked for among those of the
+    /// attribute the selector names ([`by_attribute`](Self::by_attribute)).
+    pub(crate) fn is_by_attribute(&self) -> bool {
+        self.by_attribute && self.attribute.is_some() && self.entity.is_some()
+    }
+
     /// Read every [`Fact`] of `layer`, and nothing of any other: like
     /// [`in_layer`](Self::in_layer), but the layer alone constrains the
     /// selector, so a selector naming nothing else is a scan of the whole
@@ -454,6 +478,7 @@ where
             attribute_range: self.attribute_range,
             value_upper: self.value_upper,
             layer: Some(layer),
+            by_attribute: self.by_attribute,
             state_type: PhantomData,
         }
     }
@@ -473,6 +498,7 @@ where
             value_lower: self.value_lower,
             value_upper: self.value_upper,
             layer: self.layer.clone(),
+            by_attribute: self.by_attribute,
             state_type: PhantomData,
         }
     }
@@ -492,6 +518,7 @@ where
             value_lower: self.value_lower,
             value_upper: self.value_upper,
             layer: self.layer.clone(),
+            by_attribute: self.by_attribute,
             state_type: PhantomData,
         }
     }
@@ -511,6 +538,7 @@ where
             value_lower: self.value_lower,
             value_upper: self.value_upper,
             layer: self.layer.clone(),
+            by_attribute: self.by_attribute,
             state_type: PhantomData,
         }
     }
@@ -588,6 +616,7 @@ where
             value_lower: self.value_lower,
             value_upper: self.value_upper,
             layer: self.layer,
+            by_attribute: self.by_attribute,
             state_type: PhantomData,
         }
     }
@@ -655,6 +684,7 @@ where
             value_lower: self.value_lower,
             value_upper: self.value_upper,
             layer: self.layer,
+            by_attribute: self.by_attribute,
             state_type: PhantomData,
         }
     }
@@ -675,6 +705,7 @@ where
             value_lower: self.value_lower,
             value_upper: self.value_upper,
             layer: self.layer.clone(),
+            by_attribute: self.by_attribute,
             state_type: PhantomData,
         }
     }
@@ -697,6 +728,7 @@ where
             value_lower: self.value_lower,
             value_upper: self.value_upper,
             layer: self.layer.clone(),
+            by_attribute: self.by_attribute,
             state_type: PhantomData,
         }
     }
@@ -725,6 +757,7 @@ where
             value_lower: self.value_lower,
             value_upper: self.value_upper,
             layer: self.layer.clone(),
+            by_attribute: self.by_attribute,
             state_type: PhantomData,
         }
     }
@@ -798,6 +831,7 @@ where
             value_lower: Some(bound),
             value_upper: self.value_upper,
             layer: self.layer.clone(),
+            by_attribute: self.by_attribute,
             state_type: PhantomData,
         }
     }
@@ -816,6 +850,7 @@ where
             value_lower: self.value_lower,
             value_upper: Some(bound),
             layer: self.layer.clone(),
+            by_attribute: self.by_attribute,
             state_type: PhantomData,
         }
     }

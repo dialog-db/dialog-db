@@ -59,7 +59,7 @@ use crate::{
 };
 use dialog_capability::Provider;
 use dialog_corpus::selector::Constrained;
-use dialog_corpus::{Holding, LayerId, Lookahead, Selector, encode_value_owned};
+use dialog_corpus::{Fetches, Holding, LayerId, Lookahead, Selector, encode_value_owned};
 use exit::{Exit, Exiting};
 use futures_util::future::{Either, try_join};
 use futures_util::{Stream, StreamExt, TryStreamExt, stream};
@@ -73,9 +73,7 @@ use std::mem;
 use std::pin::Pin;
 use std::ptr;
 use std::slice;
-use std::sync::Arc;
-use std::sync::LazyLock;
-use std::sync::Mutex;
+use std::sync::{Arc, LazyLock, Mutex};
 use std::task::{Context, Poll};
 
 /// Extract a Match with parameter names from a Match with user
@@ -308,7 +306,7 @@ fn took(bound: Result<(), EvaluationError>) -> Result<bool, EvaluationError> {
 /// caller variable carries a kind that can round or truncate a numeric value
 /// read through the field's declared lens. Computed once when the plan step is
 /// built so evaluation pays only a pointer check in the common (`None`) case.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ConceptNarrowing {
     /// Undeclared fields narrowed by the surrounding rule's `TypeEnv`, and
     /// fields read as one of the entities listed, keyed
@@ -326,6 +324,12 @@ pub struct ConceptNarrowing {
     /// written out is met by ([`ConceptQuery::holding_stored`]). The type decides
     /// which rows are read and elected among either way.
     pub(crate) stored: bool,
+    /// Whether a later step of the same evaluation reads more of each entity
+    /// the read finds (see [`AttributeQueryAll::followed`]). It decides how
+    /// cells are looked up, and no answer.
+    ///
+    /// [`AttributeQueryAll::followed`]: crate::attribute::query::AttributeQueryAll
+    pub(crate) followed: bool,
 }
 
 /// Whether `kind` is of every value, so that it narrows no read.
@@ -334,12 +338,37 @@ fn reads_any(kind: &Kind) -> bool {
 }
 
 impl ConceptNarrowing {
+    /// `narrowing`, if any, with [`followed`](Self::followed) said as well.
+    /// One that says nothing else is shared, as each evaluation asks for it.
+    pub(crate) fn follow(narrowing: Option<&Arc<Self>>) -> Arc<Self> {
+        static ALONE: LazyLock<Arc<ConceptNarrowing>> = LazyLock::new(|| {
+            Arc::new(ConceptNarrowing {
+                followed: true,
+                ..ConceptNarrowing::default()
+            })
+        });
+        match narrowing {
+            None => ALONE.clone(),
+            Some(asks) if asks.followed => asks.clone(),
+            Some(asks) => Arc::new(Self {
+                followed: true,
+                ..(**asks).clone()
+            }),
+        }
+    }
+
+    /// Whether this says nothing but [`followed`](Self::followed).
+    fn only_followed(&self) -> bool {
+        self.followed && !self.stored && self.fields.is_empty() && self.exact_fields.is_empty()
+    }
+
     /// The narrowing that narrows nothing.
     fn none() -> Self {
         Self {
             fields: Vec::new(),
             exact_fields: Vec::new(),
             stored: false,
+            followed: false,
         }
     }
 
@@ -409,9 +438,16 @@ fn can_round_declared(declared: Type, stripped: &Kind) -> bool {
 
 #[inline]
 fn narrow_disjunction(plan: Disjunction, narrowing: Option<&ConceptNarrowing>) -> Disjunction {
-    match narrowing {
-        Some(narrowing) if !narrowing.fields.is_empty() => plan.narrowed(&narrowing.fields),
-        _ => plan,
+    let Some(narrowing) = narrowing else {
+        return plan;
+    };
+    let plan = match narrowing.fields.is_empty() {
+        true => plan,
+        false => plan.narrowed(&narrowing.fields),
+    };
+    match narrowing.followed {
+        true => plan.followed(),
+        false => plan,
     }
 }
 
@@ -421,8 +457,8 @@ fn narrow_arc_disjunction(
     narrowing: Option<&ConceptNarrowing>,
 ) -> Arc<Disjunction> {
     match narrowing {
-        Some(narrowing) if !narrowing.fields.is_empty() => {
-            Arc::new(plan.narrowed(&narrowing.fields))
+        Some(asks) if !asks.fields.is_empty() || asks.followed => {
+            Arc::new(narrow_disjunction((*plan).clone(), narrowing))
         }
         _ => plan,
     }
@@ -1219,6 +1255,12 @@ impl ConceptQuery {
                 return;
             };
             let first = first?;
+            // A plan is marked `followed` in a copy of it, which has no use
+            // where nothing can be fetched.
+            let narrowing = match narrowing {
+                Some(asks) if asks.only_followed() && !Provider::<Fetches>::execute(env, ()).await => None,
+                narrowing => narrowing,
+            };
 
             // A concept on a dependency cycle cannot evaluate top-down (it
             // would recurse unboundedly): its component's semi-naive fixpoint
@@ -2660,9 +2702,8 @@ impl ConceptQuery {
             query.terms.insert(name.to_string(), bound);
         }
         let narrowing = ConceptNarrowing {
-            fields: Vec::new(),
-            exact_fields: Vec::new(),
             stored: true,
+            ..ConceptNarrowing::default()
         };
         Some((query, Arc::new(narrowing)))
     }
@@ -2790,9 +2831,9 @@ impl ConceptQuery {
             None
         } else {
             Some(Arc::new(ConceptNarrowing {
-                stored: false,
                 fields,
                 exact_fields,
+                ..ConceptNarrowing::default()
             }))
         }
     }

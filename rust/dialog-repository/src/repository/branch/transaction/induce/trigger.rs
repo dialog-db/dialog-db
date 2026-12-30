@@ -884,9 +884,10 @@ impl Trigger {
             // Who links to a document takes a lookup for each that may. They
             // are asked for ahead of one another, so somebody has to drive
             // them: both states share what they ask for ahead.
+            let (after, before) = (view.sparing(), before.sparing());
             let reached =
-                affected_by_premise(&premise, &asserted, &retracted, JOINED, view, || {
-                    Some(before)
+                affected_by_premise(&premise, &asserted, &retracted, JOINED, &after, || {
+                    Some(&before)
                 });
             let at = view.drive(reached).await?;
             match at {
