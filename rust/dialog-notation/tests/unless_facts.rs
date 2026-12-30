@@ -4,7 +4,7 @@
 use std::collections::BTreeSet;
 
 use anyhow::Result;
-use dialog_notation::Error;
+use dialog_notation::{Error, Step};
 
 #[path = "support/session.rs"]
 mod session;
@@ -522,5 +522,96 @@ async fn it_refuses_a_fact_of_several_relations_in_a_rule_about_syntax() -> Resu
     let checked = driven::check(&dialog_notation::Analyzer::new()?, &two).await?;
     let refused: Vec<String> = checked.refusals().map(|said| format!("{said:?}")).collect();
     assert_eq!(refused, Vec::<String>::new());
+    Ok(())
+}
+
+/// A session keeps what a view compiled to for the next check of it. What it
+/// keeps answers for that `unless` alone: checked again the view is the same
+/// rules, and with one of its facts changed, told apart or left out it is what
+/// a session that never saw the first makes of it.
+#[dialog_common::test]
+async fn it_keeps_a_view_for_the_facts_of_its_own_unless() -> Result<()> {
+    const CLAIMED: &str = r#"
+        (concept :l/name :the xyz.l/name :as text)
+        (concept :l/view :the xyz.l/view :as {:html any})
+        (concept :i/list :the xyz.i/list :as entity)
+        (concept :i/title :the xyz.i/title :as text)
+        (concept :i/a :the xyz.i/a :as natural)
+        (concept :i/c :the xyz.i/c :as natural)
+    "#;
+    const ITEMS: &str = r#"
+        (assert (l:1 :l/name "L"))
+        (assert (i:1 :i/list l:1 :i/title "first" :i/a 5 :i/c 8))
+        (assert (i:2 :i/list l:1 :i/title "second" :i/a 7 :i/c 3))
+        (assert (i:3 :i/list l:1 :i/title "both" :i/a 5 :i/c 3))
+        (assert (i:4 :i/list l:1 :i/title "neither" :i/a 7 :i/c 8))
+    "#;
+    let view = |unless: &str| {
+        format!(
+            "(view/html (?l :l/view [:ul ... (distinct [:li ?t])]) (?l :l/name _) (?i :i/list ?l) \
+             (?i :i/title ?t) {unless})"
+        )
+    };
+    let cases = [
+        (
+            view("(unless (?i :i/a 5 :i/c 3))"),
+            &["first", "second", "neither"][..],
+        ),
+        (
+            view("(unless (?i :i/a 5 :i/c 8))"),
+            &["second", "both", "neither"][..],
+        ),
+        (
+            view("(unless (?i :i/a 5)) (unless (?i :i/c 3))"),
+            &["neither"][..],
+        ),
+        (view("(unless (?i :i/a 5))"), &["second", "neither"][..]),
+    ];
+    let rules = |notebook: &mut Notebook, text: &str| -> Result<Vec<_>> {
+        let checked = notebook.check(text);
+        match checked.steps() {
+            [Step::Shaped(shaped)] => Ok(shaped.stored.iter().map(|rule| rule.this()).collect()),
+            _ => anyhow::bail!("{text}: {:?}", checked.diagnostics()),
+        }
+    };
+    let mut alone = Vec::new();
+    for (text, shown) in &cases {
+        let mut notebook = Notebook::open().await?;
+        notebook.submit(CLAIMED).await?;
+        notebook.submit(ITEMS).await?;
+        let first = rules(&mut notebook, text)?;
+        assert_eq!(rules(&mut notebook, text)?, first, "{text}");
+        alone.push(first);
+        notebook.submit(text).await?;
+        let mut page = notebook
+            .page(
+                "(select (l:1 :l/view {:html ?html}))",
+                dialog_html::StringHost::default(),
+            )
+            .await?;
+        notebook.frame(&mut page).await?;
+        let html = page.html.host().html();
+        for title in ["first", "second", "both", "neither"] {
+            assert_eq!(
+                html.contains(&format!(">{title}<")),
+                shown.contains(&title),
+                "{title} by {text}: {html}"
+            );
+        }
+    }
+    for before in 0..cases.len() {
+        for after in 0..cases.len() {
+            assert_eq!(alone[before] == alone[after], before == after);
+            let mut notebook = Notebook::open().await?;
+            notebook.submit(CLAIMED).await?;
+            rules(&mut notebook, &cases[before].0)?;
+            let again = rules(&mut notebook, &cases[after].0)?;
+            assert_eq!(
+                again, alone[after],
+                "{} after {}",
+                cases[after].0, cases[before].0
+            );
+        }
+    }
     Ok(())
 }
