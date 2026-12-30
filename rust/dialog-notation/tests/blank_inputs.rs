@@ -9,7 +9,7 @@ use dialog_notation::{Analyzer, Error, Segment};
 use dialog_peer::helpers::test_session_with_peer;
 use dialog_query::rule::DeduceDescriptor;
 use dialog_repository::CommitError;
-use serde_json::json;
+use serde_json::{Value, json};
 
 #[path = "support/session.rs"]
 mod session;
@@ -59,7 +59,7 @@ const BLANK: [(&str, &str); 18] = [
 
 /// An `=` neither side of which is ever a value: each holds a blank, at some
 /// depth. `?a` has a value and `?m` may have none.
-const PATTERNS: [&str; 18] = [
+const PATTERNS: [&str; 19] = [
     "([_ _] = _)",
     "(_ = [_ _])",
     "([_ _] = [_ _])",
@@ -72,6 +72,7 @@ const PATTERNS: [&str; 18] = [
     "([_ ... _] = _)",
     "([?a ... _] = _)",
     "([?a ...] = _)",
+    "([?a ...] = [3 ...])",
     "({:k _} = _)",
     "(_ = {:k _})",
     "({:k _} = {:k _})",
@@ -142,11 +143,6 @@ fn it_refuses_an_equality_with_a_blank_in_both_sides() -> Result<()> {
                 true => format!("(unless {premise})"),
                 false => premise.to_string(),
             };
-            // `?m` is read as a value that may be missing.
-            let written = match premise.contains("?m") {
-                true => format!("(?e :c/m (option ?m)) {written}"),
-                false => written,
-            };
             let text = form.replace('%', &written);
             let found = refusals(&text)?;
             if !names(&found, premise, "one of its sides") {
@@ -155,6 +151,94 @@ fn it_refuses_an_equality_with_a_blank_in_both_sides() -> Result<()> {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    Ok(())
+}
+
+/// A list, a map or a set built of what may have no value is not there where
+/// it has none, and the row was dropped with nothing said, or the map given
+/// without its entry: it is refused as the source and as the fallback, in
+/// every form and order, asserted and under `unless`, and named as written.
+#[dialog_common::test]
+fn it_refuses_to_build_of_what_may_have_no_value() -> Result<()> {
+    let mut wrong = Vec::new();
+    let read = "(?e :c/m (option ?m))";
+    for composite in [
+        "[?x 1]",
+        "#{?x}",
+        "{:k ?x}",
+        "[1 {:k [?x]}]",
+        "[1 ... ?x]",
+        "[(option ?x) 1]",
+        "#{(option ?x)}",
+    ] {
+        for (cell, other) in [
+            ("source", ":fallback 0"),
+            ("fallback", ":source ?m"),
+            ("fallback", ":source ?a"),
+        ] {
+            for (missing, ties) in [("m", ""), ("f", "(?f = ?m)"), ("f", "(?m = ?g) (?g = ?f)")] {
+                let composite = composite.replace("?x", &format!("?{missing}"));
+                let premise = format!("({{:{cell} {composite} {other}}} coalesce ?b)");
+                for premises in [
+                    format!("{read} {ties} {premise}"),
+                    format!("{premise} {ties} {read}"),
+                    format!("(?e :c/v ?b) (unless {premise}) {ties} {read}"),
+                ] {
+                    for form in FORMS {
+                        let text = form.replace('%', &premises);
+                        let found = refusals(&text)?;
+                        if !matches!(&found[..], [(Error::BuiltOfOptional(said, at_cell, of), at)]
+                            if *said == premise && *at == premise && at_cell == cell && of == missing)
+                        {
+                            wrong.push(format!("{text}: {found:?}"));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    Ok(())
+}
+
+/// What the refusal says to write is taken: a value given first, which keeps
+/// the row, or a premise that keeps only the rows that have one.
+#[dialog_common::test]
+async fn it_builds_of_what_is_given_a_value_first() -> Result<()> {
+    let read = "(?e :c/v ?a) (?e :c/m (option ?m))";
+    for (premises, expected) in [
+        (
+            "({:source ?m :fallback 0} coalesce ?n) ({:source ?m :fallback [?n 1]} coalesce ?b)",
+            &["(c:1 :o/r* 7)", "(c:2 :o/r* [0 1])"][..],
+        ),
+        (
+            "({:source ?m :fallback 0} coalesce ?n) ({:source [?n 1] :fallback 0} coalesce ?b)",
+            &["(c:1 :o/r* [7 1])", "(c:2 :o/r* [0 1])"],
+        ),
+        (
+            "(natural ?m) ({:source [?m 1] :fallback 0} coalesce ?b)",
+            &["(c:1 :o/r* [7 1])"],
+        ),
+        (
+            "(?m > 1) ({:source {:k ?m} :fallback 0} coalesce ?b)",
+            &["(c:1 :o/r* {:k 7})"],
+        ),
+    ] {
+        let mut notebook = Notebook::open().await?;
+        notebook.submit(CLAIMS).await?;
+        notebook
+            .submit("(assert (c:1 :c/v 3 :c/m 7)) (assert (c:2 :c/v 4))")
+            .await?;
+        let selected = notebook
+            .submit(&format!("(select {read} {premises})"))
+            .await?;
+        assert_eq!(selected.0.len(), expected.len(), "{premises}");
+        notebook
+            .submit(&format!("(rule (deduce (?e :o/r* ?b)) {read} {premises})"))
+            .await?;
+        let answered = notebook.submit("(select (?e :o/r* ?x))").await?;
+        assert_eq!(answered.0, expected, "{premises}");
+    }
     Ok(())
 }
 
@@ -273,11 +357,120 @@ async fn it_runs_a_blank_that_needs_no_value() -> Result<()> {
     Ok(())
 }
 
-/// Dialog-DB takes a `coalesce` with a blank fallback, which drops a row whose
-/// source has no value: a rule with one that a peer or an older release stored
-/// answers as before, though a check refuses to write it.
+/// A fallback that is the source itself gives nothing where the source has no
+/// value, and the row was dropped with nothing said (#2046): it is refused in
+/// every form, and named as what it is.
 #[dialog_common::test]
-async fn it_answers_a_stored_rule_with_a_blank_fallback() -> Result<()> {
+fn it_refuses_a_fallback_that_is_its_own_source() -> Result<()> {
+    let mut wrong = Vec::new();
+    for premise in [
+        "({:source ?m :fallback ?m} coalesce ?b)",
+        "({:fallback ?m :source ?m} coalesce ?b)",
+        "({:source ?m :fallback ?m} coalesce _)",
+        "({:source ?a :fallback ?a} coalesce ?b)",
+    ] {
+        for written in [
+            premise.to_string(),
+            format!("(?e :c/v ?b) (unless {premise})"),
+        ] {
+            for form in FORMS {
+                let text = form.replace('%', &format!("(?e :c/m (option ?m)) {written}"));
+                let found = refusals(&text)?;
+                // No row need be dropped by it: the source may always have a
+                // value, and under `unless` the row is kept.
+                if !matches!(&found[..], [(error @ Error::OwnFallback(said, _), at)]
+                    if said == premise && at == premise && !error.to_string().contains("dropped"))
+                {
+                    wrong.push(format!("{text}: {found:?}"));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    Ok(())
+}
+
+/// One an `=` makes equal to the source is refused too, in every form and
+/// order, and said of the premise as it is written: Dialog-DB reads both by
+/// one name.
+#[dialog_common::test]
+fn it_refuses_a_fallback_tied_to_its_source() -> Result<()> {
+    let premise = "({:source ?m :fallback ?f} coalesce ?b)";
+    let mut wrong = Vec::new();
+    for ties in [
+        "(?f = ?m)",
+        "(?m = ?f)",
+        "(?f = ?g) (?m = ?g)",
+        "(?g = ?m) (?f = ?g)",
+    ] {
+        for form in FORMS {
+            for premises in [
+                format!("(?e :c/m (option ?m)) {ties} {premise}"),
+                format!("{premise} {ties} (?e :c/m (option ?m))"),
+                format!("(?e :c/v ?b) (?e :c/m (option ?m)) {ties} (unless {premise})"),
+                format!("(unless {premise}) {ties} (?e :c/m (option ?m)) (?e :c/v ?b)"),
+            ] {
+                let text = form.replace('%', &premises);
+                let found = refusals(&text)?;
+                if !matches!(&found[..], [(Error::OwnFallback(said, source), at)]
+                    if said == premise && at == premise && source == "m")
+                {
+                    wrong.push(format!("{text}: {found:?}"));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    Ok(())
+}
+
+/// Another variable is let through, one tied by an `=` to anything but the
+/// source too, and gives a row where the source has no value.
+#[dialog_common::test]
+async fn it_answers_a_fallback_that_is_another_variable() -> Result<()> {
+    for (fallback, given) in [
+        ("({:source ?m :fallback ?a} coalesce ?b)", "4"),
+        ("(?f = ?a) ({:source ?m :fallback ?f} coalesce ?b)", "4"),
+        ("({:source ?m :fallback ?f} coalesce ?b) (?a = ?f)", "4"),
+        (
+            "(?f = ?g) (?g = ?a) ({:source ?m :fallback ?f} coalesce ?b)",
+            "4",
+        ),
+        ("(?f = 9) ({:source ?m :fallback ?f} coalesce ?b)", "9"),
+    ] {
+        let mut notebook = Notebook::open().await?;
+        notebook.submit(CLAIMS).await?;
+        notebook
+            .submit("(assert (c:1 :c/v 3 :c/m 7)) (assert (c:2 :c/v 4))")
+            .await?;
+        let premises = format!("(?e :c/v ?a) (?e :c/m (option ?m)) {fallback}");
+        let selected = notebook.submit(&format!("(select {premises})")).await?;
+        assert_eq!(selected.0.len(), 2, "{premises}");
+        notebook
+            .submit(&format!("(rule (deduce (?e :o/r* ?b)) {premises})"))
+            .await?;
+        let answered = notebook.submit("(select (?e :o/r* ?x))").await?;
+        let expected = ["(c:1 :o/r* 7)".to_string(), format!("(c:2 :o/r* {given})")];
+        assert_eq!(answered.0, expected, "{premises}");
+    }
+    Ok(())
+}
+
+/// Dialog-DB takes a `coalesce` with a blank fallback, or with its source as
+/// the fallback, which drops a row whose source has no value: a rule with one
+/// that a peer or an older release stored answers as before, though a check
+/// refuses to write it.
+#[dialog_common::test]
+async fn it_answers_a_stored_rule_with_a_fallback_of_no_value() -> Result<()> {
+    let blank = json!({ "?": {} });
+    let own = json!({ "?": { "name": "a" } });
+    for fallback in [blank, own] {
+        answers_with_fallback(fallback).await?;
+    }
+    Ok(())
+}
+
+async fn answers_with_fallback(fallback: Value) -> Result<()> {
     let var = |name: &str| json!({ "?": { "name": name } });
     let descriptor: DeduceDescriptor = serde_json::from_value(json!({
         "when": [
@@ -288,7 +481,7 @@ async fn it_answers_a_stored_rule_with_a_blank_fallback() -> Result<()> {
                 } },
                 "where": { "this": var("this"), "m": var("m"), "v": var("a") }
             },
-            { "assert": "coalesce", "where": { "source": var("a"), "fallback": { "?": {} }, "is": var("b") } },
+            { "assert": "coalesce", "where": { "source": var("a"), "fallback": fallback, "is": var("b") } },
         ],
         "deduce": [{
             "attribute": { "the": "xyz.o/r", "cardinality": "many" },
@@ -313,5 +506,133 @@ async fn it_answers_a_stored_rule_with_a_blank_fallback() -> Result<()> {
     notebook.branch.refresh(&notebook.operator).await?;
     let answered = notebook.submit("(select (?e :o/r* ?x))").await?;
     assert_eq!(answered.0, ["(c:1 :o/r* 3)"]);
+    Ok(())
+}
+
+/// A source or a fallback written as a list, a map or a set is built of what
+/// the premises bind, and a select has the rows a rule concludes (#2047).
+#[dialog_common::test]
+async fn it_builds_a_source_or_a_fallback() -> Result<()> {
+    let given = |cells: &str| format!("({{{cells}}} coalesce ?b)");
+    for (premise, first, second) in [
+        (given(":source ?m :fallback [1 1]"), "7", "[1 1]"),
+        (given(":source ?m :fallback [?a 1]"), "7", "[4 1]"),
+        (given(":source ?m :fallback []"), "7", "[]"),
+        (given(":source ?m :fallback {}"), "7", "{}"),
+        (given(":source ?m :fallback {:k 1}"), "7", "{:k 1}"),
+        (given(":source ?m :fallback {:k ?a}"), "7", "{:k 4}"),
+        // The mark says that the entry may be missing.
+        (given(":source ?m :fallback {:k (option ?m)}"), "7", "{}"),
+        (
+            given(":source {:k (option ?m)} :fallback 1"),
+            "{:k 7}",
+            "{}",
+        ),
+        (given(":source ?m :fallback #{1 2}"), "7", "#{1 2}"),
+        (given(":source ?m :fallback #{?a}"), "7", "#{4}"),
+        (
+            given(":source ?m :fallback [[1] {:k [?a]}]"),
+            "7",
+            "[[1] {:k [4]}]",
+        ),
+        (given(":source [1 ?a] :fallback 1"), "[1 3]", "[1 4]"),
+        (given(":source {:k ?a} :fallback 1"), "{:k 3}", "{:k 4}"),
+        (
+            format!(
+                "{} {}",
+                given(":source ?m :fallback [1 1]"),
+                "({:source ?m :fallback {:k ?a}} coalesce ?c)"
+            ),
+            "7",
+            "[1 1]",
+        ),
+    ] {
+        let premises = format!("(?e :c/v ?a) (?e :c/m (option ?m)) {premise}");
+        for form in [
+            format!("(rule (deduce (?e :o/r* ?b)) {premises})"),
+            format!("(deduce {{:when #{{{premises}}} :assert #{{(?e :o/r* ?b)}}}})"),
+        ] {
+            let mut notebook = Notebook::open().await?;
+            notebook.submit(CLAIMS).await?;
+            notebook
+                .submit("(assert (c:1 :c/v 3 :c/m 7)) (assert (c:2 :c/v 4))")
+                .await?;
+            // What a select gives under `?b`, by asking for the value.
+            for (of, is) in [("c:1", first), ("c:2", second)] {
+                let asked = format!("(select {premises} (?b = {is}))");
+                let rows = notebook.submit(&asked).await?.0;
+                assert_eq!(rows.len(), 1, "{asked}: {rows:?}");
+                assert!(rows[0].starts_with(&format!("({of} ")), "{asked}: {rows:?}");
+            }
+            notebook.submit(&form).await?;
+            let answered = notebook.submit("(select (?e :o/r* ?x))").await?;
+            let expected = [
+                format!("(c:1 :o/r* {first})"),
+                format!("(c:2 :o/r* {second})"),
+            ];
+            assert_eq!(answered.0, expected, "{form}");
+        }
+    }
+    Ok(())
+}
+
+/// One that holds a `_`, or a `...` with no variable, has no value to build,
+/// and is refused as a blank there is, in every form that holds premises.
+#[dialog_common::test]
+fn it_refuses_a_source_or_a_fallback_that_holds_a_blank() -> Result<()> {
+    for composite in ["[_ 1]", "[1 [_]]", "{:k _}", "[1 ...]", "{:k 1 ... _}"] {
+        for cell in ["source", "fallback"] {
+            let other = match cell {
+                "source" => ":fallback 1",
+                _ => ":source ?a",
+            };
+            let premise = format!("({{:{cell} {composite} {other}}} coalesce ?b)");
+            for form in FORMS {
+                let checked = check(
+                    &Analyzer::new()?,
+                    &format!("{CLAIMS} {}", form.replace('%', &premise)),
+                );
+                let refused: Vec<_> = checked
+                    .refusals()
+                    .filter_map(|said| said.refusal.as_ref())
+                    .collect();
+                assert!(
+                    matches!(refused.as_slice(), [Error::BlankInput(_, part)]
+                        if *part == format!("`:{cell}`")),
+                    "{form} {premise}: {refused:?}"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Under `unless` Dialog-DB negates one proposition, and the building of a
+/// list is another: it is refused there, and what the refusal says to write is
+/// taken.
+#[dialog_common::test]
+async fn it_refuses_to_build_a_fallback_under_unless() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    notebook.submit(CLAIMS).await?;
+    notebook
+        .submit("(assert (c:1 :c/v 3 :c/m 7 :c/l [1 1])) (assert (c:2 :c/v 4 :c/l [1 1]))")
+        .await?;
+    let read = "(?e :c/v ?a) (?e :c/l ?l) (?e :c/m (option ?m))";
+    let refused = format!("(select {read} (unless ({{:source ?m :fallback [1 1]}} coalesce ?l)))");
+    let checked = check(&Analyzer::new()?, &format!("{CLAIMS} {refused}"));
+    let said: Vec<_> = checked
+        .refusals()
+        .filter_map(|said| said.refusal.as_ref())
+        .collect();
+    assert!(
+        matches!(said.as_slice(), [Error::Unsupported(why)] if why.contains("(?value = [1 1])")),
+        "{said:?}"
+    );
+    let taken = format!(
+        "(select {read} (?value = [1 1]) (unless ({{:source ?m :fallback ?value}} coalesce ?l)))"
+    );
+    let rows = notebook.submit(&taken).await?.0;
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert!(rows[0].starts_with("(c:1 "), "{rows:?}");
     Ok(())
 }

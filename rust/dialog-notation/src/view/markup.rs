@@ -63,8 +63,8 @@ pub struct Element {
     /// The tag: `li` for `:li`.
     pub tag: String,
     /// The namespace it is made in. `[:svg …]` and everything under it is
-    /// SVG's; a template's root may name its namespace with `:xmlns`, as a
-    /// row drawn inside an `[:svg …]` of another view does; anything else
+    /// SVG's; an element may name its namespace with `:xmlns`, as the root of
+    /// a row drawn inside an `[:svg …]` of another view does; anything else
     /// is in its parent's, and a root with no `:xmlns` in HTML's. `:xmlns`
     /// is read as this, never set as an attribute.
     pub namespace: Namespace,
@@ -279,32 +279,30 @@ pub fn events(node: &Node) -> Vec<&Event> {
     found
 }
 
+/// Whether `key`, of an element's map, names its namespace.
+fn names_namespace(key: &Syntax) -> bool {
+    matches!(key, Syntax::Reference(name) if name == "xmlns")
+}
+
 /// The namespace of the element `[:tag {map} …]`, written `tree`, inside
 /// an element of `within`, or the template's root where that is `None`:
-/// SVG's for `svg`, the one `:xmlns` names where the root's map writes
-/// it, and `within`'s otherwise, HTML's at the root. An `:xmlns` below the
-/// root, that is no constant text, or that names a namespace a page makes
-/// no element in, is refused. What `foreignObject` holds is SVG's too, as
-/// everything under `svg` is: a display that draws SVG refuses
-/// `foreignObject` (`dialog-html`'s floor), so no HTML is held in SVG.
+/// SVG's for `svg`, the one `:xmlns` names where its map writes it, and
+/// `within`'s otherwise, HTML's at the root. An `:xmlns` that is no constant
+/// text, or that names a namespace a page makes no element in, is refused,
+/// and so is an element that would stand where a page draws none of its
+/// namespace: HTML's in a drawing, and one of SVG in HTML that is no
+/// `[:svg …]`. What `foreignObject` holds is SVG's too, as everything under
+/// `svg` is: a display that draws SVG refuses `foreignObject`
+/// (`dialog-html`'s floor), so no HTML is held in SVG.
 fn namespaced(
     tag: &str,
     map: &[(Syntax, Syntax)],
     within: Option<Namespace>,
     tree: &Syntax,
 ) -> Result<Namespace, Error> {
-    let written = map
-        .iter()
-        .any(|(key, _)| matches!(key, Syntax::Reference(name) if name == "xmlns"));
-    if written && within.is_some() {
-        return Err(refused(format!(
-            "{tree}: `:xmlns` names the namespace of a template's root, and an element \
-             inside one is in its parent's, or SVG's under `[:svg …]`"
-        )));
-    }
     let declared = map
         .iter()
-        .find(|(key, _)| matches!(key, Syntax::Reference(name) if name == "xmlns"))
+        .find(|(key, _)| names_namespace(key))
         .map(|(_, value)| match value {
             Syntax::Constant(Value::String(uri)) => Namespace::of(uri).ok_or_else(|| {
                 refused(format!(
@@ -319,11 +317,21 @@ fn namespaced(
             ))),
         })
         .transpose()?;
-    Ok(match (declared, tag) {
+    let made = match (declared, tag) {
         (Some(namespace), _) => namespace,
         (None, "svg") => Namespace::Svg,
         (None, _) => within.unwrap_or_default(),
-    })
+    };
+    match (within, made) {
+        (Some(Namespace::Svg), Namespace::Html) => Err(refused(format!(
+            "{tree}: `:xmlns \"{HTML_NAMESPACE}\"` in a drawing: everything in `[:svg …]` is \
+             SVG's, and a page shows no element of HTML there"
+        ))),
+        (Some(Namespace::Html), Namespace::Svg) if tag != "svg" => Err(refused(format!(
+            "{tree}: [:{tag} …] of SVG outside a drawing: a page draws it inside `[:svg …]` alone"
+        ))),
+        _ => Ok(made),
+    }
 }
 
 /// A part of a template, read under `policy` where there is one, inside
@@ -357,15 +365,17 @@ fn node(
                     ))
                 })?
                 .to_string();
-            if let Some(policy) = policy {
-                policy.element(&tag, tree)?;
-            }
             // A map right after the tag is the element's attributes, as in
             // Hiccup.
             let (map, children) = match rest.split_first() {
                 Some((Syntax::Map(entries), children)) => (entries.as_slice(), children),
                 _ => (&[][..], rest),
             };
+            let namespace = namespaced(&tag, map, within, tree)?;
+            if let Some(policy) = policy {
+                policy.namespace(&tag, namespace, tree)?;
+                policy.element(&tag, namespace, tree)?;
+            }
             // `...` among an element's children before what is no spread
             // of rows, `[:ul ... ?rows]`: a spread of rows is read before
             // the template is, so one left here spreads nothing a page
@@ -375,10 +385,6 @@ fn node(
                 .find(|child| crate::pattern::rest_of(child).is_some())
             {
                 return Err(crate::view::shape::ShapeError::Malformed(spread.to_string()).into());
-            }
-            let namespace = namespaced(&tag, map, within, tree)?;
-            if let Some(policy) = policy {
-                policy.namespace(&tag, namespace, tree)?;
             }
             let mut element = Element {
                 tag,
@@ -392,7 +398,7 @@ fn node(
             };
             for (key, value) in map {
                 // The namespace was read above; it is no attribute.
-                if matches!(key, Syntax::Reference(name) if name == "xmlns") {
+                if names_namespace(key) {
                     continue;
                 }
                 let Some(name) = attribute_name(key) else {
@@ -411,7 +417,7 @@ fn node(
                         settable(&element.tag, name)?;
                         let attribute = attribute(name, value)?;
                         if let Some(policy) = policy {
-                            policy.attribute(&element.tag, name, &attribute)?;
+                            policy.attribute(&element.tag, namespace, name, &attribute)?;
                         }
                         element.attributes.push((name.to_string(), attribute));
                     }
@@ -451,10 +457,22 @@ fn node(
 /// The name of the attribute a key of an element's map writes: `:title`,
 /// read as the name `title`, or one named as a type is, `:entity` or
 /// `:text`, read as the keyword, as a record's member of that name is
-/// ([`crate::phase::member`]). Any other keyword or value names none.
+/// ([`crate::phase::member`]).
+///
+/// SVG spells some with capitals, `:viewBox`. A form that is stored keeps the
+/// name as text, and only a lowercase one is read back as a name, so one with
+/// capitals comes from the branch as that text. A handler is not named so,
+/// `"on/Click"`: no page fires an event with capitals, and none is stored. Any
+/// other keyword or value names none.
 pub(crate) fn attribute_name(key: &Syntax) -> Option<&str> {
     match key {
         Syntax::Reference(name) => Some(name),
+        Syntax::Constant(Value::String(name)) => {
+            let lowered = name.to_ascii_lowercase();
+            let is_stored_so =
+                lowered != *name && crate::compile::label(&lowered) && !lowered.starts_with("on");
+            is_stored_so.then_some(name)
+        }
         other => other
             .as_label()
             .filter(|name| crate::phase::is_type_word(name)),
@@ -781,15 +799,34 @@ mod safety {
         Ok(())
     }
 
-    /// `:xmlns` names a template root's namespace; below the root an
-    /// element is in its parent's, and one written there is refused.
+    /// Below the root `:xmlns` says again what an element is, as a drawing
+    /// copied from a file does, and never makes one where a page shows none:
+    /// HTML's in a drawing, or a shape outside one.
     #[test]
-    fn it_refuses_an_xmlns_below_a_templates_root() {
-        let refused = read(&format!("[:g [:rect {{:xmlns \"{SVG_NAMESPACE}\"}}]]"));
-        assert!(
-            matches!(&refused, Err(Error::Refused(said)) if said.contains("a template's root")),
-            "{refused:?}"
-        );
+    fn it_refuses_an_xmlns_that_stands_where_a_page_shows_none() {
+        for text in [
+            format!("[:g {{:xmlns \"{SVG_NAMESPACE}\"}} [:rect {{:xmlns \"{SVG_NAMESPACE}\"}}]]"),
+            format!("[:div [:svg {{:xmlns \"{SVG_NAMESPACE}\"}} [:rect]]]"),
+            format!("[:div [:p {{:xmlns \"{HTML_NAMESPACE}\"}}]]"),
+        ] {
+            assert!(read(&text).is_ok(), "{text}: {:?}", read(&text));
+        }
+        for (text, why) in [
+            (
+                format!("[:svg [:p {{:xmlns \"{HTML_NAMESPACE}\"}}]]"),
+                "in a drawing",
+            ),
+            (
+                format!("[:div [:rect {{:xmlns \"{SVG_NAMESPACE}\"}}]]"),
+                "outside a drawing",
+            ),
+        ] {
+            let refused = read(&text);
+            assert!(
+                matches!(&refused, Err(Error::Refused(said)) if said.contains(why)),
+                "{text}: {refused:?}"
+            );
+        }
     }
 
     /// An `:xmlns` that names a namespace a page makes no element in, or is

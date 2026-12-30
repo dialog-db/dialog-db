@@ -176,6 +176,26 @@ pub(super) async fn replica_in(
         &Peer<VolatileSpace, Session>,
     ) -> Result<()>,
 ) -> Result<(Env, Branch)> {
+    let (env, branch) = tracking(keys, write).await?;
+    branch
+        .pull(Download::MinimalRanges)
+        .perform(&env)
+        .await?
+        .context("the replica adopts the head")?;
+    env.reset();
+    Ok((env, branch))
+}
+
+/// As [`replica_in`], before the replica's first pull: its branch tracks the
+/// upstream and holds nothing.
+pub(super) async fn tracking(
+    keys: &Seed,
+    write: impl AsyncFnOnce(
+        &Repository<SignerCredential>,
+        &Branch,
+        &Peer<VolatileSpace, Session>,
+    ) -> Result<()>,
+) -> Result<(Env, Branch)> {
     let seed = Seed::new(1396);
     let _entropy: entropy::Seeded = seed.entropy();
     let (operator, profile) = seed.session_with_peer().await;
@@ -227,14 +247,7 @@ pub(super) async fn replica_in(
     let branch = replica.branch("main").open().perform(&session).await?;
     let tracked = origin.branch("main").open().perform(&session).await?;
     branch.set_upstream(tracked).perform(&session).await?;
-    let env = Counting::new(session);
-    branch
-        .pull(Download::MinimalRanges)
-        .perform(&env)
-        .await?
-        .context("the replica adopts the head")?;
-    env.reset();
-    Ok((env, branch))
+    Ok((Counting::new(session), branch))
 }
 
 #[dialog_common::test]
@@ -628,6 +641,27 @@ async fn it_retracts_a_number_through_its_type_in_no_more_trips() -> Result<()> 
         }
     }
     assert!(more.is_empty(), "{}", more.join("\n"));
+    Ok(())
+}
+
+/// An effect that writes more cells than are read ahead at once takes the
+/// same round trips each time: which are read first is not left to chance.
+#[dialog_common::test]
+async fn it_writes_many_cells_of_an_effect_in_the_same_trips_each_time() -> Result<()> {
+    const MANY: usize = 200;
+    for act in [Act::RetractStored, Act::Retract(4), Act::Write(5)] {
+        let mut trips = Vec::new();
+        for _ in 0..6 {
+            let order = Order::Together;
+            let rounds = number_trips(Way::Effect, act, MANY, 1, order, REPLICA).await?;
+            trips.push(rounds.len());
+        }
+        let first = trips[0];
+        assert!(
+            trips.iter().all(|each| *each == first),
+            "{act:?}: {trips:?}"
+        );
+    }
     Ok(())
 }
 
