@@ -12,6 +12,7 @@
 //! device: nothing here asks for the time, a random number or the order the
 //! facts came in.
 
+mod asked;
 mod cell;
 mod concept;
 mod html;

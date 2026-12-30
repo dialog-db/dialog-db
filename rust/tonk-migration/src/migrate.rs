@@ -9,8 +9,10 @@ use dialog_notation::{Analyzer, ApplyError, Checked, Declaration, check, stage};
 use dialog_repository::{
     Branch, CommitError, MigrateEnv, Migrated, Migration, StoredRule, Transaction, TransactionBatch,
 };
+use futures_util::future::try_join4;
 use sha2::{Digest as _, Sha256};
 
+use crate::asked;
 use crate::names::{HOME, hashed};
 use crate::route;
 use crate::store::{
@@ -115,39 +117,85 @@ pub enum Standing {
 ///
 /// It is how the head is stored that tells, and not what lies in the space:
 /// anyone who writes to a space of 0.6 can bring a definition of 0.5 to it.
+///
+/// The first time on a device it reads every definition the space holds. That
+/// there was nothing to convert is kept on the device, and from then on only
+/// what has come since is looked at.
+///
+/// The cells of a notebook alone make no space [`Late`](Standing::Late): one
+/// that somebody is typing looks like one of 0.5. A run converts them.
 pub async fn standing<E: MigrateEnv + Reader>(
     branch: &Branch,
     env: &E,
 ) -> Result<Standing, MigrationError> {
     let read = MigrationError::Read;
     let earlier = branch.needs_migration(env).await?;
-    let marks = facts(branch, DOMAIN, env).await.map_err(read)?;
-    if earlier && !has_run(&marks) {
-        return Ok(Standing::Earlier);
+    let head = branch.revision();
+    if !earlier
+        && let Some(head) = &head
+        // What cannot be compared is read.
+        && Box::pin(asked::still(branch, head, env)).await.unwrap_or(false)
+    {
+        return Ok(Standing::Current);
     }
-    let late = earlier
-        || library_runs(branch, env).await.map_err(read)?
-        || (defines(branch, env).await.map_err(read)? && {
-            let held = Box::pin(space(branch, env)).await.map_err(read)?;
-            let marks = marks.into_iter().filter_map(Mark::read).collect();
-            let outcomes = convert(&held);
-            let mut all = outcomes.iter();
-            !all.all(|outcome| routed(&held, &outcome.of) || settled(outcome, &marks)) || {
-                let naming = Box::pin(naming(branch, &held, env)).await.map_err(read)?;
-                let kept = outcomes.iter().filter(|outcome| {
-                    outcome.result.is_err() || before(&outcome.of, &marks).is_none()
-                });
-                let kept = addressed(kept.map(|outcome| &outcome.of));
-                naming
-                    .iter()
-                    .any(|(was, now)| was != now && names_one(was, &kept).is_none())
-            }
+    if earlier {
+        let marks = facts(branch, DOMAIN, env).await.map_err(read)?;
+        return Ok(match has_run(&marks) {
+            true => Standing::Late,
+            false => Standing::Earlier,
         });
-    Ok(if late {
-        Standing::Late
-    } else {
-        Standing::Current
-    })
+    }
+    // Together: none waits for what another finds, and a device that holds
+    // little of the space fetches it.
+    let marks = facts(branch, DOMAIN, env);
+    let (marks, runs, defines, held) = Box::pin(try_join4(
+        marks,
+        library_runs(branch, env),
+        defines(branch, env),
+        space(branch, env),
+    ))
+    .await
+    .map_err(read)?;
+    if runs {
+        return Ok(Standing::Late);
+    }
+    let mut named = BTreeSet::new();
+    if defines {
+        let marks = marks.into_iter().filter_map(Mark::read).collect();
+        let outcomes = convert(&held);
+        let mut all = outcomes.iter();
+        if !all.all(|outcome| {
+            matches!(outcome.of, Origin::Cell(_))
+                || routed(&held, &outcome.of)
+                || settled(outcome, &marks)
+        }) {
+            return Ok(Standing::Late);
+        }
+        let naming = Box::pin(naming(branch, &held, env)).await.map_err(read)?;
+        let kept = outcomes
+            .iter()
+            .filter(|outcome| outcome.result.is_err() || before(&outcome.of, &marks).is_none());
+        let kept = addressed(kept.map(|outcome| &outcome.of));
+        if naming
+            .iter()
+            .any(|(was, now)| was != now && names_one(was, &kept).is_none())
+        {
+            return Ok(Standing::Late);
+        }
+        // What names one that is kept says what it did.
+        named = crate::moved(&held).into_keys().collect();
+        named.retain(|address| {
+            let address = address.parse::<Entity>();
+            address.is_ok_and(|address| !kept.contains_key(&address))
+        });
+    }
+    // Another writer may have moved the branch meanwhile.
+    if let Some(head) = head
+        && branch.revision().is_some_and(|now| now.tree == head.tree)
+    {
+        asked::keep(branch, &head, named, env).await;
+    }
+    Ok(Standing::Current)
 }
 
 /// Whether [`migrate`] has anything to do on `branch`.
@@ -188,8 +236,6 @@ fn settled(outcome: &Outcome, marks: &BTreeSet<Mark>) -> bool {
     match &outcome.result {
         // What a run made of it stands.
         _ if before(&outcome.of, marks).is_some() => true,
-        // Its text says it.
-        Ok(_) if matches!(outcome.of, Origin::Cell(_)) => true,
         Ok(_) => {
             // The check refused its text then, which is not asked again.
             let refused = Kept::Refused {

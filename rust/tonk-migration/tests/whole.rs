@@ -18,6 +18,7 @@ use dialog_effects::storage::{Directory, Location};
 use dialog_notation::{Analyzer, answer, apply, check_on};
 use dialog_peer::helpers::{test_grant, test_state, test_system};
 use dialog_peer::{OpenCredential, Peer, Session};
+use dialog_repository::helpers::{Counting, Order};
 use dialog_repository::{Branch, Download, Repository, RepositoryExt as _};
 use dialog_storage::provider::storage::{CredentialStore, NativeSpace, Storage};
 use dialog_varsig::Principal as _;
@@ -81,7 +82,7 @@ fn fresh() -> Result<Analyzer> {
 struct Garden {
     repo: Repository<dialog_credentials::Credential>,
     session: Peer<NativeSpace, Session>,
-    _root: TempDir,
+    root: TempDir,
 }
 
 impl Garden {
@@ -104,6 +105,21 @@ impl Garden {
             fs::create_dir_all(path.parent().context("a file is in a directory")?)?;
             fs::write(path, bytes)?;
         }
+        let (repo, session) = Self::session(&root).await?;
+        Ok(Self {
+            repo,
+            session,
+            root,
+        })
+    }
+
+    /// One that has read nothing of the space at `root`.
+    async fn session(
+        root: &TempDir,
+    ) -> Result<(
+        Repository<dialog_credentials::Credential>,
+        Peer<NativeSpace, Session>,
+    )> {
         let base = Directory::At(root.path().to_string_lossy().into_owned());
         let credential = OpenCredential::open("peer")
             .at(base.clone())
@@ -119,11 +135,7 @@ impl Garden {
         let session = peer.session(b"test").space(peer.state());
         let session = session.allow(Subject::any()).await?;
         let repo = peer.space("moved").open().perform(&session).await?;
-        Ok(Self {
-            repo,
-            session,
-            _root: root,
-        })
+        Ok((repo, session))
     }
 
     async fn branch(&self, name: &str) -> Result<Branch> {
@@ -1268,9 +1280,12 @@ async fn it_runs_in_a_send_future() -> Result<()> {
     Ok(())
 }
 
+/// A fact: its relation, its entity and its value.
+type Row<'a> = (&'a str, &'a str, Value);
+
 /// What an import or a peer leaves in a space: `rows`, as they are stored and
 /// not through what checks a document (#2563).
-async fn brings(garden: &Garden, branch: &Branch, rows: &[(&str, &str, Value)]) -> Result<()> {
+async fn brings(garden: &Garden, branch: &Branch, rows: &[Row<'_>]) -> Result<()> {
     let far = garden.branch("far").await?;
     let mut transaction = far.transaction();
     for (the, of, is) in rows {
@@ -1470,5 +1485,189 @@ async fn it_opens_on_its_own_page() -> Result<()> {
     let marked = marks.iter().any(|mark| mark.starts_with("pet:lost "));
     assert!(marked, "{marks:?}");
     assert_eq!(standing(&main, session).await?, Standing::Current);
+    Ok(())
+}
+
+/// A device that holds nothing of the space and counts what it fetches.
+struct Far {
+    env: Counting<Peer<NativeSpace, Session>>,
+    branch: Branch,
+}
+
+impl Garden {
+    async fn far(&self, name: &str) -> Result<Far> {
+        let (repo, session) = Self::session(&self.root).await?;
+        let branch = repo.branch(name).open().perform(&session).await?;
+        let env = Counting::new(session).as_remote().on_demand().await;
+        Ok(Far { env, branch })
+    }
+
+    /// What `branch` is, asked as it is asked after a pull and then as on a
+    /// device that never asked: the two agree.
+    async fn asks(&self, branch: &Branch) -> Result<Standing> {
+        let asked = Box::pin(standing(branch, &self.session)).await?;
+        let head = branch.revision().context("a head")?;
+        let first = self
+            .branch(&format!("first-{}", head.version()).replace('@', "-"))
+            .await?;
+        first.reset(head).perform(&self.session).await?;
+        let read = Box::pin(standing(&first, &self.session)).await?;
+        assert_eq!(asked, read);
+        Ok(asked)
+    }
+}
+
+impl Far {
+    /// What the space is at the head the garden has now, and how many blocks
+    /// each round trip of asking brought.
+    async fn asks(&self) -> Result<(Standing, Vec<usize>)> {
+        self.branch.refresh(&self.env).await?;
+        self.env.reset();
+        let asked = Box::pin(standing(&self.branch, &self.env));
+        let rounds = self.env.rounds(Order::ALL[0], asked);
+        let (standing, rounds) = Box::pin(rounds).await;
+        Ok((standing?, rounds))
+    }
+}
+
+/// A space that was converted is asked once on a device. After that an
+/// opening and a pull of a plain edit read no definition, in a round trip at
+/// most beside the head's root.
+#[tokio::test]
+async fn it_reads_no_definition_for_a_plain_edit() -> Result<()> {
+    let garden = Garden::open().await?;
+    let main = garden.branch("main").await?;
+    Box::pin(garden.migrate(&main, LIBRARY)).await?;
+    for part in 0..10 {
+        let titles = (0..200).map(|at| format!("(assert (g:{part}-{at} :app/title \"{at}\"))"));
+        let titles: Vec<String> = titles.collect();
+        Box::pin(garden.says(&main, &titles.join("\n"))).await?;
+    }
+    let far = garden.far("main").await?;
+    let (first, rounds) = far.asks().await?;
+    assert_eq!(first, Standing::Current);
+    assert!(rounds.len() > 2, "{rounds:?}");
+
+    // The tree writes a node in its place every so many edits.
+    let far = garden.far("main").await?;
+    assert_eq!(far.asks().await?, (Standing::Current, vec![1]));
+    let mut more = 0;
+    for at in 0..60 {
+        let edit = format!("(assert (h:{at} :app/title \"Edit {at}\"))");
+        Box::pin(garden.says(&main, &edit)).await?;
+        let (standing, rounds) = far.asks().await?;
+        assert_eq!(standing, Standing::Current);
+        assert!(rounds.len() <= 2 && rounds[0] == 1, "{at}: {rounds:?}");
+        more += rounds.len() - 1;
+    }
+    assert!(more <= 10, "{more} edits read more than the root");
+    Ok(())
+}
+
+/// Whatever comes is told as by a device that never asked before, however
+/// long the answer has been kept.
+#[tokio::test]
+async fn it_sees_what_comes_after_it_was_asked() -> Result<()> {
+    let garden = Garden::open().await?;
+    let main = garden.branch("main").await?;
+    Box::pin(garden.migrate(&main, LIBRARY)).await?;
+    assert_eq!(garden.asks(&main).await?, Standing::Current);
+    let text = |text: &str| Value::String(text.into());
+    let concept = "concept:4oTTKR2tBU7uRYcDKhVFYZWDvVpEXXLR8DPVvpkSVYH8";
+    let rows: [(&str, Vec<Row<'_>>, Standing); 9] = [
+        (
+            "a fact",
+            vec![("app.garden/title", "g:late", text("Late"))],
+            Standing::Current,
+        ),
+        (
+            "a fact that names what no space defines",
+            vec![("xyz.pets/likes", "g:late", entity(concept))],
+            Standing::Current,
+        ),
+        (
+            "a cell that is being typed",
+            vec![(
+                "xyz.tonk.notebook.block/source",
+                "id:typed",
+                text("```dialog\nsel\n```\n"),
+            )],
+            Standing::Current,
+        ),
+        (
+            "a cell of 0.5",
+            vec![(
+                "xyz.tonk.notebook.block/source",
+                "id:typed",
+                text("```dialog\npet:\n  name: ?n\n```\n"),
+            )],
+            Standing::Current,
+        ),
+        (
+            "a field",
+            field(STRAY, "xyz.late.plant/name"),
+            Standing::Late,
+        ),
+        (
+            "a concept",
+            vec![
+                ("db.meta/concept", concept, entity(concept)),
+                ("db.name/referent", "id:late/plant", entity(concept)),
+                ("db.concept.with/name", concept, entity(STRAY)),
+            ],
+            Standing::Late,
+        ),
+        (
+            "a fact that names one by its address",
+            vec![("xyz.pets/likes", "g:late", entity(PET))],
+            Standing::Late,
+        ),
+        (
+            "a word said of one",
+            vec![(WORDS, FEED, text("feed again"))],
+            Standing::Late,
+        ),
+        (
+            "a home",
+            vec![("db.name/referent", "id:tonk/space", entity(PET))],
+            Standing::Late,
+        ),
+    ];
+    for (what, rows, expected) in rows {
+        brings(&garden, &main, &rows).await?;
+        assert_eq!(garden.asks(&main).await?, expected, "{what}");
+        if expected == Standing::Late {
+            // Asked again it is late still: nothing but what is current is kept.
+            assert_eq!(garden.asks(&main).await?, expected, "{what}");
+            Box::pin(garden.migrate(&main, LIBRARY)).await?;
+        }
+        assert_eq!(
+            garden.asks(&main).await?,
+            Standing::Current,
+            "{what}, after"
+        );
+    }
+    // A rule that the notation writes is none of 0.5's.
+    let rule = "(rule (deduce (?this :app/label ?title)) (?this :app/title ?title))";
+    garden.says(&main, rule).await?;
+    assert_eq!(garden.asks(&main).await?, Standing::Current);
+
+    // One of 0.5's that Dialog alone has moved is, on a device without this
+    // migration. As 0.5 wrote it Dialog refuses it.
+    let old = garden.device("old").await?;
+    Box::pin(old.migrate().perform(&garden.session)).await?;
+    old.refresh(&garden.session).await?;
+    let rules = Selector::new().with_domain(&"dialog.rule".parse()?);
+    let rules = old.claims().select(rules).to_owned();
+    let rules: Vec<Fact> = rules.perform(&garden.session).await?.try_collect().await?;
+    assert!(!rules.is_empty());
+    let mut transaction = main.transaction();
+    for rule in rules {
+        transaction = transaction.assert(Said(rule));
+    }
+    let batch = transaction.commit().perform(&garden.session).await?;
+    batch.publish().perform(&garden.session).await?;
+    main.refresh(&garden.session).await?;
+    assert_eq!(garden.asks(&main).await?, Standing::Late);
     Ok(())
 }

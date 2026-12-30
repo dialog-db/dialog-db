@@ -19,7 +19,7 @@ use std::{env, fs, io};
 use anyhow::{Context as _, Result, bail};
 use dialog_capability::Subject;
 use dialog_corpus::history::Version;
-use dialog_corpus::{Selector, Value};
+use dialog_corpus::{Cardinality, Selector, Statement, Update, Value};
 use dialog_effects::storage::{Directory, Location};
 use dialog_html::{Html, HtmlMount, StringHost};
 use dialog_notation::live::{Live, Reader};
@@ -34,6 +34,20 @@ use dialog_storage::provider::storage::{CredentialStore, NativeSpace, Storage};
 use dialog_varsig::Principal as _;
 use futures_util::TryStreamExt as _;
 use tonk_migration::{Install, Library, migrate, space, standing};
+
+/// A fact that defines nothing.
+struct Edit;
+
+impl Statement for Edit {
+    fn assert(self, update: &mut impl Update) {
+        let (the, of) = ("app.example/title", "id:an-edit");
+        let of = of.parse().expect("an entity");
+        let the = the.parse().expect("a relation");
+        update.associate(the, of, Value::String("Edit".into()), Cardinality::One);
+    }
+
+    fn retract(self, _: &mut impl Update) {}
+}
 
 fn copy(from: &Path, to: &Path) -> io::Result<()> {
     fs::create_dir_all(to)?;
@@ -188,10 +202,18 @@ async fn main() -> Result<()> {
             println!("names after {line}");
         }
     }
-    let head = branch.revision();
     let started = std::time::Instant::now();
     println!("standing {:?}", standing(&branch, &session).await?);
     println!("stood in {:?}", started.elapsed());
+    // What it costs from then on, after an edit that defines nothing.
+    let edit = branch.transaction().assert(Edit).commit();
+    let batch = edit.perform(&session).await?;
+    batch.publish().perform(&session).await?;
+    branch.refresh(&session).await?;
+    let head = branch.revision();
+    let started = std::time::Instant::now();
+    println!("after an edit {:?}", standing(&branch, &session).await?);
+    println!("stood then in {:?}", started.elapsed());
     let again = migrate(&branch, &install, &analyzer, &session).await?;
     println!(
         "again: {}, the head {}",

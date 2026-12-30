@@ -20,7 +20,7 @@ use crate::names::{HOME, address_now, hashed};
 use crate::{Cell, Rule, Space};
 
 /// Every domain a definition of 0.5 has a fact in.
-const DOMAINS: [&str; 14] = [
+pub(crate) const DOMAINS: [&str; 14] = [
     "db.name",
     "db.meta",
     "db.concept.with",
@@ -43,7 +43,10 @@ const DEFINING: [&str; 5] = ["db", "dialog", "xyz.tonk.event", "xyz.tonk.view", 
 
 /// What a rule that runs is found by, a deduction and an effect. One that is
 /// uninstalled has its body still.
-const INDEXES: [&str; 2] = ["derives", "on"];
+pub(crate) const INDEXES: [&str; 2] = ["derives", "on"];
+
+/// What a rule's body is stored as, beside [`INDEXES`].
+pub(crate) const SOURCE: &str = "source";
 
 /// How many reads of [`naming`] wait at once.
 const READS: usize = 32;
@@ -104,6 +107,25 @@ pub(crate) async fn library_runs<E: Reader>(branch: &Branch, env: &E) -> Result<
     let rules = try_join_all(read).await?;
     let mut rules = rules.iter().flatten();
     Ok(rules.any(|rule| library.running(&rule.of.to_string())))
+}
+
+/// Whether the rule at `of` is one that 0.5 wrote, or that Dialog's own
+/// migration made of one. One whose body is gone is neither.
+pub(crate) async fn is_of_0_5<E: Reader>(
+    branch: &Branch,
+    of: Entity,
+    env: &E,
+) -> Result<bool, ReadError> {
+    let the = format!("dialog.rule/{SOURCE}").parse()?;
+    let bodies = Selector::new().the(the).of(of);
+    let bodies = branch.claims().select(bodies).to_owned().perform(env);
+    let bodies: Vec<Fact> = bodies.await?.try_collect().await?;
+    let mut bodies = bodies.iter().map(|body| &body.is);
+    // A rule of the library that Dialog moved is none the notation wrote.
+    Ok(bodies.any(|body| {
+        let notation = decoded(body).is_ok_and(|source| is_notation(&source));
+        !(is_later(body) && notation)
+    }))
 }
 
 /// The rules that conclude the relation `the` on `branch`.
