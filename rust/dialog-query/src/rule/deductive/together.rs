@@ -12,6 +12,7 @@ use std::slice;
 
 use super::rename::variables;
 use super::{DeductiveRule, compile_selective, compile_writes_internal};
+use crate::Cardinality;
 use crate::attribute::The;
 use crate::concept::descriptor::{ConceptDescriptor, ConceptFieldDescriptor};
 use crate::concept::query::ConceptQuery;
@@ -102,7 +103,7 @@ impl Together<'_> {
     /// where none of the other premises has to be free to be read between them.
     fn premise(&self, premises: &[Premise]) -> Option<Premise> {
         let one_row = match &self.source {
-            Source::Written => !self.is_joined(premises),
+            Source::Written => self.is_of_one_value() && !self.is_joined(premises),
             Source::Rule(rule) => rule.single_valued(),
         };
         if self.facts.len() < 2 || !one_row {
@@ -124,6 +125,13 @@ impl Together<'_> {
         }
         let query = ConceptQuery { predicate, terms };
         Some(Premise::Assert(Proposition::Concept(query)))
+    }
+
+    /// Whether each of the facts is one of an entity at most. Of several values
+    /// a concept gives a row for each choice, where premises give one for each
+    /// binding.
+    fn is_of_one_value(&self) -> bool {
+        (self.facts.iter()).all(|(_, fact)| fact.field.cardinality() == Cardinality::One)
     }
 
     /// Whether another of `premises` reads facts by a value of one of these, or
@@ -279,10 +287,11 @@ mod tests {
             let facts = |domain: &str| {
                 let facts = names.iter().enumerate();
                 let facts = facts.map(|(at, name)| {
+                    let kind = ["text", "entity"][at];
                     read(
                         &format!("{domain}/{name}"),
                         "?0",
-                        &format!("(text ?{})", at + 1),
+                        &format!("({kind} ?{})", at + 1),
                     )
                 });
                 facts.collect::<Vec<_>>().join(" ")
@@ -367,6 +376,10 @@ mod tests {
         for joined in [read("s/c", "?2", "_"), read("s/c", "?3", "?0")] {
             assert_eq!(together(&rule(&format!("{two} {joined}"))), None);
         }
+        // A fact of many values is read by itself.
+        let many = two.replace("claim-one {:the :s/b", "claim-many {:the :s/b");
+        assert_ne!(many, two);
+        assert_eq!(together(&rule(&many)), None);
         // Of an entity that is known both are look-ups.
         let known = [
             read("s/a", "a:window", "?2"),

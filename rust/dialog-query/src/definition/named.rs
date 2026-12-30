@@ -12,6 +12,7 @@
 //! that `y` is passed: `1`, …, `y`, `z0`, …, `zy`, `zz0`. No spelling begins
 //! another, so entities sort by their versions.
 
+use super::known;
 use super::word::word;
 use super::{CanonicalError, Definition, ReadError};
 use crate::corpus::{Draft, Entity, Value};
@@ -126,6 +127,20 @@ impl Definition {
 
     /// The definition as it is stored.
     pub fn named(&self) -> Result<NamedDefinition, CanonicalError> {
+        // One that has no value is refused below, with why.
+        let Ok(written) = self.write().map(|value| value.to_bytes()) else {
+            return self.name();
+        };
+        if let Some(known) = known::written_as(&written) {
+            return Ok(known.as_ref().clone());
+        }
+        let named = self.name()?;
+        known::hold(written, &named);
+        Ok(named)
+    }
+
+    /// [`named`](Self::named), worked out.
+    fn name(&self) -> Result<NamedDefinition, CanonicalError> {
         let mut parts = self.canonical_parts()?;
         stamp(&mut parts, self.version());
         let value = parts.value()?;
@@ -163,6 +178,9 @@ impl NamedDefinition {
     /// premise more would be. Whoever writes a rule with
     /// [`named`](Definition::named) writes the one spelling.
     pub fn read(entity: &Entity, value: &Value) -> Result<NamedDefinition, NamedError> {
+        if let Some(known) = known::stored_as(entity, value) {
+            return Ok(known.as_ref().clone());
+        }
         let forged = || NamedError::Forged {
             entity: entity.clone(),
         };

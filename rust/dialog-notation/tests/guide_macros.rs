@@ -104,7 +104,7 @@ const MENDED_IS: &str = "deduce:1:CJ1oH5W7hvZMvxXbz33FLwK3DG4xZ2o6cqT3Lgy8g4g3";
 
 /// The effect Bob's rule made of the weekly line, by the name the chapter
 /// retracts it by.
-const OLD_EFFECT: &str = "induce:1:Daoh6TBW1qseLnKmHBuzCu6oYYQRwRQ5aWajFu27uKsN";
+const OLD_EFFECT: &str = "induce:1:8Y7ufaAGi2HuqhX31sKGWKAWSY8csq7QZccS2DFgyo1g";
 
 /// A rule for the word whose effect differs visibly from Bob's: it sets the
 /// flag of an item that has a name.
