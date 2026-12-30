@@ -92,6 +92,8 @@ mod counts_in_layers;
 mod cycle_beside_number;
 #[path = "cycle_pick.rs"]
 mod cycle_pick;
+#[path = "cycle_read_otherwise.rs"]
+mod cycle_read_otherwise;
 #[path = "cycle_trips.rs"]
 mod cycle_trips;
 #[path = "declared_names.rs"]

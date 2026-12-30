@@ -278,3 +278,46 @@ async fn it_reads_a_relation_in_several_ways_in_the_trips_of_one() -> Result<()>
     assert_eq!(dearer, []);
     Ok(())
 }
+
+/// A rule that reads a relation of its cycle as another type than the cycle
+/// concludes asks for no block more than one that reads it as the type
+/// concluded, and waits as long. Each waits a trip more in some runs than in
+/// others, so that is what the two may differ by.
+#[tokio::test(start_paused = true)]
+async fn it_reads_a_cycle_as_another_type_in_the_trips_of_its_own() -> Result<()> {
+    let _alone = simulation::counting().await;
+    let claim = "(concept :n/w :the app.n/w :as any)";
+    let closing = "(rule (deduce (?p :n/i* ?v)) (?p :n/w* ?v))";
+    let texts =
+        ["(?p :n/w* ?v)", "(id:0001 :n/w* ?v)"].map(|read| format!("{claim} (select {read})"));
+    let texts: Vec<&str> = texts.iter().map(String::as_str).collect();
+    let mut wrong = Vec::new();
+    for (layers, ahead) in [(1, false), (1, true), (3, false), (3, true)] {
+        let mut own = None;
+        for (name, read) in [("own", ":n/i*"), ("another", ":n/e*")] {
+            let rules = format!("{claim} {closing} (rule (deduce (?p :n/w* ?v)) (?p {read} ?v))");
+            let costs = costs(&rules, &texts, layers, ahead).await?;
+            let trips: Vec<u128> = costs.iter().map(|cost| cost.trips).collect();
+            let requests: Vec<u64> = costs.iter().map(|cost| cost.requests).collect();
+            let rows: Vec<usize> = costs
+                .iter()
+                .map(|cost| cost.answers.concat().len())
+                .collect();
+            // Seen with `--nocapture`.
+            println!(
+                "{layers} layers, ahead {ahead}, {name}: trips {trips:?}, requests {requests:?}, rows {rows:?}"
+            );
+            let (waits, asks) = own.get_or_insert_with(|| (trips.clone(), requests.clone()));
+            let dear = trips
+                .iter()
+                .zip(waits)
+                .any(|(trips, own)| *trips > *own + 1)
+                || requests.iter().zip(asks).any(|(asked, own)| asked > own);
+            if dear {
+                wrong.push((layers, ahead, name, trips, requests));
+            }
+        }
+    }
+    assert_eq!(wrong, []);
+    Ok(())
+}
