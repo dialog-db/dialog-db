@@ -2274,6 +2274,85 @@ fn it_gives_no_field_what_was_typed_in_another() -> Result<(), JsValue> {
     Ok(())
 }
 
+/// Options that say other things in their places, as where a view was written
+/// again, never leave a select on one that nobody chose.
+#[wasm_bindgen_test]
+async fn it_shows_no_choice_that_nobody_made() -> Result<(), JsValue> {
+    let drawn = |nonce: &str, value: Option<&str>, options: &[&str]| {
+        let held = value.map_or(serde_json::json!([]), |value| {
+            serde_json::json!([["value", value]])
+        });
+        let mut told = told(
+            200,
+            nonce,
+            &[title_of("t"), bound("select", held, 2, "Value")],
+        );
+        let ops = told["json"]["ops"].as_array_mut().expect("ops");
+        for (id, says) in (2..).zip(options) {
+            let option = element("option", serde_json::json!([["value", says]]));
+            ops.push(serde_json::json!({ "Create": { "id": id, "node": option } }));
+            ops.push(serde_json::json!({ "Place": { "id": id, "parent": 1, "before": null } }));
+        }
+        told
+    };
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Does {
+        Nothing,
+        Focuses,
+        /// Focuses it and chooses, sending nothing.
+        Chooses,
+        /// Chooses, and its event waits.
+        Sends,
+    }
+    use Does::*;
+    let (a, none) = (Some("a"), None);
+    for (says, before, after, does, shows) in [
+        (a, &["a", "b"][..], &["b", "a"][..], Nothing, "a"),
+        (a, &["a", "b"], &["b", "a"], Focuses, "a"),
+        (a, &["a", "b", "c"], &["x", "a", "b"], Focuses, "a"),
+        (a, &["a", "b", "c"], &["x", "a", "b"], Chooses, "b"),
+        (a, &["a", "b", "c"], &["x", "a", "b"], Sends, "b"),
+        // The choice is gone: it is what the host says.
+        (a, &["a", "b", "c"], &["x", "a", "y"], Chooses, "a"),
+        (a, &["a", "b", "c"], &["x", "a", "y"], Sends, "a"),
+        // The host says none, so the choice is the person's alone.
+        (none, &["a", "b"], &["b", "a"], Nothing, "a"),
+        (none, &["a", "b", "c"], &["b", "c", "a"], Chooses, "b"),
+    ] {
+        let (_, root) = mount_root()?;
+        let mut last = drawn("8", says, after);
+        last["wait"] = 50.into();
+        let replies = serde_json::json!([drawn("7", says, before), drawn("8", says, after), last]);
+        let host = scripted(&js_sys::JSON::parse(&replies.to_string())?);
+        let say = js_sys::Function::new_no_args("");
+        let page = connect_page(&root, &host.transport(), &say);
+        wasm_bindgen_futures::JsFuture::from(page.poll()).await?;
+        let title = root.query_selector("input")?.ok_or("a title")?;
+        let select = root.query_selector("select")?.ok_or("a select")?;
+        title.dispatch_event(&plain("change"))?;
+        if matches!(does, Focuses | Chooses) {
+            select
+                .dyn_ref::<web_sys::HtmlElement>()
+                .ok_or("html")?
+                .focus()?;
+        }
+        if matches!(does, Chooses | Sends) {
+            js_sys::Reflect::set(&select, &"value".into(), &"b".into())?;
+        }
+        if does == Sends {
+            select.dispatch_event(&plain("change"))?;
+        }
+        // The title's answer is the new stream, which the choice still waits in.
+        wasm_bindgen_futures::JsFuture::from(pause(20)).await?;
+        let shown = js_sys::Reflect::get(&select, &"value".into())?;
+        assert!(select.is_connected());
+        assert_eq!(shown, shows, "{says:?} {before:?} {after:?} {does:?}");
+        wasm_bindgen_futures::JsFuture::from(page.settled()).await?;
+        root.remove();
+    }
+    Ok(())
+}
+
 /// A choice that sends nothing by itself, as one in a form not sent yet, stays
 /// over a stream that draws the same.
 #[wasm_bindgen_test]

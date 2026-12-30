@@ -329,20 +329,32 @@ export function mount(root, fire) {
   }
 
   /**
-   * Have `drawn` draw the options of `select`, which drops a choice with the
-   * option it was made of. One the person is making, or whose event waits, is
-   * made again of the option that says the same, where there still is one.
+   * Have `drawn` draw the options of `select`. Its choice is of an option that
+   * may be made anew, or say another thing in its place, so it is made again of
+   * the one that says the same, where the person is making it, its event waits,
+   * or the host says none. Otherwise, or where no option says that any more, the
+   * select shows what the host says.
    */
   function options(select, drawn) {
-    const before = [...select.options];
+    const before = [...select.options].map((option) => [option, option.value]);
     const chose = [...select.selectedOptions].map((option) => option.value);
     drawn();
     const all = [...select.options];
-    if (all.length === before.length && all.every((option, at) => option === before[at])) return;
-    if (!focused(select) && !awaited(select)) chosen(select);
-    else if (chose.every((value) => all.some((option) => option.value === value))) {
+    const same = ([was, value], at) => all[at] === was && all[at].value === value;
+    if (all.length === before.length && before.every(same)) return;
+    const said = select.hasAttribute("value") || all.some((option) => option.defaultSelected);
+    const theirs = focused(select) || awaited(select) || !said;
+    if (theirs && chose.every((value) => all.some((option) => option.value === value))) {
       for (const option of all) option.selected = chose.includes(option.value);
+    } else {
+      unchosen(select);
     }
+  }
+
+  /** Have `select` show what the host says. */
+  function unchosen(select) {
+    for (const option of select.options) option.selected = option.defaultSelected;
+    if (select.hasAttribute("value")) select.value = select.getAttribute("value");
   }
 
   /** Give a select its value again, once its options are there to take it. */
@@ -396,8 +408,7 @@ export function mount(root, fire) {
       }
       for (const each of group(control)) {
         if (each.tagName === "SELECT") {
-          for (const option of each.options) option.selected = option.defaultSelected;
-          if (each.hasAttribute("value")) each.value = each.getAttribute("value");
+          unchosen(each);
         } else if (each.tagName === "INPUT" || each.tagName === "TEXTAREA") {
           if (typed(each)) each.value = says(each);
           if (each.tagName === "INPUT") each.checked = each.defaultChecked;
