@@ -383,7 +383,7 @@ fn shaped(
     let whole = value;
     crate::view::shape::unmarked(&whole, &premises)?;
     // What it comes to follows from its value, its premises and the fact it
-    // concludes alone, which is what `stored_of` holds.
+    // concludes alone.
     let of = |value: &Syntax, premises: Vec<Syntax>, to: For, placed: BTreeSet<String>| {
         let (shown, reads, mut needed) =
             crate::view::shape::elided(&fact.of, value, premises.clone(), to)?;
@@ -394,10 +394,31 @@ fn shaped(
     // A check compiles a form several times over, and a session checks one it
     // has checked before: the same form is stored as the same rules, and to
     // make them takes most of the time.
-    let stored_of = (whole.clone(), reads.clone(), fact.clone());
+    let stored_of = (whole.clone(), reads.clone(), definition.clone());
     let kept = shapes
         .get(relation)
         .filter(|kept| kept.stored_of.as_deref() == Some(&stored_of));
+    // A rule that reads its own value, directly or through the rules it reads, is
+    // what it says alone: the one of its relation known here is the one it is
+    // written in place of, and no part of it.
+    let own = |premise| crate::view::shape::circular(relation, premise, shapes).is_err();
+    if shapes.contains_key(relation) && reads.iter().any(own) {
+        let mut shaped = match shaped(definition, &without(relation, shapes))? {
+            Some(shaped) => shaped,
+            // An ordinary rule. It takes the place of the one known, so it is
+            // kept as it did, and its page reads what the branch holds.
+            None => {
+                let mut shaped = of(&whole, reads.clone(), For::Page, BTreeSet::new())?;
+                shaped.lowerable()?;
+                shaped.stored = deduced(definition)?;
+                shaped.stored_of = Some(Arc::new(stored_of));
+                shaped.held = true;
+                shaped
+            }
+        };
+        shaped.reads = read;
+        return Ok(Some(shaped));
+    }
     // The shape, with the rules it places put in but for those its premises at
     // `held` read, and whether it places any.
     let laid_with = |held: &BTreeSet<usize>| {
@@ -468,12 +489,7 @@ fn shaped(
                 )?
                 .is_none();
             shaped.stored = if borrowed {
-                let steps = ordinary(definition)?;
-                let deduced = steps.into_iter().filter_map(|step| match step {
-                    Step::Deduce(rule) => Some(*rule),
-                    _ => None,
-                });
-                deduced.collect()
+                deduced(definition)?
             } else if calls || crate::view::shape::marked(whole) {
                 let laid = of(whole, reads.clone(), For::Rules, BTreeSet::new())?;
                 crate::view::stored::rules(&laid, fact)?
@@ -489,6 +505,48 @@ fn shaped(
             .any(|name| shapes.get(name).is_some_and(|rule| rule.held));
     shaped.reads = read;
     Ok(Some(shaped))
+}
+
+/// The rules `definition` deduces by where its value is kept as no shape.
+fn deduced(definition: &Definition) -> Result<Vec<DeductiveRule>, Error> {
+    let steps = ordinary(definition)?.into_iter();
+    let deduced = steps.filter_map(|step| match step {
+        Step::Deduce(rule) => Some(*rule),
+        _ => None,
+    });
+    Ok(deduced.collect())
+}
+
+/// `shapes` as a program keeps them that knows no rule of `relation`: each that
+/// its rule was put in is laid out again without it, after those it reads. One
+/// that is refused so is none of them: that is said where it is checked.
+fn without(relation: &str, shapes: &Shapes) -> Shapes {
+    let reads = |shaped: &shape::Shaped, name: &str, shapes: &Shapes| {
+        let stored_of = shaped.stored_of.as_deref();
+        let mut reads = stored_of.iter().flat_map(|(_, reads, _)| reads);
+        reads.any(|premise| shape::circular(name, premise, shapes).is_err())
+    };
+    let (mut waiting, mut known): (Shapes, Shapes) = shapes
+        .iter()
+        .filter(|(name, _)| *name != relation)
+        .map(|(name, shaped)| (name.clone(), shaped.clone()))
+        .partition(|(_, shaped)| reads(shaped, relation, shapes));
+    let none = Shapes::new();
+    // Of those that read each other the first by name is laid out first.
+    while let Some(next) = waiting
+        .iter()
+        .find(|(_, shaped)| !waiting.keys().any(|name| reads(shaped, name, &none)))
+        .or(waiting.first_key_value())
+        .map(|(name, _)| name.clone())
+        && let Some(before) = waiting.remove(&next)
+    {
+        if let Some(stored_of) = before.stored_of.as_deref()
+            && let Ok(Some(shaped)) = shaped(&stored_of.2, &known)
+        {
+            known.insert(next, shaped);
+        }
+    }
+    known
 }
 
 /// The first spread of rows in `tree`, read as the check reads one
