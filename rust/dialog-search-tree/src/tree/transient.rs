@@ -14,13 +14,14 @@
 //! no shape decisions, because the shape was already established at edit time.
 
 use crate::nodes::{Preload, Read};
+use crate::tree::Place;
 use crate::{
     BOTTOM_RANK, Change, Delta, DialogSearchTreeError, Differential, Distribution, Entry,
-    Geometric, Hashed, IndexPieceOrigin, Key, Link, Manifest, Node, Novelty, NoveltyEntry,
-    NoveltyOp, PersistentIndex, PersistentNode, PersistentNodeBody, PersistentTree, PieceOrigin,
-    Rank, Reading, SegmentEntry, Separator, TransientIndex, TransientNode, TransientSegment,
-    TreeWalker, Value, link_bounds, regroup_children, regroup_children_reusing, regroup_entries,
-    regroup_entries_reusing,
+    Geometric, Hashed, HitchhikerTree, IndexPieceOrigin, Key, Link, Manifest, Node, Novelty,
+    NoveltyEntry, NoveltyOp, PersistentIndex, PersistentNode, PersistentNodeBody, PersistentTree,
+    PieceOrigin, Rank, Reading, SegmentEntry, Separator, Settle, TransientIndex, TransientNode,
+    TransientSegment, TreeWalker, Value, link_bounds, regroup_children, regroup_children_reusing,
+    regroup_entries, regroup_entries_reusing,
 };
 use async_stream::try_stream;
 use dialog_capability::{Provider, Subject};
@@ -76,6 +77,67 @@ const OPEN_WIDTH: usize = 32;
 /// descent. Each level is one concurrent batch, so a deeper descent unlocks
 /// more overlap; the bound keeps a pass from running away on a tall tree.
 const OPEN_LEVELS: usize = 4;
+
+/// What the changes of a batch come to, by key. A key the tree still answers
+/// for is not in it.
+type Resolved<Key, Value> = BTreeMap<Key, Slot<Value>>;
+
+/// The entry of one key while a batch is resolved.
+struct Slot<Value> {
+    /// What the tree holds there.
+    stored: Option<Value>,
+    /// What the changes so far leave there.
+    now: Option<Value>,
+}
+
+/// The key of `change`, and what is there once it is applied to `now`.
+fn resulting<Key, Value>(
+    now: Option<Value>,
+    change: Change<Key, Value>,
+) -> Result<(Key, Option<Value>), DialogSearchTreeError>
+where
+    Value: self::Value + PartialEq,
+    Value: for<'a> Serialize<
+        Strategy<Serializer<AlignedVec, ArenaHandle<'a>, Share>, rkyv::rancor::Error>,
+    >,
+{
+    let entry = match change {
+        Change::Add(entry) => entry,
+        // Only the very entry is removed.
+        Change::Remove(entry) => {
+            let left = now.filter(|now| *now != entry.value);
+            return Ok((entry.key, left));
+        }
+    };
+    let Some(existing) = now else {
+        return Ok((entry.key, Some(entry.value)));
+    };
+    if existing == entry.value {
+        return Ok((entry.key, Some(existing)));
+    }
+    // Two different values contending for one key: ask the value type first (it
+    // can encode semantics the bytes cannot: a tombstone beating any
+    // concurrent assertion), and fall back to the deterministic
+    // last-write-wins hash race. Both paths are antisymmetric, so replicas
+    // integrating in opposite directions pick the same winner and converge.
+    // The loser is FUSED into the winner rather than dropped, so value types
+    // that aggregate (collapsed claim versions) survive the contest on both
+    // sides identically.
+    let replaces = match entry.value.prevails_over(&existing) {
+        Some(verdict) => verdict,
+        None => {
+            let existing_hash = value_identity(&existing)?;
+            let new_hash = value_identity(&entry.value)?;
+            new_hash.as_bytes() > existing_hash.as_bytes()
+        }
+    };
+    let winner = if replaces {
+        Value::fuse(entry.value, &existing)
+    } else {
+        Value::fuse(existing, &entry.value)
+    };
+    Ok((entry.key, Some(winner)))
+}
 
 /// The root of a [`TransientTree`].
 ///
@@ -265,6 +327,51 @@ where
     /// opened from does.
     pub fn reading(&self) -> &Reading {
         &self.reading
+    }
+
+    /// [`into_root`](Self::into_root), with the format when it is known.
+    pub(crate) fn into_parts(mut self) -> (TransientRootParts<Key, Value>, Option<Manifest>) {
+        let manifest = self.manifest.take();
+        (self.into_root(), manifest)
+    }
+
+    /// Writes `ops` through the buffers of the tree's index nodes, as a
+    /// commit's writes are: the entry a key is to hold, or `None` to delete
+    /// it, one op per key. They stay in the root's buffer while it has room.
+    ///
+    /// A buffer that is over its capacity is flushed into the children these
+    /// keys route to first, and into another one only while it is still over.
+    /// A caller that resolved `ops` against this tree has read the nodes on
+    /// those paths, so the flush waits for none.
+    ///
+    /// An op is not compared with what the tree holds: one that changes
+    /// nothing still gives another root.
+    pub async fn buffer<Env>(
+        self,
+        ops: impl IntoIterator<Item = (Key, Option<Value>)>,
+        storage: &Env,
+    ) -> Result<Self, DialogSearchTreeError>
+    where
+        Env: Provider<Read<PersistentNode<Key, Value>>>
+            + Provider<Preload<PersistentNode<Key, Value>>>
+            + ConditionalSync,
+    {
+        let mut ops: Vec<_> = ops
+            .into_iter()
+            .map(|(key, value)| NoveltyEntry {
+                key: key.as_ref().to_vec(),
+                op: value.map_or(NoveltyOp::Retract, NoveltyOp::Assert),
+            })
+            .collect();
+        if ops.is_empty() {
+            return Ok(self);
+        }
+        ops.sort_by(|a, b| a.key.cmp(&b.key));
+        let along = ops.iter().map(|op| op.key.clone()).collect();
+        HitchhikerTree::from_edit(self)
+            .write_with(ops, storage, Settle::Along(along))
+            .await?
+            .into_edit()
     }
 
     /// Unwraps the batch into its root: the live transient node when one was
@@ -625,10 +732,27 @@ where
             + Provider<Preload<PersistentNode<Key, Value>>>
             + ConditionalSync,
     {
+        self.get_along(key, None, storage).await
+    }
+
+    /// [`get`](Self::get) for one of a run of keys in ascending order: those
+    /// that end in one stored leaf walk down to it once, and `place` is where
+    /// the last one ended.
+    async fn get_along<Env>(
+        &self,
+        key: &Key,
+        place: Option<&mut Option<Place<Key, Value>>>,
+        storage: &Env,
+    ) -> Result<Option<Value>, DialogSearchTreeError>
+    where
+        Env: Provider<Read<PersistentNode<Key, Value>>>
+            + Provider<Preload<PersistentNode<Key, Value>>>
+            + ConditionalSync,
+    {
         let mut node = match &self.root {
             TransientRoot::Empty => return Ok(None),
             TransientRoot::Unloaded(hash) => {
-                return self.persistent_get(hash, key, storage).await;
+                return self.persistent_get(hash, key, place, storage).await;
             }
             TransientRoot::Loaded(node) => node,
         };
@@ -652,7 +776,7 @@ where
                     }
                     match &index.children[at] {
                         Node::Persistent(link) => {
-                            return self.persistent_get(&link.node, key, storage).await;
+                            return self.persistent_get(&link.node, key, place, storage).await;
                         }
                         Node::Transient(child) => node = child,
                     }
@@ -677,6 +801,7 @@ where
         &self,
         hash: &Blake3Hash,
         key: &Key,
+        place: Option<&mut Option<Place<Key, Value>>>,
         storage: &Env,
     ) -> Result<Option<Value>, DialogSearchTreeError>
     where
@@ -686,7 +811,10 @@ where
     {
         let subtree: PersistentTree<Key, Value, D> =
             PersistentTree::seal(self.reading.clone(), hash.clone());
-        subtree.get(key, storage).await
+        match place {
+            Some(place) => subtree.get_along(key, place, storage).await,
+            None => subtree.get(key, storage).await,
+        }
     }
 
     /// Streams the entries of the in-flight transient tree whose keys fall in
@@ -896,6 +1024,14 @@ where
     /// - **Remove**: only removes when the exact entry (key and value) is
     ///   present, so a concurrent update is not clobbered by a stale removal.
     ///
+    /// What the changes come to is written through the buffers of the tree's
+    /// index nodes, as a commit's writes are ([`HitchhikerTree`]), once the
+    /// last of them is resolved: a few changes rewrite the root, and more of
+    /// them the leaves a full buffer flushes into. A flush goes into the
+    /// nodes the changes were resolved against, which are read by then, and
+    /// into another one only where a buffer is still over its capacity.
+    /// Changes that come to nothing leave the tree as it was, root included.
+    ///
     /// Atomicity is the caller's: on error the batch is dropped and never
     /// persisted, leaving the original tree untouched. The caller seals a
     /// successful integration with [`persist`](Self::persist).
@@ -913,7 +1049,10 @@ where
     {
         futures_util::pin_mut!(changes);
         let (window, mut late) = (Window::default(), VecDeque::new());
-        self.apply(window, &mut late, changes, storage).await
+        let mut resolved = Resolved::default();
+        self.apply(window, &mut late, changes, &mut resolved, storage)
+            .await?;
+        self.write_resolved(resolved, storage).await
     }
 
     /// Integrates the changes of `first` and then those of `second`, as
@@ -969,32 +1108,39 @@ where
                 }
             }
         };
+        let mut resolved = Resolved::default();
         let Some(ahead) = ahead else {
-            // What is applied narrows the windows after it, as more nodes are
-            // told apart then: `second` joins the first window while nothing
-            // is.
+            // `first` ended within its window, so `second` joins it.
             if window.ended {
                 self.extend_window(&mut window, &mut late, second.as_mut(), storage)
                     .await?;
             }
             window.ended = false;
             let changes = first.chain(second);
-            return self.apply(window, &mut late, pin!(changes), storage).await;
+            self.apply(window, &mut late, pin!(changes), &mut resolved, storage)
+                .await?;
+            return self.write_resolved(resolved, storage).await;
         };
-        let tree = self.apply(window, &mut late, first, storage).await?;
-        tree.apply(ahead?, &mut late, second, storage).await
+        self.apply(window, &mut late, first, &mut resolved, storage)
+            .await?;
+        self.apply(ahead?, &mut late, second, &mut resolved, storage)
+            .await?;
+        self.write_resolved(resolved, storage).await
     }
 
-    /// Apply the changes of `window`, whose nodes are open, and then those
-    /// of `changes`, a window at a time. `late` is empty, and kept from one
-    /// opening to the next for the room it holds, as the window is.
+    /// Resolve the changes of `window`, whose nodes are open, and then those
+    /// of `changes`, a window at a time, into `resolved`: each against what
+    /// the ones before it came to, and against this tree where none of them
+    /// was at its key. `late` is empty, and kept from one opening to the
+    /// next for the room it holds, as the window is.
     async fn apply<Env, Changes>(
-        mut self,
+        &self,
         mut window: Window<Key, Value>,
         late: &mut VecDeque<Change<Key, Value>>,
         mut changes: Pin<&mut Changes>,
+        resolved: &mut Resolved<Key, Value>,
         storage: &Env,
-    ) -> Result<Self, DialogSearchTreeError>
+    ) -> Result<(), DialogSearchTreeError>
     where
         Env: Provider<Read<PersistentNode<Key, Value>>>
             + Provider<Preload<PersistentNode<Key, Value>>>
@@ -1002,6 +1148,8 @@ where
         Changes: Stream<Item = Result<Change<Key, Value>, DialogSearchTreeError>>,
         Value: PartialEq,
     {
+        // The changes come in key order, so many in a row land in one leaf.
+        let mut place = None;
         loop {
             // The next window opens when every change of the last one has
             // been applied.
@@ -1013,54 +1161,46 @@ where
                 break;
             };
 
-            match change {
-                Change::Add(entry) => match self.get(&entry.key, storage).await? {
-                    None => {
-                        self = self.insert(entry.key, entry.value, storage).await?;
-                    }
-                    Some(existing) => {
-                        if existing != entry.value {
-                            // Two different values contending for one key:
-                            // ask the value type first (it can encode
-                            // semantics the bytes cannot — a tombstone
-                            // beating any concurrent assertion), and fall
-                            // back to the deterministic last-write-wins
-                            // hash race. Both paths are antisymmetric, so
-                            // replicas integrating in opposite directions
-                            // pick the same winner and converge — and the
-                            // loser is FUSED into the winner rather than
-                            // dropped, so value types that aggregate
-                            // (collapsed claim versions) survive the
-                            // contest on both sides identically.
-                            let replaces = match entry.value.prevails_over(&existing) {
-                                Some(verdict) => verdict,
-                                None => {
-                                    let existing_hash = value_identity(&existing)?;
-                                    let new_hash = value_identity(&entry.value)?;
-                                    new_hash.as_bytes() > existing_hash.as_bytes()
-                                }
-                            };
-                            let fused = if replaces {
-                                Value::fuse(entry.value, &existing)
-                            } else {
-                                Value::fuse(existing.clone(), &entry.value)
-                            };
-                            if fused != existing {
-                                self = self.insert(entry.key, fused, storage).await?;
-                            }
-                        }
-                    }
-                },
-                Change::Remove(entry) => {
-                    if let Some(existing) = self.get(&entry.key, storage).await?
-                        && existing == entry.value
-                    {
-                        self = self.delete(&entry.key, storage).await?;
-                    }
-                }
+            if let Some(slot) = resolved.get_mut(change.key()) {
+                slot.now = resulting(slot.now.take(), change)?.1;
+                continue;
+            }
+            // Most changes of a merge can be ones the tree has already. Those
+            // are not kept: the tree goes on answering for their keys.
+            let stored = self.get_along(change.key(), Some(&mut place), storage);
+            let stored = stored.await?;
+            let told = match &change {
+                Change::Add(entry) => stored.as_ref() == Some(&entry.value),
+                Change::Remove(entry) => stored.as_ref() != Some(&entry.value),
+            };
+            if told {
+                continue;
+            }
+            let (key, now) = resulting(stored.clone(), change)?;
+            if now != stored {
+                resolved.insert(key, Slot { stored, now });
             }
         }
-        Ok(self)
+        Ok(())
+    }
+
+    /// Writes what the changes of a batch came to through the buffers.
+    async fn write_resolved<Env>(
+        self,
+        resolved: Resolved<Key, Value>,
+        storage: &Env,
+    ) -> Result<Self, DialogSearchTreeError>
+    where
+        Env: Provider<Read<PersistentNode<Key, Value>>>
+            + Provider<Preload<PersistentNode<Key, Value>>>
+            + ConditionalSync,
+        Value: PartialEq,
+    {
+        let ops = resolved
+            .into_iter()
+            .filter(|(_, slot)| slot.now != slot.stored)
+            .map(|(key, slot)| (key, slot.now));
+        self.buffer(ops, storage).await
     }
 
     /// Fill `window`, which is empty, from `changes`, and open it ahead of
@@ -13415,11 +13555,11 @@ mod buffer_edit_interaction_tests {
             log.len(),
             distinct.len()
         );
-        // ... and the set of nodes read is exactly what applying the same
-        // changes one at a time reads. The baseline below is `integrate`'s
-        // own step (a resolving lookup, then the insert) run by hand over
-        // a fresh cache, so the only difference is the opening pass: it
-        // may move reads earlier, never add one.
+        // ... and every one of them is a node that writing the same changes
+        // into the leaves one at a time reads: a resolving lookup, then the
+        // insert, run by hand over a fresh cache. The opening pass may move
+        // reads earlier, never add one. The merge may read fewer, as what it
+        // buffers reshapes no leaf.
         let mut serial: std::collections::HashSet<Blake3Hash> = std::collections::HashSet::new();
         observing.reset();
         let cold = crate::helpers::Holding::new(&observed);
@@ -13434,14 +13574,6 @@ mod buffer_edit_interaction_tests {
             tree = tree.insert(key.to_be_bytes(), vec![9], &cold).await?;
         }
         serial.extend(observing.read_log());
-        assert_eq!(
-            distinct.len(),
-            serial.len(),
-            "opening ahead must read exactly the nodes the one-at-a-time \
-             integration reads: {} distinct nodes against {} serially",
-            distinct.len(),
-            serial.len()
-        );
         let strays: Vec<_> = log.iter().filter(|hash| !serial.contains(hash)).collect();
         assert!(
             strays.is_empty(),
@@ -14748,7 +14880,10 @@ mod replay_tests {
             storage.read_log().len(),
             "no node is read twice"
         );
-        assert_eq!(read, serial, "the batch reads what its edits read");
+        assert!(
+            read.is_subset(&serial),
+            "the batch reads no node its edits do not"
+        );
         assert!(
             one.iter().chain(&two).all(|piece| read.contains(piece)),
             "the edits read every piece of both runs"
@@ -14823,9 +14958,8 @@ mod replay_tests {
                 partial.store(storage.get(node).context("the node is stored")?);
             }
         }
-        let changes = || stream::iter([Ok(add(unheld(1)))]);
         let Err(DialogSearchTreeError::Node(error)) =
-            tree.edit().integrate(changes(), &partial).await
+            tree.edit().insert(unheld(1), vec![7; 24], &partial).await
         else {
             panic!("an edit of a run that is not all there fails");
         };
@@ -14978,6 +15112,9 @@ mod frame_fusion_tests;
 
 #[cfg(test)]
 mod stitch_frame_tests;
+
+#[cfg(test)]
+mod buffered_merge_tests;
 
 #[cfg(test)]
 mod emptied_node_tests;

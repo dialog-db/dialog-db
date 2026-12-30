@@ -251,11 +251,15 @@ async fn it_answers_of_a_cycle_as_of_a_chain_on_a_filesystem_branch() -> Result<
 
 /// `ring/seen(this) = value` for each `ring/a(this) = value` that was deduced,
 /// or, where `cause`, that `ring/source` holds, the two joined on their
-/// cause, which is the same constant for every fact: that one is refused as no
+/// cause, which is the same constant for every fact, where it is not there. That one is refused as no
 /// definition says it, and is read from the body an older release stored.
 fn effect(cause: bool) -> Result<InductiveRule> {
     let when = asking_of_the_ring(cause)?;
-    let rule = json!({ "when": when, "induce": { "assert": [seen()] } });
+    let rule = json!({
+        "when": when,
+        "unless": [reads("ring/seen", "this", "value")],
+        "induce": { "assert": [seen()] }
+    });
     let descriptor: InduceDescriptor = serde_json::from_value(rule.clone())?;
     if !cause {
         return Ok(descriptor.compile()?);

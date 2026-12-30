@@ -358,13 +358,14 @@ async fn accepted_scenario<S: PeerSpace>(
     Ok(())
 }
 
-/// On `y/a`, copies it into `log/seen`.
+/// On `y/a`, copies it into `log/seen`, where it is not there.
 fn effect() -> Result<InductiveRule> {
     let mut head = reads(&[("a", "log/seen")]);
     head["assert"]["with"]["a"]["cardinality"] = json!("many");
     Ok(serde_json::from_value(json!({
         "assert!": { "with": head["assert"]["with"] },
-        "when": [reads(&[("a", "y/a")])]
+        "when": [reads(&[("a", "y/a")])],
+        "unless": [head]
     }))?)
 }
 

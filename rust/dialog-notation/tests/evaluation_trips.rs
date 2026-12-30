@@ -199,7 +199,8 @@ fn primitives() -> Vec<(&'static str, String)> {
     let read = |at: usize| {
         format!("(select (:memory claim-one {{:the :app.k{at}/v :of id:{at}-3 :is ?x}}))\n")
     };
-    let rule = "(induce {:when #{(:memory claim-one {:the :app.k7/v :of ?e :is (text ?x)})}
+    let rule = "(induce {:when #{(:memory claim-one {:the :app.k7/v :of ?e :is (text ?x)})
+                                 (unless (:memory claim-one {:the :app.k99/v :of ?e :is _}))}
                          :assert #{(:memory claim-one {:the :app.k99/v :of ?e :is (text ?x)})}})";
     vec![
         ("one relation written", write(7)),
@@ -742,7 +743,7 @@ const RELATION_WAITS: [(&str, RelationWaits); 8] = [
         "one relation written, one name read",
         [[[4, 7], [7, 10]], [[3, 4], [3, 4]]],
     ),
-    ("a primitive rule", [[[8, 9], [10, 11]], [[6, 7], [5, 6]]]),
+    ("a primitive rule", [[[9, 9], [11, 11]], [[6, 7], [5, 6]]]),
     (
         "a primitive rule and a name",
         [[[8, 12], [11, 14]], [[6, 9], [6, 8]]],
@@ -752,6 +753,60 @@ const RELATION_WAITS: [(&str, RelationWaits); 8] = [
         [[[4, 6], [7, 9]], [[3, 4], [3, 4]]],
     ),
 ];
+
+/// The first write to a relation a rule reads, on a replica that holds nothing
+/// of it, waits for no more round trips where the rule says no `:on` than where
+/// it says one: it runs for what the write changed, and does not look up what
+/// it wrote for the thousands of facts beside it (#2128), which took a round
+/// trip for each block of them.
+#[tokio::test(start_paused = true)]
+async fn it_waits_no_longer_for_a_rule_with_no_trigger() -> Result<()> {
+    let _alone = simulation::counting().await;
+    let mut costs = Vec::new();
+    for (on, unless) in [
+        (":on :g/parent ", "(unless (?t :g/up _))"),
+        ("", "(unless (?t :g/up _))"),
+        ("", ""),
+    ] {
+        let rule = format!(
+            "(concept :g/up :the app.g/up :as entity)
+             (induce {{{on}:when #{{(?t :g/parent ?x) {unless}}} :assert #{{(?t :g/up ?x)}}}})"
+        );
+        let device = device_of(Claims::AndTree, Before::Evaluated, &rule, 1, false).await?;
+        let Device {
+            session, branch, ..
+        } = &device;
+        let mut analyzer = Analyzer::new()?;
+        let write = "(assert (new:7 :g/parent g:3))";
+        simulation::lockstep(true);
+        let tally = simulation::tally();
+        let started = tokio::time::Instant::now();
+        let checked = check_on(&analyzer, branch, write, session).await?;
+        let applied = apply(&mut analyzer, branch, &checked, session).await?;
+        costs.push(Cost {
+            trips: started.elapsed().as_millis(),
+            requests: simulation::tally().since(&tally).total().0,
+        });
+        simulation::lockstep(false);
+        assert!(applied.saved.is_ok(), "{:?}", applied.saved);
+        branch.refresh(session).await?;
+        // The rule ran, here and where the facts were written.
+        for written in ["new:7", "g:7"] {
+            let read = format!("(select ({written} :g/up ?x))");
+            assert_eq!(answered_anew(&device, &read).await?, 1, "{written}: {rule}");
+        }
+    }
+    let [with, rest @ ..] = &costs[..] else {
+        unreachable!("three rules were run")
+    };
+    for without in rest {
+        assert!(
+            without.trips <= with.trips && without.requests <= with.requests,
+            "{costs:?}"
+        );
+    }
+    Ok(())
+}
 
 /// The claims of a relation a document names in the primitive form are
 /// looked up beside what its evaluation reads first, so it waits no longer

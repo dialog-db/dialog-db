@@ -378,6 +378,25 @@ pub enum ShapeError {
         /// the variable is bound to a record that holds a value.
         member: Option<String>,
     },
+    /// A premise that binds a variable to a record or the markup of a rule
+    /// kept as a shape, `(?t :todo/card {:html ?card})`, where the value of
+    /// an attribute holds the variable, `[:li {:title ?card}]`: an
+    /// attribute's value is text, values and variables.
+    #[error(
+        "{premise} binds ?{variable} to {}",
+        valued(variable, attribute, member)
+    )]
+    MarkupInAttribute {
+        /// The read.
+        premise: Box<str>,
+        /// The variable the attribute's value holds.
+        variable: Box<str>,
+        /// The attribute, `title`.
+        attribute: Box<str>,
+        /// The record that reads a member the attribute can hold,
+        /// `{:title ?card}`, where the rule's record has one.
+        member: Option<Box<str>>,
+    },
     /// A shaped rule that reads its own value.
     #[error(
         "{premise} reads the value of {relation}, the rule's own: a value kept as a shape is \
@@ -455,6 +474,19 @@ fn sent(variable: &str, member: &Option<String>) -> String {
     }
 }
 
+/// What an attribute whose value holds `variable` is told where it is no
+/// value: the `member` to read in its place, or that there is none.
+fn valued(variable: &str, attribute: &str, member: &Option<Box<str>>) -> String {
+    let said = format!(
+        "a record or markup that rule puts together, and `:{attribute}` takes ?{variable} as its \
+         value: an attribute takes text and single values"
+    );
+    match member {
+        Some(member) => format!("{said}, so read the member to show, `{member}`, in its place"),
+        None => format!("{said}, so read what that rule reads"),
+    }
+}
+
 /// What to write in the place of `fold`, a fold by `word` that nothing works
 /// out where it stands ([`ShapeError::Folded`]).
 fn worked_out(fold: &str, word: &str, concluded: bool) -> String {
@@ -520,6 +552,17 @@ impl ShapeError {
             } => ShapeError::WholeSent {
                 premise: say(&premise),
                 variable,
+                member,
+            },
+            ShapeError::MarkupInAttribute {
+                premise,
+                variable,
+                attribute,
+                member,
+            } => ShapeError::MarkupInAttribute {
+                premise: say(&premise).into(),
+                variable,
+                attribute,
                 member,
             },
             ShapeError::Recursive { premise, relation } => ShapeError::Recursive {
@@ -1328,6 +1371,37 @@ fn record_of(term: &Syntax) -> Option<&Syntax> {
     }
 }
 
+/// The variables of the other members of the record that `premise` reads
+/// `value` in, `?m` and `?a` of `?n` in `(?p :s/cards* {:n ?n :m ?m :by ?a})`.
+/// They stand beside it and none holds it: what does is what the record is
+/// of, its layer and, in a collection, its key. One of those that is a member
+/// as well, `?a` in `(?a :z/rec {:id ?a :n ?n})`, holds it still.
+fn members_beside(premise: &Syntax, value: &str) -> BTreeSet<String> {
+    fn record<'a>(term: &'a Syntax, value: &str) -> Option<&'a Syntax> {
+        match term {
+            Syntax::Map(_) => names(term).iter().any(|name| name == value).then_some(term),
+            Syntax::Application(..) => {
+                let (_, held, _) = wrapper(term)?;
+                record(held, value)
+            }
+            _ => None,
+        }
+    }
+    let Some((_, _, term)) = read_parts(premise) else {
+        return BTreeSet::new();
+    };
+    let Some(record) = record(term, value) else {
+        return BTreeSet::new();
+    };
+    let (mut all, mut inside) = (Vec::new(), Vec::new());
+    premise.variables(&mut all);
+    record.variables(&mut inside);
+    let times = |found: &[String], name: &str| found.iter().filter(|it| *it == name).count();
+    let mut members = names(record);
+    members.retain(|name| name != value && times(&all, name) == times(&inside, name));
+    members.into_iter().collect()
+}
+
 /// `premise` with the member `key` of the record its field `label` reads
 /// made required: its value `(option X)` given to `member`, which gives
 /// what stands there instead. The other members are read as written.
@@ -2056,6 +2130,21 @@ impl Shaped {
             && self.parts == other.parts
     }
 
+    /// Whether a rule that reads `other`'s value, or `other`'s own form
+    /// compiled again, comes to what it does of this one: it is the same but
+    /// for what is said of it and what it is written and drawn as elsewhere.
+    pub(crate) fn reads_as(&self, other: &Shaped) -> bool {
+        self.same_rule(other)
+            && self.entity == other.entity
+            && self.layers == other.layers
+            && self.chains == other.chains
+            && self.laid == other.laid
+            && self.stored == other.stored
+            && self.stored_of == other.stored_of
+            && self.reads == other.reads
+            && self.held == other.held
+    }
+
     /// The premises of the parts it gathers whose holes `asked` does
     /// not take, and of every part below one: what a read that leaves
     /// a gathered field out does not read.
@@ -2481,12 +2570,26 @@ pub(crate) fn apart(
     })
 }
 
+/// What a premise reads, as [`read_of`] takes it apart.
+pub(crate) struct Read<'a> {
+    /// `domain/name`.
+    pub(crate) relation: String,
+    pub(crate) subject: &'a Syntax,
+    pub(crate) term: &'a Syntax,
+    /// The layer it names, where it names one.
+    pub(crate) layer: Option<&'a Syntax>,
+    /// The record it says its value is, where it says one.
+    pub(crate) said: Option<&'a Syntax>,
+}
+
 /// The read `(domain {:of subject :name term})` as the analyzer writes one: its
 /// relation, `domain/name`, its subject and its term, the cardinality
 /// and type wrappers around it, `(:one …)`, taken off, and the layer it
 /// is read in, `(:in {:of … :at :session})`, taken off and given beside it
-/// where it names one.
-fn read_of(tree: &Syntax) -> Option<(String, &Syntax, &Syntax, Option<&Syntax>)> {
+/// where it names one. The record the read says its value is, `(:only {:of …
+/// :cases {…}})`, is given beside it too: what a shape comes to is that
+/// record only where [`stored::fits`](super::stored::fits) says so.
+fn read_of(tree: &Syntax) -> Option<Read<'_>> {
     let Syntax::Application(operator, operand) = tree else {
         return None;
     };
@@ -2502,6 +2605,7 @@ fn read_of(tree: &Syntax) -> Option<(String, &Syntax, &Syntax, Option<&Syntax>)>
     };
     let mut term = term;
     let mut layer = None;
+    let mut said = None;
     while let Syntax::Application(wrapper, inner) = term
         && let Syntax::Constant(Value::Entity(label)) = &**wrapper
         && let Some(word) = label.as_str().strip_suffix(':')
@@ -2514,17 +2618,31 @@ fn read_of(tree: &Syntax) -> Option<(String, &Syntax, &Syntax, Option<&Syntax>)>
             (crate::primitive::CHANNEL, None) if inner.terms.is_empty() && layer.is_none() => {
                 layer = Some(wrapper);
             }
+            (crate::primitive::ONLY, None) if inner.terms.len() == 1 && said.is_none() => {
+                said = Some(
+                    inner
+                        .terms
+                        .get("cases")
+                        .filter(|said| matches!(said, Syntax::Map(_)))?,
+                );
+            }
             _ if inner.terms.is_empty() => {}
             _ => break,
         }
         term = one;
     }
-    Some((format!("{domain}/{name}"), subject, term, layer))
+    Some(Read {
+        relation: format!("{domain}/{name}"),
+        subject,
+        term,
+        layer,
+        said,
+    })
 }
 
 /// What a select of one read reads, as [`read_of`] gives it: `tree` as the
 /// analyzer writes one, `(rule (report READ) READ)`.
-pub(crate) fn selected(tree: &Syntax) -> Option<(String, &Syntax, &Syntax, Option<&Syntax>)> {
+pub(crate) fn selected(tree: &Syntax) -> Option<Read<'_>> {
     if tree.applies() != Some("rule") {
         return None;
     }
@@ -2555,7 +2673,14 @@ fn spoken(premise: &Syntax) -> String {
         let negated: Vec<String> = negated.items.iter().map(spoken).collect();
         return format!("(unless {})", negated.join(" "));
     }
-    let Some((relation, subject, term, layer)) = read_of(premise) else {
+    let Some(Read {
+        relation,
+        subject,
+        term,
+        layer,
+        ..
+    }) = read_of(premise)
+    else {
         return premise.to_string();
     };
     let whole = premise
@@ -2595,6 +2720,36 @@ pub(crate) fn reads<'a>(tree: &Syntax, shapes: &'a BTreeMap<String, Shaped>) -> 
     })
 }
 
+/// Whether `tree` reads or writes a relation of `sought` anywhere, or one of
+/// `shapes` whose rule, as written, comes to one through any others.
+pub(crate) fn reaches(
+    tree: &Syntax,
+    sought: &BTreeSet<&str>,
+    shapes: &BTreeMap<String, Shaped>,
+) -> bool {
+    if sought.is_empty() {
+        return false;
+    }
+    let mut reached: BTreeSet<&str> = sought.clone();
+    loop {
+        let known = |name: &str| reached.get(name).copied();
+        let more: Vec<&str> = shapes
+            .iter()
+            .filter(|(relation, _)| !reached.contains(relation.as_str()))
+            .filter(|(_, shaped)| {
+                let reads = shaped.stored_of.as_deref().map(|(_, reads, _)| reads);
+                let mut reads = reads.into_iter().flatten().chain(&shaped.premises);
+                reads.any(|premise| relation_in(premise, &known).is_some())
+            })
+            .map(|(relation, _)| relation.as_str())
+            .collect();
+        if more.is_empty() {
+            return relation_in(tree, &known).is_some();
+        }
+        reached.extend(more);
+    }
+}
+
 /// The indexes of `premises` that read the value of a rule of `shapes` where
 /// `asked` says so of that rule.
 pub(crate) fn calls(
@@ -2602,7 +2757,7 @@ pub(crate) fn calls(
     shapes: &BTreeMap<String, Shaped>,
     asked: impl Fn(&Shaped) -> bool,
 ) -> BTreeSet<usize> {
-    let of = |premise: &Syntax| shapes.get(&read_of(premise)?.0);
+    let of = |premise: &Syntax| shapes.get(&read_of(premise)?.relation);
     let premises = premises.iter().enumerate();
     premises
         .filter(|(_, premise)| of(premise).is_some_and(&asked))
@@ -2871,14 +3026,15 @@ impl Subscription {
     /// a record, `{:tui …}` too, is read as any
     /// relation is, from what its rule is stored as: a value asserted under its
     /// name, or another rule of it, is held against it then, on the device of
-    /// its author as on every other (#2314). [`Self::edits`] gives the
+    /// its author as on every other (#2314). So is a view the select says is a
+    /// record it is not known to be. [`Self::edits`] gives the
     /// subscription of one.
     pub(crate) fn of(
         tree: &Syntax,
         shapes: &BTreeMap<String, Shaped>,
     ) -> Result<Option<Self>, ShapeError> {
         let view = selected(tree)
-            .and_then(|(relation, ..)| shapes.get(&relation))
+            .and_then(|read| shapes.get(&read.relation))
             .is_some_and(|shaped| is_view(&shaped.value));
         match view {
             true => Self::read(tree, shapes).transpose(),
@@ -2932,8 +3088,17 @@ impl Subscription {
 
     /// [`Self::of`], `None` where `tree` is no such select.
     fn read(tree: &Syntax, shapes: &BTreeMap<String, Shaped>) -> Option<Result<Self, ShapeError>> {
-        let (relation, subject, value, layer) = selected(tree)?;
+        let Read {
+            relation,
+            subject,
+            term: value,
+            layer,
+            said,
+        } = selected(tree)?;
         let shaped = shapes.get(&relation)?;
+        if said.is_some_and(|said| !super::stored::fits(shaped, said)) {
+            return None;
+        }
         if let Some(layer) = layer.filter(|layer| !everywhere(layer)) {
             return Some(Err(ShapeError::InNoLayer {
                 relation,
@@ -3155,8 +3320,18 @@ pub(crate) fn called(
     let mut calls = 0;
     for (at, premise) in premises.iter().enumerate() {
         let read = read_of(premise).filter(|_| !held.contains(&at));
-        let call = read.and_then(|(relation, subject, term, layer)| {
+        let call = read.and_then(|read| {
+            let Read {
+                relation,
+                subject,
+                term,
+                layer,
+                said,
+            } = read;
             let callee = shapes.get(&relation)?;
+            if said.is_some_and(|said| !super::stored::fits(callee, said)) {
+                return None;
+            }
             let placed = names(term);
             // A record asked by constants alone, `{:name "Home"}`, is a
             // call too: its subject or nothing.
@@ -3223,6 +3398,16 @@ pub(crate) fn called(
             return Err(refused());
         }
         for (name, held) in &bound {
+            if holds_markup(held)
+                && let Some(attribute) = attribute_of(&value, name)
+            {
+                return Err(ShapeError::MarkupInAttribute {
+                    premise: spoken(premise).into(),
+                    variable: name.as_str().into(),
+                    attribute: attribute.into(),
+                    member: sendable(&given).map(|member| format!("{{:{member} ?{name}}}").into()),
+                });
+            }
             if let Syntax::Map(members) = held
                 && !crate::select::is_set(held)
                 && marks(&value, name)
@@ -3324,6 +3509,54 @@ fn sendable(held: &Syntax) -> Option<&str> {
             .then(|| crate::phase::member(key))
             .flatten()
     })
+}
+
+/// Whether `tree` is an element, `[:b ?s]`, and not the parts of a value,
+/// `["/n/" ?n]`.
+fn is_element(tree: &Syntax) -> bool {
+    matches!(tree, Syntax::Tuple(items) if items.first().is_some_and(|tag| tag.as_label().is_some()))
+}
+
+/// Whether `held` is a record or an element, or a list that has one at any
+/// depth, `["/n/" [:b ?s]]`. What a set gathers is left out.
+fn holds_markup(held: &Syntax) -> bool {
+    match held {
+        Syntax::Map(_) => !crate::select::is_set(held),
+        Syntax::Tuple(items) => is_element(held) || items.iter().any(holds_markup),
+        _ => false,
+    }
+}
+
+/// The first attribute of an element in `tree` whose value holds `variable`,
+/// a handler left out.
+fn attribute_of<'a>(tree: &'a Syntax, variable: &str) -> Option<&'a str> {
+    match tree {
+        Syntax::Tuple(items) => {
+            if let (true, Some(Syntax::Map(entries))) = (is_element(tree), items.get(1))
+                && !crate::select::is_set(&items[1])
+            {
+                let held = entries.iter().find_map(|(key, value)| {
+                    let name = crate::view::markup::attribute_name(key)?;
+                    let holds = !name.starts_with("on/") && mentions(value, variable);
+                    holds.then_some(name)
+                });
+                return held.or_else(|| {
+                    items[2..]
+                        .iter()
+                        .find_map(|item| attribute_of(item, variable))
+                });
+            }
+            items.iter().find_map(|item| attribute_of(item, variable))
+        }
+        Syntax::Map(entries) => entries
+            .iter()
+            .find_map(|(_, entry)| attribute_of(entry, variable)),
+        Syntax::Application(_, operand) => {
+            let mut items = operand.items.iter().chain(operand.terms.values());
+            items.find_map(|item| attribute_of(item, variable))
+        }
+        _ => None,
+    }
 }
 
 /// Whether the markup of `value`, a view's record `{:html [:p ?title]}`,

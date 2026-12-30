@@ -28,6 +28,7 @@
 use std::collections::HashMap;
 use std::marker::PhantomData;
 use std::ops::{Bound, RangeBounds};
+use std::sync::Arc;
 
 use dialog_common::{Blake3Hash, ConditionalSend, ConditionalSync};
 use futures_util::future::try_join_all;
@@ -218,6 +219,16 @@ enum HitchhikerRoot<Key, Value> {
     Loaded(TransientNode<Key, Value>),
 }
 
+impl<Key, Value> From<TransientRootParts<Key, Value>> for HitchhikerRoot<Key, Value> {
+    fn from(root: TransientRootParts<Key, Value>) -> Self {
+        match root {
+            TransientRootParts::Empty => HitchhikerRoot::Empty,
+            TransientRootParts::Loaded(node) => HitchhikerRoot::Loaded(node),
+            TransientRootParts::Unloaded(hash) => HitchhikerRoot::Unloaded(hash),
+        }
+    }
+}
+
 /// A write-buffered search tree.
 ///
 /// Like [`PersistentTree`] it is backed by content-addressed storage, read
@@ -298,6 +309,37 @@ where
             manifest,
             distribution: PhantomData,
         }
+    }
+
+    /// The buffered tree over what `edit` holds, its live spine and the ops
+    /// buffered in it included.
+    pub(crate) fn from_edit(edit: TransientTree<Key, Value, D>) -> Self {
+        let reading = edit.reading().clone();
+        let (root, manifest) = edit.into_parts();
+        Self {
+            root: root.into(),
+            reading,
+            op_buf_size: env_op_buf_size(),
+            op_buf_bytes: env_op_buf_bytes(),
+            policy: FlushPolicy::default(),
+            trigger: FlushTrigger::default(),
+            manifest,
+            distribution: PhantomData,
+        }
+    }
+
+    /// The edit batch over what this tree holds, the ops buffered in it left
+    /// where they are.
+    pub(crate) fn into_edit(self) -> Result<TransientTree<Key, Value, D>, DialogSearchTreeError> {
+        Ok(match self.root {
+            HitchhikerRoot::Empty => {
+                TransientTree::empty_reading(self.reading, Self::format(&self.manifest)?)
+            }
+            HitchhikerRoot::Unloaded(hash) => TransientTree::new_reading(self.reading, hash),
+            HitchhikerRoot::Loaded(node) => {
+                TransientTree::from_loaded(self.reading, node, Self::format(&self.manifest)?)
+            }
+        })
     }
 
     /// Opens a new, empty buffered tree reading `subject`'s nodes, under
@@ -435,7 +477,7 @@ where
                 op: NoveltyOp::Assert(value),
             }],
             storage,
-            false,
+            Settle::Later,
         )
         .await
     }
@@ -458,7 +500,7 @@ where
                 op: NoveltyOp::Retract,
             }],
             storage,
-            false,
+            Settle::Later,
         )
         .await
     }
@@ -477,7 +519,7 @@ where
             // Nothing buffered in memory: nothing to settle. (A persisted
             // root's stored buffers settle when a write next loads it.)
             HitchhikerRoot::Empty | HitchhikerRoot::Unloaded(_) => Ok(self),
-            HitchhikerRoot::Loaded(_) => self.write_with(Vec::new(), storage, true).await,
+            HitchhikerRoot::Loaded(_) => self.write_with(Vec::new(), storage, Settle::Now).await,
         }
     }
 
@@ -499,19 +541,19 @@ where
             + Provider<Preload<PersistentNode<Key, Value>>>
             + ConditionalSync,
     {
-        self.write_with(msgs, storage, true).await
+        self.write_with(msgs, storage, Settle::Now).await
     }
 
-    /// [`write`](Self::write) with the flush policy made optional: `settle`
-    /// false routes the ops and returns (deferred batch writing), true is
-    /// the classic behavior. Leaf-bound ops (an empty or segment-rooted
-    /// tree, the `Immediate` policy) always go to the canonical edit path
-    /// immediately — a leaf has no buffer to defer into.
-    async fn write_with<Env>(
+    /// [`write`](Self::write) with the flush policy made optional:
+    /// [`Settle::Later`] routes the ops and returns (deferred batch
+    /// writing), [`Settle::Now`] is the classic behavior. Leaf-bound ops (an
+    /// empty or segment-rooted tree, the `Immediate` policy) always go to the
+    /// canonical edit path immediately — a leaf has no buffer to defer into.
+    pub(crate) async fn write_with<Env>(
         mut self,
         msgs: Vec<NoveltyEntry<Value>>,
         storage: &Env,
-        settle: bool,
+        settle: Settle,
     ) -> Result<Self, DialogSearchTreeError>
     where
         Env: Provider<Read<PersistentNode<Key, Value>>>
@@ -599,13 +641,19 @@ where
         // per-op replay's canonical outcome, which converge_check pins.
         const PLANT_MIN: usize = 64;
         const PLANT_DOMINANCE: usize = 8;
-        let node = if deferred.len() >= PLANT_MIN && node.is_some() {
+        let limit = deferred.len() / PLANT_DOMINANCE;
+        // The spine in memory mostly tells a tree that is not dwarfed, and
+        // then nothing is read to find it out.
+        let dwarfed = |node: &TransientNode<Key, Value>| entries_in_sight(node) <= limit;
+        let node = if deferred.len() >= PLANT_MIN && node.as_ref().is_some_and(dwarfed) {
             let Some(live) = node else { unreachable!() };
             self.root = HitchhikerRoot::Loaded(live);
-            let limit = deferred.len() / PLANT_DOMINANCE;
             let existing = {
-                let stream = self.stream_range(.., storage);
-                futures_util::pin_mut!(stream);
+                // Boxed, as the plant and the replay below are: most writes
+                // run none of them, and a future is as large as the largest
+                // it may run. Held in place, their room is copied with every
+                // write, and with every future above it.
+                let mut stream = Box::pin(self.stream_range(.., storage));
                 let mut entries: Vec<Entry<Key, Value>> = Vec::new();
                 let mut small = true;
                 while let Some(entry) = futures_util::StreamExt::next(&mut stream).await {
@@ -630,14 +678,9 @@ where
                     let edit = TransientTree::<Key, Value, D>::empty_reading(
                         self.reading.clone(),
                         Self::format(&self.manifest)?,
-                    )
-                    .plant(oplist, storage)
-                    .await?;
-                    self.root = match edit.into_root() {
-                        TransientRootParts::Empty => HitchhikerRoot::Empty,
-                        TransientRootParts::Loaded(node) => HitchhikerRoot::Loaded(node),
-                        TransientRootParts::Unloaded(hash) => HitchhikerRoot::Unloaded(hash),
-                    };
+                    );
+                    let edit = Box::pin(edit.plant(oplist, storage)).await?;
+                    self.root = edit.into_root().into();
                     return Ok(self);
                 }
                 None => match std::mem::replace(&mut self.root, HitchhikerRoot::Empty) {
@@ -678,11 +721,7 @@ where
             }
         };
         let edit = replay_ops(edit, deferred, storage).await?;
-        self.root = match edit.into_root() {
-            TransientRootParts::Empty => HitchhikerRoot::Empty,
-            TransientRootParts::Loaded(node) => HitchhikerRoot::Loaded(node),
-            TransientRootParts::Unloaded(hash) => HitchhikerRoot::Unloaded(hash),
-        };
+        self.root = edit.into_root().into();
         Ok(self)
     }
 
@@ -1087,7 +1126,56 @@ struct EnqueueConfig {
     manifest: Manifest,
     policy: FlushPolicy,
     trigger: FlushTrigger,
-    settle: bool,
+    settle: Settle,
+}
+
+/// How many entries the leaves below `node` hold at least, by what is in
+/// memory: those of the leaves that are, and one for each node that is not.
+/// What the buffers above them retract is not taken off.
+fn entries_in_sight<Key: self::Key, Value: self::Value>(node: &TransientNode<Key, Value>) -> usize {
+    match node {
+        TransientNode::Segment(segment) => segment.entries().len(),
+        TransientNode::Index(index) => index
+            .children
+            .iter()
+            .map(|child| match child {
+                Node::Persistent(_) => 1,
+                Node::Transient(child) => entries_in_sight(child),
+            })
+            .sum(),
+    }
+}
+
+/// When a write evaluates the flush policy, and which children a node that
+/// flushes hands its ops to first.
+#[derive(Clone, Debug)]
+pub(crate) enum Settle {
+    /// Not in this write: the ops stay where routing puts them.
+    Later,
+    /// In this write, the heaviest buffers first.
+    Now,
+    /// In this write, the buffers over these keys (sorted) first, and
+    /// another one only while the node is still over its capacity.
+    ///
+    /// The writer has read the paths to these keys, so a flush into them
+    /// waits for no node. One into another child reads it, which on a
+    /// replica that holds part of the tree is a round trip.
+    Along(Arc<[Vec<u8>]>),
+}
+
+impl Settle {
+    /// Which of the children divided by `bounds` cover one of the keys to
+    /// flush along; `None` when any child is as good as another.
+    fn along(&self, bounds: &[&[u8]]) -> Option<Vec<bool>> {
+        let Settle::Along(keys) = self else {
+            return None;
+        };
+        let mut covers = vec![false; bounds.len() + 1];
+        for key in keys.iter() {
+            covers[bounds.partition_point(|bound| *bound <= key.as_slice())] = true;
+        }
+        Some(covers)
+    }
 }
 
 /// Puts `ops` after those of `deferred`. Where it has none it takes the list
@@ -1151,14 +1239,16 @@ where
         // Route the arriving ops to their links up front: this is the one
         // grouping the design has, shared by reads, flushes, and the stored
         // form, so it happens exactly once per op.
-        {
+        let along = {
             let bounds = link_bounds(&index.children)?;
+            let along = config.settle.along(&bounds);
             index.novelty.route::<Key>(&bounds, msgs)?;
-        }
+            along
+        };
 
         // Deferred batch mode: the ops stay routed and the flush decision
         // waits for the caller's single `settle` pass over the whole batch.
-        if !config.settle {
+        if matches!(config.settle, Settle::Later) {
             return Ok(node);
         }
 
@@ -1210,7 +1300,8 @@ where
         // dialog-db-59). Provenance is the cheap, exact signal here — store
         // identity is not observable at persist time.
         let mut measures = index.novelty.link_measures::<Key>(&config.manifest)?;
-        measures.sort_by_key(|&(_, weight, ops)| std::cmp::Reverse((weight, ops)));
+        let near = |at: usize| along.as_ref().is_none_or(|along| along[at]);
+        measures.sort_by_key(|&(at, weight, ops)| std::cmp::Reverse((near(at), weight, ops)));
         let mut buffered_weight = index.novelty.weight::<Key>(&config.manifest)?;
         let mut buffered_ops = index.novelty.len();
         let weight_target = if over_bytes {
@@ -1226,7 +1317,13 @@ where
         let mut shed = Vec::new();
         for (at, link_weight, link_ops) in measures {
             let batch_worth = per_child_threshold.is_some_and(|threshold| link_ops >= threshold);
-            if !batch_worth && buffered_weight <= weight_target && buffered_ops <= count_target {
+            // A child off the writer's paths is read to be flushed into, so
+            // it takes a flush only to bring the node within its capacity.
+            let within = !near(at)
+                && buffered_weight <= config.op_buf_bytes
+                && buffered_ops <= config.op_buf_size;
+            let drained = buffered_weight <= weight_target && buffered_ops <= count_target;
+            if !batch_worth && (drained || within) {
                 continue;
             }
             buffered_weight -= link_weight;
@@ -1256,9 +1353,9 @@ where
                     FlushPolicy::Recursive => 0,
                     _ => config.op_buf_size,
                 },
-                // A cascade always settles the child it flushes into: the
-                // deferral applies only to the arriving batch's routing.
-                settle: true,
+                // A cascade always settles the child it flushes into, along
+                // the same keys where the write names some.
+                settle: config.settle.clone(),
                 ..config.clone()
             };
             cascades.push(async move {
@@ -1721,17 +1818,18 @@ where
     // per op — history independence guarantees the same bytes, and
     // converge_check's single-commit arm pins that equality.
     if edit.is_unplanted() && !ops.is_empty() {
-        return edit.plant(ops, storage).await;
+        return Box::pin(edit.plant(ops, storage)).await;
     }
     // Most writes buffer every op and replay none: return before building
     // the replay, whose future is large enough that setting it up costs
-    // a measurable share of a write that does nothing else here.
+    // a measurable share of a write that does nothing else here. It is boxed
+    // for the same reason: its room is not part of a write that replays none.
     if ops.is_empty() {
         return Ok(edit);
     }
     // The ops in order through the canonical edit path, which takes the
     // ops that land on one force-split run together.
-    edit.replay(ops, storage).await
+    Box::pin(edit.replay(ops, storage)).await
 }
 
 /// Whether any node in the stored subtree rooted at `hash` carries buffered
@@ -3181,7 +3279,8 @@ mod tests {
 
     /// Reconciles `local` toward `other` relative to their common `base`, the way
     /// the repository pull path does: differentiate base against other, integrate
-    /// those changes into an edit over local. Returns the merged root tree.
+    /// those changes into an edit over local. Returns the canonical form of the
+    /// merged tree, which what the merge left buffered does not tell apart.
     async fn reconcile(
         base: &TestTree,
         local: &TestTree,
@@ -3196,7 +3295,7 @@ mod tests {
             .await?
             .persist(&mut delta)?;
         flush(&mut delta, storage).await?;
-        Ok(merged)
+        canonicalize_flushed(TestHitchhiker::open(&merged), storage).await
     }
 
     /// Builds a hitchhiker tree over `base` applying `ops` (true = insert key as

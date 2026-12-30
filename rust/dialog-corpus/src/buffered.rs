@@ -604,7 +604,9 @@ impl BufferedBatch {
             .as_ref()
             .and_then(|slot| slot.take(tree.root()))
             .unwrap_or_else(|| HitchhikerTree::open(tree));
-        let (buffered, changed) = write_instructions_telling(
+        // Boxed, once for the batch: the pass is a large future, and each of
+        // those above it is otherwise as large and copied whole.
+        let (buffered, changed) = Box::pin(write_instructions_telling(
             spine,
             &storage,
             &mut staged,
@@ -614,7 +616,7 @@ impl BufferedBatch {
             scope,
             told,
             &mut replaced,
-        )
+        ))
         .await?;
         Ok(Self {
             tree: buffered,
@@ -903,7 +905,7 @@ where
 
 #[cfg(test)]
 mod tests {
-    use dialog_search_tree::helpers::test_subject;
+    use dialog_search_tree::helpers::{canonical, test_subject};
     #[cfg(target_arch = "wasm32")]
     wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
@@ -924,7 +926,9 @@ mod tests {
 
     use futures_util::{StreamExt as _, stream};
 
-    use super::{BufferedBatch, CorpusNode, HitchhikerTree, Told, WriteScope, apply_buffered};
+    use super::{
+        BufferedBatch, CorpusNode, HitchhikerTree, SpineSlot, Told, WriteScope, apply_buffered,
+    };
     use crate::history::{Edition, Origin, Version};
     use crate::key::FromKey as _;
     use crate::tree::{Corpus, CorpusExt as _};
@@ -967,6 +971,43 @@ mod tests {
             of: entity.parse().unwrap(),
             is: Value::String(value.to_string()),
         })
+    }
+
+    /// Writing and sealing a batch hold no room for what most batches do not
+    /// run: rebuilding a tree from the ground, planting one, and replaying
+    /// writes into the leaves. The size of a future is copied with every
+    /// move of it and of each future above it, so a branch that takes much
+    /// room is boxed where it starts, or it makes every commit dearer.
+    ///
+    /// The bound is on the shape and not a budget to use up. Where a change
+    /// passes it, look for the branch that is held in place.
+    #[dialog_common::test]
+    async fn it_holds_no_room_for_what_most_batches_do_not_run() -> Result<()> {
+        const ROOM: usize = 4096;
+
+        let store = store();
+        let tree = Corpus::empty_in(test_subject());
+        let slot = SpineSlot::new();
+        let writing = BufferedBatch::apply_telling(
+            &slot,
+            &tree,
+            &store,
+            Stamp::Fresh(Version::new(Origin::from([7u8; 32]), Edition::new(1))),
+            Replaced::default(),
+            stream::iter(vec![assert_of("user:1", "resident")]),
+            WriteScope::Application,
+            Told::default(),
+        );
+        let room = mem::size_of_val(&writing);
+        assert!(room < ROOM, "writing a batch takes {room} bytes");
+        let batch = writing.await?;
+
+        let mut delta = ArchiveDelta::zero();
+        let sealing = batch.seal(&store, &mut delta, false);
+        let room = mem::size_of_val(&sealing);
+        assert!(room < ROOM, "sealing a batch takes {room} bytes");
+        sealing.await?;
+        Ok(())
     }
 
     /// A batch asked to tell what it found of the facts it retracts tells
@@ -1801,9 +1842,11 @@ mod tests {
     }
 
     /// A batch whose reads go out together stores the tree of one that reads
-    /// for one instruction at a time, block for block, from the same nodes:
-    /// over batches longer than the instructions held at once, of facts that
-    /// share cells within a batch and between them.
+    /// for one instruction at a time, block for block, over batches longer
+    /// than the instructions held at once, of facts that share cells within a
+    /// batch and between them. It reads the same nodes, each once, and at most
+    /// one more: an instruction read for ahead of its turn doesn't know yet
+    /// that an earlier one of its batch writes the cell it asks for.
     #[dialog_common::test]
     async fn it_reads_for_many_instructions_together_and_stores_the_same_tree() -> Result<()> {
         let mut state = 0x9e37_79b9_u64;
@@ -1852,7 +1895,21 @@ mod tests {
                 reads.sort();
                 reads
             };
-            assert_eq!(reads(ahead), reads(single), "the same nodes, each once");
+            let (ahead_of_turn, in_turn) = (reads(ahead), reads(single));
+            assert!(
+                ahead_of_turn.windows(2).all(|pair| pair[0] != pair[1]),
+                "each node is read once"
+            );
+            assert!(
+                in_turn.iter().all(|node| ahead_of_turn.contains(node)),
+                "every node that is needed is read ahead"
+            );
+            assert!(
+                ahead_of_turn.len() <= in_turn.len() + 1,
+                "{} nodes read ahead for {}",
+                ahead_of_turn.len(),
+                in_turn.len()
+            );
             alone_for.push((ahead.longest_solo_run(), single.longest_solo_run()));
         }
         let (ahead, single) = alone_for[1];
@@ -1962,8 +2019,8 @@ mod tests {
             ]
         }
 
-        // The canonical reference: data through the canonical edit path, then
-        // the record through the canonical `record` surface.
+        // The reference: data through the canonical edit path, then the
+        // record, which stays buffered until the comparison drains it.
         let direct_store = store();
         let mut direct = Corpus::empty_in(test_subject());
         let mut direct_delta = ArchiveDelta::zero();
@@ -1995,9 +2052,10 @@ mod tests {
         assert!(batch.changed(), "the data writes change the indexes");
         let batch = batch.record(&batch_store, entries()).await?;
         let sealed = batch.seal(&batch_store, &mut delta, true).await?;
+        direct_delta.flush_into(&direct_store);
         assert_eq!(
-            sealed.root(),
-            direct.root(),
+            *sealed.root(),
+            canonical(&direct, &direct_store).await?,
             "the batch-carried record must land on the canonical root"
         );
         assert_eq!(

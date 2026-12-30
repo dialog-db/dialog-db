@@ -205,11 +205,10 @@ use dialog_query::ConceptDescriptor;
 use dialog_query::definition::syntax::SyntaxRule;
 use dialog_query::definition::{Lowered, NamedDefinition};
 use dialog_query::migration::{
-    Rewritten, SizedFloats, Unmapped, concept_identity_v0, concept_identity_v1,
+    EarlierReads, Rewritten, Unmapped, concept_identity_v0, concept_identity_v1,
     concept_identity_v1_of, holds_single_float, rewrite_body,
 };
-use dialog_query::rule::body::BodyError;
-use dialog_query::rule::body::{TERMS_FORMAT, format_of, says_list};
+use dialog_query::rule::body::{BodyError, Stamp, TERMS_FORMAT, format_of, says_list};
 use dialog_query::rule::statement::RuleFact;
 use dialog_query::rule::statement::{name_attr, source_attr};
 use dialog_query::rule::{DeductiveRule, InductiveRule};
@@ -250,10 +249,11 @@ pub struct RulesUpgraded {
     /// tuple. They are left as they are, and every other rule is upgraded.
     pub undecodable: Vec<Entity>,
     /// Rule entities an earlier release stored whose body reads some
-    /// attribute in a way no cardinality reproduces: under `max`, `min`
-    /// or `top`, or over a chain of relations. Each is left as it is,
-    /// inert, with what keeps it from being rewritten. A ranked read is
-    /// now a rule folding with that aggregator, for the author to write.
+    /// attribute in a way no field does now: over a chain of relations, or
+    /// a keyed collection under `max`, `min` or `top`. So is one whose head
+    /// names its layer by a variable, which 0.5.0 did not store whole. Each is
+    /// left as it is, inert, with what keeps it from being rewritten and what
+    /// to write in its place.
     pub unmapped: Vec<(Entity, Vec<Unmapped>)>,
     /// Rule entities whose body named an earlier release's loopback,
     /// `control:`, or a `control:<name>`, as a layer, in a head or a
@@ -437,11 +437,12 @@ impl Decoded {
 
     /// The rule `bytes` hold that a definition says.
     fn defined_by(bytes: &[u8]) -> Read {
-        let deductive = match DeductiveRule::read(bytes) {
+        let stamp = Stamp::of(bytes);
+        let deductive = match DeductiveRule::read_stamped(stamp) {
             Ok(rule) => return Read::Rule(Decoded::Deductive(rule)),
             Err(error) => error,
         };
-        match InductiveRule::read(bytes) {
+        match InductiveRule::read_stamped(stamp) {
             Ok(rule) => Read::Rule(Decoded::Inductive(rule)),
             // Of the kind the body is, the reason it is no rule here.
             Err(BodyError::IllTyped(why)) => Read::Undecodable(why),
@@ -884,7 +885,7 @@ impl UpgradeRules<'_> {
         let mut transaction = branch.transaction().restating().reporting(&report);
         // What the upgrade withdraws past the gate, as machinery.
         let mut withdrawn: Vec<Instruction> = Vec::new();
-        let mut conclusions: Vec<(ConceptDescriptor, SizedFloats)> = Vec::new();
+        let mut conclusions: Vec<(ConceptDescriptor, EarlierReads)> = Vec::new();
         let mut decoded = Vec::with_capacity(sources.len());
         // The entities that keep a body the upgrade leaves as it is: one
         // it cannot read, or whose rule it would not install.
@@ -1029,15 +1030,15 @@ impl UpgradeRules<'_> {
                 }
             }
             if let Some(concept) = rule.conclusion() {
-                let floats = match &stored.is {
-                    Value::Bytes(bytes) => SizedFloats::of_head(bytes),
-                    _ => SizedFloats::default(),
+                let reads = match &stored.is {
+                    Value::Bytes(bytes) => EarlierReads::of_head(bytes),
+                    _ => EarlierReads::default(),
                 };
                 let known = |(known, read): &(ConceptDescriptor, _)| {
-                    *read == floats && known.this() == concept.this()
+                    *read == reads && known.this() == concept.this()
                 };
                 if !conclusions.iter().any(known) {
-                    conclusions.push((concept.clone(), floats));
+                    conclusions.push((concept.clone(), reads));
                 }
             }
             if identity == stored.of {

@@ -632,15 +632,18 @@ pub enum TypeError {
     },
 
     /// A rule's variables are too symmetric for its canonical spelling
-    /// to be found: telling them apart would try more than `bound`
-    /// spellings, and the best of the ones tried would depend on the
-    /// names the rule was written with, so the rule has no identity.
+    /// to be found: variables that depend on each other look alike, and telling
+    /// them apart takes more than `bound` steps. They are counted so that
+    /// every writing of the rule takes the same number. A spelling from a
+    /// search cut short would depend on the names the rule was written with,
+    /// so the rule has no identity.
     #[error(
-        "The rule's variables are too symmetric to name canonically: telling them apart \
-         takes more than {bound} spellings"
+        "The rule's variables are too symmetric to name canonically: telling them apart takes \
+         more than {bound} steps. Give one of the variables that look alike a premise \
+         the others do not have, or split the rule in two"
     )]
     Unlabellable {
-        /// The most spellings the search tries.
+        /// The most steps one rule is given.
         bound: usize,
     },
 

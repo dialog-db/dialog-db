@@ -608,6 +608,11 @@ impl PremiseReads {
         self.joins
     }
 
+    /// Whether some rule reached reads itself.
+    pub fn recurs(&self) -> bool {
+        self.recurs
+    }
+
     /// Whether the premise answers for one entity by reading no more than
     /// that entity's rows are made of: no rule it reaches reads itself, and
     /// none beneath its own folds its rows.

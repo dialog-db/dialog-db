@@ -20,7 +20,7 @@
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
-use anyhow::Result;
+use anyhow::{Context as _, Result};
 use base58::ToBase58 as _;
 use dialog_corpus::tree::APPROVED_WITH;
 use dialog_corpus::{
@@ -1107,6 +1107,14 @@ fn marking_entries() -> Result<InductiveRule> {
     }))?)
 }
 
+/// [`marking_entries`], of the entry `bad` alone.
+fn marking_bad() -> Result<InductiveRule> {
+    let mut rule = serde_json::to_value(marking_entries()?)?;
+    let when = rule["when"].as_array_mut().context("premises")?;
+    when.push(json!({ "assert": "==", "where": { "this": var("mark/key"), "is": "bad" } }));
+    Ok(serde_json::from_value(rule)?)
+}
+
 /// What the primary stores under the entries `bad` and `good` of `log.mark`.
 async fn marks<S: PeerSpace>(branch: &Branch, session: &Peer<S, Session>) -> Result<Vec<String>> {
     let mut marks = stored(branch, session, "log.mark/bad").await?;
@@ -1247,6 +1255,21 @@ async fn succession_evaluation_scenario<S: PeerSpace>(
         why.is_none_or(|why| said[0].contains("succession") && said[0].contains(why)),
         "{said:?}"
     );
+    if why.is_some() {
+        // A match set aside so wrote nothing, and has nothing to end: a rule
+        // that has only such matches is installed over them.
+        let installed = marking_bad()?;
+        stack
+            .transaction()
+            .assert(installed.clone())
+            .commit()
+            .publish()
+            .perform(session)
+            .await?;
+        let said = reasons(&own(&stack), &installed.this());
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(said[0].contains("succession"), "{said:?}");
+    }
     // The commit writes the mark stored, which asks the rules, and then
     // another, which asks none and takes its place.
     for written in ["cmd:1", "cmd:3"] {
@@ -1269,7 +1292,8 @@ async fn succession_evaluation_scenario<S: PeerSpace>(
     Ok(())
 }
 
-/// `cmd.step/<from>` of `n:1` plus one into `cmd.step/<to>`.
+/// `cmd.step/<from>` of `n:1` plus one into `cmd.step/<to>`, where it is not
+/// there.
 fn stepping(from: &str, to: &str) -> Result<InductiveRule> {
     Ok(serde_json::from_value(json!({
         "assert!": { "with": { "next": {
@@ -1283,17 +1307,23 @@ fn stepping(from: &str, to: &str) -> Result<InductiveRule> {
                 "where": { "this": var("this"), "n": var("n") }
             },
             { "assert": "math/sum", "where": { "of": var("n"), "with": 1, "is": var("next") } }
-        ]
+        ],
+        "unless": [{
+            "assert": { "with": { "next": { "the": format!("cmd.step/{to}"), "as": "integer:" } } },
+            "where": { "this": var("this"), "next": var("next") }
+        }]
     }))?)
 }
 
 /// A rule this commit installs ping-ponging with a peer's: each alone
-/// settles, together they count up past the round bound, both deriving
-/// every round from the two counters the commit stages. The commit is
-/// not refused for the peer's rule: the peer's is set aside and reported,
-/// and the commit lands with the rule it installs, which derives. A
-/// commit installing a rule that does not settle by itself is still
-/// refused (`self_feeding_tests.rs`).
+/// settles, together they count up past the round bound, from the two counters
+/// the commit stages. Of a cycle the rule installed last is set aside (#1363),
+/// and here that is the commit's own: every commit after it would set it aside,
+/// so its writer is told, and nothing is written. The peer's rule keeps
+/// running, and the same counters without the new rule land.
+///
+/// (Before #1363 the peer's was set aside for this commit, and the next one to
+/// turn the cycle set aside whichever derived last.)
 async fn ping_pong_scenario<S: PeerSpace>(
     session: &Peer<S, Session>,
     peer: &Peer<S>,
@@ -1313,6 +1343,7 @@ async fn ping_pong_scenario<S: PeerSpace>(
             Cardinality::One,
         );
     }
+    let again = zero.clone();
     let committed = branch
         .transaction()
         .assert(ours)
@@ -1321,23 +1352,94 @@ async fn ping_pong_scenario<S: PeerSpace>(
         .publish()
         .perform(session)
         .await;
-    assert!(committed.is_ok(), "{committed:?}");
-    assert_eq!(
-        stored(&branch, session, "cmd.step/b").await?,
-        vec![format!("n:1 {:?}", Value::UnsignedInt(1))],
-        "the rule this commit installs derives"
+    let Err(CommitError::InductionDivergence(said)) = committed else {
+        panic!("{committed:?}");
+    };
+    assert_eq!(said.rule.as_ref(), Some(&installed));
+    assert_eq!(said.beside, [theirs.this()]);
+    // The text is for whoever wrote the rule, who wrote no identity.
+    let text = said.to_string();
+    assert!(
+        text.contains("and another keep firing one another"),
+        "{text}"
     );
+    assert!(!text.contains("rule:"), "{text}");
+    for the in ["cmd.step/a", "cmd.step/b"] {
+        assert_eq!(stored(&branch, session, the).await?, Vec::<String>::new());
+    }
     let bodies = stored(&branch, session, &source_attr().to_string()).await?;
     assert!(
-        bodies
+        !bodies
             .iter()
             .any(|body| body.starts_with(&installed.to_string())),
-        "the rule is installed"
+        "the rule is not installed"
     );
-    let said = reasons(branch.overlay(), &theirs.this());
-    assert_eq!(said.len(), 1, "{said:?}");
-    assert!(said[0].contains("did not settle"), "{said:?}");
+    assert!(reasons(branch.overlay(), &theirs.this()).is_empty());
     assert!(reasons(branch.overlay(), &installed).is_empty());
+
+    branch
+        .transaction()
+        .assert(again)
+        .commit()
+        .publish()
+        .perform(session)
+        .await?;
+    assert_eq!(
+        stored(&branch, session, "cmd.step/a").await?,
+        vec![format!("n:1 {:?}", Value::UnsignedInt(1))],
+        "the peer's rule derives"
+    );
+    Ok(())
+}
+
+/// The rule [`ping_pong_scenario`] refuses, installed with nothing for the two
+/// to count: whether they settle is of the data, so the commit is accepted.
+/// The first counters to turn the cycle land, and the rule installed last is
+/// set aside for them and reported, naming the other.
+async fn ping_pong_later_scenario<S: PeerSpace>(
+    session: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    let theirs = stepping("b", "a")?;
+    let mut rules = Changes::new();
+    theirs.clone().assert(&mut rules);
+    let branch = planted(session, peer, rules).await?;
+    let ours = stepping("a", "b")?;
+    let installed = ours.this();
+    branch
+        .transaction()
+        .assert(ours)
+        .commit()
+        .publish()
+        .perform(session)
+        .await?;
+    assert!(reasons(branch.overlay(), &installed).is_empty());
+
+    let mut zero = Changes::new();
+    for the in ["cmd.step/a", "cmd.step/b"] {
+        zero.associate(
+            the.parse()?,
+            entity("n:1"),
+            Value::SignedInt(0),
+            Cardinality::One,
+        );
+    }
+    branch
+        .transaction()
+        .assert(zero)
+        .commit()
+        .publish()
+        .perform(session)
+        .await?;
+    let said = reasons(branch.overlay(), &installed);
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(said[0].contains(theirs.this().as_str()), "{said:?}");
+    assert!(reasons(branch.overlay(), &theirs.this()).is_empty());
+    assert_eq!(
+        stored(&branch, session, "cmd.step/a").await?,
+        vec![format!("n:1 {:?}", Value::UnsignedInt(1))],
+        "the peer's rule derives"
+    );
     Ok(())
 }
 
@@ -1503,11 +1605,19 @@ macro_rules! cases {
             }
 
             #[dialog_common::test]
-            async fn it_sets_aside_a_peers_rule_ping_ponging_with_one_being_installed()
+            async fn it_refuses_installing_a_rule_ping_ponging_with_a_peers()
             -> Result<()> {
                 let $root = $make;
                 let (session, peer) = $session;
                 ping_pong_scenario(&session, &peer).await
+            }
+
+            #[dialog_common::test]
+            async fn it_sets_aside_a_rule_ping_ponging_at_the_first_value_that_turns_it()
+            -> Result<()> {
+                let $root = $make;
+                let (session, peer) = $session;
+                ping_pong_later_scenario(&session, &peer).await
             }
 
             #[dialog_common::test]
