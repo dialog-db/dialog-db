@@ -9,7 +9,7 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use std::collections::BTreeSet;
 
-use dialog_search_tree::helpers::{Blocks, test_subject};
+use dialog_search_tree::helpers::{Blocks, canonical, test_subject};
 use dialog_search_tree::{Change, Entry, Manifest, Prefetch};
 use futures_util::{StreamExt as _, stream};
 
@@ -221,7 +221,11 @@ async fn merges_what_was_taken_out(every: &[Write], from: usize) -> anyhow::Resu
                 let case = format!("{one:?}, {two:?}, then {writes:?} beside {other:?}");
                 assert_eq!(held(&here, &store).await?, expected, "here, {case}");
                 assert_eq!(held(&there, &store).await?, expected, "there, {case}");
-                assert_eq!(here.root(), there.root(), "one tree, {case}");
+                let roots = [
+                    canonical(&here, &store).await?,
+                    canonical(&there, &store).await?,
+                ];
+                assert_eq!(roots[0], roots[1], "one tree, {case}");
                 tried += 1;
             }
         }
@@ -289,7 +293,10 @@ async fn a_replacement_that_evicts_an_unread_claim_takes_out_the_two() -> anyhow
     let merged = merged(&base, &base, &[first, second], &replaced, &store).await?;
     assert_eq!(held(&merged, &store).await?, left);
     assert_eq!(merged.get(&unread, &store).await?, None);
-    assert_eq!(merged.root(), replaced.root());
+    assert_eq!(
+        canonical(&merged, &store).await?,
+        canonical(&replaced, &store).await?
+    );
     Ok(())
 }
 
