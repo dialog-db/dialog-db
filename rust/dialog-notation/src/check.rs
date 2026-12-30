@@ -2144,6 +2144,7 @@ mod tests {
             Error::Unshown(..) => "unshown",
             Error::Lacking(..) => "lacking",
             Error::Undeclared(_) => "undeclared",
+            Error::Modified(_) => "modified",
             Error::Unclaimed(_) => "unclaimed",
             Error::ReadUnmarked(_) => "read-unmarked",
             Error::WritesUnmarked(_) => "writes-unmarked",

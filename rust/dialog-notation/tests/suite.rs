@@ -606,6 +606,8 @@ mod uninstall;
 mod unless_any_key;
 #[path = "unless_beyond_floats.rs"]
 mod unless_beyond_floats;
+#[path = "unless_facts.rs"]
+mod unless_facts;
 #[path = "unless_missing.rs"]
 mod unless_missing;
 #[path = "unless_number_types.rs"]
