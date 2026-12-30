@@ -9072,12 +9072,51 @@ came back once the value over it was retracted.
 
 #### Compatibility and migration
 
-- Nothing stored is rewritten, and replicas of either release read what the
-  other writes. A space written with an earlier release can hold older values
+- Nothing stored is rewritten, and an older build of 0.6 reads what this one
+  writes, as this one reads what it wrote. A space written with an earlier release can hold older values
   under a one-valued relation, and syncs them. This release adds none that way
   and removes none that are there: a later write replaces the newest value
   only. To clear a cell, retract it whole, `(retract (n:1 :n/q _))`, and write
   its value again.
+
+### Breaking: a value saved again is read back where one of another type was written since
+
+[#2572](https://github.com/dialog-db/dialog-db/pull/2572) (fixes #1542).
+
+A relation that takes `any` type of value can store a number and a text side by
+side. A single-valued write was compared with the stored values of its own type
+alone, so 2, then "t", then 2 again stored nothing the last time, and a read of
+`any` went on answering "t".
+
+What this changes for you:
+
+- A write that names no type changes nothing only where a read of `any` in its
+  layer answers the value already. Otherwise it is stored again, and is what
+  such a read answers next. The value of the other type stays stored beside it.
+- A write through a number type (`natural`, `integer`, `float` and the sized
+  ones) goes on changing nothing where a read through that type answers the
+  number already.
+- A write through `text`, or through another type that is no number's, is
+  stored as one that names none is: a type is kept with a number alone. So a
+  text field saved unchanged takes over what a read of `any` answers from a
+  number written since, and a number field saved unchanged does not.
+- The values one commit writes into one cell are one question. A form with a
+  text and an entity over one relation leaves what the cell holds of them
+  alone where a read of `any` answers one of them already, and where the form
+  writes a new value, which that read then answers. Saving a form again changes
+  nothing, and a field left as it was takes no part against an edit another
+  device made to it. The same holds of what the rules of one round write into a
+  cell of the primary.
+- `Cardinality::settle` answers `Settled::Renews` for a claim to assert again.
+  `Cardinality::stands`, `Cardinality::settle_beside` and `Written` settle the
+  writes one commit makes to a cell.
+
+Why: a save that is not read back is lost, and nothing said so.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten. An older build of 0.6 reads what this one
+  writes, as this one reads what it wrote; 0.5 refuses a head of 0.6 as before.
 
 ### A single-valued write is stored where a rule derives a collection's entry, or makes the write
 
