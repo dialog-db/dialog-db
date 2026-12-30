@@ -2372,6 +2372,33 @@ What this changes for you:
 
 Why: an export is a backup, and it held what no import could read.
 
+### A page keeps the rows that did not change, and text that may not be saved
+
+[#2556](https://github.com/dialog-db/dialog-db/pull/2556), for [#2546](https://github.com/dialog-db/dialog-db/issues/2546).
+
+When a view's host starts over, `applier.js` now keeps each row that is drawn again,
+and sets only what differs in it. Before, one row that changed drew the whole page anew,
+and what was being typed in any other was gone.
+
+What this changes for you:
+
+- Text, selection and focus stay in a row while others come, go, change or change places.
+- Text whose event failed stays, and its control has the attribute `data-unsaved` until
+  the host says it holds that text or the person sends it again. Style it. A tick or a
+  choice is put back. The event is never sent a second time.
+- A page that closes sends the events that still waited, each request with
+  `leaving: true`. A transport passes `keepalive` for those, and a host takes such an
+  event by `HtmlMount::posting`, since the page is behind by what it sent before.
+- With `mount` alone, the promise `fire` gives back settles with `false` where the event
+  may not have been done.
+
+Why: text a person had typed was gone where 0.5 keeps it.
+
+#### Compatibility and migration
+
+- Nothing stored or synced changes, and the wire's version stays 5. A host that doesn't
+  read `leaving` refuses those events as from a page that is behind.
+
 ### A document whose names the analyzer knows is applied in fewer round trips
 
 [#2229](https://github.com/dialog-db/dialog-db/pull/2229), for [#2136](https://github.com/dialog-db/dialog-db/issues/2136).
