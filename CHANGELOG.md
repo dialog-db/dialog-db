@@ -7596,6 +7596,33 @@ came back once the value over it was retracted.
   only. To clear a cell, retract it whole, `(retract (n:1 :n/q _))`, and write
   its value again.
 
+### Breaking: a value saved again is read back where one of another type was written since
+
+Fixes #1542.
+
+A relation that takes `any` type of value can store a number and a text side by
+side. A single-valued write was compared with the stored values of its own type
+alone, so 2, then "t", then 2 again stored nothing the last time, and a read of
+`any` went on answering "t".
+
+What this changes for you:
+
+- A write that names no type changes nothing only where a read of `any` in its
+  layer answers the value already. Otherwise it is stored again, and is what
+  such a read answers next. The value of the other type stays stored beside it.
+- A write through a number type (`natural`, `integer`, `float` and the sized
+  ones) goes on changing nothing where a read through that type answers the
+  number already.
+- A write through `text`, or through another type that is no number's, is
+  stored as one that names none is: a type is kept with a number alone.
+
+Why: a save that is not read back is lost, and nothing said so.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten, and replicas of either release read what the
+  other writes.
+
 ### A single-valued write is stored where a rule derives a collection's entry, or makes the write
 
 [#1300](https://github.com/dialog-db/dialog-db/pull/1300) (fixes #1819, #2067).

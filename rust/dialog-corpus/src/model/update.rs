@@ -158,7 +158,8 @@ impl Change {
                 if self.elects() {
                     let lens = self.lens();
                     let read = held.last(is, lens);
-                    if read.is_some_and(|value| value.reads_through(is, lens)) {
+                    let over = |value| lens.is_none() && held.values().next_back() != Some(value);
+                    if read.is_some_and(|value| value.reads_through(is, lens) && !over(value)) {
                         return vec![self];
                     }
                     if let Some(newest) = held.last(is, None).cloned() {
@@ -391,39 +392,54 @@ impl Cardinality {
     }
 
     /// What a write of `asserted` under cardinality one, through the number
-    /// type `lens` if any, does to a cell holding `claims`.
+    /// type `lens` if any, does to a cell holding `claims`, of every kind of
+    /// value.
     ///
-    /// The write changes nothing where a read through its type returns
-    /// `asserted` already: that read elects among the claims the type sees,
-    /// so a `300`, which `natural:8` does not see, does not stand in the way.
-    /// Any other write succeeds the newest claim, seen or not. Without a type
-    /// every claim is seen, as the number it is ([`Value::reads_as`]).
+    /// The write succeeds a claim of its own kind alone ([`Value::stratum`]):
+    /// one of another kind stays beside it.
+    ///
+    /// Through a type it changes nothing where a read through that type
+    /// returns `asserted` already: that read elects among the claims the type
+    /// sees, so neither a text nor a `300`, which `natural:8` does not see,
+    /// stands in the way. Without one the number is read as it is
+    /// ([`Value::reads_as`]), and a read of any value may be what shows it, so
+    /// the write changes nothing only where no claim of another kind is newer
+    /// ([`Settled::Outranked`]). Any other write succeeds the newest claim of
+    /// its kind, seen or not.
     pub fn settle<'a, I>(claims: I, asserted: &Value, lens: Option<ValueDataType>) -> Settled
     where
         I: IntoIterator<Item = Contender<'a>> + Clone,
     {
-        let sees = |value: &Value| lens.is_none_or(|lens| value.clone().viewed_as(lens).is_some());
-        let Some(newest) = Self::One.elect(claims.clone()) else {
+        let stratum = asserted.stratum();
+        let newest_of = |kept: &dyn Fn(&Value) -> bool| {
+            let claims = claims.clone().into_iter().enumerate();
+            claims
+                .filter(|(_, (value, _))| kept(value))
+                .reduce(|best, claim| match Self::newer(claim.1, best.1) {
+                    true => claim,
+                    false => best,
+                })
+        };
+        let Some((newest, claim)) = newest_of(&|value| value.stratum() == stratum) else {
             return Settled::Succeeds(None);
         };
-        let mut unseen = false;
-        if let Some((value, _)) = claims.clone().into_iter().nth(newest) {
-            if value.reads_through(asserted, lens) {
-                return Settled::Held(newest);
-            }
-            unseen = !sees(value);
+        if claim.0.reads_through(asserted, lens) {
+            let outranked = lens.is_none()
+                && newest_of(&|value| value.stratum() != stratum)
+                    .is_some_and(|another| Self::newer(another.1, claim));
+            return match outranked {
+                true => Settled::Outranked(newest),
+                false => Settled::Held(newest),
+            };
         }
-        if unseen {
-            let seen: Vec<(usize, Contender<'a>)> = claims
-                .into_iter()
-                .enumerate()
-                .filter(|(_, (value, _))| sees(value))
-                .collect();
-            if let Some(at) = Self::One.elect(seen.iter().map(|(_, claim)| *claim)) {
-                let (index, (value, _)) = seen[at];
-                if value.reads_through(asserted, lens) {
-                    return Settled::Held(index);
-                }
+        if let Some(lens) = lens {
+            let sees = |value: &Value| value.clone().viewed_as(lens).is_some();
+            if !sees(claim.0)
+                && let Some((index, (value, _))) =
+                    newest_of(&|value| value.stratum() == stratum && sees(value))
+                && value.reads_through(asserted, Some(lens))
+            {
+                return Settled::Held(index);
             }
         }
         Settled::Succeeds(Some(newest))
@@ -436,7 +452,10 @@ impl Cardinality {
 pub enum Settled {
     /// Nothing: this claim already reads as the value written.
     Held(usize),
-    /// It succeeds this claim, the newest, or none in an empty cell.
+    /// It asserts this claim again, which reads as the value written: a newer
+    /// one of another kind of value stands over it, and stays beside it.
+    Outranked(usize),
+    /// It succeeds this claim, the newest of its kind, or none in an empty cell.
     Succeeds(Option<usize>),
 }
 
@@ -2402,7 +2421,7 @@ mod tests {
                 let contenders = claims.iter().map(|(is, at)| (is, Some(at)));
                 match Cardinality::settle(contenders, value, change.lens()) {
                     Settled::Held(_) => continue,
-                    Settled::Succeeds(Some(newest)) => {
+                    Settled::Outranked(newest) | Settled::Succeeds(Some(newest)) => {
                         claims.remove(newest);
                     }
                     Settled::Succeeds(None) => {}
