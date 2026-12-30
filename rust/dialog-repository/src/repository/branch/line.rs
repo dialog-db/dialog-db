@@ -99,7 +99,7 @@ impl OwnLine {
         Env: Provider<Resolve>,
     {
         match self.cell.resolve().perform(env).await {
-            Err(ResolveError::Decode(reason)) => {
+            Err(ResolveError::Damaged { reason, .. }) => {
                 tracing::warn!(reason, "the line of a branch does not decode");
                 Ok(())
             }
