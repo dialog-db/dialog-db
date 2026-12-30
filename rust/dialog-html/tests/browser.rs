@@ -1612,6 +1612,31 @@ fn it_keeps_nothing_typed_for_another_command() -> Result<(), JsValue> {
     Ok(())
 }
 
+/// A control with no event of its own, as one of a form's, is told apart by its
+/// row alone.
+#[wasm_bindgen_test]
+fn it_keeps_what_a_control_without_an_event_holds_for_its_row_alone() -> Result<(), JsValue> {
+    let drawn = |row: &str| {
+        serde_json::json!([
+            { "Begin": { "version": 5 } },
+            { "Create": { "id": 0, "node": element("p", serde_json::json!([])), "row": row } },
+            { "Create": { "id": 1, "node": element("input", serde_json::json!([])) } },
+            { "Place": { "id": 1, "parent": 0, "before": null } },
+            { "Place": { "id": 0, "parent": null, "before": null } },
+        ])
+    };
+    for (after, held) in [("a", "half"), ("b", "")] {
+        let page = Applied::new()?;
+        page.apply(drawn("a"))?;
+        let typed: HtmlInputElement = page.at("input")?.dyn_into()?;
+        typed.set_value("half");
+        page.apply(drawn(after))?;
+        let shown: HtmlInputElement = page.at("input")?.dyn_into()?;
+        assert_eq!(shown.value(), held, "a, then {after}");
+    }
+    Ok(())
+}
+
 /// A host that doesn't say its rows, or what an event posts, tells nobody
 /// whose the text is: the page is drawn anew.
 #[cfg(feature = "wire")]
