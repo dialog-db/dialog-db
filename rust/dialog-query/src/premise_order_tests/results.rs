@@ -36,6 +36,9 @@ enum Goes {
     Unless(&'static str, &'static str),
     /// Concluded into a field of a kind.
     Into(&'static str),
+    /// Joined with a read of `m/o` as a kind, and the first operand, a read
+    /// variable, concluded into a field of another.
+    Operand(&'static str, &'static str),
 }
 
 /// [`rule`], its field `head` of the type `kind`.
@@ -44,6 +47,9 @@ pub(super) fn rule_into(head: &str, kind: &str, when: &[Json]) -> Result<Deducti
     match kind {
         "natural8" => field["as"] = json!("natural:8"),
         "integer8" => field["as"] = json!("integer:8"),
+        "uint" => field["as"] = json!("natural:"),
+        "int" => field["as"] = json!("integer:"),
+        "float" => field["as"] = json!("float:"),
         _ => {}
     }
     let (holds, fails): (Vec<Json>, Vec<Json>) = when
@@ -110,7 +116,27 @@ async fn it_compares_what_a_formula_makes_by_value() -> anyhow::Result<()> {
                         Goes::Unless("natural8", "natural8"),
                         Goes::Into("any"),
                         Goes::Into("natural8"),
+                        // The type of the claim says nothing of what meets.
+                        Goes::Joined("any", "uint"),
+                        Goes::Joined("any", "int"),
+                        Goes::Joined("any", "float"),
+                        Goes::Joined("float", "uint"),
+                        Goes::Joined("natural8", "integer8"),
+                        Goes::Unless("any", "uint"),
+                        Goes::Unless("any", "int"),
+                        Goes::Unless("any", "float"),
+                        Goes::Unless("float", "uint"),
+                        Goes::Unless("natural8", "integer8"),
+                        Goes::Into("uint"),
+                        Goes::Into("int"),
+                        Goes::Into("float"),
+                        Goes::Operand("any", "uint"),
+                        Goes::Operand("any", "natural8"),
+                        Goes::Operand("float", "integer8"),
                     ] {
+                        if matches!(goes, Goes::Operand(..)) && a.parse::<f64>().is_ok() {
+                            continue;
+                        }
                         let mut when = Vec::new();
                         let mut operand = |name: &str, kind: &str| match kind.parse::<f64>() {
                             Ok(number) if number.fract() == 0.0 => json!(number as i64),
@@ -132,6 +158,10 @@ async fn it_compares_what_a_formula_makes_by_value() -> anyhow::Result<()> {
                             Goes::Unless(o, into) => {
                                 when.extend([read_as("o", "r", o), json!({ "unless": made })]);
                                 ("r", into)
+                            }
+                            Goes::Operand(o, into) => {
+                                when.extend([read_as("o", "r", o), made]);
+                                ("a", into)
                             }
                             Goes::Into(kind) => {
                                 when.push(made);
@@ -155,6 +185,9 @@ async fn it_compares_what_a_formula_makes_by_value() -> anyhow::Result<()> {
                                 Goes::Unless(kind, into) => seen(kind, *o)
                                     .filter(|o| *o != made)
                                     .and_then(|o| seen(into, o)),
+                                Goes::Operand(kind, into) => seen(kind, *o)
+                                    .filter(|o| *o == made)
+                                    .and_then(|_| seen(into, x)),
                                 Goes::Into(kind) => seen(kind, made),
                             };
                             expected.extend(out.map(|out| row(i, &Held::Number(out))));

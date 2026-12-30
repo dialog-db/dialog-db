@@ -8,7 +8,7 @@ Three Ed25519 keypairs, each identified by a `did:key`:
 
 - **Profile**: a named identity on a device. Created on first use, persists for the device lifetime.
 - **Operator**: a session key derived from the profile. Same profile + context always yields the same key. Ephemeral, revocable.
-- **Account** *(optional)*: a passkey or hardware key for cross-device recovery. Can be deferred.
+- **Persona** *(optional)*: a passkey or hardware key for cross-device recovery. Can be deferred.
 
 Every capability invocation carries a delegation chain: `subject -> profile -> operator`.
 
