@@ -23,6 +23,13 @@ pub trait Relevance: ConditionalSend + ConditionalSync {
     fn selects(&self) -> bool {
         true
     }
+
+    /// Whether the walk's range is one its reader reads to the end, so that
+    /// everything in it is asked for at once. Otherwise the first leaf is
+    /// asked for alone, and a reader that stops in it has fetched no more.
+    fn reads_whole(&self) -> bool {
+        false
+    }
 }
 
 /// Every key in the range is one the walk is after.

@@ -603,8 +603,8 @@ fn apply_prefix_bounds<K: KeyViewMut + AsRef<[u8]>>(
     // encodes order-preservingly, so its bytes are a key range edge; the open
     // side is the band edge of the bound's type (its lowest/highest inline
     // value). Exclusive bounds (`>`/`<`) still set the key edge at the bound
-    // value — the range stays a superset and the per-entry re-check drops the
-    // boundary value. An exact value takes precedence and skips this.
+    // value, so the range stays a superset and the per-entry re-check drops
+    // the boundary value. An exact value takes precedence and skips this.
     if selector.value().is_none() && has_value_bounds {
         // Both edges must sit in the same type band, so derive the band type
         // from whichever bound is present (they share a type when both are).
@@ -629,6 +629,16 @@ fn apply_prefix_bounds<K: KeyViewMut + AsRef<[u8]>>(
         };
         start = start.set_value(band, ValuePayload::Inline(lo));
         end = end.set_value(band, ValuePayload::Inline(hi));
+        // Below a number, the range ends where that number's facts begin: a
+        // number that many things have fills leaves that hold none of it.
+        if band == ValueDataType::Number
+            && selector.value_upper().is_some_and(|bound| !bound.inclusive)
+            && end.as_ref().first() == Some(&VALUE_KEY_TAG)
+        {
+            end = end
+                .set_attribute(AttributeKeyPart(&[]))
+                .set_entity(EntityKeyPart(&[]));
+        }
     }
     (start, end)
 }
