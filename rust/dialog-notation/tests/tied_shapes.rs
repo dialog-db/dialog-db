@@ -150,7 +150,8 @@ async fn it_builds_a_value_of_a_member_its_type_reads_as_another() -> Result<()>
                  (rule (deduce (?p :o/r [{member}])) (?p :a/n ?a))
                  (rule (deduce (?p :k/c {{:k {member}}})) (?p :a/n ?a))
                  (rule (?p :a/m! _) @name :t/e (?p :a/n ?a) (assert (?p :o/e [0 {member}])))
-                 (induce {{:when #{{(?p :a/m _) (?p :a/n ?a)}} :assert #{{(?p :o/i [{member}])}}}})
+                 (induce {{:when #{{(?p :a/m _) (?p :a/n ?a) (unless (?p :o/i _))}}
+                           :assert #{{(?p :o/i [{member}])}}}})
                  (rule (deduce (?p :o/t* 1)) (?p :a/n ?a) (?r = [{member}]))
                  (rule (deduce (?p :o/t* 2)) (?p :a/n ?a) (_ = [{member}]))
                  (assert (t:1 :a/n {stored}))

@@ -249,7 +249,7 @@ async fn it_answers_of_a_cycle_as_of_a_chain_on_a_filesystem_branch() -> Result<
 
 /// `ring/seen(this) = value` for each `ring/a(this) = value` that was deduced,
 /// or, where `cause`, that `ring/source` holds, the two joined on their
-/// cause, which is the same constant for every fact.
+/// cause, which is the same constant for every fact. Where it is not there.
 fn effect(cause: bool) -> Result<InductiveRule> {
     let mut when = vec![serde_json::to_value(Proposition::from(asks(
         "ring/a",
@@ -275,6 +275,7 @@ fn effect(cause: bool) -> Result<InductiveRule> {
     }
     let descriptor: InduceDescriptor = serde_json::from_value(json!({
         "when": when,
+        "unless": [reads("ring/seen", "this", "value")],
         "induce": { "assert": [{
             "attribute": { "the": "ring/seen", "as": "text:", "cardinality": "many" },
             "of": variable("this"),
