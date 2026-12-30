@@ -15,8 +15,8 @@
 //!
 //! - **`Begin { version }`**: forget every node, and empty the mount
 //!   root. An applier may keep what stands there where the ops that
-//!   follow draw exactly that, of the same rows, giving each node its new
-//!   `id` and events. A control whose event was not answered by then is
+//!   follow draw exactly that, of the same rows and with events that post
+//!   the same, giving each node its new `id` and events. A control whose event was not answered by then is
 //!   given what the stream draws it with, unless somebody typed after it:
 //!   an event of the stream before is refused.
 //! - **`Create { id, node, row }`**: make a detached node under `id`. `row`,
@@ -99,6 +99,7 @@ use serde::{Deserialize, Serialize};
 
 use dialog_notation::view::mount::RowKey;
 
+use super::event::digest;
 use super::{HtmlError, HtmlHost, HtmlNode};
 
 /// The version of the contract a stream is in: what [`WireOp::Begin`]
@@ -186,7 +187,8 @@ pub enum WireOp {
         node: HtmlNode,
         /// Of the outermost node of a row, which row it is: a digest of
         /// its repeat's chain and its key, the same from every host of the
-        /// view. None of a node within a row.
+        /// view. It holds no value, though a short key could be guessed
+        /// from it. None of a node within a row.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         row: Option<String>,
     },
@@ -213,16 +215,6 @@ pub enum WireOp {
         /// Every id to forget: `id`'s and each node's under it.
         dropped: Vec<u32>,
     },
-}
-
-/// Which row `key` is of the repeat `chain`, in 32 characters that say
-/// nothing of its values.
-fn digest(chain: &str, key: &RowKey) -> String {
-    let mut hasher = blake3::Hasher::new();
-    hasher.update(&(chain.len() as u64).to_le_bytes());
-    hasher.update(chain.as_bytes());
-    hasher.update(key.bytes());
-    hasher.finalize().to_hex()[..32].to_string()
 }
 
 /// A host whose nodes are numbers and whose operations are ops to send.
@@ -300,7 +292,7 @@ impl HtmlHost for WireHost {
     fn create_row(&mut self, value: HtmlNode, chain: &str, key: &RowKey) -> Result<u32, HtmlError> {
         let id = self.create(value)?;
         if let Some(WireOp::Create { row, .. }) = self.ops.last_mut() {
-            *row = Some(digest(chain, key));
+            *row = Some(digest([chain.as_bytes(), key.bytes()]));
         }
         Ok(id)
     }

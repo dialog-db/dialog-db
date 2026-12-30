@@ -418,11 +418,13 @@ fn local(element: &Element, holes: &Holes, ids: &[u32]) -> Result<HtmlNode, Html
                         _ => None,
                     })
                     .collect::<Result<_, _>>()?;
+                let posts = event.command.is_some() && there(&event.sends, holes);
                 Ok(Binding {
                     kind: event.kind.clone(),
                     binding: *id,
                     reads,
-                    posts: event.command.is_some() && there(&event.sends, holes),
+                    posts,
+                    command: posts.then(|| event::posts(event, holes)).flatten(),
                     prevent_default: event.prevent_default,
                     stop_propagation: event.stop_propagation,
                 })

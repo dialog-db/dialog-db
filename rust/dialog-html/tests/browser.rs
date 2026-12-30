@@ -1171,6 +1171,7 @@ fn bound(tag: &str, attributes: serde_json::Value, binding: u32, read: &str) -> 
             "binding": binding,
             "reads": [{ "Target": read }],
             "posts": true,
+            "command": "a command",
             "prevent_default": false,
             "stop_propagation": false
         }]
@@ -1296,7 +1297,19 @@ impl Cards {
 
     /// The stream `nonce`, which draws `cards`, each with its title.
     fn titled(nonce: u64, cards: &[(&str, &str)]) -> Result<Self, JsValue> {
-        let places = places_of(RENAMED, "(select (?c :card/item {:html ?item}))")?;
+        Self::viewed(nonce, RENAMED, "team:1", cards)
+    }
+
+    /// The stream `nonce`, which draws `cards` by the view of `source`, each
+    /// with its title and all of `team`.
+    fn viewed(
+        nonce: u64,
+        source: &str,
+        team: &str,
+        cards: &[(&str, &str)],
+    ) -> Result<Self, JsValue> {
+        let places = places_of(source, "(select (?c :card/item {:html ?item}))")?;
+        let team = Value::Entity(team.parse().map_err(failed)?);
         let [chain] = places.chains() else {
             return Err(failed("one chain"));
         };
@@ -1306,7 +1319,7 @@ impl Cards {
             let title = Value::String((*title).into());
             rows.push(LevelRow {
                 key: RowKey::new([("c", Some(card.clone()))]),
-                holes: [("c", card), ("title", title)]
+                holes: [("c", card), ("title", title), ("team", team.clone())]
                     .into_iter()
                     .map(|(name, value)| (name.to_string(), Some(value)))
                     .collect(),
@@ -1561,28 +1574,74 @@ fn it_keeps_what_was_typed_for_the_same_row_alone() -> Result<(), JsValue> {
     Ok(())
 }
 
-/// A host that says no row, as one before it did not, tells nobody whose text
-/// it is: the page is drawn anew.
+/// The same row drawn the same by a view written again may post another
+/// command, or name another record in it: the page is drawn anew, and nothing
+/// typed for the one is posted by the other.
 #[cfg(feature = "wire")]
 #[wasm_bindgen_test]
-fn it_keeps_nothing_of_a_stream_that_says_no_rows() -> Result<(), JsValue> {
-    let mut ops = Cards::drawn(7, &["card:1"])?.ops;
-    for op in ops.as_array_mut().ok_or("ops")? {
-        if let Some(create) = op
-            .get_mut("Create")
-            .and_then(|create| create.as_object_mut())
-        {
-            create.remove("row");
-        }
+fn it_keeps_nothing_typed_for_another_command() -> Result<(), JsValue> {
+    let team = RENAMED
+        .replace(
+            "(view/html",
+            "(concept :card/team :the xyz.card/team :as entity)\n(view/html",
+        )
+        .replace("(?item =", "(?c :card/team ?team)\n(?item =")
+        .replace("{:card ?c", "{:card ?team");
+    let noted = RENAMED
+        .replace(":card/rename", ":card/note")
+        .replace("xyz.card/rename", "xyz.card/note");
+    assert!(team.contains("?team") && noted.contains(":card/note!"));
+    for (before, after, kept) in [
+        ((RENAMED, "team:1"), (RENAMED, "team:2"), true),
+        ((RENAMED, "team:1"), (noted.as_str(), "team:1"), false),
+        ((team.as_str(), "team:1"), (team.as_str(), "team:1"), true),
+        ((team.as_str(), "team:1"), (team.as_str(), "team:2"), false),
+    ] {
+        let cards = [("card:1", "")];
+        let page = Applied::new()?;
+        page.apply(Cards::viewed(7, before.0, before.1, &cards)?.ops)?;
+        let typed: HtmlInputElement = page.at("input")?.dyn_into()?;
+        let html = page.html();
+        typed.set_value("half");
+        page.apply(Cards::viewed(8, after.0, after.1, &cards)?.ops)?;
+        assert_eq!(page.html(), html, "drawn the same");
+        assert_eq!(typed.is_connected(), kept, "{before:?} then {after:?}");
+        let shown: HtmlInputElement = page.at("input")?.dyn_into()?;
+        assert_eq!(shown.value(), if kept { "half" } else { "" });
     }
-    let page = Applied::new()?;
-    page.apply(ops.clone())?;
-    let typed: HtmlInputElement = page.at("input")?.dyn_into()?;
-    typed.set_value("half");
-    page.apply(ops)?;
-    assert!(!typed.is_connected());
-    let drawn: HtmlInputElement = page.at("input")?.dyn_into()?;
-    assert_eq!(drawn.value(), "");
+    Ok(())
+}
+
+/// A host that doesn't say its rows, or what an event posts, tells nobody
+/// whose the text is: the page is drawn anew.
+#[cfg(feature = "wire")]
+#[wasm_bindgen_test]
+fn it_keeps_nothing_of_a_stream_that_does_not_say_whose_it_is() -> Result<(), JsValue> {
+    let drawn = Cards::drawn(7, &["card:1"])?.ops;
+    for unsaid in ["row", "command"] {
+        let mut ops = drawn.clone();
+        for op in ops.as_array_mut().ok_or("ops")? {
+            let Some(create) = op.get_mut("Create").and_then(|op| op.as_object_mut()) else {
+                continue;
+            };
+            if unsaid == "row" {
+                create.remove("row");
+            }
+            let events = create["node"]["Element"]["events"].as_array_mut();
+            for event in events.into_iter().flatten().filter(|_| unsaid == "command") {
+                event.as_object_mut().ok_or("an event")?.remove("command");
+            }
+        }
+        assert_ne!(ops, drawn, "{unsaid}");
+        let page = Applied::new()?;
+        page.apply(ops.clone())?;
+        let typed: HtmlInputElement = page.at("input")?.dyn_into()?;
+        typed.set_value("half");
+        page.apply(ops)?;
+        assert!(!typed.is_connected(), "{unsaid}");
+        let drawn: HtmlInputElement = page.at("input")?.dyn_into()?;
+        assert_eq!(drawn.value(), "");
+    }
     Ok(())
 }
 

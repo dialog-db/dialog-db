@@ -12,10 +12,10 @@ license.workspace = true
 dialog-notation = { path = "../dialog-notation", default-features = false, features = ["markup"] }
 # A hole's value, read for whether an attribute is there.
 dialog-corpus = { workspace = true }
+# Says which row a node is of and what an event posts, not their values.
+blake3 = { workspace = true }
 thiserror = { workspace = true }
 serde = { workspace = true, features = ["derive"], optional = true }
-# Says which row a node is of without its values (`wire`).
-blake3 = { workspace = true, optional = true }
 
 [target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
 js-sys = { workspace = true }
@@ -25,7 +25,7 @@ web-sys = { workspace = true, features = ["Document", "Element", "Event", "Event
 [features]
 # A host that says its operations as serializable ops, for a page that
 # draws a view kept in a worker (`wire`).
-wire = ["dep:blake3", "dep:serde"]
+wire = ["dep:serde"]
 
 [dev-dependencies]
 serde_json = { workspace = true }

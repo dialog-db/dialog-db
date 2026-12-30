@@ -282,11 +282,21 @@ async fn it_toggles_an_item_through_the_event_dialog_html_posts_for_its_row() ->
         .await?;
     notebook.frame(&mut page).await?;
     let ops = page.html.host_mut().take();
+    // What the box posts is said by its digest, the same after a `Set`.
+    let posts = ops.iter().find_map(|op| match op {
+        WireOp::Create {
+            node: HtmlNode::Element { events, .. },
+            ..
+        } => events.first()?.command.clone(),
+        _ => None,
+    });
+    assert!(posts.is_some(), "{ops:?}");
     let change = Binding {
         kind: "change".into(),
         binding: 0,
         reads: Vec::new(),
         posts: true,
+        command: posts.clone(),
         prevent_default: false,
         stop_propagation: false,
     };
@@ -384,6 +394,7 @@ async fn it_toggles_an_item_through_the_event_dialog_html_posts_for_its_row() ->
                     binding: 0,
                     reads: Vec::new(),
                     posts: true,
+                    command: posts,
                     prevent_default: false,
                     stop_propagation: false,
                 }],

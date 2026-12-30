@@ -176,9 +176,11 @@ export function mount(root, fire) {
    * The node standing for each new one, where what `staged` holds is what
    * the page already shows, of the same rows, and none where anything
    * differs. A page holds more than the host said (what was typed, what an
-   * element drew inside itself), so what was said is compared. What stands
-   * directly under the root is a row's: one that doesn't say which is told
-   * from no other.
+   * element drew inside itself), so what was said is compared, and with it
+   * what each event posts: a view written again may draw the same for another
+   * command. What stands directly under the root is a row's: one that doesn't
+   * say which is told from no other, as is an event that doesn't say what it
+   * posts.
    */
   function standing(before) {
     const ids = (map) => new Map([...map].map(([id, node]) => [node, id]));
@@ -191,6 +193,7 @@ export function mount(root, fire) {
         pairs.set(is, node);
         const [said, says] = [before.told.get(was), told.get(is)];
         if (said.row !== says.row || (left === root && !says.row)) return false;
+        if (says.events.some(({ posts, command }) => posts && !command)) return false;
         return said.said === says.said && same(node, news[at]);
       });
     };
@@ -253,11 +256,12 @@ export function mount(root, fire) {
     }
   }
 
-  /** What the host says `node` is, apart from the events it hears. */
+  /** What the host says `node` is, apart from the numbers of its events. */
   function saying(node) {
     if ("Text" in node) return { said: JSON.stringify(node.Text), events: [] };
     const { tag, namespace, attributes: given, events } = node.Element;
-    return { said: JSON.stringify([tag, namespace, given]), events };
+    const heard = events.map((event) => ({ ...event, binding: null }));
+    return { said: JSON.stringify([tag, namespace, given, heard]), events };
   }
 
   function create(id, node, row) {
