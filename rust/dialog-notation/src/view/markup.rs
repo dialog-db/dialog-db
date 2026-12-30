@@ -457,10 +457,22 @@ fn node(
 /// The name of the attribute a key of an element's map writes: `:title`,
 /// read as the name `title`, or one named as a type is, `:entity` or
 /// `:text`, read as the keyword, as a record's member of that name is
-/// ([`crate::phase::member`]). Any other keyword or value names none.
-fn attribute_name(key: &Syntax) -> Option<&str> {
+/// ([`crate::phase::member`]).
+///
+/// SVG spells some with capitals, `:viewBox`. A form that is stored keeps the
+/// name as text, and only a lowercase one is read back as a name, so one with
+/// capitals comes from the branch as that text. A handler is not named so,
+/// `"on/Click"`: no page fires an event with capitals, and none is stored. Any
+/// other keyword or value names none.
+pub(crate) fn attribute_name(key: &Syntax) -> Option<&str> {
     match key {
         Syntax::Reference(name) => Some(name),
+        Syntax::Constant(Value::String(name)) => {
+            let lowered = name.to_ascii_lowercase();
+            let is_stored_so =
+                lowered != *name && crate::compile::label(&lowered) && !lowered.starts_with("on");
+            is_stored_so.then_some(name)
+        }
         other => other
             .as_label()
             .filter(|name| crate::phase::is_type_word(name)),
