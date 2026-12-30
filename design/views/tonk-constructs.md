@@ -160,7 +160,8 @@ attack class). Script is code from a peer.
 | user-made views (not the library) style themselves | yes | yes | 🔴 no |
 
 **Recommendation (opinion):** B, scoped to the mount root, with `url()`
-limited to the page's origin.
+limited to the page's origin. The limit on `url()` is not enough by
+itself, see the correction below.
 - A sheet is data, which the principle wants.
 - The renderer is the one place where peer CSS can be filtered.
 - Scoping fixes the leaks tonk lives with by convention.
@@ -169,44 +170,41 @@ limited to the page's origin.
 light DOM of the page rendering the view, census §2). So B without a
 filter is parity with tonk, and B with `@scope` is already better.
 
-**How B's filter would be done.** Not by matching the text. The renderer
-lets the page's own CSS parser read the sheet, and walks what it built:
+**How B's filter would be done (corrected 2026-12-29).** This note first
+proposed that the page's own CSS parser read the sheet, and that a walk
+of what it built drop every value with a `url(` and `position: fixed`.
+Run in Chromium 159, that neither keeps a sheet from loading nor from
+covering another view:
 
-1. **Parse.** `new CSSStyleSheet()` and `replaceSync(text)`. A
-   constructed sheet never loads `@import`: the parser drops it.
-2. **Walk** `cssRules` through the CSSOM, recursing into grouping
-   rules:
-   - Keep `CSSStyleRule`, `CSSMediaRule`, `CSSSupportsRule`,
-     `CSSKeyframesRule` and `CSSLayerBlockRule`.
-   - Drop every other rule: `@import`, `@namespace`, `@font-face`
-     (a font with a `src` comes from the page's own CSS), `@page` and
-     anything the walk does not know.
-3. **Per declaration** of a kept rule, read the parsed value from
-   `CSSStyleDeclaration`, never the author's text. Drop the declaration
-   when:
-   - its value holds `url(`, `image-set(` or `src(` in the browser's
-     serialization, which writes every URL as `url("…")`; or
-   - it is `position: fixed`, which escapes the mount's box to cover
-     other views; or
-   - it is a custom property (`--x`) whose value holds a function or an
-     escape. A custom property's value is kept as authored tokens and
-     re-read where `var()` substitutes it, so `--x: u\72 l(…)` would
-     become a URL there.
-4. **Scope.** Make a second sheet holding only
-   `@scope ([data-dialog-view="<id>"]) {}`, and `insertRule` each kept
-   rule's `cssText` into that `CSSScopeRule`. `insertRule` parses exactly
-   one rule and throws on more, so a sheet's text cannot close the
-   scope's brace and escape it.
-5. **Attach** the scoped sheet with `adoptedStyleSheets`.
+- **Loading.** `image-set("https://…")` asks the network with no `url(`
+  in it. An `@font-face` inside an `@scope` loads its file. An escaped
+  `u\72l(…)` loads, and so does a `url` that arrives through `var()`.
+- **Covering.** From inside an `@scope`, `position: absolute`, a negative
+  margin and a `transform` each put an element over the next view.
+  `overflow: clip` on the box the view is mounted in does not stop
+  `fixed`. `contain: paint` on it stops all of them, and `fixed` then
+  counts from that box.
+- **Names.** A `@keyframes spin` in an `@scope` takes the place of the
+  `spin` of another view.
+- **Selectors.** `:root.wa-dark .x` matches nothing in an `@scope`.
+  `:root.wa-dark :scope .x` does.
 
-What it refuses, in short: loading anything, a URL of any origin
-(fonts and images come from the page's CSS), covering the page, and
-styling outside the mount.
+So, where the sheet is data (#2393):
 
-Its size is a hypothesis: about 100 lines of `web_sys` in
-`dialog-html`'s browser host, plus a browser test per refusal.
-Confirmed or refuted by building it. On a page without `@scope` (Firefox
-before 128) the sheet is not attached: refused, not unscoped.
+1. **Check by what is allowed**, before a browser reads it: a list of
+   at-rules and of functions, and no backslash. An author is refused at
+   the check. From a peer's sheet the declaration alone is dropped, and
+   reported.
+2. **Scope** it with `@scope` of the element that holds it, and give the
+   names of its keyframes the mark of the scope.
+3. **Contain** the view: `contain: paint` on the box it is mounted in. No
+   `position` has to be refused.
+
+On a page without `@scope` (Firefox before 128) the sheet is not
+attached: refused, not unscoped.
+
+The form of a sheet as data, with its alternatives, is on #2393 for the
+maintainer to choose.
 
 **Script is gone (recommendation):**
 - All three scripts define custom elements, and a custom element is the
