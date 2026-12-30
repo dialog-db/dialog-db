@@ -302,6 +302,8 @@ fn reads_itself(cycle: Vec<Entity>) -> EvaluationError {
 pub(crate) struct Descent<'a> {
     shared: Option<Shared<'a>>,
     unsplit: bool,
+    /// See [`in_part`](Self::in_part).
+    partly: bool,
 }
 
 impl<'a> Descent<'a> {
@@ -310,6 +312,7 @@ impl<'a> Descent<'a> {
         Descent {
             shared: Some(Self::shared(self.shared)),
             unsplit: self.unsplit,
+            partly: self.partly,
         }
     }
 
@@ -337,11 +340,13 @@ impl<'a> Descent<'a> {
     /// a subscription's, whose cycles are carried from poll to poll, or one of
     /// an environment that remembers nothing.
     pub(crate) fn keeping(self) -> Self {
+        let (partly, unsplit) = (self.partly, self.unsplit);
         let shared = Self::shared(self.shared);
         lock(&shared).settled.get_or_insert_default();
         Descent {
             shared: Some(shared),
-            unsplit: self.unsplit,
+            unsplit,
+            partly,
         }
     }
 
@@ -380,6 +385,22 @@ impl<'a> Descent<'a> {
     /// on it share one.
     pub(crate) fn rooted(&self) -> bool {
         self.shared.is_some()
+    }
+
+    /// This descent, for reads whose rows may be left before the last: the
+    /// inputs of a merge, which ends as soon as one of them does. Such a read
+    /// asks ahead for no more than it is sure to need (see
+    /// [`ends`](crate::attribute::query)).
+    pub(crate) fn in_part(self) -> Self {
+        Descent {
+            partly: true,
+            ..self
+        }
+    }
+
+    /// Whether the rows of these reads may be left before the last.
+    pub(crate) fn is_partial(&self) -> bool {
+        self.partly
     }
 
     /// What the reads of `descent` share, made where there is none yet.
@@ -866,11 +887,7 @@ struct Feeding<'d, 'a>(Option<(&'d Shared<'a>, usize)>);
 
 impl<'d, 'a> Feeding<'d, 'a> {
     fn enter(descent: &'d Descent<'a>) -> Self {
-        let Descent {
-            shared: Some(shared),
-            ..
-        } = descent
-        else {
+        let Some(shared) = &descent.shared else {
             return Feeding(None);
         };
         let mut state = lock(shared);
