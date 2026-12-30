@@ -41,6 +41,38 @@ pub enum Restriction<Q> {
     Unsupported,
 }
 
+/// One premise asked by itself ([`Application::alone`]).
+#[derive(Clone, Debug)]
+pub struct Alone {
+    premise: [Premise; 1],
+    types: Arc<TypeEnv>,
+    head: String,
+    of: Option<Entity>,
+}
+
+impl Alone {
+    /// `premise`, which reads of every entity and binds each to the variable
+    /// `head`, asked for the rows of `of` alone where that is given.
+    pub fn new(premise: Premise, head: String, of: Option<Entity>) -> Self {
+        Self {
+            premise: [premise],
+            types: Arc::default(),
+            head,
+            of,
+        }
+    }
+
+    /// The premise as a body, its rows those of every entity.
+    pub fn body(&self) -> Body<'_> {
+        Body::new(&self.premise, &self.types, &self.head)
+    }
+
+    /// The one entity it is asked of, if it is asked of one.
+    pub fn of(&self) -> Option<&Entity> {
+        self.of.as_ref()
+    }
+}
+
 /// The premises a query evaluates, read as the body of a rule: what an
 /// incremental maintainer needs to find the entities a change reaches
 /// without a stored rule to resolve ([`Application::body`]).
@@ -229,6 +261,16 @@ pub trait Application: Clone + ConditionalSend + 'static {
     /// entity the body's head binds, and [`restrict`](Self::restrict) pins
     /// it. The default is `None`.
     fn body(&self) -> Option<Body<'_>> {
+        None
+    }
+
+    /// The premise this query is, for a query of one premise with neither a
+    /// [`concept`](Self::concept) nor a [`body`](Self::body). Where a rule
+    /// derives what it reads, a changed fact can move the rows of other
+    /// entities than its own, and an incremental maintainer finds them over
+    /// it. A query that can be [restricted](Self::restrict) to one entity
+    /// gives one of the three. The default is `None`.
+    fn alone(&self) -> Option<Alone> {
         None
     }
 

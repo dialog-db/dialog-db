@@ -14,6 +14,38 @@ says how to cut a release.
 
 ## Unreleased
 
+### A live attribute query follows a value a rule derives from another entity
+
+[#2599](https://github.com/dialog-db/dialog-db/pull/2599), for [#2593](https://github.com/dialog-db/dialog-db/issues/2593).
+
+A subscription to an attribute query through the Rust API
+(`branch.subscribe(AttributeQuery::new(..))`, or a stack's) looked again only at
+the entities whose own facts had changed. Where a rule derives the relation by
+reading another entity, as a document's label from the title of the one it links
+to, a changed title left the label as it was, at that poll and at every later one.
+
+What this changes for you:
+
+- A live concept query and a live `select` follow a change into other entities in
+  fewer round trips. On a replica that holds none of what they read, a changed
+  title that 200 of 2,000 documents link to took ten, and now takes three, for
+  the same blocks: what 256 of the entities hold is asked for at once. In 0.5.1
+  the concept query took ten as well.
+- So does one that follows many changes at once: 200 titles changed by one pull,
+  with 40 of 8,000 documents linking to each, took 43 round trips and now take
+  nine.
+- A subscription to an attribute query now reports the rows that moved. A new
+  subscription over the same branch always answered right, and so did one to a
+  concept or to a `PremiseQuery`, which is what a notation `select` runs.
+- `Application` has a new method, `alone`, with a default. A query type of your
+  own that implements `restrict` and gives neither `concept` nor `body` should
+  give it: otherwise a rule that reads other entities is not followed for it.
+
+Why: a live query must answer what the same query asked anew does, and reads that
+do not wait for one another are asked for together.
+
+Compatibility and migration: nothing stored changes.
+
 ### Who a person is across their devices is called a persona
 
 [#2078](https://github.com/dialog-db/dialog-db/pull/2078), for [#2035](https://github.com/dialog-db/dialog-db/issues/2035).

@@ -49,7 +49,7 @@ use std::slice;
 use dialog_capability::Provider;
 use dialog_common::ConditionalSync;
 use futures_util::TryStreamExt as _;
-use futures_util::future::try_join_all;
+use futures_util::stream::FuturesUnordered;
 
 use crate::attribute::LayersRead;
 use crate::attribute::{Cardinality, Relation};
@@ -457,37 +457,39 @@ where
             };
             asked.push((side, plan, matched, env));
         }
+        // None waits for another's answer, so the next is asked for as soon as
+        // one is done, and not when all before it are.
+        let head = &head;
         let mut asked = asked.into_iter();
+        let mut waiting = FuturesUnordered::new();
         loop {
-            let together: Vec<_> = asked
-                .by_ref()
-                .take(TOGETHER)
-                .map(|(side, plan, matched, env)| {
-                    let head = &head;
-                    async move {
-                        let found = sideways_heads(plan, matched, head, self.most, env).await;
-                        match side {
-                            Side::Before => Ok((side, found.unwrap_or(None))),
-                            Side::After => found.map(|found| (side, found)),
-                        }
+            while waiting.len() < TOGETHER
+                && let Some((side, plan, matched, env)) = asked.next()
+            {
+                waiting.push(async move {
+                    let found = sideways_heads(plan, matched, head, self.most, env).await;
+                    match side {
+                        Side::Before => Ok((side, found.unwrap_or(None))),
+                        Side::After => found.map(|found| (side, found)),
                     }
-                })
-                .collect();
-            if together.is_empty() {
-                return Ok(Some(heads));
+                });
             }
-            for (side, found) in try_join_all(together).await? {
-                match found {
-                    Some(found) => heads.on(side).extend(found),
-                    None => return Ok(None),
-                }
+            let Some((side, found)) = waiting.try_next().await? else {
+                return Ok(Some(heads));
+            };
+            match found {
+                Some(found) => heads.on(side).extend(found),
+                None => return Ok(None),
             }
         }
     }
 }
 
-/// How many joins are asked for at once.
-const TOGETHER: usize = 64;
+/// How many joins are asked for at once. A pull can change hundreds of facts,
+/// and each is joined on both sides: with too few at once, the poll after it
+/// waits for one group after another. What of this is read from a remote at
+/// once is bounded where the reads are made.
+const TOGETHER: usize = 1024;
 
 /// What a change bound into one premise of a body, for the rest to be joined
 /// with on the side its derivation is on.
