@@ -1394,6 +1394,7 @@ async fn it_renames_a_sheet_through_the_tables_page() -> Result<()> {
     let command = one.html.fired(&dialog_html::Fired {
         binding: rename.binding,
         data,
+        command: None,
     })?;
     assert_eq!(
         command.text()?,
@@ -1966,7 +1967,8 @@ async fn it_repeats_a_field_read_through_its_starred_claim() -> Result<()> {
 #[dialog_common::test]
 async fn it_shows_one_title_where_two_are_stored_and_one_is_read() -> Result<()> {
     let notebook = people(
-        r#"(induce {:when   #{(todo:1 :todo/label* "home")}
+        r#"(induce {:when   #{(todo:1 :todo/label* "home")
+                              (unless (:memory claim-many {:the :xyz.todo/title :of todo:1 :is "Buy bread"}))}
                     :assert #{(:memory claim-many {:the :xyz.todo/title :of todo:1 :is "Buy milk"})
                               (:memory claim-many {:the :xyz.todo/title :of todo:1 :is "Buy bread"})}})
            (assert (todo:1 :todo/label* "home"))"#,
@@ -4709,6 +4711,151 @@ async fn it_draws_no_member_of_another_record() -> Result<()> {
         &["<li>e:1<u>x</u></li>", "<li>e:1<u>y</u></li>"],
     )
     .await
+}
+
+/// A list draws a value of a record once, whatever list stands beside it, in
+/// either order, and whichever other member that one shows. One member of a
+/// record does not hold another, so records that agree in it are one row, as
+/// two things with one name are.
+#[dialog_common::test]
+async fn it_draws_a_value_of_a_record_once_beside_a_list_of_another() -> Result<()> {
+    let title = "(?p :s/title _)";
+    let (both, shared) = ("<p>A</p>", "<q>B</q><q>D</q>");
+    for (cards, field) in [
+        ("(?p :s/full* {:t _ :n ?n :m ?m})", "s/full"),
+        (
+            "(?p :s/cards* {:t _ :n (option ?n) :m (option ?m)})",
+            "s/cards",
+        ),
+    ] {
+        let record = |m: &str| format!(r#"(page:1 :{field}* {{:t "T" :n "A" :m "{m}"}})"#);
+        let writes = [
+            format!("(assert {})", record("B")),
+            format!("(assert {})", record("D")),
+            format!("(assert {})", record("E")),
+            format!("(retract {})", record("E")),
+        ];
+        let writes = writes.each_ref().map(String::as_str);
+        // What may be missing is marked.
+        let marked = |view: &str| match cards.contains("option") {
+            true => view
+                .replace(
+                    "[:p ?n ... (distinct [:q ?m])]",
+                    "(option [:p ?n ... (distinct [:q ?m])])",
+                )
+                .replace("[:p ?n])", "(option [:p ?n]))")
+                .replace("{?t [:p ?n]}", "{?t (option [:p ?n])}")
+                .replace("[:q ?m]", "(option [:q ?m])"),
+            false => view.to_string(),
+        };
+        for (view, drawn) in [
+            (
+                "[:main ... (distinct [:p ?n]) ... (distinct [:q ?m])]",
+                format!("{both}{shared}"),
+            ),
+            (
+                "[:main ... (distinct [:q ?m]) ... (distinct [:p ?n])]",
+                format!("{shared}{both}"),
+            ),
+            (
+                "[:main ... (distinct [:p ?n ... (distinct [:q ?m])])]",
+                format!("<p>A{shared}</p>"),
+            ),
+            (
+                "[:main (count ?n) ... (distinct [:q ?m])]",
+                format!("1{shared}"),
+            ),
+            // Not a set, and a row for each title all the same.
+            (
+                "[:main ... {?t [:p ?n]} ... (distinct [:q ?m])]",
+                format!("{both}{shared}"),
+            ),
+            (
+                "[:main ... (distinct [:q ?m]) ... {?t [:p ?n]}]",
+                format!("{shared}{both}"),
+            ),
+            ("[:main ... {?t [:p ?n]} (count ?m)]", format!("{both}2")),
+        ] {
+            let view = marked(view);
+            let cards = match view.contains("?t") {
+                true => cards.replace(":t _", ":t ?t"),
+                false => cards.to_string(),
+            };
+            draws_in_every_order(&[title, &cards], &view, &writes, &[&drawn]).await?;
+        }
+        let titled = cards.replace(":t _", ":t ?t");
+        draws_in_every_order(
+            &[title, &titled],
+            &marked(
+                "[:main ... (distinct [:li ?t ... (distinct [:p ?n]) ... (distinct [:q ?m])])]",
+            ),
+            &writes,
+            &[&format!("<li>T{both}{shared}</li>")],
+        )
+        .await?;
+    }
+    draws_in_every_order(
+        &[title, "(?p :s/has* ?a)", "(?a :s/name ?n)", "(?a :s/at ?m)"],
+        "[:main ... (distinct [:p ?n]) ... (distinct [:q ?m])]",
+        &[
+            r#"(assert (page:1 :s/has* e:1)) (assert (page:1 :s/has* e:2))"#,
+            r#"(assert (e:1 :s/name "A" :s/at "B")) (assert (e:2 :s/name "A" :s/at "D"))"#,
+        ],
+        &["<p>A</p><q>B</q><q>D</q>"],
+    )
+    .await
+}
+
+/// A keyed list has a row for each thing that shows a value, and for each
+/// layer, where the record names the thing or the layer as a member too.
+#[dialog_common::test]
+async fn it_draws_a_row_for_each_thing_that_is_a_member_of_its_record() -> Result<()> {
+    let title = "(?p :s/title _)";
+    let things = [
+        r#"(assert (page:1 :s/has* e:1)) (assert (page:1 :s/has* e:2))"#,
+        r#"(assert (e:1 :s/rec {:id e:1 :n "A" :m "B"}))"#,
+        r#"(assert (e:2 :s/rec {:id e:2 :n "A" :m "B"}))"#,
+    ];
+    let layers = [
+        r#"(assert (page:1 :s/lay* {:id memory: :n "A" :m "B"}))"#,
+        r#"(assert (page:1 :s/lay* {:id session: :n "A" :m "B"} :in :session))"#,
+    ];
+    let thing = [title, "(?p :s/has* ?a)", "(?a :s/rec {:id ?a :n ?n :m ?m})"];
+    let layer = [title, "(?p :s/lay* {:id ?l :n ?n :m ?m} :in ?l)"];
+    let twice = |row: &str| format!("{row}{row}");
+    for (view, drawn) in [
+        ("[:main ... {?n [:p ?n]}]", twice("<p>A</p>")),
+        ("[:main ... {?m [:p ?n]}]", twice("<p>A</p>")),
+        ("[:main ... {?n [:p ?n ?m]}]", twice("<p>AB</p>")),
+        (
+            "[:main ... {?n [:p ?n]} ... (distinct [:q ?m])]",
+            format!("{}<q>B</q>", twice("<p>A</p>")),
+        ),
+        (
+            "[:main ... {?n [:p ?n]} (count ?m)]",
+            format!("{}1", twice("<p>A</p>")),
+        ),
+    ] {
+        draws_in_every_order(&thing, view, &things, &[&drawn]).await?;
+        draws_in_every_order(&layer, view, &layers, &[&drawn]).await?;
+    }
+    // One that names another thing is a member as any is: two rows where they
+    // show it, and one where they show the same.
+    let others = [
+        r#"(assert (page:1 :s/lay* {:id e:1 :n "A" :m "B"}))"#,
+        r#"(assert (page:1 :s/lay* {:id e:2 :n "A" :m "B"}))"#,
+    ];
+    let other = [title, "(?p :s/lay* {:id ?a :n ?n :m ?m})"];
+    for (view, drawn) in [
+        ("[:main ... {?n [:p ?n]}]", "<p>A</p>"),
+        (
+            "[:main ... {?n [:p {:title ?a} ?n]}]",
+            r#"<p title="e:1">A</p><p title="e:2">A</p>"#,
+        ),
+    ] {
+        draws_in_every_order(&other, view, &others, &[drawn]).await?;
+    }
+    Ok(())
 }
 
 /// A row is told apart by what it shows, and not by what a row inside it shows

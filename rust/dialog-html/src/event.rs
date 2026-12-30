@@ -13,6 +13,8 @@ use std::collections::BTreeMap;
 use std::str::FromStr;
 
 use dialog_corpus::{Entity, Value};
+use dialog_notation::view::mount::Holes;
+use dialog_notation::view::{Event, Input};
 use dialog_notation::{Parameters, Syntax};
 
 /// A property of an element an event reads: its `value` or whether it
@@ -91,10 +93,51 @@ pub struct Binding {
     /// posts nothing, `{:prevent-default true}` on `dragover`, is not
     /// sent: the page only does what the flags below say.
     pub posts: bool,
+    /// What the event posts, as a digest: the command, and each of its
+    /// fields with the row's value, the written one or the read it takes.
+    /// The same from every host of the view, for a page that outlives its
+    /// host to know whether what someone typed still goes where it did. It
+    /// holds no value, though a short one could be guessed from it. None
+    /// where the event posts nothing.
+    #[cfg_attr(
+        feature = "wire",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub command: Option<String>,
     /// Whether the page stops the event's default action.
     pub prevent_default: bool,
     /// Whether the page stops the event going further.
     pub stop_propagation: bool,
+}
+
+/// `parts` as 32 characters: no two lists of parts share them.
+pub(crate) fn digest<'a>(parts: impl IntoIterator<Item = &'a [u8]>) -> String {
+    let mut hasher = blake3::Hasher::new();
+    for part in parts {
+        hasher.update(&(part.len() as u64).to_le_bytes());
+        hasher.update(part);
+    }
+    hasher.finalize().to_hex()[..32].to_string()
+}
+
+/// What `event` posts from a row holding `holes`, as [`Binding::command`]
+/// says it.
+pub(crate) fn posts(event: &Event, holes: &Holes) -> Option<String> {
+    let name = event.command.as_ref()?;
+    let mut parts = vec![name.clone().into_bytes()];
+    for (label, input) in &event.fields {
+        let (kind, held) = match input {
+            Input::Variable(field) => match holes.get(field).cloned().flatten() {
+                Some(value) => ("value", value.identity_key().to_vec()),
+                None => ("none", Vec::new()),
+            },
+            Input::Value(Syntax::Constant(value)) => ("value", value.identity_key().to_vec()),
+            Input::Value(other) => ("written", other.to_string().into_bytes()),
+            Input::Path(steps) => ("read", steps.join(".").into_bytes()),
+        };
+        parts.extend([label.clone().into_bytes(), kind.into(), held]);
+    }
+    Some(digest(parts.iter().map(Vec::as_slice)))
 }
 
 /// One thing a page read off an event.
@@ -122,6 +165,15 @@ pub struct Fired {
     pub binding: u32,
     /// What was read, one for each of the binding's reads.
     pub data: Vec<Datum>,
+    /// What the binding said it posts, [`Binding::command`]: what a host
+    /// that starts over knows the event by, since the binding's id was of
+    /// the stream before ([`HtmlMount::posting`](crate::HtmlMount::posting)).
+    /// None from a page before it said this.
+    #[cfg_attr(
+        feature = "wire",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub command: Option<String>,
 }
 
 /// A field of a command built from a binding.

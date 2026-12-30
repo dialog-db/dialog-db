@@ -44,7 +44,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::claim::{Claim, Field, Relations, Type};
 use super::core::{Core, Kind};
 use super::view::Bound;
-use super::{fact_parts, formula_parts, is_data, listing, member, option, wrapped, written_type};
+use super::{fact_parts, formula_parts, is_data, member, option, wrapped, written_type};
 use crate::Error;
 use crate::pattern::collected::CollectedError;
 use crate::pattern::rest_of;
@@ -817,7 +817,7 @@ fn unmarked_members(premise: &Syntax, written: &Syntax, kind: &Type) -> Vec<Erro
 /// The name of the variable that `value` is, typed or not. One the notation
 /// made is no word of the author's.
 fn plain(value: &Syntax) -> Option<&str> {
-    let term = match (listing(value), written_type(value)) {
+    let term = match (super::stating(value), written_type(value)) {
         (Some((_, term)), _) | (None, Some((_, term))) => term,
         (None, None) => value,
     };

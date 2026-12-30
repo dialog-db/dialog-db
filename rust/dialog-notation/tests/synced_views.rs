@@ -4,7 +4,10 @@
 //! page's policy takes its markup. Every other view a branch holds is
 //! answered whole, and a warning says why it is not drawn.
 
+use std::future::poll_fn;
+use std::pin::pin;
 use std::sync::Arc;
+use std::task::Poll;
 
 use anyhow::{Context, Result, bail};
 use dialog_common::{Held, Holds as _};
@@ -16,7 +19,7 @@ use dialog_effects::credential::prelude::*;
 use dialog_effects::storage::{Directory, Location};
 use dialog_html::{HtmlMount, StringHost};
 use dialog_notation::apply::Writer;
-use dialog_notation::live::Live;
+use dialog_notation::live::{Live, Reader};
 use dialog_notation::view::Namespace;
 use dialog_notation::view::followed::{Followed, Shown};
 use dialog_notation::view::mount::{Mount, MountError};
@@ -783,6 +786,126 @@ async fn it_answers_a_row_that_is_a_form_alike_in_every_program() -> Result<()> 
         assert_eq!(own.len(), 1, "{value}: {own:?}");
         assert_eq!(own, reader.whole(asked).await?, "{value}");
     }
+    Ok(())
+}
+
+/// What a rule keeps as a shape is held to the type it is read by, that of
+/// the concept it is read through or one written on the read: by the
+/// program that wrote the rule, which has the shape, as by one that reads
+/// the rule from the branch, in a select and where another rule or view
+/// reads it.
+#[dialog_common::test]
+async fn it_holds_a_shape_to_the_type_it_is_read_by_in_every_program() -> Result<()> {
+    let (env, peer) = test_session_with_peer().await;
+    let repo = test_repo(&env, &peer).await;
+    let mut wrong = Vec::new();
+    let mut at = 0;
+    for (noted, kind, holds) in [false, true].into_iter().flat_map(|noted| {
+        [
+            ("any", Some(true)),
+            ("{:r any}", Some(true)),
+            ("{:r any :more (option text)}", Some(true)),
+            ("{:name text}", Some(true)),
+            ("{:name text :of entity :at natural :r any}", Some(true)),
+            ("{:name any :r (option any)}", Some(true)),
+            ("{:title text}", Some(false)),
+            ("{:r text}", Some(false)),
+            ("{:r any :title text}", Some(false)),
+            ("{:name natural}", Some(false)),
+            ("{:name (option keyword)}", Some(false)),
+            ("{:at text}", Some(false)),
+            // Whether a natural is read as one is the engine's to say.
+            ("{:many natural :note (option text)}", Some(true)),
+            ("{:many text}", Some(false)),
+            ("{:note text}", Some(noted)),
+            ("{:note (option natural)}", Some(!noted)),
+            ("{:many integer}", None),
+            ("{:at integer}", None),
+            ("{:at float}", None),
+        ]
+        .map(|(kind, holds)| (noted, kind, holds))
+    }) {
+        let concepts = format!(
+            "(concept :list/note :the app.list/note :as text)
+             (concept :list/shape :the app.list/shape
+               :as {{:name text :of entity :at natural :r any :many natural :note (option text)}})
+             (concept :list/free :the app.list/shape :as any)
+             (concept :list/again :the app.list/again :as any)
+             (concept :list/read :the app.list/shape :as {kind})"
+        );
+        let typed = format!("(?l :list/free ({kind} ?v))");
+        for read in ["(?l :list/read ?v)", "(?l :list/read* ?v)", &typed] {
+            for (rule, asked) in [
+                (None, format!("(select {read})")),
+                (None, format!("(select {})", read.replace("?l", "l:1"))),
+                (
+                    Some(format!(
+                        "(rule (deduce (?l :list/again {{:got ?v}})) {read})"
+                    )),
+                    "(select (?l :list/again ?v))".to_string(),
+                ),
+                (
+                    Some(format!(
+                        "(view/html (?l :list/view [:p ?n]) (?l :list/name ?n) {read})"
+                    )),
+                    "(select (?l :list/view ?v))".to_string(),
+                ),
+            ] {
+                // A rule of one value takes none of a read of many.
+                if rule.is_some() && read.contains("read*") {
+                    continue;
+                }
+                let mut answers = Vec::new();
+                for own in [true, false] {
+                    at += 1;
+                    let branch = (repo.branch(format!("read{at}")).open())
+                        .perform(&env)
+                        .await?;
+                    let mut author = Program::open(&branch, &env).await?;
+                    author.write(&concepts).await?;
+                    author.write(FACTS).await?;
+                    if noted {
+                        author.write("(assert (l:1 :list/note \"n\"))").await?;
+                    }
+                    author
+                        .write(
+                            "(rule (deduce (?l :list/shape
+                                 {:name ?n :of ?l :at 1 :r [... (distinct ?t)]
+                                  :many (count ?t) :note (option ?note)}))
+                               (?l :list/name ?n) (?l :list/note (option ?note)) (?i :item/list ?l) (?i :item/title ?t))",
+                        )
+                        .await?;
+                    let mut other = Program::open(&branch, &env).await?;
+                    other.write(&concepts).await?;
+                    let asks = match own {
+                        true => &mut author,
+                        false => &mut other,
+                    };
+                    let answered = async {
+                        if let Some(rule) = &rule {
+                            asks.write(rule).await?;
+                        }
+                        asks.whole(&asked).await
+                    };
+                    answers.push(answered.await.map_err(|error| format!("{error:#}")));
+                }
+                let found = answers[0].as_ref().map(Vec::len);
+                let expected = holds.is_none_or(|holds| found == Ok(usize::from(holds)));
+                if answers[0] != answers[1] || !expected {
+                    wrong.push(format!(
+                        "noted {noted}, {kind}: {rule:?} {asked}: its own {:?}, another {:?}",
+                        answers[0], answers[1]
+                    ));
+                }
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} wrong:\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
     Ok(())
 }
 
@@ -2441,7 +2564,7 @@ impl Page {
         })
     }
 
-    async fn poll<E: Writer>(&mut self, env: &E) -> Result<Did> {
+    async fn poll<E: Reader>(&mut self, env: &E) -> Result<Did> {
         Ok(match self.followed.poll(env).await? {
             Shown::Unchanged => Did::Nothing,
             Shown::Rows(rows) => {
@@ -2955,6 +3078,75 @@ async fn it_tells_later_what_one_list_said_while_another_failed() -> Result<()> 
         "{refused:?}"
     );
     late.apply(watched.snapshot()?)?;
+    Ok(())
+}
+
+/// A host drops a poll at each place it can wait, while another view of the
+/// list and another name are on their way. The next poll shows both.
+#[dialog_common::test]
+async fn it_shows_after_a_dropped_poll_what_that_poll_had_read() -> Result<()> {
+    let origin = Origin::new().await?;
+    let mut author = Program::open(&origin.branch, &origin.writer).await?;
+    author.write(FACTS).await?;
+    author.write(VIEWS).await?;
+    // Enough beside the page that its rows are in blocks of their own.
+    let others: String = (0..1_500)
+        .map(|at| format!("(assert (o:{at} :item/list l:2 :item/title \"Other {at}\"))"))
+        .collect();
+    author.write(&others).await?;
+    let (env, branch) = origin.replica().await?;
+    let mut page = Page::open(&Program::open(&branch, &env).await?, SHOWN).await?;
+    page.poll(&env).await?;
+    for waits in 0.. {
+        // The rows take more reads than the view does.
+        let view = format!(
+            "(view/html (?l :list/view [:div [:h2 \"{waits} \" ?n] [:ul ... (distinct [:li ?t])]])
+               (?l :list/name ?n) (?i :item/list ?l) (?i :item/title ?t))"
+        );
+        let facts = format!(
+            "(assert (l:1 :list/name \"Name {waits}\"))
+             (assert (new:{waits} :item/list l:1 :item/title \"Item {waits}\"))"
+        );
+        author.write(&view).await?;
+        author.write(&facts).await?;
+        sync(&origin, &branch, &env).await?;
+
+        let late = Counting::new(env.clone()).late();
+        let ended = {
+            let mut poll = pin!(page.poll(&late));
+            let mut waited = 0;
+            poll_fn(|context| match poll.as_mut().poll(context) {
+                Poll::Ready(did) => Poll::Ready(Some(did)),
+                Poll::Pending if waited == waits => Poll::Ready(None),
+                Poll::Pending => {
+                    waited += 1;
+                    Poll::Pending
+                }
+            })
+            .await
+        };
+        let ended = ended.transpose()?.is_some();
+        if !ended {
+            page.poll(&env).await?;
+        }
+        let html = page.html();
+        assert_eq!(
+            html,
+            afresh(&branch, &env).await?.0,
+            "dropped after {waits} waits"
+        );
+        for shown in [
+            format!("<h2>{waits} Name {waits}</h2>"),
+            format!("Item {waits}<"),
+        ] {
+            assert!(html.contains(&shown), "{shown}: {html}");
+        }
+        assert_eq!(page.poll(&env).await?, Did::Nothing);
+        if ended {
+            assert!(waits > 3, "{waits} waits");
+            break;
+        }
+    }
     Ok(())
 }
 
