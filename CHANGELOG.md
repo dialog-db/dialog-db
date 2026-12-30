@@ -2213,6 +2213,29 @@ how a claim comes to hold.
   syncs the rules such a document stored. A macro whose template writes
   `assert` with premises is refused there where it is used.
 
+### A stored rule that concludes one entry of a collection concludes that entry alone
+
+[#2567](https://github.com/dialog-db/dialog-db/pull/2567), for [#2562](https://github.com/dialog-db/dialog-db/issues/2562).
+
+0.5 stored a head that names its entry, `(?p :k/s {"a" "shut"})`, as one of a
+variable key beside a premise that says the key is `"a"`. The analysis took such
+a rule for one that may conclude any entry, also the one it reads. That closed a
+loop that isn't there, and the newest rule of it could be set aside.
+
+What this changes for you:
+
+- A rule that 0.5 stored answers what the same rule answers when it is written
+  today. It is no longer set aside for a loop of other entries.
+- So does a rule written with a variable key and `(= ?key "a")` beside it.
+
+Why: a stored rule that answered on 0.5 stopped answering on this release.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten, and no rule's identity changes
+  ([#2567](https://github.com/dialog-db/dialog-db/pull/2567)). A rule that was
+  set aside for this answers once the replica runs this release.
+
 ### Breaking: a number in the notation is the number written, with every digit
 
 [#2344](https://github.com/dialog-db/dialog-db/pull/2344), for
