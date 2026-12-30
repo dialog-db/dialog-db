@@ -2536,6 +2536,201 @@ async fn it_keeps_and_marks_text_that_may_not_have_been_saved() -> Result<(), Js
     Ok(())
 }
 
+/// Text whose event is refused stays in its field and is marked, though someone
+/// else's change of it comes before the refusal. A second edit takes its place,
+/// and once it is saved the mark is gone. A tick that is refused is put back.
+#[wasm_bindgen_test]
+async fn it_keeps_and_marks_text_that_was_refused() -> Result<(), JsValue> {
+    for focus in [true, false] {
+        let page = Answered::new()?;
+        page.apply(two_controls())?;
+        let title: HtmlInputElement = page.at("input:not([type])")?.dyn_into()?;
+        let ticked: HtmlInputElement = page.at("[type=checkbox]")?.dyn_into()?;
+        let set =
+            |value: &str| serde_json::json!([{ "Set": { "id": 0, "node": title_of(value) } }]);
+        if focus {
+            title.focus()?;
+        }
+        title.set_value("mine");
+        title.dispatch_event(&plain("change"))?;
+        page.apply(set("theirs"))?;
+        assert_eq!(title.value(), "mine", "not judged yet");
+        page.settle(false).await?;
+        assert_eq!(title.value(), "mine");
+        assert!(title.has_attribute("data-unsaved"));
+        page.apply(set("theirs too"))?;
+        assert_eq!(title.value(), "mine", "whatever the data says by now");
+
+        title.set_value("mine again");
+        title.dispatch_event(&plain("change"))?;
+        assert!(!title.has_attribute("data-unsaved"), "on its way");
+        page.apply(set("Mine again"))?;
+        page.settle(true).await?;
+        assert_eq!(title.value(), "Mine again", "as the data has it");
+        assert!(!title.has_attribute("data-unsaved"));
+        page.apply(set("later"))?;
+        assert_eq!(title.value(), if focus { "Mine again" } else { "later" });
+
+        ticked.set_checked(true);
+        ticked.dispatch_event(&plain("change"))?;
+        page.settle(false).await?;
+        assert!(!ticked.checked() && !ticked.has_attribute("data-unsaved"));
+    }
+    Ok(())
+}
+
+/// A form that is refused keeps the text of each field it sent, whatever is
+/// drawn meanwhile, and what was chosen in it. Sent again, nothing is marked.
+#[wasm_bindgen_test]
+async fn it_keeps_the_text_of_a_form_that_was_refused() -> Result<(), JsValue> {
+    let page = Answered::new()?;
+    let mut form = bound("form", serde_json::json!([]), 0, "Value");
+    form["Element"]["events"][0]["kind"] = "submit".into();
+    form["Element"]["events"][0]["reads"] =
+        serde_json::json!([{ "Control": "title" }, { "Control": "urgent" }]);
+    let field = |value: &str| {
+        element(
+            "input",
+            serde_json::json!([["name", "title"], ["value", value]]),
+        )
+    };
+    let tick = element(
+        "input",
+        serde_json::json!([["name", "urgent"], ["type", "checkbox"]]),
+    );
+    page.apply(serde_json::json!([
+        { "Begin": { "version": 5 } },
+        { "Create": { "id": 0, "node": form } },
+        { "Create": { "id": 1, "node": field("old") } },
+        { "Create": { "id": 2, "node": tick } },
+        { "Place": { "id": 1, "parent": 0, "before": null } },
+        { "Place": { "id": 2, "parent": 0, "before": null } },
+        { "Place": { "id": 0, "parent": null, "before": null } },
+    ]))?;
+    let (form, title) = (page.at("form")?, page.at("[name=title]")?);
+    let title: HtmlInputElement = title.dyn_into()?;
+    let urgent: HtmlInputElement = page.at("[name=urgent]")?.dyn_into()?;
+    let theirs = serde_json::json!([{ "Set": { "id": 1, "node": field("theirs") } }]);
+    title.set_value("mine");
+    urgent.set_checked(true);
+    let submit = plain("submit");
+    form.dispatch_event(&submit)?;
+    assert_eq!(
+        *page.event.borrow(),
+        JsValue::from(submit),
+        "the event itself"
+    );
+    page.apply(theirs)?;
+    assert_eq!(title.value(), "mine", "not judged yet");
+    page.settle(false).await?;
+    assert_eq!(title.value(), "mine");
+    assert!(title.has_attribute("data-unsaved") && urgent.checked());
+
+    form.dispatch_event(&plain("submit"))?;
+    assert!(!title.has_attribute("data-unsaved"));
+    page.settle(true).await?;
+    assert!(!title.has_attribute("data-unsaved") && urgent.checked());
+    Ok(())
+}
+
+/// Text that no event sent is not judged by one: someone types on in a field
+/// while the key event of what is around it waits, and a drawing in between.
+#[wasm_bindgen_test]
+async fn it_leaves_text_that_an_event_does_not_send() -> Result<(), JsValue> {
+    for done in [true, false] {
+        let page = Answered::new()?;
+        let mut around = bound("div", serde_json::json!([]), 0, "Value");
+        around["Element"]["events"][0]["kind"] = "keydown".into();
+        around["Element"]["events"][0]["reads"] = serde_json::json!(["Time"]);
+        let field = |title: &str| {
+            let given = serde_json::json!([["title", title], ["value", "old"]]);
+            element("input", given)
+        };
+        page.apply(serde_json::json!([
+            { "Begin": { "version": 5 } },
+            { "Create": { "id": 0, "node": around } },
+            { "Create": { "id": 1, "node": field("one") } },
+            { "Place": { "id": 1, "parent": 0, "before": null } },
+            { "Place": { "id": 0, "parent": null, "before": null } },
+        ]))?;
+        let input: HtmlInputElement = page.at("input")?.dyn_into()?;
+        input.focus()?;
+        input.set_value("half a sent");
+        input.dispatch_event(&plain("keydown"))?;
+        page.apply(serde_json::json!([{ "Set": { "id": 1, "node": field("two") } }]))?;
+        page.settle(done).await?;
+        assert_eq!(input.value(), "half a sent", "done: {done}");
+        assert_eq!(input.title(), "two");
+    }
+    Ok(())
+}
+
+/// A form, one row, whose one field is read.
+fn form_of(field: &serde_json::Value) -> serde_json::Value {
+    let mut form = bound("form", serde_json::json!([]), 0, "Value");
+    form["Element"]["events"][0]["kind"] = "submit".into();
+    form["Element"]["events"][0]["reads"] = serde_json::json!([{ "Control": "title" }]);
+    serde_json::json!([
+        { "Begin": { "version": 5 } },
+        { "Create": { "id": 0, "node": form, "row": "a" } },
+        { "Create": { "id": 1, "node": field } },
+        { "Place": { "id": 1, "parent": 0, "before": null } },
+        { "Place": { "id": 0, "parent": null, "before": null } },
+    ])
+}
+
+fn title_field(value: &str) -> serde_json::Value {
+    let given = serde_json::json!([["name", "title"], ["value", value]]);
+    element("input", given)
+}
+
+/// A field of a refused form that nobody typed in follows the data, so that
+/// the form sent again writes nothing old over someone else's change. One that
+/// was typed back to what the data says is no longer marked, either.
+#[wasm_bindgen_test]
+async fn it_keeps_no_text_that_nobody_typed() -> Result<(), JsValue> {
+    let page = Answered::new()?;
+    page.apply(form_of(&title_field("old")))?;
+    let set = |value: &str| serde_json::json!([{ "Set": { "id": 1, "node": title_field(value) } }]);
+    let (form, title) = (page.at("form")?, page.at("input")?);
+    let title: HtmlInputElement = title.dyn_into()?;
+    form.dispatch_event(&plain("submit"))?;
+    page.apply(set("theirs"))?;
+    page.settle(false).await?;
+    assert_eq!(title.value(), "theirs");
+    assert!(!title.has_attribute("data-unsaved"));
+
+    title.set_value("mine");
+    form.dispatch_event(&plain("submit"))?;
+    page.settle(false).await?;
+    assert!(title.has_attribute("data-unsaved"));
+    title.set_value("theirs");
+    form.dispatch_event(&plain("submit"))?;
+    page.settle(true).await?;
+    assert!(!title.has_attribute("data-unsaved"));
+    page.apply(set("later"))?;
+    assert_eq!(title.value(), "later");
+    Ok(())
+}
+
+/// A form is sent, the host starts over with what it stored in its answer:
+/// the field shows that, not what was typed.
+#[wasm_bindgen_test]
+async fn it_shows_what_was_stored_of_a_form_over_a_restart() -> Result<(), JsValue> {
+    let page = Answered::new()?;
+    page.apply(form_of(&title_field("")))?;
+    let title: HtmlInputElement = page.at("input")?.dyn_into()?;
+    title.focus()?;
+    title.set_value("milk");
+    page.at("form")?.dispatch_event(&plain("submit"))?;
+    page.apply(form_of(&title_field("Milk")))?;
+    page.settle(true).await?;
+    let title: HtmlInputElement = page.at("input")?.dyn_into()?;
+    assert_eq!(title.value(), "Milk");
+    assert!(!title.has_attribute("data-unsaved"));
+    Ok(())
+}
+
 /// Someone fills in a form after a pause: a title is typed, and the next one
 /// begun while the first is on its way. The host was stopped, so the answer is a
 /// whole new stream with the first title in it. The second keeps its text,
@@ -2784,7 +2979,7 @@ async fn it_sends_what_waited_to_the_next_stream_by_what_it_posts() -> Result<()
 
 /// Someone types on while an event waits behind the one before it. The
 /// answer to the first is not the answer to the second: it leaves what was
-/// typed, and the second's puts back what the data says.
+/// typed, and so does the second's, which marks it as refused.
 #[wasm_bindgen_test]
 async fn it_takes_an_answer_for_the_first_of_two_waiting_events() -> Result<(), JsValue> {
     let (_, root) = mount_root()?;
@@ -2835,11 +3030,9 @@ async fn it_takes_an_answer_for_the_first_of_two_waiting_events() -> Result<(), 
     }
     wasm_bindgen_futures::JsFuture::from(page.settled()).await?;
     assert_eq!(*held.borrow(), ["ab", "ab", "ab"], "what was typed stays");
-    assert_eq!(
-        input.value(),
-        "a",
-        "the second was refused: as the data says"
-    );
+    wasm_bindgen_futures::JsFuture::from(pause(0)).await?;
+    assert_eq!(input.value(), "ab", "the second was refused");
+    assert!(input.has_attribute("data-unsaved"));
     root.remove();
     Ok(())
 }
@@ -3047,6 +3240,53 @@ impl Applied {
     /// What the applier sent, taken.
     fn take_fired(&self) -> Vec<serde_json::Value> {
         std::mem::take(&mut *self.fired.borrow_mut())
+    }
+}
+
+type Fire = wasm_bindgen::closure::Closure<dyn FnMut(JsValue, bool, JsValue) -> js_sys::Promise>;
+
+/// An applier whose events a test answers.
+struct Answered {
+    page: Applied,
+    settle: std::rc::Rc<std::cell::RefCell<Option<js_sys::Function>>>,
+    /// The event the last was read off.
+    event: std::rc::Rc<std::cell::RefCell<JsValue>>,
+    _fire: Fire,
+}
+
+impl std::ops::Deref for Answered {
+    type Target = Applied;
+
+    fn deref(&self) -> &Applied {
+        &self.page
+    }
+}
+
+impl Answered {
+    fn new() -> Result<Self, JsValue> {
+        let mut page = Applied::new()?;
+        let settle = std::rc::Rc::<std::cell::RefCell<_>>::default();
+        let event = std::rc::Rc::new(std::cell::RefCell::new(JsValue::NULL));
+        let (keep, seen) = (settle.clone(), event.clone());
+        let fire = Fire::new(move |_, _, event| {
+            *seen.borrow_mut() = event;
+            js_sys::Promise::new(&mut |done, _| *keep.borrow_mut() = Some(done))
+        });
+        page.applier = mount_applier(&page.root, fire.as_ref().unchecked_ref());
+        Ok(Answered {
+            page,
+            settle,
+            event,
+            _fire: fire,
+        })
+    }
+
+    /// The last event's answer was applied: it was `done`, or refused.
+    async fn settle(&self, done: bool) -> Result<(), JsValue> {
+        let settle = self.settle.borrow_mut().take().ok_or("no event")?;
+        settle.call1(&JsValue::NULL, &done.into())?;
+        wasm_bindgen_futures::JsFuture::from(pause(0)).await?;
+        Ok(())
     }
 }
 
