@@ -86,10 +86,13 @@ where
             }
             Plan::Scan(_, scan) => scan.resolved_selector(&row).ok(),
             Plan::Concept(_, query) => {
+                // Spelled as its evaluation spells it, which then finds the
+                // rules looked up here and looks up none itself.
+                let query = query.clone().canonical();
                 let key = query.terms.get(entry_key()).and_then(Term::as_constant);
                 let node = ProgramAnalysis::node(&query.predicate);
                 if followed.insert((node, key.cloned())) {
-                    bodies.extend(concluding(query, key, env).await?);
+                    bodies.extend(concluding(&query, key, env).await?);
                 }
                 query.lookup(&row)
             }
