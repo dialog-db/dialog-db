@@ -1,5 +1,7 @@
 //! What this replica retracts itself wakes no effect, also where the effect's
-//! layer did not read meanwhile and it runs over what came late (#1790).
+//! layer did not read meanwhile and it runs over what came late (#1790). That
+//! is of what the retraction makes derive: an effect that reads the facts it
+//! takes fires for them.
 
 use std::collections::HashSet;
 
@@ -218,8 +220,97 @@ async fn withdrew<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> Re
     Ok(())
 }
 
+/// An effect that fires for each `watch/at` of an entity no rule is stored
+/// under, until it has said so.
+fn on_rule_gone() -> Result<InductiveRule> {
+    let var = |name: &str| json!({ "?": { "name": name } });
+    let on: InductiveRule = serde_json::from_value(json!({
+        "assert!": { "with": { "seen": { "the": "log/seen", "cardinality": "many" } } },
+        "when": [{
+            "assert": { "with": { "value": { "the": "watch/at" } } },
+            "where": { "this": var("this"), "value": var("seen") }
+        }],
+        "unless": [
+            {
+                "assert": { "with": { "written": {
+                    "the": "log/seen", "cardinality": "many", "in": PRIMARY
+                } } },
+                "where": { "this": var("this"), "written": var("seen") }
+            },
+            {
+                "assert": { "with": { "body": {
+                    "the": source_attr().to_string(), "cardinality": "many"
+                } } },
+                "where": { "this": var("this") }
+            }
+        ]
+    }))?;
+    Ok(on.labeled(Label {
+        trigger: Some("watch/at".into()),
+    })?)
+}
+
+/// An effect in a layer that does not read for a while watches for a rule to
+/// go. The rule is retracted meanwhile, by this replica or by a peer. The
+/// effect fires for it either way, as on a replica that reads the layer all
+/// along: the facts a rule is stored as are facts, and what is passed over of
+/// this replica's own retraction is only what it makes derive.
+async fn gone<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> Result<()> {
+    let watched = copied("x/v", "x/n", Some("integer:"))?;
+    let rule = watched.this().to_string();
+    for by_peer in [false, true] {
+        let repo = test_repo(&operator, &peer).await;
+        let mut rows = Changes::new();
+        on_rule_gone()?.assert(&mut rows);
+        let stands = mint_apart(&repo, &operator, "rules", rows).await?;
+        let later = mint_apart(&repo, &operator, "rules", note("doc:20")?).await?;
+        for reads in [true, false] {
+            let case = format!("by a peer: {by_peer}, reads: {reads}");
+            let name = format!("reads-{reads}");
+            let branch = repo.branch(name.as_str()).open().perform(&operator).await?;
+            declare(&branch, &operator).await?;
+            let other = LayerDeclaration::new(OTHER.parse()?, LayerType::Branch);
+            alone!(branch, &operator, other);
+            arrive(&branch, &operator, change(&watched, true)).await?;
+            point_at(&branch, &operator, OTHER, &stands).await?;
+            stacked!(branch, &operator, write(PRIMARY, "watch/at", &rule, "w")?);
+            assert_eq!(said(&branch, &operator).await?, NONE, "{case}: it stands");
+
+            point_at(&branch, &operator, OTHER, &later).await?;
+            let failing = Failing::new(operator.clone());
+            if !reads {
+                let root = Blake3Hash::from(*later.tree.hash());
+                for block in reachable_blocks(&operator, branch.of(), [root]).await? {
+                    failing.fault(block, Fault::Away);
+                }
+            }
+            HeldCaches::of(&operator).clear();
+            let through = repo.branch(name.as_str()).open().perform(&failing).await?;
+            match by_peer {
+                true => {
+                    arrive(&through, &failing, change(&watched, false)).await?;
+                }
+                false => stacked!(through, &failing, change(&watched, false)),
+            }
+            stacked!(through, &failing, note("doc:13")?);
+            assert_eq!(failing.failed() > 0, !reads, "{case}: what was away");
+            failing.heal();
+            HeldCaches::of(&operator).clear();
+            for at in ["doc:10", "doc:11"] {
+                stacked!(branch, &operator, note(at)?);
+            }
+            let fired = [row(&rule, "w")];
+            assert_eq!(said(&branch, &operator).await?, fired, "{case}");
+        }
+    }
+    Ok(())
+}
+
 on_both_providers! {
     withdrew:
         it_fires_nothing_late_for_a_rule_this_replica_retracted_on_a_volatile_replica,
         it_fires_nothing_late_for_a_rule_this_replica_retracted_on_a_filesystem_replica;
+    gone:
+        it_fires_late_for_the_facts_of_a_rule_this_replica_retracted_on_a_volatile_replica,
+        it_fires_late_for_the_facts_of_a_rule_this_replica_retracted_on_a_filesystem_replica;
 }

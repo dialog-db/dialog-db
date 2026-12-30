@@ -228,6 +228,9 @@ pub(super) struct Turn {
     /// Where they last ran.
     pub(super) stand: Stand,
     pub(super) rows: Vec<(Entity, Vec<Instruction>)>,
+    /// What left with the rules this replica retracted meanwhile
+    /// ([`take_own`]), which are to be read as its own writes are.
+    pub(super) own_rows: Vec<(Entity, Vec<Instruction>)>,
     pub(super) dated: Vec<Install>,
     /// Where the turn is of rules an upgrade moved: those, and the entities
     /// they left.
@@ -1088,6 +1091,7 @@ async fn turn<Env: RuleEnv>(
     rows.extend(entered.rows);
     // What this commit retracts wakes nothing, and firing over it would ask
     // for what only it needed.
+    let mut own_rows = Vec::new();
     for (layer, rows) in &mut rows {
         let named = (*layer != memory_layer()).then_some(&*layer);
         rows.retain(|row| {
@@ -1095,7 +1099,7 @@ async fn turn<Env: RuleEnv>(
             let last = changes.cell(named, &fact.the, &fact.of).last();
             !matches!(last, Some(Change::Retract(is)) if *is == fact.is)
         });
-        take_own(rows, layer, reads.withdrew);
+        own_rows.push((layer.clone(), take_own(rows, layer, reads.withdrew)));
     }
     let mut beside: Vec<(Entity, Vec<Source>)> = Vec::new();
     for (layer, source) in entered.beside {
@@ -1113,6 +1117,7 @@ async fn turn<Env: RuleEnv>(
             own,
             stand: stand.clone(),
             rows,
+            own_rows,
             dated,
             moved: BTreeSet::new(),
             upgraded: false,
@@ -1122,29 +1127,36 @@ async fn turn<Env: RuleEnv>(
     })
 }
 
-/// Take out of `rows`, what entered or left `layer` while a rule waited, that
-/// rules left it which this replica retracted (`withdrew`).
+/// Take out of `rows`, what entered or left `layer` while a rule waited, what
+/// left with the rules this replica retracted (`withdrew`).
 ///
-/// That woke nothing as it was done, so it wakes nothing late. One that came
-/// back and is there is installed, and one that came back and is gone was
-/// retracted by a peer.
-fn take_own(rows: &mut Vec<Instruction>, layer: &Entity, withdrew: &[Withdrew]) {
+/// What such a retraction made derive woke nothing as it was done, so it wakes
+/// nothing late. The facts it took did wake what reads them: they are returned.
+/// A rule that came back and is there is installed, and one that came back and
+/// is gone was retracted by a peer.
+fn take_own(
+    rows: &mut Vec<Instruction>,
+    layer: &Entity,
+    withdrew: &[Withdrew],
+) -> Vec<Instruction> {
     let own = withdrew.iter().filter(|it| it.layer == *layer);
     let own: Vec<_> = own.collect();
     if own.is_empty() {
-        return;
+        return Vec::new();
     }
     let source = source_attr();
     let stored = rows.iter().filter_map(Instruction::asserted);
     let stored = stored.filter(|fact| fact.the == source);
     let stored: BTreeSet<Entity> = stored.map(|fact| fact.of.clone()).collect();
-    rows.retain(|row| {
+    let (taken, left) = take(rows).into_iter().partition(|row| {
         let Instruction::Retract(fact) = row else {
-            return true;
+            return false;
         };
         let taken = |it: &&Withdrew| it.rule == fact.of && (!it.back || stored.contains(&it.rule));
-        !(is_rule_storage(&fact.the.to_string()) && own.iter().any(taken))
+        is_rule_storage(&fact.the.to_string()) && own.iter().any(taken)
     });
+    *rows = left;
+    taken
 }
 
 /// Note in `withdrew` the rules `rows` installed in `layer`.
@@ -1456,6 +1468,7 @@ pub(super) async fn upgraded<Env: RuleEnv>(
         },
         stand,
         rows,
+        own_rows: Vec::new(),
         dated,
         moved: entities,
         upgraded: true,

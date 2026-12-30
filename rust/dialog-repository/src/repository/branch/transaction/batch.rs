@@ -2547,7 +2547,11 @@ where
                 }
             };
             let archive = ArchiveScope::new(view.subject());
-            Box::pin(withdrew(&mut owing, &writes, held, &archive, erased(env))).await;
+            beside(
+                Box::pin(withdrew(&mut owing, &writes, held, &archive, erased(env))),
+                &mut ahead,
+            )
+            .await;
         }
     }
     // The durable layers' pointers are the stack's to write, as machinery,

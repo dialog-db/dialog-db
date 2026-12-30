@@ -530,11 +530,18 @@ where
             own,
             stand,
             rows,
+            own_rows,
             dated,
             moved,
             upgraded: _,
         } = turn;
         let mut stimulus = stimulus.clone();
+        // Before what arrived, as this commit's own writes are: a rule that
+        // left here changes what derives for none.
+        for (layer, rows) in own_rows {
+            stimulus.land_in(layer, rows);
+        }
+        let arrived = stimulus.rows.len();
         for (layer, rows) in rows {
             stimulus.land_in(layer, rows);
         }

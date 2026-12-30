@@ -3217,7 +3217,8 @@ retracts while an effect waits, and the effect passes over them.
 What this changes for you:
 
 - An effect that waited still fires on what a peer retracted, and on the facts
-  this replica wrote or retracted meanwhile.
+  this replica wrote or retracted meanwhile, those a retracted rule was stored
+  as among them.
 - An effect that waited runs on what stands when it is back, and not on what
   came and went meanwhile. Where a value began to derive while the layer was
   away and stopped again before it read, a replica that read all along has fired
