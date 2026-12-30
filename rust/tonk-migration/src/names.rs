@@ -25,11 +25,81 @@ pub(crate) struct Claim {
     /// Whether an entity holds one value for each key.
     pub keyed: bool,
     pub description: Option<String>,
-    /// The values in the order of their rank, where the first is read.
+    /// The values in the order of their rank, where the first is read: of a
+    /// relation some rule concludes and some field reads so.
     pub among: Vec<String>,
+    /// What picks from it where there may be none: `(option …)` holds no
+    /// pick, so the greatest or the least is concluded beside it.
+    pub picked: BTreeSet<Pick>,
+}
+
+/// Which of the values an entity has a field reads. What a save does is
+/// another question: in 0.5 it replaced the one value that was read, whatever
+/// the pick, so a plain write is what each of these has.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Pick {
+    /// The one written last.
+    #[default]
+    Last,
+    /// Each of them.
+    All,
+    /// The greatest, by the values themselves, whatever the attribute lists.
+    Max,
+    /// The least.
+    Min,
+    /// The one the attribute lists first.
+    Top,
+}
+
+impl Pick {
+    fn of(stored: &str) -> Self {
+        match stored {
+            "all:" => Self::All,
+            "max:" => Self::Max,
+            "min:" => Self::Min,
+            "top:" => Self::Top,
+            _ => Self::Last,
+        }
+    }
+
+    /// What a fold is called.
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::Min => "min",
+            _ => "max",
+        }
+    }
+
+    /// That of an attribute as a rule holds it.
+    pub fn read(attribute: &Value) -> Self {
+        match attribute["cardinality"] == "many" {
+            true => Self::All,
+            false => Self::of(attribute["pick"].as_str().unwrap_or_default()),
+        }
+    }
 }
 
 impl Claim {
+    /// `(?this :todo/title ?title)`: the values of `this` that a field with
+    /// this `pick` reads, in `layer`, ` :in _` where it is any.
+    pub fn read(&self, this: &str, pick: Pick, value: &str, layer: &str) -> String {
+        let short = &self.short;
+        let ranked = pick == Pick::Top && !self.among.is_empty();
+        match pick {
+            // Whether there is one at all.
+            Pick::Max | Pick::Min | Pick::Top if value == "_" && !self.keyed => {
+                format!("({this} :{short} _{layer})")
+            }
+            _ if ranked => format!("({this} :{short}-first {value})"),
+            Pick::Max | Pick::Min if value.starts_with("(option ") => {
+                format!("({this} :{short}-{} {value})", pick.word())
+            }
+            Pick::Max | Pick::Min => format!("({this} :{short}* ({} {value}){layer})", pick.word()),
+            Pick::Last | Pick::Top if !self.keyed => format!("({this} :{short} {value}{layer})"),
+            _ => format!("({this} :{short}* {value}{layer})"),
+        }
+    }
+
     /// What it is declared as: for a collection its domain alone.
     fn full(&self) -> &str {
         match self.keyed {
@@ -45,8 +115,14 @@ pub(crate) struct Field {
     pub relation: String,
     pub kind: String,
     pub optional: bool,
+    pub pick: Pick,
+}
+
+impl Field {
     /// Whether it reads every value, `pick: :all`.
-    pub many: bool,
+    pub fn many(&self) -> bool {
+        self.pick == Pick::All
+    }
 }
 
 /// What a concept or a command is called, and what it holds.
@@ -149,6 +225,14 @@ impl Names {
             .flatten()
             .flat_map(|concept| concept.fields.values().map(|field| field.relation.clone()))
             .collect();
+        // Several rules may conclude a value each, and the list says which of
+        // them holds. What nobody concludes was saved, one in place of the
+        // other, and is the value it was saved as last.
+        let concluded: BTreeSet<String> = space
+            .rules
+            .values()
+            .flat_map(|rule| concluded(&body(&rule.source)))
+            .collect();
         for attribute in space.attributes.values() {
             let (relation, key) = split(&attribute.id);
             if sent.contains(&relation) && !kept.contains(&relation) {
@@ -160,7 +244,10 @@ impl Names {
                 key,
                 &attribute.kind,
                 attribute.description.as_deref(),
-                &attribute.among,
+                match Pick::of(&attribute.pick) == Pick::Top && concluded.contains(&relation) {
+                    true => &attribute.among,
+                    false => &[],
+                },
             );
         }
         // A rule may name an attribute that no concept has.
@@ -181,6 +268,22 @@ impl Names {
                 }
                 let kind = attribute["as"].as_str().unwrap_or_default();
                 names.claim(&library, &relation, key, kind, None, &[]);
+            }
+        }
+        let of_concepts = names.records().flat_map(|record| record.fields.values());
+        let of_concepts = of_concepts
+            .filter(|field| field.optional)
+            .map(|field| (field.relation.clone(), field.pick));
+        let of_rules = space
+            .rules
+            .values()
+            .flat_map(|rule| maybe(&body(&rule.source)));
+        let maybe: Vec<(String, Pick)> = of_concepts.chain(of_rules).collect();
+        for (relation, pick) in maybe {
+            if matches!(pick, Pick::Max | Pick::Min)
+                && let Some(claim) = names.claims.get_mut(&relation)
+            {
+                claim.picked.insert(pick);
             }
         }
         for (address, view) in &space.views {
@@ -220,6 +323,7 @@ impl Names {
                         keyed: false,
                         description: None,
                         among: Vec::new(),
+                        picked: BTreeSet::new(),
                     },
                 );
             }
@@ -263,6 +367,7 @@ impl Names {
                 keyed: key.is_some(),
                 description: description.map(Into::into),
                 among: among.to_vec(),
+                picked: BTreeSet::new(),
             },
             None => Claim {
                 short: tail(&long, 1),
@@ -271,6 +376,7 @@ impl Names {
                 keyed: key.is_some(),
                 description: description.map(Into::into),
                 among: among.to_vec(),
+                picked: BTreeSet::new(),
             },
         };
         self.claims
@@ -279,6 +385,10 @@ impl Names {
                 // One relation declared twice with two types holds both.
                 if claim.kind != kind && !library.contains_key(relation) {
                     claim.kind = "any".into();
+                }
+                // One field may rank what another reads as it was written.
+                if claim.among.is_empty() {
+                    claim.among = among.to_vec();
                 }
             })
             .or_insert(made);
@@ -446,7 +556,7 @@ impl Record {
                 None => names
                     .claims
                     .get(&field.relation)
-                    .is_none_or(|claim| !claim.keyed && !field.many),
+                    .is_none_or(|claim| !claim.keyed && !field.many()),
             })
             .collect();
         match plain.values().any(|field| !field.optional) {
@@ -487,7 +597,7 @@ fn record(space: &Space, address: &str, concept: &Concept) -> Result<Record, Kep
                     None => value,
                 },
                 optional: concept.optional.contains(label),
-                many: held.pick == "all:",
+                pick: Pick::of(&held.pick),
             },
         );
     }
@@ -627,7 +737,7 @@ pub(crate) fn body(source: &Value) -> Value {
 
 /// Whether a stored attribute is of every value there is.
 pub(crate) fn many(attribute: &Value) -> bool {
-    attribute["pick"] == "all:" || attribute["cardinality"] == "many"
+    Pick::read(attribute) == Pick::All
 }
 
 /// Every attribute a stored rule names.
@@ -644,6 +754,40 @@ pub(crate) fn stored(rule: &Value) -> Vec<&Value> {
         .flat_map(|concept| [&concept["with"], &concept["maybe"]])
         .filter_map(Value::as_object)
         .flat_map(|fields| fields.values())
+        .collect()
+}
+
+/// What the premises of `rule` read of a relation that may have none.
+fn maybe(rule: &Value) -> Vec<(String, Pick)> {
+    let premises = ["when", "unless"]
+        .into_iter()
+        .filter_map(|under| rule[under].as_array())
+        .flatten();
+    let mut read = Vec::new();
+    for premise in premises {
+        for under in ["with", "maybe"] {
+            let fields = premise["assert"][under].as_object().into_iter().flatten();
+            for (_, attribute) in fields {
+                if (under == "maybe" || attribute["optional"] == true)
+                    && let Some(relation) = attribute["the"].as_str()
+                {
+                    read.push((relation.to_string(), Pick::read(attribute)));
+                }
+            }
+        }
+    }
+    read
+}
+
+/// The relations `rule` concludes, a collection by its domain.
+fn concluded(rule: &Value) -> Vec<String> {
+    let head = &rule["deduce"];
+    [&head["with"], &head["maybe"]]
+        .into_iter()
+        .filter_map(Value::as_object)
+        .flat_map(|fields| fields.values())
+        .filter_map(|attribute| attribute["the"].as_str())
+        .map(|relation| split(relation).0)
         .collect()
 }
 

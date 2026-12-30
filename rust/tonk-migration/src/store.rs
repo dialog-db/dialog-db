@@ -263,8 +263,9 @@ fn gathered(facts: impl Iterator<Item = Fact>) -> Space {
                     ("id", is) => attribute.id = plain(&is),
                     ("as", is) => attribute.kind = plain(&is),
                     ("pick", is) => attribute.pick = plain(&is),
-                    ("among", is) => match decoded(&is).map(serde_json::from_value) {
-                        Ok(Ok(among)) => attribute.among = among,
+                    // 0.5 wrote it as the text of a JSON array.
+                    ("among", is) => match listed(&is) {
+                        Some(among) => attribute.among = among,
                         _ => {
                             let found = "the values of `db.attribute/among`".into();
                             space.unreadable.insert(of, found);
@@ -421,6 +422,14 @@ fn is_later(body: &Value) -> bool {
         return false;
     };
     serde_ipld_dagcbor::from_slice::<Stamp>(bytes).is_ok_and(|stamp| stamp.format > LATEST)
+}
+
+/// The values an attribute lists.
+fn listed(value: &Value) -> Option<Vec<String>> {
+    match value {
+        Value::String(text) => serde_json::from_str(text).ok(),
+        value => serde_json::from_value(decoded(value).ok()?).ok(),
+    }
 }
 
 /// A record or bytes, which 0.5 writes as DAG-CBOR.

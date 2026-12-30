@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Map, Value};
 
-use crate::names::{Claim, Names, Record, body, many, stored};
+use crate::names::{Claim, Names, Pick, Record, body, many, stored};
 use crate::{Converted, Kept, Origin, Outcome, Rule, Space};
 
 /// A rule by its address, and what became of it.
@@ -148,8 +148,11 @@ fn declaration(record: &Record) -> String {
     )
 }
 
-/// The claim of `relation` where nothing has declared it yet. One with
-/// ranked values has another beside it, which holds the first of them.
+/// The claim of `relation` where nothing has declared it yet, and beside it
+/// what picks one of its values where the claim itself does not say which.
+///
+/// Those are relations of the field and not of its concept, `todo.state/first`
+/// beside `todo/state`, so that none is taken for a field of it.
 fn declare(names: &Names, relation: &str, declared: &mut BTreeSet<String>) -> String {
     let Some(claim) = names.claims.get(relation) else {
         return String::new();
@@ -160,12 +163,21 @@ fn declare(names: &Names, relation: &str, declared: &mut BTreeSet<String>) -> St
     let Claim { short, kind, .. } = claim;
     let mut text = described(claim.description.as_deref());
     text += &format!("(concept :{short} :the {relation} :as {kind})\n");
+    let beside = relation.replacen('/', ".", 1);
+    for pick in &claim.picked {
+        let word = pick.word();
+        text += &format!(
+            "(concept :{short}-{word} :the {beside}/{word} :as {kind})\n\
+             (rule (deduce (?this :{short}-{word} ?value))\n  \
+             (?this :{short}* ({word} ?value) :in _))\n"
+        );
+    }
     if claim.among.is_empty() {
         return text;
     }
     text += &format!(
-        "(concept :{short}-ranked :the {relation}-ranked :as {{:rank natural :value {kind}}})\n\
-         (concept :{short}-first :the {relation}-first :as {{:rank natural :value {kind}}})\n"
+        "(concept :{short}-ranked :the {beside}/ranked :as {{:rank natural :value {kind}}})\n\
+         (concept :{short}-first :the {beside}/first :as {kind})\n"
     );
     for (rank, value) in claim.among.iter().enumerate() {
         let value = match kind.as_str() {
@@ -177,9 +189,13 @@ fn declare(names: &Names, relation: &str, declared: &mut BTreeSet<String>) -> St
              (?this :{short}* {value} :in _))\n"
         );
     }
+    // One that is not listed is read where none of the listed is there.
     text + &format!(
-        "(rule (deduce (?this :{short}-first {{:rank (min ?rank) :value ?value}}))\n  \
-         (?this :{short}-ranked* {{:rank ?rank :value ?value}}))\n"
+        "(rule (deduce (?this :{short}-ranked* {{:rank {} :value ?value}}))\n  \
+         (?this :{short}* ?value :in _))\n\
+         (rule (deduce (?this :{short}-first (min ?value :by ?rank)))\n  \
+         (?this :{short}-ranked* {{:rank ?rank :value ?value}}))\n",
+        claim.among.len()
     )
 }
 
@@ -204,7 +220,7 @@ fn concept(
         let Some(claim) = names.claims.get(&field.relation) else {
             continue;
         };
-        if claim.keyed || field.many {
+        if claim.keyed || field.many() {
             plain.fields.remove(label);
             if !field.optional {
                 there.push(match claim.keyed {
@@ -232,10 +248,8 @@ fn concept(
     for (label, field) in &plain.fields {
         let claim = &names.claims[&field.relation];
         let value = variable(label, field.optional);
-        text += &match claim.among.is_empty() {
-            true => format!("\n  (?this :{} {value} :in _)", claim.short),
-            false => format!("\n  (?this :{}-first {{:value {value}}})", claim.short),
-        };
+        text += "\n  ";
+        text += &claim.read("?this", field.pick, &value, " :in _");
     }
     text + &there.concat() + ")\n"
 }
@@ -610,12 +624,21 @@ fn read(premise: &Value, names: &Names, variables: &mut Variables) -> Result<Vec
             true => format!("(option {value})"),
             false => value,
         };
-        forms.push(format!(
-            "({this} :{}{} {value}{})",
-            claim.short,
-            star(claim.keyed || many(attribute)),
-            layer(attribute, " :in _")?
-        ));
+        let pick = Pick::read(attribute);
+        let layer = &layer(attribute, " :in _")?;
+        if optional && matches!(pick, Pick::Max | Pick::Min) && layer != " :in _" {
+            return Err(Kept::NoCounterpart {
+                said: format!("the {} of one layer, where there may be none", pick.word()),
+            });
+        }
+        // The greatest is picked, and then asked whether it is this one.
+        if matches!(pick, Pick::Max | Pick::Min) && !value.starts_with(['?', '_', '(']) {
+            let picked = variables.fresh(word(relation));
+            forms.push(claim.read(&this, pick, &picked, layer));
+            forms.push(format!("({picked} = {value})"));
+            continue;
+        }
+        forms.push(claim.read(&this, pick, &value, layer));
     }
     Ok(forms)
 }

@@ -24,6 +24,10 @@ use tonk_migration::{Entry, Kept, MigrationError, Origin, Report, migrate};
 
 const GARDEN: &[u8] = include_bytes!("stores/garden.json.zst");
 
+/// The space `stores/ranked.yaml` and `stores/ranked-facts.yaml` make: a
+/// field for each `pick` of 0.5, and lists of values.
+const RANKED: &[u8] = include_bytes!("stores/ranked.json.zst");
+
 /// The branch as it was before the last pet, by the name tonk gave it.
 const BEFORE: &str = "restore-5-ddd1fe30e478cb99";
 
@@ -63,9 +67,13 @@ struct Garden {
 
 impl Garden {
     async fn open() -> Result<Self> {
+        Self::of(GARDEN).await
+    }
+
+    async fn of(packed: &[u8]) -> Result<Self> {
         let root = tempfile::tempdir()?;
         let mut unpacked = Vec::new();
-        let mut packed = ruzstd::decoding::StreamingDecoder::new(GARDEN)?;
+        let mut packed = ruzstd::decoding::StreamingDecoder::new(packed)?;
         io::copy(&mut packed, &mut unpacked)?;
         let files: std::collections::BTreeMap<String, String> = serde_json::from_slice(&unpacked)?;
         for (path, held) in files {
@@ -577,5 +585,201 @@ async fn it_writes_nothing_where_the_library_is_refused() -> Result<()> {
     main.refresh(&garden.session).await?;
     assert_eq!(main.revision(), head);
     assert!(main.needs_migration(&garden.session).await?);
+    Ok(())
+}
+
+/// What 0.5 answered of each concept of `RANKED`.
+const RANKED_ROWS: &[(&str, &[&str])] = &[
+    ("ranked/box", &[r#"(b:1 :ranked/box {:label "A"})"#]),
+    (
+        "ranked/thing",
+        &[
+            r#"(t:1 :ranked/thing {:best 9 :name "One"})"#,
+            r#"(t:2 :ranked/thing {:best 3 :name "Two"})"#,
+        ],
+    ),
+    (
+        "ranked/offer",
+        &[
+            "(o:1 :ranked/offer {:bid 4 :price 2.5})",
+            "(o:2 :ranked/offer {:price 7.5})",
+        ],
+    ),
+    (
+        "ranked/task",
+        &[
+            r#"(k:1 :ranked/task {:state case:open :title "Sweep"})"#,
+            // 0.5 took a value that the list does not have.
+            r#"(k:2 :ranked/task {:state case:waiting :title "Cook"})"#,
+        ],
+    ),
+    ("ranked/size", &[r#"(s:1 :ranked/size {:size "large"})"#]),
+    (
+        "ranked/lamp",
+        &[
+            "(l:1 :ranked/lamp {:light case:broken})",
+            "(l:2 :ranked/lamp {:light case:on})",
+            "(l:3 :ranked/lamp {:light case:known})",
+        ],
+    ),
+    ("ranked/champion", &["(t:1 :ranked/champion {:of 9})"]),
+];
+
+/// A space with a `pick` of each kind goes over whole, and every concept
+/// answers what it answered on 0.5.
+#[tokio::test]
+async fn it_reads_every_pick_as_it_was_read() -> Result<()> {
+    let ranked = Garden::of(RANKED).await?;
+    let main = ranked.branch("main").await?;
+    let report = ranked.migrate(&main, &[]).await?.context("a report")?;
+    assert_eq!(kept(&report), []);
+    assert_eq!(report.migrated.set_aside.len(), 0);
+    for (concept, rows) in RANKED_ROWS {
+        let asked = format!("(select (?t :{concept} ?r))");
+        assert_eq!(ranked.says(&main, &asked).await?, *rows, "{concept}");
+    }
+    Ok(())
+}
+
+/// A save replaces the value, whatever the field picks: 0.5.0 read 5 after
+/// 9 and then 5 were saved under `pick: :max`, and `case:open` again after
+/// `case:done` under a list that says it first.
+#[tokio::test]
+async fn it_replaces_what_a_field_that_picks_holds() -> Result<()> {
+    let ranked = Garden::of(RANKED).await?;
+    let main = ranked.branch("main").await?;
+    ranked.migrate(&main, &[]).await?.context("a report")?;
+    let one = |rows: Vec<String>| rows.join(", ");
+    for (written, asked, read) in [
+        (
+            "(assert (t:1 :thing/best 5))",
+            "t:1 :ranked/thing",
+            ":best 5",
+        ),
+        (
+            "(assert (t:1 :thing/best 7))",
+            "t:1 :ranked/thing",
+            ":best 7",
+        ),
+        (
+            "(assert (o:1 :offer/price 3.5))",
+            "o:1 :ranked/offer",
+            ":price 3.5",
+        ),
+        ("(assert (o:1 :offer/bid 1))", "o:1 :ranked/offer", ":bid 1"),
+        (
+            "(assert (k:1 :task/state case:doing))",
+            "k:1 :ranked/task",
+            ":state case:doing",
+        ),
+        (
+            "(assert (k:1 :task/state case:open))",
+            "k:1 :ranked/task",
+            ":state case:open",
+        ),
+        (
+            "(:ranked/finish! {:task k:1})",
+            "k:1 :ranked/task",
+            ":state case:done",
+        ),
+        (
+            r#"(assert (s:1 :size/size "small"))"#,
+            "s:1 :ranked/size",
+            r#":size "small""#,
+        ),
+        // Rules conclude this one, and the list says which of them holds.
+        (
+            "(assert (l:1 :lamp/broken false))",
+            "l:1 :ranked/lamp",
+            ":light case:on",
+        ),
+    ] {
+        ranked.says(&main, written).await?;
+        let rows = one(ranked
+            .says(&main, &format!("(select ({asked} ?r))"))
+            .await?);
+        assert!(rows.contains(read), "{written}: {rows}");
+    }
+    // The rule that reads the best score reads the one that is held now.
+    let champions = "(select (?t :ranked/champion ?r))";
+    assert_eq!(ranked.says(&main, champions).await?, Vec::<String>::new());
+    Ok(())
+}
+
+/// A command whose rule asks for one best score: the greatest is picked, and
+/// then asked whether it is that one.
+#[tokio::test]
+async fn it_asks_of_what_was_picked() -> Result<()> {
+    let ranked = Garden::of(RANKED).await?;
+    let main = ranked.branch("main").await?;
+    ranked.migrate(&main, &[]).await?.context("a report")?;
+    let cheered = "(select (?t :cheered/cheered ?r))";
+    ranked.says(&main, "(assert (t:2 :thing/best* 9))").await?;
+    ranked.says(&main, "(assert (t:2 :thing/best* 11))").await?;
+    ranked.says(&main, "(:ranked/cheer! {:thing t:2})").await?;
+    assert_eq!(ranked.says(&main, cheered).await?, Vec::<String>::new());
+    // The greatest, though another was written after it.
+    ranked.says(&main, "(assert (t:1 :thing/best* 4))").await?;
+    ranked.says(&main, "(:ranked/cheer! {:thing t:1})").await?;
+    assert_eq!(
+        ranked.says(&main, cheered).await?,
+        ["(t:1 :cheered/cheered true)"]
+    );
+    Ok(())
+}
+
+/// What two devices save apart are two values, and there the field picks:
+/// the greatest and the least, whichever was written last.
+#[tokio::test]
+async fn it_picks_among_what_two_devices_saved() -> Result<()> {
+    let ranked = Garden::of(RANKED).await?;
+    let main = ranked.branch("main").await?;
+    ranked.migrate(&main, &[]).await?.context("a report")?;
+    let other = ranked.branch("other").await?;
+    let head = main.revision().context("a head")?;
+    other.reset(head).perform(&ranked.session).await?;
+
+    ranked.says(&main, "(assert (t:2 :thing/best 9))").await?;
+    ranked
+        .says(&main, "(assert (o:1 :offer/price 1.5))")
+        .await?;
+    ranked.says(&main, "(assert (o:1 :offer/bid 8))").await?;
+    // More was committed here, so what is here is what is written last.
+    for best in [6, 5, 4] {
+        ranked
+            .says(&other, &format!("(assert (t:2 :thing/best {best}))"))
+            .await?;
+        ranked
+            .says(&other, &format!("(assert (o:1 :offer/price {best}.5))"))
+            .await?;
+        ranked
+            .says(&other, &format!("(assert (o:1 :offer/bid {best}))"))
+            .await?;
+    }
+    ranked.pull(&main, &other).await?;
+    ranked.pull(&other, &main).await?;
+    for branch in [&main, &other] {
+        for (asked, rows) in [
+            (
+                "(select (t:2 :thing/best* ?b))",
+                &["(t:2 :thing/best* 4)", "(t:2 :thing/best* 9)"][..],
+            ),
+            ("(select (t:2 :thing/best ?b))", &["(t:2 :thing/best 4)"]),
+            (
+                "(select (t:2 :ranked/thing ?r))",
+                &[r#"(t:2 :ranked/thing {:best 9 :name "Two"})"#],
+            ),
+            (
+                "(select (o:1 :ranked/offer ?r))",
+                &["(o:1 :ranked/offer {:bid 8 :price 1.5})"],
+            ),
+            (
+                "(select (t:2 :ranked/champion ?r))",
+                &["(t:2 :ranked/champion {:of 9})"],
+            ),
+        ] {
+            assert_eq!(ranked.says(branch, asked).await?, rows, "{asked}");
+        }
+    }
     Ok(())
 }
