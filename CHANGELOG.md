@@ -1741,6 +1741,35 @@ What this changes for you:
 Why: the star says how many values a use means, and no longer belongs to a
 claim, so it cannot make a name one a claim may have.
 
+### A page keeps what someone is typing when its host starts over
+
+[#2537](https://github.com/dialog-db/dialog-db/pull/2537), for tonk's `<tonk-display>` ([#2389](https://github.com/dialog-db/dialog-db/issues/2389)).
+
+A browser stops a service worker when it likes, and the one that starts next tells each
+view from a new `Begin`. The applier emptied the page then. Now it keeps the page where
+the new stream draws what already stands there, of the same rows and with events that
+post the same, and draws all of it anew where anything differs.
+
+What this changes for you:
+
+- Half-typed text, its selection and focus stay over a restart that changed nothing. Text
+  typed for one record never ends up in another, though both are drawn alike.
+- A control whose event the restarted host refuses shows what the data holds, unless
+  someone typed on after it.
+- `WireOp::Create` has a new field, `row`: on the outermost node of each row, a digest that
+  says which row it is. `Binding` has a new field, `command`: a digest of what the event
+  posts. Code that builds or matches either names it, or writes `..`. Neither holds a
+  value, but a short one can be guessed from its digest.
+- `HtmlHost` has a new method, `create_row`, which calls `create` unless a host
+  implements it.
+
+Why: losing a long title because a worker was idle is losing what a person wrote.
+
+#### Compatibility and migration
+
+- Nothing stored or synced changes. The wire's version stays 5: an applier from before
+  ignores both fields, and one that hears from a host without them draws the page anew.
+
 ### Breaking: the parts of an `effect` stand in any order
 
 [#2135](https://github.com/dialog-db/dialog-db/pull/2135), for [#2132](https://github.com/dialog-db/dialog-db/issues/2132).
