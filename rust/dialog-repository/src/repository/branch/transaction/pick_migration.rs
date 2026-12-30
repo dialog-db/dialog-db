@@ -309,12 +309,14 @@ async fn the_upgrade_rewrites_last_and_all_into_cardinality() -> Result<()> {
     Ok(())
 }
 
-/// A rule reading an attribute under `max` is rewritten to read a
-/// cardinality-many field with that pick, and reads as that release read
-/// it: the greatest salary. One reading under `top` (a listed `as` without a
-/// pick), and one over a chain of relations, has no definition: it is left as
-/// it was, inert, and reported, and a second run reports it again and
-/// commits nothing.
+/// A rule reading an attribute under `max`, or under `top` (a listed
+/// `as` without a pick), is rewritten to read a cardinality-many field
+/// with that pick, and reads as that release read it: the greatest
+/// salary, and the state listed first, the listing kept as it was. A
+/// rule over
+/// a chain of relations has no such spelling: it is left as it was,
+/// inert, and reported, and a second run reports it again and commits
+/// nothing.
 #[dialog_common::test]
 async fn the_upgrade_rewrites_ranked_reads_to_electors_and_reports_chains() -> Result<()> {
     let (operator, profile) = test_session_with_peer().await;
@@ -347,9 +349,7 @@ async fn the_upgrade_rewrites_ranked_reads_to_electors_and_reports_chains() -> R
     let chained = rule_facts(&branch, &operator, &stored_by_release("reach_from_contact")).await?;
 
     let upgraded = upgrade(&branch, &operator).await?;
-    assert_eq!(upgraded.reinstalled.len(), 1, "{upgraded:?}");
-    let ranked = stored_by_release("flag_from_ranked_state");
-    assert_eq!(upgraded.undecodable, [ranked.clone()], "{upgraded:?}");
+    assert_eq!(upgraded.reinstalled.len(), 2, "{upgraded:?}");
     assert!(upgraded.revision.is_some(), "the rewrite is committed");
     assert!(
         matches!(
@@ -364,34 +364,25 @@ async fn the_upgrade_rewrites_ranked_reads_to_electors_and_reports_chains() -> R
         vec![Value::UnsignedInt(700)],
         "`max` reads the greatest salary"
     );
-    assert!(
-        read(&branch, &operator, "job/flag", "text:", "one", &job)
-            .await?
-            .is_empty(),
-        "no definition reads the state listed first"
+    assert_eq!(
+        read(&branch, &operator, "job/flag", "text:", "one", &job).await?,
+        vec![Value::String("todo".into())],
+        "`top` reads the state that release ranked first"
     );
     assert_eq!(
         rule_facts(&branch, &operator, &stored_by_release("reach_from_contact")).await?,
         chained,
         "the chain is left as the release stored it"
     );
-    let left = "older: the body is in format 3, and `upgrade_rules` leaves it as it is (";
-    let reported = errors(&branch, &operator).await?;
-    assert_eq!(reported.len(), 2, "{reported:?}");
-    for (rule, why) in [
-        (
+    assert_eq!(
+        errors(&branch, &operator).await?,
+        [(
             stored_by_release("reach_from_contact"),
-            "a chain of relations: user/email, user/phone",
-        ),
-        (ranked, "it holds no rule this release can store"),
-    ] {
-        assert!(
-            reported
-                .iter()
-                .any(|(of, said)| *of == rule && said.starts_with(left) && said.contains(why)),
-            "{why}: {reported:?}"
-        );
-    }
+            "older: the body is in format 3, and `upgrade_rules` leaves it as it is (a chain of \
+             relations: user/email, user/phone): uninstall the rule and write it again"
+                .to_string()
+        )]
+    );
     assert!(
         read(&branch, &operator, "user/reach", "text:", "one", &alice)
             .await?

@@ -325,6 +325,7 @@ fn it_stores_every_rule_the_fixtures_hold_that_compiles() {
     assert_eq!(
         stored,
         [
+            "v0.4.0 flag_from_ranked_state",
             "v0.4.0 salary_from_bonus",
             "v0.4.0 state_from_raw",
             "v0.4.0 tag_from_label",
@@ -343,7 +344,6 @@ fn it_stores_every_rule_the_fixtures_hold_that_compiles() {
     assert_eq!(
         refused,
         [
-            "v0.4.0 flag_from_ranked_state",
             "v0.4.0 reach_from_contact",
             "main-f8f2655 text-into-integer"
         ],
@@ -485,9 +485,8 @@ fn it_reads_no_stored_concept_application_as_an_attribute_read() {
 /// bodies in the current formats were read strictly: the same entity,
 /// pinned here, so the same premises. The entities were re-pinned when a
 /// rule's head became a set of writes, and again when a rule was named by its
-/// definition, each of which moved every rule's identity. Three are no rule
-/// here: the two that were none before, and one that keeps ranked cases, which
-/// no definition says.
+/// definition, each of which moved every rule's identity. Two are no rule
+/// here, as before.
 #[dialog_common::test]
 fn every_fixture_body_decodes_to_the_rule_it_did() {
     let read: Vec<(String, Option<String>)> = fixture_bodies()
@@ -507,7 +506,10 @@ fn every_fixture_body_decodes_to_the_rule_it_did() {
     assert_eq!(
         read,
         vec![
-            ("v0.4.0 flag_from_ranked_state".to_string(), None),
+            (
+                "v0.4.0 flag_from_ranked_state".to_string(),
+                rule("deduce:1:8NBeKKPSyF2mKJ4RhAoK7pt93KYRepdhyMC7AmqPNRY7"),
+            ),
             ("v0.4.0 reach_from_contact".to_string(), None),
             (
                 "v0.4.0 salary_from_bonus".to_string(),

@@ -694,6 +694,39 @@ impl ConceptQuery {
         self
     }
 
+    /// This application with each number written out that its field, a
+    /// `float`, does not hold exactly as the float nearest it: what the
+    /// field reads the stored number as, so that `9007199254740993` finds
+    /// the one stored (#1592). For evaluation alone. A rule keeps the
+    /// number it was written with, which is part of its identity.
+    pub(crate) fn asking_floats(mut self) -> Self {
+        let mut nearest = Vec::new();
+        for (name, term) in self.terms.iter() {
+            let Term::Constant(value) = term else {
+                continue;
+            };
+            if !value.data_type().is_number() || by_places(value) {
+                continue;
+            }
+            let Some(kind) = (self.predicate.with().iter())
+                .find(|(field, _)| field == name)
+                .and_then(|(_, field)| field.content_type())
+                .filter(|kind| kind.storage() == Type::Float)
+            else {
+                continue;
+            };
+            if let Some(read) = value.clone().viewed_as(kind)
+                && !read.same_number(value)
+            {
+                nearest.push((name.clone(), read));
+            }
+        }
+        for (name, value) in nearest {
+            self.terms.insert(name, Term::Constant(value));
+        }
+        self
+    }
+
     /// Estimate the cost of this concept application given the current environment.
     /// A concept is essentially a join over N fact lookups (one per attribute).
     /// Each fact lookup has the form: (this, attribute_i, value_i).
@@ -965,7 +998,7 @@ impl ConceptQuery {
     {
         if !self.terms.has_shapes() {
             let narrowing = self.narrowed_to_shapes(narrowing);
-            return self.conformed().evaluate_erased(
+            return self.conformed().asking_floats().evaluate_erased(
                 Box::pin(selection),
                 env,
                 false,
@@ -998,6 +1031,7 @@ impl ConceptQuery {
         let narrowing = query.narrowed_to_shapes(narrowing);
         query
             .conformed()
+            .asking_floats()
             .evaluate_erased(built, env, true, ranges, narrowing, descent)
     }
 
