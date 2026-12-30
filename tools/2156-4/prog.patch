@@ -1,0 +1,79 @@
+diff --git a/rust/dialog-remote-fs/Cargo.toml b/rust/dialog-remote-fs/Cargo.toml
+index 2dcbf4633..245826adf 100644
+--- a/rust/dialog-remote-fs/Cargo.toml
++++ b/rust/dialog-remote-fs/Cargo.toml
+@@ -37,6 +37,7 @@ getrandom = { workspace = true, features = ["js"] }
+ tokio = { workspace = true, features = ["sync"] }
+ 
+ [dev-dependencies]
++tempfile = { workspace = true }
+ # The integration tests use the `helpers` test facilities on every target,
+ # including the web archive, which builds with no features.
+ dialog-remote-fs = { path = ".", features = ["helpers"] }
+diff --git a/rust/dialog-repository/src/repository/branch/malformed_tests.rs b/rust/dialog-repository/src/repository/branch/malformed_tests.rs
+index 496ad1ae6..894f5c66c 100644
+--- a/rust/dialog-repository/src/repository/branch/malformed_tests.rs
++++ b/rust/dialog-repository/src/repository/branch/malformed_tests.rs
+@@ -37,6 +37,8 @@ use crate::{
+     RepositoryMemoryExt as _, Revision, TreeReference,
+ };
+ 
++mod zz_third;
++
+ /// What is wrong with the context a head keeps.
+ #[derive(Clone, Copy, Debug)]
+ pub(super) enum Malformed {
+diff --git a/rust/dialog-repository/src/repository/branch/migrate_once_tests.rs b/rust/dialog-repository/src/repository/branch/migrate_once_tests.rs
+index 87d2b6305..6c993baf7 100644
+--- a/rust/dialog-repository/src/repository/branch/migrate_once_tests.rs
++++ b/rust/dialog-repository/src/repository/branch/migrate_once_tests.rs
+@@ -45,6 +45,8 @@ mod chained;
+ mod joined;
+ mod left;
+ mod passed_on;
++mod zz_first;
++mod zz_second;
+ 
+ pub(super) const DEVICES: &[u8] = include_bytes!("transaction/fixtures/v0.5.0-devices.json.zst");
+ const LAYERED: &[u8] = include_bytes!("transaction/fixtures/v0.5.0-layered.json.zst");
+diff --git a/rust/dialog-repository/src/repository/branch/migrate_once_tests/replica.rs b/rust/dialog-repository/src/repository/branch/migrate_once_tests/replica.rs
+index add8cecce..2e6ae45e2 100644
+--- a/rust/dialog-repository/src/repository/branch/migrate_once_tests/replica.rs
++++ b/rust/dialog-repository/src/repository/branch/migrate_once_tests/replica.rs
+@@ -30,6 +30,23 @@ impl Replica {
+     pub async fn open(packed: &[u8]) -> Result<Self> {
+         let root = tempfile::tempdir()?;
+         unpack(packed, root.path())?;
++        Self::over(root).await
++    }
++
++    /// Another process over the same directory.
++    #[allow(dead_code)]
++    pub async fn again(self) -> Result<Self> {
++        let Self {
++            peer,
++            session,
++            _root,
++        } = self;
++        drop((peer, session));
++        Self::over(_root).await
++    }
++
++    /// The replica a directory holds.
++    pub async fn over(root: TempDir) -> Result<Self> {
+         let base = Directory::At(root.path().to_string_lossy().into_owned());
+         let credential = OpenCredential::open("peer")
+             .at(base.clone())
+diff --git a/rust/dialog-repository/src/repository/branch/twin_tests.rs b/rust/dialog-repository/src/repository/branch/twin_tests.rs
+index 0a3db7a3e..dbb834d6d 100644
+--- a/rust/dialog-repository/src/repository/branch/twin_tests.rs
++++ b/rust/dialog-repository/src/repository/branch/twin_tests.rs
+@@ -209,7 +209,7 @@ impl<S: PeerSpace> Replica<S> {
+     }
+ 
+     /// Open the branch again, as the next process does.
+-    async fn reopen(&mut self) -> Result<()> {
++    pub(super) async fn reopen(&mut self) -> Result<()> {
+         let space = self.session.space("notes".to_string()).open();
+         let repository = space.perform(&self.session).await?;
+         self.branch = repository
