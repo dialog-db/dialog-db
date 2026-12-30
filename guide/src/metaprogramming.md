@@ -405,3 +405,43 @@ quoted list. These two spellings give a rule the same parts.
 A space between parts ends the template. Inside a string every character
 keeps its ordinary meaning. The author of the rule chooses what to do
 with each part.
+
+### A tag that reads and writes a literal
+
+Bob wants to link to the page where he edits a note. He writes the
+address once, with the type and name of the part that changes.
+
+```clj
+(pattern notes/edit #route "/notes/"(entity ?note)"/edit")
+
+(concept :grocery/example :the demo.grocery/example :as any)
+(assert (example:address :grocery/example #notes/edit {:note note:123}))
+(assert (example:fields :grocery/example #notes/edit "/notes/note:123/edit"))
+```
+
+The first fact holds `"/notes/note:123/edit"`. The second holds
+`{:note note:123}`. A text gives the tag something to read. A record
+gives it the fields to write. The checker refuses a missing, extra or
+mistyped field before writing either fact.
+
+A pattern can use one Bob defined earlier in the same document.
+
+```clj
+(pattern version/semver #text (natural ?major)"."(natural ?minor)"."(natural ?patch))
+(pattern package/release #text (text ?name)"@"(version/semver ?version))
+(pattern package/path #route "/packages/"(package/release ?release))
+```
+
+`#package/path "/packages/dialog@1.23.4"` gives
+`{:release {:name "dialog" :version {:major 1 :minor 23 :patch 4}}}`.
+The pattern carries a copy of each pattern it uses. A replica reads
+one rule to learn the whole spelling. Changing an earlier pattern takes
+effect in the patterns that use it when Bob defines them again.
+
+This experiment checks literals only. The captures are nonempty text,
+a natural number, an entity or another pattern. A separator ends a
+capture at its first occurrence. Formatting refuses a record if the
+result would read back as a different record. Both constructors take
+their literal portions exactly as written. Neither escapes URL characters.
+A version here has three numbers. It does not cover prerelease versions
+or build metadata.

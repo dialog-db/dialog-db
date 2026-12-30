@@ -4,6 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::phase::expand::FORM_WORK;
 use crate::phase::{apply, member_key};
 use crate::{Diagnostic, Error, Parsed, Segment, Syntax};
 use dialog_corpus::Value;
@@ -16,6 +17,14 @@ fn text(s: &str) -> Syntax {
 
 fn invalid(why: impl Into<String>) -> Error {
     Error::Refused(why.into())
+}
+
+/// Charge each embedded copy before allocating it. A chain of local
+/// definitions can be far deeper than any individual source form.
+struct Defined {
+    body: Syntax,
+    depth: usize,
+    work: usize,
 }
 
 /// A local definition embeds earlier definitions, so no recursive lookup
@@ -39,7 +48,7 @@ pub(super) fn declarations(parsed: &mut Parsed) {
     }
 }
 
-fn declaration(form: &Syntax, known: &mut BTreeMap<String, Syntax>) -> Result<Syntax, Error> {
+fn declaration(form: &Syntax, known: &mut BTreeMap<String, Defined>) -> Result<Syntax, Error> {
     let [Syntax::Reference(name), template] = args(form) else {
         return Err(invalid("write (pattern app/name #text …)"));
     };
@@ -60,9 +69,12 @@ fn declaration(form: &Syntax, known: &mut BTreeMap<String, Syntax>) -> Result<Sy
     };
     let mut fields = BTreeSet::new();
     let mut descriptor = Vec::new();
-    let mut cost = 0;
+    let mut depth = 0;
+    let mut work = 1;
     for part in parts {
+        work += 1;
         if let Syntax::Constant(Value::String(literal)) = part {
+            work += literal.len();
             if !literal.is_empty() {
                 if let Some(Syntax::Constant(Value::String(last))) = descriptor.last_mut() {
                     last.push_str(literal);
@@ -99,17 +111,28 @@ fn declaration(form: &Syntax, known: &mut BTreeMap<String, Syntax>) -> Result<Sy
                     .ok_or_else(|| invalid(format!("no earlier pattern named {other}")))?;
                 // Charge before cloning. A repeated reference can otherwise
                 // double the previous descriptor at each declaration.
-                cost += nested.to_string().len();
-                if cost > 65536 {
+                depth = depth.max(1 + nested.depth);
+                work += nested.work;
+                if work > FORM_WORK || 3 * depth + 10 > crate::form::DEPTH {
                     return Err(invalid("the composed pattern is too large"));
                 }
-                nested.clone()
+                nested.body.clone()
             }
         };
         descriptor.push(Syntax::Tuple(vec![text(field), parser]));
     }
     let descriptor = Syntax::Tuple(vec![text(kind), Syntax::Tuple(descriptor)]);
-    known.insert(name.clone(), descriptor.clone());
+    if work > FORM_WORK {
+        return Err(invalid("the pattern is too large"));
+    }
+    known.insert(
+        name.clone(),
+        Defined {
+            body: descriptor.clone(),
+            depth,
+            work,
+        },
+    );
     let var = |name: &str| Syntax::Variable(name.into());
     let premise = |key: &str, tree: Syntax| {
         Syntax::Application(
@@ -232,19 +255,27 @@ fn format_record(descriptor: &Syntax, input: &Syntax) -> Result<String, Error> {
     };
     let (_, parts) = parts(descriptor)?;
     let mut output = String::new();
-    let mut used = 0;
+    let mut fields = BTreeMap::new();
+    for (key, value) in entries {
+        let name = match key {
+            Syntax::Reference(name) => name.as_str(),
+            other => other
+                .as_label()
+                .ok_or_else(|| invalid("expected a named field"))?,
+        };
+        if fields.insert(name, value).is_some() {
+            return Err(invalid(format!("duplicate field :{name}")));
+        }
+    }
     for part in parts {
         if let Syntax::Constant(Value::String(literal)) = part {
             output.push_str(literal);
             continue;
         }
         let (name, parser) = capture(part)?;
-        let key = member_key(name);
-        let (_, value) = entries
-            .iter()
-            .find(|(k, _)| k == &key)
+        let value = fields
+            .remove(name)
             .ok_or_else(|| invalid(format!("missing field :{name}")))?;
-        used += 1;
         match (parser, value) {
             (Syntax::Constant(Value::String(kind)), Syntax::Constant(Value::String(s)))
                 if kind == "text" && !s.is_empty() =>
@@ -267,8 +298,8 @@ fn format_record(descriptor: &Syntax, input: &Syntax) -> Result<String, Error> {
             (nested, _) => output.push_str(&format_record(nested, value)?),
         }
     }
-    if used != entries.len() {
-        return Err(invalid("unexpected field in the record"));
+    if let Some((name, _)) = fields.first_key_value() {
+        return Err(invalid(format!("unexpected field :{name}")));
     }
     Ok(output)
 }

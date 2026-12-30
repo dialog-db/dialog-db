@@ -3293,6 +3293,9 @@ async fn a_pattern_parses_and_formats_after_replication() -> Result<()> {
     let uses = r#"
 (assert (example:path :app/example #notes/edit {:note note:123}))
 (assert (example:note :app/example #notes/edit "/notes/note:123/edit"))
+(assert (expected:note :app/example {:note note:123}))
+(assert (expected:version :app/example {:major 1 :minor 23 :patch 4}))
+(assert (expected:package :app/example {:release {:name "dialog" :version {:major 1 :minor 23 :patch 4}}}))
 (assert (example:version :app/example #version/semver "1.23.4"))
 (assert (example:text :app/example #version/semver {:major 1 :minor 23 :patch 4}))
 (assert (example:package :app/example #package/path "/packages/dialog@1.23.4"))
@@ -3307,7 +3310,15 @@ async fn a_pattern_parses_and_formats_after_replication() -> Result<()> {
     );
     apply(&mut user, &branch, &checked, &env).await?;
     let rows = held(&branch, "demo.app/example", &env).await?;
-    assert_eq!(rows.len(), 6, "{rows:?}");
+    assert_eq!(rows.len(), 9, "{rows:?}");
+    for name in ["note", "version", "package"] {
+        let value = |prefix: &str| {
+            rows.iter()
+                .find_map(|row| row.strip_prefix(&format!("{prefix}:{name} ")))
+        };
+        assert!(value("expected").is_some());
+        assert_eq!(value("example"), value("expected"), "{name}");
+    }
     for expected in [
         r#"example:path String("/notes/note:123/edit")"#,
         r#"example:text String("1.23.4")"#,
@@ -3318,6 +3329,10 @@ async fn a_pattern_parses_and_formats_after_replication() -> Result<()> {
     for bad in [
         r#"#notes/edit {:node note:123}"#,
         r#"#notes/edit {:note 42}"#,
+        r#"#notes/edit {:note note:123 :other 42}"#,
+        r#"#notes/edit "/notes/missing-scheme/edit""#,
+        r#"#notes/edit "/notes/note:123/edit/extra""#,
+        r#"#package/release {:name "a@b" :version {:major 1 :minor 2 :patch 3}}"#,
         r#"#version/semver "1.two.4""#,
         r#"#version/semver {:major 1 :minor 23}"#,
     ] {
