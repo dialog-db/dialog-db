@@ -451,3 +451,521 @@ fn zz_writes_live() -> Result<()> {
     }
     Ok(())
 }
+
+// Two devices. `t`: both pull, each saves up to three times, one pushes, the
+// other pulls (a merge), pushes, and the first pulls. `Same` holds values that
+// are spelled the same and differ in type. `g/pick` holds one value and two rules
+// conclude it from facts of one save.
+
+const ANY: &str = "g/any";
+const PICK: &str = "g/pick";
+
+/// Values of the same bytes and other types.
+fn spelled(word: usize, kind: usize) -> Value {
+    let text = node(word);
+    match kind {
+        0 => Value::String(text),
+        1 => Value::Entity(text.parse().unwrap()),
+        _ => Value::Bytes(text.into_bytes()),
+    }
+}
+
+/// Up to six writes, half of them to a few things both devices write to.
+fn mixed(dice: &mut Dice, items: usize, stored: &[Stored], hot: &[usize]) -> Save {
+    let mut all = Vec::new();
+    let many = if dice.odds(10) { 60 } else { 1 + dice.up_to(5) };
+    for _ in 0..many {
+        let thing = if dice.odds(60) { hot[dice.up_to(hot.len())] } else { dice.up_to(items) };
+        let layer = if dice.odds(70) { None } else { any_layer(dice) };
+        match dice.up_to(10) {
+            0..5 => all.push((dice.odds(35), Stored { the: ANY, of: node(thing), is: spelled(thing % 7, dice.up_to(3)), one: false, layer })),
+            5 => all.push((true, Stored { the: PICK, of: node(thing), is: spelled(dice.up_to(9), 1), one: true, layer: None })),
+            6 => all.push((false, stored[dice.up_to(stored.len())].clone())),
+            _ => { let which = dice.up_to(6); all.push((true, anew(dice, items, which, node(thing), layer))) }
+        }
+    }
+    Save("mixed", all)
+}
+
+async fn of_relation<Env>(stack: &Stack, env: &Env, the: &str, cardinality: &str) -> Result<Vec<String>>
+where
+    Env: dialog_repository::StackEnv + Clone + dialog_common::ConditionalSend,
+{
+    let mut read = json!({
+        "assert": { "the": { "symbol:": the }, "cardinality": cardinality },
+        "where": { "of": var("x"), "is": var("v") }
+    });
+    if cardinality == "many" { read["where"]["in"] = var("at") }
+    let names: &[&str] = if cardinality == "many" { &["x", "v", "at"] } else { &["x", "v"] };
+    let query = PremiseQuery::new(premises(vec![read])?, names.iter().copied())?;
+    let rows: Vec<PremiseRow> = stack.query().select(query).perform(env).try_vec().await?;
+    let mut rows: Vec<String> = rows.iter().map(|row| format!("{row:?}")).collect();
+    rows.sort();
+    Ok(rows)
+}
+
+fn note(of: &str, rows: &[String]) {
+    if std::env::var("ZZ_ROWS").is_ok() {
+        for row in rows { println!("ROW {of} {row}") }
+    }
+}
+
+async fn two(seed: u64, items: usize, unshaped: bool) -> Result<()> {
+    let _entropy = entropy::seed(DEFAULT_SEED);
+    let mut dice = Dice(seed.wrapping_mul(0x1234_5678_9abc_def1));
+    let count = [0, 1, 40][(seed % 3) as usize];
+    let (mut site, stored) = seeded(&mut dice, items, count).await?;
+    site.unshaped = unshaped;
+    let picks = |from: &str| -> Result<DeductiveRule> {
+        Ok(serde_json::from_value::<DeductiveRuleDescriptor>(json!({
+            "deduce": { "with": { "to": { "the": PICK, "as": "entity:" } } },
+            "when": [{ "assert": { "the": { "symbol:": from }, "cardinality": "many" },
+                       "where": { "of": var("this"), "is": var("to"), "in": { "entity:": "memory:" } } }]
+        }))?.compile()?)
+    };
+    let hot: Vec<usize> = (0..6).map(|_| dice.up_to(items)).collect();
+    let writer = site.branch.stack().perform(&site.operator).await?;
+    let mut first = Vec::new();
+    for &thing in &hot {
+        for kind in 0..3 {
+            let layer = if dice.odds(70) { None } else { any_layer(&mut dice) };
+            first.push((true, Stored { the: ANY, of: node(thing), is: spelled(thing % 7, kind), one: false, layer }));
+        }
+    }
+    for at in 0..items / 10 {
+        first.push((true, Stored { the: ANY, of: node(at * 10), is: spelled(at % 7, at % 3), one: false, layer: None }));
+        if at % 3 == 0 { first.push((true, Stored { the: PICK, of: node(at * 10), is: spelled(at % 9, 1), one: true, layer: None })) }
+    }
+    Save("same", first).perform(&writer, &site.operator).await?;
+    let order = if dice.odds(50) { ["g/link0", "g/link1"] } else { ["g/link1", "g/link0"] };
+    let ruled = count > 0;
+    if ruled {
+        for from in order {
+            let rule = picks(from)?;
+            site.branch.transact(async |to| Ok::<_, CommitError>(to.assert(&rule))).perform(&site.operator).await?;
+        }
+    }
+    site.branch.push().perform(&site.operator).await?.context("pushed")?;
+    let only = std::env::var("ZZ_ONE").ok();
+
+    for at in 0..4 {
+        let plan: Vec<[Vec<Save>; 2]> = (0..2).map(|_| {
+            let mut some = || (0..1 + dice.up_to(3)).map(|_| mixed(&mut dice, items, &stored, &hot)).collect::<Vec<_>>();
+            [some(), some()]
+        }).collect();
+        let warm = dice.odds(40);
+        if only.as_deref().is_some_and(|it| it != format!("t{at}")) { continue }
+        let case = format!("seed {seed} t{at}");
+        simulation::lockstep(true);
+        let name = format!("t{at}");
+        let (one, one_env) = site.mount(&format!("{name}a")).await?;
+        let (other, other_env) = site.mount(&format!("{name}b")).await?;
+        for (branch, env) in [(&one, &one_env), (&other, &other_env)] {
+            branch.pull(Download::MinimalRanges).perform(env).await?;
+        }
+        let here = one.stack().perform(&one_env).await?;
+        let there = other.stack().perform(&other_env).await?;
+        let query = |the: &str, cardinality: &str| -> Result<PremiseQuery> {
+            Ok(PremiseQuery::new(premises(vec![json!({
+                "assert": { "the": { "symbol:": the }, "cardinality": cardinality },
+                "where": { "of": { "entity:": node(hot[0]) }, "is": var("v") }
+            })])?, ["v"])?)
+        };
+        let (rows, read) = cost(of_relation(&there, &other_env, PICK, "one")).await?;
+        note(&format!("{case} pick-cold"), &rows);
+        if std::env::var("ZZ_ROWS").is_ok() {
+            println!("ORDER {case} {order:?}");
+            for the in order { note(&format!("{case} {the}-cold"), &of_relation(&there, &other_env, the, "many").await?) }
+        }
+        say(&format!("{case}.0"), "pick-cold", !unshaped, count, digest(rows), &read, "");
+        if warm {
+            everything(&here, &one_env).await?;
+            everything(&there, &other_env).await?;
+        }
+        let mut live = there.subscribe(query(ANY, "many")?);
+        let ((), polled) = cost(async { Ok(there.settle(&other_env).await.map(|_| ())?) }).await?;
+        live.poll();
+        say(&format!("{case}.1"), "any-first", !unshaped, count, digest(live.results().iter().map(|it| format!("{it:?}")).collect()), &polled, "");
+        let mut nth = 2;
+        for [ours, theirs] in &plan {
+            let says = format!("warm {warm} A {} B {}", ours.iter().map(Save::says).collect::<Vec<_>>().join(" / "), theirs.iter().map(Save::says).collect::<Vec<_>>().join(" / "));
+            for (saves, stack, env, side) in [(ours, &here, &one_env, "a"), (theirs, &there, &other_env, "b")] {
+                for save in saves {
+                    match cost(save.perform(stack, env)).await {
+                        Ok(((), cost)) => say(&format!("{case}.{nth}"), &format!("save-{side}"), !unshaped, count, 0, &cost, &save.says()),
+                        Err(error) => println!("ERROR {case}.{nth} save-{side} {:.200}", format!("{error:#}")),
+                    }
+                    nth += 1;
+                }
+            }
+            let mut sync = Vec::new();
+            sync.push(("push-a", cost(async { one.push().perform(&one_env).await?; Ok(()) }).await));
+            sync.push(("merge-b", cost(async { other.pull(Download::MinimalRanges).perform(&other_env).await?; Ok(()) }).await));
+            there.schedule_poll();
+            sync.push(("poll-b", cost(async { Ok(there.settle(&other_env).await.map(|_| ())?) }).await));
+            live.poll();
+            let live = digest(live.results().iter().map(|it| format!("{it:?}")).collect());
+            sync.push(("push-b", cost(async { other.push().perform(&other_env).await?; Ok(()) }).await));
+            sync.push(("pull-a", cost(async { one.pull(Download::MinimalRanges).perform(&one_env).await?; Ok(()) }).await));
+            for (what, done) in sync {
+                match done {
+                    Ok(((), cost)) => say(&format!("{case}.{nth}"), what, !unshaped, count, if what == "poll-b" { live } else { 0 }, &cost, &says),
+                    Err(error) => println!("ERROR {case}.{nth} {what} {:.200}", format!("{error:#}")),
+                }
+                nth += 1;
+            }
+            let mut found = Vec::new();
+            for (stack, env, side) in [(&here, &one_env, "a"), (&there, &other_env, "b")] {
+                let all = everything(stack, env).await?;
+                let any = of_relation(stack, env, ANY, "many").await?;
+                let pick = of_relation(stack, env, PICK, "one").await?;
+                note(&format!("{case}.{nth} any-{side}"), &any);
+                note(&format!("{case}.{nth} pick-{side}"), &pick);
+                let none = Cost(0, 0, 0);
+                let found_here = [("all", all), ("any", digest(any)), ("pick", digest(pick))];
+                for (what, answer) in found_here {
+                    say(&format!("{case}.{nth}"), &format!("{what}-{side}"), !unshaped, count, answer, &none, &says);
+                }
+                found.push(found_here);
+            }
+            let heads = [&one, &other].map(|it| it.revision().map(|it| it.tree));
+            if found[0] != found[1] || heads[0] != heads[1] {
+                println!("APART {case}.{nth} rules {count} answers {} trees {} | {:?} {:?} | {says}", found[0] != found[1], heads[0] != heads[1], found[0], found[1]);
+            }
+            nth += 1;
+        }
+        simulation::lockstep(false);
+        // The next pair begins at what the site has by now.
+    }
+    std::fs::remove_dir_all(&site.run_dir)?;
+    Ok(())
+}
+
+#[test]
+fn zz_two_devices() -> Result<()> {
+    let get = |name: &str, or: u64| std::env::var(name).ok().and_then(|it| it.parse().ok()).unwrap_or(or);
+    let first = get("ZZ_FIRST", 0);
+    for seed in first..first + get("ZZ_COUNT", 1) {
+        let done = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .start_paused(true)
+            .build()?
+            .block_on(two(seed, get("ZZ_ITEMS", 3000) as usize, get("ZZ_ZERO", 0) == 1));
+        if let Err(error) = done {
+            println!("ZZ FAILED seed {seed} {error:#}");
+        }
+    }
+    Ok(())
+}
+
+// The cells of #1834 alone: a few cells, values of the same bytes, two devices,
+// each a few saves, a merge and a pull, four times. What stands is held against a
+// model: a retraction takes out the one value it names, as its device saw it.
+
+fn alike(kind: usize) -> Value {
+    match kind {
+        0..3 => spelled(1, kind),
+        3 => Value::SignedInt(-1),
+        _ => Value::UnsignedInt(u128::MAX),
+    }
+}
+
+async fn alike_case(seed: u64) -> Result<(u64, u64)> {
+    use std::collections::{BTreeMap, BTreeSet};
+    let _entropy = entropy::seed(DEFAULT_SEED);
+    let mut dice = Dice(seed.wrapping_mul(0x1234_5678_9abc_def1));
+    let scenario = Scenario {
+        kind: Kind::Join, entities: 1, commits: 1, members: 1, network: None, network_label: "none".into(),
+        vault_dir: std::env::temp_dir().join("dialog-soak-zz-writes-live"), seed: DEFAULT_SEED,
+    };
+    let site = Site::seed(&scenario).await?;
+    // Each write of a value is a tag; a value stands while a tag of it does.
+    type Held = BTreeMap<(usize, usize), BTreeSet<u64>>;
+    let mut tag = 0;
+    let mut held: [(Held, BTreeSet<u64>); 2] = Default::default();
+    let fact = |cell: usize, kind: usize| Stored { the: ANY, of: node(cell), is: alike(kind), one: false, layer: None };
+    let mut first = Vec::new();
+    for cell in 0..2 {
+        for kind in 0..5 {
+            if dice.odds(60) {
+                tag += 1;
+                for side in &mut held { side.0.entry((cell, kind)).or_default().insert(tag); }
+                first.push((true, fact(cell, kind)));
+            }
+        }
+    }
+    first.push((true, Stored { the: "g/note", of: node(0), is: Value::String("n".into()), one: true, layer: None }));
+    let writer = site.branch.stack().perform(&site.operator).await?;
+    Save("first", first).perform(&writer, &site.operator).await?;
+    site.branch.push().perform(&site.operator).await?;
+    let (one, one_env) = site.mount("a").await?;
+    let (other, other_env) = site.mount("b").await?;
+    one.pull(Download::MinimalRanges).perform(&one_env).await?;
+    other.pull(Download::MinimalRanges).perform(&other_env).await?;
+    let here = one.stack().perform(&one_env).await?;
+    let there = other.stack().perform(&other_env).await?;
+    let (mut wrong, mut asked) = (0, 0);
+    let mut told = String::new();
+    for round in 0..4 {
+        for (side, stack, env) in [(0, &here, &one_env), (1, &there, &other_env)] {
+            // Enough other commits that a merge repairs by coverage records.
+            let others = [0, 4, 12][dice.up_to(3)];
+            for _ in 0..others {
+                let fact = Stored { the: "g/note", of: node(2 + dice.up_to(500)), is: Value::String(dice.up_to(9999).to_string()), one: true, layer: None };
+                Save("other", vec![(true, fact)]).perform(stack, env).await?;
+            }
+            told += &format!("| {} {others} others ", ["A", "B"][side]);
+            for _ in 0..dice.up_to(3) {
+                let mut all: BTreeMap<(usize, usize), bool> = BTreeMap::new();
+                for _ in 0..1 + dice.up_to(3) { all.insert((dice.up_to(2), dice.up_to(5)), dice.odds(50)); }
+                let mut save = Vec::new();
+                for (&(cell, kind), &assert) in &all {
+                    let (tags, gone) = &mut held[side];
+                    let at = tags.entry((cell, kind)).or_default();
+                    // Writing what stands is no news.
+                    if assert == !at.is_empty() { continue }
+                    if assert { tag += 1; at.insert(tag); } else { gone.append(at); }
+                    save.push((assert, fact(cell, kind)));
+                }
+                if save.is_empty() { continue }
+                let save = Save("alike", save);
+                told += &format!("| {} {} ", ["A", "B"][side], save.says());
+                save.perform(stack, env).await?;
+            }
+        }
+        one.push().perform(&one_env).await?;
+        other.pull(Download::MinimalRanges).perform(&other_env).await?;
+        other.push().perform(&other_env).await?;
+        one.pull(Download::MinimalRanges).perform(&one_env).await?;
+        told += "| SYNC ";
+        let [(a, gone_a), (b, gone_b)] = &mut held;
+        gone_a.extend(gone_b.iter().copied());
+        gone_b.clone_from(gone_a);
+        for (key, tags) in b.iter() { a.entry(*key).or_default().extend(tags.iter().copied()) }
+        for tags in a.values_mut() { tags.retain(|it| !gone_a.contains(it)) }
+        b.clone_from(a);
+        let mut wanted: Vec<String> = a.iter().filter(|(_, tags)| !tags.is_empty()).map(|(&(cell, kind), _)| format!("{cell} {:?}", alike(kind))).collect();
+        wanted.sort();
+        for (side, stack, env) in [("a", &here, &one_env), ("b", &there, &other_env)] {
+            let mut found = Vec::new();
+            for cell in 0..2 {
+                let query = PremiseQuery::new(premises(vec![json!({
+                    "assert": { "the": { "symbol:": ANY }, "cardinality": "many" },
+                    "where": { "of": { "entity:": node(cell) }, "is": var("v") }
+                })])?, ["v"])?;
+                let rows: Vec<PremiseRow> = stack.query().select(query).perform(env).try_vec().await?;
+                found.push((cell, rows.iter().map(|row| format!("{row:?}")).collect::<Vec<_>>()));
+            }
+            asked += 1;
+            let many: usize = found.iter().map(|it| it.1.len()).sum();
+            let all = found.iter().all(|(cell, rows)| {
+                let of: Vec<_> = wanted.iter().filter_map(|it| it.strip_prefix(&format!("{cell} "))).collect();
+                of.len() == rows.len() && of.iter().all(|it| rows.iter().any(|row| row.contains(it)))
+            });
+            if !all {
+                wrong += 1;
+                println!("WRONG seed {seed} round {round} side {side} found {many} {found:?} wanted {wanted:?} {told}");
+            }
+        }
+        if one.revision().map(|it| it.tree) != other.revision().map(|it| it.tree) { println!("TREES seed {seed} round {round} {told}") }
+        if wrong > 0 { break }
+    }
+    std::fs::remove_dir_all(&site.run_dir)?;
+    Ok((asked, wrong))
+}
+
+#[test]
+fn zz_alike() -> Result<()> {
+    let get = |name: &str, or: u64| std::env::var(name).ok().and_then(|it| it.parse().ok()).unwrap_or(or);
+    let first = get("ZZ_FIRST", 0);
+    let (mut asked, mut wrong, mut failed) = (0, 0, 0);
+    for seed in first..first + get("ZZ_COUNT", 1) {
+        match tokio::runtime::Builder::new_current_thread().enable_all().start_paused(true).build()?.block_on(alike_case(seed)) {
+            Ok(it) => { asked += it.0; wrong += u64::from(it.1 > 0) }
+            Err(error) => { failed += 1; println!("FAILED seed {seed} {error:#}") }
+        }
+    }
+    println!("ALIKE runs {} reads {asked} runs wrong {wrong} failed {failed}", get("ZZ_COUNT", 1));
+    Ok(())
+}
+
+// Loops. Rules that loop through the entries of the keyed collection `k.x`,
+// some through an absence, and recursions over links and one kind (#2630).
+// `l`: a query asked cold and again, then kept while a peer and this replica
+// write, and held against the same query asked anew.
+
+fn when_is(the: &str, of: Json, is: Json) -> Json {
+    json!({ "assert": { "the": { "symbol:": the }, "cardinality": "many" }, "where": { "of": of, "is": is } })
+}
+
+fn entry_is(key: Json, of: Json, is: Json) -> Json {
+    json!({ "assert": { "the": { "domain": "k.x", "keyed": "dictionary" }, "cardinality": "many" },
+            "where": { "of": of, "is": is, "key": key } })
+}
+
+fn concludes(the: Json, key: Option<Json>, when: Vec<Json>, unless: Vec<Json>) -> Result<DeductiveRule> {
+    let mut head = json!({ "attribute": { "the": the, "cardinality": "many" }, "of": var("x"), "is": var("v") });
+    if let Some(key) = key { head["key"] = key }
+    let mut rule = json!({ "deduce": [head], "when": when });
+    if !unless.is_empty() { rule["unless"] = json!(unless) }
+    let read: dialog_query::rule::DeduceDescriptor = serde_json::from_value(rule.clone()).with_context(|| rule.to_string())?;
+    read.compile().with_context(|| rule.to_string())
+}
+
+fn loops_of(dice: &mut Dice) -> Result<Vec<(String, DeductiveRule)>> {
+    let keyed = json!({ "domain": "k.x", "keyed": "dictionary" });
+    let mut all = Vec::new();
+    for _ in 0..3 + dice.up_to(4) {
+        let [head, read] = [0, 1].map(|_| ["a", "b", "c", "d"][dice.up_to(4)]);
+        let key = |it: &str| json!({ "text:": it });
+        let (x, u, v) = (var("x"), var("u"), var("v"));
+        let tagged = json!("g/tagged");
+        let (says, rule) = match dice.up_to(8) {
+            0 => (format!("{head}(x,v) <- link1(x,v)"), concludes(keyed.clone(), Some(key(head)), vec![when_is("g/link1", x, v)], vec![])),
+            1 => (format!("{head}(x,v) <- {read}(x,v)"), concludes(keyed.clone(), Some(key(head)), vec![entry_is(key(read), x, v)], vec![])),
+            2 | 3 => (format!("{head}(x,v) <- link0(x,u) {read}(u,v)"), concludes(keyed.clone(), Some(key(head)), vec![when_is("g/link0", x, u.clone()), entry_is(key(read), u, v)], vec![])),
+            4 => ("?k(x,v) <- link0(x,u) ?k(u,v)".into(), concludes(keyed.clone(), Some(var("k")), vec![when_is("g/link0", x, u.clone()), entry_is(var("k"), u, v)], vec![])),
+            5 => (format!("tagged(x,v) <- {read}(x,v)"), concludes(tagged, None, vec![entry_is(key(read), x, v)], vec![])),
+            6 => (format!("{head}(x,v) <- {read}(x,v) unless tagged(x,v)"), concludes(keyed.clone(), Some(key(head)), vec![entry_is(key(read), x.clone(), v.clone())], vec![when_is("g/tagged", x, v)])),
+            _ => (format!("{head}(x,v) <- link1(x,v) unless tagged(x,v)"), concludes(keyed.clone(), Some(key(head)), vec![when_is("g/link1", x.clone(), v.clone())], vec![when_is("g/tagged", x, v)])),
+        };
+        all.push((says, rule?));
+    }
+    if dice.odds(60) {
+        all.push(("through(x,v) <- link1(x,v)".into(), concludes(json!("g/through"), None, vec![when_is("g/link1", var("x"), var("v"))], vec![])?));
+        all.push(("through(x,v) <- link1(x,u) kind1(x) through(u,v)".into(), concludes(json!("g/through"), None, vec![
+            when_is("g/link1", var("x"), var("u")), when_is("g/kind", var("x"), json!({ "text:": "kind1" })), when_is("g/through", var("u"), var("v")),
+        ], vec![])?));
+    }
+    Ok(all)
+}
+
+async fn asked<Env>(stack: &Stack, env: &Env, query: &PremiseQuery) -> Result<Vec<String>>
+where
+    Env: dialog_repository::StackEnv + Clone + dialog_common::ConditionalSend,
+{
+    let rows: Vec<PremiseRow> = stack.query().select(query.clone()).perform(env).try_vec().await?;
+    let mut rows: Vec<String> = rows.iter().map(|row| format!("{row:?}").split("key: ").next().unwrap_or_default().to_string()).collect();
+    rows.sort();
+    Ok(rows)
+}
+
+async fn loops(seed: u64, items: usize, unshaped: bool) -> Result<()> {
+    let _entropy = entropy::seed(DEFAULT_SEED);
+    let mut dice = Dice(seed.wrapping_mul(0x1234_5678_9abc_def1));
+    let scenario = Scenario {
+        kind: Kind::Join, entities: 1, commits: 1, members: 1, network: None, network_label: "none".into(),
+        vault_dir: std::env::temp_dir().join("dialog-soak-zz-writes-live"), seed: DEFAULT_SEED,
+    };
+    let mut site = Site::seed(&scenario).await?;
+    site.unshaped = unshaped;
+    let link = |dice: &mut Dice, the: &'static str, of: usize| Stored { the, of: node(of), is: spelled(dice.up_to(items), 1), one: false, layer: None };
+    let mut first = Vec::new();
+    for at in 0..items {
+        first.push((true, link(&mut dice, "g/link0", at)));
+        if dice.odds(50) { first.push((true, link(&mut dice, "g/link1", at))) }
+        first.push((true, Stored { the: "g/kind", of: node(at), is: Value::String(format!("kind{}", dice.up_to(5))), one: false, layer: None }));
+        for the in ["k.x/a", "k.x/b", "k.x/c"] {
+            if dice.odds(8) { first.push((true, link(&mut dice, the, at))) }
+        }
+    }
+    let stored = first.iter().map(|it| it.1.clone()).collect::<Vec<_>>();
+    let writer = site.branch.stack().perform(&site.operator).await?;
+    Save("first", first).perform(&writer, &site.operator).await?;
+    let rules = loops_of(&mut dice)?;
+    let mut says = String::new();
+    for (say, rule) in &rules {
+        says += &format!("[{say}] ");
+        if let Err(error) = site.branch.transact(async |to| Ok::<_, CommitError>(to.assert(rule))).perform(&site.operator).await {
+            println!("REFUSED seed {seed} {say} {error:#}");
+        }
+    }
+    site.branch.push().perform(&site.operator).await?.context("pushed")?;
+    let only = std::env::var("ZZ_ONE").ok();
+    for at in 0..6 {
+        let of = if dice.odds(60) { json!({ "entity:": node(dice.up_to(items)) }) } else { var("x") };
+        let key = ["a", "b", "c", "d"][dice.up_to(4)];
+        let (what, read) = match at {
+            0 | 1 => ("entry", entry_is(json!({ "text:": key }), of.clone(), var("v"))),
+            2 => ("keyed", entry_is(var("k"), of.clone(), var("v"))),
+            3 => ("tagged", when_is("g/tagged", of.clone(), var("v"))),
+            4 => ("through", when_is("g/through", of.clone(), var("v"))),
+            _ => ("aside", when_is("dialog.rule/quarantined", var("x"), var("v"))),
+        };
+        let mut names = vec!["v"];
+        if at == 2 { names.push("k") }
+        if of == var("x") || at == 5 { names.push("x") }
+        let query = PremiseQuery::new(premises(vec![read.clone()])?, names)?;
+        let changes: Vec<Save> = (0..3).map(|_| Save("change", (0..1 + dice.up_to(3)).map(|_| {
+            if dice.odds(35) { return (false, stored[dice.up_to(stored.len())].clone()) }
+            let the = ["g/link0", "g/link1", "k.x/a", "k.x/b", "k.x/c"][dice.up_to(5)];
+            let of = match of.get("entity:") { Some(it) if dice.odds(50) => it.as_str().unwrap().to_string(), _ => node(dice.up_to(items)) };
+            (true, Stored { of, ..link(&mut dice, the, 0) })
+        }).collect())).collect();
+        if only.as_deref().is_some_and(|it| it != format!("l{at}")) { continue }
+        let case = format!("seed {seed} l{at}");
+        let count = rules.len();
+        let about = |more: &str| format!("{read} {more} RULES {says}");
+        simulation::lockstep(true);
+        let (client, operator) = site.mount(&format!("l{at}")).await?;
+        client.pull(Download::MinimalRanges).perform(&operator).await?;
+        let stack = client.stack().perform(&operator).await?;
+        for nth in 0..2 {
+            match cost(asked(&stack, &operator, &query)).await {
+                Ok((rows, cost)) => say(&format!("{case}.{nth}"), &format!("{what}-{}", ["cold", "again"][nth]), !unshaped, count, digest(rows), &cost, &about("")),
+                Err(error) => println!("ERROR {case}.{nth} {error:#}"),
+            }
+        }
+        if at == 5 { simulation::lockstep(false); continue }
+        let (other, env) = site.mount(&format!("l{at}live")).await?;
+        other.pull(Download::MinimalRanges).perform(&env).await?;
+        let there = other.stack().perform(&env).await?;
+        let mut live = there.subscribe(query.clone());
+        for nth in 0..=changes.len() {
+            let mut told = String::new();
+            if let Some(change) = nth.checked_sub(1).map(|it| &changes[it]) {
+                told = change.says();
+                if nth == 2 {
+                    match cost(change.perform(&there, &env)).await {
+                        Ok(((), cost)) => say(&format!("{case}.{}", 10 + nth), "loop-save", !unshaped, count, 0, &cost, &about(&told)),
+                        Err(error) => println!("ERROR {case} save {error:#}"),
+                    }
+                } else {
+                    simulation::lockstep(false);
+                    change.perform(&writer, &site.operator).await?;
+                    site.branch.push().perform(&site.operator).await?;
+                    simulation::lockstep(true);
+                    let ((), pull) = cost(async { other.pull(Download::MinimalRanges).perform(&env).await?; Ok(()) }).await?;
+                    say(&format!("{case}.{}", 10 + nth), "loop-pull", !unshaped, count, 0, &pull, &about(&told));
+                }
+                there.schedule_poll();
+            }
+            let polled = cost(async { Ok(there.settle(&env).await.map(|_| ())?) }).await;
+            live.poll();
+            let mut rows: Vec<String> = live.results().iter().map(|row| format!("{row:?}").split("key: ").next().unwrap_or_default().to_string()).collect();
+            rows.sort();
+            match polled {
+                Ok(((), cost)) => say(&format!("{case}.{}", 20 + nth), &format!("{what}-{}", if nth == 0 { "first" } else { "poll" }), !unshaped, count, digest(rows.clone()), &cost, &about(&told)),
+                Err(error) => println!("ERROR {case} poll {error:#}"),
+            }
+            tokio::time::sleep(Duration::from_secs(60)).await;
+            let anew = asked(&there, &env, &query).await?;
+            if anew != rows { println!("STALE {case} poll {nth} live {} anew {} | {}", rows.len(), anew.len(), about(&told)) }
+        }
+        simulation::lockstep(false);
+    }
+    std::fs::remove_dir_all(&site.run_dir)?;
+    Ok(())
+}
+
+#[test]
+fn zz_loops() -> Result<()> {
+    let get = |name: &str, or: u64| std::env::var(name).ok().and_then(|it| it.parse().ok()).unwrap_or(or);
+    let first = get("ZZ_FIRST", 0);
+    for seed in first..first + get("ZZ_COUNT", 1) {
+        let done = tokio::runtime::Builder::new_current_thread().enable_all().start_paused(true).build()?
+            .block_on(loops(seed, get("ZZ_ITEMS", 300) as usize, get("ZZ_ZERO", 0) == 1));
+        if let Err(error) = done { println!("ZZ FAILED seed {seed} {error:#}") }
+    }
+    Ok(())
+}

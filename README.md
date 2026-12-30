@@ -199,3 +199,13 @@ At d44e73aad against integration 966dd9d67. `2477/zz_ahead_tests.rs` goes to `ru
 ### For the join of #2433 on wip/batch-12
 
 `2433/`: `2433-second-review.patch` run on 134593601: `review_sleeper`, `review_random` (seeds 1 to 3000), and the 158 tests on branches made again, damage, migration, the registry and what is held nowhere.
+
+### For wip/batch-13
+
+In `saves/zz_writes_live_tests.rs`, beside the random saves and live queries:
+
+- `zz_two_devices`: two devices save, push, merge and pull. `twocmp.py` compares two trees.
+- `zz_alike`: cells of values spelled the same (#1834), held against a model.
+- `zz_loops`: rules that loop through a keyed collection and recursions (#2562, #2630), asked cold, kept live, and held against the query asked anew. `lpcmp.py` compares two trees.
+
+`saves/steps_random.rs`: each wait for the store on the device in random saves and pulls. Its first lines say where it goes.
