@@ -290,12 +290,12 @@ export function mount(root, fire) {
           else was.textContent = says.text;
         }
         bind(id, was, says.events);
-        if (says.given) under(was, node);
+        if (says.given && was.tagName === "SELECT") options(was, () => under(was, node));
+        else if (says.given) under(was, node);
         return was;
       });
       for (const node of olds) if (!stands.includes(node)) node.remove();
       order(left, stands, new Set(olds), ours);
-      if (left.tagName === "SELECT" && stands.some((node) => now.has(node))) chosen(left);
     };
     under(root, staged);
   }
@@ -325,6 +325,23 @@ export function mount(root, fire) {
       if (!there.has(node) || beside(node, "previousSibling") !== last) {
         parent.insertBefore(node, last.nextSibling);
       }
+    }
+  }
+
+  /**
+   * Have `drawn` draw the options of `select`, which drops a choice with the
+   * option it was made of. One the person is making, or whose event waits, is
+   * made again of the option that says the same, where there still is one.
+   */
+  function options(select, drawn) {
+    const before = [...select.options];
+    const chose = [...select.selectedOptions].map((option) => option.value);
+    drawn();
+    const all = [...select.options];
+    if (all.length === before.length && all.every((option, at) => option === before[at])) return;
+    if (!focused(select) && !awaited(select)) chosen(select);
+    else if (chose.every((value) => all.some((option) => option.value === value))) {
+      for (const option of all) option.selected = chose.includes(option.value);
     }
   }
 

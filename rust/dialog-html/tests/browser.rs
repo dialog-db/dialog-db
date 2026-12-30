@@ -2274,6 +2274,34 @@ fn it_gives_no_field_what_was_typed_in_another() -> Result<(), JsValue> {
     Ok(())
 }
 
+/// A choice that sends nothing by itself, as one in a form not sent yet, stays
+/// over a stream that draws the same.
+#[wasm_bindgen_test]
+fn it_keeps_a_choice_that_was_not_sent() -> Result<(), JsValue> {
+    let page = Applied::new()?;
+    let drawn = || {
+        let select = element("select", serde_json::json!([["value", "x"]]));
+        let mut ops = vec![
+            serde_json::json!({ "Begin": { "version": 5 } }),
+            serde_json::json!({ "Create": { "id": 0, "node": select, "row": "a" } }),
+        ];
+        for (id, says) in [(1, "x"), (2, "y")] {
+            let option = element("option", serde_json::json!([["value", says]]));
+            ops.push(serde_json::json!({ "Create": { "id": id, "node": option } }));
+            ops.push(serde_json::json!({ "Place": { "id": id, "parent": 0, "before": null } }));
+        }
+        ops.push(serde_json::json!({ "Place": { "id": 0, "parent": null, "before": null } }));
+        serde_json::Value::from(ops)
+    };
+    page.apply(drawn())?;
+    let select = page.at("select")?;
+    js_sys::Reflect::set(&select, &"value".into(), &"y".into())?;
+    page.apply(drawn())?;
+    assert!(select.is_connected());
+    assert_eq!(js_sys::Reflect::get(&select, &"value".into())?, "y");
+    Ok(())
+}
+
 /// A control whose own event still waits keeps what it holds over a stream that
 /// has another value for it, focused or not: that event is saved next, and the
 /// page shows it.
@@ -2284,25 +2312,33 @@ async fn it_keeps_what_waits_over_what_another_wrote() -> Result<(), JsValue> {
         select["Element"]["events"][0]["command"] = "choose".into();
         select
     };
-    let drawn = |nonce: &str, title: &str, value: &str| {
+    let drawn = |nonce: &str, title: &str, value: &str, options: &[&str]| {
         let mut told = told(200, nonce, &[title_of("a"), title_of(title), choice(value)]);
         let ops = told["json"]["ops"].as_array_mut().expect("ops");
-        for (id, says) in [(3, "x"), (4, "y"), (5, "z")] {
+        for (id, says) in (3..).zip(options) {
             let option = element("option", serde_json::json!([["value", says]]));
             ops.push(serde_json::json!({ "Create": { "id": id, "node": option } }));
             ops.push(serde_json::json!({ "Place": { "id": id, "parent": 2, "before": null } }));
         }
         told
     };
-    for focus in [true, false] {
+    let cases = [(true, false), (false, false), (true, true), (false, true)];
+    for (focus, another) in cases {
         let (_, root) = mount_root()?;
+        // The choices may have changed too, and are made anew then.
+        let options: &[&str] = if another {
+            &["w", "x", "y", "z"]
+        } else {
+            &["x", "y", "z"]
+        };
+        let from = 7 + 2 * options.len();
         let replies = serde_json::json!([
-            drawn("7", "b", "x"),
-            drawn("8", "theirs", "z"),
-            { "status": 200, "json": { "nonce": "8", "from": 13, "ops": [
+            drawn("7", "b", "x", &["x", "y", "z"]),
+            drawn("8", "theirs", "z", options),
+            { "status": 200, "json": { "nonce": "8", "from": from, "ops": [
                 { "Set": { "id": 1, "node": title_of("mine") } }
             ] } },
-            { "status": 200, "json": { "nonce": "8", "from": 14, "ops": [
+            { "status": 200, "json": { "nonce": "8", "from": from + 1, "ops": [
                 { "Set": { "id": 2, "node": choice("y") } }
             ] } },
         ]);
