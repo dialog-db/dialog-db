@@ -30,6 +30,7 @@ use crate::selection::Match;
 use crate::session::ProgramAnalysis;
 use crate::source::SelectRules;
 use crate::term::Term;
+use crate::types::Any;
 use crate::{Entity, Value};
 
 /// The bodies whose reads are still to be sized, of those [`ask_first`] asks
@@ -84,12 +85,18 @@ where
                 }
                 continue;
             }
+            // Asked for in every layer, so of a read of one the others would
+            // be fetched for nothing.
+            Plan::Scan(_, scan) if row.contains(&Term::<Any>::from(scan.layer())) => None,
             Plan::Scan(_, scan) => scan.resolved_selector(&row).ok(),
             Plan::Concept(_, query) => {
+                // Spelled as its evaluation spells it, which then finds the
+                // rules looked up here and looks up none itself.
+                let query = query.clone().canonical();
                 let key = query.terms.get(entry_key()).and_then(Term::as_constant);
                 let node = ProgramAnalysis::node(&query.predicate);
                 if followed.insert((node, key.cloned())) {
-                    bodies.extend(concluding(query, key, env).await?);
+                    bodies.extend(concluding(&query, key, env).await?);
                 }
                 query.lookup(&row)
             }

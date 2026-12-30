@@ -2524,6 +2524,62 @@ Why: an edit made after a pause was lost where 0.5 saves it.
 - Nothing stored or synced changes. The wire's version stays 5: a host from before
   ignores `command` and refuses as it did, and an event without one is refused by its
   stream as before.
+### Breaking: a loop of some entries of a keyed collection says nothing of the others
+
+[#2477](https://github.com/dialog-db/dialog-db/pull/2477), for
+[#1693](https://github.com/dialog-db/dialog-db/issues/1693),
+[#1084](https://github.com/dialog-db/dialog-db/issues/1084) and
+[#2300](https://github.com/dialog-db/dialog-db/issues/2300).
+
+Rules among the entries of one keyed collection now answer as the same rules
+among relations of their own do. Where the rules of an entry form a loop, that
+loop is evaluated by itself. An entry it reads is settled before it, and one
+that reads it after it.
+
+What this changes for you:
+
+- A wrong answer is gone. With `:k/s {"x" ?t}` inherited from a parent and
+  `(rule (deduce (?p :k/s {"w" "yes"})) (?p :k/s {"x" "open"}))`, a subject whose own
+  `"x"` is `"shut"` over an inherited `"open"` had a `"w"` of `"yes"`. It has
+  none.
+- Whether the rules of a collection close a cycle no longer rests on which of
+  their reads is met first, nor on the order they were installed in (#1084).
+- A rule on other keys of a collection is no longer set aside for a loop it is
+  not on: one that concludes the entry at `"c"` unless a fact read of the entry
+  at `"b"`, beside a rule that reads the entry at `"a"` into itself. Nor is one
+  that asks whether an entry is deduced where no rule deduces it, or that asks
+  this of an entry on a loop it is not on itself. The commit that adds such a
+  rule was refused, and is accepted.
+- A rule that decides on one entry to conclude another, on a loop of the two,
+  is now set aside and reported in `dialog.rule/quarantined`, as the same rule
+  between two relations is. It was taken for a rule that rewrites the entry it
+  concludes, and answered by a value no read gives.
+- A rule that reads an entry by the name of its own relation and picks among its
+  values, `(?p :ks/a* (max ?v))`, picks among those that rules conclude too, and
+  picks the greatest. It gave one of them, not always the greatest (#2300).
+- A rule that reads an entry on a loop and binds the layer it is in,
+  `(?p :k/s {"a" ?t} :in ?l)`, answers with every layer that holds it.
+- A cold read of what several rules conclude, or of a loop, takes fewer round
+  trips: what the rules read first is asked for at once, and not by one rule
+  after the other.
+- `fixpoint::Continuation::new` takes an `Arc<Mutex<Retained>>`, the tables of
+  every loop a standing query rests on, where it took the one table.
+- A rule that reads and concludes an entry at a variable key, `{?k ?v}`, is still
+  taken as one for every key. It can be set aside for a loop its keys never
+  close, and the report then speaks of an absence test that is not in the rule.
+
+Why: a collection with a loop in it was analysed and evaluated as one relation,
+so every rule of it ran inside the loop. There a read sees each value the loop
+derives, the ones a later value displaces among them, and a rule that decides on
+one answered for a value no reader is given.
+
+#### Compatibility and migration
+
+Nothing stored or synced changes, and there is nothing to run. Which rules are
+set aside is judged anew by each replica from the rules it holds, so a replica
+on an older release may set aside others than one on this does. An induction that
+read a wrong entry may have stored what it concluded: that stays until it is
+retracted.
 
 ### Breaking: a number a rule concludes is of its claim's type
 
