@@ -1,0 +1,34 @@
+diff --git a/rust/dialog-query/src/planner/conjunction.rs b/rust/dialog-query/src/planner/conjunction.rs
+index 500f538f9..08dba0e92 100644
+--- a/rust/dialog-query/src/planner/conjunction.rs
++++ b/rust/dialog-query/src/planner/conjunction.rs
+@@ -202,6 +202,11 @@ impl Conjunction {
+         self
+     }
+ 
++    /// Whether it chooses.
++    pub fn zz_chooses(&self) -> bool {
++        self.others.is_some()
++    }
++
+     /// This plan, begun with the read it was planned with, whichever of its
+     /// [`others`](Self::others) finds fewest: for the rules of a recursion. Its
+     /// rounds follow one another through entities that no round knows ahead, so
+diff --git a/rust/dialog-repository/src/repository/branch/transaction/induce.rs b/rust/dialog-repository/src/repository/branch/transaction/induce.rs
+index 8de17c142..447f40037 100644
+--- a/rust/dialog-repository/src/repository/branch/transaction/induce.rs
++++ b/rust/dialog-repository/src/repository/branch/transaction/induce.rs
+@@ -4251,6 +4251,13 @@ async fn evaluate_seed<'a, 'r>(
+         let maker = || Maker::new([rule.this()], body(), analysis.types.clone());
+         let plan =
+             Planner::with_types(body(), analysis.types.clone()).plan_seeded(&scope, &matched)?;
++        let plan = plan.map(|plan| {
++            let off = std::env::var_os("ZZ_SEEDPLAN").is_some();
++            if std::env::var_os("ZZ_TELL").is_some() {
++                println!("SEEDED chooses {}", plan.zz_chooses());
++            }
++            if off { plan.as_planned() } else { plan }
++        });
+         Ok(plan.map(|plan| (plan.made_by(maker), matched)))
+     };
+     let Some(first) = planned().map_err(|error: TypeError| Seeded::Planning(error.to_string()))?
