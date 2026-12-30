@@ -86,8 +86,10 @@ async fn entries(branch: &Branch, operator: &Operator) -> Result<Vec<String>> {
 async fn it_keeps_the_rules_that_conclude_an_entry_by_name() -> Result<()> {
     let programs: Vec<Program> =
         serde_json::from_str(include_str!("fixtures/v0.5.1-named-keys.json"))?;
-    assert_eq!(programs.len(), 5);
-    for (at, program) in programs.iter().enumerate() {
+    assert_eq!(programs.len(), 15);
+    let orders = |at| [(at, false), (at, true)];
+    for (at, reversed) in (0..programs.len()).flat_map(orders) {
+        let program = &programs[at];
         let (operator, profile) = test_session_with_peer().await;
         let repo = test_repo(&operator, &profile).await;
         let branch = repo.branch("main").open().perform(&operator).await?;
@@ -103,7 +105,11 @@ async fn it_keeps_the_rules_that_conclude_an_entry_by_name() -> Result<()> {
         let commit = branch.transaction().assert(facts).commit().publish();
         commit.perform(&operator).await?;
         branch.refresh(&operator).await?;
-        for rule in &program.installed {
+        let mut installed: Vec<_> = program.installed.iter().collect();
+        if reversed {
+            installed.reverse();
+        }
+        for rule in installed {
             let mut rows = Changes::new();
             for (the, of, kind, is) in rule {
                 rows.associate(
@@ -122,13 +128,16 @@ async fn it_keeps_the_rules_that_conclude_an_entry_by_name() -> Result<()> {
         assert_eq!(
             upgraded.reinstalled.len(),
             program.installed.len(),
-            "program {at}: {upgraded:?}"
+            "program {at}, reversed: {reversed}: {upgraded:?}"
         );
 
         let read = entries(&branch, &operator).await?;
-        assert_eq!(read, program.answers, "program {at}");
+        assert_eq!(read, program.answers, "program {at}, reversed: {reversed}");
         let lost = program.answered.iter().find(|row| !read.contains(row));
-        assert_eq!(lost, None, "program {at} loses what 0.5.1 answered");
+        assert_eq!(
+            lost, None,
+            "program {at}, reversed: {reversed}, loses what 0.5.1 answered"
+        );
     }
     Ok(())
 }
