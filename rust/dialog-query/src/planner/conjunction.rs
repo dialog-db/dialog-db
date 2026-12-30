@@ -11,7 +11,7 @@ use crate::concept::query::{ConceptNarrowing, ConceptQuery};
 use crate::merge_join::{Missing, held_merge_join, left_merge_join, multi_merge_join_repeating};
 use crate::optional::OptionalAttributeQuery;
 use crate::selection::{Match, Run, Selection};
-use crate::type_system::Type as Kind;
+use crate::type_system::{Primitive, Type as Kind};
 use crate::types::Any;
 use crate::unmade::Maker;
 use crate::{Binding, Environment, EvaluationError, SortOrder, Term};
@@ -1019,6 +1019,17 @@ impl Conjunction {
                 scans.iter().map(|scan| scan.resolved_selector(row)).collect()
             };
             let mut decided: Option<bool> = None;
+            // Joined on a number, no read is in order: each reads the numbers
+            // it finds through its own type, and an index may keep those of one
+            // type apart from those of another.
+            let numbers = {
+                let read = scans.iter().filter_map(|scan| match scan {
+                    MergeInput::Scan(scan) => Some(&**scan),
+                    MergeInput::Relation(..) => None,
+                });
+                read.chain(optional.iter().map(OptionalAttributeQuery::query))
+                    .any(|query| reads_numbers(query, &variable))
+            };
 
             // The merge ends with the first input that does.
             let partial = descent.clone().in_part();
@@ -1204,7 +1215,7 @@ impl Conjunction {
                     let unsorted: Vec<bool> = asked
                         .iter()
                         .zip(ranged)
-                        .map(|(unsorted, ranged)| *unsorted || ranged)
+                        .map(|(unsorted, ranged)| numbers || *unsorted || ranged)
                         .collect();
                     // One input out of order leads: it is joined as it
                     // streams. An optional field cannot lead, since it does
@@ -1275,6 +1286,15 @@ impl Conjunction {
             }
         })
     }
+}
+
+/// Whether `query` can bind `variable` to a number that it reads as a value.
+fn reads_numbers(query: &DynamicAttributeQuery, variable: &str) -> bool {
+    query.is().name() == Some(variable)
+        && query.is().kind().is_none_or(|kind| {
+            let read = kind.primitive_part();
+            read.intersect(Primitive::NUMBERS).is_some()
+        })
 }
 
 /// What `question` answers, and `inputs`, which have read on towards their

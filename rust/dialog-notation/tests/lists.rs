@@ -414,7 +414,8 @@ async fn redraws_what_a_row_is_drawn_from<E: Writer>(branch: &Branch, operator: 
         &mut analyzer,
         branch,
         operator,
-        r#"(induce {:when   #{(list:home :list/item {"a" ?todo})}
+        r#"(induce {:when   #{(list:home :list/item {"a" ?todo})
+                              (unless (?todo :todo/title "Buy oat milk"))}
                     :assert #{(?todo :todo/title "Buy oat milk")}})"#,
     )
     .await?;
@@ -433,7 +434,8 @@ async fn redraws_what_a_row_is_drawn_from<E: Writer>(branch: &Branch, operator: 
         &mut analyzer,
         branch,
         operator,
-        r#"(induce {:when   #{(list:home :list/item {"b" ?todo})}
+        r#"(induce {:when   #{(list:home :list/item {"b" ?todo})
+                              (unless (?todo :todo/status :done))}
                     :assert #{(?todo :todo/status :done)}})"#,
     )
     .await?;
