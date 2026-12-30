@@ -975,6 +975,10 @@ fn wanted(trees: &[Syntax]) -> BTreeMap<String, Option<usize>> {
                     let items = operand.items.as_slice();
                     if let Some(name) = operator.as_label() {
                         used(name);
+                        // `(:note/page :page/path "/notes")` is a fact of a
+                        // keyword, where `(:todo/add! {…})` sends a command.
+                        let names = items.iter().step_by(2).filter_map(Syntax::as_label);
+                        names.filter(|name| name.contains('/')).for_each(&mut used);
                     } else if let Syntax::Reference(_) = &**operator {
                         // A word given a relation by its name, `(retract
                         // (rule :todo/toggle! …))`.
@@ -1054,11 +1058,6 @@ fn named(trees: &[Syntax]) -> BTreeMap<String, Option<usize>> {
         }
     }
     found
-}
-
-/// The relations `form` names in the primitive form, as [`named`] says them.
-pub(crate) fn relations(form: &Syntax) -> BTreeSet<String> {
-    named(std::slice::from_ref(form)).into_keys().collect()
 }
 
 /// The relation `fact` names where it is a fact in the primitive form, and the
