@@ -486,6 +486,27 @@ impl DynamicAttributeQuery {
         Box::pin(read.derived(env, selection, descent)).await
     }
 
+    /// The one range of stored facts that answers this read for `row`, or
+    /// `None` where some rule derives the relation too: how many facts are
+    /// stored then says nothing of how much the read costs.
+    pub(crate) async fn stored_range<'a, Env>(
+        &self,
+        row: &Match,
+        env: &'a Env,
+    ) -> Option<Selector<Constrained>>
+    where
+        Env: crate::Scope<'a>,
+    {
+        if let Some(reach) = self.reach() {
+            let derived = Provider::<DerivesRelation>::execute(env, reach).await;
+            // One that fails to be read is met again, and reported, by the read.
+            if derived.unwrap_or(true) {
+                return None;
+            }
+        }
+        self.resolved_selector(row).ok()
+    }
+
     /// What a rule has to conclude for this read to answer more than its
     /// scan does: a named relation, or a variable one over the entries of a
     /// keyed collection. `None` for a read that is its scan whatever the
@@ -760,16 +781,14 @@ impl DynamicAttributeQuery {
     /// collections rules conclude entries of
     /// ([`DeductiveRule::reading_derived`](crate::DeductiveRule::reading_derived)):
     /// a read whose attribute is a variable, or one asking for a fact's
-    /// cause, its layer or whether it was deduced, or picking the greatest or
-    /// the least value, which no rewrite turns into a concept read. Any other
-    /// read of an entry is rewritten wherever some rule concludes entries of
-    /// its collection, so it reads the collection's attribute concept as a
-    /// concept premise, and none is built for it here.
+    /// cause, its layer or whether it was deduced, which no rewrite turns into
+    /// a concept read. Any other read of an entry is rewritten wherever
+    /// some rule concludes entries of its collection, so it reads the
+    /// collection's attribute concept as a concept premise, and none is
+    /// built for it here.
     pub(crate) fn unrewritten_collection_read(&self) -> Option<CollectionRead> {
-        let asks = !self.cause().is_blank()
-            || !self.deduced().is_blank()
-            || self.layer().name().is_some()
-            || self.ranking().is_some();
+        let asks =
+            !self.cause().is_blank() || !self.deduced().is_blank() || self.layer().name().is_some();
         if matches!(self.the(), Term::Constant(_)) && !asks {
             return None;
         }

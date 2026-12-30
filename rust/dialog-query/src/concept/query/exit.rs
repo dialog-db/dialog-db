@@ -7,7 +7,6 @@
 //! rule is asked about, so they are kept for the query on its
 //! [`Memo`](crate::recall::Memo), and each entity looks its own up.
 
-use super::ahead::Sizes;
 use super::fixpoint::{self, Answer};
 use super::lookup::{At, Lookup};
 use super::nesting::Descent;
@@ -23,7 +22,6 @@ use crate::session::ProgramAnalysis;
 use crate::term::Term;
 use crate::type_system::Type as Kind;
 use crate::types::Any;
-use futures_util::future::try_join;
 use std::sync::{Arc, Mutex};
 
 /// How a read takes the rows of a cycle out of it.
@@ -213,15 +211,7 @@ impl Exit {
         // has its rows kept has none.
         let typed = matches!(&reading, Exiting::Elected { lens: Some(_), .. });
         let whole = rules.continuation().is_none() || typed || descent.keeps();
-        // The rules of the entries no cycle yields are read after the cycles,
-        // and what they read is asked for before.
-        let beside = query.beside_cycles(rules);
-        let sizes = match &beside {
-            Some(rest) => Box::pin(query.ask_off(rest, reading.lens(), env)).await?,
-            None => Sizes::default(),
-        };
-        let cycles = Box::pin(query.cycles(rules, whole, env, descent));
-        let (rows, ()) = try_join(cycles, Box::pin(sizes.ask(env))).await?;
+        let rows = Box::pin(query.cycles(rules, whole, env, descent)).await?;
         // The cycle holds the newest stored value of a cell, whatever its
         // type, and not the one the caller's type elects.
         let rows = match &reading {
@@ -239,7 +229,7 @@ impl Exit {
             _ => rows,
         };
         let mut rows = reading.take(rows, concept)?;
-        if let Some(rest) = beside {
+        if let Some(rest) = query.beside_cycles(rules) {
             let (lens, ranking) = (reading.lens(), reading.ranking());
             let read = query.read_off(rest, lens, ranking, env, descent);
             let mut rest = Box::pin(read).await?;
@@ -774,8 +764,9 @@ mod tests {
             };
             let transaction = branch.transaction().assert(added);
             transaction.commit().publish().perform(&operator).await?;
-            let changed = held.with_changes(Arc::new(vec![change]), Arc::default());
             let rules = registry.acquire(&query.predicate)?;
+            let changed = (held.answering(&query, &rules))
+                .with_changes(Arc::new(vec![change]), Arc::default());
             let rules = rules.with_continuation(changed);
             let source = TestEnv::new(&branch, &operator, registry.clone());
             let descent = match keeping {

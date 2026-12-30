@@ -2379,6 +2379,7 @@ where
                     // the retained table when either phase declines.
                     drop(query_env);
                     let mut continuation = Continuation::new(self.fixpoint.clone())
+                        .answering(&read, &rules)
                         .with_changes(Arc::new(asserted.to_vec()), Arc::new(retracted.to_vec()));
                     // A field that may be absent answers for one row that
                     // there is none, so for all the rows at once.

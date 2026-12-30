@@ -1,6 +1,5 @@
 //! What reading a relation a cycle of rules derives costs a cold replica,
-//! by the layer each premise of the rules reads (#1261), and what reads
-//! joined over two layers do.
+//! by the layer each premise of the rules reads (#1261).
 
 use anyhow::{Context as _, Result};
 use dialog_common::helpers::entropy;
@@ -61,36 +60,23 @@ fn rules(hop: Option<&str>, own: Option<&str>) -> Result<Vec<DeductiveRule>> {
     .collect()
 }
 
-fn fact(the: &str, of: &str, is: Value) -> Result<AttributeStatement> {
+fn link(from: String, to: String) -> Result<AttributeStatement> {
     Ok(AttributeStatement {
-        the: Relation::from(the.parse::<CorpusRelation>()?),
-        of: of.parse()?,
-        is,
+        the: Relation::from("graph/next".parse::<CorpusRelation>()?),
+        of: from.parse()?,
+        is: Value::Entity(to.parse()?),
         cardinality: Some(Cardinality::Many),
     })
 }
 
-/// The links of every chain, each with whether it is kept in a durable layer:
-/// every other one where they are `split`.
-fn chains(split: bool) -> Result<Vec<(AttributeStatement, bool)>> {
-    let node = |chain, at| format!("node:{chain:0>40}-{at:0>40}");
-    let links = (0..CHAINS).flat_map(|chain| (0..DEPTH).map(move |at| (chain, at)));
-    links
-        .map(|(chain, at)| {
-            let next = Value::Entity(node(chain, at + 1).parse()?);
-            let link = fact("graph/next", &node(chain, at), next)?;
-            Ok((link, split && at % 2 == 1))
-        })
-        .collect()
-}
-
-/// What selecting `names` of `reads` costs a fresh client, over `rules` and
-/// `facts`, those marked in a durable layer.
+/// What reading every pair costs a fresh client, the premises reading as
+/// `hop` and `own` say and the read as `asked` does. `split` keeps every
+/// other link in a durable layer.
 async fn read_cold(
-    rules: Vec<DeductiveRule>,
-    facts: Vec<(AttributeStatement, bool)>,
-    reads: Vec<Json>,
-    names: &[&str],
+    hop: Option<&str>,
+    own: Option<&str>,
+    asked: Option<&str>,
+    split: bool,
 ) -> Result<(usize, PhaseReport)> {
     let _entropy = entropy::seed(DEFAULT_SEED);
     let scenario = Scenario {
@@ -106,6 +92,7 @@ async fn read_cold(
     let mut site = Site::seed(&scenario).await?;
     let durable: Entity = "memory:far".parse()?;
     let declared = LayerDeclaration::new(durable.clone(), LayerType::Branch);
+    let rules = rules(hop, own)?;
     site.branch
         .transact(async |transaction| {
             let mut transaction = transaction.assert(declared.clone());
@@ -118,11 +105,15 @@ async fn read_cold(
         .await?;
     let stack = site.branch.stack().perform(&site.operator).await?;
     let mut transaction = stack.transaction();
-    for (fact, apart) in facts {
-        transaction = match apart {
-            true => transaction.assert(fact.at(durable.clone())),
-            false => transaction.assert(fact),
-        };
+    for chain in 0..CHAINS {
+        for at in 0..DEPTH {
+            let node = |at| format!("node:{chain:0>40}-{at:0>40}");
+            let link = link(node(at), node(at + 1))?;
+            transaction = match split && at % 2 == 1 {
+                true => transaction.assert(link.at(durable.clone())),
+                false => transaction.assert(link),
+            };
+        }
     }
     transaction
         .commit()
@@ -133,13 +124,10 @@ async fn read_cold(
         .push()
         .perform(&site.operator)
         .await?
-        .context("the facts are pushed")?;
+        .context("the links are pushed")?;
 
-    let premises = reads.into_iter().map(|read| {
-        let read: Proposition = serde_json::from_value(read)?;
-        Ok(Premise::Assert(read))
-    });
-    let query = PremiseQuery::new(premises.collect::<Result<_>>()?, names.iter().copied())?;
+    let asked: Proposition = serde_json::from_value(read("graph/reach", "from", "to", asked))?;
+    let query = PremiseQuery::new(vec![Premise::Assert(asked)], ["from", "to"])?;
     site.unshaped = true;
     simulation::lockstep(true);
     simulation::reset_tally();
@@ -169,16 +157,16 @@ async fn read_cold(
 /// The rows, the round trips and the requests of [`read_cold`], on tokio's
 /// paused clock as the soak binary runs.
 fn cost(
-    rules: Vec<DeductiveRule>,
-    facts: Vec<(AttributeStatement, bool)>,
-    reads: Vec<Json>,
-    names: &[&str],
+    hop: Option<&str>,
+    own: Option<&str>,
+    asked: Option<&str>,
+    split: bool,
 ) -> Result<(usize, u64, u64)> {
     let (rows, phase) = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .start_paused(true)
         .build()?
-        .block_on(read_cold(rules, facts, reads, names))?;
+        .block_on(read_cold(hop, own, asked, split))?;
     let trips = phase.round_trips.context("the read counts its chain")?;
     Ok((rows, trips, phase.traffic.requests))
 }
@@ -204,41 +192,12 @@ fn it_reads_a_recursion_for_the_cost_of_the_layers_it_names() -> Result<()> {
         (true, PRIMARY, PRIMARY, PRIMARY, 600, (8, 8)),
     ] {
         let read = format!("split {split}, hop {hop:?}, own {own:?}, asked {asked:?}");
-        let reach = vec![self::read("graph/reach", "from", "to", asked)];
-        let (found, trips, requests) =
-            cost(rules(hop, own)?, chains(split)?, reach, &["from", "to"])?;
+        let (found, trips, requests) = cost(hop, own, asked, split)?;
         assert_eq!(found, rows, "{read}");
         assert!(
             trips <= most.0 && requests <= most.1,
             "{trips} trips and {requests} requests: {read}"
         );
     }
-    Ok(())
-}
-
-/// Reads joined on a thing of the primary, the last of them in a durable layer,
-/// wait no longer than they did when each lookup in the primary walked that
-/// layer too: it brings what the last one reads there.
-#[test]
-fn it_reads_a_thing_in_two_layers_for_the_trips_of_one_walk() -> Result<()> {
-    const PRIMARY: Option<&str> = Some("memory:");
-    const THINGS: usize = 3000;
-    let _counting = crate::COUNTING.blocking_lock();
-    let node = |at: usize| format!("node:{:0>40}", (at * 7919) % 100_003);
-    let mut facts = Vec::new();
-    for at in 0..THINGS {
-        let next = Value::Entity(node((at * 31 + 7) % THINGS).parse()?);
-        facts.push((fact("graph/next", &node(at), next)?, at % 5 == 0));
-        let text = Value::String(format!("{at:0>200}"));
-        facts.push((fact("graph/text", &node(at), text)?, at % 10 == 1));
-    }
-    let reads = vec![
-        read("graph/next", "x", "y", PRIMARY),
-        read("graph/next", "y", "z", PRIMARY),
-        read("graph/text", "x", "t", Some("memory:far")),
-    ];
-    let (found, trips, _) = cost(Vec::new(), facts, reads, &["x", "y", "z", "t"])?;
-    assert_eq!(found, 300);
-    assert!(trips <= 7, "{trips} trips");
     Ok(())
 }

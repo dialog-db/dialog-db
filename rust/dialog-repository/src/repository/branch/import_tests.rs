@@ -43,10 +43,10 @@ use crate::helpers::filesystem_session_with_peer;
 use crate::helpers::test_repo;
 use crate::{Branch, CommitError, ImportedFacts, LeftOut, RuleError, Transaction, Transient};
 
+#[cfg(not(target_arch = "wasm32"))]
+use super::migrate_once_tests::{DEVICES, Store};
 use super::rule_layer_tests::rule_facts;
 use super::syntax_rule_tests::expands;
-#[cfg(not(target_arch = "wasm32"))]
-use super::upgrade_firing_tests;
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
@@ -1265,20 +1265,16 @@ async fn it_reads_a_file_the_exporter_of_the_release_before_wrote() -> Result<()
 #[cfg(not(target_arch = "wasm32"))]
 #[dialog_common::test]
 async fn it_takes_the_data_of_a_file_the_release_before_wrote() -> Result<()> {
-    let root = tempfile::tempdir()?;
-    let (space, session) = upgrade_firing_tests::written_by_the_release_before(root.path()).await?;
-    let file = exported(&space, &session).await?;
+    let store = Store::open(DEVICES).await?;
+    let file = exported(&store.branch("main").await?, &store.session).await?;
     let (session, peer) = test_session_with_peer().await;
     let (_, copy) = spaces(&session, &peer).await?;
     let rows = CsvImporter::from(Cursor::new(file));
     let imported = copy.import(rows).perform(&session).await?;
     copy.refresh(&session).await?;
     assert_eq!(
-        texts(&copy, &session, "out/label").await?,
-        [
-            ("user:ann".into(), "Edited".into()),
-            ("user:bob".into(), "Bob".into())
-        ]
+        texts(&copy, &session, "app.out/label").await?,
+        [("user:ann".into(), "Edited".into())]
     );
     let mut rules = 0;
     for left in &imported.left_out {

@@ -42,6 +42,9 @@ pub struct ValueBound {
     /// number type, so such a bound can narrow only a tree that keys every
     /// number in one band (see [`Selector::narrowing_numbers`]).
     pub narrowing: bool,
+    /// Whether the caller reads the range to its end, so that a scan may ask
+    /// for all of it at once (see [`Selector::read_whole`]).
+    pub whole: bool,
     /// The bound as a number-band key encodes it. The scan sets it when it
     /// fits the selector to a tree that keys numbers in one band
     /// ([`Selector::for_manifest`]), so each row is compared with
@@ -220,9 +223,6 @@ where
     /// several. A store holding one layer ignores it; a read over several
     /// takes rows from this one alone.
     layer: Option<Entity>,
-    /// Whether what is fetched ahead for this selector is fetched from the
-    /// layer it names alone ([`Selector::fetched_from_its_layer`]).
-    from_its_layer: bool,
     state_type: PhantomData<State>,
 }
 
@@ -251,7 +251,6 @@ struct SelectorIdentity<'a> {
     value_lower: Option<(Vec<u8>, bool)>,
     value_upper: Option<(Vec<u8>, bool)>,
     layer: Option<&'a Entity>,
-    from_its_layer: bool,
 }
 
 impl<State> Selector<State>
@@ -278,7 +277,6 @@ where
             value_lower: bound(&self.value_lower),
             value_upper: bound(&self.value_upper),
             layer: self.layer.as_ref(),
-            from_its_layer: self.from_its_layer,
         }
     }
 }
@@ -324,7 +322,6 @@ impl Selector<Unconstrained> {
             value_lower: None,
             value_upper: None,
             layer: None,
-            from_its_layer: false,
             state_type: PhantomData,
         }
     }
@@ -361,7 +358,6 @@ where
             value_lower: None,
             value_upper: None,
             layer: self.layer.clone(),
-            from_its_layer: self.from_its_layer,
             state_type: PhantomData,
         })
     }
@@ -439,22 +435,6 @@ where
         self
     }
 
-    /// Fetch ahead for this from the layer it names, and from no other line of
-    /// a stack: for a read made as soon as it is asked for, of a relation's
-    /// facts of every entity. What the others hold of that relation it does
-    /// not read. A hint without this walks every line, whichever layer it
-    /// names, as what follows a lookup often reads the same entity there.
-    pub fn fetched_from_its_layer(mut self) -> Self {
-        self.from_its_layer = true;
-        self
-    }
-
-    /// Whether [`fetched_from_its_layer`](Self::fetched_from_its_layer) was
-    /// said of this.
-    pub fn is_fetched_from_its_layer(&self) -> bool {
-        self.from_its_layer
-    }
-
     /// Read every [`Fact`] of `layer`, and nothing of any other: like
     /// [`in_layer`](Self::in_layer), but the layer alone constrains the
     /// selector, so a selector naming nothing else is a scan of the whole
@@ -477,7 +457,6 @@ where
             attribute_range: self.attribute_range,
             value_upper: self.value_upper,
             layer: Some(layer),
-            from_its_layer: self.from_its_layer,
             state_type: PhantomData,
         }
     }
@@ -497,7 +476,6 @@ where
             value_lower: self.value_lower,
             value_upper: self.value_upper,
             layer: self.layer.clone(),
-            from_its_layer: self.from_its_layer,
             state_type: PhantomData,
         }
     }
@@ -517,7 +495,6 @@ where
             value_lower: self.value_lower,
             value_upper: self.value_upper,
             layer: self.layer.clone(),
-            from_its_layer: self.from_its_layer,
             state_type: PhantomData,
         }
     }
@@ -537,7 +514,6 @@ where
             value_lower: self.value_lower,
             value_upper: self.value_upper,
             layer: self.layer.clone(),
-            from_its_layer: self.from_its_layer,
             state_type: PhantomData,
         }
     }
@@ -615,7 +591,6 @@ where
             value_lower: self.value_lower,
             value_upper: self.value_upper,
             layer: self.layer,
-            from_its_layer: self.from_its_layer,
             state_type: PhantomData,
         }
     }
@@ -683,7 +658,6 @@ where
             value_lower: self.value_lower,
             value_upper: self.value_upper,
             layer: self.layer,
-            from_its_layer: self.from_its_layer,
             state_type: PhantomData,
         }
     }
@@ -704,7 +678,6 @@ where
             value_lower: self.value_lower,
             value_upper: self.value_upper,
             layer: self.layer.clone(),
-            from_its_layer: self.from_its_layer,
             state_type: PhantomData,
         }
     }
@@ -727,7 +700,6 @@ where
             value_lower: self.value_lower,
             value_upper: self.value_upper,
             layer: self.layer.clone(),
-            from_its_layer: self.from_its_layer,
             state_type: PhantomData,
         }
     }
@@ -756,7 +728,6 @@ where
             value_lower: self.value_lower,
             value_upper: self.value_upper,
             layer: self.layer.clone(),
-            from_its_layer: self.from_its_layer,
             state_type: PhantomData,
         }
     }
@@ -770,6 +741,7 @@ where
             inclusive: true,
             across: false,
             narrowing: false,
+            whole: false,
             encoded: None,
         })
     }
@@ -782,6 +754,7 @@ where
             inclusive: false,
             across: false,
             narrowing: false,
+            whole: false,
             encoded: None,
         })
     }
@@ -794,6 +767,7 @@ where
             inclusive: true,
             across: false,
             narrowing: false,
+            whole: false,
             encoded: None,
         })
     }
@@ -806,6 +780,7 @@ where
             inclusive: false,
             across: false,
             narrowing: false,
+            whole: false,
             encoded: None,
         })
     }
@@ -830,7 +805,6 @@ where
             value_lower: Some(bound),
             value_upper: self.value_upper,
             layer: self.layer.clone(),
-            from_its_layer: self.from_its_layer,
             state_type: PhantomData,
         }
     }
@@ -849,7 +823,6 @@ where
             value_lower: self.value_lower,
             value_upper: Some(bound),
             layer: self.layer.clone(),
-            from_its_layer: self.from_its_layer,
             state_type: PhantomData,
         }
     }
@@ -887,6 +860,21 @@ impl Selector<Constrained> {
             .flatten()
         {
             bound.narrowing = bound.value.data_type().is_number();
+        }
+        self
+    }
+
+    /// Mark the value bounds as those of a range the caller reads to its end:
+    /// the few numbers a type reads as the one asked for, `4` up to `5` for an
+    /// `integer`. A scan then asks for the leaves the range lies in together.
+    /// Without this it asks for the first alone, since a caller that stops
+    /// there needs no other.
+    pub fn read_whole(mut self) -> Self {
+        for bound in [&mut self.value_lower, &mut self.value_upper]
+            .into_iter()
+            .flatten()
+        {
+            bound.whole = true;
         }
         self
     }
@@ -930,6 +918,7 @@ impl Selector<Constrained> {
                 inclusive: true,
                 across,
                 narrowing: false,
+                whole: false,
                 encoded: None,
             };
             self.value_lower = Some(bound.clone());

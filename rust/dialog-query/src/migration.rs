@@ -6,7 +6,7 @@
 //! every identity that release computes moves, and whatever holds an
 //! identity as a value has to be rewritten from the old one to the new
 //! one. dialog's own such fact is the transient marker, which
-//! `Branch::upgrade_rules` moves. An application that writes dialog
+//! `Branch::migrate` moves. An application that writes dialog
 //! identities into its own facts (a route naming a concept, a name
 //! pointing at an attribute) moves those itself, and for that it
 //! computes, for a definition it holds, the identity each earlier
@@ -44,11 +44,11 @@
 //!   0.3.0 to 0.5.0). No embedder is known to hold them: tonk moved from
 //!   the 0.1.0 commit straight to 0.3.0. A space 0.2.0 wrote keeps its
 //!   0.2.0 identities until they are found by other means;
-//!   `Branch::upgrade_rules` does not move a transient marker keyed by
+//!   `Branch::migrate` does not move a transient marker keyed by
 //!   one.
 //! - **Rule identities of generations 0 and 1.** No fact holds a rule's
 //!   identity as a value: a rule's facts are stored under it, and
-//!   `Branch::upgrade_rules` finds an earlier rule by the entity it is
+//!   `Branch::migrate` finds an earlier rule by the entity it is
 //!   stored under rather than by computing it. Generation 0 hashed a
 //!   body encoding this release no longer writes, so it cannot be
 //!   computed from a rule this release reads. Generation 1 could be: it

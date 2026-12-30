@@ -502,7 +502,7 @@ async fn upgrading_scenario<S: PeerSpace>(
         )
         .await?;
         let upgraded = match name {
-            "upgrade" => branch.upgrade_rules().perform(operator).await?,
+            "upgrade" => branch.migrate().perform(operator).await?.rules,
             _ => branch.migrate().perform(operator).await?.rules,
         };
         assert_eq!(upgraded.reinstalled.len(), 5, "{name}: {upgraded:?}");
@@ -512,7 +512,7 @@ async fn upgrading_scenario<S: PeerSpace>(
             vec![row(&alice, "text:m")],
             "{name}: the unrelated rule answers"
         );
-        let again = branch.upgrade_rules().perform(operator).await?;
+        let again = branch.migrate().perform(operator).await?.rules;
         assert_eq!(again.revision, None, "{name}: {again:?}");
     }
     Ok(())
@@ -754,10 +754,9 @@ async fn keyed_scenario<S: PeerSpace>(
 ) -> Result<()> {
     let repo = test_repo(operator, peer).await;
     let collection = on("k.d/_symbol")?;
-    let entry = on("k.d/c")?;
     let named = serde_json::json!({ "text:": "c" });
     let bound = serde_json::json!({ "?": { "name": "k" } });
-    for (head, key, typed) in [("named", &named, &entry), ("bound", &bound, &collection)] {
+    for (head, key) in [("named", &named), ("bound", &bound)] {
         for keyed in [true, false] {
             let integers = entry_from(order, key, "integer:", "y/w")?;
             let texts = entry_from(order, key, "text:", "x/s")?;
@@ -799,7 +798,7 @@ async fn keyed_scenario<S: PeerSpace>(
                             Err(CommitError::InvalidRule {
                                 rule,
                                 reason: RuleError::TypedRecursion { relation, .. },
-                            }) if *rule == rules[*last].this() && relation == typed
+                            }) if *rule == rules[*last].this() && *relation == collection
                         ),
                         "{name}-{spelled}: {committed:?}"
                     );

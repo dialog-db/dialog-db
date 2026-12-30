@@ -51,7 +51,6 @@
 //! afterwards.
 
 use super::affected::{MovedRead, moved_reads, relations_read};
-use super::ahead::{Sizes, ask_first};
 use super::growth::{
     Body, Counting, Finds, Growing, Limit, Made, Read, Site, Step, Weight, growing, is_outgrown,
     opened, outgrown,
@@ -92,7 +91,6 @@ use core::{iter, mem};
 use dialog_capability::Provider;
 use dialog_corpus::LayerId;
 use futures_util::TryStreamExt;
-use futures_util::future::try_join;
 use std::borrow::Cow;
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, hash_map};
@@ -1416,7 +1414,8 @@ pub(crate) fn declared(descriptor: &ConceptDescriptor) -> impl Fn(&str) -> Optio
 /// `occurrence` with each number field read through the type its concept
 /// declares: the table holds a number as it was stored or concluded, and
 /// a premise reads it as the stored scan of the field would.
-fn reading_declared(mut occurrence: ConceptQuery) -> ConceptQuery {
+fn reading_declared(occurrence: ConceptQuery) -> ConceptQuery {
+    let mut occurrence = occurrence.asking_floats();
     for (name, declared) in number_fields(&occurrence.predicate) {
         let Some(term) = occurrence.terms.get(&name) else {
             continue;
@@ -1590,7 +1589,8 @@ pub(super) fn meeting(
     Ok(merged)
 }
 
-/// The numbers written out that `input` asks `terms` for, by operand.
+/// The decimals written with their places that `input` asks `terms` for, by
+/// operand.
 pub(crate) fn written_in(input: &Match, terms: &Parameters) -> Vec<(String, Value)> {
     terms
         .iter()
@@ -1602,10 +1602,7 @@ pub(crate) fn written_in(input: &Match, terms: &Parameters) -> Vec<(String, Valu
                 } if input.written(name) => input.value_of(name)?,
                 Term::Variable { .. } => return None,
             };
-            value
-                .data_type()
-                .is_number()
-                .then(|| (operand.clone(), value.clone()))
+            matching::by_places(value).then(|| (operand.clone(), value.clone()))
         })
         .collect()
 }
@@ -3327,26 +3324,14 @@ where
     // reducing rule *with* an in-component occurrence never reaches
     // evaluation: that occurrence is an aggregating edge inside its
     // own component, rejected by [`ProgramAnalysis::check`].)
-    let mut seeds = Vec::new();
     for member in members.values() {
         for split in &member.rules {
-            if split.occurrences.is_empty() {
-                let plan = split
-                    .reading(split.rule.plan(&Environment::new()))
-                    .as_planned();
-                seeds.push((member, split, plan));
+            if !split.occurrences.is_empty() {
+                continue;
             }
-        }
-    }
-    let sizes = match seeds.len() > 1 {
-        true => {
-            let bodies = seeds.iter().map(|(.., plan)| plan.clone()).collect();
-            Box::pin(ask_first(bodies, env)).await?
-        }
-        false => Sizes::default(),
-    };
-    let seeded = async {
-        for (member, split, plan) in seeds {
+            let plan = split
+                .reading(split.rule.plan(&Environment::new()))
+                .as_planned();
             let body = plan.evaluate_within(Match::eager().seed(), env, descent.clone());
             let mut met = LimitsMet::new();
             let results: Vec<Match> = match split.rule.reducer() {
@@ -3372,9 +3357,7 @@ where
                 }
             }
         }
-        Ok(())
-    };
-    try_join(Box::pin(seeded), Box::pin(sizes.ask(env))).await?;
+    }
 
     let entries = analysis.entries_on(on);
     settle(&root_entity, members, entries, table, env, descent).await?;
@@ -4747,12 +4730,16 @@ pub struct Retained(HashMap<usize, InMemoryAnswerTable>);
 ///
 /// A table carried over the changes answers for the things whose rows they
 /// moved ([`moved`](Self::moved)), and what holds the rows of the others
-/// keeps them.
+/// keeps them. Only the subscription holds any, so only the cycle that yields
+/// the rows of its own query answers so ([`answering`](Self::answering)). The
+/// table of another, which a rule of the query reads, answers every row.
 #[derive(Clone, Default)]
 pub struct Continuation {
     tables: Arc<Mutex<Retained>>,
     additions: Arc<Vec<Fact>>,
     deletions: Arc<Vec<Fact>>,
+    /// The cycle that yields the rows of the subscription's query.
+    answers: Option<usize>,
     /// Whether every row is asked for, whatever moved.
     whole: bool,
     /// What it answered from, by the cycle.
@@ -4837,6 +4824,18 @@ impl Continuation {
         self
     }
 
+    /// Name the cycle that yields the rows of `query`, the subscription's, by
+    /// `rules`. No cycle does where it reads an entry of a keyed collection
+    /// that is on none, or several cycles' entries at once.
+    pub fn answering(mut self, query: &ConceptQuery, rules: &crate::ConceptRules) -> Self {
+        let yielded = rules.recursion().map(|analysis| analysis.yielding(query));
+        self.answers = match yielded {
+            Some(Yielded::By(on)) => Some(on),
+            _ => None,
+        };
+        self
+    }
+
     /// Answer every row, and not only those of the things that moved: for a
     /// reader whose answer rests on more than these rows, as one that adds the
     /// stored claims of a type to them ([`with_stored_of`]).
@@ -4850,15 +4849,7 @@ impl Continuation {
     /// other. `None` where all rows were.
     pub fn moved(&self) -> Option<BTreeSet<Entity>> {
         let evaluated = self.evaluated.lock().expect("fixpoint table lock");
-        if evaluated.is_empty() {
-            return None;
-        }
-        let mut moved = BTreeSet::new();
-        for evaluated in evaluated.values() {
-            moved.extend(evaluated.moved.iter().flatten().cloned());
-            evaluated.moved.as_ref()?;
-        }
-        Some(moved)
+        evaluated.get(&self.answers?)?.moved.clone()
     }
 
     /// Whoever evaluated took the answer in: hold the tables for the changes
@@ -4920,7 +4911,9 @@ impl Continuation {
             _ => None,
         };
         let evaluated = match maintained {
-            Some(table) if !self.whole => Evaluated::carried(table, root, analysis, on),
+            Some(table) if !self.whole && self.answers == Some(on) => {
+                Evaluated::carried(table, root, analysis, on)
+            }
             Some(table) => Evaluated { table, moved: None },
             None => {
                 let mut table = InMemoryAnswerTable::default();
@@ -5053,6 +5046,14 @@ mod tests {
         vec![base, step]
     }
 
+    /// A read of every row of `concept`.
+    fn whole(concept: &ConceptDescriptor) -> ConceptQuery {
+        ConceptQuery {
+            predicate: concept.clone(),
+            terms: Parameters::new(),
+        }
+    }
+
     /// Evaluate the ancestor concept against the source and return
     /// the derived `(this, ancestor)` pairs.
     async fn ancestor_pairs(
@@ -5176,8 +5177,9 @@ mod tests {
                 true => (vec![link.clone()], Vec::new()),
                 false => (Vec::new(), vec![link.clone()]),
             };
-            let carried =
-                Continuation::new(Arc::clone(&table)).with_changes(Arc::new(adds), Arc::new(takes));
+            let carried = Continuation::new(Arc::clone(&table))
+                .answering(&whole(&concept), &registry.acquire(&concept)?)
+                .with_changes(Arc::new(adds), Arc::new(takes));
             let source = TestEnv::new(&branch, &operator, registry.clone());
             let rows = carried
                 .rows(&concept, &analysis, on, &source, &Descent::default())
@@ -5238,6 +5240,7 @@ mod tests {
         }
         let analysis = registry.analysis()?;
         let concept = canonical(&concept);
+        let rules = registry.acquire(&concept)?;
         let source = TestEnv::new(&branch, &operator, registry.clone());
         let on = cycle_of(&concept, &analysis);
         let table = Arc::default();
@@ -5263,6 +5266,7 @@ mod tests {
             is: Value::Entity(parent),
         };
         let carried = Continuation::new(Arc::clone(&table))
+            .answering(&whole(&concept), &rules)
             .with_changes(Arc::new(vec![link.clone()]), Arc::default());
         let rows = carried
             .rows(&concept, &analysis, on, &source, &Descent::default())

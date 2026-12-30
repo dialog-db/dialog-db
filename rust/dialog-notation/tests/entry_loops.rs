@@ -1,10 +1,11 @@
 //! Rules among the entries of one keyed collection answer as the same rules
-//! among relations of their own do, wherever a loop of them is. An entry a
-//! loop reads, one read from a loop and one between two loops are each read
-//! once what they read is settled, and a loop of some entries says nothing
-//! of the others.
+//! among relations of their own do. A collection some entries of which are on a
+//! loop is evaluated as one, unless that costs a rule: then each loop of its
+//! entries is evaluated apart, and a rule is set aside only for a loop its own
+//! entry is on.
 
 use anyhow::{Result, ensure};
+use dialog_notation::Step;
 use dialog_repository::Download;
 use std::collections::BTreeSet;
 
@@ -46,7 +47,8 @@ impl Program {
         };
         format!(
             "{own} (concept :r/up :the app.r/up :as entity) (concept :r/from :the app.r/from :as text)
-             (concept :r/key :the app.r/key :as text)"
+             (concept :r/key :the app.r/key :as text)
+             (concept :r/base :the app.r/base :as text) (concept :r/tag :the app.r/tag :as text)"
         )
     }
 
@@ -395,6 +397,78 @@ async fn it_sets_aside_a_decision_between_two_entries_on_a_loop() -> Result<()> 
     Ok(())
 }
 
+/// Read whole, the collection is on a loop with `:r/tag`, which the rule of
+/// `"a"` tests for. By its entries it is on none while `"b"` is not concluded
+/// from `"a"`, and every rule answers. Once it is, that rule closes the loop: it
+/// is set aside, as the one installed last, and no other.
+#[dialog_common::test]
+async fn it_sets_a_rule_aside_for_a_loop_of_the_entries_alone() -> Result<()> {
+    let tests = "(rule (deduce (?p @a ?t)) (?p :r/base* ?t) (unless (?p :r/tag* ?t)))";
+    let tags = "(rule (deduce (?p :r/tag* ?t)) (?p @b ?t))";
+    let closes = "(rule (deduce (?p @b ?t)) (?p @a ?t))";
+    let beside = "(rule (deduce (?p @c ?t)) (?p @a ?t))";
+    let within = "(rule (deduce (?p @d ?t)) (?p :r/up ?u) (?u @d ?t))";
+    for (last, gone, left) in [
+        (beside, None, vec!["p:1 a x", "p:1 c x"]),
+        (within, None, vec!["p:1 a x"]),
+        (closes, Some(closes), vec!["p:1 a x"]),
+    ] {
+        for order in [[tests, tags, last], [tags, tests, last]] {
+            for spelling in [Spelling::Entries, Spelling::Relations] {
+                let program = Program {
+                    star: "*",
+                    forms: &[],
+                };
+                let mut notebook = Notebook::open().await?;
+                notebook.submit(&Program::claims(spelling)).await?;
+                for form in [
+                    "(assert (p:1 :r/base* \"x\"))",
+                    "(assert (p:2 :r/base* \"y\"))",
+                    "(assert (p:2 @b \"y\"))",
+                ]
+                .into_iter()
+                .chain(order)
+                {
+                    notebook.submit(&program.spelled(spelling, form)).await?;
+                }
+                let aside = "(concept :rule/quarantined :the dialog.rule/quarantined :as entity)
+                     (select (?r :rule/quarantined* _))";
+                let aside = notebook.submit(aside).await?.0;
+                let gone: Vec<String> = (gone.into_iter())
+                    .flat_map(|rule| {
+                        let checked = notebook.check(&program.spelled(spelling, rule));
+                        let steps = checked.steps().iter();
+                        let rules = steps.filter_map(|step| match step {
+                            Step::Deduce(rule) => Some(rule.this().to_string()),
+                            _ => None,
+                        });
+                        rules.collect::<Vec<_>>()
+                    })
+                    .collect();
+                assert_eq!(
+                    aside.len(),
+                    gone.len(),
+                    "{order:?}, {spelling:?}: {aside:?}"
+                );
+                for (said, rule) in aside.iter().zip(&gone) {
+                    assert!(
+                        said.contains(rule.as_str()),
+                        "{order:?}: {said}, not {rule}"
+                    );
+                }
+                let answers = program.answers(spelling, &mut notebook).await?;
+                let mut expected = rows(["p:2 b y"]);
+                expected.extend(left.iter().map(|row| row.to_string()));
+                assert_eq!(answers[0], expected, "{order:?}, {spelling:?}");
+                assert_eq!(answers[1], expected, "{order:?}, {spelling:?}, whole");
+                let tagged = notebook.submit("(select (?p :r/tag* ?t))").await?.0;
+                assert_eq!(tagged.len(), 1, "{order:?}, {spelling:?}: {tagged:?}");
+            }
+        }
+    }
+    Ok(())
+}
+
 /// A loop of an entry whose rule binds the layer it reads and concludes in
 /// runs as a loop of a relation does, from an entry of the primary layer as
 /// from one of the session's.
@@ -509,39 +583,6 @@ async fn it_reads_the_entries_beside_a_loop_by_the_layer_of_each_read() -> Resul
             .await?;
         let (found, _) = notebook.submit(&format!("(select {deduce})")).await?;
         assert_eq!(found.len(), rows, "{one} {other}: {found:?}");
-    }
-    Ok(())
-}
-
-/// A rule beside a loop of two entries asks of one whether it was deduced, and
-/// is answered as the same rule between relations is: it is not of the loop,
-/// whose rows do not keep that.
-#[dialog_common::test]
-async fn it_answers_an_entry_that_asks_a_loop_beside_it_what_was_deduced() -> Result<()> {
-    const ASKS: &str = "(rule (deduce (?p @c ?t)) (_ claim-many {:the :app.@a :of ?p :is (text ?t) :deduced true}))";
-    const LOOP: &str = "(rule (deduce (?p @a ?t)) (?p :r/from ?t))
-         (rule (deduce (?p @b ?t)) (?p @a ?t)) (rule (deduce (?p @a ?t)) (?p @b ?t))";
-    let program = Program {
-        star: "*",
-        forms: &[],
-    };
-    for (first, last) in [(ASKS, LOOP), (LOOP, ASKS)] {
-        let mut answers = Vec::new();
-        for (spelling, domain) in [(Spelling::Relations, "n"), (Spelling::Entries, "ks")] {
-            let mut notebook = Notebook::open().await?;
-            let facts = "(assert (p:1 :r/from \"derived\")) (assert (p:2 @a \"stored\"))
-                 (assert (p:3 @d \"beside\"))";
-            for form in [&Program::claims(spelling), facts, first, last] {
-                let form = form.replace(":app.@", &format!(":app.{domain}/"));
-                let (_, said) = notebook.submit(&program.spelled(spelling, &form)).await?;
-                ensure!(said.is_empty(), "{form}, {spelling:?}: {said:?}");
-            }
-            answers.push(program.answers(spelling, &mut notebook).await?);
-        }
-        let of_c = |row: &&String| row.contains(" c ");
-        let asked: Vec<&String> = answers[0][0].iter().filter(of_c).collect();
-        assert!(asked.contains(&&"p:1 c derived".to_string()), "{asked:?}");
-        assert_eq!(answers[1], answers[0], "{first}, then {last}");
     }
     Ok(())
 }

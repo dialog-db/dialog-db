@@ -312,6 +312,8 @@ mod listings;
 mod lists;
 #[path = "live.rs"]
 mod live;
+#[path = "live_entry_loops.rs"]
+mod live_entry_loops;
 #[path = "live_equal_rows.rs"]
 mod live_equal_rows;
 #[path = "live_in_layers.rs"]
@@ -364,6 +366,7 @@ mod number_bounds;
 mod number_grid;
 #[path = "number_meet.rs"]
 mod number_meet;
+mod number_reads;
 #[path = "number_verdicts.rs"]
 mod number_verdicts;
 #[path = "numbers.rs"]
@@ -374,6 +377,8 @@ mod numbers_apart;
 mod numbers_as_written;
 #[path = "older_reports.rs"]
 mod older_reports;
+#[path = "older_store.rs"]
+mod older_store;
 #[path = "one_answer.rs"]
 mod one_answer;
 #[path = "one_identity.rs"]
@@ -382,6 +387,8 @@ mod one_identity;
 mod one_name;
 #[path = "one_rule.rs"]
 mod one_rule;
+#[path = "one_text.rs"]
+mod one_text;
 #[path = "opened_again.rs"]
 mod opened_again;
 #[path = "option_select.rs"]
@@ -503,6 +510,8 @@ mod rule_relations;
 mod said_of_definitions;
 #[path = "said_of_forms.rs"]
 mod said_of_forms;
+#[path = "saved_again.rs"]
+mod saved_again;
 #[path = "select_orders.rs"]
 mod select_orders;
 #[path = "select_trips.rs"]
@@ -623,6 +632,8 @@ mod writes;
 mod written_constants;
 #[path = "written_number_heads.rs"]
 mod written_number_heads;
+#[path = "written_number_trips.rs"]
+mod written_number_trips;
 #[path = "written_through.rs"]
 mod written_through;
 #[path = "written_types.rs"]

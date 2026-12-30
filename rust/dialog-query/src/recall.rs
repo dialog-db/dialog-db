@@ -339,13 +339,22 @@ impl Recall {
     where
         Env: crate::Scope<'a>,
     {
-        let key = this.map(encode).unwrap_or_default();
-        if let Some(rows) = self.held(&key, env) {
+        let key = match this {
+            Some(value) => encode(value),
+            None => Vec::new(),
+        };
+        if let Some(rows) = env
+            .memo()
+            .and_then(|memo| memo.recall(&self.rule, &self.entity, &key))
+        {
             return Ok(rows);
         }
         #[cfg(test)]
         evaluations::note();
-        let seed = self.seed(this)?;
+        let mut seed = Match::new();
+        if let Some(value) = this {
+            seed.bind(&self.entity, value.clone())?;
+        }
         let rows: Vec<Match> = self
             .body
             .as_ref()
@@ -358,39 +367,6 @@ impl Recall {
             memo.remember(self.rule.clone(), &self.entity, key, rows.clone());
         }
         Ok(rows)
-    }
-
-    /// The rows of the body for `this`, where the query of `env` holds them
-    /// already.
-    pub(crate) fn remembered<Env: BodyMemo>(
-        &self,
-        this: Option<&Value>,
-        env: &Env,
-    ) -> Option<Arc<Vec<Match>>> {
-        self.held(&this.map(encode).unwrap_or_default(), env)
-    }
-
-    /// [`remembered`](Self::remembered), of the entity `key` encodes.
-    fn held<Env: BodyMemo>(&self, key: &[u8], env: &Env) -> Option<Arc<Vec<Match>>> {
-        env.memo()?.recall(&self.rule, &self.entity, key)
-    }
-
-    /// The row the body is evaluated from for `this`.
-    pub(crate) fn seed(&self, this: Option<&Value>) -> Result<Match, EvaluationError> {
-        let mut seed = Match::new();
-        if let Some(value) = this {
-            seed.bind(&self.entity, value.clone())?;
-        }
-        Ok(seed)
-    }
-
-    /// Whether the head concludes an entry at another key than `asked`, and so
-    /// nothing a read of that one takes.
-    pub(crate) fn concludes_another(&self, asked: Option<&Value>) -> bool {
-        match (&self.key, asked) {
-            (Some(Term::Constant(concluded)), Some(asked)) => !concluded.same_number(asked),
-            _ => false,
-        }
     }
 
     /// The premise this step stands for when a plan is read back: a

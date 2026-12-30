@@ -344,8 +344,7 @@ impl DeductiveRule {
         let mut read =
             |query: &AttributeQuery, optional: bool, at: Option<usize>| -> Option<Proposition> {
                 // A read of written facts alone is the scan it is. A read
-                // asking for a fact's cause or whether it was deduced, or
-                // picking the greatest or the least value, stays an
+                // asking for a fact's cause or whether it was deduced stays an
                 // attribute read, which reads the deduced facts beside the
                 // written ones as it is evaluated and binds what it asks of
                 // each (see `AttributeQuery::evaluate`). So does one binding
@@ -360,7 +359,6 @@ impl DeductiveRule {
                 if query.written_only()
                     || !query.cause().is_blank()
                     || !query.deduced().is_blank()
-                    || query.ranking().is_some()
                     || (layer.is_some() && at.is_none())
                 {
                     return None;
@@ -871,7 +869,7 @@ impl DeductiveRule {
     /// `entity` is its identity. Bytes stored under any other entity
     /// are forged, corrupt, or a rule an earlier release stored under
     /// the hash of its bytes, which stays inert until
-    /// `Branch::upgrade_rules` re-installs it under its identity.
+    /// `Branch::migrate` re-installs it under its identity.
     pub fn stored_as(&self, entity: &Entity) -> bool {
         self.this() == *entity
     }

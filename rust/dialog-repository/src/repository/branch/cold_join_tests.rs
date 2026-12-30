@@ -27,7 +27,9 @@ use dialog_query::constraint::LessThan;
 use dialog_query::optional::OptionalAttributeQuery;
 use dialog_query::query::{Output as _, PremiseQuery, PremiseRow};
 use dialog_query::rule::DeduceDescriptor;
-use dialog_query::{AttributeQuery, Constraint, Entity, Premise, Proposition, Term, the};
+use dialog_query::{
+    AttributeQuery, ConceptQuery, Constraint, Entity, Parameters, Premise, Proposition, Term, the,
+};
 use dialog_remote_fs::FsAddress;
 use dialog_storage::provider::FileSystem;
 #[cfg(not(target_arch = "wasm32"))]
@@ -414,6 +416,81 @@ async fn it_looks_up_many_rows_together_on_demand() -> Result<()> {
     for (rows, rounds) in counts.into_iter().flatten().flatten() {
         assert_eq!(rows, CARDS);
         assert!(rounds.len() <= 9, "{rounds:?}");
+    }
+    Ok(())
+}
+
+/// A concept of two fields and a comparison that most cards pass reads the
+/// fields side by side, as without the comparison, and not one card after
+/// another by its number (#2265). One that few pass reads those few, also where
+/// another relation holds a value of the range for every card. So does one
+/// beside a field that few cards hold.
+#[dialog_common::test]
+async fn it_waits_for_a_filtered_concept_no_longer_than_for_the_whole() -> Result<()> {
+    const MANY: u32 = 6_000;
+    let mut facts = Vec::new();
+    for at in 0..MANY {
+        let of: Entity = format!("id:{at:08x}").parse()?;
+        let sale = (at % 60 == 0).then_some(("deal/sale", at));
+        let every = [
+            ("deal/price", at),
+            ("deal/stock", at * 13 % 977),
+            ("deal/closed", 0),
+        ];
+        for (the, is) in every.into_iter().chain(sale) {
+            let (the, is) = (the.parse()?, Value::UnsignedInt(is.into()));
+            let of = of.clone();
+            facts.push(Instruction::Assert(Fact { the, of, is }, Cardinality::One));
+        }
+    }
+    let below = |other: &str, most: Option<u32>| -> Result<PremiseQuery> {
+        let predicate = serde_json::from_value(json!({ "with": {
+            "price": { "the": "deal/price", "as": "natural:" },
+            "other": { "the": other, "as": "natural:" }
+        }}))?;
+        let mut terms = Parameters::new();
+        // The fields under names of the query's own.
+        for (field, name) in [("this", "deal"), ("price", "cost"), ("other", "left")] {
+            terms.insert(field.into(), Term::var(name));
+        }
+        let concept = ConceptQuery { predicate, terms };
+        let mut premises = vec![Premise::Assert(Proposition::Concept(concept))];
+        if let Some(most) = most {
+            let passes = LessThan::new(Term::var("cost"), Term::constant(most));
+            premises.push(Premise::Assert(Proposition::Constraint(
+                Constraint::LessThan(passes),
+            )));
+        }
+        Ok(PremiseQuery::new(premises, ["deal", "cost", "left"])?)
+    };
+    let peers = || async { Ok(test_session_with_peer().await) };
+    let queries = [
+        below("deal/stock", None)?,
+        below("deal/stock", Some(4_800))?,
+        below("deal/stock", Some(60))?,
+        below("deal/sale", Some(4_800))?,
+        below("deal/sale", None)?,
+    ];
+    let rule = derives("made/price", "deal/price")?;
+    let held = facts.into_iter().collect();
+    let counts = counted(peers, held, rule, &queries, &[Order::Together]).await?;
+    let requests = |rounds: &[usize]| rounds.iter().sum::<usize>();
+    for ahead in [0, 1] {
+        let [
+            (rows, whole),
+            (passed, wide),
+            (left, narrow),
+            (sold, sparse),
+            (_, sales),
+        ] = [0, 1, 2, 3, 4].map(|query: usize| &counts[query][ahead][0]);
+        assert_eq!([*rows, *passed, *left, *sold], [6_000, 4_800, 60, 80]);
+        assert!(wide.len() <= whole.len() + 1, "{wide:?} for {whole:?}");
+        assert!(narrow.len() <= whole.len() + 1, "{narrow:?} for {whole:?}");
+        assert!(
+            2 * requests(narrow) < requests(whole),
+            "{narrow:?} for {whole:?}"
+        );
+        assert!(sparse.len() <= sales.len(), "{sparse:?} for {sales:?}");
     }
     Ok(())
 }

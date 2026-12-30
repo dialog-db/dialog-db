@@ -100,3 +100,51 @@ async fn it_acts_for_the_persona_an_earlier_release_stored() -> Result<()> {
     assert_eq!(peer.authority().await?, persona);
     Ok(())
 }
+
+/// After the migration of the branch that keeps its state, the peer acts for the
+/// same persona, by the name v0.5.1 stored, and what is under it opens and is
+/// written to, also after the peer is opened anew. So it is where this release
+/// had written to that branch before.
+#[dialog_common::test]
+async fn it_acts_for_the_same_persona_once_its_state_is_migrated() -> Result<()> {
+    for before in [false, true] {
+        let root = tempfile::tempdir()?;
+        unpack(root.path())?;
+        let custodian = key(8).await?;
+        let mut peer = open(root.path()).await?;
+        if before {
+            let session = peer.session(b"persona").space(peer.state());
+            let session = session.allow(Subject::any()).await?;
+            peer.space("another").open().perform(&session).await?;
+            peer = open(root.path()).await?;
+        }
+        peer.state().migrate().perform(&peer).await?;
+        for turn in ["moved", "opened anew"] {
+            if turn == "opened anew" {
+                peer = open(root.path()).await?;
+            }
+            let state = peer.state();
+            let persona = peer.authority().await?;
+            assert_eq!(persona.to_string(), MADE, "{turn}");
+            // The word itself, so that another value of `PERSONA` fails here.
+            let vault = state.vault("account").load().via(&custodian);
+            assert_eq!(*vault.perform(&peer).await?.did(), persona, "{turn}");
+            let root = secrets::root(state, PERSONA, &peer).await?;
+            assert_eq!(root.as_ref(), Some(&persona), "{turn}");
+            let other = secrets::root(state, "persona", &peer).await?;
+            assert_eq!(other, None, "{turn}");
+            let members = secrets::members(state, &persona, &peer).await?;
+            assert_eq!(members, [custodian.did()], "{turn}");
+            let session = peer.session(b"persona").space(state);
+            let session = session.allow(Subject::any()).await?;
+            let space = peer.space("space").open().perform(&session).await?;
+            assert_eq!(space.did().to_string(), SPACE, "{turn}");
+            let again = state.migrate().perform(&peer).await?;
+            assert!(again.revision.is_none(), "{turn}: it moves once");
+            let new = peer.space(format!("new-{}", turn.len()));
+            new.open().perform(&session).await?;
+            assert_eq!(peer.authority().await?, persona, "{turn}: after a write");
+        }
+    }
+    Ok(())
+}
