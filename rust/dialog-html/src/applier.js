@@ -67,9 +67,14 @@ function focused(element) {
 }
 
 /**
- * An applier of ops to `root`, calling `fire` with `{binding, data}` when
- * a bound event fires. The binding's number is of the stream applied then:
- * a `fire` that sends it later says which stream that was, as `connect` does.
+ * An applier of ops to `root`, calling `fire` with `{binding, data, command}`
+ * when a bound event fires. The binding's number is of the stream applied
+ * then: a `fire` that sends it later says which stream that was, as `connect`
+ * does. A host of another stream knows it by `command`, what it posts.
+ *
+ * `fire` gives back what settles once the event's answer was applied. Until
+ * then its control keeps what it holds, over a stream that starts again too:
+ * the event may still be sent.
  *
  * A stream that starts over, as a host's does once it was restarted, keeps
  * the page where its first ops draw what already stands there, of the same
@@ -103,6 +108,8 @@ export function mount(root, fire) {
   // answered and still not be known to have done anything: the request
   // failed, or the host stopped before it kept what it did.
   const unseen = new Map();
+  // Which stream it is applying, counted: an event is of the one it fired in.
+  let stream = 0;
 
   /** What a control holds now, as an answering Set compares it. */
   function held(element) {
@@ -128,11 +135,12 @@ export function mount(root, fire) {
         // A binding that posts nothing only prevents or stops the event.
         if (!binding.posts) return;
         const { target } = event;
-        const entry = { sent: held(element), target, had: held(target) };
+        const entry = { sent: held(element), target, had: held(target), stream };
         answering.set(element, [...(answering.get(element) || []), entry]);
         const answered = fire({
           binding: binding.binding,
           data: binding.reads.map((each) => datum(read(event, each))),
+          command: binding.command,
         });
         entry.waits = !!answered && typeof answered.then === "function";
         // The page's `fire` gives back what settles once the event's
@@ -141,8 +149,16 @@ export function mount(root, fire) {
         const done = () => {
           // Told anew since, it is what the host says by now.
           if (!forget(element, entry)) return;
-          unseen.set(target, entry.had);
-          unseen.set(element, entry.sent);
+          const controls = [[target, entry.had], [element, entry.sent]];
+          if (entry.stream === stream) {
+            // A Set was the answer, and said what the control holds.
+            if (entry.applied) return;
+            for (const [control, then] of controls) unseen.set(control, then);
+          } else {
+            // The answer came with another stream, which may have drawn what
+            // the control holds and not known of the event.
+            refuse(controls);
+          }
         };
         Promise.resolve(answered).then(done, done);
       };
@@ -228,59 +244,61 @@ export function mount(root, fire) {
     // still hears an event would send another binding's.
     hush(before);
     if (kept) {
-      const drawn = new Map([...kept].map(([id, node]) => [node, nodes.get(id)]));
       for (const [id, node] of kept) {
         nodes.set(id, node);
         bind(id, node, told.get(id).events);
       }
-      refuse(drawn);
     } else {
       root.replaceChildren();
       for (const node of [...staged.childNodes]) root.insertBefore(node, null);
     }
-    answering.clear();
-    unseen.clear();
     staged = null;
+    stream += 1;
+    // What nobody waits for any more is as this stream says. An event still
+    // waited for is judged once it is answered.
+    const past = [...unseen];
+    for (const [element, entries] of [...answering]) {
+      for (const entry of entries.filter(({ waits }) => !waits)) {
+        forget(element, entry);
+        past.push([entry.target, entry.had], [element, entry.sent]);
+      }
+    }
+    unseen.clear();
+    refuse(past);
   }
 
   /**
-   * An event of the stream before that wasn't answered never will be: the
-   * host refuses it. One that was answered may have come to nothing. Where the
-   * page is kept, the control of each is given what the one just `drawn` for
-   * it holds, so no tick or text looks saved that is not. What was typed after
-   * the event is the person's, and stays.
+   * Give each control of `sent` what the host says it holds, so no tick or
+   * text looks saved that is not. What was typed since, so that the control no
+   * longer holds what it did `then`, is the person's, and stays; so does what
+   * waits to be sent.
    */
-  function refuse(drawn) {
-    const entries = [...answering.values()].flat();
-    const fired = [...answering].flatMap(([element, sent]) => sent.map((each) => [element, each.sent]));
-    const within = entries.map(({ target, had }) => [target, had]);
-    for (const [control, then] of [...unseen, ...within, ...fired]) {
+  function refuse(sent) {
+    for (const [control, then] of sent) {
       const now = held(control);
       if (then.value !== now.value || then.checked !== now.checked) continue;
-      for (const [each, fresh] of group(control, drawn)) {
+      if (answering.has(control)) continue;
+      for (const each of group(control)) {
         if (each.tagName === "SELECT") {
-          [...each.options].forEach((option, at) => {
-            const is = fresh.options[at];
-            if (is) option.selected = is.selected;
-          });
+          for (const option of each.options) option.selected = option.defaultSelected;
+          if (each.hasAttribute("value")) each.value = each.getAttribute("value");
         } else if (each.tagName === "INPUT" || each.tagName === "TEXTAREA") {
-          each.value = fresh.value;
-          if (each.tagName === "INPUT") each.checked = fresh.checked;
+          each.value = each.hasAttribute("value") ? each.getAttribute("value") : each.defaultValue;
+          if (each.tagName === "INPUT") each.checked = each.defaultChecked;
         }
       }
     }
   }
 
   /**
-   * `control` with the one `drawn` for it, and of a radio each of its group: a
-   * choice of one took back another's.
+   * `control`, and of a radio each of its group: a choice of one took back
+   * another's.
    */
-  function group(control, drawn) {
-    const alike = (each) => each === control || (
-      control.type === "radio" && control.name !== "" && each.type === "radio" &&
-      each.name === control.name && each.form === control.form
-    );
-    return [...drawn].filter(([each]) => alike(each));
+  function group(control) {
+    if (control.type !== "radio" || control.name === "") return [control];
+    return [...nodes.values()].filter((each) => (
+      each.type === "radio" && each.name === control.name && each.form === control.form
+    ));
   }
 
   /** What the host says `node` is, apart from the numbers of its events. */
@@ -480,8 +498,10 @@ export function connect(root, transport, said) {
   }
 
   function post(path, body) {
+    // What was said of an earlier request stands until someone does
+    // something more, not until one that already waited is sent.
+    said("");
     return serial(async () => {
-      said("");
       answer(await transport(path, { nonce, after, ...body }));
     });
   }

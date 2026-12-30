@@ -1077,6 +1077,7 @@ fn it_builds_the_same_command_from_a_click_in_the_page_and_across_a_wire() -> Re
         .fired(&Fired {
             binding,
             data: fired.data.clone(),
+            command: None,
         })
         .map_err(failed)?;
 
@@ -1292,6 +1293,8 @@ struct Cards {
     ops: serde_json::Value,
     invoked: Vec<String>,
     refused: usize,
+    /// Whether it knows an event of another stream by what it posts.
+    knows: bool,
 }
 
 #[cfg(feature = "wire")]
@@ -1351,6 +1354,7 @@ impl Cards {
             ops,
             invoked: Vec::new(),
             refused: 0,
+            knows: false,
         })
     }
 
@@ -1362,13 +1366,19 @@ impl Cards {
     /// What `body`, an event, is answered: one of another stream is
     /// refused, as `Host::handler` refuses it in the layered todo.
     fn fired(&mut self, body: &serde_json::Value) -> Result<serde_json::Value, JsValue> {
-        if body["nonce"] != self.nonce.to_string() {
+        let mut fired: dialog_html::Fired =
+            serde_json::from_value(body["fired"].clone()).map_err(failed)?;
+        let known = self.html.posting(&fired).filter(|_| self.knows);
+        if body["nonce"] == self.nonce.to_string() {
+            // By its number.
+        } else if let Some(binding) = known {
+            fired.binding = binding;
+        } else {
             self.refused += 1;
             return Ok(serde_json::json!({ "status": 409, "json": {
                 "refused": "the page is of another stream", "since": self.since()
             } }));
         }
-        let fired = serde_json::from_value(body["fired"].clone()).map_err(failed)?;
         let command = self.html.fired(&fired).map_err(failed)?;
         let command = command.send().map_err(failed)?;
         self.invoked.push(command.to_string());
@@ -1886,6 +1896,36 @@ async fn it_keeps_text_typed_again_after_the_host_said_what_is_held() -> Result<
     Ok(())
 }
 
+/// The same where the event was answered with that `Set`, over a host's
+/// answers: it is settled, and the same text typed again is not of it.
+#[wasm_bindgen_test]
+async fn it_keeps_text_typed_again_after_its_event_was_answered() -> Result<(), JsValue> {
+    let (_, root) = mount_root()?;
+    let theirs = [title_of("theirs")];
+    let replies = serde_json::json!([
+        told(200, "7", &[title_of("old")]),
+        { "status": 200, "json": { "nonce": "7", "from": 3, "ops": [
+            { "Set": { "id": 0, "node": title_of("theirs") } }
+        ] } },
+        told(200, "8", &theirs),
+    ]);
+    let host = scripted(&js_sys::JSON::parse(&replies.to_string())?);
+    let say = js_sys::Function::new_no_args("");
+    let page = connect_page(&root, &host.transport(), &say);
+    wasm_bindgen_futures::JsFuture::from(page.poll()).await?;
+    let title: HtmlInputElement = root.query_selector("input")?.ok_or("a title")?.dyn_into()?;
+    title.set_value("mine");
+    title.dispatch_event(&plain("change"))?;
+    wasm_bindgen_futures::JsFuture::from(page.settled()).await?;
+    assert_eq!(title.value(), "theirs");
+    title.set_value("mine");
+    wasm_bindgen_futures::JsFuture::from(page.poll()).await?;
+    assert!(title.is_connected());
+    assert_eq!(title.value(), "mine");
+    root.remove();
+    Ok(())
+}
+
 /// A choice among radios that is refused gives back the one it took away.
 #[wasm_bindgen_test]
 fn it_gives_back_the_radio_that_a_refused_choice_took_away() -> Result<(), JsValue> {
@@ -1967,6 +2007,110 @@ fn it_draws_the_page_after_a_stream_that_broke_off() -> Result<(), JsValue> {
     Ok(())
 }
 
+/// Two titles are typed as the worker stops, and the next one draws the page
+/// the same. The first is saved by what it posts, and the page isn't told of a
+/// change; the second waits, and stays on the page until it was sent too. A
+/// title that comes to nothing is then as the data has it, and what was refused
+/// stands said.
+#[cfg(feature = "wire")]
+#[wasm_bindgen_test]
+async fn it_sends_what_waited_to_the_next_stream_by_what_it_posts() -> Result<(), JsValue> {
+    let (_, root) = mount_root()?;
+    let names = ["card:1", "card:2", "card:3"];
+    let cards = std::rc::Rc::new(std::cell::RefCell::new(Cards::drawn(7, &names)?));
+    let (host, page_root) = (cards.clone(), root.clone());
+    let shown = std::rc::Rc::new(std::cell::RefCell::new(Vec::<String>::new()));
+    let seen = shown.clone();
+    let answer = move |path: String, body: JsValue| -> Result<JsValue, JsValue> {
+        let body = String::from(js_sys::JSON::stringify(&body)?);
+        let body = serde_json::from_str(&body).map_err(failed)?;
+        let mut host = host.borrow_mut();
+        let third = page_root.query_selector_all("input")?.get(2);
+        if let Some(third) = third.filter(|_| path != "/ops") {
+            let third: HtmlInputElement = third.dyn_into()?;
+            seen.borrow_mut().push(third.value());
+        }
+        if path != "/ops" && host.nonce == 7 {
+            // The same cards, under a new stream.
+            *host = Cards::drawn(8, &names)?;
+            host.knows = true;
+        }
+        let reply = match path.as_str() {
+            "/ops" => serde_json::json!({ "status": 200, "json": host.since() }),
+            _ => {
+                let mut reply = host.fired(&body)?;
+                if reply["status"] == 204 {
+                    reply = serde_json::json!({ "status": 200, "json": host.since() });
+                }
+                reply
+            }
+        };
+        js_sys::JSON::parse(&reply.to_string())
+    };
+    let transport = wasm_bindgen::closure::Closure::<
+        dyn FnMut(String, JsValue) -> Result<JsValue, JsValue>,
+    >::new(answer);
+    let said = std::rc::Rc::new(std::cell::RefCell::new(String::new()));
+    let heard = said.clone();
+    let say = wasm_bindgen::closure::Closure::<dyn FnMut(JsValue)>::new(move |text: JsValue| {
+        *heard.borrow_mut() = text.as_string().unwrap_or_default();
+    });
+    let page = connect_page(
+        &root,
+        transport.as_ref().unchecked_ref(),
+        say.as_ref().unchecked_ref(),
+    );
+    wasm_bindgen_futures::JsFuture::from(page.poll()).await?;
+    let inputs = root.query_selector_all("input")?;
+    let input = |at: u32| -> Result<HtmlInputElement, JsValue> {
+        inputs
+            .get(at)
+            .ok_or("an input")?
+            .dyn_into()
+            .map_err(Into::into)
+    };
+    for (at, title) in [(0, "one"), (1, "two"), (2, "three")] {
+        input(at)?.set_value(title);
+        input(at)?.dispatch_event(&plain("change"))?;
+    }
+    wasm_bindgen_futures::JsFuture::from(page.settled()).await?;
+    wasm_bindgen_futures::JsFuture::from(pause(0)).await?;
+    assert_eq!(
+        cards.borrow().invoked,
+        [
+            "(:card/rename! {:card card:1 :title \"one\"})",
+            "(:card/rename! {:card card:2 :title \"two\"})",
+            "(:card/rename! {:card card:3 :title \"three\"})",
+        ],
+        "each once, to its own card"
+    );
+    assert_eq!(cards.borrow().refused, 0);
+    assert_eq!(*shown.borrow(), ["three"; 3], "kept while it waits");
+    // This host saves nothing, and says so by drawing the same.
+    for at in 0..3 {
+        assert!(input(at)?.is_connected());
+        assert_eq!(input(at)?.value(), "", "as the data has it");
+    }
+
+    // The worker stops again, and the first card is gone.
+    let mut next = Cards::drawn(9, &["card:2"])?;
+    next.knows = true;
+    *cards.borrow_mut() = next;
+    for (at, title) in [(0, "lost"), (1, "kept")] {
+        input(at)?.set_value(title);
+        input(at)?.dispatch_event(&plain("change"))?;
+    }
+    wasm_bindgen_futures::JsFuture::from(page.settled()).await?;
+    assert_eq!(
+        cards.borrow().invoked,
+        ["(:card/rename! {:card card:2 :title \"kept\"})"]
+    );
+    assert_eq!(cards.borrow().refused, 1);
+    assert_eq!(*said.borrow(), "the page is of another stream");
+    root.remove();
+    Ok(())
+}
+
 /// Someone types on while an event waits behind the one before it. The
 /// answer to the first is not the answer to the second: it leaves what was
 /// typed, and the second's puts back what the data says.
@@ -1982,17 +2126,32 @@ async fn it_takes_an_answer_for_the_first_of_two_waiting_events() -> Result<(), 
     ]);
     let host = scripted(&js_sys::JSON::parse(&replies.to_string())?);
     let held = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
-    let heard = held.clone();
-    let title = root.clone();
-    // The page says "" as each request starts, so once the first's answer
-    // was applied: what the input holds then.
-    let say = wasm_bindgen::closure::Closure::<dyn FnMut(JsValue)>::new(move |_| {
+    let (heard, title) = (held.clone(), root.clone());
+    let hold = std::rc::Rc::new(move || {
         if let Ok(Some(input)) = title.query_selector("input:not([type])") {
             let input: HtmlInputElement = input.unchecked_into();
             heard.borrow_mut().push(input.value());
         }
     });
-    let page = connect_page(&root, &host.transport(), say.as_ref().unchecked_ref());
+    // What the input holds as each request starts, so once the first's answer
+    // was applied, and as the refusal is said.
+    let (transport, holds) = (host.transport(), hold.clone());
+    let transport = wasm_bindgen::closure::Closure::<
+        dyn FnMut(JsValue, JsValue) -> Result<JsValue, JsValue>,
+    >::new(move |path: JsValue, body: JsValue| {
+        holds();
+        transport.call2(&JsValue::NULL, &path, &body)
+    });
+    let say = wasm_bindgen::closure::Closure::<dyn FnMut(JsValue)>::new(move |text: JsValue| {
+        if text.as_string().is_some_and(|text| !text.is_empty()) {
+            hold();
+        }
+    });
+    let page = connect_page(
+        &root,
+        transport.as_ref().unchecked_ref(),
+        say.as_ref().unchecked_ref(),
+    );
     wasm_bindgen_futures::JsFuture::from(page.poll()).await?;
     let input: HtmlInputElement = root
         .query_selector("input:not([type])")?

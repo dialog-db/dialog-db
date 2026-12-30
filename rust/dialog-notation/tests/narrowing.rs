@@ -162,6 +162,7 @@ async fn it_narrows_a_read_of_any_to_the_field_it_is_sent_into() -> Result<()> {
                 .fired(&dialog_html::Fired {
                     binding: 0,
                     data: Vec::new(),
+                    command: None,
                 })?
                 .text()?;
             assert_eq!(&sent, expected, "{send} at {subject}");
