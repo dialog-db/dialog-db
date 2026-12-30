@@ -54,7 +54,7 @@ use dialog_effects::blob::Load as BlobLoad;
 use dialog_effects::blob::prelude::{ArchiveBlobExt as _, ReadBlobExt as _, WriteBlobExt as _};
 use dialog_search_tree::nodes;
 use std::collections::HashSet;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use async_stream::try_stream;
 use dialog_capability::{Did, Fork, Provider, Subject};
@@ -68,11 +68,13 @@ use dialog_corpus::{
 use dialog_effects::archive::prelude::{
     ArchiveExt as _, ArchiveScope, CatalogExt as _, CatalogScope, DEFAULT_CATALOG, PutBlockExt as _,
 };
-use dialog_effects::archive::{Get, Put};
+use dialog_effects::archive::{ArchiveError, Get, Put};
 use dialog_effects::blob::{BlobError, BlobReader, Import as BlobImport, Read as BlobRead};
 use dialog_effects::memory;
 use dialog_query::query::Application;
-use dialog_search_tree::{NodeBody, NoveltyOp, Traversable as _, Visit, into_owned};
+use dialog_search_tree::{
+    DialogSearchTreeError, NodeBody, NoveltyOp, Traversable as _, Visit, into_owned,
+};
 use futures_util::future::Either;
 use futures_util::{Stream, StreamExt as _, stream};
 use parking_lot::RwLock;
@@ -81,7 +83,9 @@ use dialog_varsig::Principal;
 
 use crate::repository::archive::erased;
 use crate::repository::archive::routes;
+use crate::repository::archive::routes::HydrationRoute;
 use crate::repository::branch::readable_head;
+use crate::repository::branch::{Missed, MissingContent, is_absent};
 use crate::repository::remote::Step;
 use crate::repository::source::{Caches, Live};
 use crate::{
@@ -709,6 +713,8 @@ pub struct SnapshotExport {
     /// Whether the export carries the bytes of the assets that the tree
     /// records. See [`SnapshotExport::without_assets`].
     assets: bool,
+    /// Where to note what a download found held nowhere, in place of failing.
+    missed: Option<Arc<Mutex<Missed>>>,
 }
 
 impl Snapshot {
@@ -719,6 +725,7 @@ impl Snapshot {
             reach: Reach::Complete,
             scope: None,
             assets: true,
+            missed: None,
         }
     }
 }
@@ -781,6 +788,16 @@ impl SnapshotExport {
         self
     }
 
+    /// Note in `missed` each spilled value and each blob that no remote of
+    /// the repository holds, and go on, where a download would fail. A blob
+    /// that the remote downloaded from does not hold is asked of the others.
+    /// A remote that does not answer fails the export still, and so does a
+    /// node nobody holds.
+    pub(crate) fn noting(mut self, missed: Arc<Mutex<Missed>>) -> Self {
+        self.missed = Some(missed);
+        self
+    }
+
     /// How far this export will reach.
     pub fn reach(&self) -> &Reach {
         &self.reach
@@ -831,6 +848,16 @@ impl SnapshotExport {
         let root = NodeHash::from(*self.snapshot.revision().tree.hash());
         let scope = self.scope.clone();
         let assets = self.assets;
+        let missed = self.missed.clone();
+        let miss = move |digest: &NodeHash, content: MissingContent| match &missed {
+            Some(missed) => {
+                let mut missed = missed.lock().unwrap_or_else(|poison| poison.into_inner());
+                missed.insert(*digest.as_bytes(), content);
+                true
+            }
+            None => false,
+        };
+        let elsewhere = self.missed.is_some();
 
         try_stream! {
             // A download hydrates read-misses from its upstream, lent to
@@ -900,25 +927,7 @@ impl SnapshotExport {
                 // entry by entry, its copies cost whatever the allocator's
                 // layout makes them, which varies run to run and showed
                 // in the walk's instruction count as noise.
-                let mut entries: Vec<(Key, State<Datum>)> = Vec::with_capacity(match node.body() {
-                    NodeBody::Segment(segment) => segment.len(),
-                    NodeBody::Index(index) => index.novelty_len(),
-                });
-                match node.body() {
-                    NodeBody::Segment(segment) => {
-                        segment.for_each_entry::<Key, _>(|key, value| {
-                            entries.push((Key::from(key.to_vec()), into_owned(value)?));
-                            Ok(())
-                        })?;
-                    }
-                    NodeBody::Index(index) => {
-                        for entry in index.all_novelty::<Key>()? {
-                            if let NoveltyOp::Assert(value) = entry.op {
-                                entries.push((Key::from(entry.key), value));
-                            }
-                        }
-                    }
-                }
+                let entries = entries_of(&node)?;
                 for (key, value) in entries {
                     match shipment_ref(&key, &value, false)? {
                         Some(ShipmentRef::SpilledValue(reference)) => {
@@ -950,10 +959,11 @@ impl SnapshotExport {
                         let digest = NodeHash::from(reference);
                         let load = BlobLoad::new(archive, digest.clone());
                         let load = if local { load.locally() } else { load };
-                        let bytes = load
-                            .perform(storage)
-                            .await
-                            .map_err(DialogCorpusError::from);
+                        let bytes = match load.perform(storage).await {
+                            // Set aside by an earlier pull.
+                            Err(ArchiveError::Unheld(_)) => Ok(None),
+                            bytes => bytes.map_err(DialogCorpusError::from),
+                        };
                         (digest, bytes)
                     }
                 },
@@ -971,7 +981,7 @@ impl SnapshotExport {
                             chunks: Box::new(BytesBlob::new(bytes)),
                         };
                     }
-                    None if sparse => {}
+                    None if sparse || miss(&digest, MissingContent::Value) => {}
                     None => Err(SnapshotError::MissingBlock { digest })?,
                 }
             }
@@ -1017,6 +1027,16 @@ impl SnapshotExport {
                         // surfaces as `DigestMismatch` at `finish`, and the
                         // bytes are cached like every other download), then
                         // serve the read from the now-local copy.
+                        (Err(BlobError::NotFound(_)), Some(remote)) if elsewhere => {
+                            let from = crate::RemoteFallback::Remote(remote.clone());
+                            match fetch_from_any(&subject, &digest, size, &from, env).await? {
+                                true => {
+                                    let blobs = subject.clone().reader().archive().blob();
+                                    blobs.read(digest.clone()).perform(env).await
+                                }
+                                false => Err(BlobError::NotFound(digest.to_string())),
+                            }
+                        }
                         (Err(BlobError::NotFound(_)), Some(remote)) => {
                             // An attempt is the whole transfer, since
                             // the read can fail at any point.
@@ -1066,7 +1086,7 @@ impl SnapshotExport {
                     };
                     match reader {
                         Ok(chunks) => Ok((digest, Found::Bytes(size, chunks))),
-                        Err(BlobError::NotFound(_)) => Ok((digest, Found::Absent)),
+                        Err(BlobError::NotFound(_)) => Ok((digest, Found::Absent(size))),
                         Err(error) => Err(SnapshotError::from(error)),
                     }
                 }
@@ -1079,11 +1099,116 @@ impl SnapshotExport {
                         yield Item::Blob { digest, size, chunks };
                     }
                     Found::Unreferenced => {}
-                    Found::Absent if sparse => {}
-                    Found::Absent => Err(SnapshotError::MissingBlob { digest })?,
+                    Found::Absent(size) if sparse || miss(&digest, MissingContent::Blob { size }) => {}
+                    Found::Absent(_) => Err(SnapshotError::MissingBlob { digest })?,
                 }
             }
         }
+    }
+}
+
+/// The entries `node` holds itself: a leaf's, or the asserts an index node
+/// buffers.
+pub(crate) fn entries_of(
+    node: &CorpusNode,
+) -> Result<Vec<(Key, State<Datum>)>, DialogSearchTreeError> {
+    let mut entries: Vec<(Key, State<Datum>)> = Vec::with_capacity(match node.body() {
+        NodeBody::Segment(segment) => segment.len(),
+        NodeBody::Index(index) => index.novelty_len(),
+    });
+    match node.body() {
+        NodeBody::Segment(segment) => {
+            segment.for_each_entry::<Key, _>(|key, value| {
+                entries.push((Key::from(key.to_vec()), into_owned(value)?));
+                Ok(())
+            })?;
+        }
+        NodeBody::Index(index) => {
+            for entry in index.all_novelty::<Key>()? {
+                if let NoveltyOp::Assert(value) = entry.op {
+                    entries.push((Key::from(entry.key), value));
+                }
+            }
+        }
+    }
+    Ok(entries)
+}
+
+/// Copy the blob `source` reads into `subject`'s own store, verified against
+/// `digest` and `size`.
+pub(crate) async fn fetch_blob<Env>(
+    mut source: BlobReader,
+    subject: Subject,
+    digest: &NodeHash,
+    size: u64,
+    env: &Env,
+) -> Result<(), BlobError>
+where
+    Env: Provider<BlobImport> + ConditionalSync + 'static,
+{
+    let blobs = subject.writer().archive().blob();
+    let mut sink = blobs.import(digest.clone(), size).perform(env).await?;
+    while let Some(chunk) = source.next().await? {
+        sink.write_all(&chunk).await?;
+    }
+    sink.finish().await.map(drop)
+}
+
+/// Fetch the blob `digest`, of `size`, from the first remote of `subject`
+/// that holds it, `from` before the others: `false` where every one was asked
+/// and none does. A remote that serves other content than `digest` names, or
+/// of another size, does not hold it. One that could not be asked is an
+/// error where no other holds it. A blob that was set aside is asked only of
+/// the remotes it was not set aside by.
+async fn fetch_from_any<Env>(
+    subject: &Subject,
+    digest: &NodeHash,
+    size: u64,
+    from: &crate::RemoteFallback,
+    env: &Env,
+) -> Result<bool, SnapshotError>
+where
+    Env: Provider<BlobImport>
+        + Provider<Fork<RemoteSite, BlobRead>>
+        + dialog_common::Holds
+        + ConditionalSync
+        + 'static,
+{
+    let registry = crate::Routes::of(env);
+    let did = subject.did();
+    let mut asking = registry.to(did);
+    let first = routes::route_of(from);
+    asking.retain(|route| Some(route) != first.as_ref());
+    asking.splice(0..0, first);
+    let lacking = registry.lacking(did, digest).unwrap_or_default();
+    let mut unasked = None;
+    for route in asking {
+        if lacking.contains(&route) {
+            continue;
+        }
+        let (address, at) = match route {
+            HydrationRoute::Remote { address, subject } => (address, subject),
+            HydrationRoute::Unavailable { remote, reason } => {
+                let error = BlobError::Storage(format!("{remote} is unreachable: {reason}"));
+                unasked = unasked.or(Some(error));
+                continue;
+            }
+        };
+        let blobs = Subject::from(at).reader().archive().blob();
+        let read = blobs.read(digest.clone()).fork(&address).perform(env);
+        let fetched = match read.await {
+            Ok(source) => fetch_blob(source, subject.clone(), digest, size, env).await,
+            Err(error) => Err(error),
+        };
+        match fetched {
+            Ok(()) => return Ok(true),
+            Err(error) if is_absent(&error) => {}
+            Err(error) => unasked = unasked.or(Some(error)),
+        }
+    }
+    match unasked {
+        Some(error) => Err(error.into()),
+        None => Ok(false),
     }
 }
 
@@ -1091,8 +1216,8 @@ impl SnapshotExport {
 enum Found<Chunks> {
     /// The tree references it, and its bytes are within reach.
     Bytes(u64, Chunks),
-    /// The tree references it, and no bytes are within reach.
-    Absent,
+    /// The tree references it, at this size, and no bytes are within reach.
+    Absent(u64),
     /// The tree no longer references it: the walk passed an assert that a
     /// newer removal higher in the tree supersedes.
     Unreferenced,

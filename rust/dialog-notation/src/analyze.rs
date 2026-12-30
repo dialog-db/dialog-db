@@ -392,16 +392,29 @@ fn unbuilt<'a>(tree: &'a Syntax, words: &crate::phase::Words) -> Vec<(&'a Syntax
         // A list equated to a variable, `([:h1 ?t] = ?h)`, binds it as
         // `(?h = [:h1 ?t])` does: it elects nothing.
         let equated = matches!(operand.items.first(), Some(Syntax::Reference(word)) if word == "=");
-        if matches!(&**operator, Syntax::Tuple(_)) && !equated {
-            if let Some((_, typed)) = crate::phase::listing(part)
-                && written(tree, words).iter().any(|write| holds(write, part))
+        // A record types a read alone, so the head of a concept takes none
+        // either; a list of values there is the ranked sentinel.
+        let concluded = |part: &Syntax| {
+            tree.applies() == Some(crate::syntax::WHILE)
+                && tree
+                    .operand()
+                    .and_then(|operand| operand.items.first())
+                    .is_some_and(|head| holds(head, part))
+        };
+        let recorded = crate::phase::recorded(part).map(|(_, typed)| typed);
+        let typed = crate::phase::listing(part).map(|(_, typed)| typed);
+        if (matches!(&**operator, Syntax::Tuple(_)) || recorded.is_some()) && !equated {
+            if let Some(typed) = typed.or(recorded)
+                && (written(tree, words).iter().any(|write| holds(write, part))
+                    || recorded.is_some() && concluded(part))
             {
                 // A statement has no premise for the listing to move to, and
                 // a blank names nothing a premise could bind.
                 let instead = match (tree.applies(), typed) {
-                    (Some("assert" | "retract"), _) => {
-                        "write the value here, such as one of the cases".to_string()
-                    }
+                    (Some("assert" | "retract"), _) => match recorded {
+                        Some(_) => "write the record here, by its members".to_string(),
+                        None => "write the value here, such as one of the cases".to_string(),
+                    },
                     (_, Syntax::Blank) => format!(
                         "write a variable here, `?v`, and `{}` in the premise that reads it",
                         part.to_string().replacen(" _)", " ?v)", 1)
@@ -413,9 +426,11 @@ fn unbuilt<'a>(tree: &'a Syntax, words: &crate::phase::Words) -> Vec<(&'a Syntax
                 found.push((part, Error::TypesNoRead(part.to_string(), instead)));
                 continue;
             }
-            let what = "a ranked sentinel, an election by the order of a list of values (A2)";
-            found.push((part, Error::Unbuilt(part.to_string(), what.into())));
-            continue;
+            if recorded.is_none() {
+                let what = "a ranked sentinel, an election by the order of a list of values (A2)";
+                found.push((part, Error::Unbuilt(part.to_string(), what.into())));
+                continue;
+            }
         }
         let elected = |layer: &&Syntax| matches!(layer.applies(), Some("max" | "min"));
         let after_in = operand
@@ -1193,9 +1208,14 @@ impl Analyzer {
             self.edition = Edition::next();
         }
         // First, as the check took them before it read the document: what
-        // it declares, it declares beside what is left.
+        // it declares, it declares beside what is left. A claim is among them
+        // where the document claims its name anew, and what the landing
+        // declares doesn't say that it went ([`retract_first`](Self::retract_first)).
         for rule in &landing.retracted {
             self.unrule(rule);
+            if crate::claimed::is_claim(rule) {
+                self.state.relations.unclaim(&rule.to_string());
+            }
         }
         self.settle_derived();
         self.state.relations.admit(&landing.declared);

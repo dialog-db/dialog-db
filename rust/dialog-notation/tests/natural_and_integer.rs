@@ -230,7 +230,10 @@ async fn it_computes_with_what_is_equal_to_an_integer() -> Result<()> {
                 ),
                 (
                     "effect",
-                    format!("(induce {{:when #{{{body}}} :assert #{{(?p :made/effect{at} ?r)}}}})"),
+                    format!(
+                        "(induce {{:when #{{{body} (unless (?p :made/effect{at} _))}} \
+                                  :assert #{{(?p :made/effect{at} ?r)}}}})"
+                    ),
                 ),
             ] {
                 let made_by = format!(":made/{form}{at}");

@@ -597,6 +597,44 @@ pub enum FetchError {
     Upstreams(#[from] ResolveUpstreamsError),
 }
 
+/// A commit whose rules did not settle, by the rule it installs that keeps them
+/// firing. Its text names none of them: whoever wrote the rule wrote no
+/// identity.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Divergence {
+    /// How many rounds ran.
+    pub rounds: u32,
+    /// The rule the commit installs, where it is known which.
+    pub rule: Option<Entity>,
+    /// The rules it keeps firing and that keep firing it, a peer's among
+    /// them. None where it fires itself.
+    pub beside: Vec<Entity>,
+}
+
+impl fmt::Display for Divergence {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "Inductive rules did not settle within {} rounds",
+            self.rounds
+        )?;
+        f.write_str(match (&self.rule, self.beside.len()) {
+            (Some(_), 1) => {
+                ": a rule this commit installs and another keep firing one another. One of them \
+                 has to let what the other wrote stand"
+            }
+            (Some(_), 2..) => {
+                ": a rule this commit installs and others keep firing one another. One of them has \
+                 to let what the others wrote stand"
+            }
+            _ => {
+                ". A rule that writes a new value over one it reads, as one that counts by adding \
+                 one, has to read a command, or be a rule that counts"
+            }
+        })
+    }
+}
+
 /// Errors specific to a commit operation.
 #[derive(Error, Debug)]
 pub enum CommitError {
@@ -646,12 +684,8 @@ pub enum CommitError {
     /// itself. A rule an earlier commit installed, this replica's or a
     /// peer's, is set aside instead and reported under
     /// `dialog.rule/set-aside`, and the commit lands.
-    #[error(
-        "Inductive rules did not settle within {0} rounds. A rule that writes a new value \
-         over one it reads, as one that counts by adding one, has to read a command, or be a \
-         rule that counts"
-    )]
-    InductionDivergence(u32),
+    #[error("{0}")]
+    InductionDivergence(Box<Divergence>),
 
     /// An effect the commit installs acted on facts that meet it still, with
     /// the same values, once the commit has settled: it would act on them
@@ -806,9 +840,10 @@ pub enum CommitError {
     /// An inductive rule fired with the layer one of its head fields is
     /// written in (`in: ?layer`) bound to no entity: text naming a
     /// layer, a number, or nothing. A layer is an entity, so there is
-    /// no layer to write the field into. What a rule derives never fails
-    /// a commit: the firing is set aside and reported under
-    /// `dialog.rule/set-aside`, and this is the reason it gives.
+    /// no layer to write the field into. The firing is set aside and reported
+    /// under `dialog.rule/set-aside`, and this is the reason it gives, but one
+    /// that answers a command refuses the commit
+    /// ([`CommandUnanswered`](Self::CommandUnanswered)).
     #[error(
         "Rule {rule} writes {attribute} into the layer its body bound to {value}, which is no entity"
     )]
@@ -823,9 +858,10 @@ pub enum CommitError {
 
     /// An inductive rule fired with the key of a keyed head entry bound to
     /// a value of no text type: a key is the name half of the attribute
-    /// the entry is written under, and a number names none. What a rule
-    /// derives never fails a commit: the firing is set aside and reported
-    /// under `dialog.rule/set-aside`, and this is the reason it gives.
+    /// the entry is written under, and a number names none. The
+    /// firing is set aside and reported under `dialog.rule/set-aside`, and this
+    /// is the reason it gives, but one that answers a command refuses the
+    /// commit ([`CommandUnanswered`](Self::CommandUnanswered)).
     #[error("Rule {rule} writes an entry of {attribute} keyed by {value}, and a key is text")]
     HeadKeyNotText {
         /// The rule that fired.
@@ -834,6 +870,26 @@ pub enum CommitError {
         attribute: String,
         /// What the body bound the key to.
         value: String,
+    },
+
+    /// A rule that answers a command the commit sends cannot write what it
+    /// answers it with: a key its collection cannot hold, or a layer there
+    /// is none of, that the command gives or the rule writes out. Another rule
+    /// may take away for the same command what this one was to put elsewhere,
+    /// so nothing of the commit is written. Without a command, or for a key or
+    /// a layer that a stored fact gives, which may be a peer's, a rule that
+    /// cannot write is set aside instead, and reported under
+    /// `dialog.rule/set-aside`.
+    #[error("nothing of the command was written, as the rule {rule} cannot answer it: {reason}")]
+    CommandUnanswered {
+        /// The rule that fired.
+        rule: Entity,
+        /// Why it cannot write: [`Key`](Self::Key),
+        /// [`HeadKeyNotText`](Self::HeadKeyNotText),
+        /// [`HeadLayerNotEntity`](Self::HeadLayerNotEntity) or
+        /// [`UnboundLayer`](Self::UnboundLayer).
+        #[source]
+        reason: Box<CommitError>,
     },
 
     /// A [`Backup`](crate::Backup) restored on a branch other than the
@@ -874,6 +930,23 @@ pub enum PullError {
         landed: Option<Box<Revision>>,
         /// Each upstream that failed, and how.
         unreached: Vec<(Target, PullError)>,
+    },
+
+    /// The upstream's head is one no release can use, and this branch never
+    /// synced with a sound one of it, so what it led to is not here. The head
+    /// is set aside ([`Branch::heads_set_aside`](crate::Branch::heads_set_aside)).
+    /// A replica that did sync with the upstream puts a sound head back when it
+    /// next pushes.
+    #[error(
+        "Branch {branch} got nothing from {upstream}: the head there is damaged ({reason}), and this device never synced with a sound one, so it cannot put it right. To mend it, sync a device that did sync with {upstream} before. If there is none left, push with `replacing_damaged_head()`: the branch there then holds only what this device has, and what others alone had pushed is given up"
+    )]
+    DamagedHead {
+        /// The local branch.
+        branch: String,
+        /// The upstream whose head it is.
+        upstream: Target,
+        /// What is wrong with the head.
+        reason: String,
     },
 
     /// Branch has no configured upstream to pull from.
@@ -1004,6 +1077,25 @@ pub enum PushError {
         pushed: Option<Box<Revision>>,
         /// Each upstream that failed, and how.
         unreached: Vec<(Target, PushError)>,
+    },
+
+    /// The upstream's head is one no release can use, and this branch never
+    /// synced with a sound one of it. Replacing it would leave nothing at the
+    /// upstream that leads to what others pushed there, so nothing was
+    /// written. A replica that did sync with the upstream replaces the head
+    /// with a push of its own; where there is none, a push made with
+    /// [`Push::replacing_damaged_head`](crate::Push::replacing_damaged_head)
+    /// does.
+    #[error(
+        "Branch {branch} is not pushed to {upstream}: the head there is damaged ({reason}), and this device never synced with a sound one, so a push would cut off what others pushed. To mend it, sync a device that did sync with {upstream} before. If there is none left, push with `replacing_damaged_head()`: the branch there then holds only what this device has, and what others alone had pushed is given up"
+    )]
+    DamagedHead {
+        /// The local branch whose push was refused.
+        branch: String,
+        /// The upstream whose head it is.
+        upstream: Target,
+        /// What is wrong with the head.
+        reason: String,
     },
 
     /// Branch has no configured upstream to push to.
@@ -1229,6 +1321,22 @@ pub enum ResolveError {
     /// Failed to decode the resolved bytes.
     #[error("Decode error: {0}")]
     Decode(String),
+
+    /// What this replica keeps of a cell does not decode: its file is empty
+    /// after a power cut, for one. Nothing is read or written in its place, as
+    /// that would lose what it named without a word. The other branches of
+    /// the repository still open.
+    #[error(
+        "The cell {cell} kept here is damaged, or of a form this release does not know: {reason}"
+    )]
+    Damaged {
+        /// The cell, by its space and name: `branch/main/revision` is the head
+        /// of the branch `main`. A replica on a file system keeps it in the
+        /// file of that path under the repository's `memory`.
+        cell: String,
+        /// Why it does not decode.
+        reason: String,
+    },
 
     /// The branch's head is at a format level past what this release
     /// reads: a newer release wrote it, and its tree is not read here.
@@ -1549,9 +1657,14 @@ pub enum DownloadError {
     #[error("Download could not follow the tree: {0}")]
     Tree(DialogSearchTreeError),
 
-    /// The revision to download is one this release does not read.
+    /// The revision to download is one this release does not read, or what
+    /// the branch keeps for itself did not resolve.
     #[error(transparent)]
     Resolve(#[from] ResolveError),
+
+    /// What was found held nowhere could not be recorded.
+    #[error("Failed to record what is held nowhere: {0}")]
+    Publish(#[from] PublishError),
 }
 
 /// Errors from snapshot export and import.

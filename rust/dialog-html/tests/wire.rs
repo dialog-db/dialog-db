@@ -154,7 +154,7 @@ impl Applier {
                 WireOp::Begin { .. } => {
                     *self = Self::default();
                 }
-                WireOp::Create { id, node } => {
+                WireOp::Create { id, node, .. } => {
                     let made = self.page.create(node.clone())?;
                     self.ids.insert(*id, made);
                 }
@@ -353,6 +353,36 @@ fn it_sends_an_elements_namespace_and_reads_none_as_html() -> Result<()> {
     Ok(())
 }
 
+/// The outermost node of a row says which row it is: alike from every host,
+/// unlike for another key or another repeat, and without the key's values. A
+/// host that says none is read as one that says none.
+#[dialog_common::test]
+fn it_says_which_row_a_node_is_of() -> Result<()> {
+    use dialog_corpus::Value;
+    use dialog_notation::view::mount::RowKey;
+
+    let said = |chain: &str, name: &str| -> Result<serde_json::Value> {
+        let key = RowKey::new([("name", Some(Value::String(name.into())))]);
+        let mut host = WireHost::new();
+        host.create_row(HtmlNode::Text("x".into()), chain, &key)?;
+        host.create(HtmlNode::Text("y".into()))?;
+        let sent = serde_json::to_value(host.take())?;
+        assert!(sent[2]["Create"].get("row").is_none(), "{sent}");
+        assert!(!sent.to_string().contains("milk"), "{sent}");
+        Ok(sent[1]["Create"]["row"].clone())
+    };
+    let milk = said("cards", "milk")?;
+    assert_eq!(milk.as_str().map(str::len), Some(32));
+    assert_eq!(milk, said("cards", "milk")?);
+    assert_ne!(milk, said("cards", "eggs")?);
+    assert_ne!(milk, said("notes", "milk")?);
+
+    let before = serde_json::json!({ "Create": { "id": 0, "node": { "Text": "x" } } });
+    let read: WireOp = serde_json::from_value(before)?;
+    assert!(matches!(read, WireOp::Create { row: None, .. }), "{read:?}");
+    Ok(())
+}
+
 /// A stream in a version the applier does not keep is refused whole.
 #[dialog_common::test]
 fn it_refuses_a_stream_of_another_version() -> Result<()> {
@@ -364,6 +394,7 @@ fn it_refuses_a_stream_of_another_version() -> Result<()> {
         WireOp::Create {
             id: 0,
             node: HtmlNode::Text("x".into()),
+            row: None,
         },
     ]);
     assert!(refused.is_err());

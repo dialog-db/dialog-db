@@ -714,6 +714,24 @@ fn carry(entity: &Entity, read: Decoded, body: &Value) -> Result<Carried, Left> 
     })
 }
 
+/// The entity [`Branch::migrate`] moves the rule `body` holds to, or `None`
+/// where no rule is read from it.
+///
+/// Two bodies that an earlier release stored can be one rule here. An
+/// application that withdraws its own rules by address finds with this which
+/// of the stored bodies are one of them.
+pub fn moved_to(body: &[u8]) -> Option<Entity> {
+    Some(moved(&Value::Bytes(body.to_vec()))?.identity())
+}
+
+/// The rule [`Branch::migrate`] makes of the one `body` holds.
+pub(crate) fn moved(body: &Value) -> Option<Decoded> {
+    match Decoded::read(body) {
+        Read::Rule(rule) => Some(rule.renamed().and_then(Result::ok).unwrap_or(rule)),
+        Read::Unmapped(_) | Read::Undecodable(_) => None,
+    }
+}
+
 /// Why [`Branch::migrate`] leaves the body `body`, stored under
 /// `entity`, as it is, or `None` where it moves or rewrites the rule.
 pub(crate) fn left_behind(entity: &Entity, body: &Value) -> Option<Left> {

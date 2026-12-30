@@ -63,6 +63,7 @@ use serde::{Deserialize, Serialize};
 
 use super::reference::BranchReference;
 use crate::placement::memory_layer;
+use crate::stack::durable::Unread;
 use crate::{
     Cell, CommitError, PublishError, PullError, PushError, ResolveError, Revision, TreeReference,
 };
@@ -421,6 +422,16 @@ pub(crate) struct Outstanding {
     /// twice.
     pub(crate) woke: bool,
     pub(crate) alone: Alone,
+    /// The trees of durable layers whose blocks no store answered an effect.
+    pub(crate) missed: Vec<Missed>,
+}
+
+/// A tree of a durable layer that an effect's read missed a block of.
+#[derive(Debug, Clone)]
+pub(crate) struct Missed {
+    pub(crate) tree: TreeReference,
+    pub(crate) missing: Missing,
+    pub(crate) why: Unread,
 }
 
 /// What a commit does to the effects known to have met no layer.
@@ -788,7 +799,7 @@ impl OwedCell {
     {
         match self.0.alone.resolve().perform(env).await {
             Ok(_) => Ok(Some(self.0.alone.content().unwrap_or_default())),
-            Err(ResolveError::Decode(reason)) => {
+            Err(ResolveError::Damaged { reason, .. }) => {
                 tracing::warn!(reason, "the effects that met no layer do not decode");
                 Ok(None)
             }
@@ -818,7 +829,7 @@ impl OwedCell {
                 Err(PublishError::VersionMismatch { .. }) => {
                     match self.0.alone.resolve().perform(env).await {
                         Ok(_) => {}
-                        Err(ResolveError::Decode(_)) => return Ok(()),
+                        Err(ResolveError::Damaged { .. }) => return Ok(()),
                         Err(error) => return Err(error.into()),
                     }
                 }
@@ -968,7 +979,7 @@ impl OwedCell {
     {
         match self.0.cell.resolve().perform(env).await {
             Ok(_) => Ok(true),
-            Err(ResolveError::Decode(reason)) => {
+            Err(ResolveError::Damaged { reason, .. }) => {
                 tracing::warn!(
                     reason,
                     "what the rules owe the durable layers does not decode"
@@ -1024,9 +1035,11 @@ impl OwedCell {
         Env: Provider<Publish> + Provider<Resolve>,
     {
         let name = name || !owes.is_empty();
-        // Written unread it would be refused where another handle wrote it.
+        // Written unread it is refused where another handle wrote it. Where no
+        // rule ever ran nobody has, but for one that comes first now, and that
+        // save need not wait for a read that finds nothing.
         let unread = name && self.0.cell.read(|_| ()).is_none();
-        let readable = !unread || self.resolve(env).await?;
+        let readable = !unread || standing.is_none() || self.resolve(env).await?;
         let due = || self.naming(tip, |named| *named != owes).unwrap_or(name);
         while readable && due() {
             let held = self.0.cell.read(|owed| {

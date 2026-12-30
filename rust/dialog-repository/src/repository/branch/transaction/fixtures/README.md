@@ -569,6 +569,25 @@ One branch for each device of a space. Each step is a commit or a pull.
 
 `../../migrate_once_tests/passed_on.rs` migrates it.
 
+## `v0.5.1-replaced.json.zst`
+
+A replica on disk as those are, by an unmodified `v0.5.1` (`fae15ac10`). Two
+pairs of devices, each device a branch: `main` and `other`, `alone` and
+`third`. In each pair:
+
+1. The first names `user:ann` `Ann`, installs `labels` and writes a note. The
+   second pulls it and writes a note.
+2. The first names `user:bob` `Bob`, takes back the label `labels` wrote for
+   it, and writes a title, `Dr`, of `user:ivy`, who has no name.
+3. The second drops `labels`. `other` installs `titled`, which labels by title,
+   and `both`, which writes the label and `later` by name. `third` installs
+   `again`, which writes what `labels` does by another body.
+4. The first pulls that, and commits nothing.
+
+At the next commit of `main` 0.5.1 labels `user:bob` `Bob` and `user:ivy` `Dr`,
+and writes `later` of `user:ann` and `user:bob`. At the next of `alone` it
+labels `user:bob` `Bob` again.
+
 ## `v0.5.0-returned.json.zst`
 
 The one store that `v0.5.0` wrote, this release migrated, and `v0.5.0` opened and
@@ -644,6 +663,28 @@ derives, whose concept is transient. A case holds the facts 0.5.0 wrote in
 of each (`answers`). It was captured on a checkout of `v0.5.0`, by a test
 that installs each case's rules on a branch, commits its facts and reads
 both back.
+
+# Fixtures of rules over the entries of a collection
+
+`v0.5.1-collections.json` is what 0.5.1 (`fae15ac10`) stores for rules that
+read or write the entries of a collection, and what it answered from them. For
+a dictionary and a sequence, each of one value and of many, there are five
+cases, by where the rule names the collection: a premise, the head of a
+deduction, an `unless`, the trigger of an effect, and what an effect writes. A
+case holds the rule as it was written (`rule`), its `dialog.rule/` facts
+(`installed`), the facts committed after it, one a commit (`facts`), what the
+rule writes (`writes`) and the rows of that (`answers`). It was captured on a
+checkout of `v0.5.1`, by a test that commits both and reads the rows back.
+||||||| e269e27da
+
+# Fixtures of rules that conclude one entry of a collection
+
+`v0.5.1-named-keys.json` is five small programs of rules over the entries of
+one dictionary, as 0.5.1 (`fae15ac10`) stores them: the rules as they were
+written (`rules`), the facts beside them (`facts`), the `dialog.rule/` facts of
+each rule (`installed`), what 0.5.1 answered (`answered`), and what the rules
+conclude with the facts (`answers`). They are five of 3,000 random programs
+that a test on a checkout of `v0.5.1` saved and read back.
 
 # Fixtures of rules whose head names a layer
 

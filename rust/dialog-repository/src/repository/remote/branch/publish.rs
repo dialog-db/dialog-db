@@ -1,6 +1,8 @@
 //! Publish command for remote branches.
 
-use crate::{ConnectedBranch, PublishError, PublishRemoteBranchError, RemoteSite, Revision};
+use crate::{
+    ConnectedBranch, PublishError, PublishRemoteBranchError, REGISTRY, RemoteSite, Revision,
+};
 use dialog_capability::{Fork, Provider};
 use dialog_common::ConditionalSync;
 use dialog_effects::memory::{Current, Publish, Version};
@@ -44,12 +46,13 @@ impl<'a> PublishRemoteBranch<'a> {
     }
 
     /// Execute the publish. A revision that awaits a migration, by what its
-    /// own head says, is refused as a push of it is, and nothing is sent.
+    /// own head says, is refused as a push of it is, and nothing is sent. The
+    /// head of a [`REGISTRY`] does not say it.
     pub async fn perform<Env>(self, env: &Env) -> Result<(), PublishRemoteBranchError>
     where
         Env: Provider<Fork<RemoteSite, Publish>> + Provider<Publish> + ConditionalSync,
     {
-        if self.revision.format.await_migration() {
+        if self.branch.name() != REGISTRY && self.revision.format.await_migration() {
             return Err(PublishRemoteBranchError::NeedsMigration);
         }
 

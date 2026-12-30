@@ -5,7 +5,7 @@
 ; with no block shows its whole page.
 
 ; CHANGED: each view was a query whose answer is markup, and a view
-; placed another's markup by collecting it. A view is now a `view` of a claim of `{:html any}`, and one
+; placed another's markup by collecting it. A view is now a `view` of a concept of `{:html any}`, and one
 ; placing another's markup reads it and repeats it, `... (distinct ?row)`.
 
 ; The notebook's order: an entry for each block at a position. Its rows

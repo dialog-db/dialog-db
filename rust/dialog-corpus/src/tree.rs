@@ -43,7 +43,7 @@ use dialog_search_tree::{
 use futures_util::stream::Fuse;
 use futures_util::{Stream, StreamExt, poll};
 use std::collections::{BTreeMap, HashMap, VecDeque};
-use std::iter::repeat_n;
+use std::iter::{once, repeat_n};
 use std::mem::take;
 use std::ops::RangeInclusive;
 use std::pin::{Pin, pin};
@@ -55,11 +55,11 @@ use crate::history::{Cause, Claim, Record, RecordEntries, Version};
 use crate::key::claim_of_record;
 use crate::key::value_payload as build_value_payload;
 use crate::{
-    ATTRIBUTE_KEY_TAG, ArchiveDelta, AttributeKey, AttributeKeyPart, Cardinality, CorpusWriter,
-    Datum, DeltaOverlay, DialogCorpusError, ENTITY_KEY_TAG, EntityKey, EntityKeyPart, Fact,
-    FactView, Instruction, Key, KeyViewConstruct, KeyViewMut, Selector, SelectorMatch, Settled,
-    Standing, State, VALUE_KEY_TAG, Value, ValueDataType, ValueKey, decode_value_parts,
-    encode_bytes, encode_value_owned, escape_bytes,
+    ATTRIBUTE_KEY_TAG, ArchiveDelta, AttributeKey, AttributeKeyPart, Cardinality, Contender,
+    CorpusWriter, Datum, DeltaOverlay, DialogCorpusError, ENTITY_KEY_TAG, EntityKey, EntityKeyPart,
+    Fact, FactView, Instruction, Key, KeyViewConstruct, KeyViewMut, Selector, SelectorMatch,
+    Settled, Standing, State, VALUE_KEY_TAG, Value, ValueDataType, ValueKey, Written,
+    decode_value_parts, encode_bytes, encode_value_owned, escape_bytes,
     key::varkey::{self, KeyLayout, KeyRef, ValuePayload, ValueRef, parse_key_layout},
     key::{EncodedValue, fact_index_keys, fact_index_keys_with, reproject_index_keys},
     make_reference, match_selector_and_key_ref,
@@ -1157,11 +1157,11 @@ impl CorpusExt for Corpus {
             // `apply_versioned` does), not the default: an edit through the
             // default restamps the touched path with the default format,
             // silently rewriting a tree built under other constants.
-            let mut transient = self.edit();
-            for (key, entry) in entries {
-                transient = transient.insert(key, entry, &storage).await?;
-            }
-            transient
+            //
+            // They are buffered, as a commit's own records are, so a record
+            // reads nothing beside the root while its buffer has room.
+            let entries = entries.into_iter().map(|(key, entry)| (key, Some(entry)));
+            self.edit().buffer(entries, &storage).await?
         };
         *self = transient.persist(delta.nodes())?;
         Ok(())
@@ -1237,7 +1237,8 @@ impl CorpusExt for Corpus {
         let one = selector_range(&one.for_manifest(&manifest), &manifest);
         let other = selector_range(&other.for_manifest(&manifest), &manifest);
         let (one, other) = (one.start().as_ref(), other.start().as_ref());
-        Ok(PersistentTree::read_shared_route(&self, one, other, &store).await?)
+        PersistentTree::read_shared_route(&self, one, other, &store).await?;
+        Ok(())
     }
 
     fn scan<'s, S>(
@@ -1319,7 +1320,15 @@ impl CorpusExt for Corpus {
                 let selector = &selector;
                 async move {
                     let SpilledRow { raw, layout, verdict, hash } = row;
-                    let spilled = fetch_spilled_reference(raw_store, archive, cache, &hash).await?;
+                    let spilled = match fetch_spilled_reference(raw_store, archive, cache, &hash).await {
+                        Ok(spilled) => spilled,
+                        // Set aside: held nowhere this replica can ask.
+                        Err(DialogCorpusError::CorruptEntry(reason)) => {
+                            crate::pass_over(Some(raw.key.as_ref()), reason);
+                            return Ok(None);
+                        }
+                        Err(error) => return Err(error),
+                    };
                     // The block is in hand now (it was fetched for the
                     // view anyway), so the value predicates can be
                     // answered past the in-key prefix.
@@ -1452,7 +1461,15 @@ impl CorpusExt for Corpus {
                 let selector = &selector;
                 async move {
                     let SpilledRow { raw, layout, verdict, hash } = row;
-                    let spilled = fetch_spilled_reference(raw_store, archive, cache, &hash).await?;
+                    let spilled = match fetch_spilled_reference(raw_store, archive, cache, &hash).await {
+                        Ok(spilled) => spilled,
+                        // Set aside: held nowhere this replica can ask.
+                        Err(DialogCorpusError::CorruptEntry(reason)) => {
+                            crate::pass_over(Some(raw.key.as_ref()), reason);
+                            return Ok(None);
+                        }
+                        Err(error) => return Err(error),
+                    };
                     let parts = layout.view(raw.key.as_ref());
                     let State::Added(datum) = &raw.value else {
                         unreachable!("Added state checked above")
@@ -1551,7 +1568,15 @@ where
             verdict,
             hash,
         } = row;
-        let spilled = fetch_spilled_reference(storage, archive, cache, &hash).await?;
+        let spilled = match fetch_spilled_reference(storage, archive, cache, &hash).await {
+            Ok(spilled) => spilled,
+            // Set aside: held nowhere this replica can ask.
+            Err(DialogCorpusError::CorruptEntry(reason)) => {
+                crate::pass_over(Some(raw.key.as_ref()), reason);
+                return Ok(None);
+            }
+            Err(error) => return Err(error),
+        };
         // The block is in hand now (it was fetched for the view anyway),
         // so the value predicates can be answered past the in-key
         // prefix.
@@ -1989,6 +2014,10 @@ pub enum Stamp {
     Unversioned,
     /// Writes under a version the tree carries nothing under yet.
     Fresh(Version),
+    /// More writes of a batch that opened as [`Fresh`](Stamp::Fresh), under
+    /// its version. What is recorded under it is in the batch and nowhere
+    /// else, so no node is read from a remote to look for it.
+    Continue(Version),
     /// More writes under a version the tree already carries writes under.
     Amend(Version),
 }
@@ -1998,8 +2027,31 @@ impl Stamp {
     pub fn version(&self) -> Option<Version> {
         match self {
             Stamp::Unversioned => None,
-            Stamp::Fresh(version) | Stamp::Amend(version) => Some(*version),
+            Stamp::Fresh(version) | Stamp::Continue(version) | Stamp::Amend(version) => {
+                Some(*version)
+            }
         }
+    }
+}
+
+/// What an earlier pass under the version of `stamp` recorded at `key`, a key
+/// of the history.
+async fn recorded<W, S>(
+    stamp: Stamp,
+    target: &W,
+    key: &Key,
+    storage: &S,
+) -> Result<Option<State<Datum>>, DialogCorpusError>
+where
+    W: CorpusWriter,
+    S: Provider<nodes::Read<CorpusNode>> + Provider<nodes::Preload<CorpusNode>> + ConditionalSync,
+{
+    match stamp {
+        Stamp::Unversioned | Stamp::Fresh(_) => Ok(None),
+        // What the batch wrote is in the nodes it has in hand. A look-up that
+        // has to leave them ends at a node the batch did not write to.
+        Stamp::Continue(_) => Ok(target.read(key, &Held(storage)).await.unwrap_or(None)),
+        Stamp::Amend(_) => Ok(target.read(key, storage).await?),
     }
 }
 
@@ -2127,6 +2179,12 @@ pub struct Recorded {
 /// many instructions, with the bounds of what each reads.
 const WRITE_LOOKAHEAD: usize = 256;
 
+/// Whether `instruction` writes the cell of `cell`.
+fn of_cell(instruction: &Instruction, cell: &Fact) -> bool {
+    let fact = instruction.fact();
+    fact.of == cell.of && fact.the == cell.the
+}
+
 /// The instructions of a batch, and the reads of their cells.
 ///
 /// A cell is looked up in what the replica holds first, which costs no more
@@ -2140,7 +2198,9 @@ struct Lookahead<'a, I: Stream> {
     /// once it is empty.
     instructions: Fuse<Pin<&'a mut I>>,
     scope: WriteScope,
-    /// The instructions in hand, whose cells have been read for.
+    /// The instructions in hand, whose cells have been read for, but for one
+    /// taken to see where a cell's writes end
+    /// ([`take_cell`](Self::take_cell)).
     window: VecDeque<Instruction>,
     manifest: &'a Manifest,
     versioned: bool,
@@ -2155,6 +2215,37 @@ where
             Some(instruction) => Some(instruction),
             None => self.instructions.next().await,
         }
+    }
+
+    /// Takes in hand every write the batch makes to the cell of `cell`. A
+    /// batch names a cell's writes one after the other, so the first
+    /// instruction of the next cell is taken too, to see where this one ends.
+    async fn take_cell(&mut self, cell: &Fact) {
+        while self.window.back().is_none_or(|last| of_cell(last, cell))
+            && let Some(after) = self.instructions.next().await
+        {
+            self.window.push_back(after);
+        }
+    }
+
+    /// Whether what the cell of `cell`, a fact asserted under cardinality one
+    /// through `lens`, holds of the batch's writes there, all of them
+    /// [in hand](Self::take_cell), stands as it is. None where those are of
+    /// one kind of value, each weighed as it lands ([`Written::several`]).
+    fn stands<'c>(
+        &'c self,
+        cell: &'c Fact,
+        lens: Option<ValueDataType>,
+        claims: impl IntoIterator<Item = Contender<'c>>,
+    ) -> Option<bool> {
+        let after = self.window.iter().take_while(|after| of_cell(after, cell));
+        let next = Written {
+            value: &cell.is,
+            cardinality: Some(Cardinality::One),
+            lens,
+        };
+        let writes = once(next).chain(after.map(Written::from));
+        Written::several(writes.clone()).then(|| Cardinality::stands(claims, writes))
     }
 
     /// Reads `cell` and the cells of the instructions that are ready after
@@ -2373,6 +2464,11 @@ where
         manifest,
         versioned: version.is_some(),
     };
+    // The last fact asserted under cardinality many, and whether what the cell
+    // of the last write under one holds of the batch's writes stands as it is,
+    // where those are of several kinds of value.
+    let mut landed: Option<Fact> = None;
+    let mut judged: Option<(crate::Relation, crate::Entity, bool)> = None;
     while let Some(instruction) = ahead.next().await {
         if let Some(relation) = refused(&instruction, scope) {
             return Err(DialogCorpusError::ReservedRelation(relation.to_string()));
@@ -2441,6 +2537,7 @@ where
                         storage,
                     )
                     .await?;
+                landed = Some(fact);
             }
             Instruction::Assert(fact, Cardinality::One) | Instruction::AssertThrough(fact, _) => {
                 let entity_key = EntityKey::from_fact(&fact, manifest);
@@ -2458,6 +2555,9 @@ where
                 // versions: they take no part in the election, and the
                 // write evicts them as it replaces the claim it elects.
                 let mut unread: Vec<(Key, Vec<Version>)> = Vec::new();
+                // The claims of another kind of value. The write succeeds none
+                // of them, and is read back beside them.
+                let mut others: Vec<(Value, Standing)> = Vec::new();
                 {
                     let cell = ahead.scan(&transient, &entity_key, storage).await?;
                     for candidate in cell {
@@ -2474,9 +2574,18 @@ where
                                 // does not know does not parse: neither
                                 // its stratum nor its other orderings can
                                 // be read off it, so the write passes it
-                                // over and leaves it in place.
+                                // over and leaves it in place. The key of a
+                                // value that was set aside says both, and it
+                                // is evicted as a readable one would be
+                                // succeeded.
                                 Err(DialogCorpusError::CorruptEntry(reason)) => {
                                     crate::pass_over(Some(candidate.key.as_ref()), reason);
+                                    if of_stratum(&candidate.key, &fact) {
+                                        unread.push((
+                                            candidate.key.clone(),
+                                            current_element.versions().copied().collect(),
+                                        ));
+                                    }
                                     continue;
                                 }
                                 Err(error) => return Err(error),
@@ -2506,12 +2615,7 @@ where
                             if current.of != fact.of || current.the != fact.the {
                                 continue;
                             }
-                            // A claim of another stratum is a claim of
-                            // another relation: the write succeeds none
-                            // of it.
-                            if current.is.stratum() != fact.is.stratum() {
-                                continue;
-                            }
+                            let own = current.is.stratum() == fact.is.stratum();
                             let versions: Vec<Version> =
                                 current_element.versions().copied().collect();
                             if candidate.key.as_ref() == entity_key.as_ref() {
@@ -2525,6 +2629,10 @@ where
                                     })
                                     .max(),
                             );
+                            if !own {
+                                others.push((current.is, standing));
+                                continue;
+                            }
                             priors.push((candidate.key, versions, current.is, standing));
                         }
                     }
@@ -2540,11 +2648,53 @@ where
                 // Any other write succeeds the claim a read returns over these
                 // priors, the written value's own claim among them when the
                 // cell holds it.
+                // Whether one held stands as it is is asked of all the batch
+                // writes into the cell at once, before the first of them
+                // lands, where those are of several kinds of value.
+                let known = judged
+                    .as_ref()
+                    .filter(|(the, of, _)| *the == fact.the && *of == fact.of)
+                    .map(|(.., stands)| *stands);
+                if known.is_none() {
+                    ahead.take_cell(&fact).await;
+                }
                 let claims = priors
                     .iter()
-                    .map(|(_, _, value, standing)| (value, Some(standing)));
-                let elected = match Cardinality::settle(claims, &fact.is, lens) {
+                    .map(|(_, _, value, standing)| (value, Some(standing)))
+                    .chain(others.iter().map(|(is, at)| (is, Some(at))));
+                let beside = landed.as_ref().is_some_and(|landed| {
+                    landed.the == fact.the
+                        && landed.of == fact.of
+                        && landed.is.stratum() != fact.is.stratum()
+                });
+                let stands = match known {
+                    Some(stands) => Some(stands),
+                    None => match ahead.stands(&fact, lens, claims.clone()) {
+                        Some(stands) => {
+                            let stands = stands || beside;
+                            judged = Some((fact.the.clone(), fact.of.clone(), stands));
+                            Some(stands)
+                        }
+                        None => beside.then_some(true),
+                    },
+                };
+                let settled = match stands {
+                    Some(stands) => Cardinality::settle_beside(claims, &fact.is, lens, stands),
+                    None => Cardinality::settle(claims, &fact.is, lens),
+                };
+                let elected = match settled {
                     Settled::Succeeds(elected) => elected,
+                    // At the written key it takes the commit's version. At
+                    // another it is succeeded, as any claim is. One at the
+                    // commit's version already stands as high as the batch can
+                    // raise it.
+                    Settled::Renews(index) => {
+                        let (key, versions, ..) = &priors[index];
+                        if version.is_some_and(|version| versions.contains(&version)) {
+                            continue;
+                        }
+                        (key.as_ref() != entity_key.as_ref()).then_some(index)
+                    }
                     Settled::Held(index) => {
                         // A claim the batch made itself stands at the batch's
                         // own version, which writing it again would not raise.
@@ -2767,11 +2917,12 @@ where
         // noted in their place.
         let mut recorded = told.recorded;
         let earlier = recorded.as_deref_mut().map(take).unwrap_or_default();
-        let amends = matches!(stamp, Stamp::Amend(_));
-        if amends || !earlier.is_empty() {
+        let looks = matches!(stamp, Stamp::Continue(_) | Stamp::Amend(_));
+        if looks || !earlier.is_empty() {
             for (key, (record, naming)) in &mut history_records {
-                let (superseded, before) = if amends {
-                    let Some(State::Added(stored)) = transient.read(key, storage).await? else {
+                let (superseded, before) = if looks {
+                    let stored = self::recorded(stamp, &transient, key, storage).await?;
+                    let Some(State::Added(stored)) = stored else {
                         continue;
                     };
                     let covers = !stored.supersedes.is_empty();

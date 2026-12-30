@@ -53,7 +53,8 @@ use crate::stack::durable::{
     Here, Local, Noting, Pointed, Unread, cell, claims as indexed, corrupt, first_standing, judge,
     missing_block, on_entity, read_claim, read_failure, tree_named, unreadable_claim,
 };
-use crate::{CommitError, Index, Revision, Routes, TreeEnv, TreeReference};
+use crate::untyped::Untyped;
+use crate::{Branch, CommitError, Index, REGISTRY, Revision, Routes, TreeEnv, TreeReference};
 
 /// What entered the branch since the last inducing instant.
 #[derive(Default)]
@@ -336,7 +337,7 @@ pub(crate) async fn arrivals<'a, Env: RuleEnv>(
     let mark = owed
         .beside(branch.induction_cell(), Some(head), env)
         .await?;
-    if !migrating && awaits_migration(mark.as_ref().map(|(mark, _)| mark), head) {
+    if !migrating && awaits_migration(branch, mark.as_ref().map(|(mark, _)| mark), head) {
         return Err(unmigrated());
     }
     let Some((watermark, owes)) = mark else {
@@ -349,10 +350,11 @@ pub(crate) async fn arrivals<'a, Env: RuleEnv>(
         let left = reads.durables.iter().filter(|durable| in_part(durable));
         for durable in left {
             let archive = ArchiveScope::new(branch.subject());
-            let lag = lag(
+            // Its type erased, as this is deep under what every commit awaits.
+            let lag: Untyped<'_, _> = Box::pin(lag(
                 view, reads, changes, durable, true, None, &now, head, &archive, env,
-            );
-            let (lagging, _) = Box::pin(lag).await?;
+            ));
+            let (lagging, _) = lag.await?;
             arrivals.owing.behind.push(lagging);
         }
         arrivals.stand = reads.stacked.then_some(now);
@@ -522,13 +524,19 @@ pub(crate) fn unmigrated() -> CommitError {
     )
 }
 
-/// Whether the rules an earlier release stored have yet to be migrated on a
-/// branch whose rules last ran at `mark`: that release ran them, or the `head`
-/// says that what it wrote is under it ([`Fields::await_migration`]).
+/// Whether the rules an earlier release stored have yet to be migrated on
+/// `branch`, whose rules last ran at `mark`: that release ran them, or the
+/// `head` says that what it wrote is under it ([`Fields::await_migration`]).
+///
+/// The head of a [`REGISTRY`] says nothing of it: this release keeps one at
+/// level 0 as well, in a space no other release has written. There the mark
+/// alone says it, which a release leaves where an application wrote its own
+/// records into the registry in a transaction.
 ///
 /// [`Fields::await_migration`]: dialog_capability::identity::Fields::await_migration
-pub(crate) fn awaits_migration(mark: Option<&Revision>, head: &Revision) -> bool {
-    head.format.await_migration() || mark.is_some_and(stored_before)
+pub(crate) fn awaits_migration(branch: &Branch, mark: Option<&Revision>, head: &Revision) -> bool {
+    let told = branch.name() != REGISTRY && head.format.await_migration();
+    told || mark.is_some_and(stored_before)
 }
 
 /// Whether `at` was minted by a release before this one: at format level 0.
@@ -815,7 +823,7 @@ async fn wake<Env: RuleEnv>(
                             %error,
                             "effects that wait for a block do not read without it"
                         );
-                        let next = lacking(&reads, changes, &error, false, erased(env)).await;
+                        let next = lacking(&reads, &error, None, erased(env)).await;
                         let known = |next: &Missing| lack.blocks.contains(next);
                         lack.blocks.extend(next.filter(|next| !known(next)));
                         Some(lack)
@@ -1688,6 +1696,14 @@ async fn difference(
             // A claim whose key does not parse, such as one of a value type
             // this release does not know, induces nothing.
             Err(DialogCorpusError::CorruptEntry(reason)) => {
+                dialog_corpus::pass_over(Some(entry.key.as_ref()), reason);
+                continue;
+            }
+            // One that left, and whose value is held nowhere: it was read
+            // by nothing here, so nothing it held is to be taken back. What
+            // the head does not name is not on the list of what is set
+            // aside, so this is said as a value that is missing.
+            Err(DialogCorpusError::InvalidValue(reason)) if !arriving => {
                 dialog_corpus::pass_over(Some(entry.key.as_ref()), reason);
                 continue;
             }

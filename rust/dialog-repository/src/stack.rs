@@ -768,7 +768,7 @@ impl Stack {
         Ok(durables
             .lines(&pinned)
             .iter()
-            .map(|line| (line.layer.clone(), line.source()))
+            .map(|line| (line.layer.clone(), line.read()))
             .collect())
     }
 
@@ -2138,7 +2138,16 @@ mod tests {
                         "revision": { "?": { "name": "revision" } }
                     }
                 }
-            ]
+            ],
+            "unless": [{
+                "assert": { "with": { "revision": {
+                    "the": "seen/branch-revision", "as": "Entity", "in": "session:state"
+                } } },
+                "where": {
+                    "this": { "?": { "name": "this" } },
+                    "revision": { "?": { "name": "revision" } }
+                }
+            }]
         }))?;
         branch
             .transaction()
@@ -4695,11 +4704,13 @@ mod tests {
 
     /// A rule a peer wrote, whose head writes into a layer its body binds
     /// from data, here one no stack holds (`memory:nope`), never fails a
-    /// local commit that fires it: the commit lands with what it staged,
+    /// local save that fires it: the commit lands with what it staged,
     /// what the rule derived into that layer is set aside, and `session:`
     /// says so under `dialog.rule/set-aside` of the rule, read right after
     /// the commit. A commit naming that layer itself is refused
-    /// (`CommitError::UnboundLayer`); what a rule derives from it is not.
+    /// (`CommitError::UnboundLayer`), and so is a command the rule answers
+    /// with it (`CommitError::CommandUnanswered`), whose sender would
+    /// otherwise be told that it was done (#2507).
     #[dialog_common::test]
     async fn it_sets_aside_what_a_pulled_rule_derives_into_a_layer_the_stack_does_not_hold()
     -> Result<()> {
@@ -4750,7 +4761,21 @@ mod tests {
             .of("cmd:1".parse::<Entity>()?)
             .is(nope.clone())
             .assert(&mut marked);
-        stack.invoke(marked).perform(&operator).await?;
+        let asked = stack.invoke(marked.clone()).perform(&operator).await;
+        assert!(
+            matches!(
+                asked.as_ref().map(|_| ()),
+                Err(CommitError::CommandUnanswered { rule, reason })
+                    if *rule == entity
+                        && matches!(&**reason, CommitError::UnboundLayer { layer, .. } if *layer == nope.to_string())
+            ),
+            "{:?}",
+            asked.map(|_| ())
+        );
+        assert!(set_aside_reasons(&stack, &entity)?.is_empty());
+
+        // The same facts, saved.
+        stack.assert(marked).perform(&operator).await?;
         let reasons = set_aside_reasons(&stack, &entity)?;
         assert_eq!(reasons.len(), 1, "{reasons:?}");
         assert!(
@@ -6940,7 +6965,16 @@ mod tests {
                         "revision": { "?": { "name": "revision" } }
                     }
                 }
-            ]
+            ],
+            "unless": [{
+                "assert": { "with": { "revision": {
+                    "the": "seen/revision", "as": "Entity", "in": "session:state"
+                } } },
+                "where": {
+                    "this": { "?": { "name": "this" } },
+                    "revision": { "?": { "name": "revision" } }
+                }
+            }]
         }))?;
         let upstream = repo.branch("upstream").open().perform(&operator).await?;
         upstream
@@ -9050,7 +9084,16 @@ mod tests {
                         "revision": { "?": { "name": "revision" } }
                     }
                 }
-            ]
+            ],
+            "unless": [{
+                "assert": { "with": { "revision": {
+                    "the": "seen/branch-revision", "as": "Entity", "in": "session:state"
+                } } },
+                "where": {
+                    "this": { "?": { "name": "this" } },
+                    "revision": { "?": { "name": "revision" } }
+                }
+            }]
         }))?)
     }
 

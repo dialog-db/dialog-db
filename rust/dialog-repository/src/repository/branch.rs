@@ -17,7 +17,9 @@ use dialog_capability::{Capability, Did, Subject};
 use dialog_corpus::Changes;
 use dialog_corpus::DialogCorpusError;
 use dialog_corpus::Entity;
-use dialog_corpus::history::{CausalityCache, ContextCache, RevisionRecord, TreeHistory, Version};
+use dialog_corpus::history::{
+    CausalityCache, ContextCache, RecordCache, RevisionRecord, TreeHistory, Version,
+};
 use dialog_corpus::history::{HistoryError, Origin};
 use dialog_corpus::tree::{CorpusCache, SpillCache};
 use dialog_corpus::{Exporter, Importer};
@@ -62,6 +64,9 @@ pub use export::*;
 
 mod fetch;
 pub use fetch::*;
+
+mod held_nowhere;
+pub use held_nowhere::*;
 
 mod import;
 pub use import::*;
@@ -121,7 +126,7 @@ use shown::Shown;
 pub(crate) mod transaction;
 
 pub(crate) mod repair;
-mod twin;
+pub(crate) mod twin;
 pub use transaction::*;
 
 pub(crate) mod upstream;
@@ -146,6 +151,8 @@ mod asked_cycle_tests;
 mod attributes_tests;
 #[cfg(test)]
 mod cause_match_tests;
+#[cfg(test)]
+mod cold_format_tests;
 #[cfg(test)]
 mod cold_join_tests;
 #[cfg(test)]
@@ -210,6 +217,8 @@ mod format_tests;
 mod handles_tests;
 #[cfg(test)]
 mod head_type_tests;
+#[cfg(test)]
+mod held_nowhere_tests;
 #[cfg(test)]
 mod import_tests;
 #[cfg(test)]
@@ -289,6 +298,8 @@ mod premise_maintenance_tests;
 mod read_amplification;
 #[cfg(test)]
 mod read_deduced_tests;
+#[cfg(test)]
+mod registry_level_tests;
 #[cfg(test)]
 mod repeated_term_tests;
 #[cfg(test)]
@@ -490,7 +501,7 @@ pub struct Branch {
     /// hit spares the tree read, the decode, and the Ed25519
     /// verification that otherwise run on every ancestry step (skip
     /// extension, context walks, causality).
-    record_cache: dialog_search_tree::Cache<Version, RevisionRecord>,
+    record_cache: RecordCache,
     /// Shared memo of trees rewritten under the band this release writes
     /// (see `branch::migrate::aligned`), keyed by the root of the tree
     /// an earlier release laid out, holding the root of its rewrite. A
@@ -656,6 +667,11 @@ pub(crate) struct Writer {
     /// from the issuer alone that such a head is its own writer's doing;
     /// this record can.
     adopted: Mutex<Option<Version>>,
+    /// What the branch's head names and none of its remotes holds, as the
+    /// bases cell was last read or written through any handle: each handle
+    /// caches the cell for itself, and a value one of them set aside is set
+    /// aside for all.
+    held_nowhere: Mutex<Arc<Listed>>,
     /// Where the branch's blocks come from, as any handle last learned it.
     tracked: Tracked,
 }
@@ -665,6 +681,7 @@ impl Writer {
         Self {
             lock: AsyncMutex::new(()),
             adopted: Mutex::new(None),
+            held_nowhere: Mutex::default(),
             tracked: Tracked::default(),
         }
     }
@@ -701,6 +718,22 @@ impl Writer {
     /// must not take it again.
     pub(crate) async fn lock(&self) -> AsyncMutexGuard<'_, ()> {
         self.lock.lock().await
+    }
+
+    /// What the branch's head names and none of its remotes holds.
+    pub(crate) fn held_nowhere(&self) -> Arc<Listed> {
+        self.held_nowhere
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .clone()
+    }
+
+    /// Take `list` for what is held nowhere.
+    pub(crate) fn list_held_nowhere(&self, list: &[SetAside]) {
+        *self
+            .held_nowhere
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner()) = Arc::new(Listed::from(list));
     }
 
     /// The head the writer's last pull landed, if any.
@@ -1006,6 +1039,7 @@ impl Branch {
         self.tracking.resolve().perform(env).await?;
         self.bases.resolve().perform(env).await?;
         self.load_dropped();
+        self.load_held_nowhere();
         Ok(())
     }
 
@@ -1023,6 +1057,7 @@ impl Branch {
         resolve_readable(&self.revision, &self.shown, env).await?;
         self.bases.resolve().perform(env).await?;
         self.load_dropped();
+        self.load_held_nowhere();
         Ok(())
     }
 
@@ -1194,7 +1229,7 @@ impl Branch {
     }
 
     /// A shared handle to this branch's verified-record memo.
-    pub(crate) fn records(&self) -> dialog_search_tree::Cache<Version, RevisionRecord> {
+    pub(crate) fn records(&self) -> RecordCache {
         self.record_cache.clone()
     }
 

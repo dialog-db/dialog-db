@@ -28,6 +28,74 @@ use dialog_capability::{Provider, Subject};
 /// side it cuts through (`None` where the range runs past the node's edge).
 type Cut<'a> = (Blake3Hash, Option<&'a [u8]>, Option<&'a [u8]>);
 
+/// Where a run of look-ups is in a stored tree: the leaf the last search ended
+/// in, with the path to it.
+pub(crate) struct Place<Key, Value> {
+    root: Blake3Hash,
+    /// The key that was searched for. Every key from it to `until` ends in the
+    /// same leaf.
+    from: Vec<u8>,
+    /// Where the next leaf begins; `None` in the last one.
+    until: Option<Vec<u8>>,
+    found: SearchResult<Key, Value>,
+}
+
+impl<Key, Value> Place<Key, Value> {
+    /// Whether `key` ends in this leaf of the tree under `root`.
+    fn covers(&self, root: &Blake3Hash, key: &[u8]) -> bool {
+        self.root == *root
+            && self.from.as_slice() <= key
+            && self.until.as_deref().is_none_or(|until| key < until)
+    }
+}
+
+/// Where the leaf after the one `found` ends in begins, as the index nodes
+/// above it divide their keys.
+fn next_leaf<Key, Value>(
+    found: &SearchResult<Key, Value>,
+) -> Result<Option<Vec<u8>>, DialogSearchTreeError>
+where
+    Key: self::Key,
+    Value: self::Value + ConditionalSync,
+    Value::Archived: for<'a> CheckBytes<
+            Strategy<Validator<ArchiveValidator<'a>, SharedValidator>, rkyv::rancor::Error>,
+        > + ConditionalSync,
+{
+    for layer in found.path.iter().rev() {
+        let index = layer.host.as_index()?;
+        if layer.index + 1 < index.len() {
+            return index.separator(layer.index + 1).map(Some);
+        }
+    }
+    Ok(None)
+}
+
+/// What the tree holds at `key`, whose search ended in `found`.
+fn held_at<Key, Value>(
+    found: &SearchResult<Key, Value>,
+    key: &Key,
+) -> Result<Option<Value>, DialogSearchTreeError>
+where
+    Key: self::Key + 'static,
+    Value: self::Value + ConditionalSync + 'static,
+    Value::Archived: for<'a> CheckBytes<
+            Strategy<Validator<ArchiveValidator<'a>, SharedValidator>, rkyv::rancor::Error>,
+        > + Deserialize<Value, Strategy<Pool, rkyv::rancor::Error>>
+        + ConditionalSync,
+{
+    // A write lands in an ancestor's buffer and only reaches the leaf when
+    // that buffer overflows, so a buffered op on the path is more recent than
+    // whatever the leaf holds: an assert shadows the stored value, a retract
+    // hides it.
+    if let Some(op) = crate::pending_for_key(&found.path, key.as_ref())? {
+        return Ok(match op {
+            NoveltyOp::Assert(value) => Some(value),
+            NoveltyOp::Retract => None,
+        });
+    }
+    value_in(&found.leaf, key)
+}
+
 /// A key-value store backed by a ranked probabilistic search tree with content-addressed
 /// storage.
 ///
@@ -298,20 +366,45 @@ where
         // (each layer is an Arc-backed node plus a child index), so the read
         // pays nothing for the siblings an update would later decode.
         if let Some(result) = self.search(key, storage, SearchOptions::default()).await? {
-            // A write lands in an ancestor's buffer and only reaches the leaf
-            // when that buffer overflows, so a buffered op on the path is more
-            // recent than whatever the leaf holds: an assert shadows the stored
-            // value, a retract hides it.
-            if let Some(op) = crate::pending_for_key(&result.path, key.as_ref())? {
-                return Ok(match op {
-                    crate::NoveltyOp::Assert(value) => Some(value),
-                    crate::NoveltyOp::Retract => None,
-                });
-            }
-            value_in(&result.leaf, key)
+            held_at(&result, key)
         } else {
             Ok(None)
         }
+    }
+
+    /// [`get`](Self::get) for one of a run of keys: one that ends in the leaf
+    /// `place` is at is answered from there, and else `place` moves to its
+    /// leaf. Keys in ascending order walk down once for each leaf.
+    pub(crate) async fn get_along<Env>(
+        &self,
+        key: &Key,
+        place: &mut Option<Place<Key, Value>>,
+        storage: &Env,
+    ) -> Result<Option<Value>, DialogSearchTreeError>
+    where
+        Env: Provider<Read<PersistentNode<Key, Value>>>
+            + Provider<Preload<PersistentNode<Key, Value>>>
+            + ConditionalSync,
+    {
+        if let (Some(place), Some(root)) = (&*place, self.stored_root())
+            && place.covers(root, key.as_ref())
+        {
+            return held_at(&place.found, key);
+        }
+        *place = None;
+        let Some(found) = self.search(key, storage, SearchOptions::default()).await? else {
+            return Ok(None);
+        };
+        let held = held_at(&found, key)?;
+        if let Some(root) = self.stored_root() {
+            *place = Some(Place {
+                root: root.clone(),
+                from: key.as_ref().to_vec(),
+                until: next_leaf(&found)?,
+                found,
+            });
+        }
+        Ok(held)
     }
 
     /// Returns an async stream over all entries in the tree.
@@ -455,12 +548,15 @@ where
     /// waits for nothing the reads would not: it goes down one node at a
     /// time as they do, and they go on, side by side, from where it stops.
     /// Nothing is read of an empty tree.
+    ///
+    /// Answers whether the two part above their leaf: `false` where one leaf
+    /// is the place of both, and for an empty tree.
     pub async fn read_shared_route<Env>(
         &self,
         one: &[u8],
         other: &[u8],
         storage: &Env,
-    ) -> Result<(), DialogSearchTreeError>
+    ) -> Result<bool, DialogSearchTreeError>
     where
         Env: Provider<Read<PersistentNode<Key, Value>>>
             + Provider<Preload<PersistentNode<Key, Value>>>
@@ -472,15 +568,15 @@ where
             next = match node.as_index() {
                 Ok(index) => {
                     let at = index.route(one)?;
-                    match at == index.route(other)? {
-                        true => Some(index.hash_at(at)?.clone()),
-                        false => None,
+                    if at != index.route(other)? {
+                        return Ok(true);
                     }
+                    Some(index.hash_at(at)?.clone())
                 }
                 Err(_) => None,
             };
         }
-        Ok(())
+        Ok(false)
     }
 
     /// The first answer `accept` gives to an op still buffered on the route
@@ -658,7 +754,8 @@ where
     /// [`stream_range`](Self::stream_range) in reverse: the entries within
     /// `range`, the greatest key first. A reader that stops after a few
     /// entries reads about the leaves that hold them, from the end of the
-    /// range down: one path of the tree, no read-ahead.
+    /// range down: one path of the tree while it is in the first leaf. Past
+    /// that, the walk asks ahead for as many leaves as it has read.
     pub fn stream_range_reverse<R, Env>(
         &self,
         range: R,
@@ -1131,8 +1228,9 @@ mod tests {
             let holding = Holding::new(&storage);
             let (one, other) = (one.to_be_bytes(), other.to_be_bytes());
             storage.clear_journal();
-            tree.read_shared_route(&one, &other, &holding).await?;
+            let part = tree.read_shared_route(&one, &other, &holding).await?;
             assert_eq!(storage.get_reads(), shared);
+            assert_eq!(part, shared.len() < first.len());
 
             let (found, beside) = futures_util::future::try_join(
                 tree.get(&one, &holding),

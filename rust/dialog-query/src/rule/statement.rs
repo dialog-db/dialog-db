@@ -218,7 +218,7 @@ pub fn on_entity(attribute: &CorpusRelation) -> Option<Entity> {
 /// (symbols begin with a letter, positions with an uppercase one). A
 /// touched attribute probes both its own key and its half's cover
 /// key, so a rule reading a collection wakes for any member write.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Reach {
     /// One relation.
     Relation(CorpusRelation),

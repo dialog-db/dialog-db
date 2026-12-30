@@ -65,6 +65,8 @@ pub mod react;
 #[cfg(test)]
 mod recursion_layer_tests;
 pub mod report;
+#[cfg(test)]
+mod save_beside_rules_tests;
 pub mod scenario;
 #[cfg(test)]
 mod stored_pick_tests;

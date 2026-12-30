@@ -6,6 +6,7 @@
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::{Context as _, Result, ensure};
+use dialog_common::time::Instant;
 use serde::Deserialize;
 use serde_json::Value as Json;
 
@@ -237,5 +238,48 @@ fn it_reads_the_earlier_reads_of_a_head_off_the_head() -> Result<()> {
         let body = serde_ipld_dagcbor::to_vec(&body)?;
         assert_eq!(EarlierReads::of_head(&body), held);
     }
+    Ok(())
+}
+
+/// Looking for the layers a head names costs what the body is long, and not
+/// the product of the layers and the variables: a peer writes the body, and it
+/// is read in the commit after a pull. The same body without its layers is
+/// what it is held against, and the product was over thirty times that.
+#[dialog_common::test]
+fn it_reads_a_body_of_many_layers_in_about_the_time_of_one_of_none() -> Result<()> {
+    const FIELDS: usize = 40_000;
+    let body = |layers: bool| {
+        let variable = |name: String| serde_json::json!({ "?": { "name": name } });
+        let mut head = serde_json::Map::new();
+        let mut bound = serde_json::Map::new();
+        for at in 0..FIELDS {
+            let mut field = serde_json::json!({ "the": format!("x/f{at}"), "as": "text:" });
+            if layers {
+                field["in"] = variable(format!("l{at}"));
+            }
+            head.insert(format!("f{at}"), field);
+            bound.insert(format!("f{at}"), variable(format!("l{at}")));
+        }
+        serde_ipld_dagcbor::to_vec(&serde_json::json!({ "format": 3, "rule": {
+            "deduce": { "with": head },
+            "when": [{ "assert": { "with": {} }, "where": bound }],
+        } }))
+    };
+    let quickest = |body: &[u8]| -> Result<_> {
+        let mut quickest = None;
+        for _ in 0..3 {
+            let start = Instant::now();
+            let read = rewrite_body(body).map_err(anyhow::Error::msg)?;
+            let took = start.elapsed();
+            ensure!(
+                !matches!(read, Rewritten::Unmapped(_)),
+                "every layer is bound"
+            );
+            quickest = Some(quickest.map_or(took, |least| took.min(least)));
+        }
+        quickest.context("it ran")
+    };
+    let (none, many) = (quickest(&body(false)?)?, quickest(&body(true)?)?);
+    ensure!(many < none * 15, "{many:?} with layers, {none:?} without");
     Ok(())
 }

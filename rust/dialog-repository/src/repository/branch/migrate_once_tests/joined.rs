@@ -12,13 +12,15 @@ use dialog_remote_fs::FsAddress;
 use dialog_storage::provider::storage::VolatileSpace;
 use futures_util::future::try_join;
 use std::collections::HashSet;
+use std::path::Path;
 use tempfile::TempDir;
 
 use super::replica::unpack;
+use super::unrun::writer;
 use super::*;
-use crate::SiteAddress;
 use crate::helpers::{Counting, Failing, Fault, Order, connect};
 use crate::repository::branch::cold_lookup_tests::replica_of;
+use crate::{SiteAddress, TreeReference};
 
 const SHARED: [(usize, &[u8]); 2] = [
     (
@@ -42,6 +44,7 @@ async fn owner() -> Result<Repository<SignerCredential>> {
 /// A device of this release that has joined a space and read none of it, and
 /// the directory the space is shared in.
 struct Joined {
+    replica: Repository<SignerCredential>,
     branch: Branch,
     env: Env,
     shared: TempDir,
@@ -55,7 +58,17 @@ impl Joined {
     }
 
     async fn join(shared: TempDir) -> Result<Self> {
-        let site = shared.path().join("site");
+        let (replica, branch, env) = Self::adopt(shared.path()).await?;
+        Ok(Self {
+            replica,
+            branch,
+            env,
+            shared,
+        })
+    }
+
+    async fn adopt(shared: &Path) -> Result<(Repository<SignerCredential>, Branch, Env)> {
+        let site = shared.join("site");
         let keys = Seed::new(2036);
         let (session, peer) = keys.session_with_peer().await;
         Provider::<Speculation>::execute(&session, ())
@@ -81,10 +94,17 @@ impl Joined {
         let pulled = branch.pull(Download::MinimalRanges).perform(&env).await?;
         assert!(pulled.is_some(), "the device adopts the head");
         env.reset();
+        Ok((replica, branch, env))
+    }
+
+    /// Another device that joins the space `shared` holds.
+    async fn again(shared: &Path) -> Result<Self> {
+        let (replica, branch, env) = Self::adopt(shared).await?;
         Ok(Self {
+            replica,
             branch,
             env,
-            shared,
+            shared: tempfile::tempdir()?,
         })
     }
 
@@ -259,6 +279,140 @@ async fn it_migrates_in_as_few_round_trips_whatever_the_rules() -> Result<()> {
 /// The tree of the second is as deep as that of the first, but its rules lie in
 /// many leaves, which are found first, and are written to many more.
 const TRIPS: [usize; 2] = [2, 6];
+
+/// A device whose own rules last ran before any of the space came, so that no
+/// rule of it ever ran there, runs each effect over what the space holds. It
+/// waits for that no more often than for the difference that says so.
+#[dialog_common::test]
+async fn it_runs_what_never_ran_here_at_no_wait_of_its_own() -> Result<()> {
+    for (rules, packed) in SHARED {
+        for order in Order::ALL {
+            let device = Joined::open(packed).await?;
+            let head = device.branch.revision().expect("a head");
+            let cell = device.branch.induction_cell();
+            cell.resolve().perform(&device.env).await?;
+            let tree = TreeReference::from([0; 32]);
+            let mark = Revision { tree, ..head };
+            cell.publish(mark).perform(&device.env).await?;
+            let device_branch = device.branch.clone();
+            device.env.reset();
+            let migrate = device_branch.migrate().perform(&device.env);
+            let (migrated, waits) = device.env.rounds(order, migrate).await;
+            let migrated = migrated?;
+            assert_eq!(migrated.rules.reinstalled.len(), rules);
+            assert_eq!(waits.len(), 2, "{rules} rules, {order:?}: {waits:?}");
+            device.branch.refresh(&device.env).await?;
+            device.holds("app.out/r1", &["Edited"]).await?;
+        }
+    }
+    Ok(())
+}
+
+/// The most a cold device waits for the space of each fixture where its library
+/// was replaced on another device: where no rule had run on it, and where the old
+/// ones had. The second reads what came since they did, a level of two trees at a
+/// time, and finds in it all that the old and the new effects read. What the old
+/// ones had written is worked out at no wait beyond these.
+const REPLACES: [[usize; 2]; 2] = [[2, 2], [5, 10]];
+
+/// A device whose application replaced its whole library on another one waits
+/// for the space a number of times that the effects do not set.
+#[dialog_common::test]
+async fn it_replaces_a_library_in_few_round_trips() -> Result<()> {
+    for ((rules, packed), most) in SHARED.into_iter().zip(REPLACES) {
+        let first = Joined::open(packed).await?;
+        let (branch, env) = (&first.branch, &first.env);
+        let ran = branch.revision().expect("a head");
+        let begun = branch.migration().perform(env).await?;
+        let Migration {
+            batch, rules: old, ..
+        } = begun.expect("the branch has a head");
+        let mut transaction = batch.transaction();
+        for rule in old {
+            transaction = transaction.retract(rule);
+        }
+        let batch = transaction.commit().perform(env).await?;
+        let mut transaction = batch.transaction();
+        for at in (1..rules).step_by(2) {
+            let (out, more) = (format!("app.out/r{at}"), format!("app.more/r{at}"));
+            let effect = writer(&format!("app.in/r{at}"), &[&out, &more])?;
+            transaction = transaction.assert(effect);
+        }
+        let batch = transaction.commit().perform(env).await?;
+        batch.migrate().perform(env).await?;
+        branch.refresh(env).await?;
+        branch.push().perform(env).await?;
+
+        let shared = first.shared;
+        for (replaced, most) in [false, true].into_iter().zip(most) {
+            for order in Order::ALL {
+                let device = Joined::again(shared.path()).await?;
+                let cell = device.branch.induction_cell();
+                cell.resolve().perform(&device.env).await?;
+                // Where it ran no rule, no effect went either.
+                let tree = TreeReference::from([0; 32]);
+                let mark = match replaced {
+                    true => ran.clone(),
+                    false => Revision {
+                        tree,
+                        ..ran.clone()
+                    },
+                };
+                cell.publish(mark).perform(&device.env).await?;
+                device.env.reset();
+                let migrate = device.branch.migrate().perform(&device.env);
+                let (migrated, waits) = device.env.rounds(order, migrate).await;
+                migrated?;
+                assert!(waits.len() <= most, "{rules} rules, {order:?}: {waits:?}");
+                device.branch.refresh(&device.env).await?;
+                let last = rules - 1;
+                device.writes(&format!("app.in/r{last}"), "b").await?;
+                device.holds(&format!("app.more/r{last}"), &["b"]).await?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A device that had run a library of hundreds of effects runs none of them
+/// again where another device migrated them all: what a person emptied stays
+/// empty, and nothing is set aside.
+#[dialog_common::test]
+async fn it_runs_no_library_again_that_another_device_migrated() -> Result<()> {
+    for (rules, packed) in SHARED {
+        let device = Joined::open(packed).await?;
+        let (branch, env) = (&device.branch, &device.env);
+        let head = branch.revision().expect("a head");
+        let cell = branch.induction_cell();
+        cell.resolve().perform(env).await?;
+        cell.publish(head).perform(env).await?;
+
+        let other = device.replica.branch("other").open().perform(env).await?;
+        let pull = other.pull(Download::Everything).from(branch);
+        pull.perform(env).await?;
+        other.refresh(env).await?;
+        let migrated = other.migrate().perform(env).await?;
+        assert_eq!(migrated.rules.reinstalled.len(), rules);
+        other.refresh(env).await?;
+        let mut takes = Changes::new();
+        let of: Entity = "id:one".parse()?;
+        takes.dissociate("app.out/r1".parse()?, of, text("Edited"));
+        let taken = other.transaction().assert(takes).commit().publish();
+        taken.perform(env).await?;
+        other.refresh(env).await?;
+
+        let pull = branch.pull(Download::MinimalRanges).from(&other);
+        pull.perform(env).await?;
+        branch.refresh(env).await?;
+        let migrated = branch.migrate().perform(env).await?;
+        assert!(migrated.set_aside.is_empty(), "{:?}", migrated.set_aside);
+        branch.refresh(env).await?;
+        device.holds("app.out/r1", &[]).await?;
+        device.writes("plain/note", "after").await?;
+        device.holds("app.out/r1", &[]).await?;
+    }
+    Ok(())
+}
 
 /// On a space this release wrote the question costs no wait: it reads the
 /// block at the top of the tree, which every read of the branch starts at.

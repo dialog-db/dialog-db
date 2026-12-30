@@ -292,8 +292,8 @@ async fn it_follows_the_first_rule_for_an_entry_on_a_filesystem_branch() -> Resu
 }
 
 /// Following the entry's rules wakes a query no more often: a rule for
-/// another entry and a write elsewhere do not wake it, and a write of
-/// another entry wakes the entry read by its name and not the one a rule reads.
+/// another entry, a write elsewhere and a write of another entry do not wake
+/// it, whether it reads the entry by a rule or by its name.
 async fn wakes_no_more_often<S: PeerSpace>(
     session: &Peer<S, Session>,
     peer: &Peer<S>,
@@ -323,10 +323,10 @@ async fn wakes_no_more_often<S: PeerSpace>(
         })
     };
     for (step, evaluations) in [
-        ("another entry", [1, 0]),
-        ("elsewhere", [0, 0]),
-        ("another entry's rule", [0, 0]),
-        ("its own facts", [1, 0]),
+        ("another entry", 0),
+        ("elsewhere", 0),
+        ("another entry's rule", 0),
+        ("its own facts", 1),
     ] {
         match step {
             "another entry's rule" => {
@@ -343,8 +343,7 @@ async fn wakes_no_more_often<S: PeerSpace>(
                 transaction.commit().publish().perform(session).await?;
             }
         }
-        let subscriptions = [("named", &mut named), ("read", &mut read)];
-        for ((name, subscription), evaluations) in subscriptions.into_iter().zip(evaluations) {
+        for (name, subscription) in [("named", &mut named), ("read", &mut read)] {
             let work = |of: &Subscription<PremiseQuery>| of.recomputes() + of.maintenances();
             let before = work(subscription);
             subscription.poll(session).await?;

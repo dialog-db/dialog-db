@@ -215,8 +215,9 @@ async fn carried<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Re
         commit(&old, session, &held).await?;
         commit(&new, session, &held).await?;
         if bodies == [COPIES] {
+            // What the effect wrote as 0.5.0 ran it: the migration runs no
+            // rule for what was there before.
             commit(&old, session, &copied).await?;
-            commit(&new, session, &copied).await?;
         }
         arrive(&old, session, stored(&bodies)?).await?;
         arrive(&new, session, written(rules)?).await?;
@@ -225,8 +226,8 @@ async fn carried<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Re
         let upgraded = upgrade(&old, session).await?;
         ensure!(upgraded.reinstalled.len() == bodies.len(), "{upgraded:?}");
         ensure!(upgraded.undecodable.is_empty(), "{upgraded:?}");
-        // The migration fires no rule for what stands: 0.5.0 ran its effects
-        // for it, which is why the facts of the effect hold what it wrote.
+        // On the new branch the effect fires for what stands, at the next
+        // commit. On both it fires for what comes.
         let note = [("plain/note", "id:note", "read by no rule")];
         for (at, facts) in [&note[..], &later[..]].into_iter().enumerate() {
             commit(&old, session, facts).await?;

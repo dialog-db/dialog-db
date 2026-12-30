@@ -22,6 +22,8 @@
 //! Naming it up front is also what lets the chain be built as it is
 //! written, rather than accumulated and assembled at the end.
 
+use std::sync::Arc;
+
 use dialog_capability::{Capability, Constraint, Policy};
 
 use super::{Cell, List, Memory, Publish, Resolve, Retract, Space, Version, Watch};
@@ -268,11 +270,13 @@ impl RetractExt for Capability<Retract> {
 /// This is the shape a caller wants when the method is decided later
 /// than the resource -- a stored handle, a reference passed around. A
 /// caller writing a chain inline names the method first instead.
+///
+/// The clones share the names, as a handle is cloned for every operation.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CellScope {
     subject: dialog_capability::Subject,
-    space: String,
-    cell: String,
+    space: Arc<str>,
+    cell: Arc<str>,
 }
 
 impl CellScope {
@@ -284,8 +288,8 @@ impl CellScope {
     ) -> Self {
         Self {
             subject,
-            space: space.into(),
-            cell: cell.into(),
+            space: space.into().into(),
+            cell: cell.into().into(),
         }
     }
 
@@ -310,8 +314,8 @@ impl CellScope {
             .clone()
             .reader()
             .memory()
-            .space(self.space.clone())
-            .cell(self.cell.clone())
+            .space(&*self.space)
+            .cell(&*self.cell)
     }
 
     /// The chain for writing it.
@@ -320,8 +324,8 @@ impl CellScope {
             .clone()
             .writer()
             .memory()
-            .space(self.space.clone())
-            .cell(self.cell.clone())
+            .space(&*self.space)
+            .cell(&*self.cell)
     }
 
     /// The chain for emptying it.
@@ -331,8 +335,8 @@ impl CellScope {
             .user()
             .delete()
             .memory()
-            .space(self.space.clone())
-            .cell(self.cell.clone())
+            .space(&*self.space)
+            .cell(&*self.cell)
     }
 
     /// Read the cell's current content and version.

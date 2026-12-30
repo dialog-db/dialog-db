@@ -36,6 +36,7 @@ use dialog_query::{ConceptDescriptor, DeductiveRule, InductiveRule, Term};
 
 use crate::placement::{declaration, is_discovery, refuse_layered_declarations};
 use crate::placement::{is_channel, is_layer, is_session};
+use crate::repository::branch::transaction::Withdrawn;
 use crate::rules::layer_names::{Head, Naming, each_layer_named};
 use crate::rules::{derives_attr, is_body, operator_attr, reads_attr, source, source_attr};
 use crate::{CommitError, Ephemeral, RuleCache, Staged};
@@ -1489,16 +1490,32 @@ pub fn set_aside_attr() -> Relation {
 /// earlier reports replaced by this commit's, so the same bad rule firing
 /// over many commits leaves one row per reason, not one a commit, and the
 /// store holds no more of a rule's reports than one commit gave. A rule
-/// the commit did not set aside keeps what it had. Built only when
-/// something was set aside: a commit that set nothing aside reads no
+/// the commit did not set aside keeps what it had, but for a report that it
+/// did not settle beside a rule that is `withdrawn`. Built only when
+/// something was set aside or a rule was withdrawn: any other commit reads no
 /// report.
-pub(crate) fn set_aside_report(aside: Vec<(Entity, String)>, session: &Ephemeral) -> Changes {
+pub(crate) fn set_aside_report(
+    aside: Vec<(Entity, String)>,
+    withdrawn: &Withdrawn,
+    session: &Ephemeral,
+) -> Changes {
     let attribute = set_aside_attr();
     let mut said: BTreeMap<Entity, BTreeSet<String>> = BTreeMap::new();
     for (rule, reason) in aside {
         said.entry(rule).or_default().insert(reason);
     }
     let mut report = Changes::new();
+    if !withdrawn.is_empty() {
+        for fact in session.scan(&Selector::new().the(attribute.clone())) {
+            let over = match &fact.is {
+                Value::String(reason) => withdrawn.ends(&fact.of, reason),
+                _ => false,
+            };
+            if over && !said.contains_key(&fact.of) {
+                report.unrecord(attribute.clone(), fact.of, fact.is);
+            }
+        }
+    }
     for (rule, reasons) in said {
         let selector = Selector::new().the(attribute.clone()).of(rule.clone());
         let mut kept = BTreeSet::new();
@@ -1573,8 +1590,7 @@ pub(crate) fn set_aside_cell(
         None => crate::MEMORY.to_string(),
     };
     if let (Some(layer), Some(held)) = (layer, held)
-        && !held.layers.contains(layer)
-        && !(held.creates && (is_session(layer) || is_channel(layer)))
+        && !held.lands(layer)
     {
         let holder = if held.creates {
             "this stack"
@@ -1640,6 +1656,13 @@ pub(crate) struct Held<'a> {
     /// The durable layers of `layers`. What a rule asserts into one is
     /// noted ([`Derived`]), since the commit may turn out to withdraw it.
     pub(crate) durable: &'a [Entity],
+}
+
+impl Held<'_> {
+    /// Whether a write named for `layer` lands in one, or creates it.
+    pub(crate) fn lands(&self, layer: &Entity) -> bool {
+        self.layers.contains(layer) || self.creates && (is_session(layer) || is_channel(layer))
+    }
 }
 
 /// An assertion a rule derived into a durable layer.

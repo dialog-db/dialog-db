@@ -128,7 +128,7 @@
 //! inert, never read with another meaning.
 
 use std::borrow::Cow;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fmt::{Display, Formatter, Result as FmtResult};
 use std::ops::Not;
 
@@ -719,7 +719,7 @@ fn unbound_layers(rule: &BTreeMap<String, Ipld>) -> Vec<Unmapped> {
             _ => None,
         }
     }
-    fn named<'a>(node: &'a Ipld, names: &mut Vec<&'a String>) {
+    fn named<'a>(node: &'a Ipld, names: &mut HashSet<&'a String>) {
         names.extend(variable(node));
         match node {
             // A field of the concept a premise reads: the variable it names
@@ -730,7 +730,7 @@ fn unbound_layers(rule: &BTreeMap<String, Ipld>) -> Vec<Unmapped> {
             _ => {}
         }
     }
-    fn layers<'a>(node: &'a Ipld, names: &mut Vec<&'a String>) {
+    fn layers<'a>(node: &'a Ipld, names: &mut BTreeSet<&'a String>) {
         match node {
             Ipld::Map(map) if is_attribute(map) => {
                 names.extend(map.get("in").and_then(variable));
@@ -740,7 +740,8 @@ fn unbound_layers(rule: &BTreeMap<String, Ipld>) -> Vec<Unmapped> {
             _ => {}
         }
     }
-    let (mut bound, mut asked) = (Vec::new(), Vec::new());
+    // Sets, since a peer writes the body and nothing limits how many it names.
+    let (mut bound, mut asked) = (HashSet::new(), BTreeSet::new());
     for (key, part) in rule {
         if is_head(key) {
             layers(part, &mut asked);
@@ -748,8 +749,6 @@ fn unbound_layers(rule: &BTreeMap<String, Ipld>) -> Vec<Unmapped> {
             named(part, &mut bound);
         }
     }
-    asked.sort();
-    asked.dedup();
     let lost = asked.into_iter().filter(|name| !bound.contains(name));
     lost.map(|variable| Unmapped::Layer {
         variable: variable.clone(),

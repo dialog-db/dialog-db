@@ -238,15 +238,6 @@ async fn a_rule_reading_a_definition_fires_in_the_migration_commit_against_the_n
     let x: Entity = "app:x".parse()?;
     let old = statement("app/def", &x, Value::String("old".into()));
     let new = statement("app/def", &x, Value::String("new".into()));
-    branch
-        .transaction()
-        .assert(old.clone())
-        .commit()
-        .publish()
-        .perform(session)
-        .await?;
-    branch.refresh(session).await?;
-
     let log: ConceptDescriptor = serde_json::from_value(json!({
         "with": { "log": { "the": "derived/log", "as": "text:" } }
     }))?;
@@ -264,6 +255,15 @@ async fn a_rule_reading_a_definition_fires_in_the_migration_commit_against_the_n
         .transaction()
         .assert(Transient(log.this()))
         .assert(rule)
+        .commit()
+        .publish()
+        .perform(session)
+        .await?;
+    branch.refresh(session).await?;
+
+    branch
+        .transaction()
+        .assert(old.clone())
         .commit()
         .publish()
         .perform(session)

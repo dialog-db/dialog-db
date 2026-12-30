@@ -5,12 +5,13 @@ use super::segments::{SEGMENT, Segments};
 use crate::attribute::The;
 use crate::attribute::query::DynamicAttributeQuery;
 use crate::attribute::query::all::pushes_interval;
+use crate::concept::query::affected::reads_of_premise;
 use crate::concept::query::nesting::Descent;
 use crate::concept::query::{ConceptNarrowing, ConceptQuery};
 use crate::merge_join::{Missing, held_merge_join, left_merge_join, multi_merge_join_repeating};
 use crate::optional::OptionalAttributeQuery;
 use crate::selection::{Match, Run, Selection};
-use crate::type_system::Type as Kind;
+use crate::type_system::{Primitive, Type as Kind};
 use crate::types::Any;
 use crate::unmade::Maker;
 use crate::{Binding, Environment, EvaluationError, SortOrder, Term};
@@ -109,6 +110,14 @@ const MERGE_NUMBER_BALANCE: usize = 20;
 /// times the faster.
 const MERGE_FETCHING_BALANCE: usize = 256;
 
+/// How many rows are looked up at once. A range that holds no more is read as
+/// a range whatever is estimated of it.
+pub(crate) const LOOKED_UP: usize = 1024;
+
+/// A range is kept, and the plan without it not taken. See
+/// [`Conjunction::ranges_widely`].
+struct Kept;
+
 /// How many rows of the narrow scan are looked at to say whether what the
 /// loop reads is at hand. The first row waits for the look, so it is short. A
 /// replica may hold the leaves of these rows alone, and the loop then fetches
@@ -190,6 +199,17 @@ impl Conjunction {
         if let Some(others) = &self.others {
             self.others = Some(Arc::new(others.iter().map(change).collect()));
         }
+        self
+    }
+
+    /// This plan, begun with the read it was planned with, whichever of its
+    /// [`others`](Self::others) finds fewest: for the rules of a recursion. Its
+    /// rounds follow one another through entities that no round knows ahead, so
+    /// each may wait for a block of its own, and one that a longer read had
+    /// fetched is one it need not wait for. And for the body of an effect,
+    /// which a save waits for.
+    pub fn as_planned(mut self) -> Self {
+        self.others = None;
         self
     }
 
@@ -480,7 +500,41 @@ impl Conjunction {
         let ranges: Option<Vec<_>> = ranges.into_iter().collect();
         // One that fails to be read is met again, and reported, by the plan.
         let narrowest = Provider::<Narrowest>::execute(env, ranges?).await.ok()??;
-        narrowest.checked_sub(1)
+        let other = narrowest.checked_sub(1)?;
+        (!self.reads_the_same(row, env).await).then_some(other)
+    }
+
+    /// Whether this plan waits for no less where it begins with another read:
+    ///
+    /// - where it merges for `row`, it reads every range in full, side by
+    ///   side, whichever is first;
+    /// - where a step reads what a rule derives of itself, the rounds follow
+    ///   one another through entities that no round knows ahead, and what a
+    ///   longer read fetched is what they need not wait for (see
+    ///   [`as_planned`](Self::as_planned)).
+    async fn reads_the_same<'a, Env>(&self, row: &Match, env: &'a Env) -> bool
+    where
+        Env: crate::Scope<'a>,
+    {
+        let merged = self
+            .merge_variable()
+            .is_some_and(|variable| row.value_of(&variable).is_none());
+        if merged && self.scans_balanced_for(row, env).await {
+            return true;
+        }
+        for step in self.steps.iter().filter(|step| step.reads()) {
+            // One that fails to be read is met again, and reported, by the plan.
+            let recurs = match step {
+                Plan::Recall(..) => true,
+                step => reads_of_premise(&step.as_premise(), env)
+                    .await
+                    .map_or(true, |reads| reads.recurs()),
+            };
+            if recurs {
+                return true;
+            }
+        }
+        false
     }
 
     /// What the first read of this plan reads of what is stored for `row`,
@@ -500,7 +554,7 @@ impl Conjunction {
             row = rows.next().await?.ok()?;
         }
         match &self.steps[at] {
-            Plan::Scan(_, query) => query.resolved_selector(&row).ok(),
+            Plan::Scan(_, query) => query.stored_range(&row, env).await,
             Plan::Concept(header, query) => {
                 let narrowing = header.narrowing.as_deref();
                 query
@@ -814,6 +868,90 @@ impl Conjunction {
         true
     }
 
+    /// Whether [`ranges_widely`](Self::ranges_widely) is worth asking, as the
+    /// plans tell without a read: `whole` can merge, and no one entity is asked
+    /// for, which is looked up whatever its other values are.
+    pub(crate) fn may_range_widely(&self, whole: &Self, base: &Match) -> bool {
+        let merged = whole.merge_variable();
+        self.steps.len() > 1 && merged.is_some_and(|by| base.value_of(&by).is_none())
+    }
+
+    /// Whether a range this plan reads by value leaves so many rows that
+    /// `whole`, the same plan without it, answers sooner by a merge.
+    ///
+    /// Rows found by their value come in no order of their entity, so every
+    /// other field is looked up for each of them, so many at a time and each
+    /// time a round trip. The merge reads the fields side by side.
+    ///
+    /// The estimate of a range counts the facts of other relations that hold
+    /// the same values, so it alone does not say that rows are many: they are
+    /// counted, up to [`LOOKED_UP`].
+    ///
+    /// Asked where [`may_range_widely`](Self::may_range_widely) says so.
+    pub(crate) async fn ranges_widely<'a, Env>(
+        &self,
+        whole: &Self,
+        base: &Match,
+        env: &'a Env,
+    ) -> bool
+    where
+        Env: crate::Scope<'a>,
+    {
+        let scans = |plan: &Self, ranged: bool| -> Result<Vec<_>, Kept> {
+            let scans = plan.steps.iter().filter_map(|step| match step {
+                Plan::Scan(_, query) => Some(query),
+                _ => None,
+            });
+            scans
+                .filter(|query| !ranged || query.is_ranged())
+                .map(|query| query.resolved_selector(base).map_err(|_| Kept))
+                .collect()
+        };
+        let (Ok(ranged), Ok(all)) = (scans(self, true), scans(whole, false)) else {
+            return false;
+        };
+        let size = async |selector: &Selector<Constrained>| {
+            let estimate = Provider::<Estimate>::execute(env, selector.clone());
+            estimate.await.ok().flatten().ok_or(Kept)
+        };
+        let compared = async {
+            let (ranged, all) = try_join(
+                try_join_all(ranged.iter().map(&size)),
+                try_join_all(all.iter().map(&size)),
+            )
+            .await?;
+            let range = ranged.into_iter().min().ok_or(Kept)?;
+            let widest = all.into_iter().max().ok_or(Kept)?;
+            // An estimate is never too low.
+            let many = range > LOOKED_UP as u64;
+            let near = many && widest <= range.saturating_mul(MERGE_NUMBER_BALANCE as u64);
+            near.then_some(()).ok_or(Kept)
+        };
+        // The whole plan is of use only where it merges.
+        let merges = async {
+            let merges = whole.scans_balanced_for(base, env).await;
+            merges.then_some(()).ok_or(Kept)
+        };
+        // Asked side by side, and the first that says no ends the question. An
+        // error does too: the read of the range meets it again and reports it.
+        if try_join(compared, merges).await.is_err() {
+            return false;
+        }
+        // Counted last, so that few rows are read twice. The read of the range
+        // has asked for these blocks by now.
+        let many = try_join_all(ranged.iter().map(async |selector| {
+            let rows = Provider::<Select>::execute(env, selector.clone()).await;
+            let mut rows = rows.map_err(|_| Kept)?.take(LOOKED_UP + 1);
+            let mut found = 0;
+            while let Some(row) = rows.next().await {
+                row.map_err(|_| Kept)?;
+                found += 1;
+            }
+            (found > LOOKED_UP).then_some(()).ok_or(Kept)
+        }));
+        many.await.is_ok()
+    }
+
     /// Whether what the loop would look up for the first rows of `narrow`,
     /// the scan it drives from, is held locally. Those rows are at hand once
     /// the scan is estimated, which reads the leaves its range begins and ends
@@ -959,7 +1097,20 @@ impl Conjunction {
                 scans.iter().map(|scan| scan.resolved_selector(row)).collect()
             };
             let mut decided: Option<bool> = None;
+            // Joined on a number, no read is in order: each reads the numbers
+            // it finds through its own type, and an index may keep those of one
+            // type apart from those of another.
+            let numbers = {
+                let read = scans.iter().filter_map(|scan| match scan {
+                    MergeInput::Scan(scan) => Some(&**scan),
+                    MergeInput::Relation(..) => None,
+                });
+                read.chain(optional.iter().map(OptionalAttributeQuery::query))
+                    .any(|query| reads_numbers(query, &variable))
+            };
 
+            // The merge ends with the first input that does.
+            let partial = descent.clone().in_part();
             let mut listening = true;
             let mut hinted: HashSet<Selector<Constrained>> = HashSet::new();
             // Which inputs do not answer in order, the optional sides after the
@@ -1078,7 +1229,7 @@ impl Conjunction {
                         let seeded = base.clone().seed();
                         inputs.push(match scan {
                             MergeInput::Scan(scan) => {
-                                (**scan).clone().evaluate_within(env, seeded, descent.clone())
+                                (**scan).clone().evaluate_within(env, seeded, partial.clone())
                             }
                             MergeInput::Relation(query, narrowing) => {
                                 Box::pin(query.clone().evaluate_proved(
@@ -1086,7 +1237,7 @@ impl Conjunction {
                                     env,
                                     None,
                                     narrowing.clone(),
-                                    descent.clone(),
+                                    partial.clone(),
                                 ))
                             }
                         });
@@ -1095,7 +1246,7 @@ impl Conjunction {
                         inputs.push(optional.query().clone().evaluate_within(
                             env,
                             base.clone().seed(),
-                            descent.clone(),
+                            partial.clone(),
                         ));
                     }
                     // Whether a rule derives a relation is itself read from the
@@ -1142,7 +1293,7 @@ impl Conjunction {
                     let unsorted: Vec<bool> = asked
                         .iter()
                         .zip(ranged)
-                        .map(|(unsorted, ranged)| *unsorted || ranged)
+                        .map(|(unsorted, ranged)| numbers || *unsorted || ranged)
                         .collect();
                     // One input out of order leads: it is joined as it
                     // streams. An optional field cannot lead, since it does
@@ -1213,6 +1364,15 @@ impl Conjunction {
             }
         })
     }
+}
+
+/// Whether `query` can bind `variable` to a number that it reads as a value.
+fn reads_numbers(query: &DynamicAttributeQuery, variable: &str) -> bool {
+    query.is().name() == Some(variable)
+        && query.is().kind().is_none_or(|kind| {
+            let read = kind.primitive_part();
+            read.intersect(Primitive::NUMBERS).is_some()
+        })
 }
 
 /// What `question` answers, and `inputs`, which have read on towards their
@@ -1370,14 +1530,19 @@ impl MergeInput {
 
     /// Whether `row` pins what an attribute concept read reads: its value,
     /// or a collection's key, is a constant or a variable the row binds.
+    ///
+    /// A key written out pins nothing where the read is ranged by it
+    /// ([`ConceptQuery::reads_one_entry`]): it reads what a read of the
+    /// relation of that entry's name does, and merges as that one does.
     fn relation_pinned(query: &ConceptQuery, row: &Match) -> bool {
         let Some((name, _)) = query.predicate.attribute_field() else {
             return false;
         };
-        [name.to_string(), The::key_operand(name)]
-            .iter()
-            .filter_map(|operand| query.terms.get(operand))
-            .any(|term| row.contains(term))
+        let pins = |operand: &str| {
+            let term = query.terms.get(operand);
+            term.is_some_and(|term| row.contains(term))
+        };
+        pins(name) || (pins(&The::key_operand(name)) && !query.reads_one_entry())
     }
 
     /// What this input reads given a row's bindings, for a stored scan;
@@ -1698,6 +1863,32 @@ mod tests {
         Ok(())
     }
 
+    /// Two reads by a value that find different entities are no two ways to
+    /// begin one join: whichever is read later is read for each row of the
+    /// other, so counting what each finds says nothing of which to take first.
+    #[dialog_common::test]
+    fn it_begins_with_a_read_of_other_entities_for_no_count() -> anyhow::Result<()> {
+        let read = |the: Relation, of: &str, value: &str, cause: &str| {
+            Premise::Assert(Proposition::Attribute(Box::new(AttributeQuery::new(
+                Term::from(the),
+                Term::<Entity>::var(of),
+                Term::constant(value.to_string()),
+                Term::var(cause),
+                Some(Cardinality::Many),
+            ))))
+        };
+        for (second, begun) in [("this", Some(1)), ("that", None)] {
+            let premises = vec![
+                read(the!("test/a"), "this", "most", "c1"),
+                read(the!("test/b"), second, "rare", "c2"),
+            ];
+            let plan = Planner::from(premises).plan(&Environment::new())?;
+            let others = plan.others.as_ref().map(|it| it.len());
+            assert_eq!(others, begun, "the second read finds ?{second}");
+        }
+        Ok(())
+    }
+
     /// The rows and their order are the same however late it is told which
     /// read to begin with, and are there where that is never told: nothing
     /// waits for it. Over several layers it is told late, once the last of
@@ -1797,6 +1988,31 @@ mod tests {
             let begun = begun.map_or(&plan, |at| &others[at]);
             let first = begun.steps[0].as_premise().to_string();
             assert!(first.contains(fewest), "{a} {b}: {first}");
+        }
+        Ok(())
+    }
+
+    /// How few facts are stored of a relation says nothing where a rule derives
+    /// more of it, so a join that reads one begins as it was planned.
+    #[dialog_common::test]
+    async fn it_counts_no_stored_facts_of_a_derived_relation() -> anyhow::Result<()> {
+        let (operator, branch) = held_by_value().await?;
+        let derives: DeductiveRuleDescriptor = serde_json::from_value(serde_json::json!({
+            "deduce": { "with": { "is": { "the": "test/b", "as": "text:", "cardinality": "many" } } },
+            "when": [{
+                "assert": { "the": { "symbol:": "test/a" }, "cardinality": "many" },
+                "where": { "of": { "?": { "name": "this" } }, "is": { "?": { "name": "is" } } }
+            }]
+        }))?;
+        let mut rules = RuleRegistry::new();
+        rules.register(derives.compile()?)?;
+        let plan =
+            Planner::from(reads_by_value("most", "rare").to_vec()).plan(&Environment::new())?;
+        let others = plan.others.clone().expect("three reads to begin with");
+        for (rules, chosen) in [(RuleRegistry::new(), true), (rules, false)] {
+            let env = TestEnv::new(&branch, &operator, rules);
+            let begun = plan.narrowest_of(&others, &Match::new(), &env).await;
+            assert_eq!(begun.is_some(), chosen);
         }
         Ok(())
     }

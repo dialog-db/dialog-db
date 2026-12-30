@@ -57,13 +57,14 @@ The same list appears in every chapter, so the same facts, keys and hashes turn 
 11. [Queries](./queries.md): what a question can say, and how Dialog answers one.
 12. [Commands](./commands.md): how an app asks for a change, and how the list says what the request means.
 13. [The View](./view.md): the page as one more thing derived from the facts, and how a change comes back as one edit.
-14. [Sharing the List](./sharing.md): personas, profiles and peers, what reaches Alice, and what two people writing at once come to.
-15. [Layers](./layers.md): facts that stay on one device, and a rule that reads them beside the shared list.
-16. [Channels](./channels.md): where a command is and how long it lasts, and how the list asks something of the world outside.
-17. [When Both Change Something](./converging.md): what two people writing one thing at once come to, and how the data model decides it.
-18. [Joining Two Apps](./adapting.md): another app's facts joined to the list by rules, and choosing what an item is.
-19. [Definitions](./definitions.md): how a concept, a rule and a view get from text to what Dialog stores.
-20. [Metaprogramming](./metaprogramming.md): how the text of a definition is facts too, and how a rule gives the notation a new form.
+14. [Pages by Address](./routes.md): a page for each shop, an address for each page, and how an address finds its page.
+15. [Sharing the List](./sharing.md): personas, profiles and peers, what reaches Alice, and what two people writing at once come to.
+16. [Layers](./layers.md): facts that stay on one device, and a rule that reads them beside the shared list.
+17. [Channels](./channels.md): where a command is and how long it lasts, and how the list asks something of the world outside.
+18. [When Both Change Something](./converging.md): what two people writing one thing at once come to, and how the data model decides it.
+19. [Joining Two Apps](./adapting.md): another app's facts joined to the list by rules, and choosing what an item is.
+20. [Definitions](./definitions.md): how a concept, a rule and a view get from text to what Dialog stores.
+21. [Metaprogramming](./metaprogramming.md): how the text of a definition is facts too, and how a rule gives the notation a new form.
 
 <div class="aside">
 

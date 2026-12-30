@@ -1,7 +1,7 @@
 ; A chat: channels, the messages posted to each in the order of its log,
 ; the channel a page shows, and a window of a channel's log. The chat of
 ; `feat/chat-fixture` (edfb5937), which was written after sapling's chat,
-; in the spelling agreed since: claims, commands, effects and
+; in the spelling agreed since: concepts, commands, rules and
 ; views (`tests/fixtures/grocery.clj`, `tests/fixtures/haiku-todo.clj`).
 ; `tests/chat.rs` runs it.
 ;
