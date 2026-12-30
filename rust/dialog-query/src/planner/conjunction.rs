@@ -888,6 +888,8 @@ impl Conjunction {
             };
             let mut decided: Option<bool> = None;
 
+            // The merge ends with the first input that does.
+            let partial = descent.clone().in_part();
             let mut listening = true;
             let mut hinted: HashSet<Selector<Constrained>> = HashSet::new();
             // Which inputs do not answer in order, the optional sides after the
@@ -1006,7 +1008,7 @@ impl Conjunction {
                         let seeded = base.clone().seed();
                         inputs.push(match scan {
                             MergeInput::Scan(scan) => {
-                                (**scan).clone().evaluate_within(env, seeded, descent.clone())
+                                (**scan).clone().evaluate_within(env, Box::pin(seeded), partial.clone())
                             }
                             MergeInput::Relation(query, narrowing) => {
                                 Box::pin(query.clone().evaluate_proved(
@@ -1014,7 +1016,7 @@ impl Conjunction {
                                     env,
                                     None,
                                     narrowing.clone(),
-                                    descent.clone(),
+                                    partial.clone(),
                                 ))
                             }
                         });
@@ -1022,8 +1024,8 @@ impl Conjunction {
                     for optional in &optional {
                         inputs.push(optional.query().clone().evaluate_within(
                             env,
-                            base.clone().seed(),
-                            descent.clone(),
+                            Box::pin(base.clone().seed()),
+                            partial.clone(),
                         ));
                     }
                     // Whether a rule derives a relation is itself read from the
@@ -1298,14 +1300,19 @@ impl MergeInput {
 
     /// Whether `row` pins what an attribute concept read reads: its value,
     /// or a collection's key, is a constant or a variable the row binds.
+    ///
+    /// A key written out pins nothing where the read is ranged by it
+    /// ([`ConceptQuery::reads_one_entry`]): it reads what a read of the
+    /// relation of that entry's name does, and merges as that one does.
     fn relation_pinned(query: &ConceptQuery, row: &Match) -> bool {
         let Some((name, _)) = query.predicate.attribute_field() else {
             return false;
         };
-        [name.to_string(), The::key_operand(name)]
-            .iter()
-            .filter_map(|operand| query.terms.get(operand))
-            .any(|term| row.contains(term))
+        let pins = |operand: &str| {
+            let term = query.terms.get(operand);
+            term.is_some_and(|term| row.contains(term))
+        };
+        pins(name) || (pins(&The::key_operand(name)) && !query.reads_one_entry())
     }
 
     /// What this input reads given a row's bindings, for a stored scan;

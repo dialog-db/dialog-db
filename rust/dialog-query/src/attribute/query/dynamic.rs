@@ -397,16 +397,16 @@ impl DynamicAttributeQuery {
     where
         Env: crate::Scope<'a>,
     {
-        self.read(env, selection, false, Descent::default())
+        self.read(env, Box::pin(selection), false, Descent::default())
     }
 
     /// [`evaluate`](Self::evaluate), the read of a relation some rule
     /// derives polled on `descent`: that of the read this is a premise
     /// of (see [`nesting`](crate::concept::query::nesting)).
-    pub(crate) fn evaluate_within<'a, Env, M: Selection + 'a>(
+    pub(crate) fn evaluate_within<'a, Env>(
         self,
         env: &'a Env,
-        selection: M,
+        selection: Pin<Box<dyn Selection + 'a>>,
         descent: Descent<'a>,
     ) -> Pin<Box<dyn Selection + 'a>>
     where
@@ -420,10 +420,10 @@ impl DynamicAttributeQuery {
     /// (`name_blanks`): what a query of the attribute does, which spells
     /// each row's claim from its bindings. A premise reads with its
     /// blanks as they are: a name would join premises that share it.
-    fn read<'a, Env, M: Selection + 'a>(
+    fn read<'a, Env>(
         self,
         env: &'a Env,
-        selection: M,
+        selection: Pin<Box<dyn Selection + 'a>>,
         name_blanks: bool,
         descent: Descent<'a>,
     ) -> Pin<Box<dyn Selection + 'a>>
@@ -433,23 +433,23 @@ impl DynamicAttributeQuery {
         // A read of written facts alone, a concept's scan of its stored
         // claims among them, is the scan, and builds nothing more.
         if self.written_only() {
-            return self.scan(env, selection);
+            return self.scan(env, selection, descent.is_partial());
         }
         let Some(reach) = self.reach() else {
-            return self.scan(env, selection);
+            return self.scan(env, selection, descent.is_partial());
         };
+        let partial = descent.is_partial();
         Box::pin(try_stream! {
             // The stored facts are read whatever the answer, so the scan
             // sets out while a question that is not answered from memory
             // is on its way.
             let question = Provider::<DerivesRelation>::execute(env, reach);
             let answered =
-                beside(question, selection, |rows| self.clone().scan(env, rows)).await?;
+                beside(question, selection, |rows| self.clone().scan(env, rows, partial)).await?;
             let rows = match answered {
                 Answered::Read(rows) => rows,
-                Answered::Known(false, selection) => self.scan(env, selection),
+                Answered::Known(false, selection) => self.scan(env, selection, partial),
                 Answered::Known(true, selection) => {
-                    let selection: Pin<Box<dyn Selection + 'a>> = Box::pin(selection);
                     self.deduced_too(env, selection, name_blanks, descent).await?
                 }
                 Answered::Another(selection, under_way) => {
@@ -667,22 +667,24 @@ impl DynamicAttributeQuery {
                 });
             }
         }
-        Ok(self.scan(env, selection))
+        Ok(self.scan(env, Box::pin(selection), descent.is_partial()))
     }
 
     /// The scan of the facts written under the relation, dispatching to
-    /// the cardinality variant.
-    fn scan<'a, Env, M: Selection + 'a>(
+    /// the cardinality variant. Its rows may be left before the last where
+    /// it is `partial` ([`Descent::in_part`]).
+    fn scan<'a, Env>(
         self,
         env: &'a Env,
-        selection: M,
+        selection: Pin<Box<dyn Selection + 'a>>,
+        partial: bool,
     ) -> Pin<Box<dyn Selection + 'a>>
     where
         Env: crate::Scope<'a>,
     {
         match self {
-            DynamicAttributeQuery::All(query) => query.evaluate(env, selection),
-            DynamicAttributeQuery::Only(query) => query.evaluate(env, selection),
+            DynamicAttributeQuery::All(query) => query.evaluate_as(env, selection, partial),
+            DynamicAttributeQuery::Only(query) => query.evaluate_as(env, selection, partial),
         }
     }
 
@@ -997,7 +999,7 @@ impl DynamicAttributeQuery {
                     None => self.clone(),
                 };
                 let single = stream::once(future::ready(Ok(row)));
-                for await each in read.evaluate_within(env, single, descent.clone()) {
+                for await each in read.evaluate_within(env, Box::pin(single), descent.clone()) {
                     yield each?;
                 }
             }
@@ -1113,7 +1115,7 @@ impl Application for DynamicAttributeQuery {
         Self: Sized,
     {
         realized(self, env, |query, env| {
-            query.read(env, Match::new().seed(), true, Descent::default())
+            query.read(env, Box::pin(Match::new().seed()), true, Descent::default())
         })
     }
 

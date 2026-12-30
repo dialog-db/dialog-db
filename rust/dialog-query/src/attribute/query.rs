@@ -4,6 +4,8 @@ pub mod all;
 mod beside;
 /// Type-erased attribute query dispatching between cardinality variants.
 pub mod dynamic;
+/// What a scan asks for ahead: its range, or the ends of it.
+mod ends;
 /// Winner-selecting attribute query (Cardinality::One).
 pub mod only;
 /// Typed attribute query wrapping a single `Attribute` type.
@@ -174,9 +176,9 @@ where
     Env: Provider<Preload> + Provider<Lookahead> + ConditionalSync,
     P: Fn(&Match) -> Option<Selector<Constrained>> + ConditionalSend + 'a,
 {
-    pub(crate) fn new(selection: impl Selection + 'a, env: &'a Env, probe: P) -> Self {
+    pub(crate) fn new(selection: Pin<Box<dyn Selection + 'a>>, env: &'a Env, probe: P) -> Self {
         Self {
-            selection: Box::pin(selection),
+            selection,
             env,
             probe,
             window: VecDeque::new(),
@@ -195,7 +197,7 @@ where
     /// [`new`](Self::new), over a selection of `rows` rows, where they were
     /// counted.
     pub(crate) fn over(
-        selection: impl Selection + 'a,
+        selection: Pin<Box<dyn Selection + 'a>>,
         env: &'a Env,
         rows: Option<usize>,
         probe: P,
@@ -209,7 +211,7 @@ where
 
     /// [`new`](Self::new), for a second stage within a premise: the rows it
     /// holds were counted by the first.
-    pub(crate) fn within(selection: impl Selection + 'a, env: &'a Env, probe: P) -> Self {
+    pub(crate) fn within(selection: Pin<Box<dyn Selection + 'a>>, env: &'a Env, probe: P) -> Self {
         Self {
             counted: false,
             ..Self::new(selection, env, probe)
@@ -501,7 +503,7 @@ mod tests {
         probe: fn(&Match) -> Option<Selector<Constrained>>,
     ) -> impl Selection + 'a {
         try_stream! {
-            let mut rows = Pipelined::new(selection, env, probe);
+            let mut rows = Pipelined::new(Box::pin(selection), env, probe);
             while let Some(row) = rows.next().await? {
                 yield row;
             }
@@ -579,7 +581,7 @@ mod tests {
             (Some(1000), FIRST_COUNTED, 1000),
         ] {
             let env = Listening::to(Some(Likelihood::Needed));
-            let mut read = Pipelined::over(rows(1000), &env, counted, probe);
+            let mut read = Pipelined::over(Box::pin(rows(1000)), &env, counted, probe);
             read.next().await?.expect("a row");
             assert_eq!(read.hold, first, "{counted:?}");
             read.next().await?.expect("a row");
@@ -600,7 +602,7 @@ mod tests {
                 sender.unbounded_send(Ok(Match::new())).expect("is read");
             }
         };
-        let mut read = Pipelined::new(arriving, &env, probe);
+        let mut read = Pipelined::new(Box::pin(arriving), &env, probe);
         send(30);
         for _ in 0..5 {
             read.next().await?.expect("a row");
@@ -694,7 +696,7 @@ mod tests {
                 }
             };
             send(1);
-            let mut read = Pipelined::new(arriving, &env, probe);
+            let mut read = Pipelined::new(Box::pin(arriving), &env, probe);
             read.next().await?.expect("a row");
             assert_eq!(hinted(), 0, "no other row is at hand");
 

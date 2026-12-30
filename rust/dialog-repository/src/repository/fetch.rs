@@ -36,7 +36,9 @@ use std::sync::Arc;
 use std::task::{Context, Poll};
 
 use dialog_corpus::selector::Constrained;
-use dialog_corpus::{FetchBudget, Likelihood, PreloadQueue, PreloadRequest, Selector};
+use dialog_corpus::{
+    FetchBudget, Likelihood, NameShape, PreloadQueue, PreloadRequest, Selector, memory_layer,
+};
 use futures_util::future::{join, join_all};
 use futures_util::stream::FuturesUnordered;
 use futures_util::{Stream, StreamExt as _};
@@ -195,11 +197,16 @@ where
                 // silently, and the demand read that actually needs the
                 // data owns the failure.
                 let warm = |source| warm_source(source, &routes, env, &walked, likelihood);
-                if likelihood == Likelihood::Needed && walked.layer().is_none() {
-                    // What will be read in every source is not guessed at,
-                    // so no source waits for the one before it. A read of one
-                    // layer reads one source, and is not worth the others.
-                    join_all(sources.into_iter().map(warm)).await;
+                // What will be read in every source is not guessed at, and a
+                // range asked for whole is asked for just before it is read:
+                // from each line beside the others, as the read takes them,
+                // or from the primary's alone where it reads no other. A read
+                // of one layer is not worth the other sources.
+                let needed = likelihood == Likelihood::Needed && walked.layer().is_none();
+                if needed || walked.spans_one_attribute() {
+                    let primary = walked.layer() == Some(&memory_layer());
+                    let lines = if primary { 1 } else { sources.len() };
+                    join_all(sources.into_iter().take(lines).map(warm)).await;
                 } else {
                     for source in sources {
                         let _ = warm(source).await;
@@ -276,6 +283,11 @@ impl<S> Drop for Driven<'_, S> {
             } = job;
             // The walk holds the other reference to the selector.
             drop(walk);
+            // Asked for by one scan for itself: a reader that left it before
+            // its last row wants no more of it, and no other read does.
+            if selector.spans_one_attribute() {
+                continue;
+            }
             self.queue.preload(PreloadRequest {
                 selector: Arc::unwrap_or_clone(selector),
                 likelihood,
@@ -305,6 +317,27 @@ where
         }
         polled
     }
+}
+
+/// The collection that `selector` reads one entry of, over every entity
+/// ([`Selector::spans_one_attribute`]).
+///
+/// How much of the entry is asked for ahead of its scan is decided by where
+/// it begins. In the first leaf of the collection, the scan finds its first
+/// rows as soon as a scan of the collection would, a reader that takes a few
+/// of them needs that leaf alone, and nothing is asked for: the scan asks for
+/// the rest once it is read past them. Anywhere else a scan of the collection
+/// reads all of it to find one row, and the whole entry, a part of that, is
+/// asked for at once. So neither a first row nor the last costs more than it
+/// would by reading the collection.
+fn collection_of(selector: &Selector<Constrained>) -> Option<Selector<Constrained>> {
+    if !selector.spans_one_attribute() {
+        return None;
+    }
+    let (domain, name) = selector.attribute_lower()?.attribute.split_once('/')?;
+    let shape = NameShape::classify(*name.as_bytes().first()?)?;
+    let within = Selector::new().the_starting_with(format!("{domain}/"));
+    Some(within.with_name_shape(shape))
 }
 
 /// Replicate every block `selector`'s range can touch on `source`, level
@@ -350,6 +383,13 @@ async fn warm_source(
 
     let manifest = tree.manifest(&storage).await?;
     let range = selector_range(selector, &manifest);
+    if let Some(collection) = collection_of(selector) {
+        let whole = selector_range(&collection, &manifest);
+        let (whole, entry) = (whole.start().as_ref(), range.start().as_ref());
+        if !tree.read_shared_route(whole, entry, &storage).await? {
+            return Ok(());
+        }
+    }
     let scope = [range.start().as_ref().to_vec()..=range.end().as_ref().to_vec()];
 
     let visits = tree.traverse_available_for(&storage, &scope, UnderAttribute::of(selector));
