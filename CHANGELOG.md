@@ -3524,6 +3524,31 @@ and what they conclude has to have a place a reader can name.
 - 0.5.0 reads no rule that this release writes, whatever its head says: rules
   are stored in format 6, and it reads up to 3.
 
+### A save that wakes a rule waits for the store no longer than one that doesn't
+
+[#2597](https://github.com/dialog-db/dialog-db/pull/2597), for [#2305](https://github.com/dialog-db/dialog-db/issues/2305).
+
+A commit whose rules ran writes, before the head moves, how far they ran. A
+branch wrote that beside the commit's blocks. A stack wrote it after them, so
+that each click that woke a rule waited once more. A stack now writes it beside
+the blocks too.
+
+What this changes for you:
+
+- `stack.assert(..)`, `stack.invoke(..)` and a transaction of a stack wait 4
+  times for the store where a rule wakes, where they waited 5. That is what
+  they take where no rule wakes, and what 0.5.0 took. A save into a durable
+  layer waits once more, for that layer's blocks.
+- The first save of a branch waits 3 times, as in 0.5.0, where it waited 5.
+- The first save of a session that wakes a rule waits 5 times, where it waited
+  6. In 0.5.0 it waited 4.
+- Nothing a replica stores changes.
+- A tab closed between any two of the writes leaves what it did: the save is
+  there once the head moved, and each effect fires once.
+
+Why: a page saves through a stack, and in a browser each wait is an IndexedDB
+transaction the next write waits for.
+
 ### A concept concludes a relation a claim declares
 
 [#1962](https://github.com/dialog-db/dialog-db/pull/1962), for [#1848](https://github.com/dialog-db/dialog-db/issues/1848).

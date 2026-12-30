@@ -740,6 +740,10 @@ type Naming<'a> = LocalBoxFuture<'a, Result<(), CommitError>>;
 /// What names a head before it stands: the cell of a branch, by an env that
 /// writes it, which one that mints a commit need not be.
 pub(crate) trait NameHead: ConditionalSync {
+    /// Whether where the rules of an earlier release stopped is still to be
+    /// written, as far as is known without a read.
+    fn inherits(&self) -> bool;
+
     /// Say that the rules owe `owes` at `tip`, even where that is nothing if
     /// `woke`, and that `installed` are effects that met no layer.
     fn name(
@@ -764,6 +768,12 @@ impl<Env> NameHead for CellBeside<'_, Env>
 where
     Env: Provider<Publish> + Provider<Resolve> + ConditionalSync,
 {
+    fn inherits(&self) -> bool {
+        let mark = self.mark.content();
+        let inherited = Inherited::before(mark.as_ref(), self.base.as_ref());
+        inherited.is_some() && !self.owed.records_inherited()
+    }
+
     fn name(
         &self,
         tip: Revision,
@@ -785,7 +795,8 @@ where
     }
 }
 
-/// What a commit that woke or installed a rule writes beside its blocks.
+/// What a commit that woke or installed a rule, or is the first of its branch,
+/// writes beside its blocks.
 pub(crate) struct Before<'a> {
     pub(crate) names: &'a dyn NameHead,
     pub(crate) owing: Outstanding,
@@ -1088,6 +1099,11 @@ impl OwedCell {
         Ok(self.0.cell.content().and_then(|owed| owed.inherited))
     }
 
+    /// Whether the cell, as last read or written, says where they stopped.
+    fn records_inherited(&self) -> bool {
+        self.0.cell.read(|owed| owed.inherited.is_some()) == Some(true)
+    }
+
     /// Read the cell. `false` where what it holds is of no form this
     /// release reads: nothing is told from it then, and it is left as it
     /// is, rather than fail every commit.
@@ -1157,13 +1173,14 @@ impl OwedCell {
         Env: Provider<Publish> + Provider<Resolve>,
     {
         let name = name || !owes.is_empty();
-        // Written unread it would be refused where another handle wrote it.
+        // Written unread it is refused where another handle wrote it. Where no
+        // rule ever ran nobody has, but for one that comes first now, and a
+        // first save need not wait for a read that finds nothing.
         let unread = (name || inherited.is_some()) && self.0.cell.read(|_| ()).is_none();
-        let readable = !unread || self.resolve(env).await?;
+        let readable = !unread || standing.is_none() || self.resolve(env).await?;
         let due = || {
-            let recorded = self.0.cell.read(|owed| owed.inherited.is_some());
             let names = || self.naming(tip, |named| *named != owes).unwrap_or(name);
-            (inherited.is_some() && recorded != Some(true)) || names()
+            (inherited.is_some() && !self.records_inherited()) || names()
         };
         while readable && due() {
             let held = self.0.cell.read(|owed| {
