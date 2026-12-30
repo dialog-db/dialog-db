@@ -46,7 +46,7 @@ use super::context::{Whose, region_context};
 use super::migrate::aligned;
 use super::pull::raced;
 use crate::repository::archive::TreeEnv;
-use crate::{Branch, Index, PullError, ResolveEnv, Revision, branch_of, origin_of};
+use crate::{Branch, Index, PullError, ResolveEnv, Revision};
 
 /// One side of a pull: its head, what the head has seen, and its tree.
 pub(super) struct Side {
@@ -364,8 +364,8 @@ impl Twins {
         // set back to an older state. Taken at its word, such a claim would
         // count what we write next as seen.
         let authority = Identify.perform(env).await?;
-        let line = branch_of(branch.of(), authority.profile(), branch.name());
-        let own = origin_of(&line, &authority.did());
+        let (_, own) = branch.commit_identity(authority.profile(), &authority.did());
+
         let beyond = theirs.context.get(&own).filter(|claimed| {
             let ours = ours.context.get(&own);
             ours.is_none_or(|ours| ours.edition < claimed.edition)
