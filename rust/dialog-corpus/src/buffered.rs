@@ -604,7 +604,9 @@ impl BufferedBatch {
             .as_ref()
             .and_then(|slot| slot.take(tree.root()))
             .unwrap_or_else(|| HitchhikerTree::open(tree));
-        let (buffered, changed) = write_instructions_telling(
+        // Boxed, once for the batch: the pass is a large future, and each of
+        // those above it is otherwise as large and copied whole.
+        let (buffered, changed) = Box::pin(write_instructions_telling(
             spine,
             &storage,
             &mut staged,
@@ -614,7 +616,7 @@ impl BufferedBatch {
             scope,
             told,
             &mut replaced,
-        )
+        ))
         .await?;
         Ok(Self {
             tree: buffered,
