@@ -66,6 +66,12 @@ pub trait Routing: ConditionalSend + ConditionalSync {
             .iter()
             .any(|route| matches!(route, Route::Remote { .. }))
     }
+    /// Where it set `block` aside, those of its routes that were asked for it
+    /// and do not hold it: all it had then. Asked outside the registry's lock,
+    /// as [`routes`](Self::routes) is.
+    fn lacking(&self, _block: &Blake3Hash) -> Option<Vec<Route>> {
+        None
+    }
 }
 
 #[derive(Default)]
@@ -267,6 +273,25 @@ impl Routes {
             }
         }
         routes
+    }
+
+    /// The routes that need not be asked for `block`, by whoever set it
+    /// aside after asking them ([`Routing::lacking`]): `None` where nobody
+    /// did.
+    pub fn lacking(&self, subject: &Did, block: &Blake3Hash) -> Option<Vec<Route>> {
+        let routing: Vec<Arc<dyn Routing>> = {
+            let registry = self.lock();
+            let registered = registry.routing.iter().map(|(_, routing)| routing);
+            registered
+                .filter(|routing| routing.subject() == subject && routing.is_open())
+                .cloned()
+                .collect()
+        };
+        let lacking = routing.iter().filter_map(|routing| routing.lacking(block));
+        lacking.reduce(|mut routes, more| {
+            routes.extend(more);
+            routes
+        })
     }
 
     /// Whether a local miss of `subject`'s blocks has a remote to hydrate
