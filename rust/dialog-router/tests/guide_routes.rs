@@ -349,20 +349,12 @@ async fn it_picks_the_same_page_on_every_device() -> Result<()> {
         // As literal: the later commit.
         (vec![&a, &b], "/x/z", "pick/b:"),
         (vec![&b, &a], "/x/z", "pick/a:"),
-        // Stored again, a page is no newer.
-        (
-            vec![&a, &b, &format!("{a}(assert (x:1 :route/note 1))")],
-            "/x/z",
-            "pick/b:",
-        ),
         // In one commit: the name, in whichever order they stand.
         (vec![&format!("{a}{b}")], "/x/z", "pick/b:"),
         (vec![&format!("{b}{a}")], "/x/z", "pick/b:"),
     ] {
         let (mut first, second) = Notebook::open_two().await?;
         first.submit(DOCUMENT).await?;
-        let note = "(concept :route/note :the demo.route/note :as integer)";
-        first.submit(note).await?;
         for document in documents {
             first.submit(document).await?;
         }
@@ -376,5 +368,44 @@ async fn it_picks_the_same_page_on_every_device() -> Result<()> {
             assert_eq!(opened.page.name.as_str(), picked, "{address}");
         }
     }
+    Ok(())
+}
+
+/// A page another device stores too, and later, is no newer than the one it
+/// first came with: the page stored between the two keeps the address.
+#[dialog_common::test]
+async fn it_counts_a_page_from_when_it_was_first_stored() -> Result<()> {
+    let page = |name: &str| {
+        format!(
+            "(view/route (?tab :pick/{name} ?view)
+  (?tab :route/path [:x ?one])
+  (?view = [:p \"here\"]))"
+        )
+    };
+    let (a, b) = (page("a"), page("b"));
+    let (mut first, mut second) = Notebook::open_two().await?;
+    for document in [DOCUMENT, &a, &b] {
+        first.submit(document).await?;
+    }
+    second.submit(DOCUMENT).await?;
+    second
+        .submit("(concept :route/note :the demo.route/note :as integer)")
+        .await?;
+    for note in 0..4 {
+        let note = format!("(assert (x:1 :route/note {note}))");
+        second.submit(&note).await?;
+    }
+    second.submit(&a).await?;
+    let alone = Paths::of(&second.branch, &second.operator).await?;
+    let alone = alone.open("/x/z").expect("a page");
+    assert_eq!(alone.page.name.as_str(), "pick/a:");
+
+    let upstream = second.branch.set_upstream(&first.branch);
+    upstream.perform(&second.operator).await?;
+    let pull = second.branch.pull(Download::MinimalRanges);
+    pull.perform(&second.operator).await?;
+    let paths = Paths::of(&second.branch, &second.operator).await?;
+    let opened = paths.open("/x/z").expect("a page");
+    assert_eq!(opened.page.name.as_str(), "pick/b:");
     Ok(())
 }

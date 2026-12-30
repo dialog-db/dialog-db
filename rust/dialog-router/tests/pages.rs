@@ -121,6 +121,74 @@ async fn it_draws_one_view_at_several_paths() -> Result<()> {
     Ok(())
 }
 
+/// A path that no router reads is refused where it is written, with nothing of
+/// the document stored, and one that is accepted opens.
+#[dialog_common::test]
+async fn it_refuses_a_path_that_opens_nothing() -> Result<()> {
+    let route = |path: &str| {
+        format!(
+            "(view/route (?tab :notes/page ?view)
+  (?tab :route/path {path})
+  (?view = [:h1 \"here\"]))"
+        )
+    };
+    for (path, address) in [
+        ("[]", "/"),
+        ("[:n :b/c]", "/n/b/c"),
+        ("[:n ?a]", "/n/1"),
+        ("[:n (text ?a)]", "/n/1/2"),
+        ("[:n (entity ?a)]", "/n/id:a/b"),
+        ("[:n ... ?a]", "/n"),
+        ("[... ?a :n]", "/1/2/n"),
+        ("[:n (option ?a)]", "/n"),
+        ("[:n (option (text ?a))]", "/n/1/2"),
+        ("[?a \"@\" ?b]", "/1@2"),
+        ("[?a ?a]", "/1/1"),
+    ] {
+        let mut notebook = holding(&[NOTES]).await?;
+        notebook.submit(&route(path)).await?;
+        let paths = Paths::of(&notebook.branch, &notebook.operator).await?;
+        assert!(paths.open(address).is_some(), "{path}: {address}");
+        assert!(paths.unread().is_empty(), "{path}");
+    }
+    let made = "a path is made of keywords, texts and variables";
+    let variable = "what a path takes is a variable";
+    let typed = "a path takes a text or an entity";
+    for (path, why) in [
+        ("[:n [?a]]", made),
+        ("[:n {:e ?a}]", made),
+        ("[:n 5]", made),
+        ("[:n \"\" ?a]", "an empty text"),
+        ("[:n (text (text ?a))]", variable),
+        ("[:n (entity :b)]", variable),
+        ("[:n ... :b]", variable),
+        ("[:n (option [?a])]", variable),
+        ("[:n (integer ?a)]", typed),
+        ("[:n (option (integer ?a))]", typed),
+        ("[:n (natural ?a)]", typed),
+        ("[:n (float ?a)]", typed),
+        ("[:n (boolean ?a)]", typed),
+        ("[:n (bytes ?a)]", typed),
+        ("[:n (keyword ?a)]", typed),
+        ("[:n (symbol ?a)]", typed),
+        ("[:n (other/form ?a)]", "parentheses are not data"),
+        ("[:n (option ?a) :b]", "as the last part"),
+        ("[:n ... ?a ... ?b]", "stands twice in a list"),
+    ] {
+        let mut notebook = holding(&[NOTES]).await?;
+        let refused = notebook.submit(&route(path)).await;
+        let Err(error) = refused else {
+            panic!("{path} is accepted")
+        };
+        let error = format!("{error:#}");
+        assert!(error.contains(why), "{path}: {error}");
+        let paths = Paths::of(&notebook.branch, &notebook.operator).await?;
+        assert_eq!(paths.open("/n/1"), None, "{path}");
+        assert!(paths.unread().is_empty(), "{path}");
+    }
+    Ok(())
+}
+
 /// A route has one path, as a condition, and what is no route is refused
 /// where it is written, with nothing of the document stored.
 #[dialog_common::test]

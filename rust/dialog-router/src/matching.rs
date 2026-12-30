@@ -54,7 +54,13 @@ impl Route {
                     if is.is_empty() || !fits {
                         return None;
                     }
-                    took.insert(name.as_str(), is);
+                    // A variable written twice is one value.
+                    if took
+                        .insert(name.as_str(), is)
+                        .is_some_and(|before| before != is)
+                    {
+                        return None;
+                    }
                     left = after;
                 }
             }

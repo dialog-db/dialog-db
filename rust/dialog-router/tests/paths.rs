@@ -65,6 +65,7 @@ async fn it_takes_an_address_apart_as_its_path_says() -> Result<()> {
 (assert (:note/other :page/path* '[(text ?entity) "@" (text ?model)]))
 (assert (:note/other :page/path* '[:as ?kind "." ?ending]))
 (assert (:note/other :page/path* '["my page/" :a]))
+(assert (:note/other :page/path* '["café"]))
 (assert (:note/other :page/path* '[:b "/my page/" ?c]))
 (assert (:note/other :page/path* '[:x (option ?y)]))"#,
     )
@@ -111,6 +112,11 @@ async fn it_takes_an_address_apart_as_its_path_says() -> Result<()> {
             Some(r#"note/other: ending=b,kind=a [:as "a" "." "b"]"#),
         ),
         ("/as/a/b.c", None),
+        // An escape in small letters is the same one, and what is none stays as
+        // it is.
+        ("/caf%c3%a9", Some(r#"note/other:  ["café"]"#)),
+        ("/caf%C3%A9", Some(r#"note/other:  ["café"]"#)),
+        ("/one/%zz", Some(r#"note/page: note=%zz [:one "%zz"]"#)),
         ("/my%20page/a", Some(r#"note/other:  ["my page/" :a]"#)),
         (
             "/b/my%20page/1",
@@ -154,6 +160,8 @@ async fn it_leaves_out_what_is_no_path() -> Result<()> {
     ] {
         assert_eq!(page(&paths, address), None, "{address}");
     }
+    // Each is told of, and one that leads to no page is a path all the same.
+    assert_eq!(paths.unread().len(), 12);
     Ok(())
 }
 

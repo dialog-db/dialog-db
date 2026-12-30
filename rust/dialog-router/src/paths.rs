@@ -68,7 +68,10 @@ pub struct Opened {
 
 /// The paths of a branch.
 #[derive(Clone, Debug, Default)]
-pub struct Paths(Table<(Page, Vec<Syntax>)>);
+pub struct Paths {
+    table: Table<(Page, Vec<Syntax>)>,
+    unread: Vec<(Entity, Value)>,
+}
 
 /// A path as it is held, before it is ordered among the others.
 struct Held {
@@ -126,13 +129,18 @@ impl Paths {
             Ok::<_, RouterError>((name, page))
         });
         let pages: BTreeMap<_, _> = try_join_all(pages).await?.into_iter().collect();
-        let mut held = Vec::new();
+        let (mut held, mut unread) = (Vec::new(), Vec::new());
         for fact in &paths {
-            let (Some(page), Ok(path)) = (&pages[&fact.of], Syntax::try_from(&fact.is)) else {
+            let path = Syntax::try_from(&fact.is).ok();
+            let routes = path.map(|path| routes(&path)).unwrap_or_default();
+            if routes.is_empty() {
+                unread.push((fact.of.clone(), fact.is.clone()));
+            }
+            let Some(page) = &pages[&fact.of] else {
                 continue;
             };
             let library = !fact.versions.is_empty() && fact.versions.iter().all(&library);
-            held.extend(routes(&path).into_iter().map(|(route, path)| Held {
+            held.extend(routes.into_iter().map(|(route, path)| Held {
                 library,
                 since: fact.since,
                 route,
@@ -149,15 +157,22 @@ impl Paths {
                 .then_with(|| other.cmp(one))
         });
         let held = held.into_iter();
-        Ok(Paths(
-            held.map(|held| (held.route, (held.page, held.path)))
-                .collect(),
-        ))
+        let table = held.map(|held| (held.route, (held.page, held.path)));
+        let table = table.collect();
+        Ok(Paths { table, unread })
+    }
+
+    /// What the branch holds as a path that is none, each with the page it is
+    /// said of: another device wrote it, or a document without `view/route`.
+    /// It opens nothing.
+    pub fn unread(&self) -> &[(Entity, Value)] {
+        &self.unread
     }
 
     /// The page `address` opens, the part of a tab's path after its space.
     pub fn open(&self, address: &str) -> Option<Opened> {
-        let ((page, path), took) = self.0.find(address)?;
+        let address = spelled(address);
+        let ((page, path), took) = self.table.find(&address)?;
         let params = took
             .iter()
             .map(|(name, is)| ((*name).to_owned(), decoded(is)));
@@ -431,6 +446,20 @@ fn encoded(text: &str) -> String {
             _ => {
                 let _ = write!(out, "%{byte:02X}");
             }
+        }
+    }
+    out
+}
+
+/// `address` with its escapes in capitals, as [`encoded`] writes them: `%2f` is
+/// `%2F`.
+fn spelled(address: &str) -> String {
+    let mut out = address.to_owned();
+    for (at, _) in address.match_indices('%') {
+        let escape = out.get_mut(at + 1..at + 3);
+        let escape = escape.filter(|hex| hex.bytes().all(|digit| digit.is_ascii_hexdigit()));
+        if let Some(escape) = escape {
+            escape.make_ascii_uppercase();
         }
     }
     out

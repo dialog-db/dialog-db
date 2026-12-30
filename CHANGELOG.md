@@ -948,7 +948,8 @@ What this changes for you:
   `(entity ?note)` or `(text ?name)`, `... ?rest` takes the parts that are left,
   and a text stands beside its neighbours with no slash,
   `[?item "@" ?model]`. The most literal path wins, then the one stored later.
-- A route without a path, or with two, is refused where it is written.
+- A route without a path, with two, or with one that no address would open, is
+  refused where it is written. `Paths::unread` names a stored path that is none.
 
 Why: each embedder wrote its own patterns as text, apart from the page they led
 to, and matched them with code of its own.

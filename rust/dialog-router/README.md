@@ -53,10 +53,15 @@ one the rest: for `[(text ?item) "@" (text ?model)]` the address
 `/a@b@c` gives `a` and `b@c`.
 
 The most literal path wins: one that takes nothing past a slash, then the one
-with more text of its own. Of two as literal the one stored later
-wins, by the commit that stored it first, so storing a page again takes no
-address back. Of two stored in one commit it is the one whose page's name sorts
-later.
+with more text of its own, then the one with fewer variables. Of two as literal
+the one stored later wins, by the commit that stored it first, so storing a page
+again takes no address back. Of two stored in one commit it is the one whose
+page's name sorts later.
+
+`view/route` refuses a path that no address would open, such as
+`[:notes [?day]]` or `[:notes (integer ?day)]`, where it is written. One that
+reached the branch another way, from another device or as a plain fact, opens
+nothing and keeps no other path from being read. `Paths::unread` names it.
 
 ## An embedder
 

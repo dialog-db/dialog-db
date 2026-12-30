@@ -44,7 +44,7 @@ A path is a list of what stands between the slashes. `:shop` stands for itself, 
 
 One rule is the page of every shop. When Bob adds a shop, its page is there, and so is the link to it. `/shop/bakery` is no address of this page, since `bakery` is no entity. `/shop/shop:closed` is one, and as long as no shop is called that, the conditions are not met and the page shows nothing.
 
-The path is the one condition every page has, and a page may have no other. `view/route` asks for it: a page written without one is refused where it is defined, with the message "a route needs its path as a condition".
+The path is the one condition every page has, and a page may have no other. `view/route` asks for it: a page written without one is refused where it is defined, with the message "a route needs its path as a condition". So is a path with something else in it than keywords, texts and variables, which no address would open.
 
 ## What a variable takes
 
@@ -94,7 +94,7 @@ A variable takes everything up to the first place where the text after it occurs
 The address `/shop/shop:bakery.print` also fits the shop's own page, for a shop named `shop:bakery.print`. The more literal path wins, and `.print` makes this one more literal:
 
 1. a path without variables wins, and then one whose variables take a segment each, over one with a variable that may take slashes;
-2. then the one with more text of its own wins;
+2. then the one with more text of its own wins, and of two with as much, the one with fewer variables;
 3. then the one whose path was stored later wins, by the [commit](./history.md) that stored it first, so an app that stores its pages again takes no address back;
 4. and of two stored in one commit, the one whose page's name sorts later.
 
