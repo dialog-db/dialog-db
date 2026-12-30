@@ -1046,13 +1046,7 @@ mod tests {
             .parse()
             .expect("entity parses");
         let the = "test/name".parse().expect("attribute parses");
-        let key = crate::coverage_key(
-            &version,
-            &of,
-            &the,
-            &CorpusValue::String("a".into()),
-            &Manifest::default(),
-        );
+        let key = crate::coverage_key(&version, &of, &the, &CorpusValue::String("a".into()));
         let bytes = key.as_ref().to_vec();
 
         let parts = key_components(&bytes);

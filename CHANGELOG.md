@@ -2090,40 +2090,6 @@ What this changes for you:
 - No row changes, and a poll where only the report changed still tells no rows.
 
 Why: a program that watches a query has to learn that a rule does not count.
-### Breaking: a merge tells two values that are spelled the same apart
-
-[#2385](https://github.com/dialog-db/dialog-db/pull/2385), for [#1834](https://github.com/dialog-db/dialog-db/issues/1834).
-
-A cell holds the text `"id:a"` and the entity `id:a`. One replica retracts the
-text, another merges that. The merge could take the entity out as well, though
-nobody retracted it. The same went for a text and bytes, and for the numbers
-`-1` and `2^128 - 1`.
-
-What this changes for you:
-
-- A retraction takes out the value it names on every replica, and no other. The
-  replicas end with one tree.
-- Two retractions in one commit, of the text and of the entity, are both kept.
-- A merge no longer loses the retraction of a whole number written as a float, such
-  as `4.0`. One recorded by an earlier build still can be lost.
-- `coverage_key` and `Record::coverage_entry` take the `Manifest` of the tree, as
-  `history_key` and `Record::into_entry` do.
-
-Why: a merge read what the other side took out from a record whose key held the
-hash of the value's bytes, and not its type.
-
-#### Compatibility and migration
-
-- The hash in the key of a coverage record has the type of the value mixed into its
-  first byte. The key is as long as before, but a tree of the same commits has
-  another root than an earlier build gives it. Nothing stored is rewritten, and
-  there is nothing to run.
-- A record of 0.5, or of an earlier build of 0.6, is still read. It holds the hash
-  alone, which this release tells from its own, so it takes out by the hash alone,
-  as before.
-- An earlier build of 0.6 does not know the new hash, and may keep a value that a
-  record of this one takes out. Do not mix the two.
-- 0.5 refuses the heads of this release already, so it never merges such a record.
 
 ### Breaking: a view, and a rule with a count, a set or a list in its value, are stored and synced
 
@@ -2223,6 +2189,46 @@ What this changes for you:
 
 Why: the star says how many values a use means, and no longer belongs to a
 claim, so it cannot make a name one a claim may have.
+
+### Breaking: a `deduce` with several conclusions gives each its own rows
+
+[#2565](https://github.com/dialog-db/dialog-db/pull/2565), for [#2365](https://github.com/dialog-db/dialog-db/issues/2365).
+
+`(deduce {:when #{(?p :n/any* ?n)} :assert #{(?p :w/small* ?n) (?p :w/whole* ?n)}})`
+reads a relation of `any` and concludes it as a `natural8` and as a `natural`.
+Both conclusions were left with what the narrower type holds, so `:w/whole` had
+4 and not 300, and nothing said so.
+
+What this changes for you:
+
+- Each conclusion answers what a rule of it alone does, in either order and
+  whatever the body does with the value: compares it, joins by it or excludes it.
+  So does one beside a conclusion that writes a constant or another variable, or
+  that takes the value as one of the cases its concept lists.
+- Such a `deduce` is stored as a rule for each group of conclusions that are of
+  one body, as a `rule` with several `deduce`s is one for each. What is applied is
+  told as all of them, the comment above goes with each, and each is uninstalled
+  by its own entity.
+- Conclusions that take the value as an `integer` and as a `float`, or as a text
+  and as a number, are taken. They were refused. A conclusion that is refused
+  alone is refused beside others too, for the same reason.
+- A rule with one conclusion, one whose conclusions agree on the body, and a
+  rule that writes are as before.
+
+Why: a conclusion says what is true of a match. Another conclusion beside it is
+no reason for it to be true of fewer.
+
+#### Compatibility and migration
+
+- A `deduce` whose conclusions do not agree has other names than it had. The
+  others keep theirs. No new kind of rule is stored: each is the rule its
+  conclusions would be written alone.
+- One stored before stays in force under its own name and answers what it did.
+  Applied again from the same text, the new ones stand beside it, and together
+  they answer each conclusion's rows. Uninstall the old one to be rid of it.
+- `Branch::upgrade_rules` moves a rule stored by 0.5 as the one rule it is,
+  under the same entity on every replica. It does not read the notation, so it
+  makes no two of one.
 
 ### A page keeps what someone is typing when its host starts over
 
@@ -2373,46 +2379,6 @@ What this changes for you:
 
 Why: they were read without a word, so nothing told an author that the star is
 said where the relation is used.
-
-### Breaking: a `deduce` with several conclusions gives each its own rows
-
-[#2565](https://github.com/dialog-db/dialog-db/pull/2565), for [#2365](https://github.com/dialog-db/dialog-db/issues/2365).
-
-`(deduce {:when #{(?p :n/any* ?n)} :assert #{(?p :w/small* ?n) (?p :w/whole* ?n)}})`
-reads a relation of `any` and concludes it as a `natural8` and as a `natural`.
-Both conclusions were left with what the narrower type holds, so `:w/whole` had
-4 and not 300, and nothing said so.
-
-What this changes for you:
-
-- Each conclusion answers what a rule of it alone does, in either order and
-  whatever the body does with the value: compares it, joins by it or excludes it.
-  So does one beside a conclusion that writes a constant or another variable, or
-  that takes the value as one of the cases its concept lists.
-- Such a `deduce` is stored as a rule for each group of conclusions that are of
-  one body, as a `rule` with several `deduce`s is one for each. What is applied is
-  told as all of them, the comment above goes with each, and each is uninstalled
-  by its own entity.
-- Conclusions that take the value as an `integer` and as a `float`, or as a text
-  and as a number, are taken. They were refused. A conclusion that is refused
-  alone is refused beside others too, for the same reason.
-- A rule with one conclusion, one whose conclusions agree on the body, and a
-  rule that writes are as before.
-
-Why: a conclusion says what is true of a match. Another conclusion beside it is
-no reason for it to be true of fewer.
-
-#### Compatibility and migration
-
-- A `deduce` whose conclusions do not agree has other names than it had. The
-  others keep theirs. No new kind of rule is stored: each is the rule its
-  conclusions would be written alone.
-- One stored before stays in force under its own name and answers what it did.
-  Applied again from the same text, the new ones stand beside it, and together
-  they answer each conclusion's rows. Uninstall the old one to be rid of it.
-- `Branch::upgrade_rules` moves a rule stored by 0.5 as the one rule it is,
-  under the same entity on every replica. It does not read the notation, so it
-  makes no two of one.
 
 ### Breaking: a plain retraction of a value that is not the last says so
 
@@ -2747,63 +2713,6 @@ went by the order the answers came in.
 #### Compatibility and migration
 
 - Nothing stored or synced changes, and there is nothing to run.
-
-### Breaking: a loop of some entries of a keyed collection says nothing of the others
-
-[#2477](https://github.com/dialog-db/dialog-db/pull/2477), for
-[#1693](https://github.com/dialog-db/dialog-db/issues/1693),
-[#1084](https://github.com/dialog-db/dialog-db/issues/1084) and
-[#2300](https://github.com/dialog-db/dialog-db/issues/2300).
-
-Rules among the entries of one keyed collection now answer as the same rules
-among relations of their own do. Where the rules of an entry form a loop, that
-loop is evaluated by itself. An entry it reads is settled before it, and one
-that reads it after it.
-
-What this changes for you:
-
-- A wrong answer is gone. With `:k/s {"x" ?t}` inherited from a parent and
-  `(rule (deduce (?p :k/s {"w" "yes"})) (?p :k/s {"x" "open"}))`, a subject whose own
-  `"x"` is `"shut"` over an inherited `"open"` had a `"w"` of `"yes"`. It has
-  none.
-- Whether the rules of a collection close a cycle no longer rests on which of
-  their reads is met first, nor on the order they were installed in (#1084).
-- A rule on other keys of a collection is no longer set aside for a loop it is
-  not on: one that concludes the entry at `"c"` unless a fact read of the entry
-  at `"b"`, beside a rule that reads the entry at `"a"` into itself. Nor is one
-  that asks whether an entry is deduced where no rule deduces it, or that asks
-  this of an entry on a loop it is not on itself. The commit that adds such a
-  rule was refused, and is accepted.
-- A rule that decides on one entry to conclude another, on a loop of the two,
-  is now set aside and reported in `dialog.rule/quarantined`, as the same rule
-  between two relations is. It was taken for a rule that rewrites the entry it
-  concludes, and answered by a value no read gives.
-- A rule that reads an entry by the name of its own relation and picks among its
-  values, `(?p :ks/a* (max ?v))`, picks among those that rules conclude too, and
-  picks the greatest. It gave one of them, not always the greatest (#2300).
-- A rule that reads an entry on a loop and binds the layer it is in,
-  `(?p :k/s {"a" ?t} :in ?l)`, answers with every layer that holds it.
-- A cold read of what several rules conclude, or of a loop, takes fewer round
-  trips: what the rules read first is asked for at once, and not by one rule
-  after the other.
-- `fixpoint::Continuation::new` takes an `Arc<Mutex<Retained>>`, the tables of
-  every loop a standing query rests on, where it took the one table.
-- A rule that reads and concludes an entry at a variable key, `{?k ?v}`, is still
-  taken as one for every key. It can be set aside for a loop its keys never
-  close, and the report then speaks of an absence test that is not in the rule.
-
-Why: a collection with a loop in it was analysed and evaluated as one relation,
-so every rule of it ran inside the loop. There a read sees each value the loop
-derives, the ones a later value displaces among them, and a rule that decides on
-one answered for a value no reader is given.
-
-#### Compatibility and migration
-
-Nothing stored or synced changes, and there is nothing to run. Which rules are
-set aside is judged anew by each replica from the rules it holds, so a replica
-on an older release may set aside others than one on this does. An induction that
-read a wrong entry may have stored what it concluded: that stays until it is
-retracted.
 
 ### Bytes of any length go through text and CSV
 
@@ -3325,8 +3234,10 @@ What this changes for you:
   as a map where the rule concludes several facts, names no entity, has a
   `:name`, or ties a number by `=`.
 - `(assert HEAD … (?n = 4))` puts the number in the place of `?n`, as `concept`
-  did, and a `deduce` keeps the two apart. Both find the same rows, since
-  [#1592](https://github.com/dialog-db/dialog-db/issues/1592).
+  did, and a `deduce` keeps the two apart. Under a claim of `integer` a stored
+  `4.3` is found by the `deduce` and not by the `assert`, until
+  [#1592](https://github.com/dialog-db/dialog-db/issues/1592). So such a rule
+  keeps its answers as a map.
 - `concept` is still read as `assert` is, and each form that writes it is
   warned of. Whoever uses a stored macro whose template writes it is not.
 - `scripts/respell-rules.py PATH…` rewrites both words, to a map where one is
@@ -10095,7 +10006,7 @@ A number was matched by a different rule in each place that matched one. The nat
 
 There is one definition now, and every read asks it:
 
-- **A number written out** matches the stored numbers that are that number, exactly, whatever the claim's type. The sized types are the exception, below. Since [#1592](https://github.com/dialog-db/dialog-db/issues/1592) it is read through the claim's type instead, as the entry for it says.
+- **A number written out** matches the stored numbers that are that number, exactly, whatever the claim's type. The sized types are the exception, below. [#1592](https://github.com/dialog-db/dialog-db/issues/1592) is to read them through the claim's type instead.
 - **A number another read bound** matches the rows whose type reads that same number, exactly. A type reads a number as before: a whole type rounds down (R69), a float reads the nearest float.
 
 What this changes for you:
@@ -13931,81 +13842,6 @@ What this changes for you:
 
 Why: a value of any size may arrive from a peer, and no value may stop a
 replica from reading.
-
-### Breaking: a number written in a read is seen through the claim's type
-
-[#1802](https://github.com/dialog-db/dialog-db/pull/1802), for
-[#1592](https://github.com/dialog-db/dialog-db/issues/1592) and
-[#1281](https://github.com/dialog-db/dialog-db/issues/1281).
-
-`(?p :a/i 4)` under a claim of `integer` finds every stored number an
-`integer` reads as `4`, a `4.3` among them. It found the `4` and the `4.0`
-only, while `(?p :a/i ?v) (?v = 4)` found the `4.3` as well.
-
-What this changes for you:
-
-- **The two spellings find the same things**, and are one rule: in a select, a
-  rule, an effect, under `unless`, and in a live query. They differ in one
-  place: a select of one relation of many values gives a row for each fact it
-  finds where the number is written, and one row where it is tied. With `4`,
-  `4.3` and `4.5` stored of one thing, `(?p :a/i* 4)` gives three.
-- **Under `any`** the answers are as they were: a number is found as it is
-  stored.
-- **Under `float`**, `9007199254740993` finds a stored `9007199254740993`,
-  which a `float` reads as the float nearest it. No number written out found
-  it.
-- **A number the type does not hold** is refused where it is written, as
-  before: `4.3` under `integer`, `-4` under `natural`.
-- **What a rule concludes** of a number tied to a `float` read is the float
-  read: `(rule (deduce (?p :k/d {:v ?v})) (?p :a/f ?v) (?v = 9007199254740993))`
-  gives `9007199254740992`. A rule written with `assert` or `concept` gave the
-  number as written.
-- **Rust:** a number given to a concept's field is met by what the field reads:
-  `4` of a field declared `natural:` finds a stored `4.3`, and `4.3` finds
-  nothing. A number that a `float:` field does not hold is read as the float
-  nearest it: `9007199254740993` finds the one stored.
-- **A member of a record** goes by the size of its type. Under a sized one,
-  `natural8` say, `(?p :a/r {:n 4})` finds a record that holds a `4.3` now, as a
-  variable in the member does. Under `integer` and `natural` it finds none, as
-  before: there such a record does not fit its claim, and a variable in the
-  member does not find it either.
-- **A retraction by number** takes what the select finds: `(retract (p:1 :a/i* 4))`
-  under `integer` takes a stored `4.3` as well.
-- **A `count` beside a written number** counts each stored fact read as it: with
-  `4` and `4.3` stored, `(count ?w)` beside `(?p :a/i* 4)` gives 2, where it
-  gave 1.
-- **Cost.** On a new replica, a read that finds the rows it found before waits
-  at most one round trip more. It asks for the range of numbers the type reads
-  as the one written, where it asked for that number alone, and other
-  attributes' numbers in the range are fetched as well: 16,000 fractions of one
-  are about 45 blocks ([#1889](https://github.com/dialog-db/dialog-db/issues/1889)).
-  A row that is found now and was not costs what any row found costs: under
-  cardinality one its cell is read, to see which value wins, and the trips grow
-  with the rows: 4 for 1,000 entities that hold a fraction of 4, and 48 for
-  16,000, as in 0.5.0.
-- **A read over several layers** goes on in the layers that have answered while
-  it waits for the others, and takes fewer round trips for it.
-
-Why: a type says how a relation's numbers are seen. That a written `4` and a
-variable that is `4` found different rows was a surprise in every form.
-
-#### Compatibility and migration
-
-- **Facts** are as they were.
-- **A rule that 0.5 stored** keeps its identity. What a number in it finds
-  goes by the type the field declares: `4` under a whole type finds a stored
-  `4.3` too, as in 0.5. Two answers change on upgrade:
-  - `4` under `float` finds a stored `4` and `4.0`. In 0.5 it found a `4.3`
-    and a `4.999` as well. A rule with such a `4` under `unless` therefore
-    concludes for those now.
-  - `4.3` under a whole type finds nothing. In 0.5 it found a stored `4.3`,
-    and under `unless` it left that row out.
-- **The same text submitted again** is another rule, for its body names the
-  type. The older one stays and answers beside it until it is retracted. Under
-  `any` a number written in the read makes the rule it was, and an `assert` that
-  ties a number by `=` is another rule there too.
-- **An older release** reads such a rule as it reads `(?v = 4)` beside a
-  variable, for it is stored in the same bytes. No new form is stored.
 
 ### A concept that reads another concept's optional field keeps the rows without it
 

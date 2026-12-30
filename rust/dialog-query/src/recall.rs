@@ -23,7 +23,7 @@ use crate::Entity;
 use crate::attribute::The;
 use crate::concept::descriptor::ConceptDescriptor;
 use crate::concept::query::ConceptQuery;
-use crate::concept::query::exit::{Exit, Exiting, Way};
+use crate::concept::query::exit::{Exit, Exiting};
 use crate::concept::query::fixpoint::Folded;
 use crate::concept::query::nesting::Descent;
 use crate::corpus::Value;
@@ -205,18 +205,17 @@ impl Memo {
     }
 
     /// What `reading` read of `concept`, on a cycle of rules, by `analysis`
-    /// and `way`, earlier in this query.
+    /// earlier in this query.
     pub(crate) fn exit(
         &self,
         concept: &ConceptDescriptor,
         analysis: &Arc<ProgramAnalysis>,
-        way: &Way,
         reading: &Exiting,
     ) -> Option<Arc<Exit>> {
         let cycles = self.cycles.lock().expect("memo lock");
         cycles
             .iter()
-            .find(|exit| exit.answers(concept, analysis, way, reading))
+            .find(|exit| exit.answers(concept, analysis, reading))
             .cloned()
     }
 
@@ -339,12 +338,22 @@ impl Recall {
     where
         Env: crate::Scope<'a>,
     {
-        if let Some(rows) = self.remembered(this, env) {
+        let key = match this {
+            Some(value) => encode(value),
+            None => Vec::new(),
+        };
+        if let Some(rows) = env
+            .memo()
+            .and_then(|memo| memo.recall(&self.rule, &self.entity, &key))
+        {
             return Ok(rows);
         }
         #[cfg(test)]
         evaluations::note();
-        let seed = self.seed(this)?;
+        let mut seed = Match::new();
+        if let Some(value) = this {
+            seed.bind(&self.entity, value.clone())?;
+        }
         let rows: Vec<Match> = self
             .body
             .as_ref()
@@ -354,39 +363,9 @@ impl Recall {
             .await?;
         let rows = Arc::new(rows);
         if let Some(memo) = env.memo() {
-            let key = this.map(encode).unwrap_or_default();
             memo.remember(self.rule.clone(), &self.entity, key, rows.clone());
         }
         Ok(rows)
-    }
-
-    /// The rows of the body for `this`, where the query of `env` holds them
-    /// already.
-    pub(crate) fn remembered<Env: BodyMemo>(
-        &self,
-        this: Option<&Value>,
-        env: &Env,
-    ) -> Option<Arc<Vec<Match>>> {
-        let key = this.map(encode).unwrap_or_default();
-        env.memo()?.recall(&self.rule, &self.entity, &key)
-    }
-
-    /// The row the body is evaluated from for `this`.
-    pub(crate) fn seed(&self, this: Option<&Value>) -> Result<Match, EvaluationError> {
-        let mut seed = Match::new();
-        if let Some(value) = this {
-            seed.bind(&self.entity, value.clone())?;
-        }
-        Ok(seed)
-    }
-
-    /// Whether the head concludes an entry at another key than `asked`, and so
-    /// nothing a read of that one takes.
-    pub(crate) fn concludes_another(&self, asked: Option<&Value>) -> bool {
-        match (&self.key, asked) {
-            (Some(Term::Constant(concluded)), Some(asked)) => !concluded.same_number(asked),
-            _ => false,
-        }
     }
 
     /// The premise this step stands for when a plan is read back: a
