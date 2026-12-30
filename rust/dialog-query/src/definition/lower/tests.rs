@@ -963,6 +963,56 @@ async fn it_reads_and_writes_one_of_the_cases() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// A record's type reads the records of it, wherever it stands, and what is
+/// written under one is such a record.
+#[dialog_common::test]
+async fn it_reads_and_writes_the_records_of_a_type() -> anyhow::Result<()> {
+    let written = |is: &str| concluding("(_ dialog/claim-one {:the :a/n :of ?0 :is ?1})", is);
+    let facts = [
+        value("{:x \"a\" :y 1}"),
+        value("{:x \"a\" :y 1 :z :b}"),
+        value("{:x \"a\"}"),
+        value("{:x 1 :y 1}"),
+        value("{:y 1}"),
+        value(":a"),
+    ];
+    for (types, held) in [
+        ("{:x text :y any}", vec![0, 1]),
+        ("{:x text :y (option natural)}", vec![0, 1, 2]),
+        ("{:x text :z [:b :c]}", vec![1]),
+        ("{:x text :z (option {:k text})}", vec![0, 2]),
+    ] {
+        let held: Vec<_> = held.into_iter().map(|at: usize| &facts[at]).collect();
+        for form in [
+            concluding(
+                &format!("(_ dialog/claim-one {{:the :a/n :of ?0 :is ({types} ?1)}})"),
+                "?1",
+            ),
+            concluding(
+                &format!("(_ dialog/claim-one {{:the :a/n :of ?0 :is ?1}}) ({types} ?1)"),
+                "?1",
+            ),
+            written(&format!("({types} ?1)")),
+        ] {
+            let found = answers(&form, &facts).await?;
+            assert_eq!(found.len(), held.len(), "{form}: {found:?}");
+            assert!(
+                held.iter().all(|one| found.contains(one)),
+                "{form}: {found:?}"
+            );
+        }
+    }
+    let mut empty = definition(&written("?1"));
+    if let Definition::Deduce(rule) = &mut empty {
+        rule.when = vec![Member::Holds(Premise::Typed(Term::Variable {
+            name: "1".into(),
+            kind: Some(Said::Record(Vec::new())),
+        }))];
+    }
+    assert!(matches!(empty.lower(), Err(LowerError::NoMember)));
+    Ok(())
+}
+
 /// An `unless` that takes a value apart or reads by key is of one premise to
 /// the engine too, and what reads the tree's nodes is no formula.
 #[dialog_common::test]
