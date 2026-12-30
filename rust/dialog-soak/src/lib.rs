@@ -64,6 +64,8 @@ mod optional_layer_tests;
 pub mod react;
 #[cfg(test)]
 mod recursion_layer_tests;
+#[cfg(test)]
+mod save_beside_rules_tests;
 pub mod report;
 pub mod scenario;
 #[cfg(test)]

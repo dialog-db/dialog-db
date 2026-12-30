@@ -821,7 +821,7 @@ impl AttributeQueryOnly {
                 )
                 .with_layer(resolved.layer().clone());
                 (&scan).try_into().ok()
-            } else if attribute_known && value_known {
+            } else if attribute_known && value_known && std::env::var_os("ZZ_NOVAL").is_none() {
                 hinted.selecting(&resolved, base).ok()
             } else {
                 None

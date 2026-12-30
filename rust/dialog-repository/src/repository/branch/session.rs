@@ -3082,7 +3082,11 @@ impl Provider<Lookahead> for QueryEnv<'_> {
             0 => held.remove(&place),
             rows => held.insert(place, rows),
         };
-        let after = held.range(place + 1..).map(|(_, rows)| rows).sum();
+        let after = if std::env::var_os("ZZ_OLDHELD").is_some() {
+            held.iter().filter(|(at, _)| **at != place).map(|(_, rows)| rows).sum()
+        } else {
+            held.range(place + 1..).map(|(_, rows)| rows).sum()
+        };
         drop(held);
         let mut outlook = Outlook {
             place,

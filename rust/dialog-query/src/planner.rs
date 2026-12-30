@@ -322,7 +322,7 @@ impl Planner {
             .map(|start| order.plan_from(Some(*start)).map(assemble))
             .collect::<Result<Vec<_>, _>>()?;
         let mut plan = assemble(first);
-        plan.others = (!others.is_empty()).then(|| Arc::new(others));
+        plan.others = (!others.is_empty() && std::env::var_os("ZZ_NOOTHERS").is_none()).then(|| Arc::new(others));
         Ok(plan)
     }
 

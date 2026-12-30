@@ -50,6 +50,7 @@ fn held_ahead(taken: usize, others: usize) -> usize {
     const FIRST: usize = 16;
     match taken <= others {
         true => FIRST,
+        false if std::env::var_os("ZZ_FEW").is_some() => FIRST,
         false => PROBE_LOOKAHEAD,
     }
 }
@@ -200,7 +201,7 @@ where
                 let others = self.held.outlook().await.held;
                 let hold = held_ahead(self.taken, others);
                 // The rows it holds once its reader reads on are no guess.
-                let guessed = if hold < PROBE_LOOKAHEAD { hold } else { 0 };
+                let guessed = if hold < PROBE_LOOKAHEAD || std::env::var_os("ZZ_OLDHELD").is_some() { hold } else { 0 };
                 self.held.hold(guessed).await;
                 hold
             }
