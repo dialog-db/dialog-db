@@ -9,7 +9,7 @@ use dialog_corpus::{Entity, Fact, Relation, Selector, Symbol, Value};
 use dialog_notation::live::Reader;
 use dialog_query::attribute::query::DynamicAttributeQuery;
 use dialog_query::{Cardinality, Term};
-use dialog_repository::Branch;
+use dialog_repository::{Branch, moved_to};
 use futures_util::future::try_join_all;
 use futures_util::{StreamExt as _, TryStreamExt as _, stream};
 use serde::Deserialize;
@@ -69,6 +69,16 @@ impl Library {
     /// migration has moved.
     fn running(&self, address: &str) -> bool {
         self.moved.contains(address)
+    }
+
+    /// Whether Dialog's own migration makes one of its rules of `body`, in
+    /// whatever words an earlier release said it: left to Dialog, it would run
+    /// beside the new library.
+    fn became(&self, body: &Value) -> bool {
+        let (Value::Record(bytes) | Value::Bytes(bytes)) = body else {
+            return false;
+        };
+        moved_to(bytes).is_some_and(|now| self.running(&now.to_string()))
     }
 
     fn wrote(&self, concept: &str, facet: &str, text: &str) -> bool {
@@ -236,6 +246,7 @@ fn gathered(facts: impl Iterator<Item = Fact>) -> Space {
     let mut fields: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
     let mut optional: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let mut found: BTreeSet<String> = BTreeSet::new();
+    let mut same: BTreeSet<String> = BTreeSet::new();
     for Fact { the, of, is } in facts {
         let of = of.to_string();
         let name = the.name().to_string();
@@ -295,8 +306,13 @@ fn gathered(facts: impl Iterator<Item = Fact>) -> Space {
                 let later = is_later(&is);
                 match decoded(&is) {
                     Ok(source) => {
+                        if later && !library.running(&of) && is_notation(&source) {
+                            continue;
+                        }
                         if later {
                             space.running.insert(of.clone());
+                        } else if library.became(&is) {
+                            same.insert(of.clone());
                         }
                         let rule = Rule {
                             source,
@@ -380,6 +396,7 @@ fn gathered(facts: impl Iterator<Item = Fact>) -> Space {
         .collect();
     space.library = library.definitions;
     space.library.extend(own);
+    space.library.extend(same);
     // Dialog's own migration points the name of a concept that a rule
     // concludes at the address it has now, where no field of it is.
     let now: BTreeMap<String, String> = space
@@ -422,6 +439,16 @@ fn is_later(body: &Value) -> bool {
         return false;
     };
     serde_ipld_dagcbor::from_slice::<Stamp>(bytes).is_ok_and(|stamp| stamp.format > LATEST)
+}
+
+/// Whether the notation wrote a rule and no 0.5 did, whose premises are all
+/// concepts and formulas: it reads a relation by itself, `{"the": {"symbol:":
+/// …}}`. One that this migration wrote before is none to convert.
+fn is_notation(source: &serde_json::Value) -> bool {
+    let rule = &source["rule"];
+    let premises = ["when", "unless"].map(|part| rule[part].as_array());
+    let mut premises = premises.into_iter().flatten().flatten();
+    premises.any(|premise| premise["assert"]["the"]["symbol:"].is_string())
 }
 
 /// The values an attribute lists.

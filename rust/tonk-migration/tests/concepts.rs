@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use serde_json::json;
-use tonk_migration::{Attribute, Concept, Kept, Origin, Rule, Space, convert};
+use tonk_migration::{Attribute, Concept, Kept, Origin, Rule, Space, convert, moved};
 
 fn space(text: &str) -> Space {
     serde_json::from_str(text).expect("a space")
@@ -178,4 +178,21 @@ fn it_gives_no_outcome_for_the_library() {
         .cloned()
         .collect();
     assert!(convert(&space).is_empty());
+}
+
+/// A route names its page by the page's address, and 0.6 finds a page by its
+/// relation. A page of a person's own, at an address they gave it, is named
+/// by the relation too; one of the library's that kept its address is not.
+#[test]
+fn it_names_a_page_with_an_address_of_its_own() {
+    let mut space = space(include_str!("stores/plants.json"));
+    let plant = space.names["plant"].clone();
+    let relation = moved(&space)[&plant].clone();
+    let concept = space.concepts[&plant].clone();
+    space.concepts.insert("id:notes/page".into(), concept);
+    space.names.insert("plant".into(), "id:notes/page".into());
+    let own = moved(&space);
+    assert_eq!(own["id:notes/page"], relation);
+    space.library.insert("id:notes/page".into());
+    assert!(!moved(&space).contains_key("id:notes/page"));
 }
