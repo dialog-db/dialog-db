@@ -187,3 +187,5 @@ At d44e73aad against integration 966dd9d67. `2477/zz_ahead_tests.rs` goes to `ru
 ### Cold stacks: `wip/batch-9c`, `wip/batch-10` and #1831
 
 `1831/zz_cold_stack_tests.rs` is the program of `wip/tools-2477` (how to run it is at its top). `cold-{base,fix,b10}.txt.gz`: integration e269e27da, 9c at d9c649ac9, batch-10 at c5988ea5b, seeds 200 to 319. `ten-reads.json` (`ZZ_WRITTEN=`, seeds 210 215 216 220 227 272 280, `ZZ_ITEMS=3000 ZZ_ONLY_AHEAD=1`): `x-9c.txt` against `x-1831.txt`, the join of #1831 at 2c0452cbe. `2477/slow-rule.rs`: how long a rule takes that reads its own relation twice with a stored relation between; it builds on v0.5.1 too.
+
+`1831/full-{base,fix,b11}.txt.gz`: the same reads with all 120 seeds, on integration e269e27da, 9c d9c649ac9 and `wip/batch-11` d906884cc. Unzip and `python3 1831/split.py BEFORE AFTER`, which keeps the two budgets apart.
