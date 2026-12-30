@@ -868,7 +868,15 @@ impl Conjunction {
                     && !self.edges_at_hand(row, env).await
                 {
                     let number = self.asks_a_number(row);
-                    let mut narrow = !number && self.is_narrow(row, env).await;
+                    let zv: u32 = std::env::var("ZV").ok().and_then(|it| it.parse().ok()).unwrap_or(0);
+                    let several = (self.steps.iter())
+                        .filter(|step| matches!(step, Plan::Scan(..)))
+                        .count()
+                        > 1
+                        && (self.steps.iter()).any(|step| matches!(step, Plan::OptionalScan(..)));
+                    let several = several && !number;
+                    let mut narrow =
+                        !number && (zv & 1 != 0 && several || self.is_narrow(row, env).await);
                     if !narrow {
                         let begun = first.clone().evaluate_boxed_within(
                             row.clone().seed(),
@@ -876,12 +884,22 @@ impl Conjunction {
                             descent.clone(),
                         );
                         let begun = reading.insert(Box::pin(begun.take(READ_ON)));
-                        let found = match read_on(begun).await {
-                            Ok(found) => found,
-                            Err(error) => return Err(error),
-                        };
-                        reading = None;
-                        narrow = found < READ_ON && (found <= LOOKED_AT || !number);
+                        if zv & 16 != 0 && several {
+                            if let Some(Err(error)) = begun.next().await {
+                                return Err(error);
+                            }
+                            if zv & 32 == 0 {
+                                reading = None;
+                            }
+                            narrow = true;
+                        } else {
+                            let found = match read_on(begun).await {
+                                Ok(found) => found,
+                                Err(error) => return Err(error),
+                            };
+                            reading = None;
+                            narrow = found < READ_ON && (found <= LOOKED_AT || !number);
+                        }
                     }
                     if narrow {
                         let rows = stream::iter(rows.iter().cloned().map(Ok).collect::<Vec<_>>());
@@ -914,6 +932,17 @@ impl Conjunction {
             }
         };
         Ok(match (balanced, looping, reading) {
+            (true, Some(begun), None)
+                if std::env::var("ZV")
+                    .ok()
+                    .and_then(|it| it.parse::<u32>().ok())
+                    .unwrap_or(0)
+                    & 2
+                    != 0 =>
+            {
+                Choice::Reading(true, Box::pin(begun.rest.take(READ_ON)))
+            }
+            (true, Some(_), Some(reading)) => Choice::Reading(true, reading),
             // A merge reads nothing of what the loop looks up.
             (true, Some(_), _) | (true, None, None) => Choice::Merge,
             (false, Some(begun), _) if whole => Choice::Looping(begun),
