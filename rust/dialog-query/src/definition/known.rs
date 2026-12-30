@@ -91,7 +91,7 @@ mod tests {
 
     use super::super::text;
     use super::*;
-    use crate::definition::Definition;
+    use crate::definition::{Definition, NamedError};
 
     fn rule(at: usize, value: &str) -> Value {
         let read = format!("(_ dialog/claim-one {{:the :in/v{at} :of ?0 :is ?1}})");
@@ -154,7 +154,7 @@ mod tests {
         assert!(NamedDefinition::read(one.entity(), one.value()).is_ok());
         assert!(matches!(
             NamedDefinition::read(one.entity(), other.value()),
-            Err(crate::definition::NamedError::Forged { .. })
+            Err(NamedError::Forged { .. })
         ));
     }
 }

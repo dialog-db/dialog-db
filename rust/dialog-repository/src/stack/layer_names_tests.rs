@@ -1611,6 +1611,7 @@ fn attribute_read(the: &str, is: &str, layer: impl Into<serde_json::Value>) -> s
 
 /// A rule of either kind, as the tests store it.
 #[derive(Clone)]
+#[allow(clippy::large_enum_variant)]
 enum Decoded {
     Deductive(DeductiveRule),
     Inductive(InductiveRule),

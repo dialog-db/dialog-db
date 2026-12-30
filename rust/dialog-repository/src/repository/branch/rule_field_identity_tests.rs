@@ -850,6 +850,7 @@ async fn named<S: PeerSpace>(
 }
 
 /// [`alike`] deducing or asserting.
+#[allow(clippy::large_enum_variant)]
 enum Alike {
     Deductive(DeductiveRule),
     Inductive(InductiveRule),

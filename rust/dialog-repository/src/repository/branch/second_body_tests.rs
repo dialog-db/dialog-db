@@ -102,7 +102,7 @@ enum Place {
 fn another(other: Other, n: u8) -> Result<Value> {
     Ok(match other {
         // Both are read before a definition.
-        Other::Garbage if n % 2 == 0 => Value::Bytes([&[n][..], b"no rule"].concat()),
+        Other::Garbage if n.is_multiple_of(2) => Value::Bytes([&[n][..], b"no rule"].concat()),
         Other::Garbage => Composite::tuple(["no rule".to_string().into()])?.into(),
         Other::Rule => {
             let domain = char::from(b'a' + n % 26);
@@ -118,12 +118,9 @@ fn another(other: Other, n: u8) -> Result<Value> {
                 _ => inducing(&to, &from)?.stored(),
             }
         }
-        Other::Newer if n % 2 == 0 => {
-            Value::Bytes(serde_ipld_dagcbor::to_vec(&BTreeMap::from([(
-                "format",
-                FORMAT + 1,
-            )]))?)
-        }
+        Other::Newer if n.is_multiple_of(2) => Value::Bytes(serde_ipld_dagcbor::to_vec(
+            &BTreeMap::from([("format", FORMAT + 1)]),
+        )?),
         // A later version says more parts than this one has, so it is read
         // after a definition of this one.
         Other::Newer => {

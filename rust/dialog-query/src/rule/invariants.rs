@@ -11,6 +11,7 @@ use crate::attribute::{AttributeDescriptor, Cardinality, Type};
 use crate::concept::descriptor::{ConceptDescriptor, ConceptFieldDescriptor};
 use crate::concept::query::PlanCache;
 use crate::concept::query::adornment::Adornment;
+use crate::corpus::Value as Stored;
 use crate::error::TypeError;
 use crate::negation::Negation;
 use crate::premise::Premise;
@@ -166,7 +167,7 @@ fn a_plan_is_cached_by_the_working_spelling_it_was_planned_for() {
 fn assert_stored_deductive(name: &str, rule: &DeductiveRule) {
     let read = match rule.stored() {
         // Of a rule that no definition says, laid over a query alone.
-        crate::corpus::Value::Bytes(body) => DeductiveRule::read_unstored(&body),
+        Stored::Bytes(body) => DeductiveRule::read_unstored(&body),
         stored => DeductiveRule::restore(&stored).ok(),
     };
     assert!(

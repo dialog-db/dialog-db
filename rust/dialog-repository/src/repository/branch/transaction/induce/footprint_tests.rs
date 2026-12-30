@@ -75,6 +75,7 @@ fn read(the: &str) -> Json {
 /// One of the rules a program installs and withdraws. Several are filed under
 /// one key, and the last two go round a cycle, one of them by denying what the
 /// other concludes, so a rule is set aside where both are.
+#[allow(clippy::large_enum_variant)]
 enum Rule {
     Deduces(DeductiveRule),
     Induces(InductiveRule),
