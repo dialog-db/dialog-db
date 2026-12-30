@@ -1,0 +1,84 @@
+
+running 1 test
+RUN ----
+RUN (concept :l/at :the xyz.l.at :as {position entity}) (concept :l/seen :the xyz.l/seen :as entity) (concept :r/key :the xyz.r/key :as any) (concept :e/add :the xyz.e/add :as {:item entity}) (concept :e/place :the xyz.e/place :as {:item entity :key text}) (concept :e/tidy :the xyz.e/tidy :as entity) (concept :p/key :the xyz.p/key :as any) (concept :c/note :the xyz.c/note :as text) (concept :rule/asid
+RUN    -> [] 
+RUN (rule (_ :e/place! {:item ?t :key ?k}) (assert (l:1 :l/seen* ?t)))
+RUN    -> [] 
+TOOK 709 ms for (:e/place! {:item t:0 :key "N0"}) (:e/place! {:item t:1 :key "N1"}) (:e/place! {
+RUN (:e/place! {:item t:0 :key "N0"}) (:e/place! {:item t:1 :key "N1"}) (:e/place! {:item t:2 :key "N2"}) (:e/place! {:item t:3 :key "N3"}) (:e/place! {:item t:4 :key "N4"}) (:e/place! {:item t:5 :key "N5"}) (:e/place! {:item t:6 :key "N6"}) (:e/place! {:item t:7 :key "N7"}) (:e/place! {:item t:8 :key "N8"}) (:e/place! {:item t:9 :key "N9"}) (:e/place! {:item t:10 :key "N10"}) (:e/place! {:item t:11 :
+RUN    -> [] 
+RUN ----
+RUN (concept :l/at :the xyz.l.at :as {position entity}) (concept :l/seen :the xyz.l/seen :as entity) (concept :r/key :the xyz.r/key :as any) (concept :e/add :the xyz.e/add :as {:item entity}) (concept :e/place :the xyz.e/place :as {:item entity :key text}) (concept :e/tidy :the xyz.e/tidy :as entity) (concept :p/key :the xyz.p/key :as any) (concept :c/note :the xyz.c/note :as text) (concept :rule/asid
+RUN    -> [] 
+RUN (rule (_ :e/place! {:item ?t :key ?k}) (assert (l:1 :l/seen* ?t :in session:)))
+RUN    -> [] 
+TOOK 685 ms for (:e/place! {:item t:0 :key "N0"}) (:e/place! {:item t:1 :key "N1"}) (:e/place! {
+RUN (:e/place! {:item t:0 :key "N0"}) (:e/place! {:item t:1 :key "N1"}) (:e/place! {:item t:2 :key "N2"}) (:e/place! {:item t:3 :key "N3"}) (:e/place! {:item t:4 :key "N4"}) (:e/place! {:item t:5 :key "N5"}) (:e/place! {:item t:6 :key "N6"}) (:e/place! {:item t:7 :key "N7"}) (:e/place! {:item t:8 :key "N8"}) (:e/place! {:item t:9 :key "N9"}) (:e/place! {:item t:10 :key "N10"}) (:e/place! {:item t:11 :
+RUN    -> [] 
+RUN ----
+RUN (concept :l/at :the xyz.l.at :as {position entity}) (concept :l/seen :the xyz.l/seen :as entity) (concept :r/key :the xyz.r/key :as any) (concept :e/add :the xyz.e/add :as {:item entity}) (concept :e/place :the xyz.e/place :as {:item entity :key text}) (concept :e/tidy :the xyz.e/tidy :as entity) (concept :p/key :the xyz.p/key :as any) (concept :c/note :the xyz.c/note :as text) (concept :rule/asid
+RUN    -> [] 
+RUN (rule (_ :e/place! {:item ?t :key ?k}) (assert (?t :e/next! {:item ?t :key ?k})))
+RUN    -> [] 
+RUN (rule (_ :e/next! {:item ?t :key ?k}) (assert (l:1 :l/seen* ?t)))
+RUN    -> [] 
+TOOK 715 ms for (:e/place! {:item t:0 :key "N0"}) (:e/place! {:item t:1 :key "N1"}) (:e/place! {
+RUN (:e/place! {:item t:0 :key "N0"}) (:e/place! {:item t:1 :key "N1"}) (:e/place! {:item t:2 :key "N2"}) (:e/place! {:item t:3 :key "N3"}) (:e/place! {:item t:4 :key "N4"}) (:e/place! {:item t:5 :key "N5"}) (:e/place! {:item t:6 :key "N6"}) (:e/place! {:item t:7 :key "N7"}) (:e/place! {:item t:8 :key "N8"}) (:e/place! {:item t:9 :key "N9"}) (:e/place! {:item t:10 :key "N10"}) (:e/place! {:item t:11 :
+RUN    -> [] 
+RUN ----
+RUN (concept :l/at :the xyz.l.at :as {position entity}) (concept :l/seen :the xyz.l/seen :as entity) (concept :r/key :the xyz.r/key :as any) (concept :e/add :the xyz.e/add :as {:item entity}) (concept :e/place :the xyz.e/place :as {:item entity :key text}) (concept :e/tidy :the xyz.e/tidy :as entity) (concept :p/key :the xyz.p/key :as any) (concept :c/note :the xyz.c/note :as text) (concept :rule/asid
+RUN    -> [] 
+RUN (rule (_ :e/place! {:item ?t :key ?k}) (assert (l:1 :l/seen* ?t)))
+RUN    -> [] 
+TOOK 3134 ms for (:e/place! {:item t:0 :key "N0"}) (:e/place! {:item t:1 :key "N1"}) (:e/place! {
+RUN (:e/place! {:item t:0 :key "N0"}) (:e/place! {:item t:1 :key "N1"}) (:e/place! {:item t:2 :key "N2"}) (:e/place! {:item t:3 :key "N3"}) (:e/place! {:item t:4 :key "N4"}) (:e/place! {:item t:5 :key "N5"}) (:e/place! {:item t:6 :key "N6"}) (:e/place! {:item t:7 :key "N7"}) (:e/place! {:item t:8 :key "N8"}) (:e/place! {:item t:9 :key "N9"}) (:e/place! {:item t:10 :key "N10"}) (:e/place! {:item t:11 :
+RUN    -> [] 
+RUN ----
+RUN (concept :l/at :the xyz.l.at :as {position entity}) (concept :l/seen :the xyz.l/seen :as entity) (concept :r/key :the xyz.r/key :as any) (concept :e/add :the xyz.e/add :as {:item entity}) (concept :e/place :the xyz.e/place :as {:item entity :key text}) (concept :e/tidy :the xyz.e/tidy :as entity) (concept :p/key :the xyz.p/key :as any) (concept :c/note :the xyz.c/note :as text) (concept :rule/asid
+RUN    -> [] 
+RUN (rule (_ :e/place! {:item ?t :key ?k}) (assert (l:1 :l/seen* ?t :in session:)))
+RUN    -> [] 
+TOOK 2930 ms for (:e/place! {:item t:0 :key "N0"}) (:e/place! {:item t:1 :key "N1"}) (:e/place! {
+RUN (:e/place! {:item t:0 :key "N0"}) (:e/place! {:item t:1 :key "N1"}) (:e/place! {:item t:2 :key "N2"}) (:e/place! {:item t:3 :key "N3"}) (:e/place! {:item t:4 :key "N4"}) (:e/place! {:item t:5 :key "N5"}) (:e/place! {:item t:6 :key "N6"}) (:e/place! {:item t:7 :key "N7"}) (:e/place! {:item t:8 :key "N8"}) (:e/place! {:item t:9 :key "N9"}) (:e/place! {:item t:10 :key "N10"}) (:e/place! {:item t:11 :
+RUN    -> [] 
+RUN ----
+RUN (concept :l/at :the xyz.l.at :as {position entity}) (concept :l/seen :the xyz.l/seen :as entity) (concept :r/key :the xyz.r/key :as any) (concept :e/add :the xyz.e/add :as {:item entity}) (concept :e/place :the xyz.e/place :as {:item entity :key text}) (concept :e/tidy :the xyz.e/tidy :as entity) (concept :p/key :the xyz.p/key :as any) (concept :c/note :the xyz.c/note :as text) (concept :rule/asid
+RUN    -> [] 
+RUN (rule (_ :e/place! {:item ?t :key ?k}) (assert (?t :e/next! {:item ?t :key ?k})))
+RUN    -> [] 
+RUN (rule (_ :e/next! {:item ?t :key ?k}) (assert (l:1 :l/seen* ?t)))
+RUN    -> [] 
+TOOK 3308 ms for (:e/place! {:item t:0 :key "N0"}) (:e/place! {:item t:1 :key "N1"}) (:e/place! {
+RUN (:e/place! {:item t:0 :key "N0"}) (:e/place! {:item t:1 :key "N1"}) (:e/place! {:item t:2 :key "N2"}) (:e/place! {:item t:3 :key "N3"}) (:e/place! {:item t:4 :key "N4"}) (:e/place! {:item t:5 :key "N5"}) (:e/place! {:item t:6 :key "N6"}) (:e/place! {:item t:7 :key "N7"}) (:e/place! {:item t:8 :key "N8"}) (:e/place! {:item t:9 :key "N9"}) (:e/place! {:item t:10 :key "N10"}) (:e/place! {:item t:11 :
+RUN    -> [] 
+RUN ----
+RUN (concept :l/at :the xyz.l.at :as {position entity}) (concept :l/seen :the xyz.l/seen :as entity) (concept :r/key :the xyz.r/key :as any) (concept :e/add :the xyz.e/add :as {:item entity}) (concept :e/place :the xyz.e/place :as {:item entity :key text}) (concept :e/tidy :the xyz.e/tidy :as entity) (concept :p/key :the xyz.p/key :as any) (concept :c/note :the xyz.c/note :as text) (concept :rule/asid
+RUN    -> [] 
+RUN (rule (_ :e/place! {:item ?t :key ?k}) (assert (l:1 :l/seen* ?t)))
+RUN    -> [] 
+TOOK 6938 ms for (:e/place! {:item t:0 :key "N0"}) (:e/place! {:item t:1 :key "N1"}) (:e/place! {
+RUN (:e/place! {:item t:0 :key "N0"}) (:e/place! {:item t:1 :key "N1"}) (:e/place! {:item t:2 :key "N2"}) (:e/place! {:item t:3 :key "N3"}) (:e/place! {:item t:4 :key "N4"}) (:e/place! {:item t:5 :key "N5"}) (:e/place! {:item t:6 :key "N6"}) (:e/place! {:item t:7 :key "N7"}) (:e/place! {:item t:8 :key "N8"}) (:e/place! {:item t:9 :key "N9"}) (:e/place! {:item t:10 :key "N10"}) (:e/place! {:item t:11 :
+RUN    -> [] 
+RUN ----
+RUN (concept :l/at :the xyz.l.at :as {position entity}) (concept :l/seen :the xyz.l/seen :as entity) (concept :r/key :the xyz.r/key :as any) (concept :e/add :the xyz.e/add :as {:item entity}) (concept :e/place :the xyz.e/place :as {:item entity :key text}) (concept :e/tidy :the xyz.e/tidy :as entity) (concept :p/key :the xyz.p/key :as any) (concept :c/note :the xyz.c/note :as text) (concept :rule/asid
+RUN    -> [] 
+RUN (rule (_ :e/place! {:item ?t :key ?k}) (assert (l:1 :l/seen* ?t :in session:)))
+RUN    -> [] 
+TOOK 6513 ms for (:e/place! {:item t:0 :key "N0"}) (:e/place! {:item t:1 :key "N1"}) (:e/place! {
+RUN (:e/place! {:item t:0 :key "N0"}) (:e/place! {:item t:1 :key "N1"}) (:e/place! {:item t:2 :key "N2"}) (:e/place! {:item t:3 :key "N3"}) (:e/place! {:item t:4 :key "N4"}) (:e/place! {:item t:5 :key "N5"}) (:e/place! {:item t:6 :key "N6"}) (:e/place! {:item t:7 :key "N7"}) (:e/place! {:item t:8 :key "N8"}) (:e/place! {:item t:9 :key "N9"}) (:e/place! {:item t:10 :key "N10"}) (:e/place! {:item t:11 :
+RUN    -> [] 
+RUN ----
+RUN (concept :l/at :the xyz.l.at :as {position entity}) (concept :l/seen :the xyz.l/seen :as entity) (concept :r/key :the xyz.r/key :as any) (concept :e/add :the xyz.e/add :as {:item entity}) (concept :e/place :the xyz.e/place :as {:item entity :key text}) (concept :e/tidy :the xyz.e/tidy :as entity) (concept :p/key :the xyz.p/key :as any) (concept :c/note :the xyz.c/note :as text) (concept :rule/asid
+RUN    -> [] 
+RUN (rule (_ :e/place! {:item ?t :key ?k}) (assert (?t :e/next! {:item ?t :key ?k})))
+RUN    -> [] 
+RUN (rule (_ :e/next! {:item ?t :key ?k}) (assert (l:1 :l/seen* ?t)))
+RUN    -> [] 
+TOOK 7578 ms for (:e/place! {:item t:0 :key "N0"}) (:e/place! {:item t:1 :key "N1"}) (:e/place! {
+RUN (:e/place! {:item t:0 :key "N0"}) (:e/place! {:item t:1 :key "N1"}) (:e/place! {:item t:2 :key "N2"}) (:e/place! {:item t:3 :key "N3"}) (:e/place! {:item t:4 :key "N4"}) (:e/place! {:item t:5 :key "N5"}) (:e/place! {:item t:6 :key "N6"}) (:e/place! {:item t:7 :key "N7"}) (:e/place! {:item t:8 :key "N8"}) (:e/place! {:item t:9 :key "N9"}) (:e/place! {:item t:10 :key "N10"}) (:e/place! {:item t:11 :
+RUN    -> [] 
+test zz_run ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 32.75s
+

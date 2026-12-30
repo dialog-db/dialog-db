@@ -1,0 +1,120 @@
+COST none 20 false save | done | 0 0
+COST none 20 false tidy | done | 0 0
+COST none 20 false move | done | 0 0
+COST none 20 false hand | done | 0 0
+COST none 20 false both | done | 0 0
+COST none 20 false bad | done | 0 0
+COST none 20 true save | done | 0 0
+COST none 20 true tidy | done | 0 0
+COST none 20 true move | done | 0 0
+COST none 20 true hand | done | 0 0
+COST none 20 true both | done | 0 0
+COST none 20 true bad | done | 0 0
+COST none 3000 false save | done | 1 3
+COST none 3000 false tidy | done | 1 2
+COST none 3000 false move | done | 1 2
+COST none 3000 false hand | done | 1 2
+COST none 3000 false both | done | 1 3
+COST none 3000 false bad | done | 1 2
+COST none 3000 true save | done | 1 3
+COST none 3000 true tidy | done | 1 2
+COST none 3000 true move | done | 1 2
+COST none 3000 true hand | done | 1 2
+COST none 3000 true both | done | 1 3
+COST none 3000 true bad | done | 1 2
+COST sees 20 false save | done | 0 0
+COST sees 20 false tidy | done | 0 0
+COST sees 20 false move | done | 0 0
+COST sees 20 false hand | done | 0 0
+COST sees 20 false both | done | 0 0
+COST sees 20 false bad | done | 0 0
+COST sees 20 true save | done | 0 0
+COST sees 20 true tidy | done | 0 0
+COST sees 20 true move | done | 0 0
+COST sees 20 true hand | done | 0 0
+COST sees 20 true both | done | 0 0
+COST sees 20 true bad | done | 0 0
+COST sees 3000 false save | done | 1 3
+COST sees 3000 false tidy | done | 2 3
+COST sees 3000 false move | done | 1 2
+COST sees 3000 false hand | done | 1 2
+COST sees 3000 false both | done | 1 3
+COST sees 3000 false bad | done | 1 2
+COST sees 3000 true save | done | 1 3
+COST sees 3000 true tidy | done | 2 3
+COST sees 3000 true move | done | 1 2
+COST sees 3000 true hand | done | 1 2
+COST sees 3000 true both | done | 1 3
+COST sees 3000 true bad | done | 1 2
+COST move 20 false save | done | 0 0
+COST move 20 false tidy | done | 0 0
+COST move 20 false move | done | 0 0
+COST move 20 false hand | done | 0 0
+COST move 20 false both | done | 0 0
+COST move 20 false bad | done | 0 0
+COST move 20 true save | done | 0 0
+COST move 20 true tidy | done | 0 0
+COST move 20 true move | done | 0 0
+COST move 20 true hand | done | 0 0
+COST move 20 true both | done | 0 0
+COST move 20 true bad | done | 0 0
+COST move 3000 false save | done | 1 3
+COST move 3000 false tidy | done | 2 3
+COST move 3000 false move | done | 4 14
+COST move 3000 false hand | done | 1 2
+COST move 3000 false both | done | 4 15
+COST move 3000 false bad | done | 4 14
+COST move 3000 true save | done | 1 3
+COST move 3000 true tidy | done | 2 3
+COST move 3000 true move | done | 4 14
+COST move 3000 true hand | done | 1 2
+COST move 3000 true both | done | 4 15
+COST move 3000 true bad | done | 4 14
+COST hands on 20 false save | done | 0 0
+COST hands on 20 false tidy | done | 0 0
+COST hands on 20 false move | done | 0 0
+COST hands on 20 false hand | done | 0 0
+COST hands on 20 false both | done | 0 0
+COST hands on 20 false bad | done | 0 0
+COST hands on 20 true save | done | 0 0
+COST hands on 20 true tidy | done | 0 0
+COST hands on 20 true move | done | 0 0
+COST hands on 20 true hand | done | 0 0
+COST hands on 20 true both | done | 0 0
+COST hands on 20 true bad | done | 0 0
+COST hands on 3000 false save | done | 1 3
+COST hands on 3000 false tidy | done | 2 3
+COST hands on 3000 false move | done | 4 14
+COST hands on 3000 false hand | done | 4 14
+COST hands on 3000 false both | done | 4 15
+COST hands on 3000 false bad | done | 4 14
+COST hands on 3000 true save | done | 1 3
+COST hands on 3000 true tidy | done | 2 3
+COST hands on 3000 true move | done | 4 14
+COST hands on 3000 true hand | done | 4 14
+COST hands on 3000 true both | done | 4 15
+COST hands on 3000 true bad | done | 4 14
+COST concludes 20 false save | done | 0 0
+COST concludes 20 false tidy | done | 0 0
+COST concludes 20 false move | done | 0 0
+COST concludes 20 false hand | done | 0 0
+COST concludes 20 false both | done | 0 0
+COST concludes 20 false bad | done | 0 0
+COST concludes 20 true save | done | 0 0
+COST concludes 20 true tidy | done | 0 0
+COST concludes 20 true move | done | 0 0
+COST concludes 20 true hand | done | 0 0
+COST concludes 20 true both | done | 0 0
+COST concludes 20 true bad | done | 0 0
+COST concludes 3000 false save | done | 2 4
+COST concludes 3000 false tidy | done | 2 3
+COST concludes 3000 false move | done | 4 14
+COST concludes 3000 false hand | done | 4 5
+COST concludes 3000 false both | done | 4 15
+COST concludes 3000 false bad | done | 4 14
+COST concludes 3000 true save | done | 2 4
+COST concludes 3000 true tidy | done | 2 3
+COST concludes 3000 true move | done | 4 14
+COST concludes 3000 true hand | done | 4 5
+COST concludes 3000 true both | done | 4 15
+COST concludes 3000 true bad | done | 4 14

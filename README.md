@@ -177,3 +177,5 @@ At c1df25a3d, against integration e30125362. `2178/zz_opt.rs` goes to `rust/dial
 At bfb746037, against its parent 81425b5d0. `2567/zz_run.rs` as for #2554, with `json RULE` (a rule's descriptor, stored as it is written) and `upgrade`. `own-entry.txt` holds rules that read the entry they conclude, in the shape 0.5 stored a key; `own-entry-both.txt` is what both commits answer.
 
 For #2570, which replaces it, at 536dbcf7b against integration 7ef84d105: `both-at-536dbcf7b.txt` is what both answer. `2567/zz_library.rs`: names of stored bodies and which are set aside (`BODIES=FILE GROUP=1 NAMES=1`; `GROUP=0` judges all together), over `stored-by-releases.hex` (from the fixtures), `results/2465-library.hex` and the notation tests' bodies. `CHAIN="200 400 800"` times a rule of that many equalities and reads; `long-rule.txt` is one through a query. `one-walk.patch` is the cure tried for it.
+
+`2554/third/`: the third look at #2554, at 293350594 against integration 966dd9d67. What both commits answer and how many round trips they take, and `long.sh` and `stack.sh`, which build `long_rule_tests` without optimisation and find the smallest stack each needs.

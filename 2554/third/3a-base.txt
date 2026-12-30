@@ -1,0 +1,214 @@
+
+running 1 test
+RUN ----
+RUN (concept :l/at :the xyz.l.at :as {position entity}) (concept :l/seen :the xyz.l/seen :as entity) (concept :r/key :the xyz.r/key :as any) (concept :e/add :the xyz.e/add :as {:item entity}) (concept :e/place :the xyz.e/place :as {:item entity :key text}) (concept :e/tidy :the xyz.e/tidy :as entity) (concept :p/key :the xyz.p/key :as any) (concept :c/note :the xyz.c/note :as text) (concept :rule/asid
+RUN    -> [] 
+RUN (rule (_ :e/tidy! _) (?t :r/key ?k) (assert (l:1 :l/at* {?k ?t})))
+RUN    -> [] 
+RUN (rule (_ :e/tidy! ?x) (assert (l:1 :l/seen* ?x)))
+RUN    -> [] 
+RUN (assert (t:1 :r/key "N1"))
+RUN    -> [] 
+RUN (concept :l/at :the xyz.l.at :as {position entity}) (concept :l/seen :the xyz.l/seen :as entity) (concept :r/key :the xyz.r/key :as any) (concept :e/add :the xyz.e/add :as {:item entity}) (concept :e/place :the xyz.e/place :as {:item entity :key text}) (concept :e/tidy :the xyz.e/tidy :as entity) (concept :p/key :the xyz.p/key :as any) (concept :c/note :the xyz.c/note :as text) (concept :rule/asid
+RUN    -> [] 
+RUN (assert (t:2 :r/key "zz"))
+RUN    -> [] 
+RUN (:e/tidy! x:1)
+RUN    -> [] 
+RUN (select (?l :l/at* {?k ?t}))
+RUN    -> ["(l:1 :l/at* {\"N1\" t:1})"] 
+RUN (select (?l :l/seen* ?t))
+RUN    -> ["(l:1 :l/seen* x:1)"] 
+RUN (select (?r :rule/aside* ?w :in :session))
+RUN    -> ["(rule:HYgbcrJM1936A6wFThTtgDpHtFbWx7RY5vShV2AtVYQH :rule/aside* \"rule rule:HYgbcrJM1936A6wFThTtgDpHtFbWx7RY5vShV2AtVYQH set aside a match: the rule rule:HYgbcrJM1936A6wFThTtgDpHtFbWx7RY5vShV2AtVYQH files an entry under a key its collection cannot hold: key \\\"zz\\\" is not a valid Sequence key for collection xyz.l.at\")"] 
+RUN (assert (n:1 :c/note "a save"))
+RUN    -> [] 
+RUN (select (n:1 :c/note ?t))
+RUN    -> ["(n:1 :c/note \"a save\")"] 
+RUN ----
+RUN (concept :l/at :the xyz.l.at :as {position entity}) (concept :l/seen :the xyz.l/seen :as entity) (concept :r/key :the xyz.r/key :as any) (concept :e/add :the xyz.e/add :as {:item entity}) (concept :e/place :the xyz.e/place :as {:item entity :key text}) (concept :e/tidy :the xyz.e/tidy :as entity) (concept :p/key :the xyz.p/key :as any) (concept :c/note :the xyz.c/note :as text) (concept :rule/asid
+RUN    -> [] 
+RUN (rule (_ :e/add! {:item ?t}) (?t :r/key ?k) (assert (l:1 :l/at* {?k ?t})))
+RUN    -> [] 
+RUN (assert (t:1 :r/key "N1"))
+RUN    -> [] 
+RUN (assert (t:2 :r/key "zz"))
+RUN    -> [] 
+RUN (:e/add! {:item t:1})
+RUN    -> [] 
+RUN (select (?l :l/at* {?k ?t}))
+RUN    -> ["(l:1 :l/at* {\"N1\" t:1})"] 
+RUN (select (?l :l/seen* ?t))
+RUN    -> [] 
+RUN (select (?r :rule/aside* ?w :in :session))
+RUN    -> [] 
+RUN (:e/add! {:item t:2})
+RUN    -> [] 
+RUN (select (?l :l/at* {?k ?t}))
+RUN    -> ["(l:1 :l/at* {\"N1\" t:1})"] 
+RUN (select (?l :l/seen* ?t))
+RUN    -> [] 
+RUN (select (?r :rule/aside* ?w :in :session))
+RUN    -> ["(rule:33uDoDKnRLtPP8QtfKBekVuNzaxdmxn3CtpYc25gV6kd :rule/aside* \"rule rule:33uDoDKnRLtPP8QtfKBekVuNzaxdmxn3CtpYc25gV6kd set aside a match: the rule rule:33uDoDKnRLtPP8QtfKBekVuNzaxdmxn3CtpYc25gV6kd files an entry under a key its collection cannot hold: key \\\"zz\\\" is not a valid Sequence key for collection xyz.l.at\")"] 
+RUN ----
+RUN (concept :l/at :the xyz.l.at :as {position entity}) (concept :l/seen :the xyz.l/seen :as entity) (concept :r/key :the xyz.r/key :as any) (concept :e/add :the xyz.e/add :as {:item entity}) (concept :e/place :the xyz.e/place :as {:item entity :key text}) (concept :e/tidy :the xyz.e/tidy :as entity) (concept :p/key :the xyz.p/key :as any) (concept :c/note :the xyz.c/note :as text) (concept :rule/asid
+RUN    -> [] 
+RUN (rule (deduce (?t :p/key* ?k)) (?t :r/key ?k))
+RUN    -> [] 
+RUN (rule (deduce (?t :p/key* ?k)) (_ :e/place! {:item ?t :key ?k}))
+RUN    -> [] 
+RUN (rule (?t :p/key* ?k) (assert (l:1 :l/at* {?k ?t})))
+RUN    -> [] 
+RUN (assert (t:1 :r/key "N1"))
+RUN    -> [] 
+RUN (concept :l/at :the xyz.l.at :as {position entity}) (concept :l/seen :the xyz.l/seen :as entity) (concept :r/key :the xyz.r/key :as any) (concept :e/add :the xyz.e/add :as {:item entity}) (concept :e/place :the xyz.e/place :as {:item entity :key text}) (concept :e/tidy :the xyz.e/tidy :as entity) (concept :p/key :the xyz.p/key :as any) (concept :c/note :the xyz.c/note :as text) (concept :rule/asid
+RUN    -> [] 
+RUN (assert (t:2 :r/key "zz"))
+RUN    -> [] 
+RUN (select (?r :rule/aside* ?w :in :session))
+RUN    -> ["(rule:8qaDq2N1oLjC6jrc9SB969MX2pJYTGXoEgyDCPbRZzHH :rule/aside* \"rule rule:8qaDq2N1oLjC6jrc9SB969MX2pJYTGXoEgyDCPbRZzHH set aside a match: the rule rule:8qaDq2N1oLjC6jrc9SB969MX2pJYTGXoEgyDCPbRZzHH files an entry under a key its collection cannot hold: key \\\"zz\\\" is not a valid Sequence key for collection xyz.l.at\")"] 
+RUN (:e/place! {:item t:9 :key "N9"})
+RUN    -> [] 
+RUN (select (?l :l/at* {?k ?t}))
+RUN    -> ["(l:1 :l/at* {\"N9\" t:9})"] 
+RUN (select (?l :l/seen* ?t))
+RUN    -> [] 
+RUN (select (?r :rule/aside* ?w :in :session))
+RUN    -> ["(rule:8qaDq2N1oLjC6jrc9SB969MX2pJYTGXoEgyDCPbRZzHH :rule/aside* \"rule rule:8qaDq2N1oLjC6jrc9SB969MX2pJYTGXoEgyDCPbRZzHH set aside a match: the rule rule:8qaDq2N1oLjC6jrc9SB969MX2pJYTGXoEgyDCPbRZzHH files an entry under a key its collection cannot hold: key \\\"zz\\\" is not a valid Sequence key for collection xyz.l.at\")"] 
+RUN ----
+RUN (concept :l/at :the xyz.l.at :as {position entity}) (concept :l/seen :the xyz.l/seen :as entity) (concept :r/key :the xyz.r/key :as any) (concept :e/add :the xyz.e/add :as {:item entity}) (concept :e/place :the xyz.e/place :as {:item entity :key text}) (concept :e/tidy :the xyz.e/tidy :as entity) (concept :p/key :the xyz.p/key :as any) (concept :c/note :the xyz.c/note :as text) (concept :rule/asid
+RUN    -> [] 
+RUN (rule (_ :e/place! {:item ?t :key ?k}) (retract (l:1 :l/at* {?k ?t})))
+RUN    -> [] 
+RUN (rule (_ :e/place! {:item ?t :key ?k}) (assert (l:1 :l/seen* ?t)))
+RUN    -> [] 
+RUN (:e/place! {:item t:9 :key "zz"})
+RUN    -> [] 
+RUN (select (?l :l/at* {?k ?t}))
+RUN    -> [] 
+RUN (select (?l :l/seen* ?t))
+RUN    -> ["(l:1 :l/seen* t:9)"] 
+RUN (select (?r :rule/aside* ?w :in :session))
+RUN    -> ["(rule:7cQusVKmcdmh75bUmeHfQVy7rpDxbkx3Pk43KJiJK4cU :rule/aside* \"rule rule:7cQusVKmcdmh75bUmeHfQVy7rpDxbkx3Pk43KJiJK4cU set aside a match: the rule rule:7cQusVKmcdmh75bUmeHfQVy7rpDxbkx3Pk43KJiJK4cU files an entry under a key its collection cannot hold: key \\\"zz\\\" is not a valid Sequence key for collection xyz.l.at\")"] 
+RUN ----
+RUN (concept :l/at :the xyz.l.at :as {position entity}) (concept :l/seen :the xyz.l/seen :as entity) (concept :r/key :the xyz.r/key :as any) (concept :e/add :the xyz.e/add :as {:item entity}) (concept :e/place :the xyz.e/place :as {:item entity :key text}) (concept :e/tidy :the xyz.e/tidy :as entity) (concept :p/key :the xyz.p/key :as any) (concept :c/note :the xyz.c/note :as text) (concept :rule/asid
+RUN    -> [] 
+RUN (rule (_ :e/tidy! ?x) (assert (l:1 :l/seen* ?x :in session:)))
+RUN    -> [] 
+RUN (rule (_ :e/tidy! ?x) (assert (l:2 :l/seen* ?x)))
+RUN    -> [] 
+RUN (:e/tidy! x:1)
+RUN    -> [] 
+RUN (select (?l :l/seen* ?t))
+RUN    -> ["(l:2 :l/seen* x:1)"] 
+RUN ----
+RUN (concept :l/at :the xyz.l.at :as {position entity}) (concept :l/seen :the xyz.l/seen :as entity) (concept :r/key :the xyz.r/key :as any) (concept :e/add :the xyz.e/add :as {:item entity}) (concept :e/place :the xyz.e/place :as {:item entity :key text}) (concept :e/tidy :the xyz.e/tidy :as entity) (concept :p/key :the xyz.p/key :as any) (concept :c/note :the xyz.c/note :as text) (concept :rule/asid
+RUN    -> [] 
+RUN (rule (_ :e/place! {:item ?t :key ?k}) (assert (l:1 :l/at* {?k ?t})))
+RUN    -> [] 
+RUN (assert (n:1 :c/note "kept?")) (:e/place! {:item t:9 :key "zz"})
+RUN    -> [] 
+RUN (select (n:1 :c/note ?t))
+RUN    -> ["(n:1 :c/note \"kept?\")"] 
+RUN (uninstall ) (:e/place! {:item t:9 :key "zz"})
+RUN    !! line 1, column 1: (uninstall) names no definition: one is uninstalled by its entity, `(uninstall rule:…)`
+RUN (select (?l :l/at* {?k ?t}))
+RUN    -> [] 
+RUN (select (?l :l/seen* ?t))
+RUN    -> [] 
+RUN (select (?r :rule/aside* ?w :in :session))
+RUN    -> ["(rule:EkWnpAZueMpbRYTGQyohJxLJjK9rNk6UKdPcncNesytk :rule/aside* \"rule rule:EkWnpAZueMpbRYTGQyohJxLJjK9rNk6UKdPcncNesytk set aside a match: the rule rule:EkWnpAZueMpbRYTGQyohJxLJjK9rNk6UKdPcncNesytk files an entry under a key its collection cannot hold: key \\\"zz\\\" is not a valid Sequence key for collection xyz.l.at\")"] 
+RUN ----
+RUN (concept :l/at :the xyz.l.at :as {position entity}) (concept :l/seen :the xyz.l/seen :as entity) (concept :r/key :the xyz.r/key :as any) (concept :e/add :the xyz.e/add :as {:item entity}) (concept :e/place :the xyz.e/place :as {:item entity :key text}) (concept :e/tidy :the xyz.e/tidy :as entity) (concept :p/key :the xyz.p/key :as any) (concept :c/note :the xyz.c/note :as text) (concept :rule/asid
+RUN    -> [] 
+RUN (concept :l/at :the xyz.l.at :as {position entity}) (concept :l/seen :the xyz.l/seen :as entity) (concept :r/key :the xyz.r/key :as any) (concept :e/add :the xyz.e/add :as {:item entity}) (concept :e/place :the xyz.e/place :as {:item entity :key text}) (concept :e/tidy :the xyz.e/tidy :as entity) (concept :p/key :the xyz.p/key :as any) (concept :c/note :the xyz.c/note :as text) (concept :rule/asid
+RUN    -> [] 
+RUN (rule (_ :e/tidy! ?x) (assert (l:1 :l/seen* ?x :in memory:drafts)))
+RUN    -> [] 
+RUN (rule (_ :e/tidy! ?x) (assert (l:2 :l/seen* ?x)))
+RUN    -> [] 
+RUN (:e/tidy! x:1)
+RUN    -> [] 
+RUN (select (?l :l/at* {?k ?t}))
+RUN    -> [] 
+RUN (select (?l :l/seen* ?t))
+RUN    -> ["(l:2 :l/seen* x:1)"] 
+RUN (select (?r :rule/aside* ?w :in :session))
+RUN    -> ["(rule:9krjkqiRSSLdhYHxfa6Bghm642nSjPWi4tUX3gL1ipEj :rule/aside* \"rule rule:9krjkqiRSSLdhYHxfa6Bghm642nSjPWi4tUX3gL1ipEj derived xyz.l/seen of l:1 into memory:drafts, which a branch with no stack does not hold, and that match was set aside\")"] 
+RUN (uninstall )
+RUN    !! line 1, column 1: (uninstall) names no definition: one is uninstalled by its entity, `(uninstall rule:…)`
+RUN (:e/tidy! x:2)
+RUN    -> [] 
+RUN (select (?l :l/at* {?k ?t}))
+RUN    -> [] 
+RUN (select (?l :l/seen* ?t))
+RUN    -> ["(l:2 :l/seen* x:1)", "(l:2 :l/seen* x:2)"] 
+RUN (select (?r :rule/aside* ?w :in :session))
+RUN    -> ["(rule:9krjkqiRSSLdhYHxfa6Bghm642nSjPWi4tUX3gL1ipEj :rule/aside* \"rule rule:9krjkqiRSSLdhYHxfa6Bghm642nSjPWi4tUX3gL1ipEj derived xyz.l/seen of l:1 into memory:drafts, which a branch with no stack does not hold, and that match was set aside\")"] 
+RUN ----
+RUN (concept :l/at :the xyz.l.at :as {position entity}) (concept :l/seen :the xyz.l/seen :as entity) (concept :r/key :the xyz.r/key :as any) (concept :e/add :the xyz.e/add :as {:item entity}) (concept :e/place :the xyz.e/place :as {:item entity :key text}) (concept :e/tidy :the xyz.e/tidy :as entity) (concept :p/key :the xyz.p/key :as any) (concept :c/note :the xyz.c/note :as text) (concept :rule/asid
+RUN    -> [] 
+RUN (rule (_ :e/tidy! ?x) (retract (l:1 :l/seen* ?x :in memory:drafts)))
+RUN    -> [] 
+RUN (rule (_ :e/tidy! ?x) (assert (l:2 :l/seen* ?x)))
+RUN    -> [] 
+RUN (:e/tidy! x:1)
+RUN    -> [] 
+RUN (select (?l :l/at* {?k ?t}))
+RUN    -> [] 
+RUN (select (?l :l/seen* ?t))
+RUN    -> ["(l:2 :l/seen* x:1)"] 
+RUN (select (?r :rule/aside* ?w :in :session))
+RUN    -> [] 
+RUN ----
+RUN (concept :l/at :the xyz.l.at :as {position entity}) (concept :l/seen :the xyz.l/seen :as entity) (concept :r/key :the xyz.r/key :as any) (concept :e/add :the xyz.e/add :as {:item entity}) (concept :e/place :the xyz.e/place :as {:item entity :key text}) (concept :e/tidy :the xyz.e/tidy :as entity) (concept :p/key :the xyz.p/key :as any) (concept :c/note :the xyz.c/note :as text) (concept :rule/asid
+RUN    -> [] 
+RUN (assert (l:1 :l/at* {"N5" t:5}))
+RUN    -> [] 
+RUN (rule (_ :e/place! {:item ?t}) (l:1 :l/at* {?k ?t}) (retract (l:1 :l/at* {?k ?t})))
+RUN    -> [] 
+RUN (rule (_ :e/place! {:item ?t :key ?k}) (assert (l:1 :l/at* {?k ?t})))
+RUN    -> [] 
+RUN (:e/place! {:item t:5 :key "zz"})
+RUN    -> [] 
+RUN (select (?l :l/at* {?k ?t}))
+RUN    -> [] 
+RUN (select (?l :l/seen* ?t))
+RUN    -> [] 
+RUN (select (?r :rule/aside* ?w :in :session))
+RUN    -> ["(rule:EkWnpAZueMpbRYTGQyohJxLJjK9rNk6UKdPcncNesytk :rule/aside* \"rule rule:EkWnpAZueMpbRYTGQyohJxLJjK9rNk6UKdPcncNesytk set aside a match: the rule rule:EkWnpAZueMpbRYTGQyohJxLJjK9rNk6UKdPcncNesytk files an entry under a key its collection cannot hold: key \\\"zz\\\" is not a valid Sequence key for collection xyz.l.at\")"] 
+RUN (:e/place! {:item t:5 :key "N7"})
+RUN    -> [] 
+RUN (select (?l :l/at* {?k ?t}))
+RUN    -> ["(l:1 :l/at* {\"N7\" t:5})"] 
+RUN (select (?l :l/seen* ?t))
+RUN    -> [] 
+RUN (select (?r :rule/aside* ?w :in :session))
+RUN    -> ["(rule:EkWnpAZueMpbRYTGQyohJxLJjK9rNk6UKdPcncNesytk :rule/aside* \"rule rule:EkWnpAZueMpbRYTGQyohJxLJjK9rNk6UKdPcncNesytk set aside a match: the rule rule:EkWnpAZueMpbRYTGQyohJxLJjK9rNk6UKdPcncNesytk files an entry under a key its collection cannot hold: key \\\"zz\\\" is not a valid Sequence key for collection xyz.l.at\")"] 
+RUN ----
+RUN (concept :l/at :the xyz.l.at :as {position entity}) (concept :l/seen :the xyz.l/seen :as entity) (concept :r/key :the xyz.r/key :as any) (concept :e/add :the xyz.e/add :as {:item entity}) (concept :e/place :the xyz.e/place :as {:item entity :key text}) (concept :e/tidy :the xyz.e/tidy :as entity) (concept :p/key :the xyz.p/key :as any) (concept :c/note :the xyz.c/note :as text) (concept :rule/asid
+RUN    -> [] 
+RUN (rule (_ :e/add! {:item ?t}) (?t :r/key ?k) (assert (l:1 :l/at* {?k ?t})))
+RUN    -> [] 
+RUN (rule (_ :e/add! {:item ?t}) (assert (l:1 :l/seen* ?t)))
+RUN    -> [] 
+RUN (assert (t:1 :r/key "N1"))
+RUN    -> [] 
+RUN (:e/add! {:item t:1})
+RUN    -> [] 
+RUN (concept :l/at :the xyz.l.at :as {position entity}) (concept :l/seen :the xyz.l/seen :as entity) (concept :r/key :the xyz.r/key :as any) (concept :e/add :the xyz.e/add :as {:item entity}) (concept :e/place :the xyz.e/place :as {:item entity :key text}) (concept :e/tidy :the xyz.e/tidy :as entity) (concept :p/key :the xyz.p/key :as any) (concept :c/note :the xyz.c/note :as text) (concept :rule/asid
+RUN    -> [] 
+RUN (assert (t:3 :r/key "zz"))
+RUN    -> [] 
+RUN (:e/add! {:item t:3})
+RUN    -> [] 
+RUN (select (?l :l/at* {?k ?t}))
+RUN    -> ["(l:1 :l/at* {\"N1\" t:1})"] 
+RUN (select (?l :l/seen* ?t))
+RUN    -> ["(l:1 :l/seen* t:1)", "(l:1 :l/seen* t:3)"] 
+RUN (select (?r :rule/aside* ?w :in :session))
+RUN    -> ["(rule:33uDoDKnRLtPP8QtfKBekVuNzaxdmxn3CtpYc25gV6kd :rule/aside* \"rule rule:33uDoDKnRLtPP8QtfKBekVuNzaxdmxn3CtpYc25gV6kd set aside a match: the rule rule:33uDoDKnRLtPP8QtfKBekVuNzaxdmxn3CtpYc25gV6kd files an entry under a key its collection cannot hold: key \\\"zz\\\" is not a valid Sequence key for collection xyz.l.at\")"] 
+test zz_run ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.40s
+
