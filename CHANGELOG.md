@@ -3058,6 +3058,22 @@ decided it for all of them had to be made twice to have both.
   one stores.
 - An older release refuses text that uses `:x*` of a claim with no star.
 
+### Checking a large document takes about half the work
+
+[#2576](https://github.com/dialog-db/dialog-db/pull/2576)
+
+A form of a document is walked once while the document is read, and compiled
+again only where a view or a list it draws changed after it.
+
+What this changes for you:
+
+- Checking a library of 820 forms takes half the instructions, and in a
+  browser about a third less time the first time. No name, message or refusal
+  differs.
+
+Why: every form was compiled three times as soon as a document held one view,
+and a page that installs its library waits for the check before it draws.
+
 ### The short `deduce` is refused, and `concept` is warned of
 
 [#2045](https://github.com/dialog-db/dialog-db/pull/2045), for
