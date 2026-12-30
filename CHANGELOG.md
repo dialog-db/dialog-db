@@ -2312,6 +2312,43 @@ What this changes for you:
 
 Why: a program that watches a query has to learn that a rule does not count.
 
+### Breaking: a merge tells two values that are spelled the same apart
+
+[#2385](https://github.com/dialog-db/dialog-db/pull/2385), for [#1834](https://github.com/dialog-db/dialog-db/issues/1834).
+
+A cell holds the text `"id:a"` and the entity `id:a`. One replica retracts the
+text, another merges that. The merge could take the entity out as well, though
+nobody retracted it. The same went for a text and bytes, and for the numbers
+`-1` and `2^128 - 1`.
+
+What this changes for you:
+
+- A retraction takes out the value it names on every replica, and no other. The
+  replicas end with one tree.
+- Two retractions in one commit, of the text and of the entity, are both kept.
+- A merge no longer loses the retraction of a whole number written as a float, such
+  as `4.0`. One recorded by an earlier build still can be lost.
+- `coverage_key` and `Record::coverage_entry` take the `Manifest` of the tree, as
+  `history_key` and `Record::into_entry` do.
+
+Why: a merge read what the other side took out from a record whose key held the
+hash of the value's bytes, and not its type.
+
+#### Compatibility and migration
+
+- The hash in the key of a coverage record has the type of the value mixed into its
+  first byte. The key is as long as before, but a tree of the same commits has
+  another root than an earlier build gives it. Nothing stored is rewritten, and
+  there is nothing to run.
+- A record of 0.5, or of an earlier build of 0.6, is still read. It holds the hash
+  alone, which this release tells from its own, so it takes out by the hash alone,
+  as before.
+- The list of a space's branches keeps the hash alone, as 0.5.1 writes and reads
+  it, for as long as 0.5.1 can open that space.
+- An earlier build of 0.6 does not know the new hash, and may keep a value that a
+  record of this one takes out. Do not mix the two.
+- 0.5 refuses the heads of this release already, so it never merges such a record.
+
 ### Breaking: a view, and a rule with a count, a set or a list in its value, are stored and synced
 
 [#2138](https://github.com/dialog-db/dialog-db/pull/2138), for [#2041](https://github.com/dialog-db/dialog-db/issues/2041).
