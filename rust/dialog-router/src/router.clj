@@ -55,7 +55,8 @@
   (unless (variable ?is))
   (unless (application ?is)))
 
-; A part of a path, what may be left out with it.
+; A part of a path, what may be left out with it. Concluded while a document is
+; compiled, and stored nowhere.
 (concept :route/part :the router.dialog/part :as any)
 (rule (deduce (?f :route/part* ?part))
   (?f :syntax-form `(route/find _ _ (_ :route/path [... ?parts]) ... _))
@@ -86,6 +87,12 @@
 (rule (deduce (?f :syntax-error* {:at ?part :reason "a path takes a text or an entity, (text ?name) or (entity ?note)"}))
   (?f :route/part* ?part)
   (?part = `(symbol ?is)))
+(rule (deduce (?f :syntax-error* {:at ?part :reason "a path takes a text or an entity, (text ?name) or (entity ?note)"}))
+  (?f :route/part* ?part)
+  (?part = `(some ?is)))
+(rule (deduce (?f :syntax-error* {:at ?part :reason "a path takes a text or an entity, (text ?name) or (entity ?note)"}))
+  (?f :route/part* ?part)
+  (?part = `(any ?is)))
 
 (rule (deduce (?f :syntax-error* {:at ?part :reason "what a path takes is a variable, as in (entity ?note) or ... ?rest"}))
   (?f :syntax-form `(route/find _ _ (_ :route/path [... ?parts]) ... _))
@@ -98,7 +105,7 @@
   (?part = `(entity ?is))
   (application ?is))
 
-(rule (deduce (?f :syntax-error* "an empty text in a path stands for nothing"))
+(rule (deduce (?f :syntax-error* {:at ?f :reason "an empty text in a path stands for nothing"}))
   (?f :syntax-form `(route/find _ _ (_ :route/path [... ?parts]) ... _))
   (?parts collection-member ?part)
   (?part = ""))
