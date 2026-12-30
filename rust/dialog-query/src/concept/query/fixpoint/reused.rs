@@ -228,26 +228,26 @@ impl Reused {
         let mut next = Vec::new();
         for partial in partials {
             if matches!(self.way, Way::Planned) {
-                self.choose(split, plan, &partial, room, env, descent)
-                    .await?;
+                Box::pin(self.choose(split, plan, &partial, room, env, descent)).await?;
             }
+            // Each is on the heap: a stage may read a recursion that reads another,
+            // and what is polled for one is on the stack under the next.
+            let run = |plan, partials| Box::pin(evaluate_stage(plan, partials, env, descent));
             let rows = match &self.way {
                 Way::Tied(kept, rest) => match (combined(&partial, &self.by, kept), rest) {
-                    (Some(joined), Some(rest)) => {
-                        evaluate_stage(rest, joined, env, descent).await?
-                    }
+                    (Some(joined), Some(rest)) => run(rest, joined).await?,
                     (Some(joined), None) => joined,
-                    (None, _) => evaluate_stage(plan, vec![partial], env, descent).await?,
+                    (None, _) => run(plan, vec![partial]).await?,
                 },
                 Way::Among(first, by, kept) => {
-                    let found = evaluate_stage(first, vec![partial], env, descent).await?;
+                    let found = run(first, vec![partial]).await?;
                     // Each that is kept holds an entity, and goes with no other.
                     let joined = found.iter().filter_map(|row| combined(row, by, kept));
                     joined.flatten().collect()
                 }
                 Way::Planned | Way::AsPlanned => {
                     self.asked += 1;
-                    evaluate_stage(plan, vec![partial], env, descent).await?
+                    run(plan, vec![partial]).await?
                 }
             };
             next.extend(rows);

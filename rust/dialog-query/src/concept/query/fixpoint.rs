@@ -2295,7 +2295,7 @@ where
                 Stage::Plan(plan, None) => evaluate_stage(plan, partials, env, descent).await?,
                 Stage::Plan(plan, Some(reused)) => {
                     let room = &stages.room;
-                    (reused.join(split, plan, partials, room, env, descent)).await?
+                    Box::pin(reused.join(split, plan, partials, room, env, descent)).await?
                 }
                 Stage::Lookup(plan, of, rows) => {
                     look_up(plan, of, rows, partials, env, descent).await?
@@ -2378,7 +2378,7 @@ where
                 None => evaluate_stage(&plan, partials, env, descent).await?,
                 Some(reused) => {
                     let room = &stages.room;
-                    (reused.join(split, &plan, partials, room, env, descent)).await?
+                    Box::pin(reused.join(split, &plan, partials, room, env, descent)).await?
                 }
             };
             scope.absorb(&plan.binds);
