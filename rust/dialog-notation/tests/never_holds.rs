@@ -20,6 +20,8 @@ const CLAIMS: &str = "
     (concept :n/ab :the xyz.n/ab :as {:a text :b natural})
     (concept :n/ba :the xyz.n/ba :as {:a natural :b text})
     (concept :it/is :the xyz.it/is :as {:f float})
+    (concept :n/k :the xyz.n.k :as {keyword natural})
+    (concept :n/s :the xyz.n.s :as {position natural})
     (concept :out/f :the xyz.out/f :as any)";
 
 /// Each form that holds premises, `%` where they stand.
@@ -221,4 +223,99 @@ fn it_says_each_unless_over_one_constant() -> Result<()> {
         &["(unless (?n :n/nat ?k))", text, "(?k = :c)"],
         &["`:c` is no natural", "`:c` is no text"],
     )
+}
+
+/// A number tied to reads of two number types is refused in one text, the
+/// types named in one order, whichever read is written first (#2089).
+#[dialog_common::test]
+fn it_names_two_number_types_in_one_order() -> Result<()> {
+    let mut wrong = Vec::new();
+    for premises in [
+        vec!["(?n :n/int ?k)", "(?n :n/f ?k)", "(?k = 1)"],
+        vec!["(?n :n/int ?k)", "(?n :n/f ?j)", "(?j = ?k)", "(?k = 1)"],
+        vec![
+            "(?n :n/int ?k)",
+            "(?n :n/f ?k)",
+            "(?n :n/nat ?k)",
+            "(?k = 1)",
+        ],
+        vec![
+            "(?n :n/int ?k)",
+            "(?n :n/f ?k)",
+            "({:of ?k :with 1} math-sum _)",
+        ],
+        vec!["(?n :n/int ?k)", "(?n :n/t ?k)"],
+    ] {
+        for form in FORMS {
+            let mut said = BTreeSet::new();
+            for order in orders(&premises) {
+                let document = form.replace('%', &order.join(" "));
+                let errors: Vec<String> =
+                    refused(&document)?.iter().map(Error::to_string).collect();
+                said.insert(errors);
+            }
+            if said.len() != 1 || said.contains(&Vec::new()) {
+                wrong.push(format!("{form} {premises:?}: {said:#?}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    Ok(())
+}
+
+/// An `unless` over a key tied to what no key of the collection is leaves
+/// nothing out, and no form takes it, a view as every other (#2090).
+#[dialog_common::test]
+fn it_refuses_an_unless_over_a_key_no_key_is() -> Result<()> {
+    let mut wrong = Vec::new();
+    for (read, key, why) in [
+        ("(unless (?n :n/k* {?k _}))", "3", "`3` is no key"),
+        ("(unless (?n :n/k* {?k 1}))", "3", "`3` is no key"),
+        ("(unless (?n :n/k* {?k _}))", "true", "`true` is no key"),
+        ("(unless (?n :n/s* {?k _}))", "3", "`3` is no position"),
+        ("(unless (?n :n/s* {?k _}))", ":a", "`:a` is no position"),
+    ] {
+        let tied = format!("(?k = {key})");
+        let through = format!("(?j = {key})");
+        for premises in [vec![read, &tied], vec![read, "(?j = ?k)", &through]] {
+            for form in FORMS {
+                let mut said = BTreeSet::new();
+                for order in orders(&premises) {
+                    let found = refused(&form.replace('%', &order.join(" ")))?;
+                    said.insert(found.iter().map(Error::to_string).collect::<Vec<_>>());
+                }
+                let view = form.starts_with("(view/html");
+                let told = said.iter().flatten().all(|said| said.contains(why));
+                if said.len() != 1 || said.contains(&Vec::new()) || (view && !told) {
+                    wrong.push(format!("{form} {premises:?}: {said:#?}"));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    Ok(())
+}
+
+/// A key an entry may have is none of these: the view that reads it under
+/// `unless` is accepted.
+#[dialog_common::test]
+fn it_accepts_an_unless_over_a_key_an_entry_may_have() -> Result<()> {
+    let mut wrong = Vec::new();
+    for (read, key) in [
+        ("(unless (?n :n/k* {?k _}))", ":a"),
+        ("(unless (?n :n/k* {?k 1}))", ":a"),
+    ] {
+        let tied = format!("(?k = {key})");
+        for form in FORMS {
+            for order in orders(&[read, &tied]) {
+                let document = form.replace('%', &order.join(" "));
+                let found = refused(&document)?;
+                if !found.is_empty() {
+                    wrong.push(format!("{document}: {found:?}"));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    Ok(())
 }
