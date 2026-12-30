@@ -122,6 +122,7 @@ impl Page {
         host::At {
             nonce: self.nonce,
             after: self.after,
+            leaving: false,
         }
     }
 
@@ -2404,7 +2405,11 @@ fn it_takes_a_nonce_to_a_page_and_back_as_it_was() -> Result<()> {
         let back: serde_json::Value = serde_json::from_str(&back)?;
         assert_eq!(
             host::At::of(back.get("nonce"), back.get("after")),
-            host::At { nonce, after: 3 }
+            host::At {
+                nonce,
+                after: 3,
+                leaving: false
+            }
         );
         // As a number, past what a page holds exactly, it is no nonce.
         if nonce > dialog_html::wire::nonce::EXACT {
@@ -2975,6 +2980,53 @@ async fn it_takes_an_edit_fired_while_its_host_was_stopped() -> Result<()> {
     assert_eq!(
         titles,
         BTreeMap::from([(milk, "Oat milk".into()), (eggs, "Eggs".into())])
+    );
+    Ok(())
+}
+
+/// A page that goes sends what still waited, from where it stood before the
+/// answer to its first event: each is taken by what it posts. The same from a
+/// page that stays is refused as behind, and written nowhere.
+#[dialog_common::test]
+async fn it_takes_what_a_page_sends_as_it_goes() -> Result<()> {
+    let (env, peer) = dialog_peer::helpers::test_session_with_peer().await;
+    let repo = dialog_peer::helpers::test_repo(&env, &peer).await;
+    let branch = repo.branch("main").open().perform(&env).await?;
+    let mut at = Session::open(branch, true, &env).await?;
+    let milk = at.add("Milk", 1.0).await?;
+    let eggs = at.add("Eggs", 2.0).await?;
+    let held = at.page.at();
+    let row = at.page.row("todo", "data-item", &eggs)?;
+    let binding = at.page.binding(at.page.find(Some(row), "title")?)?;
+    let fired = Fired {
+        binding: binding.binding,
+        data: vec![Datum::Text("Six eggs".into())],
+        command: binding.command,
+    };
+    at.rename(&milk, "Oat milk").await?;
+
+    let done = at.host.fire(held, &fired, &env).await;
+    let error = done.as_ref().expect_err("an event of a page behind");
+    ensure!(
+        matches!(
+            error.downcast_ref::<HostError>(),
+            Some(HostError::Behind { .. })
+        ),
+        "{error}"
+    );
+    at.page.sync(&at.host)?;
+    ensure!(at.todos()?.iter().all(|todo| todo.title != "Six eggs"));
+
+    let leaving = host::At {
+        leaving: true,
+        ..held
+    };
+    at.host.fire(leaving, &fired, &env).await?;
+    at.page.sync(&at.host)?;
+    let titles: BTreeSet<_> = at.todos()?.into_iter().map(|todo| todo.title).collect();
+    assert_eq!(
+        titles,
+        BTreeSet::from(["Oat milk".into(), "Six eggs".into()])
     );
     Ok(())
 }
