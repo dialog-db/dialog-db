@@ -1,13 +1,14 @@
 //! A read that picks one value of a relation derived on a cycle of rules
 //! picks what the same read picks where the relation is derived without the
-//! cycle (#1378): `max`, `min`, `top` and `last`, asked anew and by a
+//! cycle (#1378), and `max` and `min` the greatest and the least of what the
+//! relation holds: `max`, `min`, `top` and `last`, asked anew and by a
 //! subscription, as facts come and go, stored under it too, the rules
 //! committed here and arriving from a peer. Run on the volatile and the filesystem providers.
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::{Result, ensure};
 use dialog_corpus::{Changes, Entity, Relation as CorpusRelation, Statement as _, Value};
@@ -148,6 +149,23 @@ fn steps() -> Result<Vec<Step>> {
     ])
 }
 
+/// The rows a `max` or a `min` of a relation gives whose rows are `every`: of
+/// each entity's values the greatest or the least. `None` for the other picks,
+/// which the values alone do not say.
+fn picked(pick: &str, every: &BTreeSet<String>) -> Option<BTreeSet<String>> {
+    let mut best: BTreeMap<&str, &str> = BTreeMap::new();
+    for (of, value) in every.iter().filter_map(|row| row.rsplit_once(' ')) {
+        let held = best.entry(of).or_insert(value);
+        *held = match pick {
+            "max" => value.max(held),
+            "min" => value.min(held),
+            _ => return None,
+        };
+    }
+    let rows = best.into_iter();
+    Some(rows.map(|(of, value)| format!("{of} {value}")).collect())
+}
+
 struct Asked {
     query: PremiseQuery,
     live: Subscription<PremiseQuery>,
@@ -210,6 +228,7 @@ async fn picks_as_without_the_cycle<S: PeerSpace>(
             arrive(&branch, session, changes).await?;
             branch.refresh(session).await?;
         }
+        let mut every = Asked::new(&branch, "j/r")?;
         let mut asked = Vec::new();
         for (name, _) in picks() {
             asked.push((
@@ -227,8 +246,14 @@ async fn picks_as_without_the_cycle<S: PeerSpace>(
                 transaction = transaction.retract(fact);
             }
             transaction.commit().publish().perform(session).await?;
+            let every = every.rows(&branch, session).await?;
             for (name, cycle, plain) in &mut asked {
                 let expected = plain.rows(&branch, session).await?;
+                if let Some(right) = picked(name, &every)
+                    && right != expected
+                {
+                    wrong.push(format!("{name}, step {at}: {expected:?}, not {right:?}"));
+                }
                 match cycle.rows(&branch, session).await {
                     Ok(rows) if rows == expected && !rows.is_empty() => {}
                     other => wrong.push(format!(
