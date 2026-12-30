@@ -7,12 +7,15 @@
 //! rule is asked about, so they are kept for the query on its
 //! [`Memo`](crate::recall::Memo), and each entity looks its own up.
 
+use super::ahead::Sizes;
 use super::fixpoint::{self, Answer};
 use super::lookup::{At, Lookup};
 use super::nesting::Descent;
 use super::rules::ConceptRules;
 use super::{ConceptQuery, Election, by_layer, declared, layer_slot, pick_rows};
+use crate::attribute::layer::LayersRead;
 use crate::concept::descriptor::ConceptDescriptor;
+use crate::dependencies::Yielded;
 use crate::error::EvaluationError;
 use crate::selection::Match;
 use crate::selective::Ranking;
@@ -20,6 +23,7 @@ use crate::session::ProgramAnalysis;
 use crate::term::Term;
 use crate::type_system::Type as Kind;
 use crate::types::Any;
+use futures_util::future::try_join;
 use std::sync::{Arc, Mutex};
 
 /// How a read takes the rows of a cycle out of it.
@@ -53,6 +57,38 @@ impl Exiting {
             taken.extend(self.take_within(rows, concept)?);
         }
         Ok(taken)
+    }
+
+    /// `rows`, of the entries of `concept` no cycle yields, which are elected
+    /// or picked already, as they stand beside those that left the cycles.
+    fn beside(&self, rows: Vec<Answer>, concept: &ConceptDescriptor) -> Vec<Answer> {
+        let Exiting::Elected { stored, .. } = self else {
+            return rows;
+        };
+        let mut taken = Vec::new();
+        for mut rows in by_layer(rows, layer_slot(concept)) {
+            match stored {
+                true => fixpoint::hold(&mut rows),
+                false => fixpoint::mark_repeats(&mut rows),
+            }
+            taken.extend(rows);
+        }
+        taken
+    }
+
+    /// The ranking this picks by, if it picks.
+    fn ranking(&self) -> Option<&Ranking> {
+        match self {
+            Exiting::Elected { .. } => None,
+            Exiting::Picked { ranking, .. } => Some(ranking),
+        }
+    }
+
+    /// The type this reads each value through, if it reads through one.
+    fn lens(&self) -> Option<&Kind> {
+        match self {
+            Exiting::Elected { lens, .. } | Exiting::Picked { lens, .. } => lens.as_ref(),
+        }
     }
 
     /// What leaves of `rows`, every candidate of `concept` in one layer, or in
@@ -107,13 +143,33 @@ impl Exiting {
     }
 }
 
-/// The rows that left a cycle of rules by one reading.
+/// The cycles a read goes by.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Way {
+    on: Yielded,
+    /// The layers the read is in, where some of what it reads is on no cycle:
+    /// that is read by the rules that conclude in those layers alone.
+    layers: Option<LayersRead>,
+}
+
+impl Way {
+    /// The way `query` goes by `analysis`.
+    fn of(query: &ConceptQuery, analysis: &ProgramAnalysis) -> Self {
+        let on = analysis.yielding(query);
+        let layers = matches!(on, Yielded::InPart(_))
+            .then(|| LayersRead::of(&query.predicate, Some(&query.terms)));
+        Self { on, layers }
+    }
+}
+
+/// The rows that left the cycles of rules a read goes by, by one reading.
 #[derive(Debug)]
 pub(crate) struct Exit {
     concept: ConceptDescriptor,
     /// What the fixpoint was computed by. A query that sets a rule of the
     /// cycle aside goes on by another analysis, and derives the rows anew.
     analysis: Arc<ProgramAnalysis>,
+    way: Way,
     reading: Exiting,
     rows: Vec<Answer>,
     /// Whether some row reads as one before it.
@@ -125,7 +181,8 @@ pub(crate) struct Exit {
 impl Exit {
     /// What `reading` reads of the concept `query` asks for, by the fixpoint
     /// of the cycle that `rules` found it on in `analysis`, evaluated once a
-    /// query. One kept up by a subscription is carried over its changes
+    /// query. Of a keyed collection read whole that is each entry by the cycle
+    /// that yields it, and beside them the entries no cycle yields. One kept up by a subscription is carried over its changes
     /// instead, and its rows are kept for one read that asks for that
     /// ([`Descent::keeping`]).
     pub(crate) async fn of<'a, Env>(
@@ -140,11 +197,12 @@ impl Exit {
         Env: crate::Scope<'a>,
     {
         let concept = &query.predicate;
+        let way = Way::of(query, analysis);
         let memo = env.memo().filter(|_| rules.continuation().is_none());
-        if let Some(exit) = memo.and_then(|memo| memo.exit(concept, analysis, &reading)) {
+        if let Some(exit) = memo.and_then(|memo| memo.exit(concept, analysis, &way, &reading)) {
             return Ok(exit);
         }
-        if let Some(exit) = descent.settled(concept, analysis, &reading) {
+        if let Some(exit) = descent.settled(concept, analysis, &way, &reading) {
             return Ok(exit);
         }
         // One carried over a change answers for what the change moved alone.
@@ -155,16 +213,15 @@ impl Exit {
         // has its rows kept has none.
         let typed = matches!(&reading, Exiting::Elected { lens: Some(_), .. });
         let whole = rules.continuation().is_none() || typed || descent.keeps();
-        let rows = match rules.continuation() {
-            Some(continuation) => {
-                let continuation = match whole {
-                    true => continuation.clone().whole(),
-                    false => continuation.clone(),
-                };
-                continuation.rows(concept, analysis, env, descent).await?
-            }
-            None => fixpoint::evaluate_within(concept, analysis, env, descent).await?,
+        // The rules of the entries no cycle yields are read after the cycles,
+        // and what they read is asked for before.
+        let beside = query.beside_cycles(rules);
+        let sizes = match &beside {
+            Some(rest) => Box::pin(query.ask_off(rest, reading.lens(), env)).await?,
+            None => Sizes::default(),
         };
+        let cycles = Box::pin(query.cycles(rules, whole, env, descent));
+        let (rows, ()) = try_join(cycles, Box::pin(sizes.ask(env))).await?;
         // The cycle holds the newest stored value of a cell, whatever its
         // type, and not the one the caller's type elects.
         let rows = match &reading {
@@ -172,14 +229,27 @@ impl Exit {
                 lens: Some(kind), ..
             } => {
                 let own = rules.implicit();
-                fixpoint::with_stored_of(rows, concept, own, kind, env, descent).await?
+                let mut rows =
+                    fixpoint::with_stored_of(rows, concept, own, kind, env, descent).await?;
+                if way.layers.is_some() {
+                    rows.retain(|answer| query.on_cycle(rules, answer));
+                }
+                rows
             }
             _ => rows,
         };
-        let rows = reading.take(rows, concept)?;
+        let mut rows = reading.take(rows, concept)?;
+        if let Some(rest) = beside {
+            let (lens, ranking) = (reading.lens(), reading.ranking());
+            let read = query.read_off(rest, lens, ranking, env, descent);
+            let mut rest = Box::pin(read).await?;
+            rest.retain(|answer| !query.on_cycle(rules, answer));
+            rows.extend(reading.beside(rest, concept));
+        }
         let exit = Arc::new(Exit {
             concept: concept.clone(),
             analysis: analysis.clone(),
+            way,
             reading,
             repeats: rows.iter().any(|answer| answer.repeats),
             rows,
@@ -202,14 +272,17 @@ impl Exit {
         self.rows.len()
     }
 
-    /// Whether this is what `reading` reads of `concept` by `analysis`.
+    /// Whether this is what `reading` reads of `concept` by `analysis` and
+    /// `way`.
     pub(crate) fn answers(
         &self,
         concept: &ConceptDescriptor,
         analysis: &Arc<ProgramAnalysis>,
+        way: &Way,
         reading: &Exiting,
     ) -> bool {
         Arc::ptr_eq(&self.analysis, analysis)
+            && self.way == *way
             && self.reading == *reading
             && self.concept == *concept
     }
@@ -218,7 +291,9 @@ impl Exit {
     /// earlier analysis. Rules that are looked up anew for each entity bring
     /// an analysis each time, and the rows would be held once for every one.
     pub(crate) fn keep(kept: &mut Vec<Arc<Self>>, exit: Arc<Self>) {
-        let same = |it: &&mut Arc<Self>| it.reading == exit.reading && it.concept == exit.concept;
+        let same = |it: &&mut Arc<Self>| {
+            it.way == exit.way && it.reading == exit.reading && it.concept == exit.concept
+        };
         match kept.iter_mut().find(same) {
             Some(earlier) => *earlier = exit,
             None => kept.push(exit),
@@ -605,10 +680,15 @@ mod tests {
         let concept: ConceptDescriptor =
             serde_json::from_value(json!({ "with": { "is": entity("folder/above") } }))?;
         let elected = |stored| Exiting::Elected { stored, lens: None };
+        let way = Way {
+            on: Yielded::By(0),
+            layers: None,
+        };
         let read = |analysis: &Arc<ProgramAnalysis>, stored| {
             Arc::new(Exit {
                 concept: concept.clone(),
                 analysis: analysis.clone(),
+                way: way.clone(),
                 reading: elected(stored),
                 rows: Vec::new(),
                 repeats: false,
@@ -625,7 +705,7 @@ mod tests {
         assert_eq!(kept.len(), 2);
         let answers = |at: usize, stored| {
             let mut kept = kept.iter();
-            kept.any(|exit| exit.answers(&concept, &analyses[at], &elected(stored)))
+            kept.any(|exit| exit.answers(&concept, &analyses[at], &way, &elected(stored)))
         };
         assert!(answers(0, true));
         assert!(answers(2, false));
@@ -671,8 +751,17 @@ mod tests {
             let analysis = registry.analysis()?;
             let held = Continuation::default();
             let source = TestEnv::new(&branch, &operator, registry.clone());
+            let Yielded::By(on) = analysis.yielding(&query) else {
+                panic!("read by one cycle");
+            };
             let every = held
-                .rows(&query.predicate, &analysis, &source, &Descent::default())
+                .rows(
+                    &query.predicate,
+                    &analysis,
+                    on,
+                    &source,
+                    &Descent::default(),
+                )
                 .await?;
             assert_eq!(every.len(), FOLDERS * (FOLDERS - 1) / 2);
             held.settle();
@@ -706,7 +795,12 @@ mod tests {
                 &descent,
             );
             let read = read.await?;
-            let kept = descent.settled(&query.predicate, &analysis, &reading);
+            let kept = descent.settled(
+                &query.predicate,
+                &analysis,
+                &Way::of(&query, &analysis),
+                &reading,
+            );
             match keeping {
                 true => assert_eq!(read.rows.len(), FOLDERS * (FOLDERS + 1) / 2),
                 false => assert_eq!(read.rows.len(), FOLDERS, "what moved"),

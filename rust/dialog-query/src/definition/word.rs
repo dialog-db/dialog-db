@@ -14,6 +14,8 @@ pub(super) const QUASIQUOTE: &str = "quasiquote";
 pub(super) const REST: &str = "...";
 /// Stands where nothing is said.
 pub(super) const BLANK: &str = "_";
+/// The type of every value, as a member of a record's type.
+pub(super) const ANY: &str = "any";
 /// Opens a value that may be absent.
 pub(super) const OPTION: &str = "option";
 /// Opens a premise that must not hold.

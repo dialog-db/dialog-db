@@ -64,6 +64,7 @@ use super::ahead;
 use super::approval::Approvals;
 
 use super::engine::{Expanded, Gathered, Rules};
+use super::lower::Conclusion;
 use super::names::{self, NAMES};
 use super::reading::{Reading, Readings};
 use super::{Eval, lower};
@@ -897,7 +898,16 @@ fn premise(written: &Syntax, kept: &Kept) -> Result<Value, Error> {
             )));
         }
     };
-    let is = data(&value.form())?;
+    let mut is = data(&value.form())?;
+    if attribute == Conclusion::Expansion.attribute()
+        && let Some((QUASIQUOTE, held)) = after_mark(&is)
+        && !matches!(&held, Value::Composite(held) if held.is_list() || held.is_set())
+    {
+        is = shape(&held)?.ok_or_else(|| unsupported(written, BETWEEN))?;
+    }
+    if holds_marked(&is) {
+        return Err(unsupported(written, MARKED));
+    }
     if !attribute.starts_with(KEPT) && quotes_a_value(&is) {
         return Err(unsupported(written, QUOTED_VALUE));
     }
@@ -1205,6 +1215,74 @@ fn each(
 /// What a rule says that has no stored form of its own: see
 /// [`quotes_a_value`].
 const QUOTED_VALUE: &str = "a value written after `'`";
+
+/// What an expansion says that has no stored form: see [`shape`].
+const BETWEEN: &str = "an element with a part after its `... ?rest`, or a map with a variable for \
+                       a key,";
+
+/// What only an expansion says and has stored: see [`holds_marked`].
+const MARKED: &str = "a value after a backtick that is no call and no set";
+
+/// `held`, an element, a map or a value alone that an expansion has after a
+/// backtick, as it is stored: with no backtick, which says no more there, and
+/// with one before each call and each set in it. A part that names no variable
+/// is a constant. `None` for what is said after a backtick alone.
+fn shape(held: &Value) -> Result<Option<Value>, Error> {
+    let marked = |mark: &str| list(vec![symbol(mark)?, held.clone()]).map(Some);
+    let Value::Composite(parts) = held else {
+        return Ok(Some(held.clone()));
+    };
+    if !holds_variable(held) {
+        return marked(QUOTE);
+    }
+    let is_rest = |value: &Value| word(value) == Some(REST);
+    let takes = |value: &Value| word(value).is_some() && holds_variable(value) && !is_rest(value);
+    if parts.is_map() {
+        let mut entries = Vec::new();
+        for (key, value) in parts.entries() {
+            let value = match is_rest(&key) {
+                true => Some(value).filter(takes),
+                false if holds_variable(&key) => None,
+                false => shape(&value)?,
+            };
+            let Some(value) = value else {
+                return Ok(None);
+            };
+            entries.push((key, value));
+        }
+        return composite(Composite::map(entries)).map(Some);
+    }
+    if !parts.is_tuple() {
+        return marked(QUASIQUOTE);
+    }
+    let items: Vec<Value> = parts.items().collect();
+    let mut shapes = Vec::with_capacity(items.len());
+    for (at, item) in items.iter().enumerate() {
+        let rest_ends = at + 2 == items.len() && items.last().is_some_and(takes);
+        let shape = match is_rest(item) {
+            true => rest_ends.then(|| item.clone()),
+            false => shape(item)?,
+        };
+        let Some(shape) = shape else {
+            return Ok(None);
+        };
+        shapes.push(shape);
+    }
+    composite(Composite::tuple(shapes)).map(Some)
+}
+
+/// Whether a value that is no call and no set stands after a backtick in
+/// `value`, `{:at `[:p ?x]}`. Stored it would have none, and be another value.
+fn holds_marked(value: &Value) -> bool {
+    match (after_mark(value), value) {
+        (Some((QUOTE, _)), _) => false,
+        (Some((_, held)), _) => {
+            !matches!(held, Value::Composite(held) if held.is_list() || held.is_set())
+        }
+        (None, Value::Composite(held)) => parts(held).iter().any(holds_marked),
+        (None, _) => false,
+    }
+}
 
 /// Whether a value stands after a quote in `value`, `'[4 5]`, or a form does
 /// in a part of it that names no variable, `['(a 4) 5]`. A stored constant is
