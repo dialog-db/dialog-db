@@ -28,7 +28,7 @@ them.
 What this changes for you:
 
 - On a replica that holds nothing yet, 16,000 of 20,000 things that pass such a
-  filter take 4 or 5 round trips where they took 42 (0.5.1 took 5).
+  filter take 5 round trips where they took 42 (0.5.1 took 5).
 - Such a filter may ask for more blocks than before, in fewer round trips: 316
   requests for 221 in one case, with blocks fetched ahead.
 - A filter that few things pass is still read by its range.

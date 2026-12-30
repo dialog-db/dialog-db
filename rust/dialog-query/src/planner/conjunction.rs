@@ -20,7 +20,7 @@ use dialog_corpus::selector::Constrained;
 use dialog_corpus::{
     AtHand, Estimate, Likelihood, Preload, PreloadRequest, Select, Selector, Value,
 };
-use futures_util::future::{self, join_all, try_join, try_join_all, try_join3};
+use futures_util::future::{self, join_all, try_join, try_join_all};
 use futures_util::{StreamExt, stream};
 use std::collections::HashSet;
 use std::ptr;
@@ -695,7 +695,9 @@ impl Conjunction {
             .await?;
             let range = ranged.into_iter().min().ok_or(Kept)?;
             let widest = all.into_iter().max().ok_or(Kept)?;
-            let near = widest <= range.saturating_mul(MERGE_NUMBER_BALANCE as u64);
+            // An estimate is never too low.
+            let many = range > LOOKED_UP as u64;
+            let near = many && widest <= range.saturating_mul(MERGE_NUMBER_BALANCE as u64);
             near.then_some(()).ok_or(Kept)
         };
         // The whole plan is of use only where it merges.
@@ -703,6 +705,13 @@ impl Conjunction {
             let merges = whole.scans_balanced_for(base, env).await;
             merges.then_some(()).ok_or(Kept)
         };
+        // Asked side by side, and the first that says no ends the question. An
+        // error does too: the read of the range meets it again and reports it.
+        if try_join(compared, merges).await.is_err() {
+            return false;
+        }
+        // Counted last, so that few rows are read twice. The read of the range
+        // has asked for these blocks by now.
         let many = try_join_all(ranged.iter().map(async |selector| {
             let rows = Provider::<Select>::execute(env, selector.clone()).await;
             let mut rows = rows.map_err(|_| Kept)?.take(LOOKED_UP + 1);
@@ -713,9 +722,7 @@ impl Conjunction {
             }
             (found > LOOKED_UP).then_some(()).ok_or(Kept)
         }));
-        // Asked side by side, and the first that says no ends the question. An
-        // error does too: the read of the range meets it again and reports it.
-        try_join3(compared, merges, many).await.is_ok()
+        many.await.is_ok()
     }
 
     /// Whether what the loop would look up for the first rows of `narrow`,
