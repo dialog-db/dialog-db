@@ -136,9 +136,14 @@ impl Borrow<Fact> for Row {
 }
 
 impl Row {
-    fn standing(&self) -> Standing {
-        Standing::new(Some((Edition::GENESIS, order_bytes(self.written.count()))))
+    pub(crate) fn standing(&self) -> Standing {
+        standing(self.written)
     }
+}
+
+/// What a row written at `written` stands at.
+fn standing(written: Moment) -> Standing {
+    Standing::new(Some((Edition::GENESIS, order_bytes(written.count()))))
 }
 
 /// `rows`, all of a cell, which stand at `standings`, as claims an election
@@ -1033,6 +1038,12 @@ impl State {
 }
 
 impl Ephemeral {
+    /// What a row no commit has landed yet stands at, as a read of a line
+    /// with it applied compares it ([`Moment::PENDING`]).
+    pub(crate) fn pending() -> Standing {
+        standing(Moment::PENDING)
+    }
+
     /// An empty line.
     pub fn new() -> Self {
         Self::default()

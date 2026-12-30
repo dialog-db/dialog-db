@@ -1114,18 +1114,23 @@ async fn it_changes_nothing_where_a_form_of_several_types_is_saved_again() -> Re
 }
 
 /// Two commands of one commit that write a cell a text and an entity by a
-/// rule, sent over and over, leave what the first two left.
+/// rule, sent over and over, leave what the first two left, in every layer.
 #[dialog_common::test]
 async fn it_reads_two_types_a_rule_writes_again_as_the_first_time() -> Result<()> {
     let peers = test_session_with_peer().await;
     for tag in ["a", "b", "c", "d"] {
         let pair = [Put(text(tag)), Put(Value::Entity(entity("e:1")))];
         for writer in [Writer::Commit, Writer::Command, Writer::Message] {
-            let once = written(&peers, &[&pair], "memory:", writer).await?;
-            for times in 2..5 {
-                let batches: Vec<&[Write]> = vec![&pair; times];
-                let answers = written(&peers, &batches, "memory:", writer).await?;
-                assert_eq!(answers, once, "{pair:?} {times} times by {writer:?}");
+            for layer in ["memory:"].iter().chain(&LAYERS) {
+                let once = written(&peers, &[&pair], layer, writer).await?;
+                for times in 2..5 {
+                    let batches: Vec<&[Write]> = vec![&pair; times];
+                    let answers = written(&peers, &batches, layer, writer).await?;
+                    assert_eq!(
+                        answers, once,
+                        "{pair:?} {times} times in {layer} by {writer:?}"
+                    );
+                }
             }
         }
     }
