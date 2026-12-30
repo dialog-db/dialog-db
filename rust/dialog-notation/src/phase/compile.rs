@@ -394,7 +394,7 @@ fn shaped(
     // A check compiles a form several times over, and a session checks one it
     // has checked before: the same form is stored as the same rules, and to
     // make them takes most of the time.
-    let stored_of = (whole.clone(), reads.clone(), definition.clone());
+    let stored_of = (whole.clone(), reads.clone(), definition.bare());
     let kept = shapes
         .get(relation)
         .filter(|kept| kept.stored_of.as_deref() == Some(&stored_of));
