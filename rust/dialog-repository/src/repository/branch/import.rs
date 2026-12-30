@@ -86,11 +86,16 @@ pub struct FactsRead {
     pub(super) declared: Vec<Declaration>,
     /// The revocations of attributes, as the file holds them.
     pub(super) revoked: Vec<Fact>,
-    /// What does not go in, each with why, in no order that means anything.
-    pub left_out: Vec<LeftOut>,
+    /// What does not go in, each with why.
+    pub(super) left_out: Vec<LeftOut>,
 }
 
 impl FactsRead {
+    /// What does not go in, each with why, in no order that means anything.
+    pub fn left_out(&self) -> &[LeftOut] {
+        &self.left_out
+    }
+
     /// What does not go in and was part of what the file says, not of the space
     /// it came from. An export holds the revisions of its space, which no
     /// import takes over, so every import leaves those out. A caller that

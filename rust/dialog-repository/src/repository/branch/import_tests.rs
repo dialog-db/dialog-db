@@ -14,6 +14,7 @@
 
 use std::collections::BTreeMap;
 use std::io::{Cursor, Error as IoError};
+use std::mem::take;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
@@ -335,7 +336,7 @@ async fn round_trip<S: PeerSpace>(
         Goes::Alone => copy.import(rows).perform(session).await?,
         _ => {
             let mut read = copy.import(rows).read().await?;
-            let left_out = std::mem::take(&mut read.left_out);
+            let left_out = take(&mut read.left_out);
             assert_eq!(copy.revision(), None, "reading writes nothing");
             if goes == Goes::Staged {
                 let staged = copy.transaction().import(read).assert(record);

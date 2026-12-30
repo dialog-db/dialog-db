@@ -11,6 +11,10 @@ use dialog_notation::{Analyzer, apply, check_on};
 use dialog_peer::{Peer, PeerSpace, Session};
 use dialog_repository::Branch;
 
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "support/filesystem.rs"]
+mod filesystem;
+
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
@@ -23,18 +27,19 @@ const LIBRARY: &str = r#"
     (concept :page/seen :the app.page/seen :as text)
     (concept :page/tag :the app.page/tag :as text)
     (concept :page/tags :the app.page/tags :as natural)
-    (command :page/name! {:page entity :title text})
+    (concept :page/name :the app.page/name :as {:page entity :title text})
     (rule (deduce (?p :page/loud ?t)) (?p :page/title ?t))
     (rule (deduce (?p :page/tags (count ?t))) (?p :page/tag ?t))
-    (induce {:on :page/title :when #{(?p :page/title ?t)} :assert #{(?p :page/seen ?t)}})
-    (induce {:on :page/name!
-             :when #{(:page/name! {:page ?p :title ?t})}
-             :unless #{(?p :page/title _)}
+    (induce {:when #{(?p :page/title ?t) (unless (?p :page/seen ?t))}
+             :assert #{(?p :page/seen ?t)}})
+    (induce {:when #{(:page/name! {:page ?p :title ?t}) (unless (?p :page/title _))}
              :assert #{(?p :page/title ?t)}})
     (view/html (?p :page/card [:b ?t]) (?p :page/title ?t))
-    (view/html (?p :page/main [:main ?c]) (?p :page/card ?c))
-    (assert (page:1 :page/title "Home") (page:1 :page/tag "a") (page:1 :page/tag "b"))
-    (:page/name! {:page page:2 :title "By default"})
+    (view/html (?p :page/main [:main ?c]) (?p :page/card {:html ?c}))
+    (assert (page:1 :page/title "Home"))
+    (assert (page:1 :page/tag "a"))
+    (assert (page:1 :page/tag "b"))
+    (assert (:page/name! {:page page:2 :title "By default"}))
 "#;
 
 /// What installing the text on `branch` leaves there, as a file.
@@ -93,16 +98,15 @@ fn rows(file: &[u8]) -> Result<Vec<String>> {
 /// A space that took the file holds, fact for fact, what one holds that
 /// installed the text, and the record of it in the same publish. It reads the
 /// library as one that installed the text does.
-async fn installs_alike<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
-    let mut branches = Vec::new();
-    for _ in 0..2 {
-        let space = dialog_peer::helpers::test_repo(session, peer).await;
-        branches.push(space.branch("main").open().perform(session).await?);
-    }
-    let [of_text, of_file] = &branches[..] else {
-        unreachable!("two are opened");
-    };
+async fn installs_alike<S: PeerSpace>(
+    session: &Peer<S, Session>,
+    branches: [Branch; 2],
+) -> Result<()> {
+    let [of_text, of_file] = &branches;
     let file = built(of_text, session).await?;
+    let written = std::str::from_utf8(&file)?;
+    assert!(written.contains("app.page/seen,page:1,"), "the effect ran");
+    assert!(written.contains("By default"), "and the command's");
     installed(of_file, session, file.clone()).await?;
     let held = exported(of_file, session).await?;
     assert_eq!(rows(&held)?, rows(&file)?);
@@ -136,7 +140,13 @@ async fn installs_alike<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>
 #[dialog_common::test]
 async fn it_installs_from_a_file_what_the_text_installs_on_a_volatile_branch() -> Result<()> {
     let (session, peer) = dialog_peer::helpers::test_session_with_peer().await;
-    Box::pin(installs_alike(&session, &peer)).await
+    let mut branches = Vec::new();
+    for _ in 0..2 {
+        let space = dialog_peer::helpers::test_repo(&session, &peer).await;
+        branches.push(space.branch("main").open().perform(&session).await?);
+    }
+    let branches = branches.try_into().expect("two");
+    Box::pin(installs_alike(&session, branches)).await
 }
 
 /// Native only: the filesystem provider is. The volatile one covers the web.
@@ -144,9 +154,9 @@ async fn it_installs_from_a_file_what_the_text_installs_on_a_volatile_branch() -
 #[dialog_common::test]
 async fn it_installs_from_a_file_what_the_text_installs_on_a_filesystem_branch() -> Result<()> {
     let root = tempfile::tempdir()?;
-    let (session, peer) =
-        dialog_repository::helpers::filesystem_session_with_peer(root.path()).await?;
-    Box::pin(installs_alike(&session, &peer)).await
+    let (session, branches) = filesystem::branches(root.path(), &["text", "file"]).await?;
+    let branches = branches.try_into().expect("two");
+    Box::pin(installs_alike(&session, branches)).await
 }
 
 /// How a space gets its library.
@@ -157,11 +167,15 @@ enum From {
     File,
 }
 
-/// What each of two spaces of one device, both empty and with a remote that
-/// holds nothing of them, waits for to install the library: round trips, and
-/// requests.
+/// Round trips and requests.
 #[cfg(not(target_arch = "wasm32"))]
-async fn waits(from: From, file: &[u8]) -> Result<[(u128, u64); 2]> {
+type Waited = (u128, u64);
+
+/// What each of two spaces of one device, both empty and with a remote that
+/// holds nothing of them, waits for to install the library, and then to push
+/// it.
+#[cfg(not(target_arch = "wasm32"))]
+async fn waits(from: From, file: &[u8]) -> Result<[[Waited; 2]; 2]> {
     use dialog_effects::credential::prelude::*;
     use dialog_effects::storage::{Directory, Location};
     use dialog_peer::helpers::{Seed, unique_name};
@@ -200,6 +214,11 @@ async fn waits(from: From, file: &[u8]) -> Result<[(u128, u64); 2]> {
         simulation::lockstep(true);
         simulation::reset_tally();
         let started = tokio::time::Instant::now();
+        // In lockstep a round of requests is one millisecond.
+        let cost = || {
+            let requests = simulation::tally().total().0;
+            (started.elapsed().as_millis(), requests)
+        };
         match from {
             From::Text => {
                 let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
@@ -208,15 +227,18 @@ async fn waits(from: From, file: &[u8]) -> Result<[(u128, u64); 2]> {
             }
             From::File => installed(&branch, &session, file.to_vec()).await?,
         }
-        let requests = simulation::tally().total().0;
-        waited.push((started.elapsed().as_millis(), requests));
+        let install = cost();
+        branch.push().perform(&session).await?;
+        let both = cost();
+        waited.push([install, (both.0 - install.0, both.1 - install.1)]);
         simulation::lockstep(false);
     }
     Ok([waited[0], waited[1]])
 }
 
 /// A library from a file waits for the remote no longer than its text does, in
-/// the first space of a device and in the next.
+/// the first space of a device and in the next: for nothing to install it, and
+/// as long to push it.
 #[cfg(not(target_arch = "wasm32"))]
 #[tokio::test(start_paused = true)]
 async fn it_waits_no_longer_for_a_file_than_for_its_text() -> Result<()> {
@@ -231,8 +253,12 @@ async fn it_waits_no_longer_for_a_file_than_for_its_text() -> Result<()> {
     let from_file = waits(From::File, &file).await?;
     // Seen with `--nocapture`.
     println!("text {text:?}, file {from_file:?}");
-    for (text, file) in text.iter().zip(&from_file) {
-        assert!(file.0 <= text.0 && file.1 <= text.1, "{text:?} {file:?}");
+    for space in 0..2 {
+        assert_eq!(text[space][0], (0, 0));
+        assert_eq!(from_file[space][0], (0, 0));
+        let [text, file] = [text[space][1], from_file[space][1]];
+        assert!(text.0 > 0, "a push waits, and is counted");
+        assert!(file.0 <= text.0, "{file:?} beside {text:?}");
     }
     Ok(())
 }
