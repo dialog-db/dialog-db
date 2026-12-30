@@ -183,3 +183,7 @@ For #2570, which replaces it, at 536dbcf7b against integration 7ef84d105: `both-
 ### For the change to `fetch.rs` in #2477
 
 At d44e73aad against integration 966dd9d67. `2477/zz_ahead_tests.rs` goes to `rust/dialog-soak/src/`, with `2477/switch.patch`: a cold replica reads a primary and two durable layers, with what is asked ahead of the primary walked in every line (`old`) and in the first alone (`new`). On integration the switch changes nothing. Random reads: `ZZ_FIRST=100 ZZ_COUNT=30 ZZ_ITEMS=3000 RUST_MIN_STACK=67108864 cargo test -p dialog-soak --lib zz_ahead -- --nocapture`; written ones: `ZZ_WRITTEN=three-reads.json`. `ZZ_TRIAL=1` turns on `no-entity.patch`, the cure tried. `random-*.txt.gz` and `w-s-*.txt` are what they printed; `cmpah.py` compares.
+
+### Cold stacks: `wip/batch-9c`, `wip/batch-10` and #1831
+
+`1831/zz_cold_stack_tests.rs` is the program of `wip/tools-2477` (how to run it is at its top). `cold-{base,fix,b10}.txt.gz`: integration e269e27da, 9c at d9c649ac9, batch-10 at c5988ea5b, seeds 200 to 319. `ten-reads.json` (`ZZ_WRITTEN=`, seeds 210 215 216 220 227 272 280, `ZZ_ITEMS=3000 ZZ_ONLY_AHEAD=1`): `x-9c.txt` against `x-1831.txt`, the join of #1831 at 2c0452cbe. `2477/slow-rule.rs`: how long a rule takes that reads its own relation twice with a stored relation between; it builds on v0.5.1 too.
