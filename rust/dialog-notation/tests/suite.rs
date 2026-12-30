@@ -138,6 +138,8 @@ mod effect_after_pull;
 mod effect_ends;
 #[path = "effect_trigger.rs"]
 mod effect_trigger;
+#[path = "elected_fields.rs"]
+mod elected_fields;
 #[path = "elected_shapes.rs"]
 mod elected_shapes;
 #[path = "election.rs"]
