@@ -1377,6 +1377,22 @@ impl Type {
         }
     }
 
+    /// `value` as a head of this type holds it once the body gave it: one a
+    /// shape takes apart with each part read through the type the shape has
+    /// there, and the whole read as [`Self::view`] reads it. `None` where the
+    /// head holds nothing of it.
+    pub fn concluding(&self, value: Value) -> Option<Value> {
+        let value = match self.refinement().and_then(|held| held.among.as_deref()) {
+            // The parts are read first: as stored, a `3.5` is of no shape with
+            // an integer there.
+            Some(Among::Shapes(shapes)) => {
+                (shapes.iter()).try_fold(value, |value, shape| shape.reading(&value))?
+            }
+            _ => value,
+        };
+        self.view(value)
+    }
+
     /// Whether `value` is a decimal past the place limit and this type reads
     /// numbers only as decimals or integers, which omit it on every peer.
     /// No commit writes one, so it is a peer's; a type that also reads
