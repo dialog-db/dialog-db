@@ -1,0 +1,367 @@
+
+use std::collections::BTreeSet;
+use std::fs;
+use std::io;
+use std::panic::AssertUnwindSafe;
+use std::sync::Mutex;
+
+use anyhow::{Context as _, Result};
+use dialog_capability::Subject;
+use dialog_corpus::history::Version;
+use dialog_corpus::{Cardinality, Entity, Fact, Instruction, Selector, Statement, Update, Value};
+use dialog_effects::storage::{Directory, Location};
+use dialog_notation::{Analyzer, answer, apply, check_on};
+use dialog_peer::helpers::{test_grant, test_state, test_system};
+use dialog_peer::{OpenCredential, Peer, Session};
+use dialog_repository::helpers::{Counting, Order};
+use dialog_repository::{Branch, Download, Repository, RepositoryExt as _};
+use dialog_storage::provider::storage::{CredentialStore, NativeSpace, Storage};
+use dialog_varsig::Principal as _;
+use futures_util::{FutureExt as _, TryStreamExt as _};
+use tempfile::TempDir;
+use tonk_migration::{
+    Changed, Entry, Install, Kept, Library, MigrationError, Note, Origin, Report, Standing, beside,
+    changed, is_document, migrate, needed, standing, yielding,
+};
+
+const GARDEN: &[u8] = include_bytes!("stores/garden.json.zst");
+
+/// The space `stores/ranked.yaml` and `stores/ranked-facts.yaml` make: a
+/// field for each `pick` of 0.5, and lists of values.
+const RANKED: &[u8] = include_bytes!("stores/ranked.json.zst");
+
+/// The space `stores/earlier.yaml` makes: a rule of tonk's library in the words
+/// of an earlier release, and a page with an address of a person's own.
+const EARLIER: &[u8] = include_bytes!("stores/earlier.json.zst");
+
+/// The space `stores/own.sh` makes: what a person made of tonk's own.
+const OWN: &[u8] = include_bytes!("stores/own.json.zst");
+
+/// The branch of `OWN` as it was before a person wrote in the first notebook.
+const SEEDED: &str = "restore-3-6bfb9f58cb72d789";
+
+/// The space `stores/late.sh` makes: a concept and a view that a person changed.
+const LATE: &[u8] = include_bytes!("stores/late.json.zst");
+
+/// The branch of `LATE` as it was before the change.
+const UNCHANGED: &str = "restore-2-5ab9ec5c05609193";
+
+/// The space `stores/upload.yaml` makes: pages that a picture is uploaded to.
+const UPLOAD: &[u8] = include_bytes!("stores/upload.json.zst");
+
+/// The space `stores/changed.sh` makes: what rules read and conclude, changed
+/// by a person who left the rules alone.
+const CHANGED: &[u8] = include_bytes!("stores/changed.json.zst");
+
+/// The branch of `CHANGED` as it was before the change.
+const FIRST: &str = "restore-2-6890493702971001";
+
+/// The first notebook as tonk's new library seeds it.
+const NOTEBOOK: &str = r##"
+    (concept :notebook/title :the xyz.tonk.notebook/title :as text)
+    (concept :notebook/at :the xyz.tonk.notebook :as {position entity})
+    (concept :block/source :the xyz.tonk.notebook.block/source :as text)
+    (assert (id:notebook/scratch :notebook/title "Scratch"
+                                 :notebook/at* {"N1" id:notebook/scratch/1}))
+    (assert (id:notebook/scratch :notebook/at* {"N5" id:notebook/scratch/2}))
+    (assert (id:notebook/scratch :notebook/at* {"N9" id:notebook/scratch/3}))
+    (assert (id:notebook/scratch/1 :block/source "# Scratch, anew"))
+    (assert (id:notebook/scratch/2 :block/source "```dialog\n(select (?a :app/title ?t))\n```"))
+    (assert (id:notebook/scratch/3 :block/source "The last, anew"))"##;
+
+/// The branch as it was before the last pet, by the name tonk gave it.
+const BEFORE: &str = "restore-5-ddd1fe30e478cb99";
+
+/// What stands for tonk's new library.
+const LIBRARY: &[&str] = &[
+    "(concept :app/title :the app.garden/title :as text)
+     (concept :repo/name :the xyz.tonk.repo/name :as text)
+     (concept :app/label :the app.garden/label :as text)
+     (concept :workspace/shell :the xyz.tonk.workspace/shell :as {:repo text})
+     (concept :directory/route :the xyz.tonk.directory/route :as {:model text})
+     (concept :artifact/route :the xyz.tonk.artifact/route :as {:model text})
+     (concept :adhoc/route :the xyz.tonk.adhoc/route :as {:model text})",
+    "(rule (?this :app/title ?title) (unless (?this :app/label _))
+           (assert (?this :app/label ?title)))",
+    // The member and its view, as tonk's own declares them.
+    "(concept :membership/name :the xyz.tonk.membership/name :as text)
+     (concept :member-view/ui :the xyz.tonk.member.view/ui :as {:html any})
+     (view/html (?this :member-view/ui ?view)
+       (?this :membership/name ?name)
+       (?view = [:p ?name]))
+     ; Another view places it, and is refused where nothing draws it.
+     (concept :member-view/directory :the xyz.tonk.member.view/directory :as {:html any})
+     (view/html (tonk:member :member-view/directory ?view)
+       (?member :member-view/ui {:html ?row})
+       (?view = [:div {:class \"roster\"} ... (distinct ?row)]))",
+    "(concept :tonk/member :the xyz.tonk/member :as {:name text})
+     (rule (deduce (?this :tonk/member {:name ?name})) (?this :membership/name ?name))",
+];
+
+const PET: &str = "concept:5B3Ebxd3zMQ68hNk2CzuReTyTqWt7UkHWiF6AEAZtLLZ";
+const BOWL: &str = "concept:HWFCiUJWdY2wt5fpUaeJ6RqX6TxDwLmWYiTqrQQWrdTV";
+
+const FEED: &str = "concept:D8ey8dVMDcUgNfCjvVgsVrSpzRhgAHsGdzkie4ghb7Kn";
+
+/// The words that say a command.
+const WORDS: &str = "tonk.dialog.intent.action/name";
+
+fn fresh() -> Result<Analyzer> {
+    Ok(Analyzer::new()?.with_policies(dialog_html::policies()))
+}
+
+struct Garden {
+    repo: Repository<dialog_credentials::Credential>,
+    session: Peer<NativeSpace, Session>,
+    root: TempDir,
+}
+
+impl Garden {
+    async fn open() -> Result<Self> {
+        Self::of(GARDEN).await
+    }
+
+    async fn of(packed: &[u8]) -> Result<Self> {
+        let root = tempfile::tempdir()?;
+        let mut unpacked = Vec::new();
+        let mut packed = ruzstd::decoding::StreamingDecoder::new(packed)?;
+        io::copy(&mut packed, &mut unpacked)?;
+        let files: std::collections::BTreeMap<String, String> = serde_json::from_slice(&unpacked)?;
+        for (path, held) in files {
+            let bytes: Vec<u8> = (0..held.len())
+                .step_by(2)
+                .map(|at| u8::from_str_radix(&held[at..at + 2], 16))
+                .collect::<Result<_, _>>()?;
+            let path = root.path().join(path);
+            fs::create_dir_all(path.parent().context("a file is in a directory")?)?;
+            fs::write(path, bytes)?;
+        }
+        let (repo, session) = Self::session(&root).await?;
+        Ok(Self {
+            repo,
+            session,
+            root,
+        })
+    }
+
+    /// One that has read nothing of the space at `root`.
+    async fn session(
+        root: &TempDir,
+    ) -> Result<(
+        Repository<dialog_credentials::Credential>,
+        Peer<NativeSpace, Session>,
+    )> {
+        let base = Directory::At(root.path().to_string_lossy().into_owned());
+        let credential = OpenCredential::open("peer")
+            .at(base.clone())
+            .perform(&CredentialStore::<NativeSpace>::default())
+            .await?;
+        let peer = Peer::new(credential.clone())
+            .at(Location::new(base.clone(), "peer"))
+            .with(Storage::<NativeSpace>::default().owned_by(test_system().await.did()))
+            .space(test_state(&credential.did()))
+            .grant(test_grant().await)
+            .base(base)
+            .await?;
+        let session = peer.session(b"test").space(peer.state());
+        let session = session.allow(Subject::any()).await?;
+        let repo = peer.space("moved").open().perform(&session).await?;
+        Ok((repo, session))
+    }
+
+    async fn branch(&self, name: &str) -> Result<Branch> {
+        Ok(self.repo.branch(name).open().perform(&self.session).await?)
+    }
+
+    /// `name`, a device of its own, at what tonk wrote before the last pet.
+    async fn device(&self, name: &str) -> Result<Branch> {
+        let held = self.branch(BEFORE).await?;
+        let device = self.branch(name).await?;
+        let head = held.revision().context("a head")?;
+        device.reset(head).perform(&self.session).await?;
+        Ok(device)
+    }
+
+    async fn migrate(&self, branch: &Branch, library: &[&str]) -> Result<Option<Report>> {
+        let (report, _) = self.install(branch, library, &[]).await?;
+        Ok(report)
+    }
+
+    /// [`migrate`], and the version of each library's commit.
+    async fn install(
+        &self,
+        branch: &Branch,
+        library: &[&str],
+        withdraw: &[Fact],
+    ) -> Result<(Option<Report>, Vec<Version>)> {
+        let analyzer = fresh()?;
+        let versions = Mutex::new(Vec::new());
+        let record = |source: &str, version: &Version| {
+            versions.lock().expect("no panic").push(*version);
+            vec![Instruction::Assert(
+                installed(source, version),
+                Cardinality::One,
+            )]
+        };
+        let libraries = libraries(library);
+        let install = Install {
+            libraries: &libraries,
+            withdraw,
+            record: &record,
+        };
+        let report = migrate(branch, &install, &analyzer, &self.session).await?;
+        branch.refresh(&self.session).await?;
+        Ok((report, versions.into_inner()?))
+    }
+
+    /// What the commit at `version` asserted.
+    async fn asserted(&self, branch: &Branch, version: &Version) -> Result<Vec<Fact>> {
+        let history = branch.history(&self.session);
+        let records = history.select(*version);
+        let records: Vec<_> = records.try_collect().await?;
+        let asserted = records.iter().filter(|(_, record)| record.is_assertion());
+        Ok(asserted
+            .map(|(_, record)| {
+                let claim = record.claim();
+                Fact {
+                    the: claim.the.clone(),
+                    of: claim.of.clone(),
+                    is: claim.is.clone(),
+                }
+            })
+            .collect())
+    }
+
+    /// The next upgrade, as tonk does it: what the install at each of
+    /// `versions` asserted is taken back, and `library` is put in.
+    async fn upgrade(&self, branch: &Branch, versions: &[Version], library: &[&str]) -> Result<()> {
+        let mut transaction = branch.transaction();
+        for version in versions {
+            for fact in self.asserted(branch, version).await? {
+                transaction = transaction.retract(Said(fact));
+            }
+        }
+        let batch = transaction.commit().perform(&self.session).await?;
+        batch.publish().perform(&self.session).await?;
+        branch.refresh(&self.session).await?;
+        let changed = changed(branch, &self.session).await?;
+        for text in library {
+            self.says(branch, text).await?;
+            let installed = branch.revision().context("a head")?.version();
+            let stored = self.asserted(branch, &installed).await?;
+            let mut transaction = branch.transaction();
+            for fact in beside(&stored, &changed) {
+                transaction = transaction.retract(Said(fact.clone()));
+            }
+            let batch = transaction.commit().perform(&self.session).await?;
+            batch.publish().perform(&self.session).await?;
+            branch.refresh(&self.session).await?;
+        }
+        Ok(())
+    }
+
+    async fn pull(&self, branch: &Branch, from: &Branch) -> Result<()> {
+        let pull = branch.pull(Download::MinimalRanges).from(from);
+        pull.perform(&self.session).await?;
+        branch.refresh(&self.session).await?;
+        Ok(())
+    }
+
+    /// Applies `text`, or gives its rows. Every name in it is the branch's.
+    async fn says(&self, branch: &Branch, text: &str) -> Result<Vec<String>> {
+        let mut analyzer = fresh()?;
+        let checked = check_on(&analyzer, branch, text, &self.session).await?;
+        if let Some(refused) = checked.refusals().next() {
+            anyhow::bail!("{text}: {}", refused.message);
+        }
+        if !text.starts_with("(select") {
+            apply(&mut analyzer, branch, &checked, &self.session).await?;
+            branch.refresh(&self.session).await?;
+            return Ok(Vec::new());
+        }
+        let mut rows = Vec::new();
+        for form in answer(branch, &checked, &self.session).await.forms {
+            rows.extend(form.answered?.iter().map(ToString::to_string));
+        }
+        rows.sort();
+        Ok(rows)
+    }
+
+    /// What a read of `the` of `of` as one value gives.
+    async fn read(&self, branch: &Branch, the: &str, of: &str) -> Result<Option<Value>> {
+        let facts = Selector::new().the(the.parse()?).of(of.parse()?);
+        let rows = branch.claims().select(facts).perform(&self.session).await?;
+        let rows: Vec<_> = rows.try_collect().await?;
+        let read = rows.iter().max_by_key(|row| row.standing());
+        Ok(read.map(|row| row.value()).transpose()?)
+    }
+
+    async fn facts(&self, branch: &Branch, the: &str) -> Result<BTreeSet<String>> {
+        let facts = Selector::new().the(the.parse()?);
+        let facts = branch.claims().select(facts).to_owned();
+        let facts: Vec<Fact> = facts.perform(&self.session).await?.try_collect().await?;
+        let facts = facts
+            .iter()
+            .map(|fact| format!("{} {:?}", fact.of, fact.is));
+        Ok(facts.collect())
+    }
+}
+
+fn names(changed: &[Changed]) -> BTreeSet<&str> {
+    changed.iter().map(|view| view.name.as_str()).collect()
+}
+
+fn libraries<'a>(library: &[&'a str]) -> Vec<Library<'a>> {
+    let sources = [
+        "/one",
+        "/two",
+        "/three",
+        "/four",
+        "/five",
+        "/six",
+        "/seven",
+        "/eight",
+        "/nine",
+        "/ten",
+        "/eleven",
+        "/twelve",
+        "/thirteen",
+        "/fourteen",
+    ];
+    let library = sources.into_iter().zip(library);
+    library
+        .map(|(source, text)| Library { source, text })
+        .collect()
+}
+
+/// What records the install of `source`.
+fn installed(source: &str, version: &Version) -> Fact {
+    Fact {
+        the: "test.seed/version".parse().expect("a relation"),
+        of: format!("seed:{source}").parse().expect("an entity"),
+        is: Value::String(format!("{version:?}")),
+    }
+}
+
+/// A fact as it is stored, a definition's too.
+struct Said(Fact);
+
+impl Statement for Said {
+    fn assert(self, update: &mut impl Update) {
+        let Fact { the, of, is } = self.0;
+        update.record(the, of, is, Cardinality::Many);
+    }
+
+    fn retract(self, update: &mut impl Update) {
+        let Fact { the, of, is } = self.0;
+        update.unrecord(the, of, is);
+    }
+}
+
+fn kept(report: &Report) -> Vec<(&Origin, &Kept)> {
+    let entries = report.entries.iter();
+    entries
+        .filter_map(|Entry { of, became }| Some((of, became.as_ref().err()?)))
+        .collect()
+}
+
