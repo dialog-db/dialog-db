@@ -300,8 +300,9 @@ async fn refused<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Re
     Ok(())
 }
 
-/// A command a rule makes of the author's, and what a rule concludes of it,
-/// are the author's as well.
+/// A command a rule makes of the author's is the author's as well. What a rule
+/// concludes of it is not told from what it concludes of a stored fact, so the
+/// match over it is set aside.
 async fn handed_on<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
     let untouched = entries(&[("N1", "one"), ("N5", "five"), ("N9", "nine")]);
     let text_field = |domain: &str, name: &str| json!({ "the": format!("{domain}/{name}"), "as": "text:", "in": "channel:" });
@@ -366,11 +367,9 @@ async fn handed_on<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> 
     arrive(&branch, session, brought).await?;
     branch.refresh(session).await?;
     let asked = command(&branch, session, asks("cmd.move", "cmd:1", text("zz"))?).await;
-    ensure!(
-        matches!(&asked, Err(CommitError::CommandUnanswered { rule, .. }) if *rule == rules[1].this()),
-        "{asked:?}"
-    );
-    assert_eq!(listed(&branch, session).await?, untouched);
+    ensure!(asked.is_ok(), "{asked:?}");
+    let said = aside(&branch, &rules[1].this())?;
+    ensure!(said.len() == 1 && said[0].contains("zz"), "{said:?}");
     Ok(())
 }
 

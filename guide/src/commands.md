@@ -205,7 +205,7 @@ Written before there is any milk, the same rule is accepted, since only a fact i
 (select (?rule :rule/set-aside* ?why :in :session))
 ```
 
-A command is not set aside in part for what it asks itself. Where it gives a place its collection cannot have, or a rule answers it in a layer nobody declared, the command is refused and nothing of it is stored. The error says what could not be written, and the `(uninstall …)` that takes the rule out, which is not refused. So a move to a place that the command gives does not take the value out and leave it nowhere, though two rules make it. A place that a stored fact gives is still set aside, since the fact may be another person's. Write a move to such a place as one rule: it does both or neither.
+A command is not set aside in part for what it asks itself. Where it gives a place its collection cannot have, or a rule answers it in a layer nobody declared, the command is refused and nothing of it is stored. The error says what could not be written, and the `(uninstall …)` that takes the rule out, which is not refused. So a move to a place that the command gives does not take the value out and leave it nowhere, though two rules make it. A place that a stored fact or a deduction gives is still set aside, since it may be another person's. Write a move to such a place as one rule: it does both or neither.
 
 A rule can be finished by taking away what it read. One that moves a message from an inbox to a queue asserts it in the queue and retracts it from the inbox, and then there is no message left for it to move:
 

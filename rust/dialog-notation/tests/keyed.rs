@@ -850,16 +850,6 @@ async fn it_tells_a_commands_key_from_a_stored_one_through_a_record() -> Result<
             "(assert (e:1 :e/add! {:item t:1}))",
             "(assert (e:2 :e/place! {:item t:2 :key \"zz\"}))",
         ),
-        (
-            "concluded",
-            format!(
-                "(rule (deduce (?t :r/keyed* {{:k ?k}})) (_ :e/place! {{:item ?t :key ?k}}))
-                 (rule (?t :r/keyed* {{:k ?k}}) {puts})
-                 (rule (_ :e/add! {{:item ?t}}) (?t :r/key ?k) {puts})"
-            ),
-            "(assert (e:1 :e/add! {:item t:1}))",
-            "(assert (e:2 :e/place! {:item t:2 :key \"zz\"}))",
-        ),
     ] {
         let mut notebook = Notebook::open().await?;
         notebook.submit(&format!("{LISTS} {NOTES} {claims}")).await?;
@@ -875,6 +865,47 @@ async fn it_tells_a_commands_key_from_a_stored_one_through_a_record() -> Result<
         assert!(
             matches!(error.downcast_ref(), Some(ApplyError::Unanswered { .. })),
             "{name}: {error:?}"
+        );
+    }
+    Ok(())
+}
+
+/// A relation that is concluded of a command and of a stored fact gives a key
+/// of either, so none that comes of it refuses the command, whatever text the
+/// two share.
+#[dialog_common::test]
+async fn it_lands_a_command_beside_a_stored_key_of_the_relation_it_leads_to() -> Result<()> {
+    for (stored, said) in [("", ""), ("zz", "zz"), ("zz", "fine")] {
+        let mut notebook = Notebook::open().await?;
+        notebook
+            .submit(&format!(
+                "{LISTS} (concept :p/key :the xyz.p/key :as any)
+                 (concept :e/say :the xyz.e/say :as {{:item entity :key text :said text}})
+                 (rule (deduce (?t :p/key* ?k)) (_ :e/say! {{:item ?t :key ?k}}))
+                 (rule (_ :e/say! _) (?t :p/key* ?k) (assert (l:1 :l/at* {{?k ?t}})))"
+            ))
+            .await?;
+        notebook
+            .submit(&format!(
+                "(rule (deduce (?t :p/key* ?k)) (?t :r/key ?k)) (assert (t:2 :r/key {stored:?}))"
+            ))
+            .await?;
+        notebook
+            .submit(&format!(
+                r#"(:e/say! {{:item t:9 :key "N9" :said {said:?}}})"#
+            ))
+            .await?;
+        assert_eq!(
+            report(&mut notebook, "(select (l:1 :l/at* {?k ?t}))").await?,
+            [r#"(l:1 :l/at* {"N9" t:9})"#],
+            "{stored:?} {said:?}"
+        );
+        let aside = report(&mut notebook, ASIDE).await?;
+        assert!(
+            aside
+                .iter()
+                .any(|why| why.contains("a key its collection cannot hold")),
+            "{stored:?} {said:?}: {aside:?}"
         );
     }
     Ok(())

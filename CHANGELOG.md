@@ -1724,14 +1724,14 @@ What this changes for you:
   rule, and its `reason` is the error for the key or the layer.
   From the notation it is `ApplyError::Unanswered`, which says the
   `(uninstall rule:…)` that takes the rule out.
-- The same holds for a command that a rule makes of yours, and for a rule that
-  reads what a deduction concludes of either and of no stored fact.
-- A key or a layer that a stored fact gives refuses nothing, as the fact may be
-  a peer's: what the rule writes for it is set aside and reported under
+- The same holds for a command that a rule makes of yours.
+- A key or a layer that a stored fact or a deduction gives refuses nothing, as
+  it may be a peer's: what the rule writes for it is set aside and reported under
   `dialog.rule/set-aside`, and the rest of the command lands.
 - A rule that takes a value out and writes one does both or neither. Where a
   stored fact gave it a layer that is none by its name, such as `mail:box`, the
-  write was left out, unreported, and the value still taken out.
+  write was left out, unreported, and the value still taken out. So with a rule
+  that writes twice, once into such a layer: it now writes neither.
 - A plain save lands as before, with what a rule could not write set aside in
   the same way. So does a rule over facts that a command stored.
 - A rule that can never write, a peer's as well, refuses every use of the

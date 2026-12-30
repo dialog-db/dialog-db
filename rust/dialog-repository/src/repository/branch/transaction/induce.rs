@@ -972,7 +972,7 @@ where
         let mut held_claims = HeldClaims::default();
         let mut emitted_transients = Changes::new();
         // What the round reads of the author's commands, and hands on of them.
-        let mut commanded = match round {
+        let commanded = match round {
             1 => Commanded::of(given.sent),
             _ => take(&mut handed),
         };
@@ -1222,17 +1222,6 @@ where
             dispatch
                 .expand_through_deduction(&mut touched, &mut derived, &overlay, env)
                 .await?;
-            // What rules conclude of a command is of it as well: few rounds
-            // hold both, and what is asked here was just found.
-            if !commanded.is_empty() && !derived.is_empty() {
-                let mut concluded = BTreeSet::new();
-                let mut wrote = commanded.relations();
-                let closed =
-                    dispatch.expand_through_deduction(&mut wrote, &mut concluded, &overlay, env);
-                let bodies = Box::pin(closed).await?;
-                commanded.deriving(&bodies);
-            }
-
             // Trigger-indexed discovery: footprint gate, then one
             // `dialog.rule/on` lookup (head-cached) per surviving attribute.
             // Nothing ever enumerates all rules.
@@ -2821,16 +2810,13 @@ impl<'a> Dispatch<'a> {
     /// late-installed deductive rules are picked up automatically.
     /// Polarity is deliberately ignored across derived edges: through
     /// negation, an assertion of a base fact can retract a derived one.
-    ///
-    /// Returns the bodies followed, one twice where two relations led to it.
     async fn expand_through_deduction<Env: RuleEnv>(
         &self,
         touched: &mut BTreeSet<Reach>,
         derived: &mut BTreeSet<Reach>,
         overlay: &OverlayTriggers,
         env: &Env,
-    ) -> Result<Vec<DeductiveRule>, CommitError> {
-        let mut followed = Vec::new();
+    ) -> Result<(), CommitError> {
         let mut frontier: Vec<Reach> = touched.iter().cloned().collect();
         while let Some(reach) = frontier.pop() {
             let probes = once(&reach).flat_map(Reach::probes);
@@ -2846,10 +2832,9 @@ impl<'a> Dispatch<'a> {
                         frontier.push(reach);
                     }
                 }
-                followed.push(body);
             }
         }
-        Ok(followed)
+        Ok(())
     }
 
     /// Hydrate a deductive body: content-addressed cache, then overlay
