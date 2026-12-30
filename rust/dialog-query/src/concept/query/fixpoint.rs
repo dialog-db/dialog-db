@@ -5041,13 +5041,28 @@ mod tests {
                 let concept = ancestor_concept();
                 let mut registry = RuleRegistry::new();
                 let mut rules = ancestor_rules(&concept);
-                let mut premises = rules.pop().expect("the step").analysis().premises.clone();
-                premises.push(reading(
-                    the!("family/kind"),
-                    Term::<Entity>::var(known),
-                    Term::constant("known".to_string()),
-                    Some(Cardinality::Many),
-                ));
+                rules.pop().expect("the step, written here with the kind");
+                let mut terms = Parameters::new();
+                terms.insert("this".to_string(), Term::<Any>::var("p"));
+                terms.insert("ancestor".to_string(), Term::<Any>::var("ancestor"));
+                let premises = vec![
+                    reading(
+                        the!("family/parent"),
+                        Term::<Entity>::var("this"),
+                        Term::var("p"),
+                        Some(Cardinality::Many),
+                    ),
+                    reading(
+                        the!("family/kind"),
+                        Term::<Entity>::var(known),
+                        Term::constant("known".to_string()),
+                        Some(Cardinality::Many),
+                    ),
+                    Premise::Assert(Proposition::Concept(ConceptQuery {
+                        terms,
+                        predicate: concept.clone(),
+                    })),
+                ];
                 rules.push(DeductiveRule::new(concept.clone(), premises)?);
                 for rule in rules {
                     registry.register(rule)?;
