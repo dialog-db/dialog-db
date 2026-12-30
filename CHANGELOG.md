@@ -914,6 +914,38 @@ What this changes for you:
 Why: how long a rule is, is its writer's choice, and every replica the rule is synced
 to compiles it. An identity can change only before the first 0.6 release.
 
+### Breaking: a style takes its values from facts, written as a record
+
+[#2632](https://github.com/dialog-db/dialog-db/pull/2632), for [#2515](https://github.com/dialog-db/dialog-db/issues/2515).
+
+`[:section {:style {:--col-w [?width "px"] :color (option ?color)}} …]`
+draws an element whose style follows its facts. A style that a value was
+written into as text was refused, and still is: such a value could begin
+another property, or name something the page then loads.
+
+What this changes for you:
+
+- `:style` takes a record of properties, `:background-color` or your own
+  `:--tone`. A value is text, a number, a variable or a list of those, and
+  `(option ?x)` leaves its property out where it has no value. No other
+  attribute takes a record.
+- The properties are drawn in the order of their names, on every device. Where
+  the order matters (`flex-flow` after `flex-direction` sets it again), write
+  the longer names alone.
+- A value holds text, numbers, colors and the functions that load nothing. One
+  with `url(…)` or another function that may load, an open quote or bracket, a
+  `;`, `{`, `}` or `\` is refused where the view is written. One that a fact
+  brings is left out, that property alone, and `HtmlMount::left_out` says so.
+- `view::Attribute` has a new variant `Style`, and `view::places::Lands` a new
+  variant `Style`, so a `match` on either needs an arm for it.
+
+Nothing stored changes its form: a view with such a style is stored as the
+record it is written as. A view of an older replica is read as before. An
+older release refuses a view with a style as a record, and does not draw it.
+
+Why: 0.5's views wrote a value into a style, `style="--col-w: {width};"`, and
+had no way to say it here.
+
 ### Breaking: a record says which of its members may be missing
 
 [#2324](https://github.com/dialog-db/dialog-db/pull/2324), part of
