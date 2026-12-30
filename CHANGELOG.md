@@ -731,6 +731,7 @@ What this changes for you:
 - A verified group replaces the bytes of a whole blob that went bad on disk.
 - `dialog_storage::bao` is new, as are `FileSystemHandle::read_at`,
   `write_at` and `sync`. In a browser each `write_at` copies the whole file.
+- A browser verifies ranges of a blob under 4 GiB, and refuses a larger one.
 - A native `FileWriter` dropped before `finish` removes its temporary file.
 
 Why: a replica can fetch, keep and serve a part of a large file, and check each

@@ -47,6 +47,12 @@ pub const BLOCK_SIZE: BlockSize = BlockSize::from_chunk_log(GROUP_LOG);
 /// The bytes of one parent of the outboard: the hashes of its two children.
 pub const PAIR: usize = 64;
 
+/// The largest blob whose tree this platform walks: [`bao_tree`] counts the
+/// bytes below a parent in a `usize`, so in a browser, where that has 32 bits,
+/// it is just under 4 GiB. A peer names the size of a blob, so a larger one is
+/// refused, and never walked.
+pub const LARGEST: u64 = usize::MAX as u64;
+
 /// The Bao tree of a blob of `size` bytes.
 pub fn tree(size: u64) -> BaoTree {
     BaoTree::new(size, BLOCK_SIZE)
@@ -185,8 +191,12 @@ pub fn chunk_ranges(size: u64, start: u64, end: u64) -> ChunkRanges {
 
 /// The end of the range from `offset`, for `length` bytes or to the end of a
 /// blob of `size` bytes, if it runs from the start of a group to the end of a
-/// group or of the blob, as a verified range does.
+/// group or of the blob, as a verified range does, and the blob is no larger
+/// than [`LARGEST`].
 pub fn group_range(size: u64, offset: u64, length: Option<u64>) -> Result<u64, String> {
+    if size > LARGEST {
+        return Err(too_large(size));
+    }
     let end = length.map_or(size, |length| offset.saturating_add(length).min(size));
     if !offset.is_multiple_of(GROUP) || (!end.is_multiple_of(GROUP) && end != size) || end < offset
     {
@@ -198,11 +208,18 @@ pub fn group_range(size: u64, offset: u64, length: Option<u64>) -> Result<u64, S
     Ok(end)
 }
 
+/// Why this platform refuses a blob of `size` bytes, over [`LARGEST`].
+pub(crate) fn too_large(size: u64) -> String {
+    format!("this platform verifies a blob of at most {LARGEST} bytes, and this one has {size}")
+}
+
 /// The items of the encoding of the groups from `start` to `end` of a blob
-/// of `size`, in pre order, or none for a range with no group.
+/// of `size`, in pre order, or none for a range with no group, and for a blob
+/// over [`LARGEST`].
 fn items(size: u64, start: u64, end: u64) -> Option<ResponseIter> {
     let ranges = chunk_ranges(size, start, end);
-    (start < end && !ranges.is_empty()).then(|| ResponseIter::new(tree(size), ranges))
+    (size <= LARGEST && start < end && !ranges.is_empty())
+        .then(|| ResponseIter::new(tree(size), ranges))
 }
 
 /// The byte offset in the post-order outboard of a blob of `tree` of the
@@ -264,6 +281,9 @@ pub enum Unverified {
     /// A group that does not hash to the hash that its parent holds for it.
     #[error("the group at the byte {0} does not verify")]
     Group(u64),
+    /// A blob of a size over [`LARGEST`], of which nothing can be verified.
+    #[error("{}", too_large(*.0))]
+    TooLarge(u64),
 }
 
 /// Verifies the Bao encoding of a range of a blob as it arrives, item by
@@ -283,6 +303,9 @@ pub struct Decoder {
     /// The bytes that came and that no item took yet, from `taken` on.
     buffer: Vec<u8>,
     taken: usize,
+    /// The size of the blob, if it is over [`LARGEST`]: the first item then
+    /// says so.
+    too_large: Option<u64>,
     /// Whether an item did not verify.
     failed: bool,
 }
@@ -290,7 +313,8 @@ pub struct Decoder {
 impl Decoder {
     /// A decoder of the groups from `start` to `end` of the blob `hash` of
     /// `size` bytes: from the group that holds `start` to the group that holds
-    /// the byte before `end`.
+    /// the byte before `end`. The first item of a blob over [`LARGEST`] is
+    /// [`Unverified::TooLarge`].
     pub fn new(hash: &Blake3Hash, size: u64, start: u64, end: u64) -> Self {
         let mut iter = items(size, start, end);
         let next = iter.as_mut().and_then(Iterator::next);
@@ -300,6 +324,7 @@ impl Decoder {
             stack: vec![blake3::Hash::from(*hash.as_bytes())],
             buffer: Vec::new(),
             taken: 0,
+            too_large: (size > LARGEST && start < end).then_some(size),
             failed: false,
         }
     }
@@ -315,7 +340,7 @@ impl Decoder {
 
     /// Whether the decoder took each item of the range.
     pub fn is_done(&self) -> bool {
-        self.next.is_none() && !self.failed
+        self.next.is_none() && !self.failed && self.too_large.is_none()
     }
 
     /// The bytes that came after the end of the encoding, if any.
@@ -332,6 +357,10 @@ impl Decoder {
     pub fn next_item(&mut self) -> Option<Result<Item, Unverified>> {
         if self.failed {
             return None;
+        }
+        if let Some(size) = self.too_large.take() {
+            self.failed = true;
+            return Some(Err(Unverified::TooLarge(size)));
         }
         let chunk = self.next?;
         let available = self.buffer.len() - self.taken;
@@ -540,6 +569,8 @@ impl Proof {
     /// The proof of the groups from `start` to `end` of a blob of `size`
     /// bytes: from the group that holds `start` to the group that holds the
     /// byte before `end`. A range with no byte has the proof of its group.
+    /// It reads no pair of a blob over [`LARGEST`], so a store refuses one
+    /// before.
     pub fn new(size: u64, start: u64, end: u64) -> Self {
         let end = end.min(size).max(start.saturating_add(1).min(size));
         let (first, last) = groups_of(size, start, end);
@@ -638,7 +669,8 @@ pub struct Encoder {
 
 impl Encoder {
     /// An encoder of the groups from `start` to `end` of the blob `hash` of
-    /// `size` bytes: each a group boundary, or `end` the end of the blob.
+    /// `size` bytes: each a group boundary, or `end` the end of the blob. It
+    /// needs nothing of a blob over [`LARGEST`], so a store refuses one before.
     pub fn new(hash: &Blake3Hash, size: u64, start: u64, end: u64) -> Self {
         let tree = tree(size);
         let mut iter = items(size, start, end);
@@ -771,7 +803,7 @@ impl Groups {
         for (start, end) in self.bytes(size) {
             ranges |= chunk_ranges(size, start, end);
         }
-        if ranges.is_empty() {
+        if ranges.is_empty() || size > LARGEST {
             return 0;
         }
         let parents = ResponseIter::new(tree(size), ranges)
@@ -802,12 +834,13 @@ impl Groups {
     }
 
     /// The size and the groups of `record`, as [`Groups::encode`] writes
-    /// them, if it is one and names no group past the end of the blob.
+    /// them, if it is one, of a blob up to [`LARGEST`], and names no group past
+    /// the end of the blob.
     pub fn decode(record: &[u8]) -> Option<(u64, Groups)> {
         let (size, rest) = record.split_first_chunk::<8>()?;
         let size = u64::from_le_bytes(*size);
         let (pairs, tail) = rest.as_chunks::<16>();
-        if !tail.is_empty() {
+        if !tail.is_empty() || size > LARGEST {
             return None;
         }
         let mut groups = Groups::new();
@@ -884,6 +917,10 @@ mod tests {
                 while let Some(item) = decoder.next_item() {
                     assert!(item.is_err(), "nothing verifies against the hash");
                 }
+                assert!(
+                    !decoder.is_done() || start >= end,
+                    "a range of {size} bytes that did not verify is not done"
+                );
                 let proof = super::Proof::new(size, start, end);
                 assert!(!matches!(
                     proof.hashes(&hash, |_| Some([1; PAIR])),
@@ -903,8 +940,9 @@ mod tests {
         assert_eq!(Groups::decode(&record(3 * GROUP + 1, 0, 5)), None);
         assert_eq!(Groups::decode(&record(GROUP, u64::MAX - 1, u64::MAX)), None);
         assert_eq!(Groups::decode(&record(GROUP, 1, 0)), None);
-        let (size, groups) = Groups::decode(&record(u64::MAX, 0, 1 << 50)).unwrap();
-        assert_eq!(groups.bytes(size), [(0, u64::MAX)]);
+        let all = LARGEST.div_ceil(GROUP);
+        let (size, groups) = Groups::decode(&record(LARGEST, 0, all)).unwrap();
+        assert_eq!(groups.bytes(size), [(0, LARGEST)]);
     }
 
     #[dialog_common::test]
