@@ -5687,12 +5687,11 @@ pub(crate) fn held_together(members: &[Member], premises: &[Premise]) -> Result<
             other.the == fact.the
                 && other.layer == fact.layer
                 && fact.selector == Selector::One
-                && matches!((&other.is, &fact.is), (Syntax::Constant(one), Syntax::Constant(two))
-                    if !same_value(one, two))
+                && never_both(&other.is, &fact.is)
         });
         if let Some(other) = apart {
             // The two are named in one order, whichever is written first.
-            let mut values = [other.is.to_string(), fact.is.to_string()];
+            let mut values = [&other.is, &fact.is].map(|is| written_out(is).1.to_string());
             values.sort();
             let [one, two] = values;
             return Err((
@@ -5707,6 +5706,27 @@ pub(crate) fn held_together(members: &[Member], premises: &[Premise]) -> Result<
         facts.push(fact);
     }
     Ok(())
+}
+
+/// Whether no one value is read as `one` and as `two`, each written out. Two
+/// claims of one relation may read one stored number as two, `5.5` as 5 where
+/// they read an integer, so only values read as one type are told apart.
+fn never_both(one: &Syntax, two: &Syntax) -> bool {
+    match (written_out(one), written_out(two)) {
+        ((one_word, Syntax::Constant(one)), (two_word, Syntax::Constant(two))) => {
+            one_word == two_word && !same_value(one, two)
+        }
+        _ => false,
+    }
+}
+
+/// `is` without the type its claim reads a number as
+/// ([`typed_number`](super::typed_number)), and the word of that type.
+fn written_out(is: &Syntax) -> (Option<&str>, &Syntax) {
+    match super::typed_number(is) {
+        Some((word, number)) => (Some(word), number),
+        None => (None, is),
+    }
 }
 
 /// Whether `one` and `two` are one value, a number whatever type it is

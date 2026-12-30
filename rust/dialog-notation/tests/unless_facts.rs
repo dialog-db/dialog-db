@@ -18,6 +18,8 @@ const CLAIMS: &str = r#"
     (concept :m/a :the xyz.m/a :as any)
     (concept :m/c :the xyz.m/c :as any)
     (concept :m/n :the xyz.m/n :as natural)
+    (concept :m/real :the xyz.m/real :as float)
+    (concept :m/whole :the xyz.m/real :as integer)
     (concept :m/r :the xyz.m/r :as {:v any :w any})
     (concept :m/e :the xyz.m.e :as {keyword any})
     (concept :o/a :the other.o/a :as any)
@@ -40,6 +42,8 @@ const FACTS: &str = r#"
     (assert (t:2 :m/r* {:v 3 :w 1})) (assert (t:2 :m/e* {:k 3}))
     (assert (t:3 :m/r* {:v 3 :w 1})) (assert (t:3 :m/e* {:k 3}))
     (assert (t:3 :m/a* 6))
+    (assert (t:1 :m/n 5)) (assert (t:2 :m/n 4)) (assert (t:3 :m/n 5))
+    (assert (t:1 :m/real 5.5)) (assert (t:2 :m/real 4.5)) (assert (t:3 :m/real 5.0))
 "#;
 
 const GO: &str = r#"
@@ -136,6 +140,21 @@ async fn it_leaves_out_only_what_holds_every_relation_of_one_fact() -> Result<()
     // A blank asks only that the relation holds.
     leaves("(?x :m/a* 5 :m/c* _)", &["t:2"]).await?;
     leaves("(?x :m/c* (integer _) :m/a* 5)", &["t:2"]).await
+}
+
+/// A number is read through the type of its claim, so two claims of one
+/// relation may both hold of one number, each with a value of its own.
+#[dialog_common::test]
+async fn it_reads_a_number_through_its_claim_beside_another_relation() -> Result<()> {
+    for unless in ["(?x :m/n 5 :m/c* 3)", "(?x :m/c* 3 :m/n 5)"] {
+        leaves(unless, &["t:1", "t:2"]).await?;
+    }
+    leaves("(?x :m/n 5 :m/a* 5)", &["t:2"]).await?;
+    leaves("(?x :m/whole 5)", &["t:2"]).await?;
+    for unless in ["(?x :m/whole 5 :m/real 5.5)", "(?x :m/real 5.5 :m/whole 5)"] {
+        leaves(unless, &["t:2", "t:3"]).await?;
+    }
+    Ok(())
 }
 
 #[dialog_common::test]
