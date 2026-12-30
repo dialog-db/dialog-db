@@ -14,6 +14,7 @@ New here:
 
 - `zz_effect_arrives` (R13): an effect that came by a pull on 0.5.0 and had run
   over nothing there when the device migrated. It prints; it asserts nothing.
+- `zz_effect_arrives_layered` (R14): the same through a stack.
 - `zz_echoes_apart` (R12): an effect with no trigger over a derived relation, and
   what a person edited or took back on 0.5.0. It prints how many are wrong.
 

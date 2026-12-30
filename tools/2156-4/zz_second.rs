@@ -1637,6 +1637,14 @@ async fn zz_effect_arrives() -> Result<()> {
             for device in order.iter().chain(order.iter()) {
                 device.sync(None).await?;
             }
+            // Rules run at a commit: what one commit more on each writes.
+            for device in order.iter().chain(order.iter()) {
+                let before = device.values("app.out/label", "user:ann").await?;
+                device.write("plain/note", &format!("id:{}", device.who), "last").await?;
+                let after = device.values("app.out/label", "user:ann").await?;
+                said.push(format!("{} synced {before:?} then {after:?}", device.who));
+                device.sync(None).await?;
+            }
             let end = |of: &'static str| {
                 let order = &order;
                 async move {
@@ -1648,6 +1656,83 @@ async fn zz_effect_arrives() -> Result<()> {
                 }
             };
             println!("R13 {case}, {who}: {}; at the end ann {:?}, bob {:?}", said.join(", "), end("user:ann").await?, end("user:bob").await?);
+        }
+    }
+    Ok(())
+}
+
+/// R14: R13 through a stack. A name lies in a layer of `a`'s that `b` lacks, or
+/// the effect came into the layer. What 0.5.0 writes at `a`'s next commit through
+/// its stack, beside what the move and the commits after it write.
+#[tokio::test(flavor = "multi_thread")]
+async fn zz_effect_arrives_layered() -> Result<()> {
+    async fn commits(device: &New, is: &str) -> Result<()> {
+        let mut changes = Changes::new();
+        changes.associate("plain/note".parse()?, "id:s".parse()?, text(is), Cardinality::One);
+        let stack = device.branch.stack().perform(&device.session).await?;
+        stack.transaction().assert(changes).commit().publish().perform(&device.session).await?;
+        device.branch.refresh(&device.session).await?;
+        Ok(())
+    }
+    async fn labels(device: &New) -> Result<Vec<String>> {
+        let stack = device.branch.stack().perform(&device.session).await?;
+        let mut terms = Parameters::new();
+        for name in ["this", "out"] {
+            terms.insert(name.to_string(), Term::var(name));
+        }
+        let query = stack.query();
+        let rows = query.select(ConceptQuery { predicate: counted("app.out/label", "one")?, terms });
+        let rows = rows.perform(&device.session).try_vec().await?;
+        let mut said = Vec::new();
+        for row in rows {
+            said.push(format!("{}={}", row.get::<Entity>("this")?, row.get::<String>("out")?));
+        }
+        said.sort();
+        Ok(said)
+    }
+    for (case, steps) in [
+        (
+            "the name in a layer, the effect in the branch",
+            "layer a memory:notes; into a memory:notes app.user/name user:ann Ann; rules b labels; push b; sync a",
+        ),
+        (
+            "the name in the branch, the effect in the layer",
+            "layer a memory:notes; sync a; sync b; write a app.user/name user:ann Ann; layer b memory:notes labels; sync b; sync a",
+        ),
+    ] {
+        for who in ["0.5.0 goes on", "a alone", "a, then b", "b, then a"] {
+            let root = TempDir::new()?;
+            let mut old = Old::start(root.path());
+            old.plays("write a app.user/name user:bob Bob; push a; pull b");
+            old.plays(steps);
+            if who == "0.5.0 goes on" {
+                old.plays("stacked a plain/note id:s x");
+                // Read by this release what 0.5.0 left, without a commit.
+                old.plays("close a; close b");
+                let a = New::open(root.path(), "a").await?;
+                println!("R14 {case}, {who}: a {:?}", labels(&a).await?);
+                continue;
+            }
+            old.plays("close a; close b");
+            let a = New::open(root.path(), "a").await?;
+            let b = New::open(root.path(), "b").await?;
+            let order: Vec<&New> = match who {
+                "a alone" => vec![&a],
+                "b, then a" => vec![&b, &a],
+                _ => vec![&a, &b],
+            };
+            let mut said = Vec::new();
+            for turn in ["one", "two", "three"] {
+                for device in &order {
+                    device.sync(None).await?;
+                    device.branch.stack().perform(&device.session).await?.sync(Download::MinimalRanges).perform(&device.session).await?;
+                    commits(device, turn).await?;
+                    said.push(format!("{} {:?}", device.who, labels(device).await?));
+                    device.sync(None).await?;
+                    device.branch.stack().perform(&device.session).await?.sync(Download::MinimalRanges).perform(&device.session).await?;
+                }
+            }
+            println!("R14 {case}, {who}: {}", said.join(", "));
         }
     }
     Ok(())
