@@ -596,7 +596,12 @@ fn claimed(kind: &str) -> String {
 
 /// The rule `form` is under `claims`, or what it is refused for.
 fn rule(claims: &str, form: &str) -> Result<Result<DeductiveRule, Vec<Error>>> {
-    let checked = check(&Analyzer::new()?, &format!("{claims} {form}"));
+    rule_by(&Analyzer::new()?, &format!("{claims} {form}"))
+}
+
+/// The one rule of `form`, checked by `analyzer`, or what it is refused for.
+fn rule_by(analyzer: &Analyzer, form: &str) -> Result<Result<DeductiveRule, Vec<Error>>> {
+    let checked = check(analyzer, form);
     let refusals = checked.refusals();
     let refused: Vec<Error> = refusals.filter_map(|it| it.refusal.clone()).collect();
     if !refused.is_empty() {
@@ -801,19 +806,21 @@ async fn it_finds_the_concept_of_a_number_a_rule_concludes() -> Result<()> {
             .0;
         assert_eq!(found, ["(p:1 :o/is {:a 1 :k k:1})"], "{form}");
     }
-    let both = format!(
-        "{} (concept :o/is :the demo.o/real :as float)",
-        claimed("integer")
-    );
+    // A document is refused two claims that share a number, so each is of a
+    // document of its own, checked while the other was not there yet.
+    let mut both = Analyzer::new()?;
+    let float = "(concept :o/is :the demo.o/real :as float)";
+    let apart = [check(&both, &claimed("integer")), check(&both, float)];
+    apart.iter().for_each(|checked| both.applied(checked));
     for (way, form) in conclusions(":o/is", "1") {
-        let refused = rule(&both, &form)?.err();
+        let refused = rule_by(&both, &form)?.err();
         assert!(
             matches!(refused.as_deref(), Some([Error::Several(..)])),
             "{way}: {refused:?}"
         );
     }
     let (_, half) = &conclusions(":o/is", "1.5")[1];
-    assert!(rule(&both, half)?.is_ok(), "one claim has a half");
+    assert!(rule_by(&both, half)?.is_ok(), "one claim has a half");
     Ok(())
 }
 

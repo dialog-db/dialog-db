@@ -275,9 +275,8 @@ impl Node {
 /// a map in one.
 ///
 /// The variables are named as the engine names those of a rule it stores
-/// ([`labelling`]). `None` for a rule that has more ways to be spelled
-/// than that search tells apart
-/// ([`SEARCH_BOUND`](dialog_query::rule::canonical::SEARCH_BOUND)).
+/// ([`labelling`]). `None` for a rule that takes that search more steps
+/// than it is given ([`SEARCH_BOUND`](dialog_query::rule::canonical::SEARCH_BOUND)).
 pub(super) fn spelled(parts: &[Vec<&Syntax>], kept: &Kept) -> Result<Option<String>, Error> {
     let mut bags = 0;
     let mut nodes: Vec<(usize, Node)> = Vec::new();
@@ -315,21 +314,12 @@ pub(super) fn spelled(parts: &[Vec<&Syntax>], kept: &Kept) -> Result<Option<Stri
         lines.sort();
         lines.join("\n")
     };
-    let names = labelling(
-        &locals,
-        &atoms,
-        |classes| {
-            Ok::<_, Error>(
-                classes
-                    .iter()
-                    .flatten()
-                    .enumerate()
-                    .map(|(at, local)| (local.clone(), at.to_string()))
-                    .collect(),
-            )
-        },
-        |names| Ok(text(names).into_bytes()),
-    )?;
+    let names = labelling(&locals, &atoms).map(|order| {
+        let numbered = order.into_iter().enumerate();
+        numbered
+            .map(|(at, local)| (local, at.to_string()))
+            .collect()
+    });
     Ok(names.map(|names| text(&names)))
 }
 

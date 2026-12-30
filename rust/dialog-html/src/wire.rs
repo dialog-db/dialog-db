@@ -14,11 +14,20 @@
 //! contract never guesses.
 //!
 //! - **`Begin { version }`**: forget every node, and empty the mount
-//!   root.
-//! - **`Create { id, node }`**: make a detached node under `id`. A text
-//!   node's text is set as text; an element is made by its tag, in the
-//!   SVG namespace where its `namespace` is `Svg` (`createElementNS`) and
-//!   as a page's own element otherwise, each
+//!   root. An applier may keep what stands there where the ops that
+//!   follow draw exactly that, of the same rows and with events that post
+//!   the same, giving each node its new `id` and events. A control whose
+//!   event isn't known to have done anything by then is given what the
+//!   stream draws it with, unless somebody typed after it: an event of the
+//!   stream before is refused.
+//! - **`Create { id, node, row }`**: make a detached node under `id`. `row`,
+//!   on the outermost node of each row, says which row under the one above it
+//!   this is, alike in every stream of one view: two rows may be drawn the
+//!   same, and nothing somebody typed for one may be kept for another. It
+//!   means nothing else, and an applier that keeps nothing over a `Begin`
+//!   ignores it. A text node's text is set as text; an element is made by
+//!   its tag, in the SVG namespace where its `namespace` is `Svg`
+//!   (`createElementNS`) and as a page's own element otherwise, each
 //!   attribute with a value set with `setAttribute`, never written as
 //!   markup, one with none (`null`) left out, and each of its `events`
 //!   attached as below.
@@ -88,6 +97,9 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+use dialog_notation::view::mount::RowKey;
+
+use super::event::digest;
 use super::{HtmlError, HtmlHost, HtmlNode};
 
 /// The version of the contract a stream is in: what [`WireOp::Begin`]
@@ -173,6 +185,12 @@ pub enum WireOp {
         id: u32,
         /// What it is.
         node: HtmlNode,
+        /// Of the outermost node of a row, which row it is: a digest of
+        /// its repeat's chain and its key, the same from every host of the
+        /// view. It holds no value, though a short key could be guessed
+        /// from it. None of a node within a row.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        row: Option<String>,
     },
     /// Give a node new content, not its children.
     Set {
@@ -263,7 +281,19 @@ impl HtmlHost for WireHost {
             .next
             .checked_add(1)
             .ok_or_else(|| HtmlError::Host("number a node past u32::MAX".into()))?;
-        self.ops.push(WireOp::Create { id, node: value });
+        self.ops.push(WireOp::Create {
+            id,
+            node: value,
+            row: None,
+        });
+        Ok(id)
+    }
+
+    fn create_row(&mut self, value: HtmlNode, chain: &str, key: &RowKey) -> Result<u32, HtmlError> {
+        let id = self.create(value)?;
+        if let Some(WireOp::Create { row, .. }) = self.ops.last_mut() {
+            *row = Some(digest([chain.as_bytes(), key.bytes()]));
+        }
         Ok(id)
     }
 

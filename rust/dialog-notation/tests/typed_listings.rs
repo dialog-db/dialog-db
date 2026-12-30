@@ -15,7 +15,7 @@ mod session;
 use session::Notebook;
 
 const CLAIMS: &str = "(concept :c/a :the xyz.c/a :as [:done :todo])
-    (concept :c/a :the xyz.c/b :as [:done :huge])
+    (concept :c/a :the xyz.c/b :as [:huge :vast])
     (concept :c/any :the xyz.c/any :as any)
     (concept :c/entity :the xyz.c/entity :as entity)
     (concept :c/keyword :the xyz.c/keyword :as keyword)
@@ -68,13 +68,17 @@ fn it_reads_the_claim_that_lists_the_cases_written() -> Result<()> {
     assert!(matches!(bare, Err(Some(Error::Several(..)))), "{bare:?}");
     let one = rules("(rule (deduce (?t :out/v* ?v)) (?t :c/a* ([:done :todo] ?v)))")?;
     let turned = rules("(rule (deduce (?t :out/v* ?v)) (?t :c/a* ([:todo :done] ?v)))")?;
-    let other = rules("(rule (deduce (?t :out/v* ?v)) (?t :c/a* ([:done :huge] ?v)))")?;
+    let other = rules("(rule (deduce (?t :out/v* ?v)) (?t :c/a* ([:vast :huge] ?v)))")?;
     assert!(one.is_ok(), "{one:?}");
     assert!(other.is_ok(), "{other:?}");
     assert_eq!(one, turned, "the order of the cases is not the rule's");
     assert_ne!(one, other);
-    let both = rules("(rule (deduce (?t :out/v* ?v)) (?t :c/a* ([:done] ?v)))")?;
-    assert!(matches!(both, Err(Some(Error::Several(..)))), "{both:?}");
+    // Fewer cases are still the one's that lists them, and cases of both are
+    // of neither.
+    let fewer = rules("(rule (deduce (?t :out/v* ?v)) (?t :c/a* ([:done] ?v)))")?;
+    assert!(fewer.is_ok(), "{fewer:?}");
+    let both = rules("(rule (deduce (?t :out/v* ?v)) (?t :c/a* ([:done :huge] ?v)))")?;
+    assert!(both.is_err(), "{both:?}");
     Ok(())
 }
 
