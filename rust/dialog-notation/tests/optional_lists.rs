@@ -858,10 +858,10 @@ async fn it_refuses_a_part_of_every_item_that_may_be_missing() -> Result<()> {
     Ok(())
 }
 
-/// A type inside `... PATTERN` of a list is not asked of the items yet, so a
-/// select and a rule that say one are refused, and nothing is written. The error
-/// says how to read the items one at a time, where the type holds. The same type
-/// in a set, beside the `...` or after it in a head, is taken as before.
+/// A type inside `... PATTERN` of a list or a set is not asked of the members
+/// yet, so a select and a rule that say one are refused, and nothing is written.
+/// The error says how to read the members one at a time, where the type holds.
+/// The same type beside the `...` is taken as before.
 #[dialog_common::test]
 async fn it_refuses_a_type_inside_what_every_item_matches() -> Result<()> {
     let notebook = Notebook::open().await?;
@@ -891,7 +891,10 @@ async fn it_refuses_a_type_inside_what_every_item_matches() -> Result<()> {
             "[_ (natural _)]",
         ),
         ("{:in [... [(text _)]]}", "(text _)", "[(text _)]"),
-        ("#{... [... (text _)]}", "(text _)", "(text _)"),
+        ("#{... {:a (text _)}}", "(text _)", "{:a (text _)}"),
+        ("#{... {:a (text ?x)}}", "(text ?x)", "{:a (text ?x)}"),
+        ("#{... (text _)}", "(text _)", "(text _)"),
+        ("#{... [... (text _)]}", "(text _)", "[... (text _)]"),
         ("[:ul ... [:li (text ?x)]]", "(text ?x)", "[:li (text ?x)]"),
     ] {
         for text in [
@@ -957,11 +960,10 @@ async fn it_refuses_a_type_inside_what_every_item_matches() -> Result<()> {
         ),
         (read("[{:a (text _)}]"), vec!["l:1"]),
         (read("[... {:a _}]"), vec!["l:1", "l:2"]),
-        (read("#{... {:a (text _)}}"), vec!["l:3"]),
+        (read("#{... {:a _}}"), vec!["l:3", "l:4"]),
         (read("[... `(f ~(text ?x))]"), vec!["l:5"]),
         (read("`[... ~(text ?x)]"), vec!["l:6"]),
         (read("`(f ... ~(text ?x))"), vec!["l:7"]),
-        (read("#{... {:a (text ?x)}}"), vec!["l:3"]),
     ] {
         let rows = program.rows(&text).await?;
         let of: Vec<_> = rows.iter().map(|row| &row[1..4]).collect();

@@ -104,33 +104,28 @@ fn unaligned(read: &Syntax) -> Vec<Error> {
     }
 }
 
-/// The refusal of each `... PATTERN` of a list in `read` that says a type,
-/// `[... {:a (text ?x)}]`. The engine matches an item without it, so the list
-/// `[{:a 4}]` would be found too, and a rule stored with it would conclude less
-/// once the type is asked. `(any ?x)` names no type, and is refused there by
-/// another check. A set asks the type, and under a backtick it is no type but a
-/// list of the form.
+/// The refusal of each `... PATTERN` of a list or a set in `read` that says a
+/// type, `[... {:a (text ?x)}]`. The engine matches an item without it, so the
+/// list `[{:a 4}]` would be found too, and a rule stored with it would conclude
+/// less once the type is asked. `(any ?x)` names no type, and is refused there
+/// by another check. Under a backtick it is no type but a list of the form.
 fn typed_items(read: &Syntax) -> Vec<Error> {
+    let typed = |item: &Syntax| {
+        let each = rest_of(item).filter(|_| !is_rows(item));
+        match each.and_then(typed_within) {
+            Some(typed) => vec![Error::Collected(CollectedError::MemberTyped {
+                typed: typed.to_string().into(),
+                part: item.to_string().into(),
+                each: each.unwrap_or(item).to_string().into(),
+            })],
+            None => typed_items(item),
+        }
+    };
     match read {
         _ if is_data(read) => Vec::new(),
-        Syntax::Tuple(items) => items
-            .iter()
-            .flat_map(|item| {
-                let each = rest_of(item).filter(|_| !is_rows(item));
-                match each.and_then(typed_within) {
-                    Some(typed) => vec![Error::Collected(CollectedError::MemberTyped {
-                        typed: typed.to_string().into(),
-                        part: item.to_string().into(),
-                        each: each.unwrap_or(item).to_string().into(),
-                    })],
-                    None => typed_items(item),
-                }
-            })
-            .collect(),
-        Syntax::Map(entries) => entries
-            .iter()
-            .flat_map(|(_, value)| typed_items(value))
-            .collect(),
+        Syntax::Tuple(items) => items.iter().flat_map(typed).collect(),
+        // A set's members are the values of a map with no names.
+        Syntax::Map(entries) => entries.iter().flat_map(|(_, value)| typed(value)).collect(),
         Syntax::Application(_, operand) => {
             let parts = operand.items.iter().chain(operand.terms.values());
             parts.flat_map(typed_items).collect()

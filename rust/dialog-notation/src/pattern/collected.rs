@@ -167,12 +167,12 @@ pub enum CollectedError {
         /// What each member matches, as written.
         each: Box<str>,
     },
-    /// A `... PATTERN` of a list says the type of a part of an item, which is
-    /// not asked yet.
+    /// A `... PATTERN` of a list or a set says the type of a part of an item,
+    /// which is not asked yet.
     #[error(
         "`{part}` says the type `{typed}` of a part of every item, and types in a `... PATTERN` \
-         of a list aren't supported yet. Read the items one at a time, `(?all collection-member \
-         {each})`, with `?all` for the whole list"
+         aren't supported yet. Read the items one at a time, `(?all collection-member {each})`, \
+         with `?all` for the whole list or set"
     )]
     MemberTyped {
         /// The typed part, as written.
