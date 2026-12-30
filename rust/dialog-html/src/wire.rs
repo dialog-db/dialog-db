@@ -16,10 +16,12 @@
 //! - **`Begin { version }`**: forget every node, and empty the mount
 //!   root. An applier may keep a node that stands there for one the ops
 //!   that follow draw: of the same row, in the same place in it, an
-//!   element of the same tag, namespace and attribute names, and with
-//!   events that post the same. It gives the node its new `id` and events,
-//!   and what differs as a `Set` would. A control whose event isn't known
-//!   to have done anything by then is given what the stream draws it with,
+//!   element of the same tag, namespace and attribute names, with the same
+//!   `id`, `name` and `type`, and with events that post the same. It gives
+//!   the node its new `id` and events, and what differs as a `Set` would,
+//!   but a control whose event still waits keeps what it holds. One whose
+//!   event isn't known to have done anything by then is given what the
+//!   stream draws it with,
 //!   unless somebody typed after it, or its text may not have been saved:
 //!   that text stays, and is marked.
 //! - **`Create { id, node, row }`**: make a detached node under `id`. `row`,
