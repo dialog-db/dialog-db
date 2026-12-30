@@ -37,7 +37,7 @@ use crate::corpus::{CorpusRelation, Type, Value};
 use crate::error::TypeError;
 use crate::matching::{self, by_places};
 use crate::pattern::{self, Pattern};
-use crate::planner::{Conjunction, Disjunction, Plan, Ranges, RelativeBound};
+use crate::planner::{Conjunction, Disjunction, LOOKED_UP, Plan, Ranges, RelativeBound};
 #[cfg(test)]
 use crate::recall::evaluations;
 use crate::rule::body;
@@ -61,7 +61,7 @@ use dialog_capability::Provider;
 use dialog_corpus::selector::Constrained;
 use dialog_corpus::{Holding, LayerId, Lookahead, Selector, encode_value_owned};
 use exit::{Exit, Exiting};
-use futures_util::future::{Either, try_join};
+use futures_util::future::{Either, FutureExt, try_join};
 use futures_util::{Stream, StreamExt, TryStreamExt, stream};
 use lookup::{Elected, Holds, Lookup};
 use nesting::{Descent, Identity, Input, Nested};
@@ -1411,16 +1411,15 @@ impl ConceptQuery {
                     let rows = Box::pin(stream::iter([Ok(first)]).chain(selection));
                     app.read_each_row(rules, rows, env, ranges, narrowing, descent)
                 } else {
-                    let plan = app.ranged_plan(
-                        &rules,
-                        &seeds,
-                        &first,
-                        &app.proved_bounds(&first, ranges.as_deref(), elect.is_none() && !widen),
-                        narrowing.as_deref(),
-                    );
-                    let exact = narrowing.filter(|n| !n.exact_fields.is_empty());
-                    let rows = stream::iter([Ok(first)]).chain(selection);
-                    app.through(&plan, rows, env, Reading { elect, widen, declared: None, stored: false, exact, concluded: None }, descent)
+                    let bounds = app.proved_bounds(&first, ranges.as_deref(), elect.is_none() && !widen);
+                    if bounds.is_empty() {
+                        let plan = app.ranged_plan(&rules, &seeds, &first, &bounds, narrowing.as_deref());
+                        let exact = narrowing.filter(|n| !n.exact_fields.is_empty());
+                        let rows = stream::iter([Ok(first)]).chain(selection);
+                        app.through(&plan, rows, env, Reading { elect, widen, declared: None, stored: false, exact, concluded: None }, descent)
+                    } else {
+                        app.read_compared(rules, first, Box::pin(selection), bounds, env, narrowing, descent)
+                    }
                 };
                 for await merged in read {
                     yield merged?;
@@ -1660,6 +1659,92 @@ impl ConceptQuery {
                 for await merged in app.through(&plan, single, env, reading, descent.clone()) {
                     yield merged?;
                 }
+            }
+        })
+    }
+
+    /// The rows of this read for `first` and for those of `rest`, where a
+    /// comparison with a constant bounds a field ([`bounds`](Self::bounds)).
+    ///
+    /// Read by the range of its values, or whole where the range leaves many
+    /// rows ([`Disjunction::ranges_widely`]): the comparison filters them
+    /// either way. The range is begun beside the question, so that one few
+    /// rows are in waits for no answer.
+    ///
+    /// A read that elects or widens does not come here.
+    #[allow(clippy::too_many_arguments)]
+    fn read_compared<'a, Env>(
+        &self,
+        rules: ConceptRules,
+        first: Match,
+        rest: Pin<Box<dyn Selection + 'a>>,
+        bounds: Vec<(String, Kind)>,
+        env: &'a Env,
+        narrowing: Option<Arc<ConceptNarrowing>>,
+        descent: Descent<'a>,
+    ) -> Pin<Box<dyn Selection + 'a>>
+    where
+        Env: crate::Scope<'a>,
+    {
+        let app = self.clone();
+        Box::pin(try_stream! {
+            let seeds = app.seeds(false);
+            let ranged = app.ranged_plan(&rules, &seeds, &first, &bounds, narrowing.as_deref());
+            let whole = app.ranged_plan(&rules, &seeds, &first, &[], narrowing.as_deref());
+            let exact = narrowing.filter(|n| !n.exact_fields.is_empty());
+            let reading = || Reading { elect: None, widen: false, declared: None, stored: false, exact: exact.clone(), concluded: None };
+
+            let asking = extract_parameters(&first, &seeds)
+                .map_err(|e| EvaluationError::Store(e.to_string()))?;
+            let rows = stream::iter([Ok(first)]).chain(rest);
+            if !ranged.may_range_widely(&whole, &asking) {
+                for await merged in app.through(&ranged, rows, env, reading(), descent) {
+                    yield merged?;
+                }
+                return;
+            }
+            // What the range takes of the rows is kept for the other read.
+            let (rows, kept) = fork_stream(rows);
+            let mut begun = app.through(&ranged, rows, env, reading(), descent.clone());
+            let mut found = Vec::new();
+            let wide = {
+                let mut asked = Box::pin(ranged.ranges_widely(&whole, &asking, env));
+                // Both are polled each time, the range first: it is read on
+                // while the question waits, and held no longer than that.
+                future::poll_fn(|context| {
+                    while found.len() < LOOKED_UP {
+                        let row = begun.poll_next_unpin(context);
+                        if let Poll::Ready(None) = row {
+                            return Poll::Ready(false);
+                        }
+                        if let Poll::Ready(wide) = asked.poll_unpin(context) {
+                            if let Poll::Ready(Some(row)) = row {
+                                found.push(row);
+                            }
+                            return Poll::Ready(wide);
+                        }
+                        match row {
+                            Poll::Ready(Some(row)) => found.push(row),
+                            _ => return Poll::Pending,
+                        }
+                    }
+                    asked.poll_unpin(context)
+                })
+                .await
+            };
+            if wide {
+                drop((begun, found));
+                for await merged in app.through(&whole, kept, env, reading(), descent) {
+                    yield merged?;
+                }
+                return;
+            }
+            drop(kept);
+            for merged in found {
+                yield merged?;
+            }
+            for await merged in begun {
+                yield merged?;
             }
         })
     }
