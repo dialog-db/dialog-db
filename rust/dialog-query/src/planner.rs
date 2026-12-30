@@ -311,7 +311,7 @@ impl Planner {
         let others = first
             .rivals
             .iter()
-            .map(|start| order.plan_from(Some(*start)).map(&assemble))
+            .map(|start| order.plan_from(Some(*start)).map(assemble))
             .collect::<Result<Vec<_>, _>>()?;
         let mut plan = assemble(first);
         plan.others = (!others.is_empty()).then(|| Arc::new(others));
