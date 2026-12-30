@@ -1098,13 +1098,11 @@ impl DeductiveRule {
         exact_writes(spelling.writes.as_ref()?, &spelling.premises).ok()
     }
 
-    /// This rule's content-addressed identity: `rule:` and the base58 of
-    /// the merkle reference of its canonical spelling (see
-    /// [`reference`](crate::rule::reference)). A pure function of that
-    /// spelling, so two bodies that differ only in what their locals are
-    /// called or in the order of their premises are one rule: one entity
-    /// its facts are stored under, one plan cache entry, one body memo.
-    /// Every rule that compiles has one.
+    /// The entity this rule is stored under: the name of its definition,
+    /// `deduce:1:` and the base58 of the reference of that value. Two bodies
+    /// that differ only in what their locals are called or in the order of
+    /// their premises are one rule. A rule that no definition says is stored
+    /// nowhere, and goes by its hash (`rule:…`).
     pub fn this(&self) -> Entity {
         match self.named_definition() {
             Some(named) => named.entity().clone(),

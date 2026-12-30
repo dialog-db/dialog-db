@@ -441,12 +441,11 @@ impl InductiveRule {
         body::encode_writes(&body).expect(SPELLED)
     }
 
-    /// This rule's content-addressed identity: `rule:` and the base58 of
-    /// the merkle reference of its canonical spelling (see
-    /// [`reference`](crate::rule::reference)), the same for every
-    /// spelling of the body and every order of its writes. The head is
-    /// keyed `induce`, so an inductive rule never collides with the
-    /// deductive rule of the same body. Every rule that compiles has one.
+    /// The entity this rule is stored under: the name of its definition,
+    /// `induce:1:` and the base58 of the reference of that value, the same for
+    /// every spelling of the body and every order of its writes. A rule that no
+    /// definition says is stored nowhere, and goes by its
+    /// hash (`rule:…`).
     pub fn this(&self) -> Entity {
         match self.named_definition() {
             Some(named) => named.entity().clone(),

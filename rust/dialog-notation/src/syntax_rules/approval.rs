@@ -1,8 +1,8 @@
 //! Which rules about syntax a member approved together.
 //!
 //! Two rules that conclude different forms of one form are warned of until
-//! a member says that both are meant, `(assert (rule:A
-//! :syntax-approved-with* rule:B))`. It is a fact of the space like any
+//! a member says that both are meant, `(assert (deduce:A
+//! :syntax-approved-with* deduce:B))`. It is a fact of the space like any
 //! other: whoever may write writes it, every replica that syncs has it, and
 //! it covers the two rules wherever they meet and whichever of them it
 //! names first. A rule is named by its entity, so an edited rule is another
@@ -239,8 +239,8 @@ pub(super) fn unwritten(made: &Syntax, written: &Syntax, names: &BTreeSet<String
 }
 
 /// Each part of `form` that names one of `names` and is said by a word, with
-/// the nearest word around it: `assert` and `(rule:A :syntax-approved-with*
-/// rule:B)`, a member of a set by itself. Gives whether `form` names one
+/// the nearest word around it: `assert` and `(deduce:A :syntax-approved-with*
+/// deduce:B)`, a member of a set by itself. Gives whether `form` names one
 /// that no word in it says.
 fn saying<'a>(
     form: &'a Syntax,
