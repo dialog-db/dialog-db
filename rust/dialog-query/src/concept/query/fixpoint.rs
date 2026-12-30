@@ -51,6 +51,7 @@
 //! afterwards.
 
 use super::affected::{MovedRead, moved_reads, relations_read};
+use super::ahead::{Sizes, ask_first};
 use super::growth::{
     Body, Counting, Finds, Growing, Limit, Made, Read, Site, Step, Weight, growing, is_outgrown,
     opened, outgrown,
@@ -65,6 +66,7 @@ use crate::attribute::query::all::read_kind;
 use crate::attribute::{LayersRead, Relation, The};
 use crate::concept::descriptor::ConceptDescriptor;
 use crate::corpus::Fact;
+use crate::dependencies::Yielded;
 use crate::error::EvaluationError;
 use crate::matching::{self, Asked};
 use crate::negation::Negation;
@@ -90,6 +92,7 @@ use core::{iter, mem};
 use dialog_capability::Provider;
 use dialog_corpus::LayerId;
 use futures_util::TryStreamExt;
+use futures_util::future::try_join;
 use std::borrow::Cow;
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, hash_map};
@@ -1413,7 +1416,8 @@ pub(crate) fn declared(descriptor: &ConceptDescriptor) -> impl Fn(&str) -> Optio
 /// `occurrence` with each number field read through the type its concept
 /// declares: the table holds a number as it was stored or concluded, and
 /// a premise reads it as the stored scan of the field would.
-fn reading_declared(mut occurrence: ConceptQuery) -> ConceptQuery {
+fn reading_declared(occurrence: ConceptQuery) -> ConceptQuery {
+    let mut occurrence = occurrence.asking_floats();
     for (name, declared) in number_fields(&occurrence.predicate) {
         let Some(term) = occurrence.terms.get(&name) else {
             continue;
@@ -1587,7 +1591,8 @@ pub(super) fn meeting(
     Ok(merged)
 }
 
-/// The numbers written out that `input` asks `terms` for, by operand.
+/// The decimals written with their places that `input` asks `terms` for, by
+/// operand.
 pub(crate) fn written_in(input: &Match, terms: &Parameters) -> Vec<(String, Value)> {
     terms
         .iter()
@@ -1599,10 +1604,7 @@ pub(crate) fn written_in(input: &Match, terms: &Parameters) -> Vec<(String, Valu
                 } if input.written(name) => input.value_of(name)?,
                 Term::Variable { .. } => return None,
             };
-            value
-                .data_type()
-                .is_number()
-                .then(|| (operand.clone(), value.clone()))
+            matching::by_places(value).then(|| (operand.clone(), value.clone()))
         })
         .collect()
 }
@@ -1660,7 +1662,7 @@ impl SplitRule {
     }
 
     /// Split `rule`, one of the concept `descriptor`'s in the component of
-    /// `root`; `stored` where it is the concept's own. `named` is the
+    /// `root`, the cycle `on`; `stored` where it is the concept's own. `named` is the
     /// spelling of each concept its rows are held under, the first met,
     /// which an occurrence of a concept not met before adds to.
     fn of(
@@ -1668,7 +1670,7 @@ impl SplitRule {
         stored: bool,
         descriptor: &ConceptDescriptor,
         analysis: &ProgramAnalysis,
-        root: &Entity,
+        (root, on): (&Entity, usize),
         named: &mut HashMap<Entity, ConceptDescriptor>,
     ) -> Result<Self, EvaluationError> {
         let entity = ProgramAnalysis::node(descriptor);
@@ -1679,7 +1681,7 @@ impl SplitRule {
         let mut own = Vec::new();
         let mut base = Vec::new();
         for premise in rule.analysis().premises() {
-            match in_component(premise, analysis, root)? {
+            match in_component(premise, analysis, root, on)? {
                 Some(query) => {
                     // An occurrence names the concept under the
                     // premise's spelling; the table holds the rows of
@@ -1835,8 +1837,8 @@ fn read_of(concept: &ConceptDescriptor, terms: Option<&Parameters>) -> LayersRea
     layers.through(kind, Election::of(field).elects())
 }
 
-/// The premise's in-component occurrence, when it reads a concept in
-/// the same cycle as `root`: an ordinary premise, joined from the
+/// The premise's in-component occurrence, when it reads what the cycle `on`
+/// of `root` yields: an ordinary premise, joined from the
 /// answer table. A negation or an optional read of such a concept
 /// tests for absence in a set the cycle is still deriving, which the
 /// program analysis quarantines a rule over; one left is an error.
@@ -1853,6 +1855,7 @@ fn in_component(
     premise: &Premise,
     analysis: &ProgramAnalysis,
     root: &Entity,
+    on: usize,
 ) -> Result<Option<ConceptQuery>, EvaluationError> {
     // An attribute read of a keyed collection's entries reads the
     // collection top-down: inside its own cycle it would read it anew at
@@ -1865,14 +1868,14 @@ fn in_component(
         Premise::Assert(Proposition::OptionalAttribute(read)) => Some(read.query()),
         _ => None,
     };
-    if let Some((collection, _, _)) = read.and_then(|read| read.unrewritten_collection_read()) {
+    if let Some((collection, _, _)) = read.and_then(|read| read.unrewritten_collection_read())
+        && analysis.yielding(&collection) == Yielded::By(on)
+    {
         let target = ProgramAnalysis::node(&collection.predicate);
-        if analysis.in_same_cycle(root, &target) {
-            return Err(EvaluationError::AbsenceThroughRecursion {
-                concept: root.to_string(),
-                target: target.to_string(),
-            });
-        }
+        return Err(EvaluationError::AbsenceThroughRecursion {
+            concept: root.to_string(),
+            target: target.to_string(),
+        });
     }
     let (query, absence, plain) = match premise {
         Premise::Assert(Proposition::Concept(query)) => (query.clone(), query.widens(), true),
@@ -1897,7 +1900,7 @@ fn in_component(
         _ => return Ok(None),
     };
     let target = ProgramAnalysis::node(&query.predicate);
-    if !analysis.in_same_cycle(root, &target) || !analysis.reaches(&query.predicate) {
+    if analysis.yielding(&query) != Yielded::By(on) || !analysis.reaches(&query.predicate) {
         return Ok(None);
     }
     if absence {
@@ -2020,13 +2023,16 @@ pub(crate) fn project(
     keyed.then_some(row)
 }
 
-/// Discover the queried concept's strongly connected component:
+/// Discover the strongly connected component `on` of the queried concept:
 /// starting from the root, follow in-component premises (each embeds
 /// its target's full descriptor) and collect every member's rules,
-/// split into recursive occurrences and base premises.
+/// split into recursive occurrences and base premises. Of a keyed collection,
+/// the rules concluding an entry on the cycle, and those of what the cycle
+/// reads together with it ([`ProgramAnalysis::is_read_with`]).
 async fn discover<'a, Env>(
     root: &ConceptDescriptor,
     analysis: &ProgramAnalysis,
+    on: usize,
     env: &'a Env,
 ) -> Result<HashMap<Entity, Member>, EvaluationError>
 where
@@ -2040,9 +2046,6 @@ where
     let mut queue = vec![(root.clone(), read_of(root, None))];
     while let Some((descriptor, layers)) = queue.pop() {
         let entity = ProgramAnalysis::node(&descriptor);
-        if !analysis.in_same_cycle(&root_entity, &entity) {
-            continue;
-        }
         let known = members.get(&entity);
         if known.is_some_and(|member| member.reads.contains(&layers)) {
             continue;
@@ -2055,11 +2058,20 @@ where
             Some(_) => 1,
             None => usize::MAX,
         };
+        // The type the cycle gives the concept: what is read with it takes
+        // the rules of that type, as a read of it off the cycle does.
+        let typed = (bundle.installed().iter())
+            .filter(|rule| analysis.is_on(rule, on))
+            .find_map(|rule| rule.conclusion().attribute_field()?.1.content_type());
         let mut rules = Vec::new();
         let installs = iter::once(None).chain(bundle.installs().iter().cloned().map(Some));
         for (at, (rule, installed)) in bundle.rules().zip(installs).take(taken).enumerate() {
             // The concept's own rule comes first.
             let stored = at == 0;
+            let read = || analysis.is_read_with(rule, on) && rule.concludes_for(typed);
+            if !stored && !analysis.is_on(rule, on) && !read() {
+                continue;
+            }
             let identity = rule.compiled_identity();
             let since = installed.map(|installed| match &identity {
                 Some(rule) => analysis.in_force_since(rule, &installed).clone(),
@@ -2070,7 +2082,7 @@ where
                 stored,
                 &descriptor,
                 analysis,
-                &root_entity,
+                (&root_entity, on),
                 &mut named,
             )?;
             if stored {
@@ -2569,9 +2581,8 @@ where
     let mut next = Vec::new();
     for partial in partials {
         let held = partial.is_bounded().then(|| partial.weight());
-        let rows = plan
-            .clone()
-            .evaluate_within(partial.seed(), env, descent.clone());
+        let plan = plan.clone().as_planned();
+        let rows = plan.evaluate_within(partial.seed(), env, descent.clone());
         let Some(held) = held else {
             let rows: Vec<Match> = rows.try_collect().await?;
             next.extend(rows);
@@ -2806,7 +2817,7 @@ pub(crate) fn project_complete(
 fn conclude(types: &TypeEnv, mut row: Match) -> Option<Match> {
     for (name, kind) in types.concluded() {
         if let Some(value) = row.value_of(name) {
-            let read = kind.view(value.clone())?;
+            let read = kind.concluding(value.clone())?;
             row.rebind(name, read);
         }
     }
@@ -3263,6 +3274,16 @@ where
     Ok(derived)
 }
 
+/// The cycle a read of `root` whole is yielded by: the first, of a keyed
+/// collection whose entries are on several.
+fn cycle_of(root: &ConceptDescriptor, analysis: &ProgramAnalysis) -> usize {
+    match analysis.yielded(root, None) {
+        Yielded::By(on) => on,
+        Yielded::InPart(on) => on.first().copied().unwrap_or(usize::MAX),
+        Yielded::TopDown => usize::MAX,
+    }
+}
+
 /// Compute the full fixpoint of the queried concept's strongly
 /// connected component into `table` and return the rows derived for
 /// the queried concept itself.
@@ -3275,7 +3296,8 @@ pub async fn evaluate_table<'a, Env>(
 where
     Env: crate::Scope<'a>,
 {
-    evaluate_table_within(root, analysis, env, table, &Descent::default()).await
+    let on = cycle_of(root, analysis);
+    evaluate_table_within(root, analysis, on, env, table, &Descent::default()).await
 }
 
 /// [`evaluate_table`], the reads of the rules' bodies polled on
@@ -3284,6 +3306,7 @@ where
 pub(crate) async fn evaluate_table_within<'a, Env>(
     root: &ConceptDescriptor,
     analysis: &ProgramAnalysis,
+    on: usize,
     env: &'a Env,
     table: &mut InMemoryAnswerTable,
     descent: &Descent<'a>,
@@ -3294,7 +3317,7 @@ where
     #[cfg(test)]
     evaluations::note_settled();
     let root_entity = ProgramAnalysis::node(root);
-    let members = discover(root, analysis, env).await?;
+    let members = discover(root, analysis, on, env).await?;
 
     // Seed round: rules with no recursive occurrence evaluate fully
     // top-down. A reducing seed rule folds its body first — the stratification check
@@ -3303,12 +3326,26 @@ where
     // reducing rule *with* an in-component occurrence never reaches
     // evaluation: that occurrence is an aggregating edge inside its
     // own component, rejected by [`ProgramAnalysis::check`].)
+    let mut seeds = Vec::new();
     for member in members.values() {
         for split in &member.rules {
-            if !split.occurrences.is_empty() {
-                continue;
+            if split.occurrences.is_empty() {
+                let plan = split
+                    .reading(split.rule.plan(&Environment::new()))
+                    .as_planned();
+                seeds.push((member, split, plan));
             }
-            let plan = split.reading(split.rule.plan(&Environment::new()));
+        }
+    }
+    let sizes = match seeds.len() > 1 {
+        true => {
+            let bodies = seeds.iter().map(|(.., plan)| plan.clone()).collect();
+            Box::pin(ask_first(bodies, env)).await?
+        }
+        false => Sizes::default(),
+    };
+    let seeded = async {
+        for (member, split, plan) in seeds {
             let body = plan.evaluate_within(Match::eager().seed(), env, descent.clone());
             let mut met = LimitsMet::new();
             let results: Vec<Match> = match split.rule.reducer() {
@@ -3334,9 +3371,12 @@ where
                 }
             }
         }
-    }
+        Ok(())
+    };
+    try_join(Box::pin(seeded), Box::pin(sizes.ask(env))).await?;
 
-    settle(&root_entity, members, table, env, descent).await?;
+    let entries = analysis.entries_on(on);
+    settle(&root_entity, members, entries, table, env, descent).await?;
     Ok(table.found(root))
 }
 
@@ -3364,10 +3404,12 @@ where
 /// left out as they are worked in, unless one of its premises can lose what it
 /// matched by them ([`leave_out`]).
 ///
-/// The environment is told which were left out ([`Unsettled`]).
+/// The environment is told which were left out ([`Unsettled`]). `entries` are
+/// those of its keyed collections the recursion goes through.
 async fn settle<'a, Env>(
     root: &Entity,
     mut members: HashMap<Entity, Member>,
+    entries: Vec<Entity>,
     table: &mut InMemoryAnswerTable,
     env: &'a Env,
     descent: &Descent<'a>,
@@ -3379,7 +3421,7 @@ where
     if makers.is_empty() {
         return delta_rounds(root, &members, table, Limit::large(), env, descent).await;
     }
-    let component: Vec<Entity> = nodes.into_iter().cloned().collect();
+    let component: Vec<Entity> = nodes.into_iter().cloned().chain(entries).collect();
     let asked = Settled {
         component: component.clone(),
     };
@@ -3614,7 +3656,8 @@ pub async fn evaluate<'a, Env>(
 where
     Env: crate::Scope<'a>,
 {
-    evaluate_within(root, analysis, env, &Descent::default()).await
+    let on = cycle_of(root, analysis);
+    evaluate_within(root, analysis, on, env, &Descent::default()).await
 }
 
 /// [`evaluate`], the reads of the rules' bodies polled on `descent`:
@@ -3622,6 +3665,7 @@ where
 pub(crate) async fn evaluate_within<'a, Env>(
     root: &ConceptDescriptor,
     analysis: &ProgramAnalysis,
+    on: usize,
     env: &'a Env,
     descent: &Descent<'a>,
 ) -> Result<Vec<Answer>, EvaluationError>
@@ -3629,25 +3673,29 @@ where
     Env: crate::Scope<'a>,
 {
     let mut table = InMemoryAnswerTable::default();
-    let rows = evaluate_table_within(root, analysis, env, &mut table, descent).await?;
-    elect_fields(root, analysis, &table, None, rows)
+    let rows = evaluate_table_within(root, analysis, on, env, &mut table, descent).await?;
+    elect_fields(root, analysis, on, &table, None, rows)
 }
 
 /// The fields of `root` whose one value is elected among rows of its own
-/// cycle ([`elect_fields`]), each with its relation and how it elects.
+/// cycle, `on` ([`elect_fields`]), each with its relation and how it elects.
 fn elected_fields(
     root: &ConceptDescriptor,
     analysis: &ProgramAnalysis,
+    on: usize,
 ) -> Vec<(String, ConceptDescriptor, Election)> {
     if root.attribute_field().is_some() {
         return Vec::new();
     }
-    let node = ProgramAnalysis::node(root);
     let fields = root.with().iter().filter_map(|(name, field)| {
         let attribute = ConceptDescriptor::of_attribute(field);
-        let relation = ProgramAnalysis::node(&attribute);
         let election = Election::of(field);
-        let elects = election.elects() && analysis.in_same_cycle(&node, &relation);
+        let on_cycle = match analysis.yielded(&attribute, None) {
+            Yielded::By(cycle) => cycle == on,
+            Yielded::InPart(cycles) => cycles.contains(&on),
+            Yielded::TopDown => false,
+        };
+        let elects = election.elects() && on_cycle;
         elects.then(|| (name.to_string(), attribute, election))
     });
     fields.collect()
@@ -3694,14 +3742,9 @@ where
     let mut table = InMemoryAnswerTable::default();
     let operands = operand_names(root);
     let slot = layer_slot(root);
-    let found = found.iter().filter_map(|matched| {
-        let layer = match slot.map(|slot| matched.value_of(slot)) {
-            None => LayerId::primary(),
-            Some(Some(Value::Entity(layer))) => LayerId::of(layer),
-            Some(_) => return None,
-        };
-        Some(seed_answer(root, &operands, matched)?.in_layer(layer))
-    });
+    let found = found
+        .iter()
+        .filter_map(|matched| read_answer(root, &operands, slot, matched));
     // A row of the component and a stored one of the same value are one, in
     // each layer where the read binds it, however the component found it.
     let rows = rows.into_iter().map(|answer| {
@@ -3713,6 +3756,33 @@ where
     }
     table.advance();
     Ok(table.total_rows(&node).into_iter().cloned().collect())
+}
+
+/// The answer `matched`, a row of a read of `root`, is, in the layer it binds
+/// under `slot` where the read binds one.
+fn read_answer(
+    root: &ConceptDescriptor,
+    operands: &[Arc<str>],
+    slot: Option<&str>,
+    matched: &Match,
+) -> Option<Answer> {
+    let layer = match slot.map(|slot| matched.value_of(slot)) {
+        None => LayerId::primary(),
+        Some(Some(Value::Entity(layer))) => LayerId::of(layer),
+        Some(_) => return None,
+    };
+    Some(seed_answer(root, operands, matched)?.in_layer(layer))
+}
+
+/// The answers `rows`, those of a read of `root` binding each operand under
+/// its own name, are, as the types it declares read them ([`read_out`]).
+pub(crate) fn answers_of(root: &ConceptDescriptor, rows: &[Match]) -> Vec<Answer> {
+    let operands = operand_names(root);
+    let slot = layer_slot(root);
+    let answers = rows
+        .iter()
+        .filter_map(|matched| read_answer(root, &operands, slot, matched));
+    read_out(answers.collect(), root)
 }
 
 /// The answer `matched`, a row of the body of a rule that reads no member of
@@ -3741,33 +3811,46 @@ fn seed_answer(
 /// field's relation is a member of the cycle, so its candidates and what
 /// each stands as are in `table`. An attribute concept is its own field,
 /// elected where it is read.
+///
+/// Of a field over a keyed collection the cycle derives some entries, and the
+/// others were read elected.
 fn elect_fields(
     root: &ConceptDescriptor,
     analysis: &ProgramAnalysis,
+    on: usize,
     table: &InMemoryAnswerTable,
     things: Option<&BTreeSet<Entity>>,
     mut rows: Vec<Answer>,
 ) -> Result<Vec<Answer>, EvaluationError> {
-    for (name, attribute, election) in elected_fields(root, analysis) {
+    for (name, attribute, election) in elected_fields(root, analysis, on) {
         let relation = ProgramAnalysis::node(&attribute);
         let candidates = match things {
             Some(things) => table.rows_of(&relation, things, &Finding::of(&attribute)),
             None => table.found(&attribute),
         };
         let candidates = read_out(candidates, &attribute);
+        let entry = |row: &Row, key: &str| {
+            [row.get("this"), row.get(key)].map(|operand| operand.map(Value::identity_key))
+        };
+        let value = |row: &Row, name: &str| row.get(name).map(Value::identity_key);
+        let derived: HashSet<_> = candidates
+            .iter()
+            .map(|answer| entry(&answer.row, &VALUE_KEY))
+            .collect();
         let mut elected = election.elect_component(candidates, ConceptDescriptor::VALUE)?;
         hold(&mut elected);
-        let cell = |row: &Row, value: &str, key: &str| {
-            [row.get("this"), row.get(key), row.get(value)]
-                .map(|operand| operand.map(Value::identity_key))
-        };
         let elected: HashSet<_> = elected
             .iter()
-            .map(|answer| cell(&answer.row, ConceptDescriptor::VALUE, &VALUE_KEY))
+            .map(|Answer { row, .. }| {
+                (entry(row, &VALUE_KEY), value(row, ConceptDescriptor::VALUE))
+            })
             .collect();
         let key = The::key_operand(&name);
-        rows.retain(|answer| {
-            answer.row.get(&name).is_none() || elected.contains(&cell(&answer.row, &name, &key))
+        rows.retain(|Answer { row, .. }| {
+            let at = entry(row, &key);
+            row.get(&name).is_none()
+                || !derived.contains(&at)
+                || elected.contains(&(at, value(row, &name)))
         });
     }
     Ok(rows)
@@ -4142,7 +4225,8 @@ pub async fn extend<'a, Env>(
 where
     Env: crate::Scope<'a>,
 {
-    let mut members = discover(root, analysis, env).await?;
+    let on = cycle_of(root, analysis);
+    let mut members = discover(root, analysis, on, env).await?;
     match Moves::of(&members, additions, &[], env).await? {
         Some(mut moves) if !moves.lose() => {
             if !leave_out(&mut members, &mut moves, &table.left_out, additions) {
@@ -4281,7 +4365,8 @@ pub async fn retract<'a, Env>(
 where
     Env: crate::Scope<'a>,
 {
-    let members = discover(root, analysis, env).await?;
+    let on = cycle_of(root, analysis);
+    let members = discover(root, analysis, on, env).await?;
     match Moves::of(&members, &[], deletions, env).await? {
         Some(moves) if !moves.gain() => {
             let descent = Descent::default();
@@ -4647,8 +4732,13 @@ where
     Ok(derived)
 }
 
-/// A retained fixpoint carried across evaluations by a standing
-/// subscription: the answer table handle plus, when the poll's
+/// The fixpoints a standing subscription retains between its polls: the
+/// answer table of each cycle that yields rows of the concept it queries.
+#[derive(Default)]
+pub struct Retained(HashMap<usize, InMemoryAnswerTable>);
+
+/// The retained fixpoints carried across evaluations by a standing
+/// subscription: the tables the last poll left plus, when the poll's
 /// changes were additions only, the new facts to seed a semi-naive
 /// continuation from. Attached to a concept's
 /// [`ConceptRules`](crate::ConceptRules) by the query environment;
@@ -4659,12 +4749,13 @@ where
 /// keeps them.
 #[derive(Clone, Default)]
 pub struct Continuation {
-    table: Arc<Mutex<Option<InMemoryAnswerTable>>>,
+    tables: Arc<Mutex<Retained>>,
     additions: Arc<Vec<Fact>>,
     deletions: Arc<Vec<Fact>>,
     /// Whether every row is asked for, whatever moved.
     whole: bool,
-    evaluated: Arc<Mutex<Option<Evaluated>>>,
+    /// What it answered from, by the cycle.
+    evaluated: Arc<Mutex<HashMap<usize, Evaluated>>>,
 }
 
 /// A table an evaluation carried or built, until its answer is taken in, with
@@ -4682,12 +4773,13 @@ impl Evaluated {
         table: InMemoryAnswerTable,
         root: &ConceptDescriptor,
         analysis: &ProgramAnalysis,
+        on: usize,
     ) -> Self {
         let moved = table.carried.as_ref().map(|carried| {
             let total = &table.total;
             let node = ProgramAnalysis::node(root);
             let mut moved = carried.moved(total, &node, &Finding::of(root));
-            for (_, attribute, _) in elected_fields(root, analysis) {
+            for (_, attribute, _) in elected_fields(root, analysis, on) {
                 let relation = ProgramAnalysis::node(&attribute);
                 moved.extend(carried.moved(total, &relation, &Finding::of(&attribute)));
             }
@@ -4701,6 +4793,7 @@ impl Evaluated {
         &self,
         root: &ConceptDescriptor,
         analysis: &ProgramAnalysis,
+        on: usize,
     ) -> Result<Vec<Answer>, EvaluationError> {
         let moved = self.moved.as_ref();
         let rows = match moved {
@@ -4710,7 +4803,7 @@ impl Evaluated {
             }
             None => self.table.found(root),
         };
-        elect_fields(root, analysis, &self.table, moved, rows)
+        elect_fields(root, analysis, on, &self.table, moved, rows)
     }
 }
 
@@ -4724,12 +4817,12 @@ impl fmt::Debug for Continuation {
 }
 
 impl Continuation {
-    /// A continuation over the subscription-held `table`. Without
+    /// A continuation over the subscription-held `tables`. Without
     /// changes attached, evaluation rebuilds into the handle (the
     /// first evaluation, or a recompute).
-    pub fn new(table: Arc<Mutex<Option<InMemoryAnswerTable>>>) -> Self {
+    pub fn new(tables: Arc<Mutex<Retained>>) -> Self {
         Continuation {
-            table,
+            tables,
             ..Continuation::default()
         }
     }
@@ -4756,27 +4849,40 @@ impl Continuation {
     /// other. `None` where all rows were.
     pub fn moved(&self) -> Option<BTreeSet<Entity>> {
         let evaluated = self.evaluated.lock().expect("fixpoint table lock");
-        evaluated.as_ref()?.moved.clone()
+        if evaluated.is_empty() {
+            return None;
+        }
+        let mut moved = BTreeSet::new();
+        for evaluated in evaluated.values() {
+            moved.extend(evaluated.moved.iter().flatten().cloned());
+            evaluated.moved.as_ref()?;
+        }
+        Some(moved)
     }
 
-    /// Whoever evaluated took the answer in: hold the table for the changes
+    /// Whoever evaluated took the answer in: hold the tables for the changes
     /// after these.
     ///
-    /// Until then it is not held. An evaluation can fail once the table is
+    /// Until then they are not held. An evaluation can fail once a table is
     /// carried, and what was changed may be changed back before the next: a
-    /// table held ahead of the answer would never be told.
+    /// table held ahead of the answer would never be told. One the evaluation
+    /// did not ask for lacks these changes, and is let go.
     pub fn settle(&self) {
-        let evaluated = self.evaluated.lock().expect("fixpoint table lock").take();
-        if let Some(Evaluated { mut table, .. }) = evaluated {
-            if let Some(carried) = &mut table.carried {
-                carried.settle();
-            }
-            *self.table.lock().expect("fixpoint table lock") = Some(table);
-        }
+        let evaluated = mem::take(&mut *self.evaluated.lock().expect("fixpoint table lock"));
+        let tables = evaluated
+            .into_iter()
+            .map(|(on, Evaluated { mut table, .. })| {
+                if let Some(carried) = &mut table.carried {
+                    carried.settle();
+                }
+                (on, table)
+            });
+        let tables = Retained(tables.collect());
+        *self.tables.lock().expect("fixpoint table lock") = tables;
     }
 
-    /// The queried concept's fixpoint rows, reusing the retained
-    /// table when possible: those of the things the changes moved
+    /// The rows of the queried concept the cycle `on` yields, reusing the
+    /// retained table when possible: those of the things the changes moved
     /// ([`moved`](Self::moved)), or all. The table is taken out of the
     /// handle, and put back once the answer is taken in
     /// ([`settle`](Self::settle)): an evaluation that fails leaves the handle
@@ -4785,26 +4891,24 @@ impl Continuation {
         &self,
         root: &ConceptDescriptor,
         analysis: &ProgramAnalysis,
+        on: usize,
         env: &'a Env,
         descent: &Descent<'a>,
     ) -> Result<Vec<Answer>, EvaluationError>
     where
         Env: crate::Scope<'a>,
     {
-        if let Some(evaluated) = &*self.evaluated.lock().expect("fixpoint table lock") {
-            return evaluated.rows(root, analysis);
+        if let Some(evaluated) = (self.evaluated.lock().expect("fixpoint table lock")).get(&on) {
+            return evaluated.rows(root, analysis, on);
         }
-        let prior = self
-            .table
-            .lock()
-            .expect("fixpoint table lock")
-            .take()
+        let prior = (self.tables.lock().expect("fixpoint table lock").0)
+            .remove(&on)
             .filter(|table| table.left_out.rules.is_empty() || self.deletions.is_empty());
         let has_changes = !self.additions.is_empty() || !self.deletions.is_empty();
         let maintained = match prior {
             Some(mut table) if has_changes => {
                 match self
-                    .maintain(root, analysis, env, &mut table, descent)
+                    .maintain(root, analysis, on, env, &mut table, descent)
                     .await
                 {
                     // One that no longer ends is judged over all the facts.
@@ -4815,19 +4919,19 @@ impl Continuation {
             _ => None,
         };
         let evaluated = match maintained {
-            Some(table) if !self.whole => Evaluated::carried(table, root, analysis),
+            Some(table) if !self.whole => Evaluated::carried(table, root, analysis, on),
             Some(table) => Evaluated { table, moved: None },
             None => {
                 let mut table = InMemoryAnswerTable::default();
-                evaluate_table_within(root, analysis, env, &mut table, descent).await?;
+                evaluate_table_within(root, analysis, on, env, &mut table, descent).await?;
                 // It is held to be carried on. What finds its rows is made
                 // here, and not by the first change.
-                table.carry(&discover(root, analysis, env).await?);
+                table.carry(&discover(root, analysis, on, env).await?);
                 Evaluated { table, moved: None }
             }
         };
-        let rows = evaluated.rows(root, analysis)?;
-        *self.evaluated.lock().expect("fixpoint table lock") = Some(evaluated);
+        let rows = evaluated.rows(root, analysis, on)?;
+        (self.evaluated.lock().expect("fixpoint table lock")).insert(on, evaluated);
         Ok(rows)
     }
 
@@ -4837,6 +4941,7 @@ impl Continuation {
         &self,
         root: &ConceptDescriptor,
         analysis: &ProgramAnalysis,
+        on: usize,
         env: &'a Env,
         table: &mut InMemoryAnswerTable,
         descent: &Descent<'a>,
@@ -4845,7 +4950,7 @@ impl Continuation {
         Env: crate::Scope<'a>,
     {
         let (added, deleted) = (&self.additions, &self.deletions);
-        let mut members = discover(root, analysis, env).await?;
+        let mut members = discover(root, analysis, on, env).await?;
         if !deleted.is_empty() && loss_rebuilds(&members, env).await? {
             return Ok(None);
         }
@@ -5035,11 +5140,12 @@ mod tests {
         }
         let analysis = registry.analysis()?;
         let concept = canonical(&concept);
+        let on = cycle_of(&concept, &analysis);
         let table = Arc::default();
         let held = Continuation::new(Arc::clone(&table));
         let source = TestEnv::new(&branch, &operator, registry.clone());
         let rows = held
-            .rows(&concept, &analysis, &source, &Descent::default())
+            .rows(&concept, &analysis, on, &source, &Descent::default())
             .await?;
         assert_eq!(rows.len(), families * 28, "every pair of a chain of eight");
         held.settle();
@@ -5060,7 +5166,7 @@ mod tests {
             transaction.commit().publish().perform(&operator).await?;
             let found = || -> usize {
                 let table = table.lock().expect("the table");
-                let table: &InMemoryAnswerTable = table.as_ref().expect("a held table");
+                let table: &InMemoryAnswerTable = table.0.get(&on).expect("a held table");
                 let carried = table.carried.as_ref().expect("a carried table");
                 carried.found.load(Ordering::Relaxed)
             };
@@ -5073,7 +5179,7 @@ mod tests {
                 Continuation::new(Arc::clone(&table)).with_changes(Arc::new(adds), Arc::new(takes));
             let source = TestEnv::new(&branch, &operator, registry.clone());
             let rows = carried
-                .rows(&concept, &analysis, &source, &Descent::default())
+                .rows(&concept, &analysis, on, &source, &Descent::default())
                 .await?;
             assert_eq!(
                 rows.len(),
@@ -5132,13 +5238,14 @@ mod tests {
         let analysis = registry.analysis()?;
         let concept = canonical(&concept);
         let source = TestEnv::new(&branch, &operator, registry.clone());
+        let on = cycle_of(&concept, &analysis);
         let table = Arc::default();
         let held = Continuation::new(Arc::clone(&table));
-        held.rows(&concept, &analysis, &source, &Descent::default())
+        held.rows(&concept, &analysis, on, &source, &Descent::default())
             .await?;
-        assert!(table.lock().expect("the table").is_none());
+        assert!(table.lock().expect("the table").0.is_empty());
         held.settle();
-        assert!(table.lock().expect("the table").is_some());
+        assert!(!table.lock().expect("the table").0.is_empty());
 
         let (child, parent) = (Entity::new()?, Entity::new()?);
         branch
@@ -5157,14 +5264,14 @@ mod tests {
         let carried = Continuation::new(Arc::clone(&table))
             .with_changes(Arc::new(vec![link.clone()]), Arc::default());
         let rows = carried
-            .rows(&concept, &analysis, &source, &Descent::default())
+            .rows(&concept, &analysis, on, &source, &Descent::default())
             .await?;
         assert_eq!(
             (rows.len(), carried.moved()),
             (1, Some(BTreeSet::from([link.of])))
         );
         drop(carried);
-        assert!(table.lock().expect("the table").is_none());
+        assert!(table.lock().expect("the table").0.is_empty());
         Ok(())
     }
 
@@ -5249,10 +5356,11 @@ mod tests {
                 predicate: concept,
             };
             let concept = concept.canonical().predicate.clone();
+            let on = cycle_of(&concept, &analysis);
             let retained = Continuation::default();
             let source = TestEnv::new(&branch, &operator, registry.clone());
             let descent = Descent::default();
-            (retained.rows(&concept, &analysis, &source, &descent)).await?;
+            (retained.rows(&concept, &analysis, on, &source, &descent)).await?;
             retained.settle();
 
             // The chain's last link, which gives each of the chain an
@@ -5277,7 +5385,9 @@ mod tests {
                     .with_changes(added.clone(), deleted.clone())
                     .whole();
                 let before = counted::plans();
-                let rows = changed.rows(&concept, &analysis, &source, &descent).await?;
+                let rows = changed
+                    .rows(&concept, &analysis, on, &source, &descent)
+                    .await?;
                 changed.settle();
                 costs.push((added.is_empty(), depth, counted::plans() - before));
                 let links = depth - usize::from(added.is_empty());
@@ -6390,6 +6500,91 @@ mod derived_edge_tests {
         )
         .expect("step rule compiles");
         vec![base, step]
+    }
+
+    /// The rules of a recursion begin with the read they were planned with,
+    /// and nothing is compared to begin with another. The same join outside of
+    /// one is compared.
+    #[dialog_common::test]
+    async fn it_compares_no_reads_to_begin_a_recursions_rule() -> anyhow::Result<()> {
+        use crate::query::Application as _;
+        use crate::rule::DeductiveRuleDescriptor;
+        use serde_json::json;
+
+        let (operator, profile) = test_session_with_peer().await;
+        let repo = test_repo(&operator, &profile).await;
+        let branch = repo.branch("main").open().perform(&operator).await?;
+        let mut transaction = branch.transaction();
+        let link = |at: usize| format!("id:{at}").parse::<Entity>();
+        for at in 0..4 {
+            transaction = transaction
+                .assert(the!("link/to").of(link(at)?).is(link(at + 1)?))
+                .assert(the!("link/kind").of(link(at)?).is("open".to_string()))
+                .assert(the!("link/state").of(link(at)?).is("kept".to_string()));
+        }
+        transaction.commit().publish().perform(&operator).await?;
+
+        let variable = |name: &str| json!({ "?": { "name": name } });
+        let read = |the: &str, of: &str, is: serde_json::Value| {
+            json!({
+                "assert": { "with": { "is": { "the": the, "pick": "all" } } },
+                "where": { "this": variable(of), "is": is }
+            })
+        };
+        let body = |of: &str| {
+            vec![
+                read("link/to", of, variable("to")),
+                read("link/kind", of, json!("open")),
+                read("link/state", of, json!("kept")),
+            ]
+        };
+        let rule = |the: &str, when: Vec<serde_json::Value>| {
+            let rule = json!({
+                "deduce": { "with": { "to": { "the": the, "pick": "all" } } },
+                "when": when
+            });
+            anyhow::Ok(serde_json::from_value::<DeductiveRuleDescriptor>(rule)?.compile()?)
+        };
+        let mut onward = body("on");
+        onward.push(read("link/reaches", "this", variable("on")));
+        for (the, rules, found) in [
+            ("link/open", vec![rule("link/open", body("this"))?], 4),
+            (
+                "link/reaches",
+                vec![
+                    rule("link/reaches", body("this"))?,
+                    rule("link/reaches", onward)?,
+                ],
+                10,
+            ),
+        ] {
+            let recursive = rules.len() > 1;
+            let mut registry = RuleRegistry::new();
+            for rule in rules {
+                registry.register(rule)?;
+            }
+            let predicate: ConceptDescriptor = serde_json::from_value(json!({
+                "with": { "to": { "the": the, "pick": "all" } }
+            }))?;
+            assert_eq!(
+                registry.is_recursive(&predicate.this())?,
+                recursive,
+                "{the}"
+            );
+            let mut terms = Parameters::new();
+            for name in ["this", "to"] {
+                terms.insert(name.to_string(), Term::<Any>::var(name));
+            }
+            let env = TestEnv::new(&branch, &operator, registry);
+            let rows: Vec<Match> = ConceptQuery { terms, predicate }
+                .evaluate(Match::new().seed(), &env)
+                .try_collect()
+                .await?;
+            assert_eq!(rows.len(), found, "{the}");
+            let compared = env.compared();
+            assert_eq!(compared == 0, recursive, "{the} compared {compared} times");
+        }
+        Ok(())
     }
 
     #[dialog_common::test]
