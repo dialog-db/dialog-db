@@ -382,6 +382,19 @@ fn relation_of(resolved: &AttributeQueryAll) -> Result<Selector<Constrained>, Ev
     (&relation).try_into()
 }
 
+/// Whether many rows each look for a value of the relation that `resolved`
+/// reads in what is held of it ([`joined`]).
+async fn joins_by_value<'a, Env>(
+    env: &'a Env,
+    resolved: &AttributeQueryAll,
+) -> Result<bool, EvaluationError>
+where
+    Env: crate::Scope<'a>,
+{
+    let relation = relation_of(resolved)?;
+    Ok(joined(env, &relation, resolved).await)
+}
+
 /// The [`Way`] that `selector`, `resolved` with the row `base`, finds its rows,
 /// and those rows where they were read to tell ([`choose`]). `many` rows each
 /// look for a value in a relation that is held, where that is known.
@@ -415,14 +428,17 @@ where
     Ok((way, found))
 }
 
-/// `input`, and it once more to keep where `more` of it is to be asked for.
-/// Not inline: a stream that cloned it would hold it across its waits.
-fn kept_if(
-    input: Selector<Constrained>,
+/// What reads the rows of `scan`, and it once more to keep where `more` of it
+/// is to be asked for. Not inline: a stream that cloned it would hold it across
+/// its waits.
+#[allow(clippy::type_complexity)]
+fn reading(
+    scan: &AttributeQueryAll,
     more: bool,
-) -> (Selector<Constrained>, Option<Box<Selector<Constrained>>>) {
+) -> Result<(Selector<Constrained>, Option<Box<Selector<Constrained>>>), EvaluationError> {
+    let input: Selector<Constrained> = scan.try_into()?;
     let kept = more.then(|| Box::new(input.clone()));
-    (input, kept)
+    Ok((input, kept))
 }
 
 /// The first lookup that `hinted` makes for a row, to be asked for ahead: of
@@ -1027,11 +1043,12 @@ impl AttributeQueryOnly {
                     // cells. A choice for each would wait for those before
                     // it: they are asked for ahead, of many rows at once.
                     if choices > 0 && value_known && !looked_for && !by_value && !selection.is_last().await {
-                        by_value = !selector.is_followed() && {
-                            let relation = relation_of(&resolved)?;
-                            let joining = pin!(joined(env, &relation, &resolved));
-                            selection.during(joining).await
-                        };
+                        if !selector.is_followed() {
+                            // Boxed, as each read below is that few scans make:
+                            // every scan would else keep room for it.
+                            let joining = Box::pin(joins_by_value(env, &resolved));
+                            by_value = selection.during(joining).await?;
+                        }
                         selection = if by_value {
                             Pipelined::within(selection.rows(), env, first_lookup(None))
                         } else {
@@ -1060,7 +1077,8 @@ impl AttributeQueryOnly {
                         resolved.cause().clone(),
                     )
                     .with_layer(resolved.layer().clone());
-                    let input: Selector<Constrained> = (&scan).try_into()?;
+                    let more = matches!(way, Way::Whole { rest: true });
+                    let (input, rest) = reading(&scan, more)?;
 
                     // A read still binding each row's layer, `in` a
                     // variable the row leaves unbound, reads each row
@@ -1084,8 +1102,6 @@ impl AttributeQueryOnly {
                         }
                     } else {
                         let pinned = scan.pinned_layer();
-                        let more = matches!(way, Way::Whole { rest: true });
-                        let (input, rest) = kept_if(input, more);
                         let opening = Provider::<Select<'_>>::execute(env, input);
                         let mut rest = Rest::new(env, rest);
                         let mut stream = selection.during(opening).await?;

@@ -381,47 +381,56 @@ where
 
 /// A read that is certain once its reader goes on, asked for ahead when the
 /// reader has taken a row, and not before: one that stops at its first rows
-/// never says so (see [`held_ahead`]).
-struct Rest<'a, Env: Provider<Lookahead>> {
+/// never says so (see [`held_ahead`]). Most reads have none, and keep room for
+/// a pointer.
+struct Rest<'a, Env: Provider<Lookahead>>(Option<Box<Remaining<'a, Env>>>);
+
+/// What a [`Rest`] is yet to ask for.
+struct Remaining<'a, Env: Provider<Lookahead>> {
     held: Held<'a, Env>,
-    selector: Option<Box<Selector<Constrained>>>,
+    selector: Selector<Constrained>,
     taken: usize,
 }
 
 impl<'a, Env: Provider<Lookahead> + Provider<Preload>> Rest<'a, Env> {
     /// The rest of `selector`, if any.
     fn new(env: &'a Env, selector: Option<Box<Selector<Constrained>>>) -> Self {
-        Self {
-            held: Held { env, rows: 0 },
-            selector,
-            taken: 0,
-        }
+        Self(selector.map(|selector| {
+            Box::new(Remaining {
+                held: Held { env, rows: 0 },
+                selector: *selector,
+                taken: 0,
+            })
+        }))
     }
 
     /// The reader has taken a row and asks for the next. What waits is boxed,
-    /// and only where there is something to ask for: most reads have nothing,
-    /// and would keep room for it.
+    /// and only where there is something to ask for.
     async fn taken(&mut self) {
-        if self.selector.is_some() {
+        if self.0.is_some() {
             Box::pin(self.go_on()).await;
         }
     }
 
     /// The rows other premises hold say nothing of how far it will read.
     async fn go_on(&mut self) {
-        self.taken += 1;
-        if self.taken > self.held.outlook().await.held {
+        let Some(remaining) = &mut self.0 else {
+            return;
+        };
+        remaining.taken += 1;
+        if remaining.taken > remaining.held.outlook().await.held {
             self.ask().await;
         }
     }
 
     async fn ask(&mut self) {
-        if let Some(selector) = self.selector.take() {
+        if let Some(remaining) = self.0.take() {
+            let Remaining { held, selector, .. } = *remaining;
             let request = PreloadRequest {
-                selector: *selector,
+                selector,
                 likelihood: Likelihood::Needed,
             };
-            Provider::<Preload>::execute(self.held.env, request).await;
+            Provider::<Preload>::execute(held.env, request).await;
         }
     }
 }
