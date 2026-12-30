@@ -9,7 +9,9 @@
 //! be refused for as it compiles: the fallback of a `coalesce`, a member of
 //! a map, an optional field that is absent, a fact of any type.
 //!
-//! In each case the rules and the facts arrive as a peer's do. The rule
+//! In each case the rules and the facts arrive as a peer's do, but for a rule
+//! no definition says, one that reads a claim's cause or a relation a variable
+//! names: that is laid over each read, and no branch holds it. The rule
 //! answers for the rows that fit, and the rows of another rule concluding
 //! the same relation, a subscription to it and a later commit go on
 //! working. Run on the volatile and the filesystem providers.
@@ -17,6 +19,7 @@
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
+use super::unsaid::{assert_never_held, compiled, laying, unsaid};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::helpers::filesystem_session_with_peer;
 use crate::helpers::{arrive, test_repo};
@@ -591,7 +594,9 @@ async fn unfit_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>
             .chain(&["thing:ok"])
             .map(|thing| thing.to_string())
             .collect();
-        match unfit(session, peer, bodies, &expected).await {
+        // What a definition can't say: these alone are laid.
+        let unsaid = name.contains("cause") || name.contains("the, ");
+        match unfit(session, peer, bodies, unsaid, &expected).await {
             Ok(None) => {}
             Ok(Some(found)) => wrong.push(format!("{name}: {found}")),
             Err(error) => wrong.push(format!("{name}: failed: {error}")),
@@ -602,20 +607,29 @@ async fn unfit_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>
 }
 
 /// What differs from `expected` once a peer's rules `bodies` and the facts
-/// they read arrive, or `None`.
+/// they read arrive, or `None`. No definition says one of the rules where it
+/// `lays`.
 async fn unfit<S: PeerSpace>(
     session: &Peer<S, Session>,
     peer: &Peer<S>,
     bodies: Vec<Json>,
+    lays: bool,
     expected: &BTreeSet<String>,
 ) -> Result<Option<String>> {
     let repo = test_repo(session, peer).await;
     let branch = repo.branch("main").open().perform(session).await?;
     let (mut rules, mut arrived) = shared()?;
     rules.extend(bodies);
+    let mut laid = Vec::new();
     for rule in rules {
-        let rule: DeductiveRule = serde_json::from_value::<DeduceDescriptor>(rule)?.compile()?;
-        rule.assert(&mut arrived);
+        let rule = compiled(serde_json::from_value::<DeduceDescriptor>(rule)?)?;
+        match unsaid(&rule) {
+            None => rule.assert(&mut arrived),
+            Some(_) => laid.push(rule),
+        }
+    }
+    if laid.is_empty() == lays {
+        return Ok(Some(format!("{} rules are laid", laid.len())));
     }
     arrive(&branch, session, arrived).await?;
     branch.refresh(session).await?;
@@ -634,7 +648,8 @@ async fn unfit<S: PeerSpace>(
         }
     }
 
-    let mut subscription = branch.subscribe(asking("log/x")?);
+    let subscription = branch.subscribe(asking("log/x")?);
+    let mut subscription = laid.iter().fold(subscription, |live, rule| live.with(rule));
     let first = subscription.poll(session).await?.expect("a first answer");
     if things(&first.asserted) != *expected {
         return Ok(Some(format!("subscribed {:?}", things(&first.asserted))));
@@ -664,8 +679,7 @@ async fn unfit<S: PeerSpace>(
     expected.insert(late.to_string());
     let reopened = repo.branch("main").open().perform(session).await?;
     for branch in [&branch, &reopened] {
-        let rows = branch
-            .query()
+        let rows = laying(branch.query(), &laid)
             .select(asking("log/x")?)
             .perform(session)
             .try_vec()
@@ -673,6 +687,9 @@ async fn unfit<S: PeerSpace>(
         if things(&rows) != expected {
             return Ok(Some(format!("selected {:?}", things(&rows))));
         }
+    }
+    for rule in &laid {
+        assert_never_held(&branch, session, rule).await?;
     }
     Ok(None)
 }

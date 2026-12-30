@@ -501,7 +501,7 @@ async fn waited_scenario<S: PeerSpace>(
     let repo = test_repo(operator, peer).await;
     let Program { i1, i2, r, .. } = Program::new(order)?;
     let waiting = waiting_copy(order, "x/v", "x/s")?;
-    let deriving = copy(order, "q/d", None, "x/m", None)?;
+    let deriving = needed()?.0;
     let branch = seeded(&repo, operator, "main").await?;
     install(&branch, operator, &[&waiting]).await?;
     install(&branch, operator, &[&i1, &i2, &r]).await?;

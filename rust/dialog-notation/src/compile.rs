@@ -59,7 +59,7 @@ use crate::primitive::{
 use crate::syntax::{self, Parameters, Syntax};
 
 /// A rule to install, and what it is as its author wrote it.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Defined<R> {
     /// The rule the engine plans and runs.
     pub rule: R,

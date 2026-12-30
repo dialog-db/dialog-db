@@ -5,19 +5,20 @@
 //! (`unmet_boxed`) at its three sites: the report of a query, a branch's
 //! rule errors, and an induction's firing. The first two are pinned by
 //! `report_tests::needs_reported`; this pins the third on the volatile
-//! and the filesystem providers: an inductive rule needing a relation no
-//! rule derives is set aside on the commit that would fire it, says so
-//! under `dialog.rule/set-aside` naming the relation, and writes
-//! nothing; once a rule deriving the relation is installed, it fires.
+//! and the filesystem providers: an inductive rule needing a relation, the
+//! one of a fold, that no rule derives is set aside on the commit that would
+//! fire it, says so under `dialog.rule/set-aside` naming the relation, and
+//! writes nothing; once the fold is installed, it fires.
 
 use anyhow::Result;
 use dialog_corpus::{Entity, Selector, Value};
 use dialog_peer::helpers::test_session_with_peer;
 use dialog_peer::{Peer, PeerSpace, Session};
-use dialog_query::{DeductiveRule, InductiveRule};
+use dialog_query::InductiveRule;
 use futures_util::StreamExt as _;
 use serde_json::json;
 
+use super::unsaid::folding;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::helpers::filesystem_session_with_peer;
 use crate::helpers::test_repo;
@@ -30,28 +31,20 @@ fn var(name: &str) -> serde_json::Value {
     json!({ "?": { "name": name } })
 }
 
-/// `assert! doc/copy(x) := v :- doc/label(x) = v`, needing `doc/derived`.
-fn copier() -> Result<InductiveRule> {
+/// `assert! doc/copy(x) := v :- doc/label(x) = v`, where `derived` holds
+/// something of `x`: it needs that relation derived.
+fn copier(derived: &str) -> Result<InductiveRule> {
     let rule: InductiveRule = serde_json::from_value(json!({
         "assert!": { "with": { "copy": { "the": "doc/copy", "as": "text:" } } },
         "when": [{
             "assert": { "with": { "label": { "the": "doc/label", "as": "text:" } } },
             "where": { "this": var("this"), "label": var("copy") }
+        }, {
+            "assert": { "the": { "symbol:": derived }, "cardinality": "one" },
+            "where": { "of": var("this"), "is": { "?": {} } }
         }]
     }))?;
-    Ok(rule.needing(vec!["doc/derived".into()])?)
-}
-
-/// `doc/derived(x) := v :- doc/label(x) = v`: a rule deriving the
-/// relation the copier needs.
-fn deriver() -> Result<DeductiveRule> {
-    Ok(serde_json::from_value(json!({
-        "deduce": { "with": { "value": { "the": "doc/derived", "as": "text:" } } },
-        "when": [{
-            "assert": { "with": { "label": { "the": "doc/label", "as": "text:" } } },
-            "where": { "this": var("this"), "label": var("value") }
-        }]
-    }))?)
+    Ok(rule.needing(vec![derived.into()])?)
 }
 
 /// The values `branch` holds under `doc/copy` of `of`.
@@ -97,7 +90,8 @@ async fn induced_needs_scenario<S: PeerSpace>(
 ) -> Result<()> {
     let repo = test_repo(operator, peer).await;
     let branch = repo.branch("main").open().perform(operator).await?;
-    let copier = copier()?;
+    let (deriving, derived) = folding("doc/label")?;
+    let copier = copier(&derived)?;
     let rule = copier.this();
     branch
         .transaction()
@@ -120,10 +114,7 @@ async fn induced_needs_scenario<S: PeerSpace>(
             .the("dialog.rule/set-aside".parse()?)
             .of(rule.clone()),
     );
-    let needs = RuleError::Needs {
-        relation: "doc/derived".into(),
-    }
-    .to_string();
+    let needs = RuleError::Needs { relation: derived }.to_string();
     assert!(
         matches!(reasons.as_slice(), [reason]
             if matches!(&reason.is, Value::String(why) if why.contains(&needs))),
@@ -132,7 +123,7 @@ async fn induced_needs_scenario<S: PeerSpace>(
 
     branch
         .transaction()
-        .assert(deriver()?)
+        .assert(deriving)
         .commit()
         .publish()
         .perform(operator)

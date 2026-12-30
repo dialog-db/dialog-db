@@ -47,6 +47,7 @@ fn lowered(kind: Type) -> DeductiveRule {
             of: term("p", None),
             is,
             deduced: None,
+            among: Vec::new(),
         }))
     };
     let kind = Kind::Type(TypeWord::new(kind).expect("a word"));
@@ -69,6 +70,7 @@ fn lowered(kind: Type) -> DeductiveRule {
             the: the("xyz.c/out"),
             of: term("p", None),
             is: Written::Each(Shape::Term(term("w", None))),
+            among: Vec::new(),
         }],
         names: Names::new(),
     });

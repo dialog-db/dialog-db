@@ -10,6 +10,7 @@
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
+use super::unsaid::{self, assert_never_held, laying};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::helpers::filesystem_session_with_peer;
 use crate::helpers::{arrive, test_repo};
@@ -2062,9 +2063,9 @@ async fn it_leaves_out_the_same_of_two_rules_on_replicas_that_pull_in_another_or
     Ok(())
 }
 
-/// Two rules that have no end together, the first of which needs `ready`
-/// derived, and the rule that derives it.
-fn waiting_pair(ready: &str) -> Result<[DeductiveRule; 3]> {
+/// Two rules that have no end together, the first of which needs how many
+/// `start` a thing has derived, and the rule that counts them.
+fn waiting_pair(start: &str) -> Result<[DeductiveRule; 3]> {
     let rule = |to: &str, when: Vec<Json>| -> Result<DeductiveRule> {
         let rule: DeduceDescriptor = serde_json::from_value(json!({
             "deduce": [{
@@ -2076,14 +2077,14 @@ fn waiting_pair(ready: &str) -> Result<[DeductiveRule; 3]> {
         }))?;
         Ok(rule.compile()?)
     };
+    let (deriving, ready) = unsaid::folding(start)?;
     let when = vec![
-        read(ready, "a", "r"),
+        read(&ready, "a", "r"),
         read("n/side", "a", "m"),
         more("m", "n"),
     ];
-    let waiting = rule("n/count", when)?.needing(vec![ready.to_string()])?;
+    let waiting = rule("n/count", when)?.needing(vec![ready])?;
     let back = rule("n/side", vec![read("n/count", "a", "m"), more("m", "n")])?;
-    let deriving = rule(ready, vec![read("n/start", "a", "n")])?;
     Ok([waiting, back, deriving])
 }
 
@@ -2097,7 +2098,7 @@ async fn it_judges_a_rule_that_waited_from_when_its_need_is_derived() -> Result<
     let session = &session;
     let repo = test_repo(session, &peer).await;
     let main = repo.branch("main").open().perform(session).await?;
-    let [waiting, back, deriving] = waiting_pair("n/ready")?;
+    let [waiting, back, deriving] = waiting_pair("n/start")?;
     let mut held = installing(&waiting);
     number(&mut held, "n/start", "a:1", 0)?;
     number(&mut held, "n/count", "a:1", 0)?;
@@ -2127,11 +2128,12 @@ async fn it_judges_the_rules_of_one_commit_by_the_identity_stored() -> Result<()
     for at in 0..6 {
         let branch = repo.branch(format!("one{at}")).open();
         let branch = branch.perform(session).await?;
-        let [waiting, back, deriving] = waiting_pair(&format!("n/ready{at}"))?;
+        let start = format!("n/start{at}");
+        let [waiting, back, deriving] = waiting_pair(&start)?;
         let mut held = installing(&waiting);
         back.clone().assert(&mut held);
         deriving.assert(&mut held);
-        number(&mut held, "n/start", "a:1", 0)?;
+        number(&mut held, &start, "a:1", 0)?;
         number(&mut held, "n/count", "a:1", 0)?;
         arrive(&branch, session, held).await?;
         counted(&branch, session).await?;
@@ -2270,7 +2272,8 @@ async fn it_judges_only_the_last_of_several_edits() -> Result<()> {
 /// What is stored about a thing is looked up once for all the values a rule
 /// makes of it, and every one of them is joined with all of it: several facts,
 /// one replaced by another, and none, beside a rule without end that looks up
-/// the same, and one that names no relation.
+/// the same, and one that names no relation, which no definition says and a
+/// read lays.
 #[dialog_common::test]
 async fn it_joins_every_value_made_with_all_that_is_stored_of_a_thing() -> Result<()> {
     let _small = small();
@@ -2305,7 +2308,15 @@ async fn it_joins_every_value_made_with_all_that_is_stored_of_a_thing() -> Resul
         "assert": { "the": var("r"), "cardinality": "many" },
         "where": { "of": var("a"), "is": var("v") }
     });
-    let unnamed = counts(vec![read("n/count", "a", "m"), any, more("m", "n")])?;
+    let unnamed: DeduceDescriptor = serde_json::from_value(json!({
+        "deduce": [{
+            "attribute": { "the": "n/count", "cardinality": "many" },
+            "of": var("a"),
+            "is": var("n")
+        }],
+        "when": [read("n/count", "a", "m"), any, more("m", "n")]
+    }))?;
+    let unnamed = unnamed.compile_unstored()?;
 
     let mut held = installing(&starting()?);
     bounded.assert(&mut held);
@@ -2343,7 +2354,7 @@ async fn it_joins_every_value_made_with_all_that_is_stored_of_a_thing() -> Resul
     }
     let mut subscription = main.subscribe(asking("n/count", None)?);
     let mut left_out = Vec::new();
-    for rule in [None, Some(endless), Some(unnamed)] {
+    for rule in [None, Some(endless)] {
         if let Some(rule) = rule {
             arrive(&main, session, installing(&rule)).await?;
             left_out.push(rule.this());
@@ -2351,7 +2362,18 @@ async fn it_joins_every_value_made_with_all_that_is_stored_of_a_thing() -> Resul
         }
         assert_eq!(counted(&main, session).await?, answer);
         assert_left_out(&main, session, &left_out).await?;
+        let layer = laying(main.query(), [&unnamed]);
+        let laid = layer.select(asking("n/count", None)?).perform(session);
+        assert_eq!(rows(&laid.try_vec().await?), answer, "laid, it is left out");
+        let aside = layer.select(asking("dialog.rule/quarantined", Some("entity:"))?);
+        let aside = aside.perform(session).try_vec().await?;
+        assert!(
+            aside.iter().any(|row| *row.entity() == unnamed.this()),
+            "{aside:?}"
+        );
     }
+    let apart = repo.branch("apart").open().perform(session).await?;
+    assert_never_held(&apart, session, &unnamed).await?;
     main.refresh(session).await?;
     let live = subscription.poll(session).await?.expect("an answer");
     assert_eq!(rows(&live.asserted), answer);

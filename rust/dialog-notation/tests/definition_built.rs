@@ -1189,7 +1189,7 @@ fn scored(field: ConceptFieldDescriptor, is: impl Into<Pattern>) -> Premise {
 }
 
 #[dialog_common::test]
-fn it_refuses_a_field_the_grammar_does_not_have() {
+fn it_builds_a_read_that_ranks_by_a_listing() {
     let score = attribute(
         the!("demo.probe/score"),
         Cardinality::Many,
@@ -1203,9 +1203,16 @@ fn it_refuses_a_field_the_grammar_does_not_have() {
     let ranked = ConceptFieldDescriptor::required(ranked)
         .picking(Selective::Max)
         .expect("a field");
-    assert_eq!(
-        refused(scored(ranked, var("score"))),
-        Unsayable::ListedOrder
+    let rule = DeductiveRule::new(out(), vec![named(), scored(ranked, var("score"))]);
+    let form = form(&format!(
+        "(deduce {{:when #{{{NAMED}
+                          (_ dialog/claim-max {{:the :demo.probe/score :of ?e
+                                         :is (text ?score) :among [\"low\" \"high\"]}})}}
+                  :assert {OUT}}})"
+    ));
+    agree(
+        Definition::try_from(&rule.expect("a rule")),
+        from_ref(&form),
     );
 }
 
