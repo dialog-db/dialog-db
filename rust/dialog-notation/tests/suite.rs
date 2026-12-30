@@ -326,6 +326,8 @@ mod missing_in_markup;
 mod model;
 #[path = "mount.rs"]
 mod mount;
+#[path = "moving_reads.rs"]
+mod moving_reads;
 #[path = "mutual_concepts.rs"]
 mod mutual_concepts;
 #[path = "narrowing.rs"]
