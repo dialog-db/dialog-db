@@ -39,7 +39,7 @@ fn var(name: &str) -> Json {
 
 /// `the` of `of`, bound to `is`, both variables.
 fn read(the: &str, of: &str, is: &str) -> Json {
-    let kind = if the == "doc/link" {
+    let kind = if ["doc/link", "doc/pin"].contains(&the) {
         "entity:"
     } else {
         "text:"
@@ -350,15 +350,53 @@ async fn it_fires_at_every_document_linked_to_a_hub_without_reading_the_rest() -
     Ok(())
 }
 
-/// The effect fires at `linked` documents, and `whole` firings read a relation
-/// whole.
-async fn fires_at_a_hub(linked: usize, whole: usize) -> Result<()> {
-    let (operator, peer) = test_session_with_peer().await;
-    let branch = declared(&operator, &peer).await?;
-    let when = json!([
+/// Many documents link to one, which gets a new title, and the label is of the
+/// few that pin one of them: the many are only on the way to it, so past 64 of
+/// them the labels are read whole, which are few.
+#[dialog_common::test]
+async fn it_reads_the_few_whole_that_many_linked_to_a_hub_are_on_the_way_to() -> Result<()> {
+    for (linked, whole) in [(60, 0), (200, 1)] {
+        fires_past_a_hub(linked, whole).await?;
+    }
+    Ok(())
+}
+
+/// What a document links to, its title: the rule body.
+fn linked_title() -> Json {
+    json!([
         read("doc/link", "this", "to"),
         read("doc/title", "to", "is")
-    ]);
+    ])
+}
+
+/// The effect fires at each of `linked` documents, and `whole` firings read a
+/// relation whole.
+async fn fires_at_a_hub(linked: usize, whole: usize) -> Result<()> {
+    let label = derives("doc/label", linked_title(), None, None)?;
+    fires_by_a_hub((linked, linked), whole, vec![label], Vec::new()).await
+}
+
+/// The effect fires at the four documents that pin one of the `linked`.
+async fn fires_past_a_hub(linked: usize, whole: usize) -> Result<()> {
+    let when = json!([read("doc/pin", "this", "to"), read("doc/name", "to", "is")]);
+    let rules = vec![
+        derives("doc/name", linked_title(), None, None)?,
+        derives("doc/label", when, None, None)?,
+    ];
+    let pins = (0..4).map(|at| (format!("doc:pin{at}"), format!("doc:{at}")));
+    fires_by_a_hub((linked, 4), whole, rules, pins.collect()).await
+}
+
+/// `linked` documents link to one, some pin another (`pins`), and the label is
+/// derived by `rules`: with the title of the one, the effect fires at `fires`.
+async fn fires_by_a_hub(
+    (linked, fires): (usize, usize),
+    whole: usize,
+    rules: Vec<DeductiveRule>,
+    pins: Vec<(String, String)>,
+) -> Result<()> {
+    let (operator, peer) = test_session_with_peer().await;
+    let branch = declared(&operator, &peer).await?;
     let title = |is: &str| -> Result<Changes> {
         let (the, is) = ("doc/title".parse()?, Value::String(is.into()));
         let mut changes = Changes::new();
@@ -371,9 +409,15 @@ async fn fires_at_a_hub(linked: usize, whole: usize) -> Result<()> {
         let of = format!("doc:{at}").parse()?;
         links.associate("doc/link".parse()?, of, hub, Cardinality::One);
     }
-    branch
-        .transaction()
-        .assert(derives("doc/label", when, None, None)?)
+    for (of, to) in pins {
+        let to = Value::Entity(to.parse()?);
+        links.associate("doc/pin".parse()?, of.parse()?, to, Cardinality::One);
+    }
+    let mut written = branch.transaction();
+    for rule in rules {
+        written = written.assert(rule);
+    }
+    written
         .assert(effect(Shape::Join, Beside::Nothing)?)
         .assert(links)
         .commit()
@@ -397,7 +441,7 @@ async fn fires_at_a_hub(linked: usize, whole: usize) -> Result<()> {
         .perform(&operator)
         .try_vec()
         .await?;
-    assert_eq!(fired.len(), linked);
+    assert_eq!(fired.len(), fires);
     Ok(())
 }
 

@@ -23,7 +23,9 @@ moved it. Where more than 64 documents were reached through one changed fact,
 or more than 256 in all, the commit read every row of the relation instead. It
 now reads the documents that are reached, however many they are. A relation is
 still read whole where more than 256 entities themselves changed, or where
-what moved cannot be told.
+what moved cannot be told. The limit stays where the effect may read few rows
+made through many: for a relation that the effect's is derived through, and for
+an effect that asks for one entity or value alone.
 
 What this changes for you:
 
@@ -34,12 +36,12 @@ What this changes for you:
   who links to the document is asked for beside what the document held.
 - Which effects fire, and on what, is as before. Nothing stored or synced
   changes its form.
-- `dialog_query::concept::query::affected::affected_by_premise` no longer
-  takes how many entities one fact may reach.
+- Such a commit computes longer where most of the documents link to one that
+  changed, or where hundreds change that several link to each.
 
 Why: the limit was to save a scan that a read of the whole relation would
-follow, but the whole relation costs at least as many trips, and less
-computing only where most of the documents are linked.
+follow, but where the effect reads every row of the relation, reading it whole
+costs at least as many trips.
 
 ### Branches of two storage formats read together answer the newest claim
 

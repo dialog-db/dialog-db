@@ -418,7 +418,8 @@ where
     Before: Fn() -> Option<&'a Env> + ConditionalSync,
 {
     /// The heads `body` has from each of `joins` ([`sideways_heads`]), asked
-    /// for together, or `None` where they cannot be found: also where there
+    /// for together, or `None` where they cannot be found, or where one join
+    /// finds more than `most`: also where there
     /// is no state before the change to read, or reading it fails. That
     /// state is the caller's to have, not the query's to answer from: a rule
     /// withdrawn since may be one no read there can be joined through, and
@@ -428,6 +429,7 @@ where
         &self,
         body: Body<'_>,
         joins: Vec<Join>,
+        most: Option<usize>,
     ) -> Result<Option<Heads>, EvaluationError> {
         let mut heads = Heads::default();
         let mut plans = Plans::default();
@@ -465,7 +467,7 @@ where
                 .map(|(side, plan, matched, env)| {
                     let head = &head;
                     async move {
-                        let found = sideways_heads(plan, matched, head, env).await;
+                        let found = sideways_heads(plan, matched, head, most, env).await;
                         match side {
                             Side::Before => Ok((side, found.unwrap_or(None))),
                             Side::After => found.map(|found| (side, found)),
@@ -533,7 +535,7 @@ where
     let key = root.key();
     let states = States { before, after };
     let changes = changes_of(asserted, retracted);
-    let Some(mut affected) = reached(vec![root], Some(&key), &changes, &states).await? else {
+    let Some(mut affected) = reached(vec![root], Some(&key), &changes, &states, None).await? else {
         return Ok(None);
     };
     Ok(affected.remove(&key).map(Heads::into_union))
@@ -568,7 +570,7 @@ where
         .map(|(query, _)| Target::of(query))
         .chain(derived.iter().map(|read| read.target.clone()))
         .collect();
-    let Some(affected) = reached(targets, None, &changes, &states).await? else {
+    let Some(affected) = reached(targets, None, &changes, &states, None).await? else {
         return Ok(None);
     };
     if body.is_entity_local() && derived.is_empty() {
@@ -576,9 +578,11 @@ where
         local_heads(body.premises(), &changes, &mut heads);
         return Ok(Some(heads.into_union()));
     }
-    Ok(body_heads(body, &derived, &changes, &affected, &states)
-        .await?
-        .map(Heads::into_union))
+    Ok(
+        body_heads(body, &derived, &changes, &affected, &states, None)
+            .await?
+            .map(Heads::into_union),
+    )
 }
 
 /// What evaluating one premise reads, through every rule it reaches.
@@ -671,12 +675,19 @@ where
 /// cannot be bounded: as [`affected_entities`] finds them for a concept a query
 /// asks, and for a relation its facts and what rules derive of it.
 ///
+/// The rows of the premise are as many as the entities found, or more, so any
+/// number of them is found. That is not so of a relation the premise is only
+/// derived through, nor where the premise asks for some rows alone
+/// ([`asks_for_some`]): four rows may be made through a thousand. There the
+/// answer is `None` once one join finds more than `most`.
+///
 /// Each changed fact reaches its entities whatever the others are, so the
 /// facts may be asked for in parts and the answers put together.
 pub async fn affected_by_premise<'a, Env, Before>(
     premise: &Premise,
     asserted: &[Fact],
     retracted: &[Fact],
+    most: usize,
     after: &'a Env,
     before: Before,
 ) -> Result<Option<BTreeSet<Entity>>, EvaluationError>
@@ -702,7 +713,12 @@ where
         None => return Ok(None),
     };
     let keys: Vec<TargetKey> = targets.iter().map(Target::key).collect();
-    let Some(mut affected) = reached(targets, None, &changes, &states).await? else {
+    let roots = match asks_for_some(premise) {
+        true => keys.clone(),
+        false => Vec::new(),
+    };
+    let on_the_way = Some(OnTheWay { roots, most });
+    let Some(mut affected) = reached(targets, None, &changes, &states, on_the_way).await? else {
         return Ok(None);
     };
     for key in keys {
@@ -779,12 +795,14 @@ type Reading = (DeductiveRule, Vec<DerivedRead>);
 /// returns `None`), each is resolved once, and affected sets are
 /// computed bottom-up, so a target's affected heads feed the premises
 /// that apply it. `asked` is the root the query itself asks, if it asks a
-/// concept: no body reads that one.
+/// concept: no body reads that one. `on_the_way` bounds what is found at a
+/// concept the answer is only made through.
 async fn reached<'a, Env, Before>(
     roots: Vec<Target>,
     asked: Option<&TargetKey>,
     changes: &[Change<'_>],
     states: &States<'a, Env, Before>,
+    on_the_way: Option<OnTheWay>,
 ) -> Result<Option<HashMap<TargetKey, Heads>>, EvaluationError>
 where
     Env: crate::Scope<'a>,
@@ -838,6 +856,15 @@ where
         rules_of.insert(key, (rules, keeps_one));
     }
 
+    let limited = match &on_the_way {
+        Some(OnTheWay { roots, .. }) => on_the_way_to(roots, &rules_of),
+        None => HashSet::new(),
+    };
+    let most = |target: &TargetKey| {
+        let bound = on_the_way.as_ref().filter(|_| limited.contains(target));
+        bound.map(|bound| bound.most)
+    };
+
     // Bottom-up: a concept computes once every target it applies
     // has. The graph is acyclic (recursion returned above), so this
     // always makes progress.
@@ -866,7 +893,7 @@ where
                     continue;
                 }
                 let body = Body::of(rule);
-                match body_heads(body, derived, changes, &affected, states).await? {
+                match body_heads(body, derived, changes, &affected, states, most(target)).await? {
                     Some(found) => {
                         heads.before.extend(found.before);
                         heads.after.extend(found.after);
@@ -882,6 +909,76 @@ where
         pending.retain(|target| !ready.contains(target));
     }
     Ok(Some(affected))
+}
+
+/// How much may be found at a concept that is only on the way to what is asked.
+struct OnTheWay {
+    /// The roots of which no more is asked than some rows, so that they are
+    /// bounded as well.
+    roots: Vec<TargetKey>,
+    /// How many heads one join may find there.
+    most: usize,
+}
+
+/// The concepts of `rules_of` that hold more rows, maybe, than what is read
+/// through them: those of `roots`, and every one a body reads that does more
+/// than pass its rows on ([`passes_on`]) or that is itself of these.
+fn on_the_way_to(
+    roots: &[TargetKey],
+    rules_of: &HashMap<TargetKey, (Vec<Reading>, bool)>,
+) -> HashSet<TargetKey> {
+    let mut limited: HashSet<TargetKey> = roots.iter().cloned().collect();
+    loop {
+        let mut more = Vec::new();
+        for (key, (rules, _)) in rules_of {
+            for (rule, derived) in rules {
+                if !limited.contains(key) && passes_on(rule) {
+                    continue;
+                }
+                let premises = rule.analysis().premises.iter();
+                let applied = premises
+                    .filter_map(concept_premise)
+                    .map(|(query, _)| Target::of(query).key());
+                more.extend(
+                    applied
+                        .chain(derived.iter().map(|read| read.target.key()))
+                        .filter(|target| !limited.contains(target)),
+                );
+            }
+        }
+        if more.is_empty() {
+            return limited;
+        }
+        limited.extend(more);
+    }
+}
+
+/// Whether `rule` has a row for each row its one premise reads, about the same
+/// entity: a concept of one field over the relation that field names.
+fn passes_on(rule: &DeductiveRule) -> bool {
+    let [premise] = &rule.analysis().premises[..] else {
+        return false;
+    };
+    let this = match (premise, attribute_premise(premise)) {
+        (Premise::Unless(_), _) => return false,
+        (_, Some(slots)) => slots.of.name(),
+        (Premise::Assert(Proposition::Concept(query)), _) => {
+            query.terms.get("this").and_then(Term::name)
+        }
+        _ => None,
+    };
+    this == Some(Body::of(rule).head()) && !asks_for_some(premise)
+}
+
+/// Whether `premise`, a concept's or an attribute's, says which of the rows it
+/// is after: one entity's, or those of one value.
+pub fn asks_for_some(premise: &Premise) -> bool {
+    if let Some(slots) = attribute_premise(premise) {
+        return slots.of.is_constant() || slots.is.is_constant();
+    }
+    concept_premise(premise).is_some_and(|(query, _)| {
+        query.terms.has_shapes() || query.terms.iter().any(|(_, term)| term.is_constant())
+    })
 }
 
 /// The heads an entity-local body's changes reach: a change to E's facts
@@ -1006,13 +1103,15 @@ fn concept_premise(premise: &Premise) -> Option<(&ConceptQuery, bool)> {
 /// per premise, bind what the change can match and join the remaining
 /// premises sideways, on the side the derivation through that premise
 /// holds. Concept premises bind their `this` slot from the target's
-/// already-computed affected heads, side by side.
+/// already-computed affected heads, side by side. `None` too where one join
+/// finds more than `most` heads.
 async fn body_heads<'a, Env, Before>(
     body: Body<'_>,
     derived: &[DerivedRead],
     changes: &[Change<'_>],
     affected: &HashMap<TargetKey, Heads>,
     states: &States<'a, Env, Before>,
+    most: Option<usize>,
 ) -> Result<Option<Heads>, EvaluationError>
 where
     Env: crate::Scope<'a>,
@@ -1151,7 +1250,7 @@ where
         }
     }
 
-    let found = states.joined(body, joins).await?;
+    let found = states.joined(body, joins, most).await?;
     Ok(found.map(|found| {
         heads.before.extend(found.before);
         heads.after.extend(found.after);
@@ -1355,7 +1454,7 @@ where
             before: || None,
             after: env,
         };
-        match reached(touched, None, &changes, &states).await? {
+        match reached(touched, None, &changes, &states, None).await? {
             Some(affected) => affected,
             None => return Ok(None),
         }
@@ -1578,11 +1677,12 @@ impl Plans {
 /// match and project `head` (the body's head variable, `?this` for a rule) of
 /// every result. The premise the change was bound into is joined like the
 /// rest where it binds more than the change did. `None` when a result leaves the head
-/// unbound: the caller falls back.
+/// unbound, or once there are more than `most`: the caller falls back.
 async fn sideways_heads<'a, Env>(
     plan: Conjunction,
     matched: Match,
     head: &Term<Any>,
+    most: Option<usize>,
     env: &'a Env,
 ) -> Result<Option<BTreeSet<Entity>>, EvaluationError>
 where
@@ -1596,6 +1696,9 @@ where
                 heads.insert(entity);
             }
             _ => return Ok(None),
+        }
+        if most.is_some_and(|most| heads.len() > most) {
+            return Ok(None);
         }
     }
     Ok(Some(heads))

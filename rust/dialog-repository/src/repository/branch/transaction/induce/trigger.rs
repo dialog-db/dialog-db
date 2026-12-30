@@ -32,7 +32,11 @@
 //! - a rule on the way to the trigger reads itself, by a cycle;
 //! - more than [`MOST`] entities changed. How many they reach does not
 //!   matter: a relation holds as many rows as are reached or more, so reading
-//!   it whole fetches no less;
+//!   it whole fetches no less. Where the premise asks for some of its rows
+//!   alone it does, and more than [`MOST`] are too many;
+//! - more than [`JOINED`] are reached through one changed fact in a relation
+//!   on the way to the trigger's: the trigger's may hold few rows made
+//!   through many;
 //! - a fold lies beneath the trigger, in a rule another rule reads;
 //! - the discovery bounds nothing
 //!   ([`affected_by_premise`]), as for a rule that reads a layer it names
@@ -60,7 +64,9 @@ use dialog_corpus::{
     Cardinality, Change, Changes, Entity, Fact, Instruction, Relation, Select, Selector,
     Update as _, Value,
 };
-use dialog_query::concept::query::affected::{affected_by_premise, reads_of_premise};
+use dialog_query::concept::query::affected::{
+    affected_by_premise, asks_for_some, reads_of_premise,
+};
 use dialog_query::rule::statement::{Reach, direct_reach};
 use dialog_query::selection::Standing;
 use dialog_query::type_system::Type as Kind;
@@ -715,7 +721,9 @@ impl Trigger {
             // are asked for ahead of one another, so somebody has to drive
             // them: both states share what they ask for ahead.
             let reached = async |asserted: &[Fact], retracted: &[Fact]| {
-                let at = affected_by_premise(&premise, asserted, retracted, view, || Some(before));
+                let at = affected_by_premise(&premise, asserted, retracted, JOINED, view, || {
+                    Some(before)
+                });
                 view.drive(at).await
             };
             // A write says nothing of the value it replaces, and one claim
@@ -749,6 +757,9 @@ impl Trigger {
                     return Ok(None);
                 };
                 at.extend(more);
+            }
+            if at.len() > MOST && asks_for_some(&premise) {
+                return Ok(None);
             }
             moved.insert(read.at, at);
         }
@@ -919,6 +930,11 @@ pub(super) async fn fire_lifted<'a>(
 /// a bulk write on a replica that holds little would compute far longer over
 /// them than over the relation.
 const MOST: usize = 256;
+
+/// How many entities one changed fact may reach through what others hold, in a
+/// relation the trigger's is derived through. Past it the trigger's is read
+/// whole, which may be far less than a lookup for each.
+const JOINED: usize = 64;
 
 /// The entities each premise reading the trigger can have moved at, by its
 /// place among the premises.
