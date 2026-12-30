@@ -7,7 +7,7 @@
 
 ; CHANGED: each view was a query whose answer is markup, and the page
 ; placed the rows by collecting them. A view is
-; now a `view` of a claim of `{:html any}`, and one placing another's
+; now a `view` of a concept of `{:html any}`, and one placing another's
 ; markup reads it and repeats it, `... (distinct ?sheets)`. A handler is written
 ; `:on<type>`, `:oncreatesheet`, where it was `:on/createsheet`.
 
@@ -24,7 +24,7 @@
 ; `(?s :sheet/table ?table :sheet/name ?name :sheet/order ?order)`, and a
 ; handler sends a declared command, `(:table/create-sheet! {…})`, where it
 ; posted a concept written in the old spelling.
-; The claims the views read, the commands the handlers send and the rules
+; The concepts the views read, the commands the handlers send and the rules
 ; over them are table.clj's, which is written in the agreed spelling.
 
 ; YAML 480-491.

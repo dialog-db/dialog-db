@@ -195,6 +195,67 @@ async fn it_follows_a_number_another_read_joins_as_its_type_reads_it() -> Result
     Ok(())
 }
 
+/// A decimal concluded from a read as `integer:8` and one of any number is
+/// one that both give: of a stored `4.5`, the first gives `4`, so the `4` that
+/// the second finds comes and goes with it, and its `4.5` does not (#2374).
+#[dialog_common::test]
+async fn it_follows_a_decimal_that_a_sized_read_and_another_both_give() -> Result<()> {
+    let any = |the: &str| {
+        serde_json::json!({
+            "assert": { "with": { "value": { "the": the, "cardinality": "many" } } },
+            "where": { "this": variable("this"), "value": variable("value") }
+        })
+    };
+    for reversed in [false, true] {
+        let mut when = vec![
+            premise(
+                Spelled::Attribute,
+                "left/value",
+                "integer:8",
+                "this",
+                variable("value"),
+            ),
+            any("right/value"),
+        ];
+        if reversed {
+            when.reverse();
+        }
+        let rule = rule("joined/value", "decimal:", when)?;
+        let query = select("joined/value", "decimal:")?;
+        let (four, half) = (Entity::new()?, Entity::new()?);
+        follows(
+            rule.clone(),
+            query.clone(),
+            vec![fact(&the!("left/value"), &four, Value::Float(4.5))],
+            fact(&the!("right/value"), &four, Value::UnsignedInt(4)),
+            &four,
+        )
+        .await?;
+
+        let (operator, profile) = test_session_with_peer().await;
+        let repo = test_repo(&operator, &profile).await;
+        let branch = repo.branch("main").open().perform(&operator).await?;
+        let mut laid = branch.subscribe(query).with(rule);
+        laid.poll(&operator).await?;
+        for (the, of, is) in [
+            (the!("left/value"), &four, Value::Float(4.5)),
+            (the!("left/value"), &half, Value::Float(4.5)),
+            (the!("right/value"), &four, Value::UnsignedInt(4)),
+            (the!("right/value"), &half, Value::Float(4.5)),
+        ] {
+            let transaction = branch.transaction().assert(fact(&the, of, is));
+            transaction.commit().publish().perform(&operator).await?;
+            let found = laid.poll(&operator).await?;
+            let found = found.map(|delta| entities(&delta.asserted));
+            assert!(
+                !found.unwrap_or_default().contains(&half),
+                "4 and 4.5 are two numbers, reversed: {reversed}"
+            );
+        }
+    }
+    Ok(())
+}
+
 /// A number written out as the float `1.0`, over a natural `1` of another
 /// entity than the one concluded.
 #[dialog_common::test]

@@ -620,43 +620,10 @@ fn clash(a: &Syntax, b: &Syntax) -> bool {
 }
 
 /// Whether `a` and `b`, two numbers, are one number, whichever of
-/// natural, integer or float each was written as; `None` where either
-/// is no number.
+/// natural, integer, float or decimal each was written as; `None` where
+/// either is no number.
 fn one_number(a: &dialog_corpus::Value, b: &dialog_corpus::Value) -> Option<bool> {
-    use dialog_corpus::Value;
-    /// A number as the whole number it is, below zero or not, or as a
-    /// float where it is no whole number.
-    #[derive(PartialEq)]
-    enum Number {
-        Below(i128),
-        Natural(u128),
-        Float(f64),
-    }
-    fn read(value: &Value) -> Option<Number> {
-        // 2^128 and -2^127, past which a whole float is no natural or
-        // integer.
-        const NATURALS: f64 = 340_282_366_920_938_463_463_374_607_431_768_211_456.0;
-        const BELOW: f64 = -170_141_183_460_469_231_731_687_303_715_884_105_728.0;
-        Some(match *value {
-            Value::UnsignedInt(natural) => Number::Natural(natural),
-            Value::SignedInt(integer) => match u128::try_from(integer) {
-                Ok(natural) => Number::Natural(natural),
-                Err(_) => Number::Below(integer),
-            },
-            Value::Float(float) if float.is_finite() && float.fract() == 0.0 => {
-                if (0.0..NATURALS).contains(&float) {
-                    Number::Natural(float as u128)
-                } else if (BELOW..0.0).contains(&float) {
-                    Number::Below(float as i128)
-                } else {
-                    Number::Float(float)
-                }
-            }
-            Value::Float(float) => Number::Float(float),
-            _ => return None,
-        })
-    }
-    Some(read(a)? == read(b)?)
+    (a.data_type().is_number() && b.data_type().is_number()).then(|| a.same_number(b))
 }
 
 /// Refuses a list or a record among `body`'s bindings that would hold
@@ -856,7 +823,8 @@ fn kind_of_value(constant: &Syntax) -> Option<&'static str> {
             dialog_corpus::Value::String(_) => Some("text"),
             dialog_corpus::Value::UnsignedInt(_)
             | dialog_corpus::Value::SignedInt(_)
-            | dialog_corpus::Value::Float(_) => Some("a number"),
+            | dialog_corpus::Value::Float(_)
+            | dialog_corpus::Value::Decimal(_) => Some("a number"),
             dialog_corpus::Value::Boolean(_) => Some("a boolean"),
             dialog_corpus::Value::Entity(_) => Some("an entity"),
             _ => None,
