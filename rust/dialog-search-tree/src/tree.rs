@@ -28,6 +28,87 @@ use dialog_capability::{Provider, Subject};
 /// side it cuts through (`None` where the range runs past the node's edge).
 type Cut<'a> = (Blake3Hash, Option<&'a [u8]>, Option<&'a [u8]>);
 
+/// Where a run of look-ups is in a stored tree: the leaf the last search ended
+/// in, with the path to it.
+pub(crate) struct Place<Key, Value> {
+    root: Blake3Hash,
+    /// The key that was searched for. Every key from it to `until` ends in the
+    /// same leaf.
+    from: Vec<u8>,
+    /// Where the next leaf begins; `None` in the last one.
+    until: Option<Vec<u8>>,
+    found: SearchResult<Key, Value>,
+}
+
+impl<Key, Value> Place<Key, Value> {
+    /// Whether `key` ends in this leaf of the tree under `root`.
+    fn covers(&self, root: &Blake3Hash, key: &[u8]) -> bool {
+        self.root == *root
+            && self.from.as_slice() <= key
+            && self.until.as_deref().is_none_or(|until| key < until)
+    }
+}
+
+/// Where the leaf after the one `found` ends in begins, as the index nodes
+/// above it divide their keys.
+fn next_leaf<Key, Value>(
+    found: &SearchResult<Key, Value>,
+) -> Result<Option<Vec<u8>>, DialogSearchTreeError>
+where
+    Key: self::Key,
+    Value: self::Value + ConditionalSync,
+    Value::Archived: for<'a> CheckBytes<
+            Strategy<Validator<ArchiveValidator<'a>, SharedValidator>, rkyv::rancor::Error>,
+        > + ConditionalSync,
+{
+    for layer in found.path.iter().rev() {
+        let index = layer.host.as_index()?;
+        if layer.index + 1 < index.len() {
+            return index.separator(layer.index + 1).map(Some);
+        }
+    }
+    Ok(None)
+}
+
+/// What the tree holds at `key`, whose search ended in `found`.
+fn held_at<Key, Value>(
+    found: &SearchResult<Key, Value>,
+    key: &Key,
+) -> Result<Option<Value>, DialogSearchTreeError>
+where
+    Key: self::Key + 'static,
+    Value: self::Value + ConditionalSync + 'static,
+    Value::Archived: for<'a> CheckBytes<
+            Strategy<Validator<ArchiveValidator<'a>, SharedValidator>, rkyv::rancor::Error>,
+        > + Deserialize<Value, Strategy<Pool, rkyv::rancor::Error>>
+        + ConditionalSync,
+{
+    // A write lands in an ancestor's buffer and only reaches the leaf when
+    // that buffer overflows, so a buffered op on the path is more recent than
+    // whatever the leaf holds: an assert shadows the stored value, a retract
+    // hides it.
+    if let Some(op) = crate::pending_for_key(&found.path, key.as_ref())? {
+        return Ok(match op {
+            NoveltyOp::Assert(value) => Some(value),
+            NoveltyOp::Retract => None,
+        });
+    }
+    // A leaf probed once streams the front-coded keys (decode paid only as
+    // far as the probe); a leaf probed repeatedly, by a hot key or a join
+    // landing on the same leaf per outer row, flips to the memoized flat
+    // decode and binary-searches it.
+    let segment = found.leaf.as_segment()?;
+    let at = if found.leaf.should_memoize_keys() {
+        found.leaf.memoized_keys()?.binary_search(key.as_ref())
+    } else {
+        segment.find::<Key>(key.as_ref())?
+    };
+    match at {
+        Some(at) => into_owned(segment.value_at(at)?).map(Some),
+        None => Ok(None),
+    }
+}
+
 /// A key-value store backed by a ranked probabilistic search tree with content-addressed
 /// storage.
 ///
@@ -298,34 +379,45 @@ where
         // (each layer is an Arc-backed node plus a child index), so the read
         // pays nothing for the siblings an update would later decode.
         if let Some(result) = self.search(key, storage, SearchOptions::default()).await? {
-            // A write lands in an ancestor's buffer and only reaches the leaf
-            // when that buffer overflows, so a buffered op on the path is more
-            // recent than whatever the leaf holds: an assert shadows the stored
-            // value, a retract hides it.
-            if let Some(op) = crate::pending_for_key(&result.path, key.as_ref())? {
-                return Ok(match op {
-                    crate::NoveltyOp::Assert(value) => Some(value),
-                    crate::NoveltyOp::Retract => None,
-                });
-            }
-            let segment = result.leaf.as_segment()?;
-            // A leaf probed once streams the front-coded keys (decode paid
-            // only as far as the probe); a leaf probed repeatedly — a hot key
-            // or a join landing on the same leaf per outer row — flips to the
-            // memoized flat decode and binary-searches it.
-            let at = if result.leaf.should_memoize_keys() {
-                result.leaf.memoized_keys()?.binary_search(key.as_ref())
-            } else {
-                segment.find::<Key>(key.as_ref())?
-            };
-            if let Some(at) = at {
-                into_owned(segment.value_at(at)?).map(Some)
-            } else {
-                Ok(None)
-            }
+            held_at(&result, key)
         } else {
             Ok(None)
         }
+    }
+
+    /// [`get`](Self::get) for one of a run of keys: one that ends in the leaf
+    /// `place` is at is answered from there, and else `place` moves to its
+    /// leaf. Keys in ascending order walk down once for each leaf.
+    pub(crate) async fn get_along<Env>(
+        &self,
+        key: &Key,
+        place: &mut Option<Place<Key, Value>>,
+        storage: &Env,
+    ) -> Result<Option<Value>, DialogSearchTreeError>
+    where
+        Env: Provider<Read<PersistentNode<Key, Value>>>
+            + Provider<Preload<PersistentNode<Key, Value>>>
+            + ConditionalSync,
+    {
+        if let (Some(place), Some(root)) = (&*place, self.stored_root())
+            && place.covers(root, key.as_ref())
+        {
+            return held_at(&place.found, key);
+        }
+        *place = None;
+        let Some(found) = self.search(key, storage, SearchOptions::default()).await? else {
+            return Ok(None);
+        };
+        let held = held_at(&found, key)?;
+        if let Some(root) = self.stored_root() {
+            *place = Some(Place {
+                root: root.clone(),
+                from: key.as_ref().to_vec(),
+                until: next_leaf(&found)?,
+                found,
+            });
+        }
+        Ok(held)
     }
 
     /// Returns an async stream over all entries in the tree.

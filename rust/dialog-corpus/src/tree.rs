@@ -1132,11 +1132,11 @@ impl CorpusExt for Corpus {
             // `apply_versioned` does), not the default: an edit through the
             // default restamps the touched path with the default format,
             // silently rewriting a tree built under other constants.
-            let mut transient = self.edit();
-            for (key, entry) in entries {
-                transient = transient.insert(key, entry, &storage).await?;
-            }
-            transient
+            //
+            // They are buffered, as a commit's own records are, so a record
+            // reads nothing beside the root while its buffer has room.
+            let entries = entries.into_iter().map(|(key, entry)| (key, Some(entry)));
+            self.edit().buffer(entries, &storage).await?
         };
         *self = transient.persist(delta.nodes())?;
         Ok(())

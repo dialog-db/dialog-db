@@ -271,6 +271,30 @@ Compatibility and migration: nothing stored changes. A stored rule of this kind,
 your own or a peer's, answers right from the upgrade on, without being written
 again. 0.5.0 answers it with the values too many.
 
+### A merge writes through the buffers, as a commit does
+
+[#2395](https://github.com/dialog-db/dialog-db/pull/2395), for [#2394](https://github.com/dialog-db/dialog-db/issues/2394).
+
+A commit leaves its writes in the root of the tree until 256 of them or 64 KiB
+are there. A merge wrote each change into its leaf, so a sync where each side
+had changed one fact wrote a leaf for every index, and pushed them all. A merge
+now leaves its changes in the same buffers. When one is full, it is flushed into
+the nodes that the merge read to resolve its changes.
+
+What this changes for you:
+
+- A sync after a small change on each side uploads less, and mostly in fewer
+  round trips.
+- `TransientTree::integrate` and `integrate_in_turn` give a tree with buffers.
+  Two replicas that merge the same changes hold the same facts, but their
+  trees may have other roots. To compare what two trees hold, use
+  `HitchhikerTree::canonicalize`.
+- `TransientTree::buffer` writes changes that are already resolved the same way.
+- A merge that reads from the upstream's tree what the upstream has seen reads
+  what its own changes meet there at the same time, which spares a trip.
+
+Why: what a sync uploads should follow what changed, not how large the space is.
+
 ### A command invoked again after another one is the one that holds
 
 [#2382](https://github.com/dialog-db/dialog-db/pull/2382), for [#1278](https://github.com/dialog-db/dialog-db/issues/1278).
@@ -435,6 +459,7 @@ Why: the difference was known and nothing told a page that draws a view it
 did not define. With one view the page and a read agree, and the warning says
 how to get there. A program that defines one of the views is still told
 nothing, and the difference itself is not cured (#2149).
+
 ### Breaking: a list or a record a rule builds reads alike on every device
 
 For [#2314](https://github.com/dialog-db/dialog-db/issues/2314),
@@ -691,6 +716,8 @@ before a release stores either.
   that two variables are equal, one of them typed and the other not. It is then set aside
   and reported, and answers nothing until its text is evaluated again. 0.5.0 stored
   nothing under such a name.
+- **A merge that writes through the buffers** rewrites nothing and stores nothing
+  new: commits of 0.5 store and push trees with the same buffers, and read them.
 - Nothing stored is rewritten. A rule stored with a plain variable there, a
   peer's too, runs and answers as before. It is refused only when its text is
   submitted again. The marked text is another rule, so uninstall the first.
