@@ -581,7 +581,7 @@ async fn it_stages_a_file_beside_what_the_branch_holds() -> Result<()> {
             assert_eq!(stands[0].len(), 2, "{goes:?}: both titles");
             assert_eq!(stands[1].len(), 2, "{goes:?}: both attributes declared");
             assert_eq!(stands[2].len(), 2, "{goes:?}: both descriptions");
-            assert_eq!(stands[3].len(), 1, "{goes:?}: their revocation is still stored");
+            assert_eq!(stands[3].len(), 1, "{goes:?}: revocation stored");
             left.push(stands);
         }
         assert_eq!(left[1], left[0], "staged, as by itself");
