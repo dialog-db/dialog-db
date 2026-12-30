@@ -453,3 +453,369 @@ async fn it_keeps_a_rule_whose_variable_is_renamed() -> Result<()> {
     }
     Ok(())
 }
+
+/// How long the check of an edit takes, with `n` rules that read it in a chain
+/// or each by itself: one that reads itself, and one that does not.
+#[dialog_common::test]
+fn zz_time() -> Result<()> {
+    for chain in [false, true] {
+        for n in [10usize, 40, 80, 160] {
+            let mut claims = CLAIMS.to_string();
+            for at in 0..n {
+                claims.push_str(&format!("\n(concept :zz/r{at} :the app.zz/r{at} :as any)"));
+            }
+            let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
+            let mut texts = vec![
+                claims,
+                shaping("{:n ?n}", "(?l :list/under ?k)").replace("{:n ?n}", "{:html [:p ?n]}"),
+            ];
+            for at in 0..n {
+                let from = if chain && at > 0 {
+                    format!(":zz/r{}", at - 1)
+                } else {
+                    ":list/shape".into()
+                };
+                texts.push(format!("(rule (deduce (?l :zz/r{at} {{:html [:div ?n ?v]}})) (?l :list/name ?n) (?l {from} {{:html ?v}}))"));
+            }
+            let mut told = std::time::Duration::ZERO;
+            for text in &texts {
+                let start = std::time::Instant::now();
+                let checked = check(&analyzer, text);
+                if let Some(refused) = checked.refusals().next() {
+                    bail!("{text}: {}", refused.message);
+                }
+                analyzer.applied(&checked);
+                told += start.elapsed();
+            }
+            for (name, text) in [
+                (
+                    "no loop",
+                    shaping("{:html [:p ?n \"!\"]}", "(?l :list/under ?k)"),
+                ),
+                (
+                    "itself",
+                    shaping("{:n ?n}", "(?l :list/under ?k) (?k :list/shape _)"),
+                ),
+                (
+                    "itself, a page",
+                    shaping("{:html [:p ?n]}", "(?l :list/under ?k) (?k :list/shape _)"),
+                ),
+                (
+                    "through the last",
+                    shaping(
+                        "{:n ?n}",
+                        &format!("(?l :list/under ?k) (?k :zz/r{} _)", n - 1),
+                    ),
+                ),
+            ] {
+                let start = std::time::Instant::now();
+                let checked = check(&analyzer, &text);
+                let took = start.elapsed();
+                println!(
+                    "ZZT chain {chain} n {n} {name}: {took:?} (all of them first: {told:?}) refused {:?}",
+                    checked.refusals().next().map(|it| it
+                        .message
+                        .chars()
+                        .take(60)
+                        .collect::<String>())
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+const RELS: [&str; 3] = [":list/shape", ":list/over", ":list/copy"];
+struct Rand(u64);
+impl Rand {
+    fn below(&mut self, n: usize) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 >> 11) as usize % n
+    }
+}
+/// A rule of the relation `to`: a value, and what it reads.
+fn zz_rule(rand: &mut Rand, to: usize) -> String {
+    let from = RELS[rand.below(3)];
+    let v = ["?v", "?w"][rand.below(2)];
+    let n = ["?n", "?m"][rand.below(2)];
+    let value = [
+        "{:n N}",
+        "{:n N :old V}",
+        "{:got V}",
+        "V",
+        "[N V]",
+        "{:all [... (distinct V)]}",
+        "{:c (count V)}",
+        "{:html [:p N]}",
+        "{:html [:div N V]}",
+        "{:got {:in V}}",
+    ][rand.below(10)];
+    let reads = [
+        format!("(?l {from} {v})"),
+        format!("(?l :list/under ?k) (?k {from} {v})"),
+        format!("(?k :list/under ?l) (?k {from} {v})"),
+        format!("(?l {from} {{:n {v}}})"),
+        format!("(?i :item/list ?l) (?i :item/title {v})"),
+        String::new(),
+    ];
+    let mut read = reads[rand.below(6)].clone();
+    let value = value.replace('N', n).replace('V', v);
+    if read.is_empty() && value.contains(v) {
+        read = format!("(?l {from} {v})");
+    }
+    format!(
+        "(rule (deduce (?l {} {value})) (?l :list/name {n}) {read})",
+        RELS[to]
+    )
+}
+/// What a document writes: a rule, or two of two relations.
+fn zz_step(rand: &mut Rand, now: &[Option<String>; 3]) -> Vec<(usize, String)> {
+    let to = rand.below(3);
+    let held: Vec<usize> = (0..3).filter(|at| now[*at].is_some()).collect();
+    match rand.below(5) {
+        // One held, with its variables renamed, or as it is.
+        0 if !held.is_empty() => {
+            let at = held[rand.below(held.len())];
+            let text = now[at].clone().unwrap_or_default();
+            let text = match rand.below(3) {
+                0 => text,
+                1 => text
+                    .replace("?v", "?z")
+                    .replace("?w", "?v")
+                    .replace("?z", "?w"),
+                _ => text
+                    .replace("?n", "?z")
+                    .replace("?m", "?n")
+                    .replace("?z", "?m"),
+            };
+            vec![(at, text)]
+        }
+        1 => {
+            let other = (to + 1 + rand.below(2)) % 3;
+            vec![(to, zz_rule(rand, to)), (other, zz_rule(rand, other))]
+        }
+        _ => vec![(to, zz_rule(rand, to))],
+    }
+}
+fn zz_text(step: &[(usize, String)]) -> String {
+    step.iter()
+        .map(|(_, text)| text.clone())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[dialog_common::test]
+fn zz_checks() -> Result<()> {
+    let runs: u64 = std::env::var("ZZ_RUNS")
+        .ok()
+        .and_then(|n| n.parse().ok())
+        .unwrap_or(300);
+    let (mut same, mut refused, mut apart) = (0, 0, BTreeMap::<&str, Vec<String>>::new());
+    let bare = zz_program()?;
+    for seed in 1..=runs {
+        let mut rand = Rand(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+        for _ in 0..5 {
+            rand.below(2);
+        }
+        let mut now: [Option<String>; 3] = Default::default();
+        let mut long = zz_program()?;
+        let mut past = Vec::new();
+        for _ in 0..8 {
+            let step = zz_step(&mut rand, &now);
+            let text = zz_text(&step);
+            let told = stored(&long, &text)?;
+            let alone = stored(&bare, &text)?;
+            // A program started again, told of the rules in force but those
+            // the text writes.
+            let mut again = zz_program()?;
+            for (at, rule) in now.iter().enumerate() {
+                if let Some(rule) = rule
+                    && !step.iter().any(|(to, _)| *to == at)
+                {
+                    let checked = check(&again, rule);
+                    if checked.refusals().next().is_none() {
+                        again.applied(&checked);
+                    }
+                }
+            }
+            let again = stored(&again, &text)?;
+            println!(
+                "ZZK\t{seed}\t{}\t{told:?}\t{again:?}\t{}",
+                past.len(),
+                text.replace('\n', " ")
+            );
+            let kind = match (&told, &alone, &again) {
+                (Ok(told), Ok(alone), Ok(again)) if told == alone && told == again => {
+                    same += 1;
+                    None
+                }
+                (Err(_), Err(_), Err(_)) => {
+                    refused += 1;
+                    None
+                }
+                (Ok(a), Ok(b), _) if a != b => Some("other rule than alone"),
+                (Ok(a), _, Ok(b)) if a != b => Some("other rule than started again"),
+                (Ok(_), Err(_), _) => Some("taken, refused alone"),
+                (Ok(_), _, Err(_)) => Some("taken, refused started again"),
+                (Err(_), _, Ok(_)) => Some("refused, taken started again"),
+                (Err(_), Ok(_), Err(_)) => Some("refused, taken alone"),
+                _ => Some("rest"),
+            };
+            if let Some(kind) = kind {
+                apart.entry(kind).or_default().push(format!("seed {seed}\n{text}\n   after {past:#?}\n   told {told:?}\n   alone {alone:?}\n   again {again:?}"));
+            }
+            if told.is_ok() {
+                let checked = check(&long, &text);
+                long.applied(&checked);
+                for (at, rule) in step {
+                    now[at] = Some(rule);
+                }
+                past.push(text);
+            }
+        }
+    }
+    println!("ZZC same {same} refused {refused}");
+    for (kind, them) in &apart {
+        println!("ZZC {kind}: {}", them.len());
+        let mut them: Vec<_> = them.iter().collect();
+        them.sort_by_key(|it| it.len());
+        for it in them.iter().take(3) {
+            println!("ZZD {kind}: {it}");
+        }
+    }
+    Ok(())
+}
+
+/// The same documents saved for real: by one program, by one started again
+/// before each, and by two in turn. What is stored and answered is the same.
+#[dialog_common::test]
+async fn zz_saves() -> Result<()> {
+    let runs: u64 = std::env::var("ZZ_SAVES")
+        .ok()
+        .and_then(|n| n.parse().ok())
+        .unwrap_or(40);
+    let (mut same, mut apart, mut fails) = (0, Vec::new(), 0);
+    for seed in 1..=runs {
+        let mut left: Vec<(BTreeSet<String>, Vec<Vec<String>>, Vec<bool>)> = Vec::new();
+        let mut said = Vec::new();
+        for how in 0..3 {
+            let mut rand = Rand(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+            for _ in 0..5 {
+                rand.below(2);
+            }
+            let mut one = Notebook::open().await?;
+            one.submit(ZZ_CLAIMS).await?;
+            one.submit("(assert (l:0 :list/name \"Top\")) (assert (l:1 :list/name \"Corner\" :list/under l:0)) (assert (i:1 :item/list l:1 :item/title \"Milk\"))").await?;
+            let mut two = Notebook::on(one.operator.clone(), one.branch.clone())?;
+            two.reopen(&[ZZ_CLAIMS])?;
+            let mut now: [Option<String>; 3] = Default::default();
+            let mut took = Vec::new();
+            said.clear();
+            for at in 0..6 {
+                // The same documents in each: what is held is by what was tried.
+                let step = zz_step(&mut rand, &now);
+                let text = zz_text(&step);
+                if how == 1 {
+                    one.reopen(&[ZZ_CLAIMS])?;
+                }
+                let book = if how == 2 && at % 2 == 1 {
+                    &mut two
+                } else {
+                    &mut one
+                };
+                let done = book.submitted(&text).await;
+                took.push(done.is_ok());
+                said.push(match done {
+                    Ok(_) => text.clone(),
+                    Err(error) => format!("REFUSED {text}: {error:#}"),
+                });
+                for (to, rule) in step {
+                    now[to] = Some(rule);
+                }
+            }
+            let mut rows = Vec::new();
+            one.reopen(&[ZZ_CLAIMS])?;
+            for rel in RELS {
+                rows.push(
+                    match one.submitted(&format!("(select (?l {rel} ?v))")).await {
+                        Ok((rows, _)) => rows,
+                        Err(error) => {
+                            fails += 1;
+                            vec![format!("{error:#}")]
+                        }
+                    },
+                );
+            }
+            left.push((rules(&one).await?, rows, took));
+        }
+        for how in 1..3 {
+            println!(
+                "ZZS\t{seed}\t{how}\t{}\t{}\t{}\t{:?}",
+                left[0].0 == left[how].0,
+                left[0].1 == left[how].1,
+                left[0].2 == left[how].2,
+                (&left[how].1, &left[how].2)
+            );
+            if left[0] == left[how] {
+                same += 1;
+            } else {
+                apart.push(format!("seed {seed} way {how}: rules {} {}, took {:?} {:?}\n rows {:?}\n rows {:?}\n{said:#?}", left[0].0.len(), left[how].0.len(), left[0].2, left[how].2, left[0].1, left[how].1));
+            }
+        }
+    }
+    println!(
+        "ZZC saves same {same} apart {} selects failed {fails}",
+        apart.len()
+    );
+    apart.sort_by_key(String::len);
+    for it in apart.iter().take(6) {
+        println!("ZZD {it}");
+    }
+    Ok(())
+}
+
+const ZZ_CLAIMS: &str = "(concept :list/name :the app.list/name :as text)
+    (concept :item/list :the app.item/list :as entity)
+    (concept :item/title :the app.item/title :as text)
+    (concept :list/under :the app.list/under :as entity)
+    (concept :list/shape :the app.list/shape :as any)
+    (concept :list/over :the app.list/over :as any)
+    (concept :list/copy :the app.list/copy :as any)";
+fn zz_program() -> Result<Analyzer> {
+    let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
+    let told = check(&analyzer, ZZ_CLAIMS);
+    assert!(told.refusals().next().is_none());
+    analyzer.applied(&told);
+    Ok(analyzer)
+}
+
+#[dialog_common::test]
+fn zz_sixteen() -> Result<()> {
+    let file = std::fs::read_to_string(std::env::var("ZZ_SIXTEEN")?)?;
+    let cases: Vec<serde_json::Value> = serde_json::from_str(&file)?;
+    for case in cases {
+        let text = case["text"].as_str().unwrap_or_default();
+        let mut said = Vec::new();
+        for known in ["history", "once"] {
+            let known: Vec<&str> = case[known]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|it| it.as_str())
+                .collect();
+            said.push(match program(&known) {
+                Ok(known) => format!("{:?}", stored(&known, text)?.map(|_| "taken")),
+                Err(error) => format!("setup {error}"),
+            });
+        }
+        println!(
+            "ZZX {} | saved again: {} | never saved again: {}",
+            case["seed"],
+            said[0].chars().take(90).collect::<String>(),
+            said[1].chars().take(90).collect::<String>()
+        );
+    }
+    Ok(())
+}
