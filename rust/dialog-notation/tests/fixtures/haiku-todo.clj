@@ -71,7 +71,7 @@
 
 ; ---- Commands ----
 ;
-; A command is declared with `command`, a claim of facts kept in the
+; A command is declared with `concept`, its facts kept in the
 ; channel. Sending one, `(:todo/create! {…})`, its name and its
 ; payload, writes its fact of the invocation, an entity derived from the
 ; relation and the payload. A rule's premise reads what was delivered as
