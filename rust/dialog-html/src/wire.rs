@@ -14,12 +14,16 @@
 //! contract never guesses.
 //!
 //! - **`Begin { version }`**: forget every node, and empty the mount
-//!   root. An applier may keep what stands there where the ops that
-//!   follow draw exactly that, of the same rows and with events that post
-//!   the same, giving each node its new `id` and events. A control whose
+//!   root. An applier may keep a node that stands there for one the ops
+//!   that follow draw: of the same row, in the same place in it, an
+//!   element of the same tag, namespace and attribute names, with the same
+//!   `id`, `name` and `type`, and with events that post the same. It gives
+//!   the node its new `id` and events, and what differs as a `Set` would,
+//!   but a control whose event still waits keeps what it holds. One whose
 //!   event isn't known to have done anything by then is given what the
-//!   stream draws it with, unless somebody typed after it: an event of the
-//!   stream before is refused.
+//!   stream draws it with,
+//!   unless somebody typed after it, or its text may not have been saved:
+//!   that text stays, and is marked.
 //! - **`Create { id, node, row }`**: make a detached node under `id`. `row`,
 //!   on the outermost node of each row, says which row under the one above it
 //!   this is, alike in every stream of one view: two rows may be drawn the
@@ -79,8 +83,11 @@
 //! not: it may have been done. Until the page hears from a host again, it
 //! doesn't show that, so an event that posts the same and reads nothing the
 //! person entered is sent without its `command`, for another stream to
-//! refuse: `move up` would be done twice. While an event waits, its control keeps what it
-//! holds, over a new stream too.
+//! refuse: `move up` would be done twice. While an event waits, its control
+//! keeps what it holds, over a new stream too. A page that is going sends
+//! what waits at once and says that it is going. It is behind by what it
+//! sent itself and can't be told the rest, so a host takes those events by
+//! what they post.
 //! A `Set` gives an element's bindings again: take the listeners it had
 //! off first. A binding's id stays the same while its element is drawn,
 //! and ends with it. The page is given no command, no field name and no
