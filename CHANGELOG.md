@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### A live attribute query follows a value a rule derives from another entity
 
-[#PR](https://github.com/dialog-db/dialog-db/pull/PR), for [#2593](https://github.com/dialog-db/dialog-db/issues/2593).
+[#2599](https://github.com/dialog-db/dialog-db/pull/2599), for [#2593](https://github.com/dialog-db/dialog-db/issues/2593).
 
 A subscription to an attribute query through the Rust API
 (`branch.subscribe(AttributeQuery::new(..))`, or a stack's) looked again only at
