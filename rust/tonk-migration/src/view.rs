@@ -11,7 +11,7 @@ use serde_json::Value;
 
 use crate::concept::{own, quoted, variable};
 use crate::html::{Element, Node, Segment, parse, segments, spelled};
-use crate::names::{Claim, Field, HOME, Names, Record};
+use crate::names::{Claim, Field, HOME, Names, Picture, Record};
 use crate::{Converted, Event, Kept, Note, Origin, Outcome, Space, View};
 
 /// Where an element or a text is: its place among its parent's children,
@@ -67,6 +67,127 @@ struct Facet<'a> {
     /// Whether it draws the page the space opens on.
     home: bool,
     notes: Vec<Note>,
+}
+
+/// The event and the command that the attribute `key="value"` of an element
+/// of `view` says, where it says any. With it, what the view calls the event.
+fn sends(
+    space: &Space,
+    view: &View,
+    key: &str,
+    value: Option<&str>,
+) -> Option<Result<(String, Event, String), Kept>> {
+    if let Some(called) = key.strip_prefix("on:") {
+        let name = format!("on/{called}");
+        let command = value.unwrap_or_default().to_string();
+        return Some(event(space, view, &name).map(|event| (name, event, command)));
+    }
+    // `onclick=<command>`, the older way: the command's fields say what of
+    // the event each holds.
+    let key = spelled(key.strip_prefix("html:").unwrap_or(key));
+    let kind = key.strip_prefix("on")?;
+    if !kind.starts_with(|letter: char| letter.is_ascii_alphabetic()) {
+        return None;
+    }
+    let command = value.unwrap_or_default().trim();
+    if command.is_empty() || command.contains(|c: char| !is_name(c)) {
+        return Some(Err(Kept::NoCounterpart {
+            said: format!("a script under `{key}`, which 0.5 does not run"),
+        }));
+    }
+    let event = of_command(space, kind, command);
+    Some(event.map(|event| (key.clone(), event, command.to_string())))
+}
+
+/// What the views of `space` fill the fields of its commands with: for each
+/// field, by the command's address, whether it is the picture that
+/// `<tonk-upload>` has stored.
+pub(crate) fn uploads(space: &Space) -> Vec<(String, String, bool)> {
+    fn within(space: &Space, view: &View, nodes: &[Node], out: &mut Vec<(String, String, bool)>) {
+        for node in nodes {
+            let Node::Element(element) = node else {
+                continue;
+            };
+            for (key, value) in &element.attributes {
+                let Some(Ok((_, event, command))) = sends(space, view, key, value.as_deref())
+                else {
+                    continue;
+                };
+                let address = Names::address(space, &command);
+                for (label, source) in &event.sources {
+                    let picture = event.kind == "tonk-upload" && source.trim() == PICTURE;
+                    out.push((address.to_string(), label.clone(), picture));
+                }
+            }
+            within(space, view, &element.children, out);
+        }
+    }
+    let mut out = Vec::new();
+    for view in space.views.values() {
+        for template in view.facets.values() {
+            within(space, view, &parse(template), &mut out);
+        }
+    }
+    out
+}
+
+/// Where the event of `<tonk-upload>` says the address of what it stored.
+const PICTURE: &str = ".detail.blob";
+
+/// The event that `on<kind>=<command>` stands for: each field of the command
+/// whose relation is `dom.event.<path>/<name>` is read from there.
+fn of_command(space: &Space, kind: &str, command: &str) -> Result<Event, Kept> {
+    let mut event = Event {
+        kind: kind.into(),
+        ..Event::default()
+    };
+    let address = Names::address(space, command);
+    let fields = space.concepts.get(address);
+    for (label, attribute) in fields.into_iter().flat_map(|held| &held.fields) {
+        let id = space.attributes.get(attribute).map(|held| &held.id);
+        let Some(path) = id.and_then(|id| id.strip_prefix("dom.event")) else {
+            continue;
+        };
+        match path {
+            ".do/prevent-default" => event.prevent_default = true,
+            ".do/stop-propagation" => event.stop_propagation = true,
+            _ if path.contains(".do/") => {
+                return Err(Kept::NoCounterpart {
+                    said: format!("a command that does something to the page, `dom.event{path}`"),
+                });
+            }
+            _ => {
+                let source: String = path
+                    .split(['.', '/'])
+                    .filter(|part| !part.is_empty())
+                    .map(|part| format!(".{}", camel(part)))
+                    .collect();
+                event.sources.insert(label.clone(), source);
+            }
+        }
+    }
+    Ok(event)
+}
+
+/// The event called `name`: as the view holds it, or as the space does.
+fn event(space: &Space, view: &View, name: &str) -> Result<Event, Kept> {
+    let bound = view.bindings.as_ref();
+    if let Some(held) = bound.and_then(|bound| bound["events"].get(name)) {
+        let sources = held["sources"].as_object().into_iter().flatten();
+        return Ok(Event {
+            kind: held["event-type"].as_str().unwrap_or_default().into(),
+            sources: sources
+                .map(|(field, source)| Ok((field.clone(), written(source)?)))
+                .collect::<Result<_, Kept>>()?,
+            prevent_default: held["prevent-default"] == true,
+            stop_propagation: held["stop-propagation"] == true,
+        });
+    }
+    let address = Names::address(space, name);
+    let event = space.events.get(address);
+    event.cloned().ok_or_else(|| Kept::Missing {
+        name: name.to_string(),
+    })
 }
 
 /// The element a field of many values repeats, and the field.
@@ -372,28 +493,13 @@ impl<'a> Facet<'a> {
         key: &str,
         value: Option<&str>,
     ) -> Result<(String, String), Kept> {
-        if let Some(event) = key.strip_prefix("on:") {
-            let name = format!("on/{event}");
-            let event = self.event(&name)?;
-            return self.handler(element, &name, event, value.unwrap_or_default());
+        if let Some(sent) = sends(self.space, self.view, key, value) {
+            let (name, event, command) = sent?;
+            return self.handler(element, &name, event, &command);
         }
         let there = key.strip_prefix("html:");
         let key = there.unwrap_or(key);
         let key = spelled(key);
-        // `onclick=<command>`, the older way: the command's fields say what of
-        // the event each holds.
-        if let Some(kind) = key.strip_prefix("on")
-            && kind.starts_with(|letter: char| letter.is_ascii_alphabetic())
-        {
-            let command = value.unwrap_or_default().trim();
-            if command.is_empty() || command.contains(|c: char| !is_name(c)) {
-                return Err(Kept::NoCounterpart {
-                    said: format!("a script under `{key}`, which 0.5 does not run"),
-                });
-            }
-            let event = self.of_command(kind, command)?;
-            return self.handler(element, &key, event, command);
-        }
         let value = value.unwrap_or_default();
         let parts = segments(value);
         let fields = parts.iter().any(|part| matches!(part, Segment::Field(_)));
@@ -498,43 +604,6 @@ impl<'a> Facet<'a> {
         Ok(variable(name, field.optional && !self.many(name)))
     }
 
-    /// The event that `on<kind>=<command>` stands for: each field of the command
-    /// whose relation is `dom.event.<path>/<name>` is read from there.
-    fn of_command(&self, kind: &str, command: &str) -> Result<Event, Kept> {
-        let mut event = Event {
-            kind: kind.into(),
-            ..Event::default()
-        };
-        let address = Names::address(self.space, command);
-        let fields = self.space.concepts.get(address);
-        for (label, attribute) in fields.into_iter().flat_map(|held| &held.fields) {
-            let id = self.space.attributes.get(attribute).map(|held| &held.id);
-            let Some(path) = id.and_then(|id| id.strip_prefix("dom.event")) else {
-                continue;
-            };
-            match path {
-                ".do/prevent-default" => event.prevent_default = true,
-                ".do/stop-propagation" => event.stop_propagation = true,
-                _ if path.contains(".do/") => {
-                    return Err(Kept::NoCounterpart {
-                        said: format!(
-                            "a command that does something to the page, `dom.event{path}`"
-                        ),
-                    });
-                }
-                _ => {
-                    let source: String = path
-                        .split(['.', '/'])
-                        .filter(|part| !part.is_empty())
-                        .map(|part| format!(".{}", camel(part)))
-                        .collect();
-                    event.sources.insert(label.clone(), source);
-                }
-            }
-        }
-        Ok(event)
-    }
-
     /// `event`, which the view calls `name`, as the attribute that invokes
     /// `command`.
     fn handler(
@@ -559,6 +628,9 @@ impl<'a> Facet<'a> {
             }
         };
         let mut fields = Vec::new();
+        // Without a value for a field that the command must have, nothing is
+        // sent: the handler is there where the value is.
+        let mut partial = false;
         for (label, field) in &sent.fields {
             let source = event.sources.get(label);
             let value = match source {
@@ -566,6 +638,11 @@ impl<'a> Facet<'a> {
                 None => None,
             };
             let value = match value {
+                Some(value) if !field.optional && value.starts_with("(option ?") => {
+                    partial = true;
+                    let bare = value.trim_start_matches("(option ").trim_end_matches(')');
+                    bare.to_string()
+                }
                 Some(value) => value,
                 None if field.optional => {
                     // A handler gives every field its command has, one that
@@ -582,6 +659,9 @@ impl<'a> Facet<'a> {
             fields.push(format!(":{label} {value}"));
         }
         let mut value = format!("(:{}! {{{}}})", sent.short, fields.join(" "));
+        if partial {
+            value = format!("(option {value})");
+        }
         if event.prevent_default || event.stop_propagation {
             value = format!("{{:assert {value}");
             if event.prevent_default {
@@ -593,27 +673,6 @@ impl<'a> Facet<'a> {
             value.push('}');
         }
         Ok((format!("on{}", event.kind), value))
-    }
-
-    /// The event called `name`: as the view holds it, or as the space does.
-    fn event(&self, name: &str) -> Result<Event, Kept> {
-        let bound = self.view.bindings.as_ref();
-        if let Some(held) = bound.and_then(|bound| bound["events"].get(name)) {
-            let sources = held["sources"].as_object().into_iter().flatten();
-            return Ok(Event {
-                kind: held["event-type"].as_str().unwrap_or_default().into(),
-                sources: sources
-                    .map(|(field, source)| Ok((field.clone(), written(source)?)))
-                    .collect::<Result<_, Kept>>()?,
-                prevent_default: held["prevent-default"] == true,
-                stop_propagation: held["stop-propagation"] == true,
-            });
-        }
-        let address = Names::address(self.space, name);
-        let event = self.space.events.get(address);
-        event.cloned().ok_or_else(|| Kept::Missing {
-            name: name.to_string(),
-        })
     }
 
     /// What fills `field` of a command: a variable, a constant, or a path
@@ -636,6 +695,13 @@ impl<'a> Facet<'a> {
         if source.starts_with('.') {
             let Some(name) = source.strip_prefix(".currentTarget.dataset.") else {
                 return match field.kind == "entity" {
+                    true if field.picture == Picture::Beside && source == PICTURE => {
+                        Err(Kept::NoCounterpart {
+                            said: format!(
+                                "a command that takes the uploaded picture, `{source}`, here and an entity elsewhere"
+                            ),
+                        })
+                    }
                     true => Err(Kept::NoCounterpart {
                         said: format!("an entity read off the event, `{source}`"),
                     }),

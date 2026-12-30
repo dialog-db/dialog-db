@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Map, Value};
 
-use crate::names::{Claim, Names, Pick, Record, body, many, stored};
+use crate::names::{Claim, Names, Pick, Picture, Record, body, many, stored};
 use crate::{Converted, Kept, Origin, Outcome, Rule, Space};
 
 /// A rule by its address, and what became of it.
@@ -579,6 +579,14 @@ fn read(premise: &Value, names: &Names, variables: &mut Variables) -> Result<Vec
             let field = &command.fields[label];
             let value = variables.term(term, label)?;
             if value == "_" && !field.optional {
+                continue;
+            }
+            // The event says the address of a picture, and an upload has
+            // stored it on the picture as well.
+            if field.picture == Picture::Alone {
+                let address = variables.fresh("address");
+                fields.push(format!(":{label} {address}"));
+                there.push(format!("({value} :asset/address {address})"));
                 continue;
             }
             if !field.optional || !value.starts_with(['?', '_']) {

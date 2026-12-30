@@ -1154,6 +1154,10 @@
    "prose/content",
    "text"
   ],
+  "tonk.dialog.asset/address": [
+   "asset/address",
+   "text"
+  ],
   "tonk.dialog.asset/media-type": [
    "asset/media-type",
    "text"
@@ -2564,6 +2568,7 @@
   "artifact-route-view/ui": "xyz.tonk.artifact.route.view/ui",
   "artifact/route": "xyz.tonk.artifact/route",
   "asset-view/ui": "xyz.tonk.asset.view/ui",
+  "asset/address": "tonk.dialog.asset/address",
   "asset/media-type": "tonk.dialog.asset/media-type",
   "asset/name": "tonk.dialog.asset/name",
   "attribute/role": "tonk.dialog.intent.attribute/role",

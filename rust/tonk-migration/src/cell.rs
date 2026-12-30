@@ -13,7 +13,7 @@
 use std::collections::BTreeMap;
 
 use crate::concept::{own, quoted};
-use crate::names::{Field, Names, Pick, Record};
+use crate::names::{Field, Names, Pick, Picture, Record};
 use crate::view::constant;
 use crate::{Converted, Kept, Origin, Outcome, Space};
 
@@ -437,6 +437,7 @@ fn term(space: &Space, names: &Names, value: &str, kind: Option<&str>) -> Result
             },
             optional: false,
             pick: Pick::Last,
+            picture: Picture::None,
         };
         return constant(value.trim_start_matches('+'), &field);
     }

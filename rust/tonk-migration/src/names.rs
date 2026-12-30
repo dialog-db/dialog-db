@@ -10,6 +10,7 @@ use dialog_query::ConceptDescriptor;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use crate::view::uploads;
 use crate::{Concept, Kept, Space};
 
 /// What a claim of 0.6 is made of an attribute.
@@ -116,6 +117,21 @@ pub(crate) struct Field {
     pub kind: String,
     pub optional: bool,
     pub pick: Pick,
+    /// Whether a command takes in it a picture that was uploaded.
+    pub picture: Picture,
+}
+
+/// Whether a command's field is filled with what `<tonk-upload>` stored. 0.6
+/// reads no entity off an event: the command takes the address as a text, and
+/// its rules find the picture that has it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Picture {
+    #[default]
+    None,
+    /// By every view that sends the command.
+    Alone,
+    /// By one of them, where another or a rule gives it an entity.
+    Beside,
 }
 
 impl Field {
@@ -371,7 +387,47 @@ impl Names {
                 names.known.extend(relations);
             }
         }
+        names.pictures(space);
         names
+    }
+
+    /// Say of each field of a person's own command that takes an uploaded
+    /// picture that it does: its type is a text then.
+    fn pictures(&mut self, space: &Space) {
+        let filled = uploads(space);
+        // What a rule gives a command is an entity as before.
+        let rules = space.rules.values().map(|rule| body(&rule.source));
+        let given: BTreeSet<String> = rules.flat_map(|rule| asserted(&rule)).collect();
+        for (address, label, _) in filled.iter().filter(|(.., picture)| *picture) {
+            if space.library.contains(address) {
+                continue;
+            }
+            let Some(Ok(record)) = self.commands.get(address) else {
+                continue;
+            };
+            let Some(field) = record.fields.get(label) else {
+                continue;
+            };
+            if field.kind != "entity" || field.optional || !self.sent(&field.relation) {
+                continue;
+            }
+            let mut others = filled.iter();
+            let beside = others.any(|(command, field, picture)| {
+                (command, field, picture) == (address, label, &false)
+            });
+            let picture = match beside || given.contains(&field.relation) {
+                true => Picture::Beside,
+                false => Picture::Alone,
+            };
+            if let Some(Ok(record)) = self.commands.get_mut(address)
+                && let Some(field) = record.fields.get_mut(label)
+            {
+                field.picture = picture;
+                if picture == Picture::Alone {
+                    field.kind = "text".into();
+                }
+            }
+        }
     }
 
     /// The concept or the command that `name` says in a view: its name, or
@@ -678,6 +734,7 @@ fn record(space: &Space, address: &str, concept: &Concept) -> Result<Record, Kep
                 },
                 optional: concept.optional.contains(label),
                 pick: Pick::of(&held.pick),
+                picture: Picture::None,
             },
         );
     }
@@ -871,6 +928,13 @@ fn concluded(rule: &Value) -> Vec<String> {
         .filter_map(|attribute| attribute["the"].as_str())
         .map(|relation| split(relation).0)
         .collect()
+}
+
+/// The relations that `rule` writes.
+fn asserted(rule: &Value) -> Vec<String> {
+    let mut written = concluded(rule);
+    written.extend(concluded(&json!({"deduce": rule["assert!"]})));
+    written
 }
 
 /// A stored relation, and the kind of its keys where it is a collection.

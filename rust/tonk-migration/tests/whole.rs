@@ -51,6 +51,9 @@ const LATE: &[u8] = include_bytes!("stores/late.json.zst");
 /// The branch of `LATE` as it was before the change.
 const UNCHANGED: &str = "restore-2-5ab9ec5c05609193";
 
+/// The space `stores/upload.yaml` makes: pages that a picture is uploaded to.
+const UPLOAD: &[u8] = include_bytes!("stores/upload.json.zst");
+
 /// The first notebook as tonk's new library seeds it.
 const NOTEBOOK: &str = r##"
     (concept :notebook/title :the xyz.tonk.notebook/title :as text)
@@ -2177,5 +2180,56 @@ async fn it_reads_a_definition_that_was_changed_on_another_device() -> Result<()
         let again = garden.migrate(&first, LIBRARY).await?;
         assert!(again.is_none(), "{both} {other}");
     }
+    Ok(())
+}
+
+/// A command that took an uploaded picture off the event takes its address as
+/// a text, and the rule keeps the picture that has it. One that is sent an
+/// entity from elsewhere as well stays as it is, and the page that uploads to
+/// it is set aside with the reason.
+#[tokio::test]
+async fn it_keeps_the_picture_that_was_uploaded() -> Result<()> {
+    let garden = Garden::of(UPLOAD).await?;
+    let main = garden.branch("main").await?;
+    let mut library = LIBRARY.to_vec();
+    library.push("(concept :asset/address :the tonk.dialog.asset/address :as text)");
+    let report = garden.migrate(&main, &library).await?.context("a report")?;
+    let kept: Vec<String> = report
+        .entries
+        .iter()
+        .filter_map(|entry| Some(format!("{} {}", entry.of, entry.became.as_ref().err()?)))
+        .collect();
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    assert!(
+        kept[0].starts_with("the view wrap of ") && kept[0].contains("`.detail.blob`"),
+        "{kept:?}"
+    );
+    let views = "(select (?r :syntax `(view/html (_ :card-view/ui _) ... _)))";
+    let drawn = garden.says(&main, views).await?;
+    let sends = ":ontonk-upload (:card/show! {:card ?this :picture .detail.blob})";
+    assert!(drawn.len() == 1 && drawn[0].contains(sends), "{drawn:?}");
+
+    let stored = "(assert (blob:one :asset/address \"blob:one\"))
+                  (assert (blob:two :asset/address \"blob:two\"))";
+    garden.says(&main, stored).await?;
+    let shown = "(select (id:card/1 :card/picture ?picture))";
+    for (at, picture) in ["blob:one", "blob:two"].into_iter().enumerate() {
+        let sent =
+            format!("(assert (sent:{at} :card/show! {{:card id:card/1 :picture \"{picture}\"}}))");
+        garden.says(&main, &sent).await?;
+        let read = garden.says(&main, shown).await?;
+        assert_eq!(read, [format!("(id:card/1 :card/picture {picture})")]);
+    }
+    // What is no picture of the space changes nothing.
+    let none = "(assert (sent:three :card/show! {:card id:card/1 :picture \"blob:three\"}))";
+    garden.says(&main, none).await?;
+    let read = garden.says(&main, shown).await?;
+    assert_eq!(read, ["(id:card/1 :card/picture blob:two)"]);
+    let wrap = "(assert (sent:wrap :card/wrap! {:card id:card/1 :cover blob:one}))";
+    garden.says(&main, wrap).await?;
+    let read = garden
+        .says(&main, "(select (id:card/1 :card/cover ?cover))")
+        .await?;
+    assert_eq!(read, ["(id:card/1 :card/cover blob:one)"]);
     Ok(())
 }
