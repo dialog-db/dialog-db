@@ -6193,6 +6193,30 @@ being the one that expands it, and the names of the variables a use of a rule
 makes its own. A document that compiled before compiles to the same rules
 once its rules about syntax are rewritten.
 
+### A copy of a rule is uninstalled with it, whatever is stored beside the copy
+
+[#2422](https://github.com/dialog-db/dialog-db/pull/2422), for [#2358](https://github.com/dialog-db/dialog-db/issues/2358).
+
+A rule may be stored a second time under another entity, by a peer or by a later
+release that names it otherwise. Uninstalling or retracting the rule took such a
+copy only where `dialog.rule/conclusion`, or `dialog.rule/induces` for an effect,
+was stored beside it. Without that the copy stayed, `Branch::upgrade_rules`
+installed it again, and the rule answered once more.
+
+What this changes for you:
+
+- A copy in the bytes this release writes is found by those bytes. A rule that is
+  uninstalled or retracted stays so after an upgrade.
+- A deduction stored without `dialog.rule/conclusion`, as a later release may
+  store one, is a rule here as any other.
+- An uninstall reads the other rules of the same concept together, and waits less
+  where there are many.
+- Not found is a copy in the bytes of an earlier release with nothing stored
+  beside it that says what it concludes. The next `Branch::upgrade_rules` still
+  installs that one again: run it before you retract such a rule.
+
+Why: what is uninstalled has to stay out of force.
+
 ### A rule about syntax takes a form wherever it is written, the form around it first
 
 The milestone "Macros as data", task
@@ -20710,8 +20734,8 @@ What this changes for you:
   this release writes, unless the same commit installs the rule again:
   under its entity, and under each entity indexed as concluding what it
   concludes, where an earlier release stored a rule whose identity has
-  since moved (a body stored there without its indexes is not found;
-  see below). Wherever a commit, by a statement or by a `retract!`
+  since moved (a body stored there without its indexes is found where it is
+  in the bytes this release writes; see below). Wherever a commit, by a statement or by a `retract!`
   rule's firing, retracts or withdraws a body, so goes every index fact
   under that entity that no body left there writes, once every write
   of the commit is in: retracting any one body of a rule leaves nothing
@@ -20772,7 +20796,8 @@ their body is stored under, or one replaces the other and neither fires.
   moved before the upgrade runs: the body the earlier release stored
   under its previous entity is found through its indexes and withdrawn
   with them, and the upgrade does not install it again. A body that
-  arrived without its indexes (a sync cut short) is indexed nowhere, so
+  arrived without its indexes (a sync cut short), in other bytes than this
+  release writes, is indexed nowhere, so
   a retraction made before the upgrade does not find it, and the
   upgrade installs the retracted rule again. Run `Branch::upgrade_rules`
   before retracting a rule whose identity moved, or retract it again
@@ -24649,6 +24674,10 @@ and names the rule.
   evicts it, and the write's record, which an older release reads as it
   reads any record, evicts it on every replica that pulls it. An older
   release still fails to read the cell until it has the write.
+- **Copies of a rule** (#2422): nothing stored is rewritten and no identity
+  moves. This release still writes `dialog.rule/conclusion` beside every
+  deduction. An older one answers by a rule without it, and leaves a copy of it
+  under another entity where it uninstalls the rule.
 - A whole number and a float compute as floats: nothing stored or
   synced changes, no identity moves and nothing is rewritten. A stored
   rule keeps its identity and now derives the rows its formula dropped;
