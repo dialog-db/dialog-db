@@ -1,6 +1,6 @@
 //! What a reader of 0.5.0 that this release has no field for is written as
 //! (#2453, #2392): several relations read as one, the first that has a value,
-//! and a pick over a whole keyed collection. `upgrade_rules` leaves a stored
+//! and a pick over a whole keyed collection. `Branch::migrate` leaves a stored
 //! rule that holds one, and says this in its place.
 
 // The commits publish through `CommitTransaction::publish`: one writer, so

@@ -3,13 +3,13 @@
 //! such a rule an identity that depended on how its fields were named;
 //! this one reads them by what they bind. A replica on that release
 //! holds the rule under the entity it gave it, where this release does
-//! not look, until `Branch::upgrade_rules` stores it under its own.
+//! not look, until `Branch::migrate` stores it under its own.
 //! Run on the volatile and the filesystem providers.
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
-use anyhow::Result;
+use anyhow::{Context as _, Result};
 use dialog_corpus::tree::is_rule_storage;
 use dialog_corpus::{Changes, Entity, Fact, Relation as CorpusRelation, Selector, Value};
 use dialog_corpus::{Statement as _, Update as _, selector::Constrained};
@@ -282,7 +282,7 @@ async fn derived<S: PeerSpace>(
 
 /// The rule as the release before stored it lands on a branch: under
 /// the entity that release gave it, which is not its identity here, so
-/// nothing is stored under its identity. `upgrade_rules` moves it there,
+/// nothing is stored under its identity. `migrate` moves it there,
 /// in this release's body, with every index installing it writes, and
 /// leaves nothing under the entity it moved from; the rule fires, and a
 /// second upgrade finds nothing.
@@ -321,7 +321,7 @@ async fn moved_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>
         "nothing under its identity before the upgrade"
     );
 
-    let upgraded = branch.upgrade_rules().perform(session).await?;
+    let upgraded = branch.migrate().perform(session).await?.rules;
     assert_eq!(
         upgraded.reinstalled,
         vec![(before.clone(), rule.this())],
@@ -354,7 +354,7 @@ async fn moved_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>
     );
 
     let branch = repo.branch("main").load().perform(session).await?;
-    let again = branch.upgrade_rules().perform(session).await?;
+    let again = branch.migrate().perform(session).await?.rules;
     assert!(again.reinstalled.is_empty(), "{again:?}");
     assert!(again.rewritten.is_empty(), "{again:?}");
     Ok(())
@@ -406,7 +406,7 @@ async fn invalid<S: PeerSpace>(branch: &Branch, session: &Peer<S, Session>) -> R
 /// alone was stored under the entity of the rule reading both. Such a
 /// body, as a peer on one of them stored it, is set aside here, whether or
 /// not the entity's own rule is stored beside it, and that rule answers.
-/// `upgrade_rules` moves it to an entity of
+/// `migrate` moves it to an entity of
 /// its own, where it fires, and leaves the entity's own rule in place.
 async fn deduced_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
     let both = rule_reading_an_entry(None)?;
@@ -454,7 +454,7 @@ async fn deduced_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<
             );
         }
 
-        let upgraded = branch.upgrade_rules().perform(session).await?;
+        let upgraded = branch.migrate().perform(session).await?.rules;
         assert_eq!(
             upgraded.reinstalled,
             vec![(before.clone(), written.this())],
@@ -484,7 +484,7 @@ async fn deduced_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<
             invalid(&branch, session).await?.is_empty(),
             "beside {beside}: nothing is set aside any more"
         );
-        let again = branch.upgrade_rules().perform(session).await?;
+        let again = branch.migrate().perform(session).await?.rules;
         assert!(again.reinstalled.is_empty(), "beside {beside}: {again:?}");
     }
     Ok(())
@@ -512,7 +512,7 @@ fn rule_checking_a_target(title: Option<&str>) -> Result<DeductiveRule> {
 
 /// Rules that differ in the layer they read a conformed concept in shared
 /// the entity of the rule naming none (#1595). Each, as a peer stored it
-/// there, is set aside and reported, and `upgrade_rules` gives each an
+/// there, is set aside and reported, and `migrate` gives each an
 /// entity of its own.
 async fn conformed_scenario<S: PeerSpace>(
     session: &Peer<S, Session>,
@@ -534,7 +534,7 @@ async fn conformed_scenario<S: PeerSpace>(
         vec![before.clone()],
         "the entity is reported"
     );
-    let upgraded = branch.upgrade_rules().perform(session).await?;
+    let upgraded = branch.migrate().perform(session).await?.rules;
     let mut moved = upgraded.reinstalled.clone();
     moved.sort();
     let mut expected: Vec<_> = layered
@@ -714,7 +714,7 @@ async fn crossed_scenario<S: PeerSpace>(
     stored_under(&repo, &branch, session, &channel, &any.this()).await?;
     stored_under(&repo, &branch, session, &any, &elsewhere).await?;
 
-    let upgraded = branch.upgrade_rules().perform(session).await?;
+    let upgraded = branch.migrate().perform(session).await?.rules;
     let mut reinstalled = upgraded.reinstalled.clone();
     reinstalled.sort_by_key(|pair| format!("{pair:?}"));
     let mut expected = vec![
@@ -747,7 +747,7 @@ async fn crossed_scenario<S: PeerSpace>(
     );
 
     let branch = repo.branch("main").load().perform(session).await?;
-    let again = branch.upgrade_rules().perform(session).await?;
+    let again = branch.migrate().perform(session).await?.rules;
     assert!(again.reinstalled.is_empty(), "{again:?}");
     assert!(again.rewritten.is_empty(), "{again:?}");
     Ok(())
@@ -954,12 +954,12 @@ pub(super) fn in_two_bodies() -> Result<(Entity, [Vec<u8>; 2])> {
 /// A replica on `main` installed [`alike`] under the entity this release
 /// gives it too, but with the body `main` wrote, with which the rule
 /// fires. When `reinstall`, this release installs it again before
-/// `upgrade_rules` runs, and the entity holds two bodies, with which the
+/// `migrate` runs, and the entity holds two bodies, with which the
 /// rule fires. When `retract`, the rule is then retracted, which
 /// withdraws every body stored for it, `main`'s too, and every index:
 /// nothing is left under the entity.
 ///
-/// `upgrade_rules` reads `main`'s body as an earlier spelling of the rule
+/// `migrate` reads `main`'s body as an earlier spelling of the rule
 /// stored under its identity, and rewrites it: one body is left, with the
 /// rule's indexes, and the rule fires. A retracted rule left nothing for
 /// the upgrade to read, and stays retracted.
@@ -1040,7 +1040,7 @@ async fn two_bodies_scenario<S: PeerSpace>(
         );
     }
     let branch = repo.branch("main").load().perform(session).await?;
-    let upgraded = branch.upgrade_rules().perform(session).await?;
+    let upgraded = branch.migrate().perform(session).await?.rules;
     assert!(upgraded.reinstalled.is_empty(), "{upgraded:?}");
     assert!(upgraded.undecodable.is_empty(), "{upgraded:?}");
     if retract {
@@ -1069,7 +1069,7 @@ async fn two_bodies_scenario<S: PeerSpace>(
         );
     }
     let branch = repo.branch("main").load().perform(session).await?;
-    let again = branch.upgrade_rules().perform(session).await?;
+    let again = branch.migrate().perform(session).await?.rules;
     assert!(again.rewritten.is_empty(), "{again:?}");
     assert!(again.reinstalled.is_empty(), "{again:?}");
     assert_eq!(again.revision, None, "a second upgrade finds nothing");
@@ -1105,12 +1105,12 @@ async fn landed<S: PeerSpace>(
 ///
 /// When `here` is false, the replica on `main` retracted the `channel:`
 /// reader, which took its body and the shared indexes: the entity holds
-/// `alike`'s body alone. `upgrade_rules` reads it as the rule belonging
+/// `alike`'s body alone. `migrate` reads it as the rule belonging
 /// under the entity and installs it, so it fires.
 ///
 /// When `here` is true, both arrive and `alike` is retracted on this
 /// release: its body goes, and the `channel:` reader's body stays, a body
-/// of another rule, with the indexes it writes. `upgrade_rules` then moves
+/// of another rule, with the indexes it writes. `migrate` then moves
 /// that body under its own identity and leaves nothing under the entity:
 /// `alike` stays retracted.
 ///
@@ -1173,7 +1173,7 @@ async fn siblings_scenario<S: PeerSpace>(
     }
 
     let branch = repo.branch("main").load().perform(session).await?;
-    let upgraded = branch.upgrade_rules().perform(session).await?;
+    let upgraded = branch.migrate().perform(session).await?.rules;
     assert!(upgraded.undecodable.is_empty(), "{upgraded:?}");
     let branch = repo.branch("main").load().perform(session).await?;
     if here {
@@ -1208,7 +1208,7 @@ async fn siblings_scenario<S: PeerSpace>(
         assert!(rule.fires(&repo, &branch, session).await?, "and it fires");
     }
     let branch = repo.branch("main").load().perform(session).await?;
-    let again = branch.upgrade_rules().perform(session).await?;
+    let again = branch.migrate().perform(session).await?.rules;
     assert_eq!(
         again.revision, None,
         "a second upgrade finds nothing: {again:?}"
@@ -1270,7 +1270,7 @@ async fn body_first_scenario<S: PeerSpace>(
         vec![(source.clone(), Value::Bytes(rule.before()))],
     )
     .await?;
-    let upgraded = branch.upgrade_rules().perform(session).await?;
+    let upgraded = branch.migrate().perform(session).await?.rules;
     assert_eq!(upgraded.rewritten, vec![entity.clone()], "{upgraded:?}");
     let branch = repo.branch("main").load().perform(session).await?;
     assert!(
@@ -1289,7 +1289,7 @@ async fn body_first_scenario<S: PeerSpace>(
         rule.fires(&repo, &branch, session).await?,
         "and the rule fires"
     );
-    let again = branch.upgrade_rules().perform(session).await?;
+    let again = branch.migrate().perform(session).await?.rules;
     assert_eq!(
         again.revision, None,
         "a second upgrade finds nothing: {again:?}"
@@ -1405,12 +1405,33 @@ async fn it_keeps_the_indexes_of_a_rule_moved_onto_an_entity_reached_last_on_a_f
     crossed_scenario(&session, &peer, LAST).await
 }
 
+/// Migrate `branch`, withdrawing the one rule an earlier release stored on it,
+/// which is under `entity`, as an application withdraws its own library.
+pub(super) async fn withdraw_stored<S: PeerSpace>(
+    branch: &Branch,
+    session: &Peer<S, Session>,
+    entity: &Entity,
+) -> Result<()> {
+    let migration = branch.migration().perform(session).await?;
+    let migration = migration.context("the branch has a head")?;
+    let [stored] = migration.rules.as_slice() else {
+        anyhow::bail!(
+            "one rule is stored in an earlier form: {:?}",
+            migration.rules
+        );
+    };
+    assert_eq!(stored.entity(), entity);
+    let transaction = migration.batch.transaction().retract(stored.clone());
+    let batch = transaction.commit().perform(session).await?;
+    batch.migrate().perform(session).await?;
+    Ok(())
+}
+
 /// `main` stored the rule reading `c` in `channel:` under the entity this
 /// release gives [`alike`], its body with the indexes this release writes
-/// for it. On this release, before `upgrade_rules` runs, the rule is
-/// retracted: its body is found under that entity through the index of
-/// what it concludes, and withdrawn with every index there, so nothing
-/// is left for the upgrade to install again, under either entity.
+/// for it. The migration lists it as stored under that entity, and retracting
+/// it there withdraws the body with every index, so nothing is left to install
+/// again, under either entity.
 async fn retracted_before_the_upgrade_scenario<S: PeerSpace>(
     session: &Peer<S, Session>,
     peer: &Peer<S>,
@@ -1431,7 +1452,7 @@ async fn retracted_before_the_upgrade_scenario<S: PeerSpace>(
     facts.push((source, Value::Bytes(rule.before_in_channel())));
     landed(&branch, session, &elsewhere, facts).await?;
 
-    rule.write(&branch, session, true).await?;
+    withdraw_stored(&branch, session, &elsewhere).await?;
     let branch = repo.branch("main").load().perform(session).await?;
     assert_eq!(
         rule_facts(&branch, session, &elsewhere).await?,
@@ -1443,7 +1464,7 @@ async fn retracted_before_the_upgrade_scenario<S: PeerSpace>(
         "the rule derives nothing"
     );
 
-    let upgraded = branch.upgrade_rules().perform(session).await?;
+    let upgraded = branch.migrate().perform(session).await?.rules;
     assert!(upgraded.reinstalled.is_empty(), "{upgraded:?}");
     assert!(upgraded.rewritten.is_empty(), "{upgraded:?}");
     assert_eq!(upgraded.revision, None, "the upgrade finds nothing");
@@ -1491,7 +1512,7 @@ async fn it_withdraws_a_moved_rule_retracted_before_the_upgrade_on_a_filesystem_
 /// is withdrawn, and with the last one every index under the entity. (A
 /// rule's firing retracts none: no rule writes a rule's storage, R39,
 /// `reserved_names_tests`.) Nothing is left, the rule derives nothing, and
-/// `upgrade_rules` finds nothing to install again.
+/// `migrate` finds nothing to install again.
 async fn withdrawn_scenario<S: PeerSpace>(
     session: &Peer<S, Session>,
     peer: &Peer<S>,
@@ -1532,7 +1553,7 @@ async fn withdrawn_scenario<S: PeerSpace>(
         !rule.fires(&repo, &branch, session).await?,
         "the rule derives nothing"
     );
-    let upgraded = branch.upgrade_rules().perform(session).await?;
+    let upgraded = branch.migrate().perform(session).await?.rules;
     assert_eq!(
         upgraded.revision, None,
         "the upgrade finds nothing: {upgraded:?}"
@@ -1573,7 +1594,7 @@ async fn it_withdraws_every_body_of_a_rule_one_retraction_names_on_a_filesystem_
 /// of [`alike`] keeps the indexes the `channel:` reader's body still
 /// writes, and that body's retraction then withdraws them: nothing of
 /// either rule is left under the entity, the note stays, neither rule
-/// derives anything, and `upgrade_rules` finds nothing to install again.
+/// derives anything, and `migrate` finds nothing to install again.
 async fn sibling_withdrawn_after_the_rule_scenario<S: PeerSpace>(
     session: &Peer<S, Session>,
     peer: &Peer<S>,
@@ -1653,7 +1674,7 @@ async fn sibling_withdrawn_after_the_rule_scenario<S: PeerSpace>(
         !channel.fires(&repo, &branch, session).await?,
         "{case}: the channel: reader derives nothing"
     );
-    let upgraded = branch.upgrade_rules().perform(session).await?;
+    let upgraded = branch.migrate().perform(session).await?.rules;
     assert_eq!(
         upgraded.revision, None,
         "{case}: the upgrade finds nothing: {upgraded:?}"
@@ -1693,7 +1714,7 @@ async fn it_withdraws_the_indexes_a_sibling_body_kept_once_a_commit_retracts_it_
 /// `main` stored the rule reading `c` in `channel:` under another entity than
 /// its identity here, and only its body arrived, without the indexes stored
 /// beside it (a sync cut short). Retracting the rule on this release before
-/// `upgrade_rules` runs finds the body by what it is, and nothing is left for
+/// `migrate` runs finds the body by what it is, and nothing is left for
 /// the upgrade to install again.
 async fn body_without_indexes_scenario<S: PeerSpace>(
     session: &Peer<S, Session>,
@@ -1722,7 +1743,7 @@ async fn body_without_indexes_scenario<S: PeerSpace>(
         Vec::<Value>::new(),
         "the body indexed nowhere is found, and goes"
     );
-    let upgraded = branch.upgrade_rules().perform(session).await?;
+    let upgraded = branch.migrate().perform(session).await?.rules;
     assert!(
         upgraded.reinstalled.is_empty(),
         "the upgrade leaves the retracted rule out: {upgraded:?}"
@@ -1787,7 +1808,7 @@ async fn stack_derived<S: PeerSpace>(
 /// retracts the body this release writes and every index, and the rule
 /// derives nothing. `main`'s body is left in the layer, inert without
 /// an index: a commit withdraws other bodies of a rule only from the
-/// primary, where rules are stored and `upgrade_rules` reads them, and
+/// primary, where rules are stored and `migrate` reads them, and
 /// no upgrade reads a layer.
 async fn layer_scenario<S: PeerSpace>(
     session: &Peer<S, Session>,

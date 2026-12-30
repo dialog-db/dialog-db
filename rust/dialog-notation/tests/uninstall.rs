@@ -734,7 +734,7 @@ async fn takes_crossed_copies<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
             matches!(answered.as_slice(), [one] if one.contains("item:2")),
             "{head}: {answered:?}"
         );
-        let upgraded = desk.branch.upgrade_rules().perform(desk.env).await?;
+        let upgraded = desk.branch.migrate().perform(desk.env).await?.rules;
         assert!(upgraded.reinstalled.is_empty(), "{upgraded:?}");
         assert!(upgraded.uninstalled.is_empty(), "{upgraded:?}");
         assert!(!desk.in_force(&sound).await?, "{head}");
@@ -854,7 +854,7 @@ async fn uninstalls_once_whatever_is_beside<E: Writer>(desk: Desk<'_, E>) -> Res
             let mut faults = Vec::new();
             for step in ["uninstalled", "upgraded"] {
                 if step == "upgraded" {
-                    desk.branch.upgrade_rules().perform(desk.env).await?;
+                    desk.branch.migrate().perform(desk.env).await?;
                 }
                 let mut left = desk.facts(&rule).await?;
                 left.retain(|(name, _)| name.starts_with("dialog.rule/"));

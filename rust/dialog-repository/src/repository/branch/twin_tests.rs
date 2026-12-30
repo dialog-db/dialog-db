@@ -51,6 +51,9 @@ use crate::{
     SiteAddress, TreeReference,
 };
 
+mod false_claim_tests;
+mod random_history_tests;
+
 /// A replica of one repository, on storage of its own.
 pub(super) struct Replica<S: PeerSpace> {
     pub(super) session: Peer<S, Session>,
@@ -68,7 +71,11 @@ pub(super) struct World {
 
 impl World {
     pub(super) async fn new(remotes: usize) -> Result<Self> {
-        let seed = Seed::new(1832);
+        Self::seeded(1832, remotes).await
+    }
+
+    pub(super) async fn seeded(seed: u64, remotes: usize) -> Result<Self> {
+        let seed = Seed::new(seed);
         let space = seed.credential("space").await?;
         let mut addresses = Vec::new();
         for _ in 0..remotes {
@@ -142,7 +149,7 @@ pub(super) fn note(of: &str) -> Result<Instruction> {
 }
 
 /// The note `of`, for a transaction.
-fn noted(of: &str) -> Result<Changes> {
+pub(super) fn noted(of: &str) -> Result<Changes> {
     let mut changes = Changes::new();
     let (note, body) = (format!("note:{of}"), Value::String(of.into()));
     let many = Cardinality::Many;
