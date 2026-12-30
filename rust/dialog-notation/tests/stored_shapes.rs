@@ -826,24 +826,28 @@ async fn it_lists_a_member_of_a_record_alike_whatever_stands_beside_it() -> Resu
         (
             "{:t text :n text :m text}",
             "(?p :s/full* {:t ?t :n ?n :m ?m})",
+            ["?n", "?m"],
         ),
         (
             "{:t text :n (option text) :m (option text)}",
             "(?p :s/full* {:t ?t :n (option ?n) :m (option ?m)})",
+            ["(option ?n)", "(option ?m)"],
         ),
     ];
     let shapes = [
-        ("{:p [... {?t ?n}]}", r#"{:p ["A" "A"]}"#),
+        ("{:p [... {?t %n}]}", r#"{:p ["A" "A"]}"#),
         (
-            "{:p [... {?t ?n}] :q [... (distinct ?m)]}",
+            "{:p [... {?t %n}] :q [... (distinct %m)]}",
             r#"{:p ["A" "A"] :q ["B" "D"]}"#,
         ),
-        ("{:p [... {?t ?n}] :q (count ?m)}", r#"{:p ["A" "A"] :q 2}"#),
+        ("{:p [... {?t %n}] :q (count ?m)}", r#"{:p ["A" "A"] :q 2}"#),
     ];
     let cases = records
         .iter()
         .flat_map(|record| shapes.iter().map(move |shape| (record, shape)));
-    for (at, ((record, premise), (shown, said))) in cases.enumerate() {
+    for (at, ((record, premise, [n, m]), (shown, said))) in cases.enumerate() {
+        // A row that may be missing says so.
+        let shown = shown.replace("%n", n).replace("%m", m);
         let branch = repo.branch(format!("beside{at}")).open().perform(&env);
         let branch = branch.await?;
         let claims = format!(

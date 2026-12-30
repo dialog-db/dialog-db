@@ -14,7 +14,7 @@ pub(crate) use feasibility::{Needs, categorize};
 use fit::Fit;
 pub(crate) use fit::Given;
 pub use fit::{Check, PlanChecks};
-use order::{Costs, Order, Taken};
+use order::{Costs, Order, Ordered, Taken};
 pub use plan::*;
 pub(crate) use plan::{apply_types, field_kind};
 
@@ -239,9 +239,6 @@ impl Planner {
         let shared = Ranges::of(self.proved.take(), self.relative.take());
         let proved = shared.as_ref().and_then(|shared| shared.proved.as_ref());
         let relative = Ranges::relative(shared.as_deref()).map(|relative| &**relative);
-        let mut steps = Vec::with_capacity(premises.len());
-        let mut cost: usize = 0;
-        let mut fit = Fit::of(types.typed_slots(), |name| scope.contains(name), given);
         let costs = Costs {
             planner: &self,
             premises: &premises,
@@ -249,64 +246,76 @@ impl Planner {
             proved,
             relative,
         };
-        let (order, mut bound) = Order::new(costs, scope).plan()?;
-        let mut waiting: Vec<Option<Premise>> = premises.into_iter().map(Some).collect();
-
-        for Taken {
-            index,
-            cost: step_cost,
-            scope: step_env,
-            binds,
-        } in order
-        {
-            let Some(premise) = waiting[index].take() else {
-                continue;
-            };
-            // A premise with no estimate costs `usize::MAX`.
-            cost = cost.saturating_add(step_cost);
-            let narrowing = match &premise {
-                Premise::Assert(Proposition::Concept(query)) => query.narrowing(),
-                // Under `unless` too a read chooses among values of the type
-                // its variable has, by its own term or by the premises
-                // outside.
-                Premise::Unless(Negation(Proposition::Concept(query))) => query.narrowing(),
-                _ => None,
-            };
-            fit.step(&premise, |name| step_env.contains(name));
-            steps.push(Plan::lower(
-                premise,
-                Header {
-                    cost: step_cost,
-                    binds,
-                    env: step_env,
-                    ranges: shared.clone(),
-                    narrowing,
-                    maker: None,
-                },
-            ));
-        }
-
-        for conclusion in &conclusions {
-            bound.add(conclusion.field());
-        }
-        let mut binds = Environment::new();
-        for var_name in bound.iter() {
-            if !env.contains(var_name) {
-                binds.add(var_name);
+        let assemble = |ordered: Ordered| {
+            let mut steps = Vec::with_capacity(premises.len());
+            let mut cost: usize = 0;
+            let mut fit = Fit::of(types.typed_slots(), |name| scope.contains(name), given);
+            for Taken {
+                index,
+                cost: step_cost,
+                scope: step_env,
+                binds,
+            } in ordered.order
+            {
+                let premise = premises[index].clone();
+                // A premise with no estimate costs `usize::MAX`.
+                cost = cost.saturating_add(step_cost);
+                let narrowing = match &premise {
+                    Premise::Assert(Proposition::Concept(query)) => query.narrowing(),
+                    // Under `unless` too a read chooses among values of the type
+                    // its variable has, by its own term or by the premises
+                    // outside.
+                    Premise::Unless(Negation(Proposition::Concept(query))) => query.narrowing(),
+                    _ => None,
+                };
+                fit.step(&premise, |name| step_env.contains(name));
+                steps.push(Plan::lower(
+                    premise,
+                    Header {
+                        cost: step_cost,
+                        binds,
+                        env: step_env,
+                        ranges: shared.clone(),
+                        narrowing,
+                        maker: None,
+                    },
+                ));
             }
-        }
 
-        let repeats =
-            steps.len() > 1 && steps.iter().filter(|step| step.repeats()).nth(1).is_some();
-        Ok(Conjunction {
-            steps,
-            cost,
-            binds,
-            env,
-            checks: fit.finish(concludes),
-            conclusions: (!conclusions.is_empty()).then(|| Arc::new(conclusions)),
-            repeats,
-        })
+            let mut bound = ordered.bound;
+            for conclusion in &conclusions {
+                bound.add(conclusion.field());
+            }
+            let mut binds = Environment::new();
+            for var_name in bound.iter() {
+                if !env.contains(var_name) {
+                    binds.add(var_name);
+                }
+            }
+
+            let repeats =
+                steps.len() > 1 && steps.iter().filter(|step| step.repeats()).nth(1).is_some();
+            Conjunction {
+                steps,
+                cost,
+                binds,
+                env: env.clone(),
+                checks: fit.finish(concludes),
+                conclusions: (!conclusions.is_empty()).then(|| Arc::new(conclusions.clone())),
+                repeats,
+                others: None,
+            }
+        };
+        let order = Order::new(costs, scope);
+        let first = order.plan()?;
+        let others = first
+            .rivals
+            .iter()
+            .map(|start| order.plan_from(Some(*start)).map(assemble))
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut plan = assemble(first);
+        plan.others = (!others.is_empty()).then(|| Arc::new(others));
+        Ok(plan)
     }
 
     /// The cost of a scan whose value a caller narrows by a range, where
