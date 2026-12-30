@@ -6726,7 +6726,7 @@ query over a few facts, and neither depends on the facts read.
 
 ### An edit that was not sent before another device migrated is kept
 
-Pull request pending, fixes [#2657](https://github.com/dialog-db/dialog-db/issues/2657).
+[#2681](https://github.com/dialog-db/dialog-db/pull/2681), fixes [#2657](https://github.com/dialog-db/dialog-db/issues/2657).
 
 The migration of a branch 0.5.0 wrote gives a concept or a rule a new name,
 and writes each fact that names one anew. That write was newer than an edit
