@@ -28,13 +28,15 @@ use dialog_query::concept::query::growth::{MAX_JOINED, MAX_MADE, MAX_MADE_OF_ONE
 use dialog_query::definition::syntax::{SyntaxRule, SyntaxRuleError};
 use dialog_query::definition::{NamedError, VERSION, names_definition};
 use dialog_query::notation::{fold, is_laid_only};
+use dialog_query::rule::Write;
 use dialog_query::rule::body::{BodyError, FORMAT, Stamp, TERMS_FORMAT};
-use dialog_query::session::{Deepening, ProgramAnalysis, Quarantine, QuarantineReason};
+use dialog_query::session::{Deepening, FactDetail, ProgramAnalysis, Quarantine, QuarantineReason};
 use dialog_query::types::Type;
 use dialog_query::{ConceptDescriptor, DeductiveRule, InductiveRule, Term};
 
 use crate::placement::{declaration, is_discovery, refuse_layered_declarations};
 use crate::placement::{is_channel, is_layer, is_session};
+use crate::repository::branch::transaction::Withdrawn;
 use crate::rules::layer_names::{Head, Naming, each_layer_named};
 use crate::rules::{derives_attr, operator_attr, reads_attr, source, source_attr};
 use crate::{CommitError, Ephemeral, RuleCache, Staged};
@@ -48,7 +50,9 @@ pub enum RuleError {
     /// no rule here as it stands: it does not decode, or it decodes to a
     /// rule whose identity is not the entity it is stored under (a rule
     /// of format 4 or 5, whose identity moved when this release began
-    /// hashing a rule's writes). `Branch::upgrade_rules` rewrites it.
+    /// hashing a rule's writes). `Branch::migrate` rewrites it,
+    /// but one it leaves as it is, which its author has to write again:
+    /// `dialog.rule/error` says which, and why.
     Older {
         /// The format the body names.
         format: u64,
@@ -227,9 +231,28 @@ pub enum RuleError {
         /// they answer nothing here, by the entity each is stored under:
         /// one waiting for a relation that the refused rules derive, or
         /// one set aside for a cycle through an absence test. With these
-        /// retracted the refused rules are accepted. Empty where rules
+        /// uninstalled the refused rules are accepted. Empty where rules
         /// that answer are enough to refuse it, and of a rule set aside.
         beside: Vec<Entity>,
+    },
+    /// The rule compiles, and it or another the branch holds is on a cycle of
+    /// the rules held and asks of a relation of that cycle what the rows of a
+    /// cycle do not keep: a fact's cause, one of them picked, or whether they
+    /// were deduced. No read of what that rule concludes could answer. The last
+    /// installed of the cycle is set aside, and the others answer without it.
+    Unkept {
+        /// The concept the rule concludes.
+        concept: Entity,
+        /// The relation read.
+        relation: Entity,
+        /// What is asked of it.
+        asked: FactDetail,
+        /// The concepts of the relation's cycle, sorted.
+        cycle: Vec<Entity>,
+        /// The identities the rule that asks is held under, sorted: one, unless
+        /// rules held apart have one head. None where the rule refused or set
+        /// aside is the one that asks.
+        by: Vec<Entity>,
     },
     /// The rule is about syntax and of a version newer than this release
     /// reads: a newer release reads it.
@@ -399,6 +422,7 @@ impl RuleError {
             RuleError::ReadsItself { .. } => "reads-itself",
             RuleError::Unsettled { .. } => "unsettled",
             RuleError::TypedRecursion { .. } => "typed-recursion",
+            RuleError::Unkept { .. } => "unkept",
             RuleError::NewerDefinition { .. } => "newer",
             RuleError::Uncanonical => "uncanonical",
             RuleError::NotAboutSyntax => "not-about-syntax",
@@ -428,6 +452,7 @@ impl RuleError {
                 | RuleError::ReadsItself { .. }
                 | RuleError::Unsettled { .. }
                 | RuleError::TypedRecursion { .. }
+                | RuleError::Unkept { .. }
                 | RuleError::Needs { .. }
                 | RuleError::NeedsUnlisted { .. }
                 | RuleError::SyntaxCycle { .. }
@@ -440,6 +465,7 @@ impl RuleError {
     pub(crate) fn typed_recursion(rule: &DeductiveRule, reason: QuarantineReason) -> Self {
         let (QuarantineReason::Cycle { cycle, .. }
         | QuarantineReason::TypedRecursion { cycle, .. }
+        | QuarantineReason::Unkept { cycle, .. }
         | QuarantineReason::Unsettled { cycle }) = &reason;
         RuleError::from(&Quarantine {
             rule: rule.this(),
@@ -458,6 +484,23 @@ impl RuleError {
             concept,
             cycle,
         }
+    }
+
+    /// Why `rule`, written, is refused: over it `aside` is set aside, for
+    /// asking of a relation on a cycle what no row of it keeps.
+    pub(crate) fn unkept(rule: &DeductiveRule, aside: &Quarantine) -> Self {
+        let mut refused = RuleError::from(aside);
+        if let RuleError::Unkept {
+            concept, cycle, by, ..
+        } = &mut refused
+            && !aside.held.contains(&rule.this())
+        {
+            if by.is_empty() {
+                *by = aside.held.clone();
+            }
+            *concept = Self::concluded_on(rule, cycle);
+        }
+        refused
     }
 
     /// The relation `rule` concludes that is on `cycle`, or the least it
@@ -493,7 +536,8 @@ impl RuleError {
         // (`ProgramAnalysis::set_aside_over`).
         let cycle = match &quarantine.reason {
             QuarantineReason::Cycle { cycle, .. }
-            | QuarantineReason::TypedRecursion { cycle, .. } => cycle.clone(),
+            | QuarantineReason::TypedRecursion { cycle, .. }
+            | QuarantineReason::Unkept { cycle, .. } => cycle.clone(),
             QuarantineReason::Unsettled { .. } => Vec::new(),
         };
         RuleError::ReadsItself {
@@ -543,6 +587,7 @@ impl RuleError {
             | RuleError::ReadsItself { .. }
             | RuleError::Unsettled { .. }
             | RuleError::TypedRecursion { .. }
+            | RuleError::Unkept { .. }
             | RuleError::Needs { .. }
             | RuleError::NeedsUnlisted { .. } => None,
             own => Some(own.to_string()),
@@ -553,6 +598,18 @@ impl RuleError {
 impl From<&Quarantine> for RuleError {
     fn from(quarantine: &Quarantine) -> Self {
         match &quarantine.reason {
+            QuarantineReason::Unkept {
+                relation,
+                asked,
+                cycle,
+                by,
+            } => RuleError::Unkept {
+                concept: quarantine.concept.clone(),
+                relation: relation.clone(),
+                asked: *asked,
+                cycle: cycle.clone(),
+                by: by.clone(),
+            },
             QuarantineReason::Cycle { cycle, .. } => RuleError::Cycle {
                 concept: quarantine.concept.clone(),
                 cycle: cycle.clone(),
@@ -578,13 +635,55 @@ impl From<&Quarantine> for RuleError {
     }
 }
 
+/// What is said of a body beside the rule of its entity, no rule for `reason`.
+fn beside(reason: impl Display) -> String {
+    format!(
+        "another body stored under the rule's entity is set aside, and the rule answers by its \
+         own ({reason})"
+    )
+}
+
+impl RuleError {
+    /// The format of the body this is of, where it is one of an earlier
+    /// release.
+    pub(crate) fn older(&self) -> Option<u64> {
+        match self {
+            RuleError::Older { format } => Some(*format),
+            RuleError::Beside { reason } => reason.older(),
+            _ => None,
+        }
+    }
+
+    /// This, of a body of an earlier release, as `dialog.rule/error` says it:
+    /// with what `Branch::migrate` does with the body, which it leaves
+    /// for the reason `left`. Any other reads as it is displayed.
+    pub(crate) fn advised(&self, left: Option<&str>) -> String {
+        match (self, left) {
+            (RuleError::Older { format }, None) => format!(
+                "{}: the body is in format {format}, which `migrate` rewrites to {FORMAT}",
+                self.code()
+            ),
+            (RuleError::Older { format }, Some(why)) => format!(
+                "{}: the body is in format {format}, and `migrate` leaves it as it is \
+                 ({why}): uninstall the rule and write it again",
+                self.code()
+            ),
+            (RuleError::Beside { reason }, _) => {
+                format!("{}: {}", self.code(), beside(reason.advised(left)))
+            }
+            _ => self.to_string(),
+        }
+    }
+}
+
 impl Display for RuleError {
     fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult {
         write!(f, "{}: ", self.code())?;
         match self {
             RuleError::Older { format } => write!(
                 f,
-                "the body is in format {format}, which `upgrade_rules` rewrites to {FORMAT}"
+                "the body is in format {format}, of an earlier release, and `dialog.rule/error` \
+                 says what `migrate` does with it"
             ),
             RuleError::Newer { format } => write!(
                 f,
@@ -593,11 +692,7 @@ impl Display for RuleError {
             RuleError::Forged => {
                 f.write_str("the body does not hash to the identity it is stored under")
             }
-            RuleError::Beside { reason } => write!(
-                f,
-                "another body stored under the rule's entity is set aside, and the rule \
-                 answers by its own ({reason})"
-            ),
+            RuleError::Beside { reason } => write!(f, "{}", beside(reason)),
             RuleError::Undecodable { reason } | RuleError::IllTyped { reason } => {
                 f.write_str(reason)
             }
@@ -678,6 +773,36 @@ impl Display for RuleError {
                 }
                 f.write_str(" with an absence test, so the rule is set aside")
             }
+            RuleError::Unkept {
+                relation,
+                asked,
+                cycle,
+                by,
+                ..
+            } => {
+                let who = match by.is_empty() {
+                    true => "the rule",
+                    false => "a rule stored here",
+                };
+                write!(
+                    f,
+                    "{who} asks of {relation} {asked}, and {relation} is derived on a cycle of \
+                     rules, whose rows do not keep it, so nothing that rule concludes could \
+                     answer: read {relation} without asking, or "
+                )?;
+                if !by.is_empty() {
+                    f.write_str("uninstall the rule that asks,")?;
+                    for held in by {
+                        write!(f, " (uninstall {held})")?;
+                    }
+                    f.write_str(", or ")?;
+                }
+                f.write_str("break the cycle, which goes through")?;
+                for concept in cycle {
+                    write!(f, " {concept}")?;
+                }
+                Ok(())
+            }
             RuleError::Deepens {
                 concept,
                 relation,
@@ -748,7 +873,7 @@ impl Display for RuleError {
                     for rule in beside {
                         write!(f, " {rule}")?;
                     }
-                    f.write_str(", which answers nothing here: retract it to write this rule")?;
+                    f.write_str(", which answers nothing here: uninstall it to write this rule")?;
                 }
                 Ok(())
             }
@@ -822,7 +947,7 @@ pub(crate) fn judge(entity: &Entity, bytes: &[u8]) -> Result<Hydrated, RuleError
         // A body in an earlier format that decodes but is not stored
         // under its identity is, on a replica the previous release
         // wrote, a rule whose identity moved when this release began
-        // hashing its writes: `upgrade_rules` reinstalls it under its
+        // hashing its writes: `migrate` reinstalls it under its
         // identity. Only a body in the current format, whose identity is
         // the one this release gives it, is forged.
         (Ok(_), _) | (_, Ok(_)) => match format.filter(|format| *format < FORMAT) {
@@ -854,6 +979,12 @@ pub(crate) mod judged {
     /// The bodies judged since the last take.
     pub(crate) fn take() -> usize {
         COUNT.with(|count| count.replace(0))
+    }
+
+    /// Count from `bodies` on: what a test judges to compare with an answer
+    /// is none of what the answer judged.
+    pub(crate) fn set(bodies: usize) {
+        COUNT.with(|count| count.set(bodies));
     }
 }
 
@@ -1078,7 +1209,7 @@ pub(crate) fn refuse_invalid_rules(
         match refuse_body(rule.clone(), &body, cache, written)? {
             Hydrated::Deductive(judged) => deductive.push(judged),
             // Only an inductive rule's head writes.
-            Hydrated::Inductive(_) => refuse_heads(rule, &body, cache)?,
+            Hydrated::Inductive(judged) => refuse_heads(&rule, &judged)?,
         }
     }
     refuse_maps(written)?;
@@ -1161,9 +1292,26 @@ fn refuse_maps(written: &Staged) -> Result<(), CommitError> {
 /// whatever it binds: one declaring a layer into a constant layer
 /// ([`refuse_layered_declaring`]), or one writing a reserved attribute
 /// where every firing would be refused ([`refuse_reserved_heads`]).
-fn refuse_heads(rule: Entity, body: &Value, cache: &RuleCache) -> Result<(), CommitError> {
-    refuse_layered_declaring(rule.clone(), body, cache)?;
-    refuse_reserved_heads(rule, body, cache)
+///
+/// The upgrade asks the same of a rule before it writes it, so that one a
+/// commit refuses does not fail the upgrade of every other.
+pub(crate) fn refuse_heads(rule: &Entity, inductive: &InductiveRule) -> Result<(), CommitError> {
+    refuse_layered_declaring(rule, inductive)?;
+    refuse_reserved_heads(rule, inductive)
+}
+
+/// The attribute `write` is of. An entry of a keyed collection is named by its
+/// key where the rule holds it, and one whose key the body binds as
+/// `domain/_`, a name no carve-out holds, as [`reserved_conclusion`] judges
+/// one a rule concludes.
+fn written(write: &Write) -> String {
+    let the = write.the();
+    match (the, &write.key) {
+        (The::Collection { .. }, Some(Term::Constant(Value::String(key)))) => the
+            .entry(key)
+            .map_or_else(|_| attribute_of(the), |entry| entry.to_string()),
+        _ => attribute_of(the),
+    }
 }
 
 /// Refuse a rule written by this commit whose head writes, asserting or
@@ -1174,33 +1322,25 @@ fn refuse_heads(rule: Entity, body: &Value, cache: &RuleCache) -> Result<(), Com
 /// store: the primary, a durable layer and a session layer each refuses
 /// it (R39), so every firing would be refused, and the rule is, where its
 /// author can act. Only what the rule alone shows is refused: an
-/// attribute it names (a keyed collection's entry under a key the body
-/// binds is judged when the rule fires), into a head naming no layer or a
+/// attribute it names, or an entry of a collection ([`written`]), into a
+/// head naming no layer or a
 /// constant layer that is no channel, which takes it as a dispatch. One
 /// into a layer the body binds is judged when it fires, the firing set
 /// aside ([`set_aside_cell`]). Only a rule this replica writes is refused
 /// here.
 ///
 /// [`DialogCorpusError::ReservedRelation`]: dialog_corpus::DialogCorpusError::ReservedRelation
-fn refuse_reserved_heads(rule: Entity, body: &Value, cache: &RuleCache) -> Result<(), CommitError> {
-    let Value::Bytes(bytes) = body else {
-        return Ok(());
-    };
-    let Ok(Hydrated::Inductive(inductive)) = cache.judged(&rule, bytes) else {
-        return Ok(());
-    };
+fn refuse_reserved_heads(rule: &Entity, inductive: &InductiveRule) -> Result<(), CommitError> {
     for (_, write) in inductive.writes().iter() {
-        let Some(attribute) = write.the().attribute() else {
-            continue;
-        };
+        let attribute = written(write);
         // A relation only the notation's laid rules conclude takes no
         // write in any layer, a session layer's included.
-        if is_laid_only(attribute.as_str()) {
+        if is_laid_only(&attribute) {
             return Err(CommitError::Fact(DialogCorpusError::ReservedRelation(
                 format!("{attribute}, written by the head of rule {rule}"),
             )));
         }
-        if !is_withheld_from_rules(attribute.as_str()) {
+        if !is_withheld_from_rules(&attribute) {
             continue;
         }
         // Every store refuses it, a session layer as the primary and a
@@ -1232,17 +1372,7 @@ fn refuse_reserved_heads(rule: Entity, body: &Value, cache: &RuleCache) -> Resul
 /// reported ([`set_aside_cell`]); a head naming no layer, or the
 /// primary, lands in the primary. Only a rule this replica writes is
 /// refused here: one that arrives already written is not refused.
-fn refuse_layered_declaring(
-    rule: Entity,
-    body: &Value,
-    cache: &RuleCache,
-) -> Result<(), CommitError> {
-    let Value::Bytes(bytes) = body else {
-        return Ok(());
-    };
-    let Ok(Hydrated::Inductive(inductive)) = cache.judged(&rule, bytes) else {
-        return Ok(());
-    };
+fn refuse_layered_declaring(rule: &Entity, inductive: &InductiveRule) -> Result<(), CommitError> {
     let declares = crate::layer_type_attr();
     let primary = crate::memory_layer();
     for write in &inductive.writes().assert {
@@ -1309,16 +1439,32 @@ pub fn set_aside_attr() -> Relation {
 /// earlier reports replaced by this commit's, so the same bad rule firing
 /// over many commits leaves one row per reason, not one a commit, and the
 /// store holds no more of a rule's reports than one commit gave. A rule
-/// the commit did not set aside keeps what it had. Built only when
-/// something was set aside: a commit that set nothing aside reads no
+/// the commit did not set aside keeps what it had, but for a report that it
+/// did not settle beside a rule that is `withdrawn`. Built only when
+/// something was set aside or a rule was withdrawn: any other commit reads no
 /// report.
-pub(crate) fn set_aside_report(aside: Vec<(Entity, String)>, session: &Ephemeral) -> Changes {
+pub(crate) fn set_aside_report(
+    aside: Vec<(Entity, String)>,
+    withdrawn: &Withdrawn,
+    session: &Ephemeral,
+) -> Changes {
     let attribute = set_aside_attr();
     let mut said: BTreeMap<Entity, BTreeSet<String>> = BTreeMap::new();
     for (rule, reason) in aside {
         said.entry(rule).or_default().insert(reason);
     }
     let mut report = Changes::new();
+    if !withdrawn.is_empty() {
+        for fact in session.scan(&Selector::new().the(attribute.clone())) {
+            let over = match &fact.is {
+                Value::String(reason) => withdrawn.ends(&fact.of, reason),
+                _ => false,
+            };
+            if over && !said.contains_key(&fact.of) {
+                report.unrecord(attribute.clone(), fact.of, fact.is);
+            }
+        }
+    }
     for (rule, reasons) in said {
         let selector = Selector::new().the(attribute.clone()).of(rule.clone());
         let mut kept = BTreeSet::new();
@@ -1393,8 +1539,7 @@ pub(crate) fn set_aside_cell(
         None => crate::MEMORY.to_string(),
     };
     if let (Some(layer), Some(held)) = (layer, held)
-        && !held.layers.contains(layer)
-        && !(held.creates && (is_session(layer) || is_channel(layer)))
+        && !held.lands(layer)
     {
         let holder = if held.creates {
             "this stack"
@@ -1460,6 +1605,13 @@ pub(crate) struct Held<'a> {
     /// The durable layers of `layers`. What a rule asserts into one is
     /// noted ([`Derived`]), since the commit may turn out to withdraw it.
     pub(crate) durable: &'a [Entity],
+}
+
+impl Held<'_> {
+    /// Whether a write named for `layer` lands in one, or creates it.
+    pub(crate) fn lands(&self, layer: &Entity) -> bool {
+        self.layers.contains(layer) || self.creates && (is_session(layer) || is_channel(layer))
+    }
 }
 
 /// An assertion a rule derived into a durable layer.
@@ -1599,7 +1751,7 @@ pub(crate) fn install(
     match hydrated {
         Hydrated::Deductive(deductive) => deductive.assert(&mut changes),
         Hydrated::Inductive(inductive) => {
-            refuse_heads(rule.clone(), body, cache)?;
+            refuse_heads(rule, &inductive)?;
             inductive.assert(&mut changes);
         }
     }
@@ -1682,7 +1834,7 @@ mod tests {
     #[cfg(target_arch = "wasm32")]
     wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
-    use super::{Hydrated, RuleError, judge};
+    use super::{Hydrated, RuleError, Type, judge};
     use crate::RuleCache;
     use dialog_corpus::Entity;
     use dialog_query::DeductiveRule;
@@ -1725,7 +1877,7 @@ mod tests {
     /// A body the previous release wrote (format 4, or 5 holding a
     /// pattern) that decodes, stored under an entity that is not its
     /// identity on this release, is older, not forged: on a replica that
-    /// release wrote, that is every rule until `upgrade_rules` reinstalls
+    /// release wrote, that is every rule until `migrate` reinstalls
     /// it. The same body under its identity is the rule, and a body in
     /// the current format under another entity is forged.
     #[dialog_common::test]
@@ -1803,5 +1955,28 @@ mod tests {
             ill_typed.invalid_reason().as_deref(),
             Some("undecodable: refused")
         );
+    }
+
+    /// The rules a refusal for a cycle typed twice names as in the way are
+    /// told to be uninstalled, the word a document takes a rule out by.
+    #[dialog_common::test]
+    fn it_says_to_uninstall_what_stands_in_the_way() -> anyhow::Result<()> {
+        let refused = RuleError::TypedRecursion {
+            concept: "concept:c".parse()?,
+            relation: "on:x/v".parse()?,
+            cycle: vec!["concept:c".parse()?],
+            expected: Type::SignedInt,
+            found: Type::String,
+            beside: vec!["rule:one".parse()?],
+        }
+        .to_string();
+        assert!(
+            refused.ends_with(
+                "It does so beside rule:one, which answers nothing here: uninstall it to write \
+                 this rule"
+            ),
+            "{refused}"
+        );
+        Ok(())
     }
 }

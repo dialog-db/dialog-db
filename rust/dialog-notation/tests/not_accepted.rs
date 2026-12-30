@@ -195,11 +195,11 @@ async fn it_refuses_the_older_rule() -> Result<()> {
         ),
         (
             r#"(rule (assert (todo:1 :todo/title "x")))"#,
-            "reads nothing",
+            "reads no command and no fact",
         ),
         (
             r#"(rule (retract (todo:9 :todo/title "beside")))"#,
-            "reads nothing",
+            "reads no command and no fact",
         ),
         (
             "(rule (report (?t :todo/title ?x)) (?t :todo/title ?x))",
@@ -474,7 +474,7 @@ async fn it_refuses_a_bare_fact_at_the_top_level() -> Result<()> {
     for case in [r#"(todo:1 :todo/title "milk")"#, r#"(:todo/title "milk")"#] {
         let refusal = refused(case, TITLES).await?;
         assert!(
-            matches!(&refusal, Error::Bare(form) if form == case),
+            matches!(&refusal, Error::Bare(form, _) if form == case),
             "{refusal:?}"
         );
         assert!(

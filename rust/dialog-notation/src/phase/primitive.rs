@@ -13,6 +13,7 @@
 //! relation ::= keyword | {:domain keyword :name term} | ?name
 //! value    ::= term | (option term) | record
 //! term     ::= ?name | _ | (type ?name) | (type _) | constant
+//! type     ::= word | [entity …] | {:name type … :name (option type) …}
 //! formula  ::= (input name output)
 //! constraint ::= (term name term)
 //! ```
@@ -505,7 +506,7 @@ impl Definition {
     }
 
     /// The relations it fires on, `:on`: one, or the members of a set.
-    fn triggers(&self) -> impl Iterator<Item = &str> {
+    pub(crate) fn triggers(&self) -> impl Iterator<Item = &str> {
         let on = self.key("on").into_iter();
         on.flat_map(|on| super::members(on).unwrap_or_else(|| vec![on]))
             .filter_map(Syntax::as_label)

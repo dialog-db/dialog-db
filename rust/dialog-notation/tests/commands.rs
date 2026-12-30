@@ -540,6 +540,7 @@ async fn it_receives_one_invocation_from_data_a_rule_and_a_handler() -> Result<(
         .fired(&dialog_html::Fired {
             binding: 0,
             data: Vec::new(),
+            command: None,
         })?
         .text()?;
     assert_eq!(sent, r#"(:demo/ping! {:n "a"})"#);
@@ -1021,9 +1022,13 @@ async fn it_derives_an_invocation_from_a_payload_whatever_its_members_are_named(
 async fn it_sends_a_payload_bound_whole() -> Result<()> {
     let requests = r#"(concept :grocery/request :the demo.grocery/request
                         :as {:item entity})
-                      ; A request toggles its item: its payload is sent whole.
+                      (concept :grocery/sent :the demo.grocery/sent :as boolean)
+                      ; A request toggles its item, once: its payload is sent
+                      ; whole.
                       (rule (?request :grocery/request* ?payload)
                         @name :grocery/requested
+                        (unless (?request :grocery/sent true))
+                        (assert (?request :grocery/sent true))
                         (assert (:grocery/toggle! ?payload)))"#;
     let relations = relations(&format!("{GROCERY}\n{requests}"))?;
     assert_eq!(
@@ -1037,7 +1042,7 @@ async fn it_sends_a_payload_bound_whole() -> Result<()> {
         .replace("?invocation[0]", "?invocation"),
         core_form(
             r#"(induce
-                 {:when   #{(:memory claim-many {:the :demo.grocery/request :of ?request :is ?payload})
+                 {:when   #{(:memory claim-many {:the :demo.grocery/request :of ?request :is ({:item entity} ?payload)})
                             ({:relation :demo.grocery/toggle :payload ?payload}
                              entity-from ?invocation)}
                   :assert #{(:channel claim-one
@@ -1357,7 +1362,7 @@ async fn it_writes_and_reads_any_claim_with_no_subject() -> Result<()> {
     );
     notebook
         .submit(
-            r#"(induce {:when   #{(:note/card {:title ?t})}
+            r#"(induce {:when   #{(:note/card {:title ?t}) (unless (s:1 :note/seen* ?t))}
                             :assert #{(s:1 :note/seen* ?t)}})"#,
         )
         .await?;
@@ -1483,6 +1488,7 @@ async fn it_routes_a_received_command_into_a_named_channel_for_its_tick() -> Res
         .fired(&dialog_html::Fired {
             binding: 0,
             data: Vec::new(),
+            command: None,
         })?
         .text()?;
     assert_eq!(sent, r#"(:mail/send! {:to "ada"})"#);

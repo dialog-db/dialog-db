@@ -30,6 +30,7 @@ use super::merge_history_tests::Choices;
 #[cfg(not(target_arch = "wasm32"))]
 use super::merge_history_tests::seeded_on_the_filesystem;
 use crate::helpers::{Failing, Fault, reachable_blocks};
+use crate::repository::branch::twin::Doubted;
 use crate::stack::durable::{MintEnv, context_of, integrate_difference};
 use crate::{Branch, CommitError, Download, Integrated, RepositoryExt as _, TreeEnv, erased};
 use crate::{integrate, persist};
@@ -84,7 +85,7 @@ async fn merged<Env: TreeEnv>(
         ),
         ours.context.clone(),
         false,
-        None,
+        Doubted::default(),
         archive,
         store,
     )
@@ -143,7 +144,9 @@ impl<S: PeerSpace> Sides<'_, S> {
                 self.subject.clone(),
                 Blake3Hash::from(*revision.tree.hash()),
             ),
-            context: context_of(&revision, &contexts, &self.subject, store).await?,
+            context: context_of(&revision, &contexts, &self.subject, store)
+                .await?
+                .context,
         })
     }
 

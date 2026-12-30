@@ -33,7 +33,7 @@ impl CreateRepository {
     /// Useful when the space name is derived from the key's DID: generate
     /// the key first, derive the name, then create the repository under
     /// it. The key must be extractable, since the environment seals it to
-    /// the account the repository delegates to.
+    /// the persona the repository delegates to.
     ///
     /// ```no_run
     /// # async fn example<Env>(

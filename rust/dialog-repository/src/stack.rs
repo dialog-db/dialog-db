@@ -171,6 +171,7 @@
 
 pub mod arrivals;
 pub mod backup;
+pub mod chain;
 pub(crate) mod durable;
 pub mod effect;
 pub mod holdings;
@@ -180,13 +181,16 @@ pub(crate) mod registry;
 pub mod subscribe;
 pub mod sync;
 pub mod transaction;
+mod waiting;
 
 pub use arrivals::Arrivals;
 pub use backup::{Backup, LayerBackup};
 pub use subscribe::{QueryHash, Subscriber};
 pub use sync::{SyncEnv, SyncError, SyncStack};
 pub use transaction::{StackBatch, StackBatchPublish, StackCommit, StackPublish, StackTransaction};
+pub use waiting::{WaitingEffect, WaitingEffects};
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use dialog_capability::{Fork, Provider};
@@ -214,7 +218,7 @@ use crate::schema::Replica;
 use crate::untyped::Untyped;
 use crate::{Branch, Channel, CommitError, Ephemeral, QueryLayer, RemoteSite, Transaction};
 pub use durable::Durable;
-use durable::Durables;
+use durable::{Durables, Noted, noted};
 use layout::{Layout, Resolved};
 use subscribe::Subscriptions;
 
@@ -639,6 +643,9 @@ impl Stack {
     /// made by a write or an open, and the record creates nothing. One
     /// declaring a layer under another scheme's name is listed by
     /// [`legacy_layers`](Self::legacy_layers) instead.
+    ///
+    /// The effects that wait for a layer to read are
+    /// [`waiting`](Self::waiting).
     pub fn set_aside(&self) -> Vec<crate::SetAsideLayer> {
         self.inner.layout.set_aside()
     }
@@ -761,8 +768,26 @@ impl Stack {
         Ok(durables
             .lines(&pinned)
             .iter()
-            .map(|line| (line.layer.clone(), line.source()))
+            .map(|line| (line.layer.clone(), line.read()))
             .collect())
+    }
+
+    /// What `head`, a head of the primary, says of each durable layer it
+    /// declares without the layer being read ([`Noted`]); a layer it points
+    /// nowhere and holds no note of is left out.
+    pub(crate) async fn noted_at<Env: OpenStackEnv>(
+        &self,
+        head: Option<&crate::Revision>,
+        env: &Env,
+    ) -> Result<HashMap<Entity, Noted>, CommitError> {
+        let durables = self.resolve_at(head, env).await?.durables;
+        let Some(head) = head.filter(|_| !durables.layers().is_empty()) else {
+            return Ok(HashMap::new());
+        };
+        let archive = durables.archive();
+        let mut held = noted(&archive, &head.tree, crate::erased(env)).await?;
+        held.retain(|layer, _| durables.layers().contains(layer));
+        Ok(held)
     }
 
     /// Read again what `head`, a head of the primary, and the primary's
@@ -939,6 +964,9 @@ impl Stack {
 }
 
 #[cfg(test)]
+mod chain_tests;
+
+#[cfg(test)]
 mod session_rules_tests;
 
 #[cfg(test)]
@@ -994,6 +1022,9 @@ mod cold_layer_merge_tests;
 mod separate_stores_tests;
 
 #[cfg(test)]
+mod stopped_sync_tests;
+
+#[cfg(test)]
 mod variable_layer_tests;
 
 #[cfg(test)]
@@ -1021,9 +1052,18 @@ mod withdrawn_layers_tests;
 mod layer_change_tests;
 
 #[cfg(test)]
+mod derived_entry_tests;
+
+#[cfg(test)]
+mod own_layer_tests;
+
+#[cfg(test)]
 mod typed_write_tests;
 #[cfg(test)]
 mod written_through_tests;
+
+#[cfg(test)]
+mod rule_notes_tests;
 
 #[cfg(test)]
 mod one_head_tests;
@@ -2098,7 +2138,16 @@ mod tests {
                         "revision": { "?": { "name": "revision" } }
                     }
                 }
-            ]
+            ],
+            "unless": [{
+                "assert": { "with": { "revision": {
+                    "the": "seen/branch-revision", "as": "Entity", "in": "session:state"
+                } } },
+                "where": {
+                    "this": { "?": { "name": "this" } },
+                    "revision": { "?": { "name": "revision" } }
+                }
+            }]
         }))?;
         branch
             .transaction()
@@ -4655,11 +4704,13 @@ mod tests {
 
     /// A rule a peer wrote, whose head writes into a layer its body binds
     /// from data, here one no stack holds (`memory:nope`), never fails a
-    /// local commit that fires it: the commit lands with what it staged,
+    /// local save that fires it: the commit lands with what it staged,
     /// what the rule derived into that layer is set aside, and `session:`
     /// says so under `dialog.rule/set-aside` of the rule, read right after
     /// the commit. A commit naming that layer itself is refused
-    /// (`CommitError::UnboundLayer`); what a rule derives from it is not.
+    /// (`CommitError::UnboundLayer`), and so is a command the rule answers
+    /// with it (`CommitError::CommandUnanswered`), whose sender would
+    /// otherwise be told that it was done (#2507).
     #[dialog_common::test]
     async fn it_sets_aside_what_a_pulled_rule_derives_into_a_layer_the_stack_does_not_hold()
     -> Result<()> {
@@ -4710,7 +4761,21 @@ mod tests {
             .of("cmd:1".parse::<Entity>()?)
             .is(nope.clone())
             .assert(&mut marked);
-        stack.invoke(marked).perform(&operator).await?;
+        let asked = stack.invoke(marked.clone()).perform(&operator).await;
+        assert!(
+            matches!(
+                asked.as_ref().map(|_| ()),
+                Err(CommitError::CommandUnanswered { rule, reason })
+                    if *rule == entity
+                        && matches!(&**reason, CommitError::UnboundLayer { layer, .. } if *layer == nope.to_string())
+            ),
+            "{:?}",
+            asked.map(|_| ())
+        );
+        assert!(set_aside_reasons(&stack, &entity)?.is_empty());
+
+        // The same facts, saved.
+        stack.assert(marked).perform(&operator).await?;
         let reasons = set_aside_reasons(&stack, &entity)?;
         assert_eq!(reasons.len(), 1, "{reasons:?}");
         assert!(
@@ -6897,7 +6962,16 @@ mod tests {
                         "revision": { "?": { "name": "revision" } }
                     }
                 }
-            ]
+            ],
+            "unless": [{
+                "assert": { "with": { "revision": {
+                    "the": "seen/revision", "as": "Entity", "in": "session:state"
+                } } },
+                "where": {
+                    "this": { "?": { "name": "this" } },
+                    "revision": { "?": { "name": "revision" } }
+                }
+            }]
         }))?;
         let upstream = repo.branch("upstream").open().perform(&operator).await?;
         upstream
@@ -9007,7 +9081,16 @@ mod tests {
                         "revision": { "?": { "name": "revision" } }
                     }
                 }
-            ]
+            ],
+            "unless": [{
+                "assert": { "with": { "revision": {
+                    "the": "seen/branch-revision", "as": "Entity", "in": "session:state"
+                } } },
+                "where": {
+                    "this": { "?": { "name": "this" } },
+                    "revision": { "?": { "name": "revision" } }
+                }
+            }]
         }))?)
     }
 

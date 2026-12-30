@@ -324,6 +324,40 @@ fn it_refuses_a_member_whose_reads_list_no_common_case() -> Result<()> {
     Ok(())
 }
 
+/// A variable read through two concepts whose listings share no case can hold
+/// no value either: the rule is refused at the read, naming the variable and
+/// both listings, in every order of its premises. Where one of the two may be
+/// missing, or a case is in both, there is something to match.
+#[dialog_common::test]
+fn it_refuses_a_variable_two_concepts_list_no_common_case_for() -> Result<()> {
+    for listing in listings(&[":done", ":todo"]) {
+        let claims = format!(
+            "{} (concept :out/any :the xyz.out/any :as any)",
+            read_claims(&listing)
+        );
+        for order in orders(&["(?x :c/v* ?v)", "(?x :c/huge* ?v)"]) {
+            let rule = format!("(rule (deduce (?x :out/any* ?v)) {})", order.join(" "));
+            let refused = refusal(&claims, &rule)?;
+            assert!(
+                matches!(
+                    &refused,
+                    Some(Error::Disjoint(read, name, listings))
+                        if read == "(?x :c/huge* ?v)"
+                            && name == "?v"
+                            && *listings == ["[:done :todo]", "[:huge]"]
+                ),
+                "{rule}: {refused:?}"
+            );
+        }
+        for order in orders(&["(?x :c/v* ?v)", "(?x :c/again* ?v)"]) {
+            let rule = format!("(rule (deduce (?x :out/any* ?v)) {})", order.join(" "));
+            let refused = refusal(&claims, &rule)?;
+            assert!(refused.is_none(), "{rule}: {refused:?}");
+        }
+    }
+    Ok(())
+}
+
 /// Two definitions whose members list the same cases in other orders derive
 /// into one claim of them, in either order and in one document or two.
 #[dialog_common::test]
@@ -647,16 +681,13 @@ fn it_reads_a_member_read_as_several_records_alike_in_any_order() -> Result<()> 
 }
 
 /// A write refused for a case the concept does not list names what the value
-/// is read as in the same words in every order of the premises, whether
-/// the reads have a case in common or not.
+/// is read as in the same words in every order of the premises. Where two
+/// listings have no case in common there is no value to write, and a wider
+/// listing would not help: the reads are what is refused.
 #[dialog_common::test]
 fn it_names_what_an_unlisted_value_is_read_as_in_any_order() -> Result<()> {
     let claims = read_claims("[:done :todo]");
     for (reads, bound) in [
-        (
-            ["(?t :c/v* ?v)", "(?t :c/huge* ?v)"],
-            "[:done :todo] and [:huge]",
-        ),
         (["(?t :c/k* ?v)", "(?t :c/e* ?v)"], "entity and keyword"),
         (
             ["(?t :c/v* ?v)", "(?t :c/k* ?v)"],
@@ -671,6 +702,18 @@ fn it_names_what_an_unlisted_value_is_read_as_in_any_order() -> Result<()> {
                 "{write}: {refused:?}"
             );
         }
+    }
+    for order in orders(&["(?t :c/v* ?v)", "(?t :c/huge* ?v)"]) {
+        let write = format!("(rule (deduce (?t :out/done* ?v)) {})", order.join(" "));
+        let refused = refusal(&claims, &write)?;
+        assert!(
+            matches!(
+                &refused,
+                Some(Error::Disjoint(_, name, read))
+                    if name == "?v" && *read == ["[:done :todo]", "[:huge]"]
+            ),
+            "{write}: {refused:?}"
+        );
     }
     Ok(())
 }
@@ -785,8 +828,9 @@ fn it_says_why_a_retraction_is_refused() -> Result<()> {
 /// refused, through a concept too, whether a claim is written for it or
 /// not. Read by a claim of the listing over the attribute the value is
 /// read from as well, in the effect or in its concept, it retracts the case
-/// the claim lists when the value is asserted, keeps what is asserted into
-/// the claim later, and leaves the claim alone for another case.
+/// the claim lists when the value is asserted, and leaves the claim alone for
+/// another case. One told to fire on that value alone keeps what is asserted
+/// into the claim later; one that fires on all it reads retracts it too.
 #[dialog_common::test]
 async fn it_retracts_a_case_read_through_a_narrower_claim() -> Result<()> {
     let claims =
@@ -797,7 +841,7 @@ async fn it_retracts_a_case_read_through_a_narrower_claim() -> Result<()> {
     let program = |concept: Option<&str>, premise: &str| {
         let effect = |on: &str| {
             format!(
-                "(induce {{:on {on} :when #{{(?x {on} ?v) {premise}}}
+                "(induce {{:on {on} :when #{{(?x {on} ?v) {premise} (?x :o/v* _)}}
                           :retract #{{(?x :o/v* ?v)}}}} @name :app/e)"
             )
         };
@@ -840,7 +884,8 @@ async fn it_retracts_a_case_read_through_a_narrower_claim() -> Result<()> {
     for effect in [
         program(None, narrower),
         // As the refusal says to read it.
-        "(rule (?x :c/a ([:done] ?v)) @name :app/e (retract (?x :o/v* ?v)))".to_string(),
+        "(rule (?x :c/a ([:done] ?v)) (?x :o/v* _) @name :app/e (retract (?x :o/v* ?v)))"
+            .to_string(),
         program(Some(""), narrower).replace(":k/w*", ":app.k/w"),
         // The claim is the one a refusal without it says to write.
         format!(
@@ -848,9 +893,10 @@ async fn it_retracts_a_case_read_through_a_narrower_claim() -> Result<()> {
             program(Some(narrower), "").replace(":k/w*", ":k/w")
         ),
     ] {
+        let told = effect.contains(":on ");
         for (case, claim_first, left) in [
             (":done", true, &[][..]),
-            (":done", false, kept),
+            (":done", false, if told { kept } else { &[] }),
             (":todo", true, kept),
             (":todo", false, kept),
         ] {

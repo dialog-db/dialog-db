@@ -2075,6 +2075,214 @@ async fn it_stores_an_expansion_that_is_a_set_alone() -> Result<()> {
     Ok(())
 }
 
+/// Macros that make one element, a map or a value alone: each its form, what
+/// that comes to, a use of it and what the use comes to.
+const ELEMENTS: [[&str; 4]; 11] = [
+    [
+        "(app/made ?text)",
+        "[:span {:class \"badge\"} ?text]",
+        "(app/made \"new\")",
+        "[:span {:class \"badge\"} \"new\"]",
+    ],
+    [
+        "(app/made ?box ?line)",
+        "[:svg {:viewBox ?box} [:path {:d ?line}]]",
+        "(app/made \"0 0 9 9\" \"M1\")",
+        "[:svg {:viewBox \"0 0 9 9\"} [:path {:d \"M1\"}]]",
+    ],
+    ["(app/made)", "[:hr {:a 1}]", "(app/made)", "[:hr {:a 1}]"],
+    ["(app/made)", "[]", "(app/made)", "[]"],
+    [
+        "(app/made ?a)",
+        "{:a ?a :b [1 {:c 2}]}",
+        "(app/made 3)",
+        "{:a 3 :b [1 {:c 2}]}",
+    ],
+    [
+        "(app/made ?class ... ?items)",
+        "[:ul {:class ?class} ... ?items]",
+        "(app/made \"c\" [:li 1] [:li 2])",
+        "[:ul {:class \"c\"} [:li 1] [:li 2]]",
+    ],
+    [
+        "(app/made {... ?rest} ?text)",
+        "[:p {:class \"c\" ... ?rest} ?text]",
+        "(app/made {:id \"i\"} 1)",
+        "[:p {:class \"c\" :id \"i\"} 1]",
+    ],
+    [
+        "(app/made ?x)",
+        "[:i #{?x 1} #{1 2}]",
+        "(app/made 7)",
+        "[:i #{7 1} #{1 2}]",
+    ],
+    ["(app/made ?x)", "[?x _]", "(app/made 7)", "[7 _]"],
+    ["(app/made ?x)", "?x", "(app/made [1])", "[1]"],
+    ["(app/made)", "5", "(app/made)", "5"],
+];
+
+/// A macro of [`ELEMENTS`], what it makes written as `made`.
+fn making(form: &str, made: &str) -> Result<Syntax> {
+    tree(&format!(
+        "(rule (deduce (?f :syntax-expansion* {made})) (?f :syntax-form `{form}))"
+    ))
+}
+
+/// A macro that makes one element is stored, with a backtick before the
+/// element and with none as one rule, and another replica uses it as its
+/// author does.
+#[dialog_common::test]
+async fn it_stores_an_expansion_that_is_one_element() -> Result<()> {
+    for [form, made, used, comes] in ELEMENTS {
+        let marked = making(form, &format!("`{made}"))?;
+        let plain = making(form, made)?;
+        let rule = stored(&marked, &[]).context(made)?;
+        assert_eq!(stored(&plain, &[])?, rule, "{made}");
+        // What is read back of the store is stored as itself.
+        let [told] = told([&rule])?.try_into().expect("one rule and no claim");
+        assert_eq!(stored(&told, &[])?, rule, "{told}");
+
+        let around = |held: &str| tree(&format!("(assert (t:1 :app/shows [{held}]))"));
+        let forms = [around(used)?];
+        let expected = [around(comes)?];
+        let (reader, branch) = replica(vec![rule]).await?;
+        for written in [&marked, &plain] {
+            let here = Rules::of(std::slice::from_ref(written))?;
+            let here = here.expand(&forms, &reader).await?;
+            assert_eq!(here[0].as_ref().map_err(Clone::clone)?.forms, expected);
+        }
+        let rules = &mut branch.syntax_rules();
+        let there = expand_stored(&forms, rules, &Approvals::default(), &reader).await?;
+        assert!(there.unread.is_empty(), "{made}: {:?}", there.unread);
+        assert_eq!(
+            there.forms[0].as_ref().map_err(Clone::clone)?.forms,
+            expected,
+            "{made}"
+        );
+    }
+    Ok(())
+}
+
+/// A name after a quote in an element with no backtick is made as it is
+/// written, by the macro as written and as another replica finds it.
+#[dialog_common::test]
+async fn it_keeps_a_quoted_name_in_an_element() -> Result<()> {
+    for (made, comes) in [
+        ("[:b '?y ?x]", "[:b ?y 1]"),
+        ("[:b '(foo ?y) ?x]", "[:b (foo ?y) 1]"),
+    ] {
+        let rule = making("(app/made ?x)", made)?;
+        let forms = trees(&["(assert (t:1 :app/shows [(app/made 1)]))"])?;
+        let expected = [tree(&format!("(assert (t:1 :app/shows [{comes}]))"))?];
+        let (reader, branch) = replica(vec![stored(&rule, &[]).context(made)?]).await?;
+        let here = Rules::of(&[rule])?.expand(&forms, &reader).await?;
+        assert_eq!(here[0].as_ref().map_err(Clone::clone)?.forms, expected);
+        let rules = &mut branch.syntax_rules();
+        let there = expand_stored(&forms, rules, &Approvals::default(), &reader).await?;
+        assert!(there.unread.is_empty(), "{made}: {:?}", there.unread);
+        assert_eq!(
+            there.forms[0].as_ref().map_err(Clone::clone)?.forms,
+            expected,
+            "{made}"
+        );
+    }
+    Ok(())
+}
+
+/// The calls of other macros in an element a stored macro makes are read for
+/// calls, after a backtick of their own too, and one another replica finds
+/// expands as deep.
+#[dialog_common::test]
+async fn it_expands_the_forms_inside_a_stored_element() -> Result<()> {
+    let icon = making("(app/icon ?line)", "`[:svg {:viewBox \"0 0\"} ?line]")?;
+    let marked = making("(app/made ?x)", "`[:b (app/icon ?x) {:k (app/icon \"2\")}]")?;
+    let plain = making(
+        "(app/made ?x)",
+        "[:b `(app/icon ?x) {:k `(app/icon \"2\")}]",
+    )?;
+    let rule = stored(&marked, &[])?;
+    assert_eq!(stored(&plain, &[])?, rule);
+
+    let (reader, branch) = replica(vec![stored(&icon, &[])?, rule]).await?;
+    let forms = trees(&["(assert (t:1 :app/shows (app/made \"1\")))"])?;
+    let rules = &mut branch.syntax_rules();
+    let made = expand_stored(&forms, rules, &Approvals::default(), &reader).await?;
+    assert_eq!(
+        made.forms[0].as_ref().map_err(Clone::clone)?.forms,
+        trees(
+            &["(assert (t:1 :app/shows [:b [:svg {:viewBox \"0 0\"} \"1\"]
+           {:k [:svg {:viewBox \"0 0\"} \"2\"]}]))"]
+        )?
+    );
+    Ok(())
+}
+
+/// A key that the form may leave out is left out of a call in the element a
+/// stored macro makes too.
+#[dialog_common::test]
+async fn it_leaves_out_of_a_stored_element_what_the_form_does() -> Result<()> {
+    let rule = making(
+        "(app/made ?text {:class (option ?class)})",
+        "`[:p {:id 1} (app/other ?text {:class (option ?class)})]",
+    )?;
+    let (reader, branch) = replica(vec![stored(&rule, &[])?]).await?;
+    let forms = trees(&[
+        "(assert (t:1 :app/shows (app/made \"a\" {:class \"c\"})))",
+        "(assert (t:2 :app/shows (app/made \"b\" {})))",
+    ])?;
+    let rules = &mut branch.syntax_rules();
+    let made = expand_stored(&forms, rules, &Approvals::default(), &reader).await?;
+    let made = made.forms.into_iter().map(|made| Ok(made?.forms));
+    assert_eq!(
+        made.collect::<Result<Vec<_>>>()?.concat(),
+        trees(&[
+            "(assert (t:1 :app/shows [:p {:id 1} (app/other \"a\" {:class \"c\"})]))",
+            "(assert (t:2 :app/shows [:p {:id 1} (app/other \"b\" {})]))",
+        ])?
+    );
+    Ok(())
+}
+
+/// What a macro makes that has no stored form is refused where it is stored,
+/// and an element that is read neither as syntax nor as a value where it is
+/// checked: each would fail at every use.
+#[dialog_common::test]
+fn it_refuses_to_store_an_element_it_cannot_say() -> Result<()> {
+    for (form, made) in [
+        ("(app/made ... ?items)", "[:ul ... ?items [:li 1]]"),
+        ("(app/made ?key)", "[:p {?key 1}]"),
+        ("(app/made {?key ?of})", "{?key ?of}"),
+    ] {
+        for made in [made.to_string(), format!("`{made}")] {
+            let rule = making(form, &made)?;
+            Rules::of(std::slice::from_ref(&rule)).context(made.clone())?;
+            let refused = stored(&rule, &[]);
+            assert!(
+                matches!(&refused, Err(Error::Unsupported(why)) if why.contains("not stored yet")),
+                "{made}: {refused:?}"
+            );
+        }
+    }
+    for made in ["[:p {:a (text ?x)}]", "[:p (text ?x)]", "[:p {:a '?y} ?x]"] {
+        let refused = Rules::of(&[making("(app/made ?x)", made)?]).map(|_| ());
+        assert!(
+            matches!(&refused, Err(Error::Refused(why)) if why.contains("written after a backtick")),
+            "{made}: {refused:?}"
+        );
+    }
+    // Of a relation of its author's own the backtick says syntax, and none says
+    // a value.
+    let own = tree(
+        "(deduce {:when   #{(?f :syntax-form `(app/made ?x))}
+                  :assert #{(?f :app-do/part* `[:p {:a ?x}])}})",
+    )?;
+    assert!(matches!(
+        stored(&own, &trees(&[CLAIM])?),
+        Err(Error::Unsupported(_))
+    ));
+    Ok(())
+}
+
 /// A test that has no stored form is refused where the rule is stored.
 #[dialog_common::test]
 fn it_refuses_to_store_a_test_it_cannot_say() -> Result<()> {
@@ -2767,7 +2975,7 @@ async fn it_answers_by_a_stored_rule_whose_text_is_now_refused() -> Result<()> {
     )
     .await?;
     assert!(
-        (refused.refusals()).any(|said| said.message.contains("only an optional premise binds")),
+        (refused.refusals()).any(|said| matches!(said.refusal, Some(Error::WritesUnmarked(_)))),
         "{:?}",
         refused.diagnostics()
     );
@@ -2883,10 +3091,10 @@ async fn it_uninstalls_a_definition_that_a_peer_said_something_unknown_of() -> R
 }
 
 /// A definition of each kind uninstalled on one replica stops on another once
-/// it is pulled, and its body stays there. Written again on a replica that has
-/// not heard of it, it is in force on both.
+/// it is pulled, and its body stays there. So it does where the replica applied
+/// the same text again before it heard of it: that says nothing new.
 #[dialog_common::test]
-async fn it_syncs_an_uninstall_and_keeps_what_another_replica_wrote_again() -> Result<()> {
+async fn it_syncs_an_uninstall_to_a_replica_that_applied_the_text_again() -> Result<()> {
     const EFFECT: &str = "(concept :x/toggle :the demo.x/toggle :as {:item entity})
 (concept :x/log :the demo.x/log :as text)
 (rule (_ :x/toggle! {:item ?i}) (assert (?i :x/log \"on\")))";
@@ -2929,13 +3137,84 @@ async fn it_syncs_an_uninstall_and_keeps_what_another_replica_wrote_again() -> R
             (his.push().perform(&bob).await?).context("push")?;
             theirs.pull(Download::MinimalRanges).perform(alice).await?;
             for (branch, env) in [(theirs, alice), (&his, &bob)] {
-                for (the, stands) in [(finding, again), ("dialog.rule/source", true)] {
+                for (the, stands) in [(finding, false), ("dialog.rule/source", true)] {
                     let stored = held(branch, the, env).await?;
                     let found = stored.iter().any(|fact| fact.starts_with(rule.as_str()));
-                    assert_eq!(found, stands, "{text}: {the}: {stored:?}");
+                    assert_eq!(found, stands, "{text}, again {again}: {the}: {stored:?}");
                 }
                 assert_eq!(held(branch, "demo.x/note", env).await?.len(), 1);
             }
+        }
+    }
+    Ok(())
+}
+
+/// An app applies its file each time it starts. The file says nothing new
+/// where the branch holds what it defines: the head stays, and an uninstall
+/// that another replica made meanwhile holds on both.
+#[dialog_common::test]
+async fn it_keeps_a_definition_uninstalled_that_a_replica_applied_again_before_it_knew()
+-> Result<()> {
+    const EFFECT: &str = "(concept :x/toggle :the demo.x/toggle :as {:item entity})
+(concept :x/log :the demo.x/log :as text)
+(rule (_ :x/toggle! {:item ?i}) (assert (?i :x/log \"on\")) @name :demo.x/logs)";
+    const RULE: &str = "(concept :x/a :the demo.x/a :as text)
+(concept :x/b :the demo.x/b :as text)
+(rule (deduce (?i :x/b ?v)) (?i :x/a ?v))";
+    let greet = format!("{GREETING}\n{GREET}");
+    for (text, index) in [
+        (EFFECT, "dialog.rule/on"),
+        (RULE, "dialog.rule/derives"),
+        (greet.as_str(), "dialog.rule/operator"),
+    ] {
+        let origin = Origin::new().await?;
+        let (alice, theirs) = (&origin.writer, &origin.branch);
+        let mut author = Analyzer::new()?;
+        let (_, applied) = run(&mut author, theirs, text, alice).await?;
+        let made = applied.report.forms.iter().flat_map(|form| &form.did);
+        let rule = made
+            .filter_map(|did| match did {
+                Did::Installed(_, Some(rule)) => Some(rule.clone()),
+                _ => None,
+            })
+            .next_back()
+            .expect("the document defines one");
+
+        let (bob, his) = origin.replica().await?;
+        let head = his.revision();
+        run(&mut Analyzer::new()?, &his, text, &bob).await?;
+        assert_eq!(his.revision(), head, "nothing new is written: {text}");
+        // Bob writes something else, so the two replicas have parted.
+        let fact = (
+            "demo.x/note".parse::<Relation>()?,
+            Value::String("mine".into()),
+        );
+        arrive(&his, &"item:9".parse()?, vec![fact], &bob).await?;
+
+        run(&mut author, theirs, &format!("(uninstall {rule})"), alice).await?;
+        (theirs.push().perform(alice).await?).context("push")?;
+        his.pull(Download::MinimalRanges).perform(&bob).await?;
+        (his.push().perform(&bob).await?).context("push")?;
+        theirs.pull(Download::MinimalRanges).perform(alice).await?;
+        for (branch, env) in [(theirs, alice), (&his, &bob)] {
+            let stored = held(branch, index, env).await?;
+            assert!(
+                !stored.iter().any(|fact| fact.starts_with(rule.as_str())),
+                "{text}: {stored:?}"
+            );
+            assert_eq!(held(branch, "demo.x/note", env).await?.len(), 1);
+        }
+
+        // Who defines it again after that has it back, on both.
+        run(&mut Analyzer::new()?, &his, text, &bob).await?;
+        (his.push().perform(&bob).await?).context("push")?;
+        theirs.pull(Download::MinimalRanges).perform(alice).await?;
+        for (branch, env) in [(theirs, alice), (&his, &bob)] {
+            let stored = held(branch, index, env).await?;
+            assert!(
+                stored.iter().any(|fact| fact.starts_with(rule.as_str())),
+                "{text}: {stored:?}"
+            );
         }
     }
     Ok(())

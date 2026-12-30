@@ -1,9 +1,10 @@
 //! A value to a [`Definition`].
 
+use super::settle::names_a_variable;
 use super::word::{self, word};
 use super::{
     Constraint, Deduce, Definition, Fact, Fold, Formula, Gathered, Induce, Items, Kind, Layer,
-    Member, Names, Part, Pick, Premise, ReadError, Shape, Term, The, Write, Written,
+    Member, Names, Part, Pick, Premise, ReadError, RecordMember, Shape, Term, The, Write, Written,
 };
 use crate::corpus::{Entity, Value};
 use dialog_corpus::Relation;
@@ -289,7 +290,20 @@ fn fold(value: &Value) -> Result<Option<Fold>, ReadError> {
         held @ Term::Variable { .. } => Ok(held),
         _ => expected(Part::Fold, value),
     };
-    let fold = match (fold, &parts[1..]) {
+    // What a pick has to be stands last, whatever it ranks by.
+    let (said, fits) = match &parts[1..] {
+        [said @ .., opens, fits]
+            if matches!(fold, word::MAX | word::MIN) && word(opens) == Some(word::AS) =>
+        {
+            let fits = shape(fits)?;
+            if names_a_variable(&fits) {
+                return expected(Part::Fold, value);
+            }
+            (said, Some(fits))
+        }
+        said => (said, None),
+    };
+    let fold = match (fold, said) {
         (word::COUNT, [of]) => Fold::Count(variable(of)?),
         (word::DISTINCT, [of]) => Fold::Distinct(variable(of)?),
         (word::LIST, [of, by, position]) if word(by) == Some(word::BY) => Fold::List {
@@ -300,11 +314,13 @@ fn fold(value: &Value) -> Result<Option<Fold>, ReadError> {
             greatest: fold == word::MAX,
             of: variable(of)?,
             by: None,
+            fits,
         },
         (word::MAX | word::MIN, [of, by, rank]) if word(by) == Some(word::BY) => Fold::Pick {
             greatest: fold == word::MAX,
             of: variable(of)?,
             by: Some(variable(rank)?),
+            fits,
         },
         _ => return expected(Part::Fold, value),
     };
@@ -380,6 +396,9 @@ fn kind(value: &Value) -> Result<Option<Kind>, ReadError> {
     let Value::Composite(composite) = value else {
         return Ok(word(value).and_then(word::TypeWord::read).map(Kind::Type));
     };
+    if composite.is_map() {
+        return record_kind(value, composite.entries()).map(Some);
+    }
     if !composite.is_tuple() {
         return Ok(None);
     }
@@ -396,6 +415,41 @@ fn kind(value: &Value) -> Result<Option<Kind>, ReadError> {
         (true, _) => Ok(None),
         (_, true) => Ok(Some(Kind::Cases(cases))),
         (_, false) => Err(ReadError::spelling(value, "its cases in order, each once")),
+    }
+}
+
+/// The type of a record, `{:x text :y (option natural)}`.
+fn record_kind(
+    value: &Value,
+    entries: impl Iterator<Item = (Value, Value)>,
+) -> Result<Kind, ReadError> {
+    let mut members: Vec<RecordMember> = Vec::new();
+    for (key, held) in entries {
+        let twice = members.last().is_some_and(|last| last.key == key);
+        if twice || !super::write::bare(&key) {
+            return expected(Part::Key, value);
+        }
+        let parts = list(&held).unwrap_or_default();
+        let (held, optional) = match parts.as_slice() {
+            [opens, inner] if word(opens) == Some(word::OPTION) => (inner.clone(), true),
+            _ => (held, false),
+        };
+        let kind = match word(&held) {
+            Some(word::ANY) => None,
+            _ => match kind(&held)? {
+                None => return expected(Part::Term, value),
+                said => said,
+            },
+        };
+        members.push(RecordMember {
+            key,
+            kind,
+            optional,
+        });
+    }
+    match members.is_empty() {
+        true => expected(Part::Term, value),
+        false => Ok(Kind::Record(members)),
     }
 }
 

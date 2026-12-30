@@ -9,7 +9,7 @@
 //! That release spelled every attribute of a rule body under a pick and
 //! hashed the pick into the attribute's identity. This release refuses an
 //! attribute spelled with a pick, so the rule is inert: no read decodes
-//! it and no read fails over it. [`Branch::upgrade_rules`] rewrites a
+//! it and no read fails over it. [`Branch::migrate`] rewrites a
 //! rule whose attributes read under `last` or `all` with cardinality one
 //! or many, and one reading under `max`, `min` or `top` with a
 //! cardinality-many field electing with that elector, and leaves a rule
@@ -152,7 +152,7 @@ async fn write(
 
 /// Run the rule upgrade, then reopen the branch at its new head.
 async fn upgrade(branch: &Branch, operator: &Operator) -> Result<crate::RulesUpgraded> {
-    let upgraded = branch.upgrade_rules().perform(operator).await?;
+    let upgraded = branch.migrate().perform(operator).await?.rules;
     branch.refresh(operator).await?;
     Ok(upgraded)
 }
@@ -372,6 +372,17 @@ async fn the_upgrade_rewrites_ranked_reads_to_electors_and_reports_chains() -> R
         chained,
         "the chain is left as the release stored it"
     );
+    assert_eq!(
+        errors(&branch, &operator).await?,
+        [(
+            stored_by_release("reach_from_contact"),
+            "older: the body is in format 3, and `migrate` leaves it as it is \
+             (`user/email`, `user/phone` are read as one, the first that has a value: write a \
+             rule for each, a later one `unless` an earlier has a value): uninstall the rule and \
+             write it again"
+                .to_string()
+        )]
+    );
     assert!(
         read(&branch, &operator, "user/reach", "text:", "one", &alice)
             .await?
@@ -533,7 +544,7 @@ async fn a_branch_lists_the_rule_bodies_it_does_not_read() -> Result<()> {
         invalid(&branch, &operator).await?,
         vec![(
             older.clone(),
-            "older: the body is in format 3, which `upgrade_rules` rewrites to 6".to_string()
+            "older: the body is in format 3, which `migrate` rewrites to 6".to_string()
         )]
     );
 
@@ -661,7 +672,7 @@ async fn a_branch_answers_each_rule_it_does_not_read_as_an_error() -> Result<()>
         errors(&branch, &operator).await?,
         vec![(
             older.clone(),
-            "older: the body is in format 3, which `upgrade_rules` rewrites to 6".to_string()
+            "older: the body is in format 3, which `migrate` rewrites to 6".to_string()
         )]
     );
 

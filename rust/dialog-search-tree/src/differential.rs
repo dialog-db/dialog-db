@@ -955,7 +955,13 @@ where
                     // in that held ancestor), and stop here.
                     None if self.missing == MissingBlocks::Boundary => {
                         let lower_bound = self.nodes[offset].lower_bound().to_vec();
-                        let ops = pending_ops(&self.nodes[offset]).to_vec();
+                        // Writes from more than one depth are not one list
+                        // sorted by key, which a settled node's must be.
+                        let ops: Vec<NoveltyEntry<Value>> =
+                            winning_ops(pending_ops(&self.nodes[offset]))
+                                .into_iter()
+                                .map(|(key, op)| NoveltyEntry { key, op })
+                                .collect();
                         self.unresolved.push(link.clone());
                         self.nodes[offset] = SparseTreeNode::Settled { lower_bound, ops };
                         return Ok(false);
@@ -3228,7 +3234,7 @@ mod tests {
     use super::{Change, TreeDifference};
     use crate::helpers::Blocks;
     use crate::helpers::{
-        JournaledBlocks, NodeStream as _, TestStorage, Traversable as _, TraversalOrder,
+        JournaledBlocks, NodeStream as _, TestStorage, Traversable as _, TraversalOrder, canonical,
     };
     use crate::{
         Buffer, Delta, Entry, Link, Manifest, NoveltyEntry, NoveltyOp, PersistentNode,
@@ -3944,8 +3950,8 @@ mod tests {
             );
         }
         assert_eq!(
-            merged.root(),
-            target.root(),
+            canonical(&merged, &storage).await?,
+            *target.root(),
             "integrating the differential must produce the target tree"
         );
 
@@ -4432,8 +4438,8 @@ mod tests {
         }
 
         assert_eq!(
-            merged_ours.root(),
-            merged_theirs.root(),
+            canonical(&merged_ours, &storage).await?,
+            canonical(&merged_theirs, &storage).await?,
             "replicas must converge regardless of integration order"
         );
 
@@ -6249,8 +6255,16 @@ mod tests {
             .await?
             .persist(&mut delta)?;
 
+        for (_, node) in delta.flush() {
+            storage.store(
+                node.buffer()
+                    .expect("a node built from its block has one")
+                    .clone(),
+            );
+        }
+
         // Root hash should match after integration (canonical form)
-        assert_eq!(start.root(), &target_root);
+        assert_eq!(canonical(&start, &storage).await?, target_root);
 
         Ok(())
     }
@@ -6275,6 +6289,72 @@ mod tests {
             );
         }
         Ok(TestTree::at(crate::helpers::test_subject(), root))
+    }
+
+    /// A comparison for what the target adds reads the newest write of a
+    /// source whose leaf is not held, though an older one waits at a deeper
+    /// node beside writes of other keys: what the target holds is reported
+    /// where only the older write says the same (#2328).
+    #[dialog_common::test]
+    async fn it_reports_an_addition_over_an_older_write_of_a_leaf_not_held() -> Result<()> {
+        use super::Prefetch;
+
+        let manifest = Manifest {
+            max_segment: 256,
+            frame_ceiling_factor: 0,
+            ..Manifest::default()
+        };
+        let mut storage = CountingBackend::new();
+        let base = build_with_manifest((0..3_000).map(|at| (at, vec![0])), manifest, &mut storage);
+        let base = base.await?;
+        // Writes of one key at each buffered depth, with others beside them
+        // at the deeper one: how many it takes to flush the root and no more
+        // is the tree's to say, so several are tried.
+        let mut reached = 0;
+        for beside in 1..40u32 {
+            let older: Vec<_> = (0..beside)
+                .map(|at| (true, 1_024 + 256 * (at % 6) + at / 6, vec![1, at as u8]))
+                .collect();
+            let target = buffered(&base, &older, 8, &mut storage).await?;
+            for (_, at, value) in &older {
+                let key = at.to_le_bytes();
+                if target.get(&key, &storage).await?.as_ref() != Some(value) {
+                    continue;
+                }
+                let newer = [(true, *at, vec![2])];
+                let source = buffered(&target, &newer, 1_000_000, &mut storage).await?;
+                // The source holds its indexes and none of its leaves.
+                let held = CountingBackend::new();
+                for block in reachable(source.root(), &storage)? {
+                    let node = crate::PersistentNode::<[u8; 4], Vec<u8>>::try_from(block.clone())?;
+                    if matches!(node.body(), crate::NodeBody::Index(_)) {
+                        held.store(block);
+                    }
+                }
+                let everything = [[0u8; 4]..=[0xFF; 4]];
+                let additions: Vec<_> = source
+                    .compare_within(
+                        &target,
+                        &everything,
+                        &held,
+                        &storage,
+                        Prefetch::Eager,
+                        crate::Wanted::Additions,
+                    )
+                    .try_collect()
+                    .await?;
+                assert!(
+                    additions.iter().any(|change| matches!(
+                        change,
+                        Change::Add(entry) if entry.key == key && &entry.value == value
+                    )),
+                    "{beside} older writes: what the target holds of {at} is reported"
+                );
+                reached += 1;
+            }
+        }
+        assert!(reached > 0, "a key was written twice");
+        Ok(())
     }
 
     /// A fact buffered at the root must sync without descending the tree.
@@ -6323,46 +6403,6 @@ mod tests {
                  without walking the tree, got {reads} reads"
             );
         }
-        Ok(())
-    }
-
-    /// [`PersistentTree::asserted_since`] reads what a buffered write brought
-    /// from the two roots, in the range alone, and says so where a flush
-    /// moved it down.
-    #[dialog_common::test]
-    async fn it_reads_what_was_asserted_since_from_the_roots() -> Result<()> {
-        let mut storage = CountingBackend::new();
-        let base = build((0..500u32).map(|i| (i, vec![i as u8])), &mut storage).await?;
-        let key = |last: u8| [0xFFu8, 0xFF, 0xFF, last];
-        let earlier = buffered_keys(&base, &[(key(1), vec![1])], &mut storage).await?;
-        let new = [
-            (key(1), vec![1]),
-            (key(2), vec![2]),
-            (key(3), vec![3]),
-            ([0, 0, 1, 7], vec![7]),
-        ];
-        let tree = buffered_keys(&base, &new, &mut storage).await?;
-        let range = key(0)..=key(9);
-
-        storage.reset();
-        let asserted = tree
-            .asserted_since(&earlier, &range, &storage, &storage)
-            .await?;
-        let expected = vec![(key(2).to_vec(), vec![2]), (key(3).to_vec(), vec![3])];
-        assert_eq!(asserted, Some(expected));
-        assert!(storage.reads() <= 2, "only the roots are read");
-        let none = tree
-            .asserted_since(&tree, &range, &storage, &storage)
-            .await?;
-        assert_eq!(none, Some(Vec::new()), "the same tree");
-
-        let ops: Vec<_> = (0..64u32).map(|i| (true, u32::MAX - i, vec![9])).collect();
-        let flushed = buffered(&base, &ops, 1, &mut storage).await?;
-        let all = [0; 4]..=[0xFF; 4];
-        let asserted = flushed
-            .asserted_since(&base, &all, &storage, &storage)
-            .await?;
-        assert_eq!(asserted, None, "a flush moved some of it down");
         Ok(())
     }
 

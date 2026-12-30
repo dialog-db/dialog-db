@@ -263,7 +263,7 @@ fn it_refuses_a_misplaced_fact_with_no_subject() -> Result<()> {
             matches!(e, Error::Subjectless(_))
         }),
         (r#"(:demo/ping {:n "a"} :in :channel)"#, |e| {
-            matches!(e, Error::Bare(_))
+            matches!(e, Error::Bare(..))
         }),
         (
             "(concept :demo/k :the demo.demo/k :as {:html any})
@@ -412,6 +412,7 @@ async fn it_posts_a_bang_send_from_a_handler() -> Result<()> {
         .fired(&dialog_html::Fired {
             binding: 0,
             data: Vec::new(),
+            command: None,
         })?
         .text()?;
     assert_eq!(sent, r#"(:demo/ping! {:n "a"})"#);

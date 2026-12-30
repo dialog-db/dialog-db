@@ -39,6 +39,10 @@
 //! properties of the element by the attribute's name.
 
 #[cfg(feature = "repository")]
+pub(crate) mod answering;
+#[cfg(feature = "repository")]
+pub mod followed;
+#[cfg(feature = "repository")]
 pub mod leveled;
 pub mod lower;
 pub(crate) mod markup;
@@ -98,7 +102,7 @@ pub fn text(value: &Value) -> String {
         // otherwise by every digit it has.
         Value::Decimal(decimal) => match crate::syntax::written_decimal(value) {
             Some(float) => float.to_string(),
-            None => decimal.to_string(),
+            None => crate::syntax::digits(value).unwrap_or_else(|| decimal.to_string()),
         },
         Value::Symbol(symbol) => symbol.to_string(),
         // As an answer says it: `[1 2]`, `'(app/greet ?who)`, and bytes by

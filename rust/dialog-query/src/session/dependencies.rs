@@ -90,6 +90,7 @@ use dialog_corpus::NameShape;
 use std::cell::Cell;
 use std::cell::{OnceCell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+use std::fmt::{self, Display, Formatter};
 use std::iter;
 use std::mem::take;
 use std::ops::Deref;
@@ -143,6 +144,11 @@ pub enum Polarity {
     /// whatever cycle it is on, so inside the collection's own cycle it
     /// would read the collection anew at every step, without end.
     Opaque,
+    /// The body asks of the relation what the rows of a cycle do not keep:
+    /// a fact's cause, a pick, or whether it was deduced
+    /// ([`FactDetail`]). Inside the relation's own cycle there is no row to read
+    /// it from, so the rule is set aside ([`QuarantineReason::Unkept`]).
+    Unkept,
 }
 
 impl Polarity {
@@ -162,6 +168,7 @@ impl Polarity {
                 | Polarity::Aggregating
                 | Polarity::Electing { decides: true }
                 | Polarity::Opaque
+                | Polarity::Unkept
         )
     }
 
@@ -173,6 +180,7 @@ impl Polarity {
             Polarity::Electing { decides: true } => Some(Absence::Decided),
             Polarity::Aggregating => Some(Absence::Folded),
             Polarity::Opaque => Some(Absence::Opaque),
+            Polarity::Unkept => Some(Absence::Unkept),
             Polarity::Electing { .. } | Polarity::Passing | Polarity::Positive => None,
         }
     }
@@ -184,6 +192,27 @@ impl Polarity {
             Polarity::Negative | Polarity::Optional | Polarity::Aggregating => 2,
             polarity if polarity.tests_absence() => 1,
             _ => 0,
+        }
+    }
+}
+
+/// What a read asks of a fact that no row of a cycle of rules keeps.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FactDetail {
+    /// Its cause.
+    Cause,
+    /// One value, picked by an order among all.
+    Pick,
+    /// Whether it was deduced.
+    Deduced,
+}
+
+impl Display for FactDetail {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        match self {
+            FactDetail::Cause => f.write_str("what caused its facts"),
+            FactDetail::Pick => f.write_str("which of its values comes first in an order"),
+            FactDetail::Deduced => f.write_str("whether its facts were deduced"),
         }
     }
 }
@@ -203,6 +232,9 @@ pub enum Absence {
     /// An attribute read of a keyed collection's entries, which reads
     /// the collection top-down (see [`Polarity::Opaque`]).
     Opaque,
+    /// A read asking what the rows of a cycle do not keep (see
+    /// [`Polarity::Unkept`]).
+    Unkept,
 }
 
 /// The absence test a quarantined rule's cycle ran through: what made
@@ -276,6 +308,24 @@ pub enum QuarantineReason {
         /// The greater of the two.
         found: Type,
     },
+    /// A rule reads a relation on its own cycle of rules, and asks of its facts
+    /// what the rows of a cycle do not keep, so every read of what it concludes
+    /// would fail.
+    ///
+    /// The last installed of the cycle is set aside, and of one install the
+    /// one of the greatest identity: a rule that answered is not set aside for
+    /// a later one.
+    Unkept {
+        /// The relation read.
+        relation: Entity,
+        /// What is asked of it.
+        asked: FactDetail,
+        /// The concepts of the relation's cycle, sorted.
+        cycle: Vec<Entity>,
+        /// The identities the rule that asks is held under, sorted. None where
+        /// the rule set aside asks itself.
+        by: Vec<Entity>,
+    },
     /// The rule makes values, and an evaluation of its recursion left it out
     /// as more rows were made than a read may
     /// ([`Unsettled`](crate::source::Unsettled)). Other facts may let it
@@ -292,7 +342,9 @@ impl Quarantine {
     pub fn tested(&self) -> Option<&Tested> {
         match &self.reason {
             QuarantineReason::Cycle { tested, .. } => tested.as_ref(),
-            QuarantineReason::TypedRecursion { .. } | QuarantineReason::Unsettled { .. } => None,
+            QuarantineReason::TypedRecursion { .. }
+            | QuarantineReason::Unkept { .. }
+            | QuarantineReason::Unsettled { .. } => None,
         }
     }
 }
@@ -494,19 +546,55 @@ fn typed_reads(rule: &DeductiveRule) -> Vec<(Entity, Type)> {
 /// its edge is [`Polarity::Opaque`], an absence test a rule of that
 /// cycle is set aside over, unless it already tests absence.
 fn attribute_edges(read: &crate::AttributeQuery, polarity: Polarity) -> [Option<Edge>; 2] {
-    let relation = read
-        .relation_read()
-        .map(|(query, _)| (query.predicate, By::Attribute, polarity));
-    let collection = read.unrewritten_collection_read().map(|(query, _, _)| {
-        let polarity = if polarity.tests_absence() {
+    let relation = read.relation_read().map(|(query, ranking)| {
+        let polarity = if polarity.tests_absence() || query.asks(ranking.as_ref()).is_none() {
             polarity
         } else {
-            Polarity::Opaque
+            Polarity::Unkept
         };
-        let key = read_key(&query);
-        (query.predicate, key, polarity)
+        (query.predicate, By::Attribute, polarity)
     });
+    let collection = read
+        .unrewritten_collection_read()
+        .map(|(query, ranking, _)| {
+            let asks = query.asks(ranking.as_ref()).is_some();
+            let polarity = match polarity.tests_absence() {
+                true => polarity,
+                false if asks => Polarity::Unkept,
+                false => Polarity::Opaque,
+            };
+            let key = read_key(&query);
+            (query.predicate, key, polarity)
+        });
     [relation, collection]
+}
+
+/// Each relation or keyed collection `rule` asks what no row of a cycle
+/// keeps, with what it asks, were the rule one of its cycle. A read of an
+/// entry that asks is one of the entry's relation and of the collection.
+fn unkept(rule: &DeductiveRule) -> Vec<(Node, FactDetail)> {
+    rule.analysis()
+        .premises()
+        .filter_map(|premise| match premise {
+            Premise::Assert(Proposition::Attribute(read))
+            | Premise::Unless(Negation(Proposition::Attribute(read))) => Some(&**read),
+            Premise::Assert(Proposition::OptionalAttribute(read)) => Some(read.query()),
+            _ => None,
+        })
+        .flat_map(|read| {
+            let collection = read.unrewritten_collection_read();
+            let collection = collection.map(|(query, ranking, _)| (query, ranking));
+            [read.relation_read(), collection]
+        })
+        .flatten()
+        .filter_map(|(query, ranking)| {
+            let asked = query.asks(ranking.as_ref())?;
+            Some((
+                Node::Concept(ProgramAnalysis::node(&query.predicate)),
+                asked,
+            ))
+        })
+        .collect()
 }
 
 /// The key a read of a keyed collection's attribute concept binds its
@@ -574,19 +662,18 @@ fn rewrites(rule: &DeductiveRule, query: &ConceptQuery) -> bool {
     // numbered anew, so one name in both need not be one variable.
     let origin = rule.origin();
     let key = The::key_operand(name);
-    let written = |operand: &str| {
-        origin.and_then(|origin| match operand {
-            "this" => Some(&origin.entity),
-            ConceptDescriptor::VALUE => Some(&origin.value),
-            _ => origin.key.as_ref(),
-        })
+    let concluded = rule.concluded_key();
+    let written = |operand: &str| match operand {
+        "this" => origin.map(|origin| &origin.entity),
+        ConceptDescriptor::VALUE => origin.map(|origin| &origin.value),
+        _ => concluded.as_ref(),
     };
     let called = |variable: &str| {
         ["this", ConceptDescriptor::VALUE]
             .into_iter()
             .find(|operand| written(operand).and_then(Term::name) == Some(variable))
     };
-    let same = |operand: &str| match (query.terms.get(operand), written(operand)) {
+    let same = |operand: &str, read: Option<&Term<Any>>| match (read, written(operand)) {
         (Some(Term::Constant(read)), Some(Term::Constant(head))) => read.same_number(head),
         (Some(read), head) => {
             let head = head.map_or(Some(operand), |head| {
@@ -596,7 +683,13 @@ fn rewrites(rule: &DeductiveRule, query: &ConceptQuery) -> bool {
         }
         (None, head) => head.is_none(),
     };
-    same("this") && same(&key)
+    // A stored rule names the key it reads and the one it concludes by
+    // variables a premise equates.
+    let at_key = || match query.terms.get(&key) {
+        Some(at) => (rule.equated(at).into_iter()).any(|read| same(&key, Some(read))),
+        None => same(&key, None),
+    };
+    same("this", query.terms.get("this")) && at_key()
 }
 
 /// Whether `rule` decides on the value `term` binds in its premise
@@ -873,6 +966,8 @@ pub struct RuleNames {
     needed: usize,
     /// Whether it puts a value in a map or a list.
     builds: bool,
+    /// Whether it asks of a relation what no row of a cycle keeps.
+    asks: bool,
 }
 
 impl RuleNames {
@@ -903,6 +998,12 @@ impl RuleNames {
     /// ([`ProgramAnalysis::deepening`]).
     pub fn builds(&self) -> bool {
         self.builds
+    }
+
+    /// Whether the rule asks of a relation it reads what the rows of a cycle
+    /// do not keep, were the relation on one ([`QuarantineReason::Unkept`]).
+    pub fn asks(&self) -> bool {
+        self.asks
     }
 
     /// Each type the rule, or a concept it reads, gives a name of these:
@@ -1358,9 +1459,9 @@ impl Entries {
         if implicit || whole != *node {
             return Node::Concept(node.clone());
         }
-        let key = rule.origin().and_then(|origin| origin.key.as_ref());
+        let key = rule.concluded_key();
         let (entries, any) = self.concluded.entry(whole.clone()).or_default();
-        match Self::entry(rule.conclusion(), key) {
+        match Self::entry(rule.conclusion(), key.as_ref()) {
             Some(entry) => {
                 entries.insert(entry.clone());
                 Node::Entry {
@@ -1641,6 +1742,51 @@ impl Graph {
             }
         }
         tests
+    }
+
+    /// The rules that ask of a relation of their own cycle what no row of it
+    /// keeps ([`QuarantineReason::Unkept`]), of those not `set_aside`. The
+    /// newest last, and of one install the one of the greatest identity.
+    fn asking(&self, rules: &[RuleEdges<'_>], set_aside: &HashSet<Entity>) -> Vec<Asking> {
+        let recursive = self.recursive();
+        if recursive.is_empty() {
+            return Vec::new();
+        }
+        let component = |node: &Node| self.index_of.get(node).map(|at| self.component[*at]);
+        let mut found: BTreeMap<(&Installed, &Entity), (Node, FactDetail)> = BTreeMap::new();
+        for rule in rules {
+            // A read is of a relation some rule derives where it has an edge.
+            if !rule.edges.iter().any(|(read, _)| recursive.contains(read)) {
+                continue;
+            }
+            let (Some(source), Some(id)) = (rule.source, rule.rule()) else {
+                continue;
+            };
+            if set_aside.contains(id) {
+                continue;
+            }
+            let here = component(&rule.concept);
+            let asks = unkept(source).into_iter().find(|(read, _)| {
+                recursive.contains(read)
+                    && rule.edges.iter().any(|(drawn, _)| drawn == read)
+                    && component(read) == here
+            });
+            if let Some(asks) = asks {
+                found.entry((&rule.installed, id)).or_insert(asks);
+            }
+        }
+        let asking = |((_, id), (relation, asked)): ((&Installed, &Entity), (Node, FactDetail))| {
+            let on = component(&relation);
+            let nodes = self.nodes.iter().filter(|node| component(node) == on);
+            Asking {
+                rule: id.clone(),
+                held: held_in(rules, id),
+                cycle: nodes.cloned().collect(),
+                relation,
+                asked,
+            }
+        };
+        found.into_iter().map(asking).collect()
     }
 
     /// The rules to set aside for giving a relation on a cycle a second
@@ -2049,6 +2195,38 @@ enum Again {
     Aside(Vec<Quarantine>),
 }
 
+/// A rule that asks of a relation on its cycle what the rows do not keep.
+struct Asking {
+    /// The rule, as it is installed for the concept it concludes.
+    rule: Entity,
+    /// The identities it is held under, sorted.
+    held: Vec<Entity>,
+    /// The relation or collection it asks of.
+    relation: Node,
+    /// What it asks.
+    asked: FactDetail,
+    /// The nodes of the relation's cycle.
+    cycle: Vec<Node>,
+}
+
+impl Asking {
+    /// Why `other`, a rule of the cycle, is set aside, or the rule itself.
+    fn reason(self, other: Option<&Entity>) -> QuarantineReason {
+        let mut cycle: Vec<Entity> = self.cycle.iter().map(Node::shown).collect();
+        cycle.sort();
+        cycle.dedup();
+        QuarantineReason::Unkept {
+            relation: self.relation.shown(),
+            asked: self.asked,
+            cycle,
+            by: match other {
+                Some(other) if *other != self.rule => self.held,
+                _ => Vec::new(),
+            },
+        }
+    }
+}
+
 /// The reads of `rules` that only pass a value along, each by the place of
 /// its rule and of its edge, in order.
 fn passing(rules: &[RuleEdges<'_>]) -> Vec<(usize, usize)> {
@@ -2126,6 +2304,16 @@ fn judged(
 /// The rules `quarantined` sets aside.
 fn out_of(quarantined: &[Quarantine]) -> HashSet<Entity> {
     quarantined.iter().map(|aside| aside.rule.clone()).collect()
+}
+
+/// The concept `rule`, one of `rules`, is held for: the least, where it is
+/// held for several.
+fn held_for(rules: &[RuleEdges<'_>], rule: &Entity) -> Entity {
+    let held = rules.iter().filter(|edges| edges.rule() == Some(rule));
+    let least = held.map(|edges| &edges.bundle).min();
+    least
+        .expect("the chosen rule is one of the program's")
+        .clone()
 }
 
 /// The first rule of `order`, which together make a cycle that does not
@@ -2907,6 +3095,19 @@ impl ProgramAnalysis {
             })
         };
 
+        // The rules that ask their own cycle what its rows do not keep, in the
+        // program without the rules `aside`, as that program is by itself where
+        // some collection is whole.
+        let asking = |rules: &mut [RuleEdges<'_>], aside: &HashSet<Entity>| {
+            if whole.is_empty() {
+                let graph = judged(rules, passing, selecting, aside, concluded);
+                return graph.asking(rules, aside);
+            }
+            Self::by_themselves(program, draw, aside, Reads::Every, |graph, edges| {
+                graph.asking(&edges.rules, aside)
+            })
+        };
+
         let mut quarantined: Vec<Quarantine> = set_aside.to_vec();
         // One rule at a time, until no cycle reads a set it is still
         // deriving through a negation, an optional read or an election.
@@ -3012,17 +3213,24 @@ impl ProgramAnalysis {
             // Among rules of one install, the one the test would lose: its
             // own rule when it derives what it tests, else the rule deriving
             // what it reads. Then the greatest identity.
+            // By the identity alone where a rule asks what no row keeps.
+            let asks = feeding.iter().any(|(_, rule)| {
+                let asked = rule.source.map(unkept);
+                let mut asked = asked.into_iter().flatten();
+                asked.any(|(read, _)| members.contains(&read))
+            });
             let preferred = |id: &Entity, rule: &RuleEdges<'_>| -> bool {
-                test.as_ref().is_some_and(|test| {
-                    let derives = feeding.iter().any(|(owner, rule)| {
-                        Some(owner) == test.owner.as_ref() && rule.concept == test.target
-                    });
-                    if derives {
-                        test.owner.as_ref() == Some(id)
-                    } else {
-                        rule.concept == test.target
-                    }
-                })
+                !asks
+                    && test.as_ref().is_some_and(|test| {
+                        let derives = feeding.iter().any(|(owner, rule)| {
+                            Some(owner) == test.owner.as_ref() && rule.concept == test.target
+                        });
+                        if derives {
+                            test.owner.as_ref() == Some(id)
+                        } else {
+                            rule.concept == test.target
+                        }
+                    })
             };
             let mut candidates: Vec<&(Entity, &RuleEdges<'_>)> = feeding
                 .iter()
@@ -3072,13 +3280,6 @@ impl ProgramAnalysis {
                 }
                 continue;
             };
-            let concept = rules
-                .iter()
-                .filter(|edges| edges.rule() == Some(&rule))
-                .map(|edges| &edges.bundle)
-                .min()
-                .expect("the chosen rule is one of the program's")
-                .clone();
             let tested = test.and_then(|test| {
                 Some(Tested {
                     absence: test.polarity.absence()?,
@@ -3089,11 +3290,29 @@ impl ProgramAnalysis {
             let mut cycle: Vec<Entity> = cycle.iter().map(Node::shown).collect();
             cycle.sort();
             cycle.dedup();
+            // A rule that asks its own cycle what no row keeps is named for it,
+            // whatever else of the cycle tests for absence.
+            // Where it asks nothing, the first to with the rules up to it.
+            let asking = asks.then_some(()).and_then(|()| {
+                let mut found = graph.asking(rules, &aside);
+                found.retain(|it| it.rule == rule);
+                if !found.is_empty() || !alone.is_empty() {
+                    return found.pop();
+                }
+                let after = order.iter().position(|id| *id == rule);
+                let later = &order[after.map_or(0, |at| at + 1)..];
+                let aside = aside.iter().chain(later).cloned().collect();
+                let mut found = asking(rules, &aside).into_iter();
+                found.find(|it| order.contains(&it.rule))
+            });
             quarantined.push(Quarantine {
                 held: held_in(rules, &rule),
+                concept: held_for(rules, &rule),
+                reason: match asking {
+                    Some(asking) => asking.reason(Some(&rule)),
+                    None => QuarantineReason::Cycle { cycle, tested },
+                },
                 rule,
-                concept,
-                reason: QuarantineReason::Cycle { cycle, tested },
             });
             if !whole.is_empty() {
                 return Err(Again::Aside(quarantined));
@@ -3302,6 +3521,12 @@ impl ProgramAnalysis {
         }
     }
 
+    /// Whether `rule` asks of a relation it reads what the rows of a cycle do
+    /// not keep, were the rule one of the cycle's ([`QuarantineReason::Unkept`]).
+    pub fn asks(rule: &DeductiveRule) -> bool {
+        !unkept(rule).is_empty()
+    }
+
     /// The relations `rule` leads from and to, by name: at least every one
     /// by which the edges of the analysis ([`reads`](Self::reads)) go from
     /// a rule to another, whatever rules derive. An attribute premise that
@@ -3356,6 +3581,7 @@ impl ProgramAnalysis {
             concluded,
             needed,
             builds: deepening::builds(rule),
+            asks: Self::asks(rule),
         }
     }
 
@@ -3965,6 +4191,91 @@ mod tests {
         assert!(!analysis.is_recursive(&whole));
     }
 
+    /// A long rule whose keys are tied to one another by its premises is
+    /// analysed in a time that follows the square of its length at most: four
+    /// times as long takes nearer the sixteen of that than the sixty-four a
+    /// pass over every premise for every key of every read takes. A peer
+    /// writes such a rule, and a plain query waits for it.
+    ///
+    /// Native only: it reads the clock, which a browser's worker answers
+    /// coarsely. The web run of
+    /// `it_keeps_a_rule_that_rewrites_an_entry_it_names_by_a_premise` covers
+    /// what equated keys mean there.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn it_analyses_a_long_rule_of_equated_keys_in_little_time() {
+        use dialog_common::time::Instant;
+
+        let list = serde_json::json!({
+            "with": { "is": { "the": { "domain": "app.list", "keyed": "dictionary" }, "as": "text:" } }
+        });
+        let named = |name: &str, at: usize| var(&format!("{name}{at}"));
+        let analysed = |count: usize| {
+            let reads = (0..count).map(|at| {
+                serde_json::json!({ "assert": list, "where": { "this": var("this"), "is": named("v", at), "is/key": named("k", at) } })
+            });
+            let ties = (0..count).map(|at| {
+                let next = if at + 1 == count { var("is/key") } else { named("k", at + 1) };
+                serde_json::json!({ "assert": "==", "where": { "this": named("k", at), "is": next } })
+            });
+            let head = serde_json::json!({ "assert": "==", "where": { "this": var("is"), "is": var("v0") } });
+            let when: Vec<_> = reads.chain(ties).chain([head]).collect();
+            let rule = serde_json::json!({ "deduce": list, "when": when });
+            let rule = serde_json::from_value::<DeductiveRuleDescriptor>(rule).expect("a rule");
+            let rule = rule.compile().expect("compiles");
+            (0..3)
+                .map(|_| {
+                    let mut registry = RuleRegistry::new();
+                    registry.register(rule.clone()).expect("registered");
+                    let start = Instant::now();
+                    registry.analysis().expect("analysed");
+                    start.elapsed()
+                })
+                .min()
+                .expect("a time")
+        };
+        let (few, many) = (analysed(50), analysed(200));
+        assert!(many < few * 32, "50 in {few:?}, 200 in {many:?}");
+    }
+
+    /// A rule that rewrites the entry it reads is kept however it says which
+    /// entry that is, in its head and in its read: by the text, or by a
+    /// variable a premise equates with the text.
+    #[dialog_common::test]
+    fn it_keeps_a_rule_that_rewrites_an_entry_it_names_by_a_premise() {
+        let list = serde_json::json!({
+            "with": { "is": { "the": { "domain": "app.list", "keyed": "dictionary" }, "as": "text:" } }
+        });
+        let equal = |this: &str, is: serde_json::Value| serde_json::json!({ "assert": "==", "where": { "this": var(this), "is": is } });
+        for (key, is) in [
+            (text("a"), text("a")),
+            (var("is/key"), text("a")),
+            (var("other"), text("a")),
+            (var("k"), var("k")),
+            (var("k"), var("other")),
+        ] {
+            let rule = serde_json::json!({
+                "deduce": list,
+                "when": [
+                    { "assert": list, "where": { "this": var("this"), "is": text("open"), "is/key": key } },
+                    equal("is", text("shut")),
+                    equal("is/key", is.clone()),
+                    equal("other", if is == var("other") { key.clone() } else { text("a") })
+                ]
+            });
+            let rule = serde_json::from_value::<DeductiveRuleDescriptor>(rule).expect("a rule");
+            let mut registry = RuleRegistry::new();
+            registry
+                .register(rule.compile().expect("compiles"))
+                .expect("registered");
+            let analysis = registry.analysis().expect("analysed");
+            assert!(
+                analysis.quarantined().is_empty(),
+                "read at {key}, concluded at {is}"
+            );
+        }
+    }
+
     /// A rule of the collection concluding the entry under `"a"` from the
     /// entry under `"a"` puts the collection on a cycle: it is analysed
     /// whole, its entries one node, and the fold terminates.
@@ -4257,9 +4568,9 @@ mod tests {
             .expect("the rule compiles")
     }
 
-    /// Whether each of `rules`, installed one after another, is set aside,
-    /// or `None` where they are refused together.
-    fn verdicts(rules: &[DeductiveRule]) -> Option<Vec<bool>> {
+    /// The analysis of `rules`, installed one after another, or `None` where
+    /// they are refused together.
+    fn analysed(rules: &[DeductiveRule]) -> Option<ProgramAnalysis> {
         let heads: Vec<_> = (rules.iter())
             .map(|rule| rule.heads().expect("its heads").remove(0))
             .collect();
@@ -4279,7 +4590,13 @@ mod tests {
             let head = read.unwrap_or_else(|| head.rule.clone());
             bundle.install_head(head, Installed::Registered(at), rule);
         }
-        let analysis = ProgramAnalysis::analyze_with(&bundles, derived);
+        Some(ProgramAnalysis::analyze_with(&bundles, derived))
+    }
+
+    /// Whether each of `rules`, installed one after another, is set aside,
+    /// or `None` where they are refused together.
+    fn verdicts(rules: &[DeductiveRule]) -> Option<Vec<bool>> {
+        let analysis = analysed(rules)?;
         let aside = analysis.quarantined();
         let goes = |rule: &DeductiveRule| {
             let id = rule.this();
@@ -4290,6 +4607,27 @@ mod tests {
         let verdicts: Vec<bool> = rules.iter().map(goes).collect();
         assert_eq!(aside.is_empty(), !verdicts.contains(&true), "{aside:?}");
         Some(verdicts)
+    }
+
+    /// Some of the rules that go of `rules`, but not all, that stand beside
+    /// those that stay: then the rest would have been enough.
+    fn gone_for_nothing(rules: &[DeductiveRule]) -> Option<Vec<usize>> {
+        let goes = verdicts(rules).expect("they stand");
+        let gone: Vec<usize> = (0..rules.len()).filter(|at| goes[*at]).collect();
+        let back = (1..1usize << gone.len()).map(|some| -> Vec<usize> {
+            let picked = gone.iter().enumerate();
+            picked
+                .filter(|(bit, _)| some >> bit & 1 == 1)
+                .map(|(_, at)| *at)
+                .collect()
+        });
+        back.into_iter().find(|back| {
+            let beside: Vec<DeductiveRule> = (rules.iter().enumerate())
+                .filter(|(at, _)| !goes[*at] || back.contains(at))
+                .map(|(_, rule)| rule.clone())
+                .collect();
+            !verdicts(&beside).expect("they stand").contains(&true)
+        })
     }
 
     /// As [`drawn`], but of rules that type what they conclude and read and
@@ -4364,6 +4702,7 @@ mod tests {
             (seed % below as u64) as usize
         };
         let (mut wrong, mut set_aside) = (Vec::new(), 0);
+        let mut for_nothing = Vec::new();
         for program in 0..programs {
             let mut rules: Vec<DeductiveRule> = Vec::new();
             for _ in 0..3 + draw(3) {
@@ -4380,6 +4719,9 @@ mod tests {
             let mut before: Vec<bool> = Vec::new();
             for upto in 1..=rules.len() {
                 let mut now = verdicts(&rules[..upto]).expect("they stand");
+                if let Some(nothing) = gone_for_nothing(&rules[..upto]) {
+                    for_nothing.push((program, now.clone(), nothing));
+                }
                 let last = now.pop();
                 if now != before {
                     wrong.push((program, before, now));
@@ -4391,6 +4733,11 @@ mod tests {
             set_aside += usize::from(before.contains(&true));
         }
         assert!(set_aside >= least, "{set_aside} programs set a rule aside");
+        assert!(
+            for_nothing.is_empty(),
+            "gone for nothing in {}: {for_nothing:?}",
+            for_nothing.len()
+        );
         assert!(
             wrong.is_empty(),
             "{} of {set_aside} programs: {wrong:?}",
@@ -4415,6 +4762,136 @@ mod tests {
         let tests = concluding(text("y"), vec![deduced("app.list/x")]);
         let closes = concluding(text("x"), vec![entry(var("any"))]);
         assert_eq!(verdicts(&[tests, closes]), Some(vec![false, true]));
+    }
+
+    /// [`concluding`], with what the rule negates.
+    fn concluding_unless(
+        key: serde_json::Value,
+        when: Vec<serde_json::Value>,
+        unless: Vec<serde_json::Value>,
+    ) -> DeductiveRule {
+        let rule = serde_json::json!({
+            "deduce": [{
+                "attribute": { "the": { "domain": "app.list", "keyed": "dictionary" }, "cardinality": "many" },
+                "of": var("list"),
+                "key": key,
+                "is": var("item")
+            }],
+            "when": when,
+            "unless": unless
+        });
+        serde_json::from_value::<DeduceDescriptor>(rule)
+            .expect("a rule")
+            .compile()
+            .expect("the rule compiles")
+    }
+
+    /// Every order of the first `count` numbers.
+    fn orders(count: usize) -> Vec<Vec<usize>> {
+        let Some(last) = count.checked_sub(1) else {
+            return vec![Vec::new()];
+        };
+        let shorter = orders(last).into_iter();
+        shorter
+            .flat_map(|order| {
+                (0..=last).map(move |at| {
+                    let mut order = order.clone();
+                    order.insert(at, last);
+                    order
+                })
+            })
+            .collect()
+    }
+
+    /// Where the entries of a keyed collection are on a cycle and a rule of it
+    /// asks one of them what no row keeps, the last installed of the cycle goes,
+    /// and no other: whether the cycle is by the
+    /// two entries or by the whole collection. The report names the rule that
+    /// asks.
+    #[dialog_common::test]
+    fn it_sets_aside_the_last_installed_of_a_rule_that_asks_an_entry_and_its_cycle() {
+        let base = concluding(text("x"), vec![fact("base/item", "list", var("item"))]);
+        let on = concluding(text("y"), vec![entry(text("x"))]);
+        let of_cause = |the: &str| {
+            let mut read = fact(the, "list", var("item"));
+            read["where"]["cause"] = var("cause");
+            let mut beside = fact("base/item", "list", var("other"));
+            beside["where"]["cause"] = var("cause");
+            vec![read, beside]
+        };
+        // By the whole collection `x` reads itself, whatever derives `y`.
+        for (back, needs) in [
+            (entry(text("y")), &[1usize, 2, 3][..]),
+            (entry(var("any")), &[2, 3][..]),
+        ] {
+            let back = concluding(text("x"), vec![back]);
+            for (what, asks) in [
+                (
+                    "an entry of its own, deduced",
+                    concluding(text("z"), vec![deduced("app.list/x")]),
+                ),
+                (
+                    "an entry of its own, cause",
+                    concluding(text("z"), of_cause("app.list/y")),
+                ),
+            ] {
+                let rules = [&base, &on, &back, &asks];
+                for order in orders(rules.len()) {
+                    let program: Vec<DeductiveRule> =
+                        order.iter().map(|at| rules[*at].clone()).collect();
+                    let analysis = analysed(&program).expect("they stand");
+                    let aside = analysis.quarantined();
+                    let last = order.iter().rfind(|at| needs.contains(at));
+                    let last = rules[*last.expect("one of them")];
+                    let asked_by = match last.this() == asks.this() {
+                        true => vec![],
+                        false => vec![asks.this()],
+                    };
+                    assert!(
+                        matches!(
+                            aside,
+                            [Quarantine {
+                                held,
+                                reason: QuarantineReason::Unkept { by, .. },
+                                ..
+                            }] if *held == [last.this()] && *by == asked_by
+                        ),
+                        "{what}, {order:?}: {aside:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// A rule that asks an entry goes for no cycle that does not stand by
+    /// itself: with a rule of it set aside there is none, and the rule answers.
+    #[dialog_common::test]
+    fn it_keeps_a_rule_that_asks_an_entry_of_a_cycle_that_does_not_stand() {
+        let base = concluding(text("x"), vec![fact("base/item", "list", var("item"))]);
+        let derives = deriving("c/n", vec![entry(text("y"))]);
+        let closes = concluding_unless(
+            text("y"),
+            vec![entry(text("x"))],
+            vec![fact("c/n", "list", var("item"))],
+        );
+        for asks in [
+            deriving("z/o", vec![deduced("app.list/x")]),
+            concluding(text("z"), vec![deduced("app.list/x")]),
+            concluding(text("z"), vec![deduced("app.list/y")]),
+        ] {
+            let rules = [&base, &derives, &closes, &asks];
+            for order in orders(rules.len()) {
+                let program: Vec<DeductiveRule> =
+                    order.iter().map(|at| rules[*at].clone()).collect();
+                let gone = verdicts(&program).expect("they stand");
+                let gone: Vec<usize> = order
+                    .into_iter()
+                    .zip(gone)
+                    .filter_map(|(rule, gone)| gone.then_some(rule))
+                    .collect();
+                assert!(matches!(gone[..], [1 | 2]), "{asks}: {gone:?} go");
+            }
+        }
     }
 
     /// The same of rules that type a relation of their cycle twice.

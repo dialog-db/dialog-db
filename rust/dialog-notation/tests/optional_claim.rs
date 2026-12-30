@@ -48,6 +48,10 @@ async fn refusal(notebook: &mut Notebook, text: &str) -> Result<Error> {
 
 /// Every form whose premises are the two given, by its name.
 fn forms(premises: &str) -> [(&'static str, String); 4] {
+    let nick = match premises.contains("(option ?n)") {
+        true => "(option ?n)",
+        false => "?n",
+    };
     [
         ("select", format!("(select {premises})")),
         (
@@ -56,7 +60,7 @@ fn forms(premises: &str) -> [(&'static str, String); 4] {
         ),
         (
             "concept",
-            format!("(rule (deduce (?p :app.app/person {{:nick ?n}})) {premises})"),
+            format!("(rule (deduce (?p :app.app/person {{:nick {nick}}})) {premises})"),
         ),
         (
             "effect",
@@ -376,7 +380,16 @@ async fn a_stored_rule_that_reads_a_member_plainly_still_answers() -> Result<()>
     main.branch.refresh(&main.operator).await?;
     assert_eq!(main.submit(shown).await?.0, bob);
 
-    other.submit(&claim("(option text)")).await?;
+    // The session that made the first claim takes it back to make the member
+    // optional, by the line it is told.
+    let anew = claim("(option text)");
+    let error = refusal(&mut other, &anew).await?;
+    let Error::Overlapping(_, _, taking_back) = &error else {
+        anyhow::bail!("{error}");
+    };
+    other
+        .submit(&format!("{} {anew}", taking_back.before.join(" ")))
+        .await?;
     assert_eq!(other.submit(shown).await?.0, bob);
     Ok(())
 }
@@ -440,15 +453,6 @@ async fn it_refuses_an_optional_value_a_claim_says_is_always_there() -> Result<(
             )
         );
     }
-    // One that writes nothing else writes nothing where it is missing, and
-    // is told how to ask for the rows that have it.
-    let alone =
-        effect("alone", "(?p :app/nick (option ?n))").replace("(assert (?p :app/seen true))", "");
-    let error = refusal(&mut notebook, &alone).await?;
-    assert!(
-        matches!(&error, Error::Refused(said) if said.contains("nothing else is written")),
-        "{error}"
-    );
     notebook
         .submit(
             "(rule (_ :app/go! {:who ?p}) @name :demo/kept \

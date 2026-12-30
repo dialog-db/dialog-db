@@ -19,7 +19,7 @@ use anyhow::{Context as _, Result};
 use dialog_peer::helpers::{test_repo, test_session_with_peer};
 use futures_util::TryStreamExt as _;
 use serde_json::{Value as Json, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The number types read, as a concept's field names them.
 const TYPES: [&str; 10] = [
@@ -47,6 +47,7 @@ fn variable(name: &str, read: &str) -> Json {
         "decimal:" => json!({"type": {"decimal": {}}}),
         "natural | float" => json!({"type": {"uint": {}, "float": {}}}),
         "integer | float" => json!({"type": {"int": {}, "float": {}}}),
+        "text | natural" => json!({"type": {"text": {}, "uint": {}}}),
         "natural | decimal" => json!({"type": {"uint": {}, "decimal": {}}}),
         sized => json!({"type": every, "views": [sized]}),
     };
@@ -459,5 +460,365 @@ async fn it_gives_a_variable_no_written_number_its_type_does_not_hold() -> Resul
             assert_eq!(given, Vec::from_iter(expected.clone()), "{number:?}");
         }
     }
+    Ok(())
+}
+
+/// A rule that concludes a number read in two ways beside a text gives a
+/// reader of the number alone the rows it gives one of both, whatever number
+/// type it concludes: those where the two reads give one number (#2374). So
+/// does a reader that asks for the number, and one of a rule that copies it.
+#[dialog_common::test]
+async fn it_concludes_a_number_read_apart_alike_for_one_field_and_for_two() -> Result<()> {
+    let (operator, profile) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &profile).await;
+    let branch = repo.branch("main").open().perform(&operator).await?;
+    let mut transaction = branch.transaction();
+    let four = Value::UnsignedInt(4);
+    for (at, (one, other)) in [
+        (four.clone(), Value::Float(4.5)),
+        (Value::Float(4.5), four.clone()),
+        (four.clone(), four.clone()),
+        (Value::Float(4.5), Value::Float(4.7)),
+        (Value::Float(4.5), Value::Float(4.5)),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        for (the, is) in [
+            ("m/c", one),
+            ("m/d", other),
+            ("m/t", Value::String("a text".into())),
+        ] {
+            transaction = transaction.assert(AttributeStatement {
+                the: Relation::from(the.parse::<CorpusRelation>()?),
+                of: format!("id:{at}").parse()?,
+                is,
+                cardinality: Some(Cardinality::Many),
+            });
+        }
+    }
+    transaction.commit().publish().perform(&operator).await?;
+
+    let text = json!({
+        "assert": {"the": {"symbol:": "m/t"}, "cardinality": "one"},
+        "where": {"of": variable("this", "entity"), "is": {"?": {"name": "t", "type": {"text": {}}}}}
+    });
+    let mut wrong = Vec::new();
+    for read in ["integer:8", "natural:8", "natural:", "integer:"] {
+        for concluded in TYPES {
+            for turned in [false, true] {
+                let mut number = json!({"the": "m/out", "cardinality": "many"});
+                if concluded != "any" {
+                    number["as"] = json!(concluded);
+                }
+                let note = json!({"the": "m/note", "as": "text:", "cardinality": "many"});
+                let mut when = vec![direct("m/c", "o", read), field("m/d", "o", "any")];
+                if turned {
+                    when.reverse();
+                }
+                when.push(text.clone());
+                let rule = serde_json::from_value::<DeductiveRule>(json!({
+                    "deduce": {"with": {"o": number, "t": note}}, "when": when
+                }));
+                // A type that does not hold what is read is no head of it.
+                let Ok(rule) = rule else { continue };
+                let mut copied = number.clone();
+                copied["the"] = json!("m/copied");
+                let copies = serde_json::from_value::<DeductiveRule>(json!({
+                    "deduce": {"with": {"o": copied}},
+                    "when": [{
+                        "assert": {"with": {"o": number}},
+                        "where": {"this": variable("this", "entity"), "o": variable("o", "any")}
+                    }]
+                }))?;
+                let mut rules = RuleRegistry::new();
+                rules.register(rule)?;
+                rules.register(copies)?;
+                let source = TestEnv::new(&branch, &operator, rules);
+                for (with, asked) in [
+                    (json!({"o": number}), None),
+                    (json!({"o": number}), Some(four.clone())),
+                    (json!({"o": number, "t": note}), None),
+                    (json!({"o": copied}), None),
+                ] {
+                    let mut terms = Parameters::new();
+                    for name in ["this", "o", "t"] {
+                        if name == "this" || with.get(name).is_some() {
+                            terms.insert(name.into(), Term::var(name));
+                        }
+                    }
+                    if let Some(number) = &asked {
+                        terms.insert("o".into(), Term::Constant(number.clone()));
+                    }
+                    let query = ConceptQuery {
+                        terms,
+                        predicate: serde_json::from_value(json!({"with": with}))?,
+                    };
+                    let rows: Vec<Match> = query
+                        .evaluate(Match::new().seed(), &source)
+                        .try_collect()
+                        .await?;
+                    let found = rows
+                        .iter()
+                        .map(|row| {
+                            let this = row.value_of("this").context("no subject")?;
+                            if asked.is_none() {
+                                let is = row.value_of("o").context("no number")?;
+                                anyhow::ensure!(is.same_number(&four), "{is:?} of {this:?}");
+                            }
+                            Ok(format!("{this:?}"))
+                        })
+                        .collect::<Result<BTreeSet<_>>>();
+                    let expected = ["id:1", "id:2"]
+                        .map(|of| format!("{:?}", Value::Entity(of.parse().expect("an entity"))));
+                    if !matches!(&found, Ok(found) if *found == BTreeSet::from(expected)) {
+                        wrong.push(format!(
+                            "{read} as {concluded}, turned {turned}, {with} for {asked:?}: {found:?}"
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} wrong\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
+    Ok(())
+}
+
+/// The type a variable is concluded into sees what the premises met in, and
+/// has no say in whether they do (#1807): two reads meet where they do in a
+/// rule whose head has no type, and the head then holds what it holds of one
+/// of them read alone.
+#[dialog_common::test]
+async fn it_sees_what_two_reads_meet_in_through_the_type_concluded() -> Result<()> {
+    let (operator, profile) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &profile).await;
+    let branch = repo.branch("main").open().perform(&operator).await?;
+    let numbers = [
+        Value::UnsignedInt(3),
+        Value::Float(3.0),
+        Value::Float(3.5),
+        Value::Float(3.75),
+        Value::UnsignedInt(300),
+        Value::Float(300.5),
+        Value::SignedInt(-3),
+        Value::Float(-3.5),
+        Value::String("3".into()),
+        Value::Boolean(true),
+    ];
+    let mut transaction = branch.transaction();
+    for (at, one) in numbers.iter().enumerate() {
+        for (to, other) in numbers.iter().enumerate() {
+            for (the, is) in [("m/c", one), ("m/d", other)] {
+                transaction = transaction.assert(AttributeStatement {
+                    the: Relation::from(the.parse::<CorpusRelation>()?),
+                    of: format!("id:{at}{to}").parse()?,
+                    is: is.clone(),
+                    cardinality: Some(Cardinality::One),
+                });
+            }
+        }
+    }
+    transaction.commit().publish().perform(&operator).await?;
+
+    let ask =
+        async |head: &str, when: Vec<Json>| -> Result<Result<BTreeMap<String, Value>, String>> {
+            let mut field = json!({"the": "m/out"});
+            if head != "any" {
+                field["as"] = json!(head);
+            }
+            let head = json!({"with": {"o": field}});
+            // A read under `unless` is written among the others here.
+            let (unless, when): (Vec<Json>, Vec<Json>) = when
+                .into_iter()
+                .partition(|premise| premise.get("not").is_some());
+            let unless: Vec<_> = unless.iter().map(|premise| &premise["not"]).collect();
+            let rule = serde_json::from_value::<DeductiveRule>(
+                json!({"deduce": head, "when": when, "unless": unless}),
+            );
+            let rule = match rule {
+                Ok(rule) => rule,
+                Err(refused) => return Ok(Err(refused.to_string())),
+            };
+            let mut rules = RuleRegistry::new();
+            rules.register(rule)?;
+            let source = TestEnv::new(&branch, &operator, rules);
+            let mut terms = Parameters::new();
+            for name in ["this", "o"] {
+                terms.insert(name.into(), Term::var(name));
+            }
+            let query = ConceptQuery {
+                terms,
+                predicate: serde_json::from_value(head)?,
+            };
+            let rows: Vec<Match> = query
+                .evaluate(Match::new().seed(), &source)
+                .try_collect()
+                .await?;
+            rows.iter()
+                .map(|row| {
+                    let this = row.value_of("this").context("no subject")?;
+                    let is = row.value_of("o").context("no number")?;
+                    Ok((format!("{this:?}"), is.clone()))
+                })
+                .collect::<Result<_>>()
+                .map(Ok)
+        };
+
+    let reads = [
+        "any",
+        "natural:",
+        "integer:",
+        "float:",
+        "natural:8",
+        "text | natural",
+    ];
+    let heads = &reads[..5];
+    let mut wrong = Vec::new();
+
+    // No name an author gives a variable is one the engine takes for its own.
+    for head in heads {
+        for flip in [false, true] {
+            let tie = |name| {
+                if flip {
+                    equal(name, "o")
+                } else {
+                    equal("o", name)
+                }
+            };
+            let writings = |name| {
+                [
+                    vec![direct("m/c", "o", "any"), tie(name)],
+                    vec![direct("m/c", name, "any"), tie(name)],
+                    vec![
+                        direct("m/c", "o", "any"),
+                        direct("m/d", name, "any"),
+                        tie(name),
+                    ],
+                    vec![
+                        direct("m/c", "o", "any"),
+                        direct("m/d", "o", "float:"),
+                        tie(name),
+                    ],
+                ]
+            };
+            let plain = writings("y").into_iter().zip(writings("o~met"));
+            for (at, (plain, named)) in plain.enumerate() {
+                let plain = ask(head, plain).await?.map_err(anyhow::Error::msg)?;
+                let named = ask(head, named).await?.map_err(anyhow::Error::msg)?;
+                assert!(!plain.is_empty(), "{head} {at}");
+                assert_eq!(plain, named, "{head}, writing {at}, flipped {flip}");
+            }
+        }
+    }
+    let (mut asked, mut refused) = (0, 0);
+    for one in reads {
+        let first = ask("any", vec![direct("m/c", "o", one)]).await?;
+        let first = first.map_err(anyhow::Error::msg)?;
+        for other in reads {
+            let second = ask("any", vec![direct("m/d", "o", other)]).await?;
+            let second = second.map_err(anyhow::Error::msg)?;
+            for head in heads {
+                let alone = ask(head, vec![direct("m/c", "o", one)]).await?;
+                let without = |read: Json| json!({"not": read});
+                for (excludes, when) in [
+                    (
+                        true,
+                        vec![direct("m/c", "o", one), without(direct("m/d", "o", other))],
+                    ),
+                    (
+                        true,
+                        vec![field("m/c", "o", one), without(field("m/d", "o", other))],
+                    ),
+                    (
+                        false,
+                        vec![direct("m/c", "o", one), direct("m/d", "o", other)],
+                    ),
+                    (
+                        false,
+                        vec![direct("m/d", "o", other), direct("m/c", "o", one)],
+                    ),
+                    (
+                        false,
+                        vec![field("m/c", "o", one), direct("m/d", "o", other)],
+                    ),
+                    (
+                        false,
+                        vec![field("m/c", "o", one), field("m/d", "o", other)],
+                    ),
+                    (
+                        false,
+                        vec![
+                            direct("m/c", "o", one),
+                            equal("o", "y"),
+                            direct("m/d", "y", other),
+                        ],
+                    ),
+                    (
+                        false,
+                        vec![
+                            direct("m/d", "y", other),
+                            direct("m/c", "o", one),
+                            equal("y", "o"),
+                        ],
+                    ),
+                ] {
+                    let spelled = json!(when);
+                    // A field is declared as one type.
+                    if [one, other].iter().any(|read| read.contains('|'))
+                        && when.iter().any(|read| {
+                            let read = read.get("not").unwrap_or(read);
+                            read["assert"].get("with").is_some()
+                        })
+                    {
+                        continue;
+                    }
+                    let found = ask(head, when).await?;
+                    let (alone, found) = match (&alone, found) {
+                        (Ok(alone), Ok(found)) => (alone, found),
+                        // Reads of types no one value is of, or a head no
+                        // number of theirs is: with nothing to compare.
+                        _ => {
+                            refused += 1;
+                            continue;
+                        }
+                    };
+                    asked += 1;
+                    let expected: BTreeMap<_, _> = alone
+                        .iter()
+                        .filter(|(of, _)| {
+                            let met = first.get(*of).zip(second.get(*of));
+                            met.is_some_and(|(one, other)| one == other || one.same_number(other))
+                                != excludes
+                        })
+                        .collect();
+                    let same = found.len() == expected.len()
+                        && found.iter().all(|(of, is)| {
+                            expected
+                                .get(of)
+                                .is_some_and(|met| is == *met || is.same_number(met))
+                        });
+                    if !same {
+                        wrong.push(format!(
+                            "{head} of {one} and {other}, {spelled}: {} for {}",
+                            found.len(),
+                            expected.len()
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} wrong\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
+    assert_eq!((asked, refused), (1140, 135));
     Ok(())
 }

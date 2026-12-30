@@ -15,7 +15,7 @@ mod session;
 use session::Notebook;
 
 const CLAIMS: &str = "(concept :c/a :the xyz.c/a :as [:done :todo])
-    (concept :c/a :the xyz.c/b :as [:done :huge])
+    (concept :c/a :the xyz.c/b :as [:huge :vast])
     (concept :c/any :the xyz.c/any :as any)
     (concept :c/entity :the xyz.c/entity :as entity)
     (concept :c/keyword :the xyz.c/keyword :as keyword)
@@ -68,13 +68,17 @@ fn it_reads_the_claim_that_lists_the_cases_written() -> Result<()> {
     assert!(matches!(bare, Err(Some(Error::Several(..)))), "{bare:?}");
     let one = rules("(rule (deduce (?t :out/v* ?v)) (?t :c/a* ([:done :todo] ?v)))")?;
     let turned = rules("(rule (deduce (?t :out/v* ?v)) (?t :c/a* ([:todo :done] ?v)))")?;
-    let other = rules("(rule (deduce (?t :out/v* ?v)) (?t :c/a* ([:done :huge] ?v)))")?;
+    let other = rules("(rule (deduce (?t :out/v* ?v)) (?t :c/a* ([:vast :huge] ?v)))")?;
     assert!(one.is_ok(), "{one:?}");
     assert!(other.is_ok(), "{other:?}");
     assert_eq!(one, turned, "the order of the cases is not the rule's");
     assert_ne!(one, other);
-    let both = rules("(rule (deduce (?t :out/v* ?v)) (?t :c/a* ([:done] ?v)))")?;
-    assert!(matches!(both, Err(Some(Error::Several(..)))), "{both:?}");
+    // Fewer cases are still the one's that lists them, and cases of both are
+    // of neither.
+    let fewer = rules("(rule (deduce (?t :out/v* ?v)) (?t :c/a* ([:done] ?v)))")?;
+    assert!(fewer.is_ok(), "{fewer:?}");
+    let both = rules("(rule (deduce (?t :out/v* ?v)) (?t :c/a* ([:done :huge] ?v)))")?;
+    assert!(both.is_err(), "{both:?}");
     Ok(())
 }
 
@@ -95,7 +99,7 @@ async fn it_answers_the_listed_cases_only() -> Result<()> {
             &format!("(rule (deduce (?t :out/done* ?v)) {read})"),
             "(concept :k/v :the xyz.k/v :as {:v any})",
             &format!("(rule (deduce (?t :k/v* {{:v ?v}})) {read})"),
-            &format!("(rule {read} @name :app/e (assert (?t :c/one ?v)))"),
+            &format!("(rule {read} @name :app/e (unless (?t :c/one ?v)) (assert (?t :c/one ?v)))"),
         ])
         .await?;
         for (at, case) in [(1, ":done"), (2, ":todo"), (3, ":huge"), (4, "e:1")] {
@@ -127,8 +131,9 @@ async fn it_answers_the_listed_cases_only() -> Result<()> {
 }
 
 /// A listing filters, whatever the claims of the attribute: another claim
-/// that lists more stores a case the first does not, which a bare read
-/// answers and the listing does not.
+/// that lists more stores a case the first does not, which a read through the
+/// first answers no more than one that writes the listing, and a read through
+/// a concept of `any` answers.
 #[dialog_common::test]
 async fn it_answers_no_case_another_claim_stored() -> Result<()> {
     let mut notebook = Notebook::open().await?;
@@ -136,7 +141,10 @@ async fn it_answers_no_case_another_claim_stored() -> Result<()> {
         "(concept :x/a :the xyz.x/a :as [:done :todo])",
         "(concept :out/v :the xyz.out/v :as any)",
         "(concept :out/w :the xyz.out/w :as any)",
-        "(rule (deduce (?t :out/v* ?v)) (?t :x/a* ?v))",
+        "(concept :out/u :the xyz.out/u :as any)",
+        "(concept :x/every :the xyz.x/a :as any)",
+        "(rule (deduce (?t :out/v* ?v)) (?t :x/every* ?v))",
+        "(rule (deduce (?t :out/u* ?v)) (?t :x/a* ?v))",
         "(rule (deduce (?t :out/w* ?v)) (?t :x/a* ([:done :todo] ?v)))",
         "(concept :x/b :the xyz.x/a :as [:done :huge])",
         "(assert (t:1 :x/b* :huge))",
@@ -149,6 +157,8 @@ async fn it_answers_no_case_another_claim_stored() -> Result<()> {
     assert_eq!(bare, ["(t:1 :out/v* :done)", "(t:1 :out/v* :huge)"]);
     for asked in [
         "(select (?t :out/w* ?v))",
+        "(select (?t :out/u* ?v))",
+        "(select (?t :x/a* ?v))",
         "(select (?t :x/a* ([:done :todo] ?v)))",
     ] {
         let answers = notebook.submit(asked).await?.0;
@@ -326,6 +336,54 @@ fn it_refuses_a_listing_that_cannot_hold() -> Result<()> {
         said.push(refused);
     }
     assert_eq!(said[0], said[1], "the order of the premises is not said");
+    Ok(())
+}
+
+/// Where every read of a variable may be missing, listings that share no case
+/// still share that: a subject that has none of them is a match, and one that
+/// has one is not. In any order of the premises, for two listings and three.
+#[dialog_common::test]
+async fn it_matches_what_is_missing_from_listings_that_share_no_case() -> Result<()> {
+    let mut notebook = open(&[
+        "(concept :m/ab :the xyz.m/a :as [:a :b])
+         (concept :m/cd :the xyz.m/c :as [:c :d])
+         (concept :m/ef :the xyz.m/e :as [:e :f])",
+        "(assert (s:none :c/text \"none\"))",
+        "(assert (s:one :c/text \"one\"))",
+        "(assert (s:one :m/ab :a))",
+        "(assert (s:two :c/text \"two\"))",
+        "(assert (s:two :m/ab :b))",
+        "(assert (s:two :m/cd :c))",
+    ])
+    .await?;
+    let reads = [
+        "(?s :m/ab* (option ?v))",
+        "(?s :m/cd* (option ?v))",
+        "(?s :m/ef* (option ?v))",
+    ];
+    for order in [
+        vec![0, 1],
+        vec![1, 0],
+        vec![0, 1, 2],
+        vec![2, 1, 0],
+        vec![1, 2, 0],
+    ] {
+        let body: Vec<&str> = order.iter().map(|at| reads[*at]).collect();
+        let body = body.join(" ");
+        let selected = notebook
+            .submit(&format!("(select (?s :c/text ?u) {body})"))
+            .await?
+            .0;
+        assert_eq!(selected, ["(s:none :c/text \"none\")"], "{body}");
+    }
+    notebook
+        .submit(
+            "(rule (deduce (?s :out/v* ?u))
+                 (?s :c/text ?u) (?s :m/ab* (option ?v)) (?s :m/cd* (option ?w)) (?v = ?w))",
+        )
+        .await?;
+    let derived = notebook.submit("(select (?s :out/v* ?u))").await?.0;
+    assert_eq!(derived, ["(s:none :out/v* \"none\")"]);
     Ok(())
 }
 
@@ -924,10 +982,11 @@ async fn it_refuses_an_unless_that_reads_another_type_than_the_constant() -> Res
 
 /// Where a listing reaches and where it does not. On a member of a record
 /// it is asked before the record is elected, as a member's type is (#1753);
-/// a listing outside `unless` types nothing within it, nor one within it
-/// anything outside. A rule and a select agree on each.
+/// one outside `unless` is asked within it too, so the read there fails
+/// where it would hold outside (#1851), and one within it types nothing
+/// outside. A rule and a select agree on each.
 #[dialog_common::test]
-async fn it_elects_a_record_by_its_member_and_leaves_the_other_side_of_unless() -> Result<()> {
+async fn it_elects_a_record_by_its_member_and_within_unless_by_the_listing_outside() -> Result<()> {
     let claims = "(concept :c/n :the xyz.c/n :as any) (concept :c/one :the xyz.c/one :as any)
         (concept :c/r :the xyz.c/r :as {:m any}) (concept :out/v :the xyz.out/v :as any)";
     let (mut main, mut other) = Notebook::open_two().await?;
@@ -960,9 +1019,10 @@ async fn it_elects_a_record_by_its_member_and_leaves_the_other_side_of_unless() 
         let elected = one[0].contains(&format!(":{case})"));
         for (body, holds) in [
             (format!("(?t :c/r {{:m ([:{case}] ?v)}})"), true),
+            (format!("(?t :c/n* ([:{case}] ?v)) (?t :c/one ?v)"), true),
             (
                 format!("(?t :c/n* ([:{case}] ?v)) (unless (?t :c/one ?v))"),
-                !elected,
+                false,
             ),
             (
                 format!("(?t :c/one ?v) (unless (?t :c/n* ([:{case}] ?v)))"),

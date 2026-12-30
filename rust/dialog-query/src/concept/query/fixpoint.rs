@@ -55,6 +55,7 @@ use super::growth::{
     Body, Counting, Finds, Growing, Limit, Made, Read, Site, Step, Weight, growing, is_outgrown,
     opened, outgrown,
 };
+use super::lookup::Lookup;
 use super::nesting::Descent;
 use super::rules::Installed;
 use super::turn::Turn;
@@ -82,6 +83,7 @@ use crate::source::{SelectRules, Settled, Unsettled};
 use crate::term::Term;
 use crate::type_system::Type as Kind;
 use crate::types::{Any, Typed};
+use crate::unmade::{LimitsMet, Maker};
 use crate::{Entity, Environment, Value};
 use core::fmt;
 use core::{iter, mem};
@@ -1411,7 +1413,8 @@ pub(crate) fn declared(descriptor: &ConceptDescriptor) -> impl Fn(&str) -> Optio
 /// `occurrence` with each number field read through the type its concept
 /// declares: the table holds a number as it was stored or concluded, and
 /// a premise reads it as the stored scan of the field would.
-fn reading_declared(mut occurrence: ConceptQuery) -> ConceptQuery {
+fn reading_declared(occurrence: ConceptQuery) -> ConceptQuery {
+    let mut occurrence = occurrence.asking_floats();
     for (name, declared) in number_fields(&occurrence.predicate) {
         let Some(term) = occurrence.terms.get(&name) else {
             continue;
@@ -1559,9 +1562,11 @@ fn meet(
 }
 
 /// `input` joined with each row of `folded` it meets ([`meet`]), two rows
-/// that read as one being one answer.
-pub(crate) fn meeting(
+/// that read as one being one answer. `lookup` finds them, and is kept from
+/// one input to the next.
+pub(super) fn meeting(
     folded: &[Answer],
+    lookup: &mut Lookup,
     input: &Match,
     terms: &Parameters,
 ) -> Result<Vec<Match>, EvaluationError> {
@@ -1570,7 +1575,8 @@ pub(crate) fn meeting(
     let mut answered =
         (!written.is_empty() && folded.iter().any(|answer| answer.repeats)).then(HashSet::new);
     let mut merged = Vec::new();
-    for answer in folded {
+    let operands = terms.iter().map(|(operand, term)| (operand.as_str(), term));
+    for answer in lookup.find(folded, operands, input) {
         if let Some(row) = meet(answer, input, terms, &written, None)?
             && answered
                 .as_mut()
@@ -1582,7 +1588,8 @@ pub(crate) fn meeting(
     Ok(merged)
 }
 
-/// The numbers written out that `input` asks `terms` for, by operand.
+/// The decimals written with their places that `input` asks `terms` for, by
+/// operand.
 pub(crate) fn written_in(input: &Match, terms: &Parameters) -> Vec<(String, Value)> {
     terms
         .iter()
@@ -1594,10 +1601,7 @@ pub(crate) fn written_in(input: &Match, terms: &Parameters) -> Vec<(String, Valu
                 } if input.written(name) => input.value_of(name)?,
                 Term::Variable { .. } => return None,
             };
-            value
-                .data_type()
-                .is_number()
-                .then(|| (operand.clone(), value.clone()))
+            matching::by_places(value).then(|| (operand.clone(), value.clone()))
         })
         .collect()
 }
@@ -1649,6 +1653,11 @@ struct SplitRule {
 }
 
 impl SplitRule {
+    /// Whose the rule's premises are: the rules it is held under.
+    fn maker(&self) -> Maker {
+        Maker::held_as(self.held.as_slice(), self.rule.analysis()).about("this")
+    }
+
     /// Split `rule`, one of the concept `descriptor`'s in the component of
     /// `root`; `stored` where it is the concept's own. `named` is the
     /// spelling of each concept its rows are held under, the first met,
@@ -1689,7 +1698,13 @@ impl SplitRule {
                         })?;
                     let query = match stored {
                         true => reading_held(query),
-                        false => reading_declared(query),
+                        // A premise planned with the rest of a body is
+                        // given the types the rule infers, its head's among
+                        // them. One read from the table gets them here.
+                        false => {
+                            let types = &rule.analysis().types;
+                            reading_declared(Planner::typed(query, types))
+                        }
                     };
                     own.push(
                         target == entity
@@ -1732,9 +1747,11 @@ impl SplitRule {
         })
     }
 
-    /// `plan`, of premises of this rule. The concept's own rule reads each
-    /// value as it is stored.
+    /// `plan`, of premises of this rule, each step of it that makes a value
+    /// told apart as the rule's. The concept's own rule reads each value as it
+    /// is stored.
     fn reading(&self, plan: Conjunction) -> Conjunction {
+        let plan = plan.made_by(|| self.maker());
         if !self.stored {
             return plan;
         }
@@ -1860,7 +1877,10 @@ fn in_component(
         Premise::Assert(Proposition::Concept(query)) => (query.clone(), query.widens(), true),
         Premise::Unless(Negation(Proposition::Concept(query))) => (query.clone(), true, true),
         Premise::Assert(Proposition::Attribute(read)) => match read.relation_read() {
-            Some((query, _)) => (query, false, read.occurrence().is_some()),
+            Some((query, ranking)) => {
+                let plain = query.asks(ranking.as_ref()).is_none();
+                (query, false, plain)
+            }
             None => return Ok(None),
         },
         Premise::Unless(Negation(Proposition::Attribute(read))) => match read.relation_read() {
@@ -2548,9 +2568,8 @@ where
     let mut next = Vec::new();
     for partial in partials {
         let held = partial.is_bounded().then(|| partial.weight());
-        let rows = plan
-            .clone()
-            .evaluate_within(partial.seed(), env, descent.clone());
+        let plan = plan.clone().as_planned();
+        let rows = plan.evaluate_within(partial.seed(), env, descent.clone());
         let Some(held) = held else {
             let rows: Vec<Match> = rows.try_collect().await?;
             next.extend(rows);
@@ -2785,7 +2804,7 @@ pub(crate) fn project_complete(
 fn conclude(types: &TypeEnv, mut row: Match) -> Option<Match> {
     for (name, kind) in types.concluded() {
         if let Some(value) = row.value_of(name) {
-            let read = kind.view(value.clone())?;
+            let read = kind.concluding(value.clone())?;
             row.rebind(name, read);
         }
     }
@@ -3287,17 +3306,23 @@ where
             if !split.occurrences.is_empty() {
                 continue;
             }
-            let plan = split.reading(split.rule.plan(&Environment::new()));
+            let plan = split
+                .reading(split.rule.plan(&Environment::new()))
+                .as_planned();
             let body = plan.evaluate_within(Match::eager().seed(), env, descent.clone());
+            let mut met = LimitsMet::new();
             let results: Vec<Match> = match split.rule.reducer() {
                 Some(reducer) if split.stored => {
                     reducer
-                        .fold_held(body, declared(&member.descriptor))
+                        .fold_held(body, declared(&member.descriptor), &mut met)
                         .await?
                 }
-                Some(reducer) => reducer.fold(body).await?,
+                Some(reducer) => reducer.fold(body, &mut met).await?,
                 None => body.try_collect().await?,
             };
+            for limit in met {
+                env.leave_out_of(&split.maker(), limit);
+            }
             for matched in results {
                 let Some(found) = split.found(&matched) else {
                     continue;
@@ -3657,10 +3682,14 @@ where
             kind.without_interval(),
         )]);
     let body = plan.evaluate_within(Match::eager().seed(), env, descent.clone());
+    let mut met = LimitsMet::new();
     let found: Vec<Match> = match stored.reducer() {
-        Some(reducer) => reducer.fold_held(body, declared(root)).await?,
+        Some(reducer) => reducer.fold_held(body, declared(root), &mut met).await?,
         None => body.try_collect().await?,
     };
+    for limit in met {
+        env.leave_out_of(&stored.maker(), limit);
+    }
     let node = ProgramAnalysis::node(root);
     let mut table = InMemoryAnswerTable::default();
     let operands = operand_names(root);
@@ -6361,6 +6390,91 @@ mod derived_edge_tests {
         )
         .expect("step rule compiles");
         vec![base, step]
+    }
+
+    /// The rules of a recursion begin with the read they were planned with,
+    /// and nothing is compared to begin with another. The same join outside of
+    /// one is compared.
+    #[dialog_common::test]
+    async fn it_compares_no_reads_to_begin_a_recursions_rule() -> anyhow::Result<()> {
+        use crate::query::Application as _;
+        use crate::rule::DeductiveRuleDescriptor;
+        use serde_json::json;
+
+        let (operator, profile) = test_session_with_peer().await;
+        let repo = test_repo(&operator, &profile).await;
+        let branch = repo.branch("main").open().perform(&operator).await?;
+        let mut transaction = branch.transaction();
+        let link = |at: usize| format!("id:{at}").parse::<Entity>();
+        for at in 0..4 {
+            transaction = transaction
+                .assert(the!("link/to").of(link(at)?).is(link(at + 1)?))
+                .assert(the!("link/kind").of(link(at)?).is("open".to_string()))
+                .assert(the!("link/state").of(link(at)?).is("kept".to_string()));
+        }
+        transaction.commit().publish().perform(&operator).await?;
+
+        let variable = |name: &str| json!({ "?": { "name": name } });
+        let read = |the: &str, of: &str, is: serde_json::Value| {
+            json!({
+                "assert": { "with": { "is": { "the": the, "pick": "all" } } },
+                "where": { "this": variable(of), "is": is }
+            })
+        };
+        let body = |of: &str| {
+            vec![
+                read("link/to", of, variable("to")),
+                read("link/kind", of, json!("open")),
+                read("link/state", of, json!("kept")),
+            ]
+        };
+        let rule = |the: &str, when: Vec<serde_json::Value>| {
+            let rule = json!({
+                "deduce": { "with": { "to": { "the": the, "pick": "all" } } },
+                "when": when
+            });
+            anyhow::Ok(serde_json::from_value::<DeductiveRuleDescriptor>(rule)?.compile()?)
+        };
+        let mut onward = body("on");
+        onward.push(read("link/reaches", "this", variable("on")));
+        for (the, rules, found) in [
+            ("link/open", vec![rule("link/open", body("this"))?], 4),
+            (
+                "link/reaches",
+                vec![
+                    rule("link/reaches", body("this"))?,
+                    rule("link/reaches", onward)?,
+                ],
+                10,
+            ),
+        ] {
+            let recursive = rules.len() > 1;
+            let mut registry = RuleRegistry::new();
+            for rule in rules {
+                registry.register(rule)?;
+            }
+            let predicate: ConceptDescriptor = serde_json::from_value(json!({
+                "with": { "to": { "the": the, "pick": "all" } }
+            }))?;
+            assert_eq!(
+                registry.is_recursive(&predicate.this())?,
+                recursive,
+                "{the}"
+            );
+            let mut terms = Parameters::new();
+            for name in ["this", "to"] {
+                terms.insert(name.to_string(), Term::<Any>::var(name));
+            }
+            let env = TestEnv::new(&branch, &operator, registry);
+            let rows: Vec<Match> = ConceptQuery { terms, predicate }
+                .evaluate(Match::new().seed(), &env)
+                .try_collect()
+                .await?;
+            assert_eq!(rows.len(), found, "{the}");
+            let compared = env.compared();
+            assert_eq!(compared == 0, recursive, "{the} compared {compared} times");
+        }
+        Ok(())
     }
 
     #[dialog_common::test]

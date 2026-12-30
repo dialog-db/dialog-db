@@ -483,7 +483,7 @@ fn in_format_4(rule: &dialog_query::DeductiveRule) -> Result<Vec<u8>> {
 /// and still the engine's retraction of the rule withdraws every body
 /// stored for it, the earlier one too, so nothing is left behind, as
 /// this pins. Uninstalled by `(uninstall rule:…)`, the earlier body goes too,
-/// and the rule stays out of force over `Branch::upgrade_rules`.
+/// and the rule stays out of force over `Branch::migrate`.
 async fn retracts_a_rule_stored_in_an_earlier_format<E: Writer>(
     branch: &Branch,
     operator: &E,
@@ -569,7 +569,32 @@ async fn retracts_a_rule_stored_in_an_earlier_format<E: Writer>(
         stored(&mut analyzer, branch, operator, &rule).await?,
         Vec::<String>::new()
     );
-    let upgraded = branch.upgrade_rules().perform(operator).await?;
+
+    // Beside the body this release writes, the earlier one goes and that one
+    // stays, which no upgrade installs.
+    branch
+        .transact(|transaction| {
+            let (compiled, earlier) = (compiled.clone(), earlier.clone());
+            async move {
+                let written = transaction.assert(compiled).assert(source(earlier));
+                Ok::<_, dialog_repository::CommitError>(written)
+            }
+        })
+        .perform(operator)
+        .await?;
+    submit(
+        &mut analyzer,
+        branch,
+        operator,
+        &format!("(uninstall {rule})"),
+    )
+    .await?;
+    let held = stored(&mut analyzer, branch, operator, &rule).await?;
+    assert!(
+        matches!(held.as_slice(), [one] if one.starts_with("source:")),
+        "{held:?}"
+    );
+    let upgraded = branch.migrate().perform(operator).await?.rules;
     assert!(
         upgraded.rewritten.is_empty() && upgraded.reinstalled.is_empty(),
         "{upgraded:?}"
@@ -628,6 +653,13 @@ async fn it_uninstalls_a_rule_of_a_newer_release_and_leaves_its_body() -> Result
     dialog_repository::helpers::arrive(&branch, &operator, changes).await?;
     branch.refresh(&operator).await?;
     submit(&mut analyzer, &branch, &operator, "(uninstall rule:newer)").await?;
+    out_of_force(&mut analyzer, &branch, &operator, "rule:newer").await?;
+    let again = submit(&mut analyzer, &branch, &operator, "(uninstall rule:newer)").await;
+    assert!(
+        matches!(&again, Err(ApplyError::Refused(found))
+            if matches!(&found.refusal, Some(Error::NotInstalled(gone)) if gone == "rule:newer")),
+        "{again:?}"
+    );
     out_of_force(&mut analyzer, &branch, &operator, "rule:newer").await
 }
 
@@ -785,7 +817,7 @@ async fn it_stops_a_rule_on_a_peer_that_pulls_its_retraction(
 }
 
 /// A concept's claim is its own and outlives the concept's rules: a claim of
-/// the name under another attribute is refused, `Error::Supplants`, while a
+/// the name under another attribute is refused, `Error::Overlapping`, while a
 /// definition stands, in the text that retracts it and after, and the
 /// concept is read as before until then.
 #[dialog_common::test]
@@ -817,7 +849,7 @@ async fn it_keeps_the_claim_of_a_concept_the_text_retracts() -> Result<()> {
     ] {
         let refused = notebook.submit(&text).await.expect_err("the claim stands");
         assert!(
-            matches!(refused.downcast_ref(), Some(Error::Supplants(_, _, false))),
+            matches!(refused.downcast_ref(), Some(Error::Overlapping(..))),
             "{text}: {refused:?}"
         );
         assert_eq!(notebook.submit(select).await?.0, ["(c:1 :k/a {:x 1})"]);
@@ -993,7 +1025,7 @@ async fn it_refuses_a_claim_a_views_value_fits_too() -> Result<()> {
         match notebook.submit(claim).await {
             Ok(_) => assert!(!refused, "{claim}"),
             Err(error) => assert!(
-                refused && matches!(error.downcast_ref(), Some(Error::Supplants(_, _, true))),
+                refused && matches!(error.downcast_ref(), Some(Error::Supplants(..))),
                 "{claim}: {error:?}"
             ),
         }

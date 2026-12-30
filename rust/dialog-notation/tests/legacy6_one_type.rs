@@ -446,7 +446,8 @@ async fn it_concludes_and_writes_nothing_past_each_sized_integer_range() -> Resu
             ),
             (
                 "(induce {:when   #{(?p :s/v ?x)
-                                    ({:of ?x :with 1} math-sum ?r)}
+                                    ({:of ?x :with 1} math-sum ?r)
+                                    (unless (?p :wrote/v _))}
                           :assert #{(?p :wrote/v ?r)}})"
                     .to_string(),
                 "(select (?p :wrote/any ?v))",

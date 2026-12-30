@@ -515,7 +515,7 @@ where
          (concept :todo/asked :the app.todo/asked :as boolean)
          (concept :todo/count :the app.todo/count :as integer)
          (rule (assert (?t :todo/label ?n)) (?t :todo/title ?n) (?t :todo/status true)
-            (unless (?t :todo/hidden true)))
+            (unless (?t :todo/hidden true)) (unless (?t :todo/label _)))
          (rule (?t :todo/asked true) (?t :todo/count ?n) ({:of ?n :with 1} math-sum ?m)
             (assert (?t :todo/count ?m)) (retract (?t :todo/asked true)))",
     )
@@ -547,7 +547,11 @@ where
         .await?;
     desk.apply("(assert (todo:4 :todo/status true))").await?;
     desk.apply("(retract (todo:4 :todo/hidden true))").await?;
-    assert!(label(&mut desk, "todo:4").await?.is_empty());
+    assert_eq!(
+        label(&mut desk, "todo:4").await?,
+        ["(todo:4 :todo/label \"d\")"],
+        "a guard that is lifted completes the match"
+    );
     assert_eq!(label(&mut desk, "todo:1").await?, edited);
 
     let counted = "(select (todo:1 :todo/count ?n))";
@@ -583,8 +587,8 @@ const COUNTED: &str = "(concept :todo/count :the app.todo/count :as integer)
 /// An effect that goes round is stopped after 16 rounds. Where the commit
 /// that starts it installs it, that commit is refused and writes nothing.
 /// Where it was there before, as one a peer wrote is, the commit lands, what
-/// the round wrote does not, the report names an effect of it, the last to
-/// write, and the effect beside it writes.
+/// the round wrote does not, the report names each effect of it, and the
+/// effect beside it writes.
 async fn stops_what_goes_round<S: PeerSpace + 'static>(
     operator: Peer<S, Session>,
     branch: Branch,
@@ -624,15 +628,18 @@ where
     );
 
     let (did, _) = desk.apply(round).await?;
-    let effects: BTreeSet<String> = did
+    let effects: Vec<String> = did
         .iter()
         .filter_map(|did| match did {
             Did::Installed(Installation::Induction, Some(rule)) => Some(rule.to_string()),
             _ => None,
         })
         .collect();
-    desk.apply("(rule (?t :todo/status true) (?t :todo/count _) (assert (?t :todo/seen true)))")
-        .await?;
+    desk.apply(
+        "(rule (?t :todo/status true) (?t :todo/count _) (unless (?t :todo/seen true))
+            (assert (?t :todo/seen true)))",
+    )
+    .await?;
     desk.apply("(assert (todo:1 :todo/status true))").await?;
     assert_eq!(
         desk.rows("(select (todo:1 :todo/status ?s))").await?,
@@ -643,11 +650,28 @@ where
     let aside = desk
         .rows("(select (?r :rule/aside* ?why :in :session))")
         .await?;
-    let [said] = aside.as_slice() else {
-        anyhow::bail!("one effect is set aside: {aside:?}");
+    let (said, others): (Vec<&String>, Vec<_>) = aside
+        .iter()
+        .partition(|said| said.contains("did not settle"));
+    let [said] = said.as_slice() else {
+        anyhow::bail!("one effect does not settle: {aside:?}");
     };
-    assert!(said.contains("did not settle"), "{said}");
-    assert!(effects.iter().any(|effect| said.contains(effect)), "{said}");
+    // One commit installed them, so of two the one that goes is the one of the
+    // greater identity.
+    let gone = effects.iter().max().expect("an effect");
+    assert!(said.starts_with(&format!("({gone} ")), "{said}");
+    // Without the second of two that feed each other, the first never ends its
+    // match and is set aside for that. Without the first, nothing writes what
+    // the second reads.
+    let holds: Vec<&String> = match effects.as_slice() {
+        [first, second] if second == gone => vec![first],
+        _ => vec![],
+    };
+    assert_eq!(others.len(), holds.len(), "{others:?}");
+    for (said, effect) in others.iter().zip(holds) {
+        assert!(said.contains("holds as before"), "{said}");
+        assert!(said.starts_with(&format!("({effect} ")), "{said}");
+    }
 
     desk.apply("(assert (todo:2 :todo/title \"b\"))").await?;
     desk.apply("(assert (todo:1 :todo/count 5))").await?;
@@ -671,7 +695,8 @@ where
     let mut desk = Desk::new(operator, branch)?;
     desk.apply(CLAIMS).await?;
     let older = "(induce {:on :todo/title
-        :when #{(?todo :todo/title _) (?todo :todo/status true)}
+        :when #{(?todo :todo/title _) (?todo :todo/status true)
+                (unless (?todo :todo/seen true))}
         :assert #{(?todo :todo/seen true)}} @name :app.todo/titled)";
     let old = desk.install(older).await?;
     desk.apply("(assert (todo:1 :todo/title \"a\"))").await?;
@@ -695,7 +720,8 @@ where
         "(concept :todo/ready :the app.todo/ready :as {:title text})
          (concept :todo/label :the app.todo/label :as text)
          (rule (deduce (?t :todo/ready {:title ?n})) (?t :todo/title ?n) (?t :todo/status true))
-         (rule (?t :todo/ready {:title ?n}) (assert (?t :todo/label ?n)))",
+         (rule (?t :todo/ready {:title ?n}) (unless (?t :todo/label _))
+            (assert (?t :todo/label ?n)))",
     )
     .await?;
     let label = async |desk: &mut Desk<S>, todo: &str| {
@@ -874,15 +900,15 @@ fn it_refuses_an_effect_nothing_fires() -> Result<()> {
         ("(rule (?t :todo/title _))", "concludes nothing"),
         (
             "(rule (assert (todo:1 :todo/seen true)))",
-            "nothing fires it",
+            "reads no command and no fact",
         ),
         (
             "(rule (assert (todo:1 :todo/seen true)) (unless (todo:1 :todo/title _)))",
-            "nothing fires this effect",
+            "has no condition that must be met",
         ),
         (
             "(rule (true = ?s) (assert (todo:1 :todo/seen ?s)))",
-            "nothing fires it",
+            "reads no command and no fact",
         ),
     ] {
         let refused = refusal(text)?;
@@ -1067,7 +1093,7 @@ fn a_malformed_effect_is_refused_at_the_check() -> Result<()> {
         ("(rule)", "concludes nothing"),
         (
             "(rule @name :app.todo/flip (assert (todo:1 :todo/seen true)))",
-            "nothing fires it",
+            "reads no command and no fact",
         ),
         (
             "(rule (?c :todo/toggle! {:item ?todo}) @name :app.todo/flip
@@ -1178,13 +1204,15 @@ where
         Ok(self.apply(select).await?.1)
     }
 
-    /// The entity of the rule `text`, one effect, installs.
+    /// The entity of the rule `text`, one effect, installs, or is stored as
+    /// already.
     async fn install(&mut self, text: &str) -> Result<Entity> {
         let (did, _) = self.apply(text).await?;
         let installed: Vec<Entity> = did
             .iter()
             .filter_map(|did| match did {
-                Did::Installed(Installation::Induction, Some(rule)) => Some(rule.clone()),
+                Did::Installed(Installation::Induction, Some(rule))
+                | Did::Stored(Installation::Induction, rule) => Some(rule.clone()),
                 _ => None,
             })
             .collect();

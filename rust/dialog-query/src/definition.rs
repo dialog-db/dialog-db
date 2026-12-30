@@ -21,6 +21,8 @@
 //!             |  {:domain :domain :name term}
 //!             |  {:domain :domain :name term :by :position}
 //! fold       ::= (count ?0) | (distinct ?0) | (list ?0 by ?1)
+//!             |  (max ?0 of?) | (max ?0 by ?1 of?)          and min
+//! of         ::= as shape                    of blanks and constants alone
 //! formula    ::= (shape name shape)          dialog/math-sum, dialog/coalesce, …
 //! constraint ::= (shape name shape)          dialog/=, dialog/<, dialog/<=,
 //!                                            dialog/>, dialog/>=, dialog/starts-with
@@ -123,7 +125,9 @@ use std::collections::BTreeSet;
 
 mod built;
 mod canonical;
+mod divided;
 mod error;
+mod lower;
 mod named;
 mod names;
 mod number;
@@ -140,6 +144,7 @@ mod word;
 mod write;
 
 pub use error::{BuildError, CanonicalError, Part, ReadError, Unsayable, WriteError};
+pub use lower::{LowerError, Lowered, OfSyntax, Place};
 pub use named::{NamedDefinition, NamedError, SIZE, VERSION, names_definition, version_of};
 pub use names::{Claimed, Names};
 pub use word::{NodeWord, TypeWord};
@@ -315,6 +320,10 @@ pub enum Fold {
         of: Term,
         /// What each is ranked by, where not by itself.
         by: Option<Term>,
+        /// What the one picked has to be, `as ([:low :mid] _)`, where the
+        /// relation does not hold every value: a shape that names no
+        /// variable.
+        fits: Option<Shape>,
     },
 }
 
@@ -491,6 +500,20 @@ pub enum Kind {
     /// `([:todo :done] ?0)`: one of these, at least one. They are written in
     /// their own order, each once.
     Cases(BTreeSet<Entity>),
+    /// `({:x text :y (option natural)} ?0)`: a record that holds at least
+    /// these, one or more, in the order a map holds their keys.
+    Record(Vec<RecordMember>),
+}
+
+/// What a [`Kind::Record`] says of one key.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RecordMember {
+    /// The key: a constant that is no composite.
+    pub key: Value,
+    /// What the value under it is; `any` where nothing is said.
+    pub kind: Option<Kind>,
+    /// `(option text)`: a record that holds nothing under the key is one too.
+    pub optional: bool,
 }
 
 /// A variable, a blank or a constant.

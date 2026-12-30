@@ -1,4 +1,6 @@
 mod batch;
+#[cfg(test)]
+mod collection_migration;
 mod induce;
 #[cfg(test)]
 mod invariants;
@@ -7,7 +9,13 @@ mod later_links_tests;
 #[cfg(test)]
 mod later_session_tests;
 #[cfg(test)]
+mod layer_head_migration;
+#[cfg(test)]
+mod left_rule_migration;
+#[cfg(test)]
 mod migration;
+#[cfg(test)]
+mod named_key_migration;
 #[cfg(test)]
 mod oracle;
 #[cfg(test)]
@@ -18,21 +26,24 @@ mod quarantine;
 mod refuse_tests;
 #[cfg(test)]
 mod sized_float_migration;
-pub(crate) use induce::{ahead, induction_ignores, probe_lines};
+pub(crate) use induce::{Withdrawn, ahead, induction_ignores, probe_lines};
 mod query;
 mod retractions;
-mod succession;
+pub(crate) mod succession;
 mod transact;
 mod withdraw;
 pub(in crate::repository::branch) use batch::refuse_unwritable_value;
 pub use batch::*;
 use batch::{apply_shares, mint_link, retract_from_overlay};
+use induce::Firing;
+pub(crate) use induce::{Replacing, awaits_migration};
 pub use query::{TransactionQuery, TransactionSelectQuery};
 pub use retractions::{Retraction, RetractionOutcome, Retractions};
 pub(crate) use succession::ReadSettlement;
 #[cfg(test)]
 pub(crate) use succession::{settle, stored_claims};
 pub use transact::Transact;
+pub(crate) use withdraw::{concludes, installs_by};
 
 use crate::Channel;
 use crate::Moment;
@@ -47,6 +58,7 @@ pub(crate) use crate::stack::durable::DurableLayer;
 use crate::stack::durable::{Durables, Pinned};
 use crate::stack::layout::Layout;
 use crate::stack::registry::Registry;
+use crate::stack::subscribe::Scheduled;
 use crate::{
     Branch, CommitError, Ephemeral, PublishError, RemoteSite, Report, Revision, Snapshot, Staged,
 };
@@ -66,7 +78,6 @@ use dialog_search_tree::nodes;
 use futures_util::future::join;
 use std::collections::BTreeSet;
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
 
 /// A transaction on a line of the repository.
 ///
@@ -178,7 +189,7 @@ pub(crate) struct StackContext {
     /// The stack's mark that a poll of its subscriptions is scheduled:
     /// set by a publish that moved the primary or wrote into a memory
     /// layer.
-    pub(crate) scheduled: Arc<AtomicBool>,
+    pub(crate) scheduled: Arc<Scheduled>,
 }
 
 /// What a [`Transaction`] runs on: a `&`[`Branch`], a `&`[`Snapshot`]
@@ -260,9 +271,11 @@ impl<L: Line> Transaction<L> {
         self
     }
 
-    /// Report into `report` what the commit could not check, and each rule
+    /// Report into `report` what the commit could not check, each rule
     /// it set aside because its firings did not settle
-    /// ([`Entry::Unsettled`](crate::Entry::Unsettled)). The commit of
+    /// ([`Entry::Unsettled`](crate::Entry::Unsettled)), and each that left
+    /// rows out for a value past a limit
+    /// ([`Entry::RowsLeftOut`](crate::Entry::RowsLeftOut)). The commit of
     /// a rule judges it with the rules it may recur through, fetching
     /// those this replica does not hold. One that cannot be fetched now
     /// refuses nothing: the commit lands, and `report` holds
@@ -659,6 +672,7 @@ impl TransactionCommit<&Snapshot> {
             &[],
             self.tell,
             None,
+            Firing::Lag,
             env,
         ))
         .await?;
@@ -677,7 +691,7 @@ impl TransactionCommit<&Snapshot> {
                 // context memo answers the successor's context without
                 // an ancestry walk.
                 let version = revision.version();
-                snapshot.caches().records.insert(version, record);
+                snapshot.caches().records.insert(version, Arc::new(record));
                 if let Some(context) = context {
                     snapshot.caches().contexts.insert(version, context);
                 }

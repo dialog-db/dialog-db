@@ -16,7 +16,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::iter;
 
-use super::{Part, above, determined, entry, fixes, is_entity, is_same, names, reach, read_parts};
+use super::{
+    Part, above, determined, entry, fixes, is_entity, members_beside, names, reach, read_parts,
+};
 use crate::Syntax;
 
 /// What a part reads, and what tells its rows apart.
@@ -26,7 +28,8 @@ pub(super) struct Reads {
     /// it reads.
     pub premises: BTreeSet<usize>,
     /// The variables that are the part's: what its row shows, and what holds
-    /// a value it shows. Those the others determine are among them.
+    /// a value it shows. Those the others determine are among them. The rows
+    /// of a set are told apart by the first alone ([`super::told`]).
     pub tells: BTreeSet<String>,
 }
 
@@ -134,8 +137,7 @@ pub(super) struct Ways<'a> {
     /// The variables each premise names.
     read: &'a [Vec<String>],
     /// Whether each premise binds what it names. `unless` and a comparison
-    /// bind nothing, so no way goes through one, and neither does what says
-    /// that a value shown is the row's ([`is_same`]).
+    /// bind nothing, so no way goes through one.
     binds: Vec<bool>,
     /// The premises that bind each variable.
     of: BTreeMap<&'a str, Vec<usize>>,
@@ -152,10 +154,7 @@ impl<'a> Ways<'a> {
     ) -> Self {
         let binds: Vec<bool> = premises
             .iter()
-            .map(|premise| {
-                !matches!(premise.applies(), Some("unless" | "<" | "<=" | ">" | ">="))
-                    && !is_same(premise, required)
-            })
+            .map(|premise| !matches!(premise.applies(), Some("unless" | "<" | "<=" | ">" | ">=")))
             .collect();
         let mut of: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
         for (at, names) in read.iter().enumerate().filter(|(at, _)| binds[*at]) {
@@ -314,8 +313,9 @@ impl<'a> Ways<'a> {
     }
 
     /// What holds the value `value`: what a read that gives it names beside
-    /// it, an entry's key only the collection's, and where a formula gives
-    /// it, what the formula is given and what holds that.
+    /// it, but another member of its record ([`members_beside`]), an entry's
+    /// key only the collection's, and where a formula gives it, what the
+    /// formula is given and what holds that.
     fn holders(&self, value: &str, seen: &mut BTreeSet<String>) -> BTreeSet<String> {
         let mut held = BTreeSet::new();
         if !seen.insert(value.to_string()) {
@@ -329,7 +329,9 @@ impl<'a> Ways<'a> {
                     .filter(|(_, key)| key.iter().any(|key| key == value))
                     .map(|(under, _)| under)
                     .unwrap_or_default();
-                held.extend(beside.filter(|name| !under.contains(name)).cloned());
+                let members = members_beside(premise, value);
+                let of_it = |name: &&String| !under.contains(name) && !members.contains(*name);
+                held.extend(beside.filter(of_it).cloned());
                 continue;
             }
             // A formula: what it is given, where `value` is its answer.
@@ -396,16 +398,7 @@ impl<'a> Ways<'a> {
             let theirs = within(parts, at).into_iter();
             let theirs = theirs.flat_map(|(part, _)| own[part].stands_for.iter().cloned());
             let theirs: BTreeSet<String> = theirs.collect();
-            // That a value shown is the row's says something where the row has
-            // one, or one above it: the value is read again for what shows it,
-            // and that could find another's.
-            let ties = |premise: &usize| {
-                let has = |name: &String| part.known.contains(name) || part.tells.contains(name);
-                let mut names = self.read[*premise].iter();
-                !is_same(&self.premises[*premise], self.required)
-                    || names.any(|name| !self.required.contains(name) && has(name))
-            };
-            let mine = |premise: &usize| owners[*premise] == Some(at) && ties(premise);
+            let mine = |premise: &usize| owners[*premise] == Some(at);
             let mut premises: BTreeSet<usize> = (0..self.premises.len()).filter(mine).collect();
             premises.extend(&part.ways);
             let asked = self.names(&premises);
@@ -438,7 +431,7 @@ impl<'a> Ways<'a> {
                     let new = !premises.contains(premise) && !taken.contains(premise);
                     let about = names.iter().any(|name| found.contains(name));
                     let of_inside = names.iter().any(|name| theirs.contains(name));
-                    new && !self.binds[*premise] && about && !of_inside && ties(premise)
+                    new && !self.binds[*premise] && about && !of_inside
                 };
                 let more: BTreeSet<usize> = (0..self.premises.len())
                     .filter(|premise| finds(premise) || says(premise))
@@ -995,12 +988,15 @@ impl<'a> Ways<'a> {
     /// it determines beside the value, another field of the same record.
     fn hold(&self, at: usize, value: &String) -> Vec<String> {
         let names = &self.read[at];
+        let members = members_beside(&self.premises[at], value);
         let holds = |name: &&String| {
             let rest = names
                 .iter()
                 .filter(|other| other != name && *other != value);
             let rest = rest.cloned().collect();
-            *name != value && !fixes(&self.premises[at], &rest).contains(*name)
+            *name != value
+                && !members.contains(*name)
+                && !fixes(&self.premises[at], &rest).contains(*name)
         };
         names.iter().filter(holds).cloned().collect()
     }

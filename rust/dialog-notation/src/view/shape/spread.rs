@@ -24,12 +24,189 @@
 //! `...` to the form ([`crate::pattern::rest_of`]); [`collapsed`] reads
 //! the one whose form is a map of one entry as a spread of rows.
 
+use std::collections::BTreeMap;
+
 use crate::syntax::{Parameters, Syntax};
 
 use super::ShapeError;
 
 /// The operator of a repeat node: a name no text reads as.
 pub(crate) const ROWS: &str = "spread ...";
+
+/// The operator of the node of an element drawn once where a value it shows is
+/// there ([`super::elided`]): a repeat no author wrote. What it shows tells
+/// apart the rows it stands in, as if it stood there plainly
+/// ([`super::assign`]).
+pub(super) const ELEMENT: &str = "spread element";
+
+/// The term of the node of a set, `... (distinct ?card)`, whose row another
+/// rule's value is put in with a list in it: the subjects that rule is read of
+/// ([`super::called`]). The row is that value whole, which what it shows
+/// outside the list does not tell from another.
+const PLACED: &str = "placed";
+
+/// The term of the node of an element that says what the row it stands in is
+/// told by of what the element shows, each variable beside that
+/// ([`super::seen`]).
+const SEEN: &str = "seen";
+
+/// `element`, the node of an element, that shows each of `shown` as the
+/// variable beside it.
+pub(super) fn seeing(element: Syntax, shown: Vec<(Syntax, Syntax)>) -> Syntax {
+    match element {
+        Syntax::Application(operator, mut operand) if !shown.is_empty() => {
+            operand.terms.insert(SEEN.into(), Syntax::Map(shown));
+            Syntax::Application(operator, operand)
+        }
+        other => other,
+    }
+}
+
+/// The variable a row is told by for `name`, which the element `tree` in it
+/// shows, where that is not `name` itself.
+pub(super) fn seen<'t>(tree: &'t Syntax, name: &str) -> Option<&'t str> {
+    let Syntax::Application(_, operand) = tree else {
+        return None;
+    };
+    let Some(Syntax::Map(shown)) = operand.terms.get(SEEN).filter(|_| is_rows(tree)) else {
+        return None;
+    };
+    shown.iter().find_map(|entry| match entry {
+        (Syntax::Variable(of), Syntax::Variable(seen)) if of == name => Some(seen.as_str()),
+        _ => None,
+    })
+}
+
+/// `tree`, a call's value to stand for `name` in it, which has a list or a
+/// gathering in it: each set whose row shows `name` keeps `subject`, whose
+/// value the row is ([`PLACED`]).
+pub(super) fn placing(tree: &Syntax, name: &str, subject: &Syntax) -> Syntax {
+    let within = |tree: &Syntax| placing(tree, name, subject);
+    match tree {
+        Syntax::Application(operator, operand) => {
+            let mut terms: BTreeMap<String, Syntax> = operand
+                .terms
+                .iter()
+                .map(|(term, value)| (term.clone(), within(value)))
+                .collect();
+            let set = parts(tree).filter(|(_, key)| key.is_none());
+            if let Some((row, _)) = set
+                && !is_element(tree)
+                && Gather::of(tree).is_none()
+                && stands(row, name)
+            {
+                let mut of = placed(tree).to_vec();
+                of.push(subject.clone());
+                terms.insert(PLACED.into(), Syntax::Tuple(of));
+            }
+            Syntax::Application(
+                operator.clone(),
+                Parameters {
+                    items: operand.items.iter().map(within).collect(),
+                    terms,
+                },
+            )
+        }
+        Syntax::Tuple(items) => Syntax::Tuple(items.iter().map(within).collect()),
+        Syntax::Map(entries) => Syntax::Map(
+            entries
+                .iter()
+                .map(|(key, value)| (key.clone(), within(value)))
+                .collect(),
+        ),
+        other => other.clone(),
+    }
+}
+
+/// Whether `row` shows `name` outside the lists an author wrote in it.
+fn stands(row: &Syntax, name: &str) -> bool {
+    match row {
+        Syntax::Variable(variable) => variable == name,
+        _ if is_rows(row) && !is_element(row) => false,
+        Syntax::Application(_, operand) => {
+            let mut within = operand.items.iter().chain(operand.terms.values());
+            within.any(|item| stands(item, name))
+        }
+        Syntax::Tuple(items) => items.iter().any(|item| stands(item, name)),
+        Syntax::Map(entries) => entries.iter().any(|(_, value)| stands(value, name)),
+        _ => false,
+    }
+}
+
+/// The subjects whose values, each with a list in it, the row of the set
+/// `tree` holds ([`PLACED`]).
+pub(super) fn placed(tree: &Syntax) -> &[Syntax] {
+    match tree {
+        Syntax::Application(_, operand) if is_rows(tree) => match operand.terms.get(PLACED) {
+            Some(Syntax::Tuple(of)) => of,
+            _ => &[],
+        },
+        _ => &[],
+    }
+}
+
+/// Whether an author wrote a list or a gathering in `tree`.
+pub(super) fn lists(tree: &Syntax) -> bool {
+    holds(tree, &|tree| is_rows(tree) && !is_element(tree))
+}
+
+/// Whether some set in `tree` holds another rule's value with a list in it.
+pub(super) fn places(tree: &Syntax) -> bool {
+    holds(tree, &|tree| !placed(tree).is_empty())
+}
+
+/// Whether `is` holds of `tree` or of anything in it.
+fn holds(tree: &Syntax, is: &dyn Fn(&Syntax) -> bool) -> bool {
+    is(tree)
+        || match tree {
+            Syntax::Application(_, operand) => {
+                let mut within = operand.items.iter().chain(operand.terms.values());
+                within.any(|item| holds(item, is))
+            }
+            Syntax::Tuple(items) => items.iter().any(|item| holds(item, is)),
+            Syntax::Map(entries) => entries.iter().any(|(_, value)| holds(value, is)),
+            _ => false,
+        }
+}
+
+/// The operator of the node of a part that is no element, `(option ?note)` in
+/// text or `(option ["by " ?who])` in an attribute, there once where what it
+/// needs is, in the shape a view is stored as. The page itself draws it as a
+/// part of the row it stands in, so what it shows tells that row apart.
+pub(super) const PART: &str = "spread part";
+
+/// The operators of an element and of a part [`super::elided`] has taken for
+/// one variable, until every variable is: told from a spread the page itself
+/// writes, whose row is the top of a layer of its own.
+pub(super) const LIFTED: [&str; 2] = ["lifted element", "lifted part"];
+
+/// Whether `tree` applies one of `words`, each a name no text reads as.
+fn applies(tree: &Syntax, words: &[&str]) -> bool {
+    matches!(tree, Syntax::Application(operator, _)
+        if matches!(&**operator, Syntax::Reference(name) if words.contains(&name.as_str())))
+}
+
+/// Whether `tree` is the repeat of an element or a part no author wrote as
+/// one.
+pub(super) fn is_element(tree: &Syntax) -> bool {
+    applies(tree, &[ELEMENT, PART])
+}
+
+/// Whether `tree` is the repeat of a part that is no element.
+pub(super) fn is_part(tree: &Syntax) -> bool {
+    applies(tree, &[PART])
+}
+
+/// Whether `tree` is an element or a part taken for one variable at least.
+pub(crate) fn is_lifted(tree: &Syntax) -> bool {
+    applies(tree, &LIFTED)
+}
+
+/// `tree`, taken, as the repeat it is laid out as.
+pub(super) fn as_repeat(operator: &Syntax) -> Syntax {
+    let element = matches!(operator, Syntax::Reference(name) if name == LIFTED[0]);
+    Syntax::Reference(if element { ELEMENT } else { PART }.into())
+}
 
 /// What a field gathers of the rows of its own level, written `(distinct
 /// ?x)` or `(count ?x)` where a value stands
@@ -106,6 +283,8 @@ impl Gather {
 /// gathering's.
 fn rows(tree: &Syntax) -> bool {
     matches!(tree, Syntax::Reference(name) if name == ROWS
+        || name == ELEMENT
+        || name == PART
         || name == Gather::Distinct.operator()
         || name == Gather::Count.operator())
 }
@@ -121,7 +300,12 @@ pub(crate) fn parts(tree: &Syntax) -> Option<(&Syntax, Option<&str>)> {
     let Syntax::Application(operator, operand) = tree else {
         return None;
     };
-    if !rows(operator) || !operand.terms.is_empty() {
+    if !rows(operator)
+        || operand
+            .terms
+            .keys()
+            .any(|term| term != PLACED && term != SEEN)
+    {
         return None;
     }
     match operand.items.as_slice() {

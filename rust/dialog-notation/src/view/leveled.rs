@@ -85,6 +85,8 @@ struct Kept {
     standing: Option<Standing>,
     /// Whether the root alone has been said, for a chain of no level.
     said: bool,
+    /// Whether it has said something in a round that has not ended.
+    saying: bool,
     /// What the chain holds, where it shares levels: what a row of a
     /// shared level that goes had under it.
     held: Option<LevelReplica>,
@@ -94,6 +96,14 @@ struct Kept {
 pub struct Leveled {
     chains: Vec<Chain>,
     kept: Vec<Kept>,
+    /// What the chains said and no poll returned yet. Where one chain of a
+    /// poll fails, what the others said waits here for the next poll that
+    /// does not fail: no chain says a change twice.
+    untold: Frame,
+    /// Whether a poll was dropped after a chain had said something: it may
+    /// have ended before that reached `untold`, so the next frame is every
+    /// chain's snapshot.
+    lost: bool,
     /// The fold rules its levels read, held on the overlay while it is
     /// kept ([`Shaped::laid`](super::shape::Shaped::laid)).
     _lease: Option<crate::live::Lease>,
@@ -130,6 +140,7 @@ impl Leveled {
                 once,
                 standing,
                 said: false,
+                saying: false,
                 held: None,
             });
             chains.push(line.chain);
@@ -137,6 +148,8 @@ impl Leveled {
         Ok(Self {
             chains,
             kept,
+            untold: Frame::new(),
+            lost: false,
             _lease: None,
         })
     }
@@ -190,15 +203,20 @@ impl Leveled {
     /// commit that lands anywhere in a round moves the stamps after it.
     ///
     /// A chain that cannot be polled fails the frame once every chain of
-    /// the round has been: none is stopped halfway through its poll.
+    /// the round has been: none is stopped halfway through its poll. What
+    /// the others said is returned by the next frame that does not fail.
+    ///
+    /// A round dropped before it ends loses what a chain said that waited
+    /// for another's turn, or for the rest of its own.
     async fn frame<E: Reader>(
         &mut self,
         env: &E,
         at_once: usize,
         mut between: impl AsyncFnMut(usize),
     ) -> Result<Frame, LiveError> {
-        let mut frame = Vec::new();
         loop {
+            // No round ends with one still saying: this one was dropped.
+            self.lost |= self.kept.iter().any(|kept| kept.saying);
             let before = self.stamps();
             let mut polls = Vec::with_capacity(self.kept.len());
             for (kept, chain) in self.kept.iter_mut().zip(&self.chains) {
@@ -208,7 +226,7 @@ impl Leveled {
             let mut refused = None;
             while let Some((index, polled)) = polls.next().await {
                 match polled {
-                    Ok(broadcast) => frame.extend(broadcast),
+                    Ok(broadcast) => self.untold.extend(broadcast),
                     Err(error) => {
                         refused.get_or_insert(error);
                     }
@@ -216,11 +234,20 @@ impl Leveled {
                 between(index).await;
             }
             drop(polls);
+            for kept in &mut self.kept {
+                kept.saying = false;
+            }
             if let Some(error) = refused {
                 return Err(error);
             }
             if self.stamps() == before {
-                return Ok(frame);
+                if self.lost {
+                    let whole = self.snapshot()?;
+                    self.lost = false;
+                    self.untold.clear();
+                    return Ok(whole);
+                }
+                return Ok(std::mem::take(&mut self.untold));
             }
         }
     }
@@ -270,6 +297,11 @@ impl Leveled {
 
     /// Every chain as the producer holds it, each a snapshot: what a
     /// receiver that holds nothing, or is out of date, is sent.
+    ///
+    /// After a poll that failed it may be ahead of what was said: it holds
+    /// what the next frame tells the receivers that were there before. A
+    /// mount given it refuses that frame, by its generation, and is sent a
+    /// snapshot again as any that refuses one is.
     pub fn snapshot(&self) -> Result<Frame, LiveError> {
         self.kept
             .iter()
@@ -294,11 +326,15 @@ impl Kept {
     ) -> Result<Option<Broadcast>, LiveError> {
         match &mut self.standing {
             Some(standing) => match each!(standing, s => s.poll(env).await)? {
-                Some(broadcast) => self.said(chain, broadcast).map(Some),
+                Some(broadcast) => {
+                    self.saying = true;
+                    self.said(chain, broadcast).map(Some)
+                }
                 None => Ok(None),
             },
             None if !self.said => {
                 self.said = true;
+                self.saying = true;
                 Ok(Some(Broadcast::Snapshot(self.alone(chain))))
             }
             None => Ok(None),

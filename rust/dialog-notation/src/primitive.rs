@@ -11,6 +11,7 @@ use dialog_corpus::Value;
 
 use crate::Error;
 use crate::pattern::rest_of;
+use crate::phase::claim::Type;
 use crate::syntax::{self, Syntax};
 
 /// The types a term may be read under: `(:text ?x)`. A number type may
@@ -38,6 +39,11 @@ pub const TYPES: [&str; 18] = [
     "integer64",
     "integer128",
 ];
+
+/// The type a number written out is read as where no claim types it: every
+/// number, each as it is stored (`dialog_query`'s `number:`). No claim is
+/// written so, and no author writes it.
+pub const NUMBER: &str = "number";
 
 /// The number types that come sized.
 const NUMBERS: [&str; 2] = ["natural", "integer"];
@@ -86,8 +92,9 @@ pub const CARDINALITIES: [&str; 2] = ["one", "many"];
 /// `(:among {:of ?x :cases [:open :done]})`.
 pub const AMONG: &str = "among";
 
-/// The wrapper that lists the cases a read's value is one of, whatever
-/// its attribute lists: `(:only {:of ?x :cases [:open :done]})`.
+/// The wrapper that says the type a read's value is of beyond a word, its
+/// cases or its record, whatever its attribute says:
+/// `(:only {:of ?x :cases [:open :done]})`, `(:only {:of ?x :cases {:n text}})`.
 pub const ONLY: &str = "only";
 
 /// The layer a command's claims are on: `(:channel ?x)`. A claim on it
@@ -170,8 +177,11 @@ pub enum Term {
         apply: String,
         /// What is folded.
         of: Box<Term>,
-        /// The position each value is listed at, for a `list`.
+        /// The position each value is listed at, for a `list`, or what each
+        /// is ranked by, for a `max` or a `min`.
         by: Option<Box<Term>>,
+        /// What the one a `max` or a `min` picks has to be ([`FITS`]).
+        fits: Option<Syntax>,
     },
 }
 
@@ -217,9 +227,9 @@ pub struct Field {
     /// name of the entity it is: empty unless the term was written under
     /// `(:among …)`.
     pub listed: Vec<String>,
-    /// The cases a read's value is one of, each the name of the entity it
-    /// is: empty unless the term was written under `(:only …)`.
-    pub only: Vec<String>,
+    /// The type a read's value is of beyond a word, one of some cases or a
+    /// record: `None` unless the term was written under `(:only …)`.
+    pub only: Option<Type>,
     /// The layer, when the term was written on one: the entity of a
     /// layer, `channel:` or `session:`, a variable, which a read binds
     /// to the layer each row is in and a write must have bound, or a
@@ -356,6 +366,11 @@ pub(crate) fn term(node: &Syntax) -> Result<Term, Error> {
         Syntax::Constant(Value::UnsignedInt(natural)) => Term::Number(natural.to_string()),
         Syntax::Constant(Value::SignedInt(integer)) => Term::Number(integer.to_string()),
         Syntax::Constant(Value::Float(float)) => Term::Number(format!("{float:?}")),
+        // A decimal with no digits to write is one the reader makes none of.
+        Syntax::Constant(value @ Value::Decimal(_)) => Term::Number(
+            crate::syntax::digits(value)
+                .ok_or_else(|| Error::Unsupported(format!("{node}: a number with no digits")))?,
+        ),
         Syntax::Constant(Value::Boolean(truth)) => Term::Symbol(truth.to_string()),
         Syntax::Constant(Value::Entity(entity)) => Term::Entity(entity.as_str().to_string()),
         Syntax::Constant(Value::Symbol(_)) => Term::Symbol(node.to_string()),
@@ -378,9 +393,12 @@ pub(crate) fn term(node: &Syntax) -> Result<Term, Error> {
                 .is_some_and(|word| FOLDS.contains(&word) || word == LIST || word == DISTINCT) =>
         {
             let apply = node.applies().unwrap_or_default();
-            let read = match (operand.items.as_slice(), listed(node)) {
-                (_, Some((of, by))) => Some((of, Some(by))),
-                ([of], None) if operand.terms.is_empty() && apply != LIST => Some((of, None)),
+            let (items, fits) = fitted(node, &operand.items);
+            let read = match (items, by_of(items)) {
+                (_, Some((of, by))) if operand.terms.is_empty() && ORDERED.contains(&apply) => {
+                    Some((of, Some(by)))
+                }
+                ([of], _) if operand.terms.is_empty() && apply != LIST => Some((of, None)),
                 _ => None,
             };
             let Some((of, by)) = read else {
@@ -394,6 +412,7 @@ pub(crate) fn term(node: &Syntax) -> Result<Term, Error> {
                 apply: apply.to_string(),
                 of: Box::new(term(of)?),
                 by: by.map(term).transpose()?.map(Box::new),
+                fits: fits.cloned(),
             }
         }
         Syntax::Application(..) => {
@@ -407,18 +426,73 @@ pub(crate) fn term(node: &Syntax) -> Result<Term, Error> {
     })
 }
 
+/// Stands in a stored rule before what the value a `max` or a `min` picks has
+/// to be, `(max ?t :by ?rank :as (text _))`. The analyzer writes it, from the
+/// claim of the relation concluded.
+pub(crate) const FITS: &str = "as";
+
+/// The folds that go by something, `:by`.
+const ORDERED: [&str; 3] = [LIST, "max", "min"];
+
+/// `items`, of the fold `node`, without what its value has to be, and that,
+/// where it is a pick that says it ([`FITS`]).
+fn fitted<'a>(node: &Syntax, items: &'a [Syntax]) -> (&'a [Syntax], Option<&'a Syntax>) {
+    match items {
+        [said @ .., word, fits]
+            if !said.is_empty()
+                && word.as_label() == Some(FITS)
+                && matches!(node.applies(), Some("max" | "min")) =>
+        {
+            (said, Some(fits))
+        }
+        _ => (items, None),
+    }
+}
+
+/// The pick in `node` that says what its value has to be ([`FITS`]), as an
+/// author does not write one.
+pub(crate) fn said_to_fit(node: &Syntax) -> Option<&Syntax> {
+    match node {
+        Syntax::Application(operator, operand) => {
+            let said = matches!(node.applies(), Some("max" | "min"))
+                && (operand.terms.contains_key(FITS)
+                    || operand
+                        .items
+                        .iter()
+                        .any(|item| item.as_label() == Some(FITS)));
+            if said {
+                return Some(node);
+            }
+            said_to_fit(operator)
+                .or_else(|| operand.items.iter().find_map(said_to_fit))
+                .or_else(|| operand.terms.values().find_map(said_to_fit))
+        }
+        Syntax::Tuple(items) => items.iter().find_map(said_to_fit),
+        Syntax::Map(entries) => entries.iter().find_map(|(_, held)| said_to_fit(held)),
+        Syntax::Said(of, said) => said_to_fit(of).or_else(|| {
+            said.iter()
+                .flat_map(|said| &said.values)
+                .find_map(said_to_fit)
+        }),
+        _ => None,
+    }
+}
+
+/// What a fold holding `items` is of, and what stands after its `:by`.
+fn by_of(items: &[Syntax]) -> Option<(&Syntax, &Syntax)> {
+    match items {
+        [of, by, position] if by.as_label() == Some("by") => Some((of, position)),
+        _ => None,
+    }
+}
+
 /// What the fold `node` is of and what it goes by, where it says both: `(list
 /// ?t :by ?position)`, `(max ?t :by ?rank)` or `(min ?t :by ?rank)`.
 pub(crate) fn listed(node: &Syntax) -> Option<(&Syntax, &Syntax)> {
     let operand = node
         .operand()
-        .filter(|_| matches!(node.applies(), Some(LIST | "max" | "min")))?;
-    match operand.items.as_slice() {
-        [of, by, position] if operand.terms.is_empty() && by.as_label() == Some("by") => {
-            Some((of, position))
-        }
-        _ => None,
-    }
+        .filter(|_| node.applies().is_some_and(|word| ORDERED.contains(&word)))?;
+    by_of(fitted(node, &operand.items).0).filter(|_| operand.terms.is_empty())
 }
 
 /// What the fold `node` picks one of, where it is `(max ?t)`, `(max ?t :by
@@ -428,7 +502,7 @@ pub(crate) fn picked(node: &Syntax) -> Option<&Syntax> {
     let operand = node
         .operand()
         .filter(|_| matches!(node.applies(), Some("max" | "min")))?;
-    match operand.items.as_slice() {
+    match fitted(node, &operand.items).0 {
         [of] if operand.terms.is_empty() => Some(of),
         _ => listed(node).map(|(of, _)| of),
     }
@@ -478,8 +552,8 @@ pub(crate) struct Wrapped<'a> {
     /// The cases of a variant, by name, and as written.
     pub listed: Vec<String>,
     pub cases: Option<Syntax>,
-    /// The cases a read's value is one of, by name.
-    pub only: Vec<String>,
+    /// The type a read's value is of beyond a word.
+    pub only: Option<Type>,
     pub layer: Option<Term>,
     /// The key's term and what a key is, by name and as read.
     pub key: Option<(&'a Syntax, String, Keyed)>,
@@ -502,7 +576,7 @@ pub(crate) fn wrapped(mut node: &Syntax) -> Result<Wrapped<'_>, Error> {
         cardinality: None,
         listed: Vec::new(),
         cases: None,
-        only: Vec::new(),
+        only: None,
         layer: None,
         key: None,
         optional: false,
@@ -551,16 +625,13 @@ pub(crate) fn wrapped(mut node: &Syntax) -> Result<Wrapped<'_>, Error> {
             node = inner;
             continue;
         }
-        if let (Some(ONLY), [inner], Some(Syntax::Tuple(cases)), 1) = (
+        if let (Some(ONLY), [inner], Some(said @ (Syntax::Tuple(_) | Syntax::Map(_))), 1) = (
             operator.as_label(),
             operand.items.as_slice(),
             operand.terms.get("cases"),
             operand.terms.len(),
         ) {
-            wrapped.only = cases
-                .iter()
-                .filter_map(|case| case.as_label().map(str::to_string))
-                .collect();
+            wrapped.only = Some(Type::read(said)?);
             node = inner;
             continue;
         }
@@ -609,7 +680,7 @@ pub(crate) fn wrapped(mut node: &Syntax) -> Result<Wrapped<'_>, Error> {
             ))),
             false => Ok(()),
         };
-        if TYPES.contains(&word) {
+        if TYPES.contains(&word) || word == NUMBER {
             twice(wrapped.kind.is_some(), "type")?;
             wrapped.kind = Some((word.to_string(), (**operator).clone()));
         } else if PICKS.contains(&word) {
@@ -1041,6 +1112,7 @@ mod tests {
                 apply: "count".into(),
                 of: Box::new(Term::Variable("t".into())),
                 by: None,
+                fits: None,
             }
         );
         for unread in ["(count)", "(count ?t ?u)", "(count {:of ?t :by ?l})"] {

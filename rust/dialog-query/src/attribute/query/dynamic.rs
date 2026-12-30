@@ -433,21 +433,22 @@ impl DynamicAttributeQuery {
         // A read of written facts alone, a concept's scan of its stored
         // claims among them, is the scan, and builds nothing more.
         if self.written_only() {
-            return self.scan(env, selection);
+            return self.scan(env, selection, descent.is_partial());
         }
         let Some(reach) = self.reach() else {
-            return self.scan(env, selection);
+            return self.scan(env, selection, descent.is_partial());
         };
+        let partial = descent.is_partial();
         Box::pin(try_stream! {
             // The stored facts are read whatever the answer, so the scan
             // sets out while a question that is not answered from memory
             // is on its way.
             let question = Provider::<DerivesRelation>::execute(env, reach);
             let answered =
-                beside(question, selection, |rows| self.clone().scan(env, rows)).await?;
+                beside(question, selection, |rows| self.clone().scan(env, rows, partial)).await?;
             let rows = match answered {
                 Answered::Read(rows) => rows,
-                Answered::Known(false, selection) => self.scan(env, selection),
+                Answered::Known(false, selection) => self.scan(env, selection, partial),
                 Answered::Known(true, selection) => {
                     let selection: Pin<Box<dyn Selection + 'a>> = Box::pin(selection);
                     self.deduced_too(env, selection, name_blanks, descent).await?
@@ -483,6 +484,27 @@ impl DynamicAttributeQuery {
             self
         };
         Box::pin(read.derived(env, selection, descent)).await
+    }
+
+    /// The one range of stored facts that answers this read for `row`, or
+    /// `None` where some rule derives the relation too: how many facts are
+    /// stored then says nothing of how much the read costs.
+    pub(crate) async fn stored_range<'a, Env>(
+        &self,
+        row: &Match,
+        env: &'a Env,
+    ) -> Option<Selector<Constrained>>
+    where
+        Env: crate::Scope<'a>,
+    {
+        if let Some(reach) = self.reach() {
+            let derived = Provider::<DerivesRelation>::execute(env, reach).await;
+            // One that fails to be read is met again, and reported, by the read.
+            if derived.unwrap_or(true) {
+                return None;
+            }
+        }
+        self.resolved_selector(row).ok()
     }
 
     /// What a rule has to conclude for this read to answer more than its
@@ -667,22 +689,24 @@ impl DynamicAttributeQuery {
                 });
             }
         }
-        Ok(self.scan(env, selection))
+        Ok(self.scan(env, selection, descent.is_partial()))
     }
 
     /// The scan of the facts written under the relation, dispatching to
-    /// the cardinality variant.
+    /// the cardinality variant. Its rows may be left before the last where
+    /// it is `partial` ([`Descent::in_part`]).
     fn scan<'a, Env, M: Selection + 'a>(
         self,
         env: &'a Env,
         selection: M,
+        partial: bool,
     ) -> Pin<Box<dyn Selection + 'a>>
     where
         Env: crate::Scope<'a>,
     {
         match self {
-            DynamicAttributeQuery::All(query) => query.evaluate(env, selection),
-            DynamicAttributeQuery::Only(query) => query.evaluate(env, selection),
+            DynamicAttributeQuery::All(query) => query.evaluate_as(env, selection, partial),
+            DynamicAttributeQuery::Only(query) => query.evaluate_as(env, selection, partial),
         }
     }
 

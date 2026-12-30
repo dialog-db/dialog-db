@@ -53,7 +53,7 @@
 //! What a rule declares so is said in one place, [`Relations::concept`].
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use dialog_corpus::Value;
 use dialog_corpus::tree::APPROVED_WITH;
@@ -64,7 +64,10 @@ use crate::written::{Path, Segment};
 
 use super::resolve::{self, Fit};
 use super::view::Bound;
-use super::{Refusal, is_type_word, listing, member, option, typed, written_type};
+use super::{
+    Refusal, apply, is_type_word, listing, member, option, recorded, typed, typed_number,
+    written_type,
+};
 
 /// The type of a relation's value.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -201,6 +204,14 @@ impl Type {
         matches!(self, Type::Keyed { key, .. } if key == POSITION)
     }
 
+    /// What a read of a keyed collection gives its key as: a text, whatever
+    /// the collection says of its keys, `{keyword text}` too. An entry is kept
+    /// under a relation named by the key, and that name is what is read back
+    /// (#2460).
+    pub(crate) fn key_read() -> Type {
+        Type::Word("text".into())
+    }
+
     /// The type word a variable of this type is annotated with,
     /// `(boolean ?done)`: none for `any`, a record or a collection. A
     /// keyword, and a case of an enum, is an entity.
@@ -324,6 +335,12 @@ impl Type {
                 if own.iter().map(String::as_str).collect::<BTreeSet<_>>()
                     == cases.into_iter().collect()));
         }
+        if let Some((written, _)) = recorded(value) {
+            return Some(
+                matches!(self, Type::Record(_))
+                    && Type::read(written).is_ok_and(|written| written == *self),
+            );
+        }
         if let Some((written, _)) = written_type(value) {
             return Some(match self {
                 Type::Any => written == "any",
@@ -377,6 +394,31 @@ impl Type {
                 .find(unheld)
                 .map(|case| format!("{value} lists `:{case}`, and the value is {}", self.form()));
         }
+        if let Some((written, _)) = recorded(value) {
+            let said = match Type::read(written) {
+                Ok(Type::Record(said)) => said,
+                Ok(other) => {
+                    return Some(format!("{value} is typed {}, no record", other.form()));
+                }
+                Err(error) => return Some(error.to_string()),
+            };
+            // Each member is asked as one typed where it is read by name.
+            let members = said
+                .iter()
+                .filter(|(_, field)| field.kind != Type::Any)
+                .map(|(name, field)| {
+                    let term = super::stated(&field.kind, Syntax::Blank);
+                    (super::keyword(name), term)
+                });
+            return match self {
+                Type::Any => None,
+                Type::Record(_) => self.misfit(&Syntax::Map(members.collect())),
+                _ => Some(format!(
+                    "{value} is typed a record, and the value is {}",
+                    self.form()
+                )),
+            };
+        }
         if let Some(("any", _)) = written_type(value) {
             return (*self != Type::Any)
                 .then(|| format!("{value} is typed any, and the value is {}", self.form()));
@@ -395,6 +437,25 @@ impl Type {
                     self.form()
                 )),
             };
+        }
+        // One written with its type, `(natural 1)`, is held as the bare number
+        // is, whatever type wrote it. A read by a type of whole numbers would
+        // answer `(float 1.5)` with 1, so none takes it.
+        if let Some((_, number)) = typed_number(value) {
+            return self.misfit(number).map(|_| {
+                let instead = match (self, number) {
+                    (Type::Word(word), _) if word == "text" => {
+                        format!(": as text it is `\"{number}\"`")
+                    }
+                    (Type::Word(word), Syntax::Constant(Value::Float(float)))
+                        if self::number(word) && float.fract() != 0.0 =>
+                    {
+                        ": write the whole number meant".to_string()
+                    }
+                    _ => String::new(),
+                };
+                format!("`{value}` is no {}{instead}", self.form())
+            });
         }
         match (self, value) {
             (_, Syntax::Variable(_) | Syntax::Blank) | (Type::Any, _) => None,
@@ -433,6 +494,10 @@ impl Type {
                     _ => "keyed collection's entry, `{key value}`,",
                 }
             )),
+            (Type::Enum(cases), Syntax::Map(_) | Syntax::Tuple(_)) => {
+                let cases: Vec<String> = cases.iter().map(|case| format!("`:{case}`")).collect();
+                Some(format!("{value} where one of {} stands", cases.join(", ")))
+            }
             (_, Syntax::Map(_) | Syntax::Tuple(_)) => {
                 Some(format!("{value} where {} stands", self.form()))
             }
@@ -443,7 +508,10 @@ impl Type {
                     (Type::Word(word), Value::Entity(_)) => word == "entity",
                     (
                         Type::Word(word),
-                        Value::UnsignedInt(_) | Value::SignedInt(_) | Value::Float(_),
+                        Value::UnsignedInt(_)
+                        | Value::SignedInt(_)
+                        | Value::Float(_)
+                        | Value::Decimal(_),
                     ) => as_number(word, constant).is_some(),
                     (Type::Keyword, Value::Entity(_)) => true,
                     (Type::Enum(cases), Value::Entity(_)) => value
@@ -561,15 +629,16 @@ pub(crate) fn as_number(word: &str, value: &Value) -> Option<Value> {
         ("float", Value::UnsignedInt(natural)) => finite(*natural as f64),
         ("float", Value::SignedInt(integer)) => finite(*integer as f64),
         ("float", Value::Float(float)) => finite(*float),
+        ("float", Value::Decimal(decimal)) => finite(decimal.to_f64()),
         // A number written with a point is the number it is: `5.0` is 5,
         // one number with `5`, so a whole-number field holds it.
-        ("natural" | "integer", Value::Float(float))
-            if float.is_finite() && float.fract() == 0.0 =>
-        {
-            let whole = *float as i128;
-            (whole as f64 == *float)
-                .then(|| as_number(word, &Value::SignedInt(whole)))
-                .flatten()
+        ("natural" | "integer", Value::Float(_) | Value::Decimal(_)) => {
+            let number = value.number()?;
+            match (number.to_u128(), number.to_i128()) {
+                (Some(natural), _) => as_number(word, &Value::UnsignedInt(natural)),
+                (None, Some(integer)) => as_number(word, &Value::SignedInt(integer)),
+                (None, None) => None,
+            }
         }
         _ => None,
     }
@@ -657,6 +726,9 @@ pub struct Claim {
     /// refused, what reads match and what rules compile to stay with
     /// `value`.
     pub(crate) read: Option<Arc<Type>>,
+    /// What it [refers](Self::refers) to, worked out once for it and every
+    /// copy of it.
+    referred: Uncompared<Arc<OnceLock<String>>>,
 }
 
 /// The claim to write for the relation `name` of the type `kind`. A name
@@ -779,6 +851,16 @@ impl Claim {
     /// stored as none, `inferred:` and the reference of the form that
     /// declared it.
     pub fn refers(&self) -> String {
+        self.referred.get_or_init(|| self.reference()).clone()
+    }
+
+    /// This claim called `name`, which says nothing of what it refers to.
+    #[cfg(feature = "repository")]
+    pub(crate) fn called(self, name: String) -> Claim {
+        Claim { name, ..self }
+    }
+
+    fn reference(&self) -> String {
         if !self.concept
             && let Ok(stored) = crate::claimed::StoredClaim::of(self)
         {
@@ -797,12 +879,16 @@ impl Claim {
     /// :the app.todo/title :as text)`, its name with no star, whichever of
     /// its names this is of.
     pub(crate) fn line(&self) -> String {
+        let kind = match self.optional() {
+            true => super::apply("option", vec![self.value.form()]),
+            false => self.value.form(),
+        };
         let items = vec![
             super::keyword(bare(&self.name)),
             super::keyword("the"),
             Syntax::Reference(self.the.clone()),
             super::keyword("as"),
-            self.value.form(),
+            kind,
         ];
         super::apply("concept", items).to_string()
     }
@@ -815,6 +901,17 @@ impl Claim {
     /// Whether `other` has this one's signature: its value's type.
     pub fn same_signature(&self, other: &Claim) -> bool {
         self.value == other.value
+    }
+
+    /// Whether this is `other`, declared again: of the same attribute and type,
+    /// in whatever order the type's cases or members are written.
+    fn is_again(&self, other: &Claim) -> bool {
+        self.the == other.the && (self.same_signature(other) || self.refers() == other.refers())
+    }
+
+    /// The line that takes it back, `(uninstall concept:…)`.
+    pub(crate) fn taking_back(&self) -> String {
+        format!("(uninstall {})", self.refers())
     }
 
     /// The selector its facts are read and written through.
@@ -1264,6 +1361,7 @@ impl Claim {
             form,
             concept: false,
             read: None,
+            referred: Uncompared::default(),
         };
         Ok((claim, name_at))
     }
@@ -1321,6 +1419,16 @@ impl Claim {
         if self.name == name {
             return self.clone();
         }
+        Claim {
+            name: name.to_string(),
+            cardinality,
+            form: self.form_of(name),
+            ..self.clone()
+        }
+    }
+
+    /// Its form with `name` for its name, saying no count.
+    fn form_of(&self, name: &str) -> Syntax {
         let mut form = self.form.clone();
         if let Syntax::Application(_, operand) = &mut form {
             for part in &mut operand.items {
@@ -1333,12 +1441,7 @@ impl Claim {
                 }
             }
         }
-        Claim {
-            name: name.to_string(),
-            cardinality,
-            form,
-            ..self.clone()
-        }
+        form
     }
 
     /// Whether its name ends in `*`: it holds many values a subject.
@@ -1392,7 +1495,46 @@ impl Claim {
             form,
             concept: true,
             read: None,
+            referred: Uncompared::default(),
         }
+    }
+
+    /// This claim in the channel, under `sent`, its name with a `!`: a claim
+    /// of no layer that no concept declared.
+    fn sent_as(&self, sent: &str) -> Option<Claim> {
+        (self.layer.is_none() && !self.concept).then(|| Claim {
+            name: sent.to_string(),
+            layer: Some(crate::primitive::CHANNEL.to_string()),
+            referred: Uncompared::default(),
+            ..self.clone()
+        })
+    }
+
+    /// Whether it is the claim a view brings for its name where no claim
+    /// declares one ([`inferred`](Self::inferred)), as its attribute says.
+    fn brought(&self) -> bool {
+        let own = self.the.strip_prefix(INFERRED);
+        own.and_then(|own| own.strip_prefix('.')) == Some(bare(&self.name))
+    }
+
+    /// Whether it is no claim a view [brought](Self::brought).
+    fn is_written(&self) -> bool {
+        !(self.concept && self.brought())
+    }
+
+    /// The claim a view brings, taken from a database, once for each name a
+    /// use may give the view's relation, and yielding as one a view of the
+    /// document infers does.
+    #[cfg(feature = "repository")]
+    fn taken(&self) -> Vec<Claim> {
+        let last = self.named(bare(&self.name), Cardinality::One);
+        let every = self.named(&format!("{}*", bare(&self.name)), Cardinality::Many);
+        [last, every]
+            .map(|claim| Claim {
+                concept: true,
+                ..claim
+            })
+            .into()
     }
 
     /// This claim, a concept's, with `value` as its value: of the same
@@ -1404,6 +1546,7 @@ impl Claim {
             value,
             form,
             read: None,
+            referred: Uncompared::default(),
             ..self.clone()
         }
     }
@@ -1585,6 +1728,121 @@ pub(crate) fn meets(one: &Type, other: &Type) -> bool {
         ) => key == other_key && meets(value, other_value),
         (Type::Enum(cases), Type::Enum(others)) => cases.iter().any(|case| others.contains(case)),
         (one, other) => one == other,
+    }
+}
+
+/// Whether a value of `one` or of `other`, written out in full, is taken for
+/// one of the other too ([`Type::misfit`]), so that no write of it says which
+/// claim it is of (dialog-db#1187). A record is taken for one of another type
+/// where that type has every member it needs, whatever more it asks for: what
+/// a write leaves out is asked once its claim is known.
+pub(crate) fn overlaps(one: &Type, other: &Type) -> bool {
+    fn taken(one: &Type, other: &Type) -> bool {
+        let needed = |members: &[(String, Field)], alone: Option<&str>| {
+            members
+                .iter()
+                .all(|(name, field)| field.optional || alone == Some(name))
+        };
+        match (one, other) {
+            (Type::Any, _) | (_, Type::Any) => true,
+            (Type::Record(members), Type::Record(others)) => members
+                .iter()
+                .filter(|(_, field)| !field.optional)
+                .all(|(name, field)| {
+                    let beside = others.iter().find(|(other, _)| other == name);
+                    beside.is_some_and(|(_, beside)| taken(&field.kind, &beside.kind))
+                }),
+            // An entry is written as a record of one member is.
+            (Type::Record(members), Type::Keyed { value, .. }) => {
+                members.iter().any(|(name, field)| {
+                    needed(members, Some(name.as_str())) && taken(&field.kind, value)
+                })
+            }
+            (Type::Keyed { key, value }, Type::Record(members)) => {
+                key == "keyword" && members.iter().any(|(_, field)| taken(value, &field.kind))
+            }
+            (Type::Keyed { value, .. }, Type::Keyed { value: beside, .. }) => taken(value, beside),
+            (Type::Word(one), Type::Word(other)) => {
+                // Zero is of every number type.
+                one == other || (number(one) && number(other))
+            }
+            (Type::Enum(cases), Type::Enum(others)) => {
+                cases.iter().any(|case| others.contains(case))
+            }
+            // A keyword is the entity it names.
+            (Type::Keyword | Type::Enum(_), Type::Keyword | Type::Enum(_)) => true,
+            (Type::Keyword | Type::Enum(_), Type::Word(word))
+            | (Type::Word(word), Type::Keyword | Type::Enum(_)) => word == "entity",
+            _ => false,
+        }
+    }
+    taken(one, other) || taken(other, one)
+}
+
+/// The type of a value that is of `one` and of `other`, where the check can say
+/// one; `None` where no value is of both, or nothing says it.
+pub(crate) fn both(one: &Type, other: &Type) -> Option<Type> {
+    match (one, other) {
+        (Type::Any, kind) | (kind, Type::Any) => Some(kind.clone()),
+        (Type::Record(members), Type::Record(others)) => {
+            let mut all: BTreeMap<String, Field> = members.iter().cloned().collect();
+            for (name, beside) in others {
+                let field = match all.get(name) {
+                    Some(field) => Field {
+                        kind: both(&field.kind, &beside.kind)?,
+                        optional: field.optional && beside.optional,
+                    },
+                    None => beside.clone(),
+                };
+                all.insert(name.clone(), field);
+            }
+            Some(Type::Record(all.into_iter().collect()))
+        }
+        (Type::Enum(cases), Type::Enum(others)) => {
+            let cases: Vec<String> = cases
+                .iter()
+                .filter(|case| others.contains(case))
+                .cloned()
+                .collect();
+            (!cases.is_empty()).then_some(Type::Enum(cases))
+        }
+        (listing @ Type::Enum(_), Type::Keyword) | (Type::Keyword, listing @ Type::Enum(_)) => {
+            Some(listing.clone())
+        }
+        (narrow @ (Type::Enum(_) | Type::Keyword), Type::Word(word))
+        | (Type::Word(word), narrow @ (Type::Enum(_) | Type::Keyword)) => {
+            (word == "entity").then(|| narrow.clone())
+        }
+        (Type::Word(word), Type::Word(beside)) if number(word) && number(beside) => {
+            match (number_holds(word, beside), number_holds(beside, word)) {
+                (true, _) => Some(other.clone()),
+                (_, true) => Some(one.clone()),
+                _ => None,
+            }
+        }
+        (one, other) => (one == other).then(|| one.clone()),
+    }
+}
+
+/// `held`, the type a value is read as, with what it has `any` for, itself or a
+/// member, as `asked` types it. The rest stays as it is held: whether that fits
+/// is judged where the value is written, by its name or whole.
+pub(crate) fn asked_of(held: &Type, asked: &Type) -> Type {
+    match (held, asked) {
+        (Type::Any, asked) => asked.clone(),
+        (Type::Record(members), Type::Record(others)) => {
+            let members = members.iter().map(|(name, field)| {
+                let beside = others.iter().find(|(known, _)| known == name);
+                let kind = match beside {
+                    Some((_, beside)) => asked_of(&field.kind, &beside.kind),
+                    None => field.kind.clone(),
+                };
+                let optional = field.optional;
+                (name.clone(), Field { kind, optional })
+            });
+            Type::Record(members.collect())
+        }
+        (held, _) => held.clone(),
     }
 }
 
@@ -1904,16 +2162,29 @@ fn value_mut(claim: &mut Syntax, value: Syntax) {
     relation.terms.clear();
 }
 
+/// Whether `one` and `other` are one type, whatever order their cases and
+/// members are in, at any depth, as the value a claim is stored as says.
+fn alike(one: &Type, other: &Type) -> bool {
+    one == other
+        || matches!(
+            (crate::claimed::data(one), crate::claimed::data(other)),
+            (Ok(one), Ok(other)) if one == other
+        )
+}
+
 /// The relations declared so far: what a short name may refer to.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Relations {
-    claims: BTreeMap<String, Vec<Claim>>,
+    /// Those of a name are shared by the copies of these: a check reads by a
+    /// copy of its own, and there may be as many claims as a branch has
+    /// authors.
+    claims: BTreeMap<String, Arc<Vec<Claim>>>,
     /// The claim each `!` name is shorthand for: of every claim `:x/y`
     /// declared in no layer, the same claim kept in the channel, under
     /// `:x/y!` (R46): `(:x/y! …)` is `(:x/y … :in :channel)`. Derived
     /// from [`claims`](Self::claims) whenever it changes. No
     /// claim or concept is declared under a `!` name itself.
-    channels: BTreeMap<String, Vec<Claim>>,
+    channels: BTreeMap<String, Arc<Vec<Claim>>>,
     /// The relation each fold a premise reads in an aggregator's place is
     /// answered as, by Dialog-DB's domain of the fold
     /// ([`crate::phase::fold`]): the domain and the name folded.
@@ -1952,6 +2223,11 @@ pub struct Relations {
     /// among [`claims`](Self::claims) unless the document claims the name
     /// ([`supply`](Self::supply)).
     supplied: Vec<Claim>,
+    /// The claims a database holds of the relations the document being read
+    /// names in the primitive form, each called by its relation: no name
+    /// means one of them, and only what is kept under the relation asks
+    /// ([`kept_under`](Self::kept_under)).
+    of_relations: Vec<Claim>,
     /// Each name, with no star and no `!`, that the claims held and those
     /// a database gave leave open, with those claims as a document writes
     /// them: no claim is found by it while the document is read.
@@ -1993,8 +2269,10 @@ impl Declared {
     }
 
     /// Whether it changes only the relations the notation makes for the
-    /// folds a document reads, each named by what it folds. No document
-    /// writes one, and another that reads the same fold declares the same.
+    /// folds a document reads, each named by what it folds, so that another
+    /// that reads the same fold declares the same. A document may write a
+    /// rule under such a name: that is more than declaring it, and is told
+    /// by the rule it keeps.
     pub(crate) fn is_generated(&self) -> bool {
         self.claims
             .values()
@@ -2066,58 +2344,160 @@ impl Relations {
         Relations::default()
     }
 
-    /// The claim `claim` would take the place of were it declared: one
-    /// of its name and value naming another attribute, or the claim of a
-    /// concept a definition of which a read can be of as well as of `claim`
-    /// ([`meets`]), whatever attribute `claim` names
-    /// ([`crate::Error::Supplants`]): the definition was not checked against
-    /// `claim`, and a read of the value would fit both. A claim of another
-    /// value is kept beside it. Declaring a claim as it was declared before
-    /// replaces no other, whatever documents read apart from its own claimed
-    /// the name for ([`admit`](Self::admit)).
-    pub(crate) fn supplanted(&self, claim: &Claim) -> Option<&Claim> {
-        (claim.names().iter()).find_map(|claim| self.supplanted_of_name(claim))
+    /// The claim of a concept that `claim` would take the place of were it
+    /// declared, whatever attribute `claim` names: one a definition of which a
+    /// read can be of as well as of `claim` ([`meets`]), or that holds a value
+    /// `claim` does ([`overlaps`]). The definition was not checked against
+    /// `claim`, and a use of the value would fit both. Of several, the same
+    /// whichever was told first.
+    fn supplanted(&self, claim: &Claim) -> Option<&Claim> {
+        let of = claim.names();
+        let held = of
+            .iter()
+            .filter_map(|claim| self.claims.get(&claim.name))
+            .flat_map(|claims| claims.iter())
+            .filter(|known| known.concept);
+        let again = held.clone().any(|known| known.the == claim.the);
+        held.filter(|known| {
+            let fits = |value: &Type| meets(value, &claim.value) || overlaps(value, &claim.value);
+            let concept = (known.name.clone(), known.the.clone());
+            if claim.concept {
+                return !again;
+            }
+            match self.defined.get(&concept) {
+                Some(held) => held.iter().any(|held| fits(&held.value)),
+                None => fits(&known.value),
+            }
+        })
+        .min_by_key(|known| known.form.to_string())
     }
 
-    /// [`supplanted`](Self::supplanted), of the claims of `claim`'s own name.
-    fn supplanted_of_name(&self, claim: &Claim) -> Option<&Claim> {
-        let claims = self.claims.get(&claim.name)?;
-        let same = |known: &Claim| match (known.concept, claim.concept) {
-            (false, _) => known.same_signature(claim),
-            (true, concept) => concept,
+    /// The claims `claim` cannot be declared beside: those of its name, held
+    /// here or among `beside`, that hold a value it does ([`overlaps`]), of
+    /// another attribute or of the same one under another type. A claim
+    /// declared again as it was before is beside each held here already,
+    /// whatever documents read apart from its own claimed the name for
+    /// ([`admit`](Self::admit)). What a concept infers for itself is held
+    /// against the claims of other attributes alone: one of its own attribute
+    /// is the claim it stands on.
+    fn overlapped<'a>(
+        &'a self,
+        claim: &Claim,
+        beside: &'a [Claim],
+    ) -> (Vec<&'a Claim>, Vec<&'a Claim>) {
+        let of = claim.names();
+        let held: Vec<&Claim> = of
+            .iter()
+            .filter_map(|claim| self.claims.get(&claim.name))
+            .flat_map(|claims| claims.iter())
+            .filter(|known| !known.concept)
+            .collect();
+        let overlapping = |known: &&Claim| {
+            !known.is_again(claim)
+                && !(claim.concept && known.the == claim.the)
+                && overlaps(&known.value, &claim.value)
         };
-        let again = claims
-            .iter()
-            .any(|known| same(known) && known.the == claim.the);
-        claims
-            .iter()
-            .filter(|known| match (known.concept, claim.concept) {
-                (true, false) => {
-                    let concept = (known.name.clone(), known.the.clone());
-                    match self.defined.get(&concept) {
-                        Some(held) => held.iter().any(|held| meets(&held.value, &claim.value)),
-                        None => meets(&known.value, &claim.value),
-                    }
-                }
-                _ => !again && same(known),
-            })
-            // Of several, the same whichever was told first.
-            .min_by_key(|known| known.form.to_string())
+        let held = match held.iter().any(|known| known.is_again(claim)) {
+            true => Vec::new(),
+            false => held.into_iter().filter(overlapping).collect(),
+        };
+        (held, beside.iter().filter(overlapping).collect())
     }
 
-    /// The refusal of `claim`, written as `form`, where it would take the
-    /// place of a claim ([`Self::supplanted`]).
-    pub(crate) fn supplants(&self, claim: &Claim) -> Option<crate::Error> {
-        let known = self.supplanted(claim)?;
-        let earlier = match known.concept {
-            true => format!(":{}", known.name),
-            false => known.spelled().to_string(),
+    /// The refusal of `claim` where it would take the place of a concept's
+    /// claim ([`crate::Error::Supplants`]), or where nothing would tell it
+    /// from another of its name ([`crate::Error::Overlapping`]), one held here
+    /// or one of `beside`, those its document declares of the name. The claims
+    /// are named sorted, so the refusal is the same whichever of them came
+    /// first.
+    ///
+    /// Of those that stand, a claim made before the document is taken back by a
+    /// line anywhere in it. One the document makes again stands after such a line
+    /// unless the line is below it, which is said of it apart; so is a claim that
+    /// one of `retracted`, the entities the document retracts, takes back above
+    /// where it is made.
+    pub(crate) fn conflicting(
+        &self,
+        claim: &Claim,
+        beside: &[Claim],
+        retracted: &BTreeSet<String>,
+    ) -> Option<crate::Error> {
+        if let Some(known) = self.supplanted(claim) {
+            return Some(crate::Error::Supplants(
+                claim.spelled().to_string(),
+                format!(":{}", known.name),
+            ));
+        }
+        let (held, beside) = self.overlapped(claim, beside);
+        if held.is_empty() && beside.is_empty() {
+            return None;
+        }
+        let stands = |claim: &Claim| {
+            let mut known = (self.claims.get(&claim.name).into_iter()).flat_map(|held| held.iter());
+            retracted.contains(&claim.refers()) || known.any(|known| known.is_again(claim))
         };
-        Some(crate::Error::Supplants(
-            claim.spelled().to_string(),
-            earlier,
-            known.concept,
+        let written: Vec<&Claim> = beside.iter().copied().chain([claim]).collect();
+        let again: BTreeSet<String> = written
+            .iter()
+            .filter(|claim| stands(claim))
+            .map(|claim| claim.taking_back())
+            .collect();
+        let before: BTreeSet<String> = held
+            .iter()
+            .filter(|held| !written.iter().any(|claim| held.is_again(claim)))
+            .map(|held| held.taking_back())
+            .collect();
+        let lines: BTreeSet<String> = held
+            .into_iter()
+            .chain(beside)
+            .chain([claim])
+            .map(Claim::line)
+            .collect();
+        Some(crate::Error::Overlapping(
+            format!(":{}", bare(&claim.name)),
+            lines.into_iter().collect(),
+            Box::new(crate::TakingBack {
+                before: before.into_iter().collect(),
+                again: again.into_iter().collect(),
+            }),
         ))
+    }
+
+    /// Let go of each claim among `retracted`, entities the document being read
+    /// retracts, that `claim`, which it declares, could not stand beside: the
+    /// document says the name means `claim` now, wherever in it the two lines
+    /// stand. The others are let go once it is applied
+    /// ([`unclaim`](Self::unclaim)).
+    pub(crate) fn succeed(&mut self, claim: &Claim, retracted: &BTreeSet<String>) {
+        if retracted.is_empty() {
+            return;
+        }
+        let of = claim.names();
+        let gone: Vec<Claim> = of
+            .iter()
+            .filter_map(|claim| self.claims.get(&claim.name))
+            .flat_map(|claims| claims.iter())
+            .filter(|known| !known.concept && overlaps(&known.value, &claim.value))
+            .filter(|known| retracted.contains(&known.refers()))
+            .cloned()
+            .collect();
+        gone.iter().for_each(|claim| self.leave(claim));
+    }
+
+    /// Leave the name of `claims`, those one document declares of it, open
+    /// where two of them overlap: a use of it there is refused naming them, and
+    /// is not read as of either.
+    pub(crate) fn leave_open(&mut self, claims: &[Claim]) {
+        let open = claims.iter().enumerate().any(|(at, one)| {
+            claims[at + 1..]
+                .iter()
+                .any(|other| !one.is_again(other) && overlaps(&one.value, &other.value))
+        });
+        if let (true, Some(claim)) = (open, claims.first()) {
+            let lines: BTreeSet<String> = claims.iter().map(Claim::line).collect();
+            self.contested
+                .insert(bare(&claim.name).to_string(), lines.into_iter().collect());
+        }
     }
 
     /// Declare `claim`: kept beside the claims of its name with another
@@ -2138,7 +2518,7 @@ impl Relations {
     /// Declare `claim` for the name it has, and no other.
     fn declare_name(&mut self, claim: Claim) {
         let name = claim.name.clone();
-        let claims = self.claims.entry(name.clone()).or_default();
+        let claims = Arc::make_mut(self.claims.entry(name.clone()).or_default());
         // Several of one signature stand where documents read apart each
         // claimed the name ([`admit`](Self::admit)): of those, its own.
         let replaced =
@@ -2154,15 +2534,6 @@ impl Relations {
         self.rechannel_name(&name);
     }
 
-    /// Derive [`channels`](Self::channels) from the claims declared.
-    fn rechannel(&mut self) {
-        let names: Vec<String> = self.claims.keys().cloned().collect();
-        self.channels.clear();
-        for name in names {
-            self.rechannel_name(&name);
-        }
-    }
-
     /// Derive the `!` entry of the claims of `name`, or of the claim it
     /// is the `!` name of: one claim's declaration changes no other.
     fn rechannel_name(&mut self, name: &str) {
@@ -2176,16 +2547,11 @@ impl Relations {
             .claims
             .get(bare)
             .into_iter()
-            .flatten()
-            .filter(|claim| claim.layer.is_none() && !claim.concept)
-            .map(|claim| Claim {
-                name: sent.clone(),
-                layer: Some(crate::primitive::CHANNEL.to_string()),
-                ..claim.clone()
-            })
+            .flat_map(|claims| claims.iter())
+            .filter_map(|claim| claim.sent_as(&sent))
             .collect();
         if !derived.is_empty() {
-            self.channels.insert(sent, derived);
+            self.channels.insert(sent, Arc::new(derived));
         }
     }
 
@@ -2198,7 +2564,10 @@ impl Relations {
         if self.open(name) {
             return &[];
         }
-        self.claims.get(name).map(Vec::as_slice).unwrap_or_default()
+        self.claims
+            .get(name)
+            .map(|claims| claims.as_slice())
+            .unwrap_or_default()
     }
 
     /// Whether `name` is a `!` name read as the shorthand of a claim kept
@@ -2218,9 +2587,11 @@ impl Relations {
     /// member typed where the other's is `any`, is declared alone; two
     /// that differ otherwise are both kept, as two claims of one name.
     pub(crate) fn infer(&mut self, inferred: Vec<Claim>) {
+        let mut changed = BTreeSet::new();
         for claim in &inferred {
+            changed.insert(claim.name.clone());
             if let Some(claims) = self.claims.get_mut(&claim.name) {
-                claims.retain(|known| !known.concept);
+                Arc::make_mut(claims).retain(|known| !known.concept);
             }
         }
         for mut claim in inferred {
@@ -2228,14 +2599,22 @@ impl Relations {
             for held in self.defined.get(&concept).into_iter().flatten() {
                 claim = claim.shaped(shape(&claim.value, &held.value));
             }
-            let claims = self.claims.entry(claim.name.clone()).or_default();
+            let claims = Arc::make_mut(self.claims.entry(claim.name.clone()).or_default());
             match claims.iter_mut().find(|known| known.concept) {
                 Some(known) => *known = known.shaped(shape(&known.value, &claim.value)),
                 None => claims.push(claim),
             }
         }
-        self.claims.retain(|_, claims| !claims.is_empty());
-        self.rechannel();
+        for name in changed {
+            if self
+                .claims
+                .get(&name)
+                .is_some_and(|claims| claims.is_empty())
+            {
+                self.claims.remove(&name);
+            }
+            self.rechannel_name(&name);
+        }
     }
 
     /// What these relations declare that `before` did not, and what of
@@ -2311,7 +2690,7 @@ impl Relations {
     pub(crate) fn admit(&mut self, declared: &Declared) {
         self.forget_transient();
         for (name, (dropped, given)) in &declared.claims {
-            let claims = self.claims.entry(name.clone()).or_default();
+            let claims = Arc::make_mut(self.claims.entry(name.clone()).or_default());
             claims.retain(|known| !dropped.iter().any(|claim| claim.alike(known)));
             for claim in given {
                 if claims.iter().any(|known| known.alike(claim)) {
@@ -2386,6 +2765,7 @@ impl Relations {
         let Some(claims) = self.claims.get_mut(name) else {
             return;
         };
+        let claims = Arc::make_mut(claims);
         match shape {
             Some(shape) => {
                 for claim in claims
@@ -2431,31 +2811,52 @@ impl Relations {
     }
 
     /// Have what a read of `concept` binds be `read`.
-    pub(crate) fn read_as_found(&mut self, concept: &Concept, read: &Arc<Type>) {
+    pub(crate) fn read_as_found(&mut self, concept: &Concept, read: &Arc<Type>) -> bool {
         let (name, the) = concept;
-        for claim in self.claims.get_mut(name).into_iter().flatten() {
+        let mut otherwise = false;
+        for claim in self
+            .claims
+            .get_mut(name)
+            .into_iter()
+            .flat_map(Arc::make_mut)
+        {
             if claim.concept && claim.the == *the {
-                claim.read = (**read != claim.value).then(|| read.clone());
+                let read = (**read != claim.value).then(|| read.clone());
+                otherwise |= claim.read != read;
+                claim.read = read;
             }
         }
+        otherwise
     }
 
     /// Have every concept read as its claim says, before what its
     /// definitions bind is found: one none is held of stays so.
     pub(crate) fn forget_reads(&mut self) {
-        for claim in self.claims.values_mut().flatten() {
-            claim.read = None;
+        for claims in self.claims.values_mut() {
+            if claims.iter().any(|claim| claim.read.is_some()) {
+                let claims = Arc::make_mut(claims);
+                claims.iter_mut().for_each(|claim| claim.read = None);
+            }
         }
     }
 
     /// The claims that keep their facts under `attribute`, every short
     /// name's.
     pub(crate) fn kept_under(&self, attribute: &str) -> Vec<&Claim> {
-        self.claims
+        let mut found: Vec<&Claim> = self
+            .claims
             .values()
-            .flatten()
+            .flat_map(|claims| claims.iter())
             .filter(|claim| claim.the == attribute)
-            .collect()
+            .collect();
+        // One that has a name here is found by it.
+        for claim in &self.of_relations {
+            if claim.the == attribute && !found.iter().any(|held| alike(&held.value, &claim.value))
+            {
+                found.push(claim);
+            }
+        }
+        found
     }
 
     /// Keep that a definition derives as `derivation` says, beside what
@@ -2510,7 +2911,16 @@ impl Relations {
     /// view derives into it ([`derive`](Self::derive)): what it names to
     /// write instead leaves out a relation that is itself derived.
     pub(crate) fn derived_write(&self, attribute: &str, write: &Syntax) -> Option<crate::Error> {
-        let Derived { name, reads, .. } = self.derived.get(attribute)?;
+        // A view the program knows by the claim it brought alone, stored by
+        // another, is no more written than one of its own.
+        let brought = || {
+            let mut claims = self.kept_under(attribute).into_iter();
+            let claim = claims.find(|claim| claim.concept && claim.brought())?;
+            Some((bare(&claim.name).to_string(), Vec::new()))
+        };
+        let derived = self.derived.get(attribute);
+        let derived = derived.map(|derived| (derived.name.clone(), derived.reads.clone()));
+        let (name, reads) = derived.or_else(brought)?;
         let derived = |read: &str| {
             let short = read.trim_start_matches(':');
             self.claims(short)
@@ -2617,10 +3027,12 @@ impl Relations {
     /// is of both its names, `:todo/tag` and `:todo/tag*` ([`Claim::names`]).
     #[cfg(feature = "repository")]
     pub(crate) fn supply(&mut self, name: &str, claims: Vec<Claim>) -> Vec<Claim> {
+        let (brought, claims): (Vec<Claim>, Vec<Claim>) =
+            claims.into_iter().partition(Claim::brought);
         let keys = [name.to_string(), format!("{name}*")];
         let held = keys.iter().filter_map(|key| self.claims.get(key));
         let mut all: BTreeMap<String, Claim> = held
-            .flatten()
+            .flat_map(|claims| claims.iter())
             .filter(|claim| !claim.concept)
             .map(|claim| (claim.refers(), claim.clone()))
             .collect();
@@ -2632,15 +3044,6 @@ impl Relations {
                 fresh.push(claim);
             }
         }
-        // One type is one whatever order its cases and members are in, at
-        // any depth, as the value it is stored as says.
-        let alike = |one: &Type, other: &Type| {
-            one == other
-                || matches!(
-                    (crate::claimed::data(one), crate::claimed::data(other)),
-                    (Ok(one), Ok(other)) if one == other
-                )
-        };
         let open = all.values().enumerate().any(|(at, one)| {
             all.values()
                 .skip(at + 1)
@@ -2651,13 +3054,73 @@ impl Relations {
                 .insert(name.to_string(), all.values().map(Claim::line).collect());
             return Vec::new();
         }
+        // What a view brings for a name nobody claimed yields to a claim of
+        // its type: the author has claimed the name since.
+        // One this session's own view brought yields as one stored does.
+        let claimed = |claim: &Claim| all.values().any(|of| alike(&claim.value, &of.value));
+        let brought: Vec<Claim> = brought.into_iter().filter(|of| !claimed(of)).collect();
+        for key in &keys {
+            if let Some(held) = self.claims.get_mut(key) {
+                Arc::make_mut(held)
+                    .retain(|claim| !(claim.concept && claim.brought() && claimed(claim)));
+            }
+        }
         for claim in fresh.iter().flat_map(Claim::names) {
-            let claims = self.claims.entry(claim.name.clone()).or_default();
+            let claims = Arc::make_mut(self.claims.entry(claim.name.clone()).or_default());
             claims.push(claim.clone());
             self.rechannel_name(&claim.name);
             self.supplied.push(claim);
         }
+        for claim in brought.iter().flat_map(Claim::taken) {
+            let claims = Arc::make_mut(self.claims.entry(claim.name.clone()).or_default());
+            // Of several views of one name each said what it holds.
+            match claims.iter_mut().find(|known| known.concept) {
+                Some(known) => *known = known.shaped(shape(&known.value, &claim.value)),
+                None => claims.push(claim.clone()),
+            }
+            self.rechannel_name(&claim.name);
+            self.supplied.push(claim);
+        }
+        fresh.extend(brought);
         fresh
+    }
+
+    /// Hold the document being read to `claims`, which a database holds of
+    /// relations it names in the primitive form, whatever they are called.
+    ///
+    /// One a view brought ([`Claim::brought`]) is that view's here too, by the
+    /// name its relation says, so that its relation is no more written in the
+    /// primitive form than by its name.
+    #[cfg(feature = "repository")]
+    pub(crate) fn supply_of_relations(&mut self, claims: Vec<Claim>) {
+        self.of_relations.extend(claims.into_iter().map(|claim| {
+            let own = claim.the.strip_prefix(INFERRED);
+            let own = own.and_then(|own| own.strip_prefix('.'));
+            match own.filter(|own| own.contains('/')).map(str::to_string) {
+                Some(name) => Claim {
+                    name,
+                    concept: true,
+                    ..claim
+                },
+                None => claim,
+            }
+        }));
+    }
+
+    /// The claim each view of the document last read brings for a name no
+    /// claim declares ([`Claim::inferred`]), with the tree that is the view.
+    pub(crate) fn brought(&self) -> Vec<(usize, Claim)> {
+        let views = self
+            .fresh_derived
+            .iter()
+            .filter(|(_, derived)| derived.view);
+        views
+            .filter_map(|(at, derived)| {
+                let mut claims = self.claims.get(&derived.name)?.iter();
+                let claim = claims.find(|claim| claim.concept && claim.the == derived.attribute)?;
+                claim.brought().then(|| (*at, claim.clone()))
+            })
+            .collect()
     }
 
     /// Have `name` mean what the document being read claims it to: what a
@@ -2677,7 +3140,7 @@ impl Relations {
         let of: Vec<Claim> = self
             .claims
             .values()
-            .flatten()
+            .flat_map(|claims| claims.iter())
             .filter(|claim| claim.refers() == entity)
             .cloned()
             .collect();
@@ -2695,7 +3158,7 @@ impl Relations {
             .filter(|tree| tree.applies() == Some("concept"))
             .filter_map(|tree| Some(Claim::marked(tree).ok()?.0))
             .collect();
-        let of: Vec<Claim> = (self.claims.values().flatten())
+        let of: Vec<Claim> = (self.claims.values().flat_map(|claims| claims.iter()))
             .filter(|held| held.refers() == entity)
             .filter(|held| {
                 claimed
@@ -2709,7 +3172,7 @@ impl Relations {
 
     fn leave(&mut self, supplied: &Claim) {
         if let Some(claims) = self.claims.get_mut(&supplied.name) {
-            claims.retain(|claim| claim != supplied);
+            Arc::make_mut(claims).retain(|claim| claim != supplied);
             if claims.is_empty() {
                 self.claims.remove(&supplied.name);
             }
@@ -2737,8 +3200,31 @@ impl Relations {
         self.claims
             .get(name)
             .or_else(|| self.channels.get(name))
-            .map(Vec::as_slice)
+            .map(|claims| claims.as_slice())
             .unwrap_or_else(|| approval(name))
+    }
+
+    /// The [claims](Self::claims) of `name`, but for each that says a subject
+    /// always has a value where another of the same relation and type says that
+    /// it may have none. The two are one concept, and a read by the first would
+    /// leave out who has none and not say so.
+    ///
+    /// Each stays among those held, since either may be taken back, and a
+    /// document already on the branch may have been read by the first alone
+    /// ([`hide`](Self::hide)).
+    pub(crate) fn settled(&self, name: &str) -> Vec<&Claim> {
+        let claims = self.claims(name);
+        let optional: Vec<&Claim> = match claims.len() {
+            0 | 1 => Vec::new(),
+            _ => claims.iter().filter(|claim| claim.optional()).collect(),
+        };
+        let yields = |claim: &Claim| {
+            let mut optional = optional.iter();
+            !claim.concept
+                && !claim.optional()
+                && optional.any(|of| of.the == claim.the && alike(&of.value, &claim.value))
+        };
+        claims.iter().filter(|claim| !yields(claim)).collect()
     }
 
     /// The refusal of a use of `name`, which no claim declares: one
@@ -2787,6 +3273,36 @@ impl Relations {
         }
     }
 
+    /// The claim of `name` that a use of `value` fits, as
+    /// [`fitting`](Self::fitting) finds it, where one does. It says nothing
+    /// of why none does, which names every claim of `name`: many documents
+    /// may each claim one.
+    pub(crate) fn fits(&self, name: &str, value: &Syntax) -> Option<&Claim> {
+        let claims = self.claims(name).iter();
+        let mut fits: Vec<&Claim> = claims
+            .filter(|claim| claim.value.misfit(value).is_none())
+            .collect();
+        // What a view brings is what the name means where no claim that is
+        // written holds the value.
+        if fits.iter().any(|claim| claim.is_written()) {
+            fits.retain(|claim| claim.is_written());
+        }
+        if let [one] = fits.as_slice() {
+            return Some(one);
+        }
+        // Between claims of which a database gave one, a type chooses none
+        // ([`Error::Contested`]).
+        if fits.iter().any(|claim| self.supplied.contains(claim)) {
+            return None;
+        }
+        // A type written is the claim's of exactly that type: `(text ?x)`
+        // is held by a claim of `any` too.
+        let mut named = fits
+            .into_iter()
+            .filter(|claim| claim.value.named(value) == Some(true));
+        named.next().filter(|_| named.next().is_none())
+    }
+
     /// The claim of `name` a use `(subject :name value)` fits, by
     /// `value`.
     ///
@@ -2820,10 +3336,29 @@ impl Relations {
         value: &Syntax,
         retracts: bool,
     ) -> Result<&Claim, (Option<usize>, Error)> {
-        let claims: Vec<&Claim> = self.claims(name).iter().collect();
+        let several = self.claims(name).len() > 1;
+        // What is retracted is a written claim's before a view's, whichever holds
+        // the value, which `fits` does not tell.
+        if !(retracts && several)
+            && let Some(claim) = self.fits(name, value)
+        {
+            return Ok(claim);
+        }
+        let claims = self.settled(name);
         if claims.is_empty() {
             return Err((None, self.undeclared(name)));
         }
+        // As [`fits`](Self::fits) has it of what a view brings.
+        let claims = match claims
+            .iter()
+            .filter(|claim| claim.is_written())
+            .any(|claim| retracts || claim.value.misfit(value).is_none())
+        {
+            true => (claims.into_iter())
+                .filter(|claim| claim.is_written())
+                .collect(),
+            false => claims,
+        };
         let written = format!("({subject} :{name} {value})");
         let misfit = |claim: &Claim| claim.value.misfit(value);
         // Claims are held in the order they were told, which is no part of
@@ -2846,8 +3381,8 @@ impl Relations {
             .filter(|claim| misfit(claim).is_none())
             .collect();
         match (fits.as_slice(), claims.as_slice()) {
-            ([one], _) => Ok(one),
             ([], [only]) if retracts => Ok(only),
+            ([only], _) => Ok(only),
             ([], [only]) => {
                 let why = misfit(only).unwrap_or_default();
                 Err((Some(2), Error::Refused(format!("{written} {why}"))))
@@ -2866,15 +3401,12 @@ impl Relations {
                 ))
             }
             (several, _) => {
-                // A type written is the claim's of exactly that type:
-                // `(text ?x)` is held by a claim of `any` too.
                 let named: Vec<&Claim> = several
                     .iter()
                     .copied()
                     .filter(|claim| claim.value.named(value) == Some(true))
                     .collect();
                 let meant = match named.as_slice() {
-                    [one] => return Ok(one),
                     [] => several,
                     named => named,
                 };
@@ -2962,8 +3494,8 @@ impl Relations {
     /// whatever that is: a count a fold binds, `natural`, where no other
     /// premise binds its subject, as much as the value a group's fold
     /// gives, typed `any`.
-    pub fn has_concept(&self, name: &str, value: &Type) -> bool {
-        self.concept_claim(name, value).is_some()
+    pub fn has_concept(&self, name: &str, value: &Type, concluded: &Syntax) -> bool {
+        self.concept_claim(name, value, concluded).is_some()
     }
 
     /// The claim of `name` a concept whose record is `value` derives into,
@@ -2971,9 +3503,16 @@ impl Relations {
     /// claim whose value fits, or else the only one that does with a value
     /// the body leaves generic taken as the claim's, as a `deduce` takes it,
     /// a member that is always there one that may be missing, a listing one
-    /// of more cases, and any other type one that holds every value of it, as
-    /// `integer` holds a natural.
-    pub(crate) fn concept_claim(&self, name: &str, value: &Type) -> Option<&Claim> {
+    /// of more cases, any other type one that holds every value of it, as
+    /// `integer` holds a natural, and a number written out in `concluded`, the
+    /// value of the concept's head, of whichever number type of the claim
+    /// holds it.
+    pub(crate) fn concept_claim(
+        &self,
+        name: &str,
+        value: &Type,
+        concluded: &Syntax,
+    ) -> Option<&Claim> {
         fn fits(declared: &Type, typed: &Type, loose: bool) -> bool {
             match (declared, typed) {
                 (Type::Any, _) => true,
@@ -3009,10 +3548,45 @@ impl Relations {
         {
             return Some(claim);
         }
-        let mut fitting = declared
-            .iter()
-            .filter(|claim| fits(&claim.value, value, true));
+        let mut fitting = declared.iter().filter(|claim| {
+            fits(
+                &claim.value,
+                &numbered(&claim.value, value, concluded),
+                true,
+            )
+        });
         fitting.next().filter(|_| fitting.next().is_none())
+    }
+}
+
+/// `typed`, the type of what a concept concludes, `concluded`, with each
+/// number written out in it of the type `declared` says where that holds it:
+/// how a number is spelled types nothing, so `1` and `1.0` are each an
+/// `integer` and a `float`.
+fn numbered(declared: &Type, typed: &Type, concluded: &Syntax) -> Type {
+    match (declared, typed, concluded) {
+        (Type::Word(word), _, Syntax::Constant(constant))
+            if as_number(word, constant).is_some() =>
+        {
+            declared.clone()
+        }
+        (Type::Record(declared), Type::Record(typed), Syntax::Map(entries)) => {
+            let told = |name: &str| {
+                let (_, field) = declared.iter().find(|(known, _)| known == name)?;
+                let (_, value) = entries.iter().find(|(key, _)| member(key) == Some(name))?;
+                Some((&field.kind, value))
+            };
+            let members = typed.iter().map(|(name, field)| {
+                let kind = match told(name) {
+                    Some((declared, value)) => numbered(declared, &field.kind, value),
+                    None => field.kind.clone(),
+                };
+                let optional = field.optional;
+                (name.clone(), Field { kind, optional })
+            });
+            Type::Record(members.collect())
+        }
+        _ => typed.clone(),
     }
 }
 
@@ -3085,5 +3659,66 @@ impl<T> std::ops::Deref for Uncompared<T> {
 impl<T> std::ops::DerefMut for Uncompared<T> {
     fn deref_mut(&mut self) -> &mut T {
         &mut self.0
+    }
+}
+
+/// Whether an entry of a record is `... _`, which lets the others be.
+pub(crate) fn is_open(key: &Syntax, value: &Syntax) -> bool {
+    matches!((key, value), (Syntax::Reference(key), Syntax::Blank) if key == crate::pattern::REST)
+}
+
+/// Whether a claim of the type `kind` says what the type word `word` says.
+pub(crate) fn says(kind: &Type, word: &str) -> bool {
+    kind.word() == Some(word)
+        || match kind {
+            Type::Any => word == "any",
+            Type::Keyword | Type::Enum(_) => word == "keyword",
+            _ => false,
+        }
+}
+
+/// `is` with each type its claim, of the type `kind`, says already left out:
+/// `(text ?n)` of a `text` is `?n`.
+pub(crate) fn untyped(is: &Syntax, kind: &Type) -> Syntax {
+    if let Some(inner) = option(is) {
+        return apply("option", vec![untyped(inner, kind)]);
+    }
+    if let Some((cases, inner)) = listing(is) {
+        let claimed = |case: &&str| matches!(kind, Type::Enum(known) if known.iter().any(|known| known == case));
+        return match kind {
+            Type::Enum(known) if known.len() == cases.len() && cases.iter().all(claimed) => {
+                inner.clone()
+            }
+            _ => is.clone(),
+        };
+    }
+    if let Some((word, inner)) = written_type(is).or_else(|| typed_number(is))
+        && says(kind, word)
+    {
+        return inner.clone();
+    }
+    match (is, kind) {
+        (Syntax::Map(entries), Type::Keyed { value: kind, .. }) => Syntax::Map(
+            (entries.iter())
+                .map(|(key, value)| (key.clone(), untyped(value, kind)))
+                .collect(),
+        ),
+        (Syntax::Map(entries), Type::Record(fields)) if !crate::select::is_set(is) => Syntax::Map(
+            entries
+                .iter()
+                // A record in a fact is open, said or not.
+                .filter(|(key, value)| !is_open(key, value))
+                .map(|(key, value)| {
+                    let field =
+                        member(key).and_then(|name| fields.iter().find(|(field, _)| field == name));
+                    let value = match field {
+                        Some((_, Field { kind, .. })) => untyped(value, kind),
+                        None => value.clone(),
+                    };
+                    (key.clone(), value)
+                })
+                .collect(),
+        ),
+        _ => is.clone(),
     }
 }

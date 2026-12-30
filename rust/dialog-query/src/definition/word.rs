@@ -14,6 +14,8 @@ pub(super) const QUASIQUOTE: &str = "quasiquote";
 pub(super) const REST: &str = "...";
 /// Stands where nothing is said.
 pub(super) const BLANK: &str = "_";
+/// The type of every value, as a member of a record's type.
+pub(super) const ANY: &str = "any";
 /// Opens a value that may be absent.
 pub(super) const OPTION: &str = "option";
 /// Opens a premise that must not hold.
@@ -31,6 +33,9 @@ pub(super) const MIN: &str = "min";
 /// Stands before the position of a `list` fold, and before what a `max` or
 /// a `min` ranks by.
 pub(super) const BY: &str = "by";
+
+/// Stands before what the value a `max` or a `min` picks has to be.
+pub(super) const AS: &str = "as";
 
 /// The symbol a word of no domain is. `None` where it is too long for one, or
 /// holds a zero byte.

@@ -40,10 +40,12 @@ use crate::helpers::filesystem_session_with_peer;
 use crate::helpers::{arrive, test_repo};
 use crate::{Branch, CommitError, Download, Entry, RuleError};
 
+mod asks;
 mod caused;
 mod deepens;
 mod effects;
 mod graph;
+mod heads;
 mod installs;
 mod itself;
 mod left_out;

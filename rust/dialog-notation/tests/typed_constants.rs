@@ -16,7 +16,7 @@ use session::Notebook;
 
 const CLAIMS: &str = "(concept :c/one :the xyz.c/one :as any)
     (concept :c/any :the xyz.c/any :as any)
-    (concept :c/two :the xyz.c/two :as any)
+    (concept :c/two :the xyz.c/two :as keyword)
     (concept :c/two :the xyz.c/words :as text)
     (concept :c/r :the xyz.c/r :as {:m any})
     (concept :out/v :the xyz.out/v :as any)
@@ -71,7 +71,9 @@ async fn it_answers_the_value_equal_to_the_constant() -> Result<()> {
                     format!("(rule (deduce (?t :out/v* ?v)) {})", pair(&read)),
                     format!("(rule (deduce (?t :out/v* ?v)) {})", pair(&member)),
                     format!("(rule (deduce (?t :k/v {{:v ?v}})) {})", pair(&read)),
-                    format!("(rule {read} @name :app/e {tie} (assert (?t :c/one ?v)))"),
+                    format!(
+                        "(rule {read} @name :app/e {tie} (unless (?t :c/one ?v)) (assert (?t :c/one ?v)))"
+                    ),
                     format!("(assert (t:1 :c/any {constant}))"),
                     format!("(assert (t:2 :c/any {other}))"),
                     format!("(assert (t:3 :c/r {{:m {constant}}}))"),
@@ -165,7 +167,7 @@ async fn it_chooses_by_the_type_and_then_compares() -> Result<()> {
 #[dialog_common::test]
 fn it_keeps_what_the_type_says_of_the_read() -> Result<()> {
     for body in [
-        "(?t :c/two (any ?v)) (?v = :done)",
+        "(?t :c/two (keyword ?v)) (?v = :done)",
         "(?t :c/two (text ?v)) (?v = \"t\")",
         "(?t :c/any (text ?v)) (?v = ?w) (?w = \"t\")",
         "(?t :c/any (text ?v)) (?t :c/one ?v) (?v = \"t\")",

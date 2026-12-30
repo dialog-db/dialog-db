@@ -464,7 +464,21 @@ mod tests {
                         "revision": { "?": { "name": "revision" } }
                     }
                 }
-            ]
+            ],
+            "unless": [{
+                "assert": {
+                    "with": {
+                        "revision": {
+                            "the": "seen/branch-revision", "as": "Entity",
+                            "in": "session:state"
+                        }
+                    }
+                },
+                "where": {
+                    "this": { "?": { "name": "this" } },
+                    "revision": { "?": { "name": "revision" } }
+                }
+            }]
         }))?)
     }
 

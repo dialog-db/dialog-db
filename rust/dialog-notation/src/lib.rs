@@ -74,6 +74,9 @@
 //!
 //! What applying promises, whichever layer an embedder calls:
 //!
+//! - A definition the branch stores already is not written again, and is
+//!   reported as [`Did::Stored`]: whether it is in force is another question,
+//!   [`not_in_force`]. Ask it wherever an author is shown what a document did.
 //! - [`stage`](stage()) stages a document into a transaction the caller
 //!   holds, on a branch or through a stack, and never commits. Its forms
 //!   are a sequence for what they read as for what they write: a write's
@@ -207,6 +210,7 @@
 //! to keep a variable that tells rows apart. `(collect ?x)`, the word
 //! before `distinct`, is refused saying so.
 
+mod adding;
 mod analyze;
 #[cfg(feature = "repository")]
 pub mod apply;
@@ -214,6 +218,7 @@ pub mod apply;
 #[cfg_attr(not(feature = "repository"), allow(dead_code))]
 mod check;
 mod claimed;
+mod competing;
 mod compile;
 mod data;
 mod declare;
@@ -247,7 +252,7 @@ pub use analyze::{Analysis, Analyzer};
 #[cfg(feature = "repository")]
 pub use apply::{
     Answers, Applied, ApplyError, Did, DocumentReport, FormAnswer, FormReport, Stage, answer,
-    apply, stage,
+    apply, not_in_force, stage,
 };
 pub use check::Checked;
 pub use claimed::{Aside, SetAside, StoredClaim, Taken};
@@ -373,15 +378,20 @@ impl Error {
             Error::MisplacedSaid(key) => Error::MisplacedSaid(key),
             Error::NameWithin(name) => Error::NameWithin(name),
             Error::Unknown(a) => Error::Unknown(say(&a)),
+            Error::Unshown(a, fact) => Error::Unshown(say(&a), fact.map(|fact| say(&fact))),
             Error::Lacking(a, keys) => Error::Lacking(say(&a), keys),
             // A relation is shown as it was written.
             Error::Undeclared(a) => Error::Undeclared(a),
             Error::Unclaimed(a) => Error::Unclaimed(a),
             // The premise is shown as written.
             Error::ReadUnmarked(why) => Error::ReadUnmarked(why),
+            Error::WritesUnmarked(why) => Error::WritesUnmarked(why),
             Error::OnlyOptional(a, b) => Error::OnlyOptional(a, b),
             Error::SharedOptional(a, b, c) => Error::SharedOptional(a, b, c),
             Error::WritesOptional(a, b, c) => Error::WritesOptional(a, b, c),
+            Error::PartMissing(a, b, record) => {
+                Error::PartMissing(say(&a), b, record.map(|record| say(&record)))
+            }
             // The use and the claims are shown as written.
             Error::Unfitting(a, claims) => Error::Unfitting(a, claims),
             // The fact is shown as written.
@@ -420,16 +430,24 @@ impl Error {
             }
             Error::Shape(refused) => Error::Shape(refused.said(say)),
             Error::BlankInput(premise, part) => Error::BlankInput(say(&premise), part),
+            Error::OwnFallback(premise, source) => Error::OwnFallback(say(&premise), source),
+            Error::BuiltOfOptional(premise, cell, missing) => {
+                Error::BuiltOfOptional(say(&premise), cell, missing)
+            }
+            Error::NegatedPattern(premise, instead) => {
+                Error::NegatedPattern(say(&premise), instead)
+            }
             // The trigger and the name are shown as written.
             Error::Untriggered(on) => Error::Untriggered(on),
             Error::EntryTrigger(on) => Error::EntryTrigger(on),
+            Error::Unending(facts) => Error::Unending(facts),
             Error::Unread(attributes) => Error::Unread(attributes),
             Error::Unnamed(key, value) => Error::Unnamed(key, value),
             Error::Untriggerable(on) => Error::Untriggerable(on),
             Error::TwoMeanings(form, name) => Error::TwoMeanings(say(&form), name),
             Error::Ambiguous(on, attributes) => Error::Ambiguous(on, attributes),
             Error::PremisedWrite(form) => Error::PremisedWrite(say(&form)),
-            Error::Bare(form) => Error::Bare(say(&form)),
+            Error::Bare(form, open) => Error::Bare(say(&form), open),
             Error::Retired(form, instead) => Error::Retired(form, instead),
             // The command, its field and the variable are shown as written.
             Error::Unfilled(a, b, c, d) => Error::Unfilled(a, b, c, d),
@@ -483,7 +501,8 @@ impl Error {
             Error::Contested(name, claims) => Error::Contested(name, claims),
             Error::Misnamed(a, b) => Error::Misnamed(a, b),
             Error::Disjoint(a, b, c) => Error::Disjoint(a, b, c),
-            Error::Supplants(a, b, c) => Error::Supplants(a, b, c),
+            Error::Supplants(a, b) => Error::Supplants(a, b),
+            Error::Overlapping(a, b, c) => Error::Overlapping(a, b, c),
             Error::ClaimlessConcept(a, b, c) => Error::ClaimlessConcept(say(&a), b, c),
             Error::RetractedPart(a, b) => Error::RetractedPart(a, say(&b)),
             Error::ByName(a, b) => Error::ByName(a, b),
@@ -527,8 +546,9 @@ pub struct Mistyped {
     /// taken; `None` of any other value.
     pub whole: Option<String>,
     /// Where a `coalesce` gives the value, which of its source and its
-    /// fallback does not fit and how to have the write taken; `None` of any
-    /// other value.
+    /// fallback does not fit and how to have the write taken; where a premise
+    /// in the primitive form reads it as any value, how to have it read by the
+    /// claim's type. `None` of any other value.
     pub given: Option<String>,
 }
 
@@ -758,25 +778,6 @@ fn by_name(name: &str, rules: &[String]) -> String {
     }
 }
 
-/// What [`Error::Supplants`] says: `claim` would replace `earlier`, a
-/// claim as written, or the relation a concept inferred its claim of.
-fn supplants(claim: &str, earlier: &str, concept: bool) -> String {
-    match concept {
-        true => format!(
-            "{claim} would take the place of the concept a rule for {earlier} gave it: what \
-             reads {earlier} would stop reading what that rule concluded or what was written \
-             under its concept; give the concept another name, or uninstall the rules for {earlier} and \
-             write the concept and then the rules, in one text or in two, and any rule that \
-             reads {earlier} after them"
-        ),
-        false => format!(
-            "{claim} would take the place of {earlier}, which names another attribute: what \
-             was written under it would stop answering; give the concept another name, or \
-             declare it as before"
-        ),
-    }
-}
-
 /// A write of a relation a view derives, or a concept no claim is declared
 /// for ([`Error::Derived`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -844,6 +845,20 @@ pub struct Unlisted {
 }
 
 impl Unlisted {
+    /// Whether no value the variable is read as is a case listed: a case
+    /// written out that the listing does not list, or a listing with none of
+    /// its cases. Of a wider type some values may be.
+    pub(crate) fn never(&self) -> bool {
+        let cases = |form: &str| -> Option<Vec<String>> {
+            let cases = form.strip_prefix('[')?.strip_suffix(']')?;
+            Some(cases.split_whitespace().map(str::to_string).collect())
+        };
+        match (cases(&self.bound), cases(&self.listing)) {
+            (Some(read), Some(listed)) => !read.iter().any(|case| listed.contains(case)),
+            _ => self.bound.starts_with(':'),
+        }
+    }
+
     /// What is said of the write.
     fn said(&self) -> String {
         match (&self.given, &self.claim) {
@@ -917,6 +932,12 @@ fn dialog_owned(attribute: &str) -> String {
              `deduce` (or `induce`), and read `{attribute}` if you need it"
         );
     }
+    if dialog_corpus::tree::is_answered(attribute) {
+        return format!(
+            "`{attribute}` is a command Dialog-DB answers: an `induce` invokes it, by the name \
+             of its claim with a `!`, and nothing else writes it"
+        );
+    }
     format!(
         "`{attribute}` is Dialog-DB's own: an attribute under `dialog.` is the database's to \
          write, but for a layer's declaration, a command's status and a page's parameters; \
@@ -927,6 +948,47 @@ fn dialog_owned(attribute: &str) -> String {
 /// How many claims or definitions a refusal lists: a peer may have written
 /// any number of them.
 const LISTED: usize = 8;
+
+/// The lines that take back the claims a refused one cannot stand beside
+/// ([`Error::Overlapping`]), each as a document writes it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TakingBack {
+    /// Of the claims made before the document: they may stand anywhere in it.
+    pub before: Vec<String>,
+    /// Of the claims the document makes again: they do so where they stand
+    /// below the claim.
+    pub again: Vec<String>,
+}
+
+/// What [`Error::Overlapping`] says of the claims of `name`: `claims`, and the
+/// lines that take back those that stand.
+fn overlapping(name: &str, claims: &[String], taking_back: &TakingBack) -> String {
+    let TakingBack { before, again } = taking_back;
+    let claims = few(claims, " and as ");
+    let mut instead = String::new();
+    if !before.is_empty() {
+        instead += &format!(
+            ", or take back what was declared before, `{}`, once, in this text or in one before \
+             it: the line is refused where that concept is out already",
+            few(before, " ")
+        );
+    }
+    if !again.is_empty() {
+        instead += &format!(
+            ", or keep the concept this text declares again and take it back below it, `{}`, in this \
+             text",
+            few(again, " ")
+        );
+    }
+    if before.is_empty() && again.is_empty() {
+        instead += ", or leave one of them out of this text";
+    }
+    format!(
+        "{name} is declared as {claims}, and a value written for one can be taken for the \
+         other's, so no use could say which is meant: declare one of them under another name, or \
+         as a type that shares no value with the other's{instead}"
+    )
+}
 
 /// `all` joined by `between`, the first [`LISTED`] of more with how many
 /// are left out.
@@ -1009,6 +1071,18 @@ pub enum Error {
     /// No rule says what a form is.
     #[error("nothing says what {0} is")]
     Unknown(String),
+    /// A `select` that begins with a premise that is no fact, given as
+    /// written, `(?v = ?w)` or `(unless (?p :a/n _))`, with the first fact
+    /// among its premises, where one is: a select shows the fact it begins
+    /// with, so this one says nothing to show.
+    #[error(
+        "a select shows the fact it begins with, and `{0}` is no fact: {first}",
+        first = match .1 {
+            Some(fact) => format!("write the fact to show first, as `{fact}`"),
+            None => "begin it with the fact to show, `(?t :rel ?v)`".to_string(),
+        }
+    )]
+    Unshown(String, Option<String>),
     /// A form, the one given, leaves out what every rule that would take it
     /// needs: the keys, as written, `:note`.
     #[error("nothing says what {0} is without {1}: a rule of its word would take it with that")]
@@ -1035,6 +1109,11 @@ pub enum Error {
     /// ([`phase::optional`]).
     #[error("{0}")]
     ReadUnmarked(Box<phase::optional::Unmarked>),
+    /// A record that a rule writes, sends or builds holds in a plain
+    /// variable what only `(option …)` reads, so it may be missing
+    /// ([`phase::optional`]).
+    #[error("{0}")]
+    WritesUnmarked(Box<phase::optional::Omitted>),
     /// A premise, the first, reads what may be missing of a variable, the
     /// second, that no other premise says anything of: it would hold of
     /// every subject there is.
@@ -1061,6 +1140,17 @@ pub enum Error {
          value: declare it `(option {1})`, or write `{2}` where it is known to have one"
     )]
     WritesOptional(String, String, String),
+    /// A list a rule writes, the first, has a part, the second, that may be
+    /// missing and isn't its last. What stands behind it would stand in its
+    /// place where it is missing. The third is the record to write instead,
+    /// where each part has a name to stand under in one.
+    #[error(
+        "`{0}` lets `{1}` be missing before its end: where there is none, what stands behind it \
+         would stand in its place. Write a record{record}, which leaves the member out, or write \
+         `(option {1})` as the last part",
+        record = .2.as_ref().map(|record| format!(", `{record}`")).unwrap_or_default()
+    )]
+    PartMissing(String, String, Option<String>),
     /// A use of a short name, the one given, fits none of the claims
     /// of that name, each given by its signature: a claim is its name
     /// and its signature, and the use's terms fit neither.
@@ -1411,11 +1501,11 @@ pub enum Error {
     /// variant of its own, `:in (max ?layer)`.
     #[error("{0} is {1}, which is not built")]
     Unbuilt(String, String),
-    /// A listing at a variable in what is written, `(rule (deduce (?t :out/v
-    /// ([:done :todo] ?v))) …)`, or in a view's markup: it says which cases
-    /// are read, and a write reads nothing. The listing, and what to write
-    /// instead.
-    #[error("{0} says which cases a value is read as, and nothing is read where it stands: {1}")]
+    /// A listing or a record at a variable in what is written, `(rule (deduce (?t :out/v
+    /// ([:done :todo] ?v))) …)`, or in a view's markup: it says which
+    /// values are read, and a write reads nothing. The type as written, and what
+    /// to write instead.
+    #[error("{0} says what a value is read as, and nothing is read where it stands: {1}")]
     TypesNoRead(String, String),
     /// A claim that says a layer, `(concept :x/y … :in :session)`: a claim
     /// says no layer (R46–R48;
@@ -1496,15 +1586,23 @@ pub enum Error {
         used = crate::phase::claim::used_by(&crate::phase::claim::to_declare(.1, .2))
     )]
     ClaimlessConcept(String, String, String),
-    /// A claim that would take the place of a claim of its name and value
-    /// naming another attribute, declared by an earlier document or
-    /// earlier in this one, or inferred by a concept: the claim as
-    /// written, the claim it would replace (as written, or the
-    /// concept's relation where a concept inferred it), and whether a
-    /// concept did. Replacing it would cut what was read by the name off
-    /// from what was written or derived under the other attribute.
-    #[error("{}", supplants(.0, .1, *.2))]
-    Supplants(String, String, bool),
+    /// A claim that would take the place of the one a view or a concept has for
+    /// its name: the claim as written, and the relation. What was concluded or
+    /// written under the relation would stop being read by the name.
+    #[error(
+        "{0} would take the place of the concept a rule for {1} gave it: what reads {1} would \
+         stop reading what that rule concluded or what was written under its concept; give the \
+         concept another name, or uninstall the rules for {1} and write the concept and then the \
+         rules, in one text or in two, and any rule that reads {1} after them"
+    )]
+    Supplants(String, String),
+    /// Claims of one name where a value written for one can be taken for
+    /// another's, as `1` is a `natural` and an `integer`, so that no use could
+    /// say which it is of: the name; the claims, each as a document writes it,
+    /// sorted; and the lines that take back those that stand. Claims whose types share no value stand
+    /// beside each other, and a typed use tells them apart.
+    #[error("{}", overlapping(.0, .1, .2))]
+    Overlapping(String, Vec<String>, Box<TakingBack>),
     /// A retraction, by its entity, of one of several rules a form before
     /// it in the same text stands for, as a macro's that concludes two
     /// concepts: the rule and the relation it derives. A form of a text is
@@ -1541,8 +1639,8 @@ pub enum Error {
     /// variable.
     #[error(
         ":on{0} sends :{1} with :{2} ?{3}, and ?{3} is read optional, so a row may hold no value \
-         of it, where the command declares :{2} required: declare it `(option …)` to send the \
-         command without it, or read ?{3} where every row has one"
+         of it, where the command declares :{2} required: write the handler as `(option (:{1} …))`, \
+         bound only where ?{3} has a value, or declare :{2} `(option …)` and send `(option ?{3})`"
     )]
     Unfilled(String, String, String, String),
     /// An event's handler that posts nothing and says nothing the page
@@ -1623,12 +1721,37 @@ pub enum Error {
          there, or a variable that a premise binds"
     )]
     BlankInput(String, String),
-    /// An effect's trigger, its `:on` as written, that no premise under
-    /// its `:when` reads: an effect fires when a fact of its trigger
-    /// comes to hold, so it reads it there.
+    /// A `coalesce` whose fallback is its own source, by the same variable or
+    /// by one an `=` makes equal: the premise as written, and its source. The
+    /// fallback has a value where the source has one and none where it has
+    /// none, so it never stands in for it.
     #[error(
-        "{0} triggers the effect, and no premise under `:when` reads it: an effect fires on a \
-         relation its premises read, `(rule (?t :todo/toggle! {{}}) @name :app.todo/flip …)`"
+        "{0} has its own source as its fallback, by the same variable or one an `=` makes equal \
+         to it: `?{1}` can never stand in for `?{1}`; write a value as the `:fallback`, or a \
+         variable that another premise binds, or leave the `coalesce` out and use `?{1}`"
+    )]
+    OwnFallback(String, String),
+    /// A `coalesce` whose source or fallback is a list, a map or a set of a
+    /// variable that may have no value: the premise as written, the cell, and
+    /// the variable. Where it has none the list is not there to be given.
+    #[error(
+        "{0} builds its `:{1}` of `?{2}`, which may have no value, and there is no such value \
+         then: give it one first, by a `coalesce` whose `:source` is `?{2}` alone, and build of \
+         what that gives; or keep only the rows that have one, by a premise of its type, as in \
+         `(text ?{2})`; under a key of a map, `(option ?{2})` leaves the entry out"
+    )]
+    BuiltOfOptional(String, String, String),
+    /// A premise under `unless` that takes a value apart, `(unless (?i
+    /// :grocery/shop {:name "Corner"}))`, in a rule: the premise as written,
+    /// and how to say it.
+    #[error("{0} takes a value apart, which a rule can't do under `unless` yet. {1}")]
+    NegatedPattern(String, String),
+    /// The `:on` of a rule that writes, as written, that no premise under its
+    /// `:when` reads: the premises are checked when a fact of it comes to
+    /// hold, so one of them reads it.
+    #[error(
+        "`:on` names {0}, and no premise under `:when` reads it: it names relations that the \
+         premises read, `(rule (?t :todo/toggle! {{}}) @name :app.todo/flip …)`"
     )]
     Untriggered(String),
     /// An effect's trigger, its `:on` as written, that its premises read
@@ -1637,16 +1760,30 @@ pub enum Error {
     /// that fires on an entry yet. One stored by another writer with the
     /// name of a single entry as its trigger is read, and fires on it.
     #[error(
-        "an effect cannot fire on an entry of a collection yet, and `{0}` is one: write it \
-         with no trigger, `(induce {{:when #{{(?x :todo/tags* {{\"home\" ?v}})}} :assert \
-         #{{(?x :todo/home ?v)}}}})`, which fires on a write of any relation its premises read"
+        "`:on` cannot name an entry of a collection yet, and `{0}` is one: write the rule \
+         without it, `(induce {{:when #{{(?x :todo/tags* {{\"home\" ?v}})}} :assert \
+         #{{(?x :todo/home ?v)}}}})`, whose premises are checked on \
+         a write of any relation they read"
     )]
     EntryTrigger(String),
+    /// An effect that does not end what it acts on, with the facts it acted
+    /// on: once the commit that installs it has settled, everything it reads
+    /// holds as before, so it would act on them again for good. It ends a
+    /// match by retracting a fact it reads, or by an `unless` its own write
+    /// meets. A command ends by itself.
+    #[error(
+        "this rule acted on {0}, and everything it reads holds as before: it would act again \
+         for good. Have it retract a fact it reads, `(retract (?m :app/inbox ?text))`, or say \
+         when nothing is left to do, `(unless (?m :app/queued _))`. If a fact should \
+         hold only while others do, write `deduce` in place of `assert`, `(rule (deduce FACT) \
+         condition…)`"
+    )]
+    Unending(String),
     /// An effect's `:on` that names no relation, or a `:name` of a `deduce`
     /// that is no keyword: the key and the value, as written. An effect
     /// fires on a relation, `domain/name`.
     #[error(
-        "`:{0} {1}` names no relation: an effect fires on a relation, `:on :app.todo/toggle`, \
+        "`:{0} {1}` names no relation: `:on` names one the rule reads, `:on :app.todo/toggle`, \
          and a `deduce` is named by the one it derives into"
     )]
     Unnamed(String, String),
@@ -1664,20 +1801,20 @@ pub enum Error {
     )]
     Unread(Vec<String>),
     /// A `deduce` written with `:on`, the value given as written: a
-    /// deduction holds while its premises hold and fires on nothing. An
-    /// effect, an `induce`, fires on a relation.
+    /// deduction holds while its premises do, whatever is written. The
+    /// premises of an `induce` are checked on a write of the relations it
+    /// names.
     #[error(
-        "`:on {0}` is written on a `deduce`, which holds while its premises hold and fires on \
-         nothing: an effect, `(rule …)` or `induce`, fires on a relation"
+        "`:on {0}` is written on a `deduce`, which holds while its premises do and takes no `:on`: \
+         leave it out"
     )]
     Untriggerable(String),
     /// A short name of an effect's trigger that names several attributes:
     /// the name as written and the attributes, each `:domain/name`. An
-    /// `induce`'s `:on` whose premises read it as two claims. An
-    /// effect fires on one attribute, so the trigger is written in full.
+    /// `induce`'s `:on` whose premises read it as two claims. It
+    /// names one attribute, so it is written in full.
     #[error(
-        "{0} names {attributes}: an effect fires on one attribute, so write the one meant in \
-         full",
+        "{0} names {attributes}: `:on` names one attribute, so write the one meant in full",
         attributes = .1.join(" and ")
     )]
     Ambiguous(String, Vec<String>),
@@ -1701,11 +1838,11 @@ pub enum Error {
     )]
     TwoMeanings(String, String),
     /// A top-level `retract` written with premises, the form as written. A
-    /// rule takes back nothing while its conditions hold, and what is retracted whenever a fact comes
-    /// to hold is retracted by an effect.
+    /// `retract` on its own takes one fact back. What is retracted while
+    /// conditions are met is written as a rule.
     #[error(
-        "{0} has premises, and a `retract` outside an effect takes one fact back, once: to \
-         retract when a fact comes to hold, write an effect, `(rule (?todo :todo/drop! {{}}) \
+        "{0} has premises, and a `retract` on its own takes one fact back: to retract \
+         while conditions are met, write a rule, `(rule (?todo :todo/drop! {{}}) \
          premise… (retract (?todo :todo/status ?status)))`; for a fact that holds only while \
          something else does, write `(rule (deduce (?todo :todo/status ?status)) premise…)`, which \
          ends by itself"
@@ -1714,13 +1851,15 @@ pub enum Error {
     /// A fact written on its own that is no command, the fact as written:
     /// only a command with no subject, a relation whose name ends in `!`,
     /// is sent so. Nothing says whether any other fact is asserted or
-    /// asked for.
+    /// asked for. The flag is whether a variable or `_` stands in it, which
+    /// an `assert` of its own does not take either.
     #[error(
         "{0} is a fact on its own, and only a command is written so, naming no entity, \
          `(:todo/add! {{:title \"milk\"}})`, a relation whose name ends in `!` and what it is \
-         sent: to write the fact once, with no variable in it, say `(assert {0})`"
+         sent: {advice}",
+        advice = written_once(.0, *.1)
     )]
-    Bare(String),
+    Bare(String, bool),
     /// A spelling an earlier release read and this one does not: what was
     /// written, and what is written instead.
     #[error("{0} is no longer written: {1}")]
@@ -1729,4 +1868,16 @@ pub enum Error {
     /// refusal says which way (`design/views/differential-subscriptions.md`).
     #[error("{0}")]
     Shape(crate::view::shape::ShapeError),
+}
+
+/// How the bare `fact` is written once, which its `assert` is only where it
+/// is not `open`, no variable and no `_` standing in it.
+fn written_once(fact: &str, open: bool) -> String {
+    if open {
+        "to write the fact once, say `(assert FACT)` of it with its entity and its values written \
+         out, no variable and no `_` among them"
+            .into()
+    } else {
+        format!("to write the fact once, say `(assert {fact})`")
+    }
 }

@@ -921,7 +921,8 @@ async fn folds_what_a_premise_reads_whatever_binds_it<E: Writer>(
 (rule (deduce (?b :p/nm3 {:n ?none})) (?b :board/name _) (?b :board/score* (distinct ?none)))
 (induce {:when   #{(?b :board/name _)
                    (?b :board/score* (count ?n))
-                   (?n > 1)}
+                   (?n > 1)
+                   (unless (?b :p/flag _))}
          :assert #{(?b :p/flag \"big\")}})",
         )
         .await?;
@@ -1086,7 +1087,8 @@ async fn never_fires_from_a_missing_fold_rule<E: Writer + Pulls + Clone>(
     let flag = "(concept :p/flag :the app.p/flag :as text)
 (induce {:when   #{(?b :board/name _)
                    (?b :board/score* (count ?n))
-                   (?n = 0)}
+                   (?n = 0)
+                   (unless (?b :p/flag _))}
          :assert #{(?b :p/flag \"empty\")}})";
     let flags = "(select (?b :p/flag ?v))";
     let mut here = Replica::new(operator.clone(), here)?;
@@ -2051,8 +2053,8 @@ async fn it_sets_aside_a_fold_under_another_name_until_it_is_stored_again() -> R
             .any(|row| row.contains("needs:") && row.contains(earlier)),
         "{errors:?}"
     );
-    // `Branch::upgrade_rules` renames no fold.
-    here.branch.upgrade_rules().perform(&here.operator).await?;
+    // `Branch::migrate` renames no fold.
+    here.branch.migrate().perform(&here.operator).await?;
     assert_eq!(here.rows(select).await?, Vec::<String>::new());
     here.write(text).await?;
     assert_eq!(here.rows(select).await?, TALLIES);

@@ -8,7 +8,9 @@ use dialog_query::DeductiveRule;
 use dialog_query::attribute::query::all::AttributeQueryAll;
 use dialog_query::error::EvaluationError;
 use dialog_query::query::Application;
-use dialog_repository::{Branch, Entry, Report, Stack, StackTransaction, Transaction};
+use dialog_repository::{
+    Branch, Entry, Report, Stack, StackTransaction, Transaction, TransactionBatch,
+};
 use futures_util::StreamExt;
 
 use super::{LeftOut, Read, Rows};
@@ -105,6 +107,35 @@ impl<E: Reader> Read<E> for Transaction<&Branch> {
     }
 }
 
+/// A transaction of a chain of commits, a migration's among them, read with what it stages.
+impl<E: Reader> Read<E> for Transaction<TransactionBatch> {
+    fn read<'a, Q>(
+        &'a self,
+        query: Q,
+        rules: &'a [DeductiveRule],
+        env: &'a E,
+    ) -> Pending<'a, Result<Rows<Q::Conclusion>, EvaluationError>>
+    where
+        Q: Application + ConditionalSend + 'a,
+        Q::Conclusion: ConditionalSend,
+    {
+        Box::pin(async move {
+            let mut layer = self.query();
+            for rule in rules {
+                layer = layer.with_rule(rule.clone());
+            }
+            let (rows, report) = layer.select(query).perform(env).try_report().await?;
+            Ok(rows_of(rows, &report))
+        })
+    }
+
+    fn begin<'a>(&'a self, query: AttributeQueryAll, env: &'a E) -> Pending<'a, ()> {
+        Box::pin(async move {
+            let _ = pin!(self.query().select(query).perform(env)).next().await;
+        })
+    }
+}
+
 /// A transaction through a stack, read with what it stages.
 impl<E: Reader> Read<E> for StackTransaction<&Branch> {
     fn read<'a, Q>(
@@ -172,6 +203,18 @@ pub(crate) fn left_out_of(entries: Vec<Entry>) -> Vec<LeftOut> {
             Entry::LayerUnread { layer, reason, .. } => LeftOut::Other(format!(
                 "the rules of the layer `{layer}`, which could not be read here: {reason}"
             )),
+            // Which rule, by its entity: its relation is not said.
+            Entry::RowsLeftOut { rule, limit } => LeftOut::Other(match rule {
+                Some(rule) => format!(
+                    "rows of the rule `{rule}`, each for a value {limit}, which no value may be"
+                ),
+                None => format!(
+                    "rows of the read itself, each for a value {limit}, which no value may be"
+                ),
+            }),
+            Entry::PassedOver { of, why } => {
+                LeftOut::Other(format!("the definition `{of}`: {why}"))
+            }
             other => LeftOut::Other(format!("{other:?}")),
         })
         .collect()

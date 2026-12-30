@@ -5,8 +5,9 @@
 //! - A number written out ([`Asked::Written`]): a row matches when the stored
 //!   number is that same number, exactly, whatever type reads the row. A rule
 //!   body holds a constant without the claim's type, so no type can read it.
-//!   A literal takes its type where it stands, before it comes here: where
-//!   the notation writes one into a `float`, it is the float nearest it.
+//!   So notation writes `4` where a claim of `integer` is read as a variable
+//!   of that type that is `4`, which is met as a bound number is (#1592), and
+//!   only a read of `any` and a rule stored before that hold one here.
 //!
 //! [`Asked::met_by`] is the definition, and each path that meets a row with a
 //! number asks it. [`Asked::reach`] is where a scan looks: a range of stored
@@ -144,6 +145,16 @@ fn decimal_places(kind: &Kind) -> Option<u32> {
         ValueDataType::DecimalPlaces(places) => Some(places),
         _ => None,
     })
+}
+
+/// Whether a number `kind` reads, read down to the places the decimal
+/// `written` has, is the one stored read down to them: `kind` reads each
+/// number as it is, or down to the same places.
+pub(crate) fn keeps_places(kind: &Kind, written: &Value) -> bool {
+    let ValueDataType::DecimalPlaces(places) = written.lens() else {
+        return false;
+    };
+    !reads_several(kind) || decimal_places(kind) == Some(places)
 }
 
 /// `number` and one unit of its last of `places`: the first number read

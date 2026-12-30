@@ -12,6 +12,7 @@ use dialog_html::wire::{WireHost, WireOp};
 use dialog_html::{Binding, Datum, Fired, HtmlNode, StringHost};
 use dialog_notation::Error;
 use dialog_notation::view::mount::Edit;
+use dialog_notation::view::shape::ShapeError;
 
 #[path = "support/session.rs"]
 mod session;
@@ -280,6 +281,7 @@ impl Drawn {
             let fired = Fired {
                 binding: event.binding,
                 data,
+                command: None,
             };
             if let Ok(built) = self.wire.html.fired(&fired)
                 && built.text()? == command
@@ -384,6 +386,100 @@ async fn it_draws_a_shop_that_has_no_items() -> Result<()> {
         drawn.html().contains(&section("Deli", &[])),
         "{}",
         drawn.html()
+    );
+    Ok(())
+}
+
+/// An item with how many to get, where Bob said, as the chapter writes it.
+const LINE: &str = r#"
+(view/html (?item :grocery/line [:li ?name (option [:b ?n])])
+  (?item :grocery/name ?name)
+  (?item :grocery/quantity (option ?n)))
+"#;
+
+/// What may be missing: the select's answers and each row of the chapter's
+/// table, drawn for an item with no quantity, and the one edit it takes when
+/// Bob adds one.
+#[dialog_common::test]
+async fn it_leaves_out_what_is_marked_where_a_quantity_is_missing() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    run(
+        &mut notebook,
+        "(concept :grocery/name :the demo.grocery/name :as text)
+         (concept :grocery/quantity :the demo.grocery/quantity :as (option natural))
+         (concept :grocery/note :the demo.grocery/note
+           :as {:item entity :n (option natural)})
+         (assert (item:1 :grocery/name \"Oat milk\" :grocery/quantity 2))
+         (assert (item:2 :grocery/name \"Eggs\"))",
+    )
+    .await?;
+    run(&mut notebook, LINE).await?;
+    assert_eq!(
+        run(
+            &mut notebook,
+            "(select (?item :grocery/line {:html ?line}))"
+        )
+        .await?,
+        [
+            r#"(item:1 :grocery/line {:html [:li "Oat milk" [:b 2]]})"#,
+            r#"(item:2 :grocery/line {:html [:li "Eggs"]})"#
+        ]
+    );
+    let eggs = "(select (item:2 :grocery/line {:html ?line}))";
+    let mut page = notebook.page(eggs, StringHost::default()).await?;
+    notebook.frame(&mut page).await?;
+    assert_eq!(page.html.host().html(), "<li>Eggs</li>");
+    run(&mut notebook, "(assert (item:2 :grocery/quantity 12))").await?;
+    let edits = notebook.frame(&mut page).await?;
+    assert_eq!(edits.len(), 1, "{edits:?}");
+    assert_eq!(page.html.host().html(), "<li>Eggs<b>12</b></li>");
+    run(&mut notebook, "(retract (item:2 :grocery/quantity 12))").await?;
+
+    let send = "(:grocery/note! {:item item:2})";
+    for (at, (markup, drawn, sent)) in [
+        ("[:li ?name [:b (option ?n)]]", "<li>Eggs<b></b></li>", None),
+        ("[:li {:title (option ?n)} ?name]", "<li>Eggs</li>", None),
+        (
+            r#"[:li {:title (option ["Get " ?n])} ?name]"#,
+            "<li>Eggs</li>",
+            None,
+        ),
+        (
+            "[:li {:onclick (:grocery/note! {:item ?item :n (option ?n)})} ?name]",
+            "<li>Eggs</li>",
+            Some(send),
+        ),
+        (
+            "[:li {:onclick (option (:grocery/note! {:item ?item :n ?n}))} ?name]",
+            "<li>Eggs</li>",
+            None,
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let view = LINE
+            .replace("[:li ?name (option [:b ?n])]", markup)
+            .replace(":grocery/line", &format!(":grocery/line-{at}"));
+        run(&mut notebook, &view).await?;
+        let eggs = eggs.replace(":grocery/line", &format!(":grocery/line-{at}"));
+        let mut page = notebook.page(&eggs, StringHost::default()).await?;
+        notebook.frame(&mut page).await?;
+        assert_eq!(page.html.host().html(), drawn, "{markup}");
+        let fired = page.html.fired(&Fired {
+            binding: 0,
+            data: Vec::new(),
+            command: None,
+        });
+        match sent {
+            Some(sent) => assert_eq!(fired?.text()?, sent, "{markup}"),
+            None => assert!(fired.is_err(), "{markup}: {fired:?}"),
+        }
+    }
+    let refused = refusal(&mut notebook, &LINE.replace("(option [:b ?n])", "?n")).await?;
+    assert!(
+        matches!(&refused, Error::Shape(ShapeError::Unmarked { variable, .. }) if variable == "n"),
+        "{refused:?}"
     );
     Ok(())
 }

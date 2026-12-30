@@ -6,12 +6,14 @@
 //! providers.
 
 use anyhow::{Result, anyhow};
-use dialog_corpus::Selector;
+use base58::ToBase58 as _;
+use dialog_corpus::{Cardinality, Changes, Composite, Relation, Selector, Update as _, Value};
 use dialog_notation::apply::{Applied, Writer};
 use dialog_notation::{Analyzer, ApplyError, Did, Error, apply, check_on as check};
 use dialog_peer::helpers::{test_repo, test_session_with_peer};
 use dialog_repository::Branch;
 use futures_util::TryStreamExt as _;
+use std::collections::BTreeMap;
 
 #[cfg(not(target_arch = "wasm32"))]
 #[path = "support/filesystem.rs"]
@@ -74,18 +76,36 @@ impl<E: Writer> Desk<'_, E> {
         Ok(rows)
     }
 
-    /// The names of the facts stored of `entity`, each once.
-    async fn stored(&self, entity: &str) -> Result<Vec<String>> {
+    /// The facts stored of `entity`, each its name and its value.
+    async fn facts(&self, entity: &str) -> Result<Vec<(String, Value)>> {
         let selector = Selector::new().of(entity.parse()?);
         let rows = self.branch.claims().select(selector).perform(self.env);
         let rows: Vec<_> = rows.await?.try_collect().await?;
-        let mut names = Vec::new();
+        let mut facts = Vec::new();
         for row in rows {
-            names.push(row.to_owned()?.the.to_string());
+            let fact = row.to_owned()?;
+            facts.push((fact.the.to_string(), fact.is));
         }
+        Ok(facts)
+    }
+
+    /// The names of the facts stored of `entity`, each once.
+    async fn stored(&self, entity: &str) -> Result<Vec<String>> {
+        let facts = self.facts(entity).await?;
+        let mut names: Vec<_> = facts.into_iter().map(|(name, _)| name).collect();
         names.sort();
         names.dedup();
         Ok(names)
+    }
+
+    /// The one body stored under `entity`.
+    async fn body(&self, entity: &str) -> Result<Value> {
+        let mut facts = self.facts(entity).await?;
+        facts.retain(|(name, _)| name == "dialog.rule/source");
+        match facts.as_slice() {
+            [(_, body)] => Ok(body.clone()),
+            other => Err(anyhow!("one body of {entity}: {other:?}")),
+        }
     }
 
     async fn in_force(&self, entity: &str) -> Result<bool> {
@@ -381,7 +401,7 @@ async fn runs_nothing_it_uninstalls<E: Writer>(desk: Desk<'_, E>) -> Result<()> 
     }
 
     let loud = desk.install(RULE).await?.remove(0);
-    let reads = "(rule (?i :x/loud ?t) (assert (?i :x/log ?t)))";
+    let reads = "(rule (?i :x/loud ?t) (unless (?i :x/log ?t)) (assert (?i :x/log ?t)))";
     desk.install(reads).await?;
     let text = format!("(uninstall {loud}) (assert (item:2 :x/title \"milk\"))");
     desk.apply(&text).await?;
@@ -511,3 +531,354 @@ async fn it_refuses_an_uninstall_inside_an_effect() -> Result<()> {
     );
     Ok(())
 }
+
+/// Every error the space reports of its stored rules, by rule.
+const ERRORS: &str = "(concept :rule/error :the dialog.rule/error :as any)
+(select (?r :rule/error* ?why))";
+
+/// Lands `facts` of `entity` as a peer's, by the path a peer's data takes,
+/// which refuses nothing.
+async fn arrive<E: Writer>(
+    desk: &Desk<'_, E>,
+    entity: &str,
+    facts: Vec<(&str, Value)>,
+) -> Result<()> {
+    let mut changes = Changes::new();
+    for (name, is) in facts {
+        let the = format!("dialog.rule/{name}").parse::<Relation>()?;
+        changes.associate(the, entity.parse()?, is, Cardinality::Many);
+    }
+    dialog_repository::helpers::arrive(desk.branch, desk.env, changes).await?;
+    Ok(())
+}
+
+/// A body a peer stored that is no rule of its entity goes whole with one
+/// `uninstall`, whichever index stands beside it, and nothing is said of it
+/// after. One stored beside a sound rule goes with the rule's index, and the
+/// rule's own body stays.
+async fn takes_a_body_that_is_no_rule_whole<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
+    desk.apply(CLAIMS).await?;
+    let indexes = [
+        "conclusion",
+        "derives",
+        "reads",
+        "induces",
+        "on",
+        "trigger",
+        "operator",
+    ];
+    let broken = || ("source", Value::Bytes(b"no rule".to_vec()));
+    let index = || -> Result<Value> { Ok(Value::Entity("on:demo.x/title".parse()?)) };
+    for beside in indexes.into_iter().map(Some).chain([None]) {
+        let entity = format!("rule:left-{}", beside.unwrap_or("alone"));
+        let mut facts = vec![broken()];
+        if let Some(name) = beside {
+            facts.push((name, index()?));
+        }
+        arrive(&desk, &entity, facts).await?;
+        let said = desk.rows(ERRORS).await?;
+        assert!(
+            matches!(said.as_slice(), [one] if one.contains(&entity)),
+            "{entity}: {said:?}"
+        );
+        desk.apply(&format!("(uninstall {entity})")).await?;
+        assert_eq!(desk.stored(&entity).await?, [""; 0], "{entity}");
+        assert_eq!(desk.rows(ERRORS).await?, [""; 0], "{entity}");
+    }
+
+    let sound = desk.install(RULE).await?.remove(0);
+    let own = desk.body(&sound).await?;
+    let text = || ("source", Value::String("no rule".into()));
+    // Beside the rule in force, as bytes and as another value, and then beside
+    // it once it is uninstalled.
+    for (in_force, stray) in [(true, broken()), (true, text()), (false, broken())] {
+        if in_force {
+            desk.install(RULE).await?;
+        }
+        assert_eq!(desk.in_force(&sound).await?, in_force);
+        arrive(&desk, &sound, vec![stray]).await?;
+        assert_eq!(desk.rows(ERRORS).await?.len(), 1, "the one beside it");
+        desk.apply(&format!("(uninstall {sound})")).await?;
+        assert_eq!(desk.rows(ERRORS).await?, [""; 0]);
+        assert!(!desk.in_force(&sound).await?);
+        assert_eq!(desk.body(&sound).await?, own);
+    }
+    desk.apply("(assert (item:1 :x/title \"milk\"))").await?;
+    assert_eq!(desk.rows("(select (?i :x/loud ?t))").await?, [""; 0]);
+    desk.install(RULE).await?;
+    assert_eq!(desk.rows("(select (?i :x/loud ?t))").await?.len(), 1);
+    Ok(())
+}
+
+on_both!(
+    takes_a_body_that_is_no_rule_whole,
+    it_takes_a_body_that_is_no_rule_whole_on_a_volatile_branch,
+    it_takes_a_body_that_is_no_rule_whole_on_a_filesystem_branch
+);
+
+/// An `uninstall` takes a body stored under the rule's own entity alone. A copy
+/// of another rule's body that a peer stored there goes, and the other rule,
+/// which its own index finds, keeps every fact and still answers.
+async fn leaves_what_another_rule_holds<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
+    const OTHER: &str = "(rule (deduce (?i :x/quiet ?t)) (?i :x/title ?t))";
+    desk.apply(CLAIMS).await?;
+    let sound = desk.install(RULE).await?.remove(0);
+    let other = desk.install(OTHER).await?.remove(0);
+    desk.apply("(assert (item:1 :x/title \"milk\"))").await?;
+    let copied = desk.body(&other).await?;
+    arrive(&desk, &sound, vec![("source", copied.clone())]).await?;
+    let (own, held) = (desk.facts(&sound).await?, desk.facts(&other).await?);
+    assert!(own.contains(&("dialog.rule/source".to_string(), copied.clone())));
+
+    desk.apply(&format!("(uninstall {sound})")).await?;
+    let left = desk.facts(&sound).await?;
+    let bodies = left.iter().filter(|(the, _)| the == "dialog.rule/source");
+    let bodies: Vec<_> = bodies.map(|(_, is)| is).collect();
+    assert!(matches!(bodies.as_slice(), [one] if **one != copied));
+    assert_eq!(desk.facts(&other).await?, held);
+    assert_eq!(desk.rows("(select (?i :x/loud ?t))").await?, [""; 0]);
+    assert_eq!(desk.rows("(select (?i :x/quiet ?t))").await?.len(), 1);
+    assert_eq!(desk.rows(ERRORS).await?, [""; 0]);
+    Ok(())
+}
+
+on_both!(
+    leaves_what_another_rule_holds,
+    it_leaves_what_another_rule_holds_on_a_volatile_branch,
+    it_leaves_what_another_rule_holds_on_a_filesystem_branch
+);
+
+/// A body a newer release wrote is a definition this one cannot read, so an
+/// `uninstall` takes what finds it and leaves the body: one of a later format,
+/// and a definition of a later version. It is out of force after, and a second
+/// `uninstall` is refused.
+async fn keeps_a_body_of_a_newer_release<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
+    desk.apply(CLAIMS).await?;
+    let known = desk.install(MACRO).await?.remove(0);
+    let definition = later(&desk.body(&known).await?)?;
+    let reference = definition.reference().as_bytes().to_base58();
+    desk.apply(&format!("(uninstall {known})")).await?;
+
+    let format = BTreeMap::from([("format", dialog_query::rule::body::FORMAT + 1)]);
+    let body = Value::Bytes(serde_ipld_dagcbor::to_vec(&format)?);
+    for (entity, index, body) in [
+        ("rule:newer".to_string(), "on:demo.x/title", body),
+        (
+            format!("deduce:2:{reference}"),
+            "operator:app/greet",
+            definition,
+        ),
+    ] {
+        let name = index.split(':').next().unwrap_or_default();
+        let index = Value::Entity(index.parse()?);
+        arrive(&desk, &entity, vec![("source", body), (name, index)]).await?;
+        assert!(desk.in_force(&entity).await?, "{entity}");
+        desk.apply(&format!("(uninstall {entity})")).await?;
+        assert_eq!(desk.stored(&entity).await?, ["dialog.rule/source"]);
+        let again = desk.apply(&format!("(uninstall {entity})")).await;
+        let refused = again.err().ok_or_else(|| anyhow!("{entity} is refused"))?;
+        assert_eq!(not_installed(refused)?, entity);
+    }
+    Ok(())
+}
+
+/// The stored `definition` as one of version 2.
+fn later(definition: &Value) -> Result<Value> {
+    let none = || anyhow!("{definition:?} is no stored definition");
+    let Value::Composite(form) = definition else {
+        return Err(none());
+    };
+    let parts: Vec<Value> = form.items().collect();
+    let [word, Value::Composite(body)] = parts.as_slice() else {
+        return Err(none());
+    };
+    let version = Value::String("version".into());
+    let said = body.entries().filter(|(key, _)| *key != version);
+    let two = (version.clone(), Value::String("2".into()));
+    let body = Composite::map(said.chain([two]))?;
+    let form = Composite::list([word.clone(), Value::Composite(body)])?;
+    Ok(Value::Composite(form))
+}
+
+on_both!(
+    keeps_a_body_of_a_newer_release,
+    it_keeps_a_body_of_a_newer_release_on_a_volatile_branch,
+    it_keeps_a_body_of_a_newer_release_on_a_filesystem_branch
+);
+
+/// Two rules whose bodies a peer stored each under the other as well. The
+/// `uninstall` of one takes both copies and leaves the other installed with
+/// every fact of its own, and an upgrade puts back neither and finds nothing
+/// left to take, whether they conclude one relation or two.
+async fn takes_crossed_copies<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
+    const ALIKE: &str = "(rule (deduce (?i :x/loud ?t)) (?i :x/log ?t))";
+    const APART: &str = "(rule (deduce (?i :x/quiet ?t)) (?i :x/log ?t))";
+    desk.apply(CLAIMS).await?;
+    desk.apply("(assert (item:1 :x/title \"milk\")) (assert (item:2 :x/log \"on\"))")
+        .await?;
+    for (text, head) in [(ALIKE, "loud"), (APART, "quiet")] {
+        let sound = desk.install(RULE).await?.remove(0);
+        let other = desk.install(text).await?.remove(0);
+        let own = desk.body(&sound).await?;
+        let copied = desk.body(&other).await?;
+        let before = desk.facts(&other).await?;
+        arrive(&desk, &sound, vec![("source", copied)]).await?;
+        arrive(&desk, &other, vec![("source", own.clone())]).await?;
+
+        desk.apply(&format!("(uninstall {sound})")).await?;
+        assert!(!desk.in_force(&sound).await?, "{head}");
+        assert_eq!(desk.body(&sound).await?, own, "{head}");
+        assert_eq!(desk.facts(&other).await?, before, "{head}");
+        let answered = desk.rows(&format!("(select (?i :x/{head} ?t))")).await?;
+        assert!(
+            matches!(answered.as_slice(), [one] if one.contains("item:2")),
+            "{head}: {answered:?}"
+        );
+        let upgraded = desk.branch.migrate().perform(desk.env).await?.rules;
+        assert!(upgraded.reinstalled.is_empty(), "{upgraded:?}");
+        assert!(upgraded.uninstalled.is_empty(), "{upgraded:?}");
+        assert!(!desk.in_force(&sound).await?, "{head}");
+        assert_eq!(desk.facts(&other).await?, before, "{head}");
+    }
+    Ok(())
+}
+
+on_both!(
+    takes_crossed_copies,
+    it_takes_crossed_copies_on_a_volatile_branch,
+    it_takes_crossed_copies_on_a_filesystem_branch
+);
+
+/// The engine's own retraction of a rule holds as well whatever a peer stored
+/// beside its body, and takes nothing of the rule whose body a copy is.
+async fn retracts_beside_a_body_a_peer_stored<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
+    const OTHER: &str = "(rule (deduce (?i :x/quiet ?t)) (?i :x/title ?t))";
+    desk.apply(CLAIMS).await?;
+    desk.apply("(assert (item:1 :x/title \"milk\"))").await?;
+    let other = desk.install(OTHER).await?.remove(0);
+    let held = desk.facts(&other).await?;
+    for stray in [Value::Bytes(b"no rule".to_vec()), desk.body(&other).await?] {
+        let sound = desk.install(RULE).await?.remove(0);
+        let Value::Bytes(body) = desk.body(&sound).await? else {
+            return Err(anyhow!("{sound} is stored as bytes"));
+        };
+        let rule = dialog_query::DeductiveRule::decode(&body).map_err(anyhow::Error::msg)?;
+        arrive(&desk, &sound, vec![("source", stray.clone())]).await?;
+        desk.branch
+            .transact(|transaction| {
+                let rule = rule.clone();
+                async move { Ok::<_, dialog_repository::CommitError>(transaction.retract(rule)) }
+            })
+            .perform(desk.env)
+            .await?;
+        assert!(!desk.in_force(&sound).await?);
+        assert_eq!(desk.body(&sound).await?, stray, "what a peer stored stays");
+        assert_eq!(desk.facts(&other).await?, held);
+        assert_eq!(desk.rows("(select (?i :x/loud ?t))").await?, [""; 0]);
+        assert_eq!(desk.rows("(select (?i :x/quiet ?t))").await?.len(), 1);
+        desk.apply(&format!("(uninstall {sound})")).await?;
+        // What its form said of it is no part of a rule.
+        assert_eq!(desk.stored(&sound).await?, ["dialog.meta/name"]);
+        assert_eq!(desk.facts(&other).await?, held);
+    }
+    Ok(())
+}
+
+on_both!(
+    retracts_beside_a_body_a_peer_stored,
+    it_retracts_beside_a_body_a_peer_stored_on_a_volatile_branch,
+    it_retracts_beside_a_body_a_peer_stored_on_a_filesystem_branch
+);
+
+/// Every mix of four bodies a peer may store beside a rule's own, with the
+/// rule's index, with none, and with each index fact alone, and with the rule
+/// stored under another entity too, as an earlier release's is. One `uninstall`
+/// takes the rule out of force and every such body with it, and leaves the
+/// rule's own body and the other rule. An upgrade puts nothing back.
+async fn uninstalls_once_whatever_is_beside<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
+    const OTHER: &str = "(rule (deduce (?i :x/quiet ?t)) (?i :x/title ?t))";
+    const INDEXES: [&str; 9] = [
+        "its own",
+        "none",
+        "conclusion",
+        "derives",
+        "reads",
+        "induces",
+        "on",
+        "trigger",
+        "operator",
+    ];
+    desk.apply(CLAIMS).await?;
+    let other = desk.install(OTHER).await?.remove(0);
+    let held = desk.facts(&other).await?;
+    let strays = [
+        Value::Bytes(b"no rule".to_vec()),
+        Value::String("no rule".into()),
+        desk.body(&other).await?,
+        Value::Bytes(b"nor this".to_vec()),
+    ];
+    let mut wrong = Vec::new();
+    for (at, index) in INDEXES.into_iter().enumerate() {
+        for mix in 0..16 {
+            if index == "none" && mix == 0 {
+                continue;
+            }
+            let elsewhere = (at + mix) % 2 == 0;
+            let text = format!(
+                "(rule (deduce (?i :x/loud ?t)) (?i :x/title ?t) (?i :x/log \"{at} {mix}\"))"
+            );
+            let rule = desk.install(&text).await?.remove(0);
+            let own = desk.body(&rule).await?;
+            let mut facts = desk.facts(&rule).await?;
+            facts.retain(|(name, _)| name == "dialog.rule/conclusion");
+            if index != "its own" {
+                desk.apply(&format!("(uninstall {rule})")).await?;
+            }
+            if elsewhere {
+                let mut facts = vec![("conclusion", facts.remove(0).1)];
+                facts.push(("source", own.clone()));
+                arrive(&desk, &format!("rule:away-{at}-{mix}"), facts).await?;
+            }
+            let mut beside: Vec<_> = strays
+                .iter()
+                .enumerate()
+                .filter(|(at, _)| mix & (1 << at) != 0)
+                .map(|(_, stray)| ("source", stray.clone()))
+                .collect();
+            if !["its own", "none"].contains(&index) {
+                beside.push((index, Value::Entity("on:demo.x/title".parse()?)));
+            }
+            arrive(&desk, &rule, beside).await?;
+
+            desk.apply(&format!("(uninstall {rule})")).await?;
+            let mut faults = Vec::new();
+            for step in ["uninstalled", "upgraded"] {
+                if step == "upgraded" {
+                    desk.branch.migrate().perform(desk.env).await?;
+                }
+                let mut left = desk.facts(&rule).await?;
+                left.retain(|(name, _)| name.starts_with("dialog.rule/"));
+                if left != [("dialog.rule/source".to_string(), own.clone())] {
+                    faults.push(format!("{step}: left {}", left.len()));
+                }
+                if !desk.rows(ERRORS).await?.is_empty() {
+                    faults.push(format!("{step}: reported"));
+                }
+                if desk.facts(&other).await? != held {
+                    faults.push(format!("{step}: the other rule"));
+                }
+            }
+            if !faults.is_empty() {
+                wrong.push(format!("{index}, {mix:04b}, {elsewhere}: {faults:?}"));
+            }
+        }
+    }
+    assert_eq!(wrong, [""; 0]);
+    Ok(())
+}
+
+on_both!(
+    uninstalls_once_whatever_is_beside,
+    it_uninstalls_once_whatever_is_beside_on_a_volatile_branch,
+    it_uninstalls_once_whatever_is_beside_on_a_filesystem_branch
+);

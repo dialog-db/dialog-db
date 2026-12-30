@@ -318,7 +318,7 @@ async fn scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> R
     // Upgrading the branch's rules leaves it as it is, listed as
     // undecodable, and it stays inert.
     let upgrading = repo.branch("holding").load().perform(session).await?;
-    let upgraded = upgrading.upgrade_rules().perform(session).await?;
+    let upgraded = upgrading.migrate().perform(session).await?.rules;
     assert_eq!(
         upgraded.undecodable,
         vec![stored_by_release()],

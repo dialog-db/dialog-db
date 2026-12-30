@@ -195,6 +195,67 @@ async fn it_follows_a_number_another_read_joins_as_its_type_reads_it() -> Result
     Ok(())
 }
 
+/// A decimal concluded from a read as `integer:8` and one of any number is
+/// one that both give: of a stored `4.5`, the first gives `4`, so the `4` that
+/// the second finds comes and goes with it, and its `4.5` does not (#2374).
+#[dialog_common::test]
+async fn it_follows_a_decimal_that_a_sized_read_and_another_both_give() -> Result<()> {
+    let any = |the: &str| {
+        serde_json::json!({
+            "assert": { "with": { "value": { "the": the, "cardinality": "many" } } },
+            "where": { "this": variable("this"), "value": variable("value") }
+        })
+    };
+    for reversed in [false, true] {
+        let mut when = vec![
+            premise(
+                Spelled::Attribute,
+                "left/value",
+                "integer:8",
+                "this",
+                variable("value"),
+            ),
+            any("right/value"),
+        ];
+        if reversed {
+            when.reverse();
+        }
+        let rule = rule("joined/value", "decimal:", when)?;
+        let query = select("joined/value", "decimal:")?;
+        let (four, half) = (Entity::new()?, Entity::new()?);
+        follows(
+            rule.clone(),
+            query.clone(),
+            vec![fact(&the!("left/value"), &four, Value::Float(4.5))],
+            fact(&the!("right/value"), &four, Value::UnsignedInt(4)),
+            &four,
+        )
+        .await?;
+
+        let (operator, profile) = test_session_with_peer().await;
+        let repo = test_repo(&operator, &profile).await;
+        let branch = repo.branch("main").open().perform(&operator).await?;
+        let mut laid = branch.subscribe(query).with(rule);
+        laid.poll(&operator).await?;
+        for (the, of, is) in [
+            (the!("left/value"), &four, Value::Float(4.5)),
+            (the!("left/value"), &half, Value::Float(4.5)),
+            (the!("right/value"), &four, Value::UnsignedInt(4)),
+            (the!("right/value"), &half, Value::Float(4.5)),
+        ] {
+            let transaction = branch.transaction().assert(fact(&the, of, is));
+            transaction.commit().publish().perform(&operator).await?;
+            let found = laid.poll(&operator).await?;
+            let found = found.map(|delta| entities(&delta.asserted));
+            assert!(
+                !found.unwrap_or_default().contains(&half),
+                "4 and 4.5 are two numbers, reversed: {reversed}"
+            );
+        }
+    }
+    Ok(())
+}
+
 /// A number written out as the float `1.0`, over a natural `1` of another
 /// entity than the one concluded.
 #[dialog_common::test]
@@ -390,7 +451,8 @@ fn cycling(head: &[&str]) -> Result<DeductiveRule> {
 /// A one-valued cell holds a `1`. A claim beside it that its `natural` type
 /// does not read, a text or a `-3`, takes no part in the cell: wherever it
 /// comes from, while it is there and once it is taken back, the entity
-/// answers. A `1.5` beside it is read as `1`, and is not the number `1`.
+/// answers. A `1.5` beside it is read as `1`, so the entity answers for the
+/// number `1` too (#1592).
 /// Each is asked through a concept on a cycle of rules, live and anew, and
 /// answers as the concept on none does.
 async fn beside_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
@@ -405,7 +467,6 @@ async fn beside_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S
                 Value::SignedInt(-3),
                 Value::Float(1.5),
             ] {
-                let read = matches!(beside, Value::Float(_));
                 let beside = fact(&cell, &held, beside);
                 index += 1;
                 let branch = repo
@@ -497,9 +558,7 @@ async fn beside_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S
                             .try_vec()
                             .await?;
                         let off = entities(&off);
-                        // The `1.5` is the newer number while it is there.
-                        let found = !(read && present && *written_out);
-                        assert_eq!(off.contains(&held), found, "on no cycle: {case}");
+                        assert!(off.contains(&held), "on no cycle: {case}");
                         assert_eq!(anew, off, "asked anew: {case}");
                         assert_eq!(*standing, off, "live: {case}");
                     }

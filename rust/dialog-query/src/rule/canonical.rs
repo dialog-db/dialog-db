@@ -25,13 +25,9 @@
 //! each variable starts with a colour summarising where it occurs
 //! (which premise shape, under which parameter), and the colours are
 //! refined by the colours of the variables each occurrence sits
-//! beside until the partition stops splitting. Variables that still
-//! share a colour are interchangeable as far as refinement can tell;
-//! each is tried first in turn, refined again, and the spelling with
-//! the smallest encoding wins. The search is exhaustive up to a bound
-//! on its leaves, so the result is the same for every spelling of a
-//! rule within that bound, and deterministic for a given spelling
-//! beyond it.
+//! beside until the partition stops splitting. The variables that still
+//! share a colour fall into parts that share none of them, and each part
+//! is numbered by itself: see [`labelling`].
 //!
 //! The rule evaluates under a working spelling that keeps the head's
 //! field names as given, since a caller's query binds the head by
@@ -44,8 +40,7 @@
 use std::borrow::Cow;
 use std::cell::OnceCell;
 use std::cmp::Ordering;
-use std::collections::{BTreeMap, BTreeSet};
-use std::convert::Infallible;
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::iter;
 use std::mem;
@@ -76,10 +71,12 @@ use crate::term::Term;
 use crate::types::Any;
 use crate::{Entity, Environment};
 
-/// The most spellings the tie-breaking search tells apart among its
-/// leaves. A rule whose leaves spell more ways has no canonical
-/// labelling the search gives: every spelling of it finds as many.
-pub const SEARCH_BOUND: usize = 1024;
+mod numbering;
+mod together;
+
+use numbering::Joined;
+pub use numbering::{SEARCH_BOUND, labelling};
+use together::Together;
 
 /// The placeholder every variable is renamed to when a premise's
 /// shape is taken, so the shape says where variables occur but not
@@ -249,6 +246,8 @@ struct Rule<'a> {
     reduce: &'a [(String, ReduceSpec)],
     /// Every variable the labeling names, in name order.
     locals: Vec<String>,
+    /// What the atoms' slots don't say of which belong together.
+    together: Together,
     /// Each head field's variable, with its key operand when the
     /// field is a keyed collection.
     fields: Vec<(String, Option<String>)>,
@@ -350,7 +349,8 @@ pub(crate) fn canonicalize(
         let current = respelled.as_deref().unwrap_or(read);
         let named = variables(current);
         let mut once = once_used(conclusion, current, reduce, &named);
-        once.retain(|name| !reads_each_layer(current, name));
+        let layers = layers_read(current);
+        once.retain(|name| !layers.contains(name.as_str()));
         if once.is_empty() && !repeats(current)? {
             break named;
         }
@@ -423,6 +423,7 @@ pub(crate) fn canonicalize(
     let plain = unsaid_concept(conclusion)?;
     let conclusion = &plain;
 
+    let mut together = Together::beside(&locals);
     let mut atoms = Vec::with_capacity(premises.len() + reduce.len() + fields.len());
     let holed = rename_premises(premises, &holes)?;
     for (at, (premise, shape)) in premises.iter().zip(&holed).enumerate() {
@@ -430,23 +431,15 @@ pub(crate) fn canonicalize(
         let shape = encode_premise(shape).ok_or_else(|| TypeError::TypeInference {
             reason: format!("a premise with no wire form: {premise}"),
         })?;
-        // A variable inside a map or a list of terms occurs
-        // in the premise as any other does, at its place in the
-        // pattern.
-        let parameters = premise.parameters();
-        let mut slots = if parameters.has_shapes() {
-            let addressed = parameters.addressed();
-            slots(addressed.iter().map(|(key, term)| (key, *term)), &locals)
-        } else {
-            slots(parameters.iter(), &locals)
-        };
-        if let Some(classes) = classes {
-            class_slots(&mut slots, classes);
-        }
-        if interchangeable(premise, true)? {
-            one_side(&mut slots);
-        }
-        atoms.push(Atom { shape, slots });
+        atoms.push(premise_atom(
+            shape,
+            premise,
+            classes,
+            Keyed::Identity,
+            true,
+            &locals,
+            &mut together,
+        )?);
     }
     for (field, spec) in reduce {
         let shape = encode(&(
@@ -457,6 +450,7 @@ pub(crate) fn canonicalize(
                 listed: spec.listed.clone(),
                 by: spec.by.as_ref().map(|by| rename_term(by, &holes)),
                 with: renamed_with(spec, &holes)?,
+                fits: spec.fits.clone(),
             },
         ))?;
         let mut terms = vec![
@@ -502,6 +496,7 @@ pub(crate) fn canonicalize(
         premises,
         reduce,
         locals,
+        together,
         fields,
         atoms,
         classes,
@@ -549,6 +544,7 @@ pub(crate) fn canonicalize(
                     listed: spec.listed.clone(),
                     by: spec.by.as_ref().map(|by| rename_term(by, &working)),
                     with: renamed_with(spec, &working)?,
+                    fits: spec.fits.clone(),
                 },
             ))
         })
@@ -640,9 +636,11 @@ fn respell(
     let named = loop {
         let current = respelled.as_deref().unwrap_or(read);
         let named = variables(current);
+        let layers = layers_read(current);
+        let kept = |name: &str| in_head.contains(name) || layers.contains(name);
         let once: BTreeSet<String> = once_used_by(current, &named)
             .into_iter()
-            .filter(|name| !in_head.contains(name.as_str()) && !reads_each_layer(current, name))
+            .filter(|name| !kept(name))
             .collect();
         if once.is_empty() && !repeats(current)? {
             break named;
@@ -702,6 +700,7 @@ fn respell(
         Cow::Borrowed(writes)
     };
 
+    let mut together = Together::beside(&locals);
     let mut atoms = Vec::with_capacity(premises.len() + plain.len());
     let holed = rename_premises(premises, &holes)?;
     for (at, (premise, shape)) in premises.iter().zip(&holed).enumerate() {
@@ -710,21 +709,16 @@ fn respell(
             .ok_or_else(|| TypeError::TypeInference {
                 reason: format!("a premise with no wire form: {premise}"),
             })?;
-        let parameters = premise.parameters();
-        let mut slots = if parameters.has_shapes() {
-            let addressed = parameters.addressed();
-            slots(addressed.iter().map(|(key, term)| (key, *term)), &locals)
-        } else {
-            slots(parameters.iter(), &locals)
-        };
-        if let Some(classes) = classes.get(at).and_then(Option::as_ref) {
-            class_slots(&mut slots, classes);
-        }
-        if (keyed == Keyed::Exactly && sides(premise).is_some()) || interchangeable(premise, this)?
-        {
-            one_side(&mut slots);
-        }
-        atoms.push(Atom { shape, slots });
+        let classes = classes.get(at).and_then(Option::as_ref);
+        atoms.push(premise_atom(
+            shape,
+            premise,
+            classes,
+            keyed,
+            this,
+            &locals,
+            &mut together,
+        )?);
     }
     let attributes: Vec<Vec<u8>> = plain
         .iter()
@@ -760,10 +754,10 @@ fn respell(
         if let Some(by) = write.fold.as_ref().and_then(|fold| fold.by.as_ref()) {
             terms.push(("by".to_string(), by.clone()));
         }
-        atoms.push(Atom {
-            shape,
-            slots: slots(terms.iter().map(|(key, term)| (key, term)), &locals),
-        });
+        let mut slots = slots(terms.iter().map(|(key, term)| (key, term)), &locals);
+        together.pattern("is", &write.is, &mut slots)?;
+        slots.sort();
+        atoms.push(Atom { shape, slots });
     }
 
     let spell = |names: &Rename| -> Result<(Vec<u8>, Identity), TypeError> {
@@ -774,31 +768,20 @@ fn respell(
     // only variable structure tells apart from every other, so its name is
     // fixed: `this`, the name such a head's entity always had. The others
     // are numbered in the labelling's order.
-    let names = labelling(
-        &locals,
-        &atoms,
-        |classes| {
-            let mut index = 0usize;
-            Ok::<_, TypeError>(
-                classes
-                    .iter()
-                    .flatten()
-                    .map(|local| {
-                        if subject.as_deref() == Some(local.as_str()) {
-                            return (local.clone(), "this".to_string());
-                        }
-                        let name = format!("{PREFIX}{index}");
-                        index += 1;
-                        (local.clone(), name)
-                    })
-                    .collect(),
-            )
-        },
-        |names| spell(names).map(|(encoded, _)| encoded),
-    )?
-    .ok_or(TypeError::Unlabellable {
+    let order = together.order(&locals, &atoms);
+    let order = order.ok_or(TypeError::Unlabellable {
         bound: SEARCH_BOUND,
     })?;
+    let mut numbers = 0..;
+    let mut names = Rename::new();
+    for local in order {
+        let name = if subject.as_deref() == Some(local.as_str()) {
+            "this".to_string()
+        } else {
+            format!("{PREFIX}{}", numbers.next().unwrap_or_default())
+        };
+        names.insert(local, name);
+    }
     // The body stores its premises in the order of their keys: their
     // wire form, the entity of a concept's head named `this`, as the
     // bodies before writes did, so a rule read back plans its premises
@@ -1000,12 +983,70 @@ fn nameless(side: &Term<Any>, subject: bool) -> Result<Vec<u8>, TypeError> {
     encode(&rename_term(side, &holes))
 }
 
-/// `slots`, those of an equality, with neither side told from the other.
-fn one_side(slots: &mut [(String, String)]) {
-    for (key, _) in slots.iter_mut() {
-        *key = "side".to_string();
+/// What the labelling reads of `premise`: its `shape`, which says all but which
+/// variables it holds, and a slot for each of `locals` it holds.
+///
+/// A slot's key says what the shape leaves open of it. Whatever two spellings
+/// of a premise may order differently shares a key, since the order it was
+/// given in must decide nothing. And whatever tells two slots of one key apart
+/// is said beside them, since otherwise two premises would read alike that are
+/// not. This is the one place both are decided. Three things of a premise are
+/// spelled in no order:
+///
+/// - Fields and layer slots only their variables tell apart share their class
+///   ([`class_slots`]). Which slots belong to one of them is told by a variable
+///   made for each ([`Together`]).
+/// - So do the members of a set, and what is inside them.
+/// - The sides of an equality share a key where only their variables tell them
+///   apart. In a spelling that is [exact](Keyed::Exactly) the shape holds the
+///   sides of any equality in no order. So there the sides of one that holds
+///   two variables, of which one is typed, say, are each keyed by what they
+///   are, and one that holds a single variable has the shared key. The identity
+///   spells such an equality in one order ([`oriented`]), and `this` and `is`
+///   tell its sides.
+///
+/// `it_reads_two_premises_alike_only_where_they_are_one` holds every kind of
+/// premise to it.
+fn premise_atom(
+    shape: Vec<u8>,
+    premise: &Premise,
+    classes: Option<&Rename>,
+    keyed: Keyed,
+    subject: bool,
+    locals: &[String],
+    together: &mut Together,
+) -> Result<Atom, TypeError> {
+    // A variable inside a map or a list of terms occurs in the premise as any
+    // other does, at its place in the pattern.
+    let parameters = premise.parameters();
+    let mut slots = if parameters.has_shapes() {
+        let addressed = parameters.addressed();
+        slots(addressed.iter().map(|(key, term)| (key, *term)), locals)
+    } else {
+        slots(parameters.iter(), locals)
+    };
+    if let Some(classes) = classes {
+        class_slots(&mut slots, classes);
     }
-    slots.sort();
+    if let Some((this, is)) = sides(premise) {
+        let exact = keyed == Keyed::Exactly;
+        // An equality of one variable has nothing to confuse it with. It keeps
+        // the shared key: the names of folds are stored, and were made with it.
+        let lone = slots.windows(2).all(|two| two[0].1 == two[1].1);
+        if interchangeable(premise, subject)? || (exact && lone) {
+            for (key, _) in &mut slots {
+                *key = "side".to_string();
+            }
+        } else if exact {
+            for (key, _) in &mut slots {
+                let side = if key == "this" { this } else { is };
+                *key = format!("side {:?}", nameless(side, subject)?);
+            }
+        }
+        slots.sort();
+    }
+    together.premise(premise, classes, &mut slots)?;
+    Ok(Atom { shape, slots })
 }
 
 /// The two sides of `premise`, an equality of two terms.
@@ -1159,6 +1200,15 @@ fn write_key(polarity: Polarity, attribute: &[u8], write: &Write) -> Result<Vec<
         bytes.push(6);
         part(&mut bytes, fold.apply.to_string().as_bytes());
         term(&mut bytes, fold.by.as_ref())?;
+        // What the chosen value has to be, only where the fold says it.
+        if let Some(fits) = &fold.fits {
+            let reference =
+                reference::pattern_reference(fits).ok_or_else(|| TypeError::TypeInference {
+                    reason: format!("what a fold has to fit, with no reference: {fits}"),
+                })?;
+            bytes.push(7);
+            part(&mut bytes, reference.as_bytes());
+        }
     }
     Ok(bytes)
 }
@@ -1299,13 +1349,12 @@ fn dedup_in_step<T>(keys: &mut Vec<Vec<u8>>, items: &mut Vec<T>) {
     items.truncate(kept + 1);
 }
 
-/// The variables `premises` use exactly once: in one place of one
-/// premise. `named` is every variable the premises name.
-fn once_used_by(premises: &[Premise], named: &BTreeSet<String>) -> BTreeSet<String> {
-    let mut uses = vec![0usize; named.len()];
+/// How many places of `premises` hold each of `named`, in its order.
+fn uses<'a>(premises: &[Premise], named: &'a BTreeSet<String>) -> Vec<(&'a String, usize)> {
+    let mut uses: Vec<(&String, usize)> = named.iter().map(|name| (name, 0)).collect();
     let mut count = |name: &str| {
-        if let Some(at) = named.iter().position(|known| known == name) {
-            uses[at] += 1;
+        if let Ok(at) = uses.binary_search_by_key(&name, |(name, _)| name.as_str()) {
+            uses[at].1 += 1;
         }
     };
     for premise in premises {
@@ -1322,9 +1371,14 @@ fn once_used_by(premises: &[Premise], named: &BTreeSet<String>) -> BTreeSet<Stri
                 .for_each(&mut count);
         }
     }
-    named
-        .iter()
-        .zip(uses)
+    uses
+}
+
+/// The variables `premises` use exactly once: in one place of one
+/// premise. `named` is every variable the premises name.
+fn once_used_by(premises: &[Premise], named: &BTreeSet<String>) -> BTreeSet<String> {
+    uses(premises, named)
+        .into_iter()
         .filter(|(_, uses)| *uses == 1)
         .map(|(name, _)| name.clone())
         .collect()
@@ -1353,26 +1407,7 @@ pub(crate) fn once_used(
     reduce: &[(String, ReduceSpec)],
     named: &BTreeSet<String>,
 ) -> BTreeSet<String> {
-    let mut uses = vec![0usize; named.len()];
-    let mut count = |name: &str| {
-        if let Some(at) = named.iter().position(|known| known == name) {
-            uses[at] += 1;
-        }
-    };
-    for premise in premises {
-        let parameters = premise.parameters();
-        if parameters.has_shapes() {
-            parameters
-                .leaves()
-                .filter_map(Term::name)
-                .for_each(&mut count);
-        } else {
-            parameters
-                .iter()
-                .filter_map(|(_, term)| term.name())
-                .for_each(&mut count);
-        }
-    }
+    let uses = uses(premises, named);
     // The head and the reduce clause read a variable too, so one they
     // name is not used once: a head field's variable layer included.
     let in_head = |name: &str| {
@@ -1390,9 +1425,7 @@ pub(crate) fn once_used(
             read.any(|term| term.name() == Some(name))
         })
     };
-    named
-        .iter()
-        .zip(uses)
+    uses.into_iter()
         .filter(|(name, uses)| {
             *uses == 1 && name.as_str() != "this" && !in_head(name) && !in_reduce(name)
         })
@@ -1446,6 +1479,9 @@ pub(crate) struct Body {
     locals: Vec<String>,
     /// Of each of `locals`, where it occurs, as far as refining tells.
     colours: Vec<Colour>,
+    /// What says which slots of one key belong together, where a premise holds
+    /// a pattern.
+    together: Option<Together>,
 }
 
 /// Where a variable stands in a [`Body`]: 0 and its place among those
@@ -1470,6 +1506,24 @@ impl Body {
                 slots: held(premise),
             })
             .collect();
+        let mut together = None;
+        for (premise, atom) in premises.iter().zip(0..) {
+            if premise.parameters().has_shapes() {
+                let together = together.get_or_insert_with(|| {
+                    let held = atoms.iter().flat_map(|atom| &atom.slots);
+                    let held: Vec<String> = held.map(|(_, name)| name.clone()).collect();
+                    Together::beside(&held)
+                });
+                // A pattern that does not encode is told apart by its shape
+                // alone.
+                let _ = together.premise(premise, None, &mut atoms[atom].slots);
+            }
+        }
+        let made = match &together {
+            Some(together) => together.atoms().to_vec(),
+            None => Vec::new(),
+        };
+        atoms.extend(made);
         let locals: BTreeSet<String> = atoms
             .iter()
             .flat_map(|atom| &atom.slots)
@@ -1482,18 +1536,21 @@ impl Body {
         }));
         let locals: Vec<String> = locals.into_iter().collect();
         let occurrences = Occurrences::new(&locals, &atoms);
-        let colours = refine(initial(&occurrences), &occurrences, false);
+        let colours = refine(initial(&occurrences), &occurrences);
         Self {
             premises: premises.len(),
             atoms,
             locals,
             colours,
+            together,
         }
     }
 
     /// The variables the premise at `index` holds, in the order of its slots.
     pub fn held(&self, index: usize) -> impl Iterator<Item = &String> {
-        self.atoms[index].slots.iter().map(|(_, name)| name)
+        let made = |name: &str| self.together.as_ref().is_some_and(|it| it.is_made(name));
+        let names = self.atoms[index].slots.iter().map(|(_, name)| name);
+        names.filter(move |name| !made(name))
     }
 
     /// What each premise is among the others, whatever the variables are
@@ -1523,8 +1580,7 @@ impl Body {
     /// Where each variable stands. Under any other names, or with the
     /// premises listed in another order, each place goes to the same variable
     /// or to one that swaps with it under a renaming that leaves the body what
-    /// it is. `None` where [`labelling`] finds more ways to number a branch
-    /// than it tries.
+    /// it is. `None` where [`labelling`] gives a branch up.
     ///
     /// The variables refining tells from every other are fixed, and without
     /// them the rest falls into branches, which share none. So each branch is
@@ -1541,37 +1597,28 @@ impl Body {
                 fixed.insert(name, format!("fixed {at}"));
             }
         }
-        let mut branches: Vec<(Vec<u8>, Rename)> = Vec::new();
+        let mut branches = Vec::new();
         for (locals, atoms) in self.branches(&fixed) {
-            let named = |classes: &[Vec<String>]| {
-                let numbered = classes.iter().enumerate();
-                let names = numbered.flat_map(|(at, class)| {
-                    let name = format!("{at:08}");
-                    class.iter().map(move |local| (local.clone(), name.clone()))
-                });
-                Ok::<Rename, Infallible>(names.collect())
-            };
-            let spelled = |names: &Rename| {
-                let mut spelled: Vec<_> = atoms
-                    .iter()
-                    .map(|atom| {
-                        let slots = atom.slots.iter();
-                        let slots = slots.map(|(key, name)| (key, names.get(name).unwrap_or(name)));
-                        (&atom.shape, slots.collect::<Vec<_>>())
-                    })
-                    .collect();
-                spelled.sort();
-                Ok(format!("{spelled:?}").into_bytes())
-            };
-            let Ok(names) = labelling(&locals, &atoms, named, spelled);
-            let names = names?;
-            let Ok::<_, Infallible>(spelling) = spelled(&names);
+            let order = labelling(&locals, &atoms)?.into_iter().enumerate();
+            let names: BTreeMap<String, usize> = order.map(|(at, name)| (name, at)).collect();
+            let mut spelling: Vec<_> = atoms
+                .into_iter()
+                .map(|atom| {
+                    let slots = atom.slots.into_iter();
+                    let slots = slots.map(|(key, name)| match names.get(&name) {
+                        Some(at) => (key, *at, String::new()),
+                        None => (key, usize::MAX, name),
+                    });
+                    (atom.shape, slots.collect::<Vec<_>>())
+                })
+                .collect();
+            spelling.sort();
             branches.push((spelling, names));
         }
         branches.sort();
         for (at, (_, names)) in branches.into_iter().enumerate() {
             for (local, place) in names {
-                stands.insert(local, (at + 1, place.parse().ok()?));
+                stands.insert(local, (at + 1, place));
             }
         }
         Some(stands)
@@ -1581,7 +1628,7 @@ impl Body {
     /// variables of each, and the atoms that hold them, in which a fixed one
     /// is called what `fixed` says.
     fn branches(&self, fixed: &BTreeMap<&str, String>) -> Vec<(Vec<String>, Vec<Atom>)> {
-        let mut joined = Orbits::new(self.locals.len());
+        let mut joined = Joined::default();
         let places: BTreeMap<&str, usize> = self
             .locals
             .iter()
@@ -1596,7 +1643,7 @@ impl Body {
         for atom in &self.atoms {
             let free = free(atom);
             for pair in free.windows(2) {
-                joined.join(&vec![(pair[0], pair[1])]);
+                joined.join([(pair[0], pair[1])]);
             }
         }
         let mut branches: BTreeMap<usize, (Vec<String>, Vec<Atom>)> = BTreeMap::new();
@@ -1622,571 +1669,14 @@ impl Body {
     }
 }
 
-/// The names a labeling assigns the variables: the spelling with the
-/// smallest encoding among those the search visits. A key operand is
-/// named after its field, so the labeling's name for it is replaced.
+/// The names the variables take, by the order they are numbered in. A key
+/// operand is named after its field, so its number is replaced.
 fn label(rule: &Rule<'_>) -> Result<Rename, TypeError> {
-    labelling(
-        &rule.locals,
-        &rule.atoms,
-        |classes| names(classes, rule),
-        |names| spell(rule, names).map(|(encoded, _)| encoded),
-    )?
-    .ok_or(TypeError::Unlabellable {
+    let order = rule.together.order(&rule.locals, &rule.atoms);
+    let order = order.ok_or(TypeError::Unlabellable {
         bound: SEARCH_BOUND,
-    })
-}
-
-/// The canonical names of `locals`, which occur in `atoms`: colour
-/// refinement, then individualisation, as a rule's variables are named.
-///
-/// `name` gives the names a partition into classes induces, the classes
-/// in colour order, and `spell` encodes the whole under a naming. Of the
-/// namings the search visits, the one whose encoding is smallest wins;
-/// `spell` is asked only once the search branches, so a structure with
-/// no tie is never spelled here. With no local, nothing is renamed and
-/// neither is asked. An error
-/// either gives ends the labelling with that error.
-///
-/// Two leaves spelled alike name the whole alike, so the permutation
-/// that takes one's names to the other's is a symmetry of the whole. The
-/// search keeps each it finds, and tries a member of a class only when
-/// no symmetry found so far that fixes every variable individualised on
-/// the way there takes a member already tried to it: the branch it would
-/// open spells, leaf for leaf, as one already visited. The swaps of
-/// alike branches, variables that swap together, are checked before the
-/// search begins (see [`same_premise`]), so such branches are tried once,
-/// whatever order they were written in.
-///
-/// None when the leaves spell more than [`SEARCH_BOUND`] ways: the
-/// spellings a search finds are those of every leaf, whichever it
-/// skipped, so every search of the same atoms, whatever their names,
-/// finds as many and is refused alike. None too, as a last resort, past
-/// [`SEARCH_LIMIT`] leaves however few spellings they hold.
-pub fn labelling<E>(
-    locals: &[String],
-    atoms: &[Atom],
-    mut name: impl FnMut(&[Vec<String>]) -> Result<BTreeMap<String, String>, E>,
-    mut spell: impl FnMut(&BTreeMap<String, String>) -> Result<Vec<u8>, E>,
-) -> Result<Option<BTreeMap<String, String>>, E> {
-    if locals.is_empty() {
-        return Ok(Some(Rename::new()));
-    }
-    let occurrences = Occurrences::new(locals, atoms);
-    let colours = refine(initial(&occurrences), &occurrences, false);
-    let mut walk = Walk {
-        locals,
-        occurrences: &occurrences,
-        name: &mut name,
-        spell: &mut spell,
-        best: None,
-        leaves: 0,
-        seen: BTreeMap::new(),
-        symmetries: Vec::new(),
-        cliques: Vec::new(),
-        orbits: Vec::new(),
-        path: Vec::new(),
-        abort: None,
-        refused: false,
-    };
-    alike(&colours, &mut walk)?;
-    search(colours, &mut walk)?;
-    if walk.refused {
-        return Ok(None);
-    }
-    Ok(Some(walk.best.map(|(_, names)| names).unwrap_or_default()))
-}
-
-/// The most leaves a search visits, however few spellings they hold: a
-/// guard against a search that would not end, not a limit a rule meets.
-/// The symmetries a search finds keep it to a leaf or two per spelling
-/// on every rule it was measured on.
-pub const SEARCH_LIMIT: usize = SEARCH_BOUND * 64;
-
-/// What the search carries down: the variables it labels and where they
-/// occur, the caller's naming and spelling, the best spelling found so
-/// far, how many leaves it has visited, the naming of the first leaf of
-/// each spelling, the symmetries found, each a permutation of the
-/// places of `locals` given by the places it moves, the alike branches
-/// any two of which swap (see [`alike`]), the orbits of each
-/// level of the branch it is in once asked (see [`orbit`]), the levels
-/// of that branch, the level a symmetry just found closes the branch at,
-/// and whether it was refused.
-struct Walk<'w, N, S> {
-    locals: &'w [String],
-    occurrences: &'w Occurrences<'w>,
-    name: &'w mut N,
-    spell: &'w mut S,
-    best: Option<(Vec<u8>, Rename)>,
-    leaves: usize,
-    seen: BTreeMap<Vec<u8>, Rename>,
-    symmetries: Vec<Moved>,
-    cliques: Vec<Vec<Vec<usize>>>,
-    orbits: Vec<Option<Orbits>>,
-    path: Vec<Level>,
-    abort: Option<usize>,
-    refused: bool,
-}
-
-/// A level of the branch the search is in: the place in `locals` of the
-/// member it individualised, and of those it tried there before it.
-struct Level {
-    member: usize,
-    tried: Vec<usize>,
-}
-
-/// Individualise and refine: at a leaf every variable has its own
-/// colour and the spelling it induces is a candidate; elsewhere the
-/// first shared colour class is split by trying each member first, but
-/// a member a symmetry takes a tried one to (see [`labelling`]).
-fn search<E, N, S>(colours: Vec<Colour>, walk: &mut Walk<'_, N, S>) -> Result<(), E>
-where
-    N: FnMut(&[Vec<String>]) -> Result<Rename, E>,
-    S: FnMut(&Rename) -> Result<Vec<u8>, E>,
-{
-    let classes = classes(&colours);
-    let Some(tied) = classes.iter().find(|members| members.len() > 1) else {
-        let named: Vec<Vec<String>> = classes
-            .iter()
-            .map(|members| members.iter().map(|&at| walk.locals[at].clone()).collect())
-            .collect();
-        return leaf(&named, walk);
-    };
-    let level = walk.path.len();
-    walk.path.push(Level {
-        member: 0,
-        tried: Vec::with_capacity(tied.len()),
-    });
-    for &at in tied {
-        if orbit(walk, level, at) {
-            continue;
-        }
-        walk.path[level].member = at;
-        // The orbits below this level are of the branch under the member
-        // it held before.
-        walk.orbits.truncate(level + 1);
-        let mut split = colours.clone();
-        split[at] = hash(&[b"!", &split[at]]);
-        let refined = refine(split, walk.occurrences, true);
-        search(refined, walk)?;
-        if walk.refused || walk.abort.is_some_and(|abort| abort < level) {
-            break;
-        }
-        walk.abort = None;
-        walk.path[level].tried.push(at);
-    }
-    walk.path.pop();
-    walk.orbits.truncate(level);
-    Ok(())
-}
-
-/// A leaf: its spelling is a candidate and, where a leaf before it was
-/// spelled alike, the permutation between their namings is a symmetry,
-/// which closes the branch at the first level whose member it now takes
-/// a tried one to (see [`labelling`]).
-fn leaf<E, N, S>(classes: &[Vec<String>], walk: &mut Walk<'_, N, S>) -> Result<(), E>
-where
-    N: FnMut(&[Vec<String>]) -> Result<Rename, E>,
-    S: FnMut(&Rename) -> Result<Vec<u8>, E>,
-{
-    walk.leaves += 1;
-    if walk.leaves > SEARCH_LIMIT {
-        walk.refused = true;
-        return Ok(());
-    }
-    let names = (walk.name)(classes)?;
-    // A search that never branched has this one leaf, and nothing to
-    // compare it with: it wins unspelled, so a rule with no tie is
-    // spelled only once its caller spells the labelling it gives.
-    if walk.path.is_empty() {
-        walk.best = Some((Vec::new(), names));
-        return Ok(());
-    }
-    let encoded = (walk.spell)(&names)?;
-    match walk.seen.get(&encoded) {
-        Some(earlier) => {
-            if let Some(symmetry) = permutation(walk.locals, earlier, &names) {
-                found(walk, moved(&symmetry));
-                walk.abort = (0..walk.path.len()).find(|&level| {
-                    let member = walk.path[level].member;
-                    orbit(walk, level, member)
-                });
-            }
-        }
-        None if walk.seen.len() >= SEARCH_BOUND => {
-            walk.refused = true;
-            return Ok(());
-        }
-        None => {
-            walk.seen.insert(encoded.clone(), names.clone());
-        }
-    }
-    if walk.best.as_ref().is_none_or(|(known, _)| encoded < *known) {
-        walk.best = Some((encoded, names));
-    }
-    Ok(())
-}
-
-/// A symmetry, by the places it moves: each place it takes elsewhere
-/// and the place it takes it to. A swap of two alike branches moves only
-/// their variables, so keeping it whole would cost a rule of `n` alike
-/// branches `n` places for each of its `n * n / 2` swaps.
-type Moved = Vec<(usize, usize)>;
-
-/// The places a permutation moves, each with where it takes it.
-fn moved(permutation: &[usize]) -> Moved {
-    permutation
-        .iter()
-        .enumerate()
-        .filter(|&(from, &to)| from != to)
-        .map(|(from, &to)| (from, to))
-        .collect()
-}
-
-/// The orbits of the places of `locals` under a set of symmetries: the
-/// places each symmetry takes into one another, joined. For permutations
-/// these are the orbits of the group they generate, which is what
-/// following them from a place reaches.
-struct Orbits {
-    parent: Vec<usize>,
-}
-
-impl Orbits {
-    fn new(count: usize) -> Self {
-        Self {
-            parent: (0..count).collect(),
-        }
-    }
-
-    fn find(&mut self, mut at: usize) -> usize {
-        while self.parent[at] != at {
-            self.parent[at] = self.parent[self.parent[at]];
-            at = self.parent[at];
-        }
-        at
-    }
-
-    fn join(&mut self, symmetry: &Moved) {
-        for &(from, to) in symmetry {
-            let (one, other) = (self.find(from), self.find(to));
-            if one != other {
-                self.parent[one.max(other)] = one.min(other);
-            }
-        }
-    }
-}
-
-/// Whether `symmetry` fixes every member individualised above `level`.
-fn fixes_above(symmetry: &Moved, path: &[Level], level: usize) -> bool {
-    symmetry
-        .iter()
-        .all(|&(from, _)| path[..level].iter().all(|up| up.member != from))
-}
-
-/// Keep a symmetry found, and join it into the orbits of every level
-/// already asked whose members above it fixes.
-fn found<N, S>(walk: &mut Walk<'_, N, S>, symmetry: Moved) {
-    for (level, orbits) in walk.orbits.iter_mut().enumerate() {
-        if let Some(orbits) = orbits
-            && fixes_above(&symmetry, &walk.path, level)
-        {
-            orbits.join(&symmetry);
-        }
-    }
-    walk.symmetries.push(symmetry);
-}
-
-/// Whether the symmetries found so far that fix every member
-/// individualised above `level` take a member tried at `level` to the
-/// one at `at`.
-///
-/// The orbits under them are taken once per level, the first time it is
-/// asked, and kept while the members above it stand: a member set at a
-/// level drops the orbits below it, and a symmetry found later is joined
-/// into those kept (see [`found`]). Taking them anew for each member a
-/// level tries, as each member is asked, cost a rule of `n` alike
-/// branches about `n` to the fifth.
-fn orbit<N, S>(walk: &mut Walk<'_, N, S>, level: usize, at: usize) -> bool {
-    if walk.path[level].tried.is_empty() || (walk.symmetries.is_empty() && walk.cliques.is_empty())
-    {
-        return false;
-    }
-    if walk.orbits.len() <= level {
-        walk.orbits.resize_with(level + 1, || None);
-    }
-    if walk.orbits[level].is_none() {
-        // The members individualised above, marked once, so each
-        // symmetry is checked by the few places it moves.
-        let mut above = vec![false; walk.locals.len()];
-        for up in &walk.path[..level] {
-            above[up.member] = true;
-        }
-        let mut orbits = Orbits::new(walk.locals.len());
-        for symmetry in &walk.symmetries {
-            #[cfg(test)]
-            ORBIT_WORK.with(|work| work.set(work.get() + 1));
-            if symmetry.iter().all(|&(from, _)| !above[from]) {
-                orbits.join(symmetry);
-            }
-        }
-        // Of a clique, the swap of two branches fixes the members above
-        // when neither holds one: the branches holding none are one
-        // orbit, place by place, which joining each to the first of them
-        // gives without the swap of every pair.
-        for clique in &walk.cliques {
-            let mut first: Option<&Vec<usize>> = None;
-            for branch in clique {
-                #[cfg(test)]
-                ORBIT_WORK.with(|work| work.set(work.get() + 1));
-                if branch.iter().any(|&place| above[place]) {
-                    continue;
-                }
-                match first {
-                    None => first = Some(branch),
-                    Some(first) => {
-                        let swap: Moved =
-                            first.iter().copied().zip(branch.iter().copied()).collect();
-                        orbits.join(&swap);
-                    }
-                }
-            }
-        }
-        walk.orbits[level] = Some(orbits);
-    }
-    let Walk { orbits, path, .. } = &mut *walk;
-    let orbits = orbits[level].as_mut().expect("taken above");
-    let target = orbits.find(at);
-    let reached = path[level]
-        .tried
-        .iter()
-        .any(|&tried| orbits.find(tried) == target);
-    #[cfg(test)]
-    if CROSS_CHECK.with(Cell::get) {
-        assert_eq!(
-            reached,
-            reached_by_search(walk, level, at),
-            "the orbits agree with following the symmetries"
-        );
-    }
-    reached
-}
-
-#[cfg(test)]
-use std::cell::Cell;
-
-#[cfg(test)]
-thread_local! {
-    /// The symmetries [`orbit`] has examined, which a test of how the
-    /// work grows reads.
-    static ORBIT_WORK: Cell<usize> = const { Cell::new(0) };
-    /// Whether [`orbit`] checks each answer against
-    /// [`reached_by_search`]: on, but for a test of how the work grows,
-    /// where that check would cost what the orbits save.
-    static CROSS_CHECK: Cell<bool> = const { Cell::new(true) };
-}
-
-/// [`orbit`] the way it was first written, by following every symmetry
-/// that fixes the members above from the members tried: what the orbits
-/// must agree with, checked on every call under test.
-#[cfg(test)]
-fn reached_by_search<N, S>(walk: &Walk<'_, N, S>, level: usize, at: usize) -> bool {
-    let tried = &walk.path[level].tried;
-    // Every swap of two branches of a clique, as `alike` once kept them.
-    let swaps: Vec<Moved> = walk
-        .cliques
-        .iter()
-        .flat_map(|clique| {
-            clique.iter().enumerate().flat_map(move |(at, one)| {
-                clique[at + 1..].iter().map(move |other| {
-                    let mut swap: Moved = one
-                        .iter()
-                        .zip(other)
-                        .flat_map(|(&a, &b)| [(a, b), (b, a)])
-                        .collect();
-                    swap.sort_unstable();
-                    swap
-                })
-            })
-        })
-        .collect();
-    let fixing: Vec<&Moved> = walk
-        .symmetries
-        .iter()
-        .chain(&swaps)
-        .filter(|symmetry| fixes_above(symmetry, &walk.path, level))
-        .collect();
-    let mut reached = vec![false; walk.locals.len()];
-    let mut pending: Vec<usize> = tried.clone();
-    for &from in tried {
-        reached[from] = true;
-    }
-    while let Some(from) = pending.pop() {
-        for symmetry in &fixing {
-            if let Some(&(_, to)) = symmetry.iter().find(|&&(moved, _)| moved == from)
-                && !reached[to]
-            {
-                reached[to] = true;
-                pending.push(to);
-            }
-        }
-    }
-    reached[at]
-}
-
-/// Symmetries the search would find leaf by leaf, found up front: the
-/// swaps of alike branches. Leaving out the variables refinement already
-/// tells apart, the rest fall into branches, the variables any atom
-/// joins; two branches whose variables take the same colours, each
-/// colour once, may swap, the variables of one colour for each other.
-/// The swap of the first of them with each other one is a symmetry when
-/// the whole spells alike under some naming and under that naming
-/// swapped, and the swap of two others is then one too, the first
-/// swapped with each in turn. So the first and the others it swaps with
-/// are kept as one clique, any two of which swap, rather than as each
-/// swap: `n` alike branches are `n * n / 2` swaps, and the orbits they
-/// make are those of joining each branch to the first (see [`orbit`]).
-///
-/// Without these, the search finds a swap of two branches only at a leaf
-/// below the second, and so descends once per level to find what it
-/// skips: a rule of `n` alike branches costs it `n * n / 2` refinements.
-/// With them it descends once.
-fn alike<E, N, S>(colours: &[Colour], walk: &mut Walk<'_, N, S>) -> Result<(), E>
-where
-    N: FnMut(&[Vec<String>]) -> Result<Rename, E>,
-    S: FnMut(&Rename) -> Result<Vec<u8>, E>,
-{
-    let classes = classes(colours);
-    if classes.iter().all(|members| members.len() == 1) {
-        return Ok(());
-    }
-    let mut alone = vec![false; colours.len()];
-    for members in &classes {
-        if let [member] = members.as_slice() {
-            alone[*member] = true;
-        }
-    }
-    // The branches: variables any atom joins, those told apart left out.
-    let mut joined: Vec<usize> = (0..colours.len()).collect();
-    fn root(joined: &mut [usize], mut at: usize) -> usize {
-        while joined[at] != at {
-            joined[at] = joined[joined[at]];
-            at = joined[at];
-        }
-        at
-    }
-    for places in &walk.occurrences.places {
-        let mut first: Option<usize> = None;
-        for &place in places.iter().flatten() {
-            if alone[place] {
-                continue;
-            }
-            match first {
-                None => first = Some(place),
-                Some(first) => {
-                    let (one, other) = (root(&mut joined, first), root(&mut joined, place));
-                    joined[one.max(other)] = one.min(other);
-                }
-            }
-        }
-    }
-    let mut branches: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
-    for (place, alone) in alone.iter().enumerate() {
-        if !alone {
-            let at = root(&mut joined, place);
-            branches.entry(at).or_default().push(place);
-        }
-    }
-    // Branches alike: the same colours, each once.
-    let mut groups: BTreeMap<Vec<&Colour>, Vec<Vec<usize>>> = BTreeMap::new();
-    for members in branches.into_values() {
-        let mut signature: Vec<&Colour> = members.iter().map(|&at| &colours[at]).collect();
-        signature.sort_unstable();
-        if signature.windows(2).any(|pair| pair[0] == pair[1]) {
-            continue;
-        }
-        groups.entry(signature).or_default().push(members);
-    }
-    groups.retain(|_, alike| alike.len() > 1);
-    if groups.is_empty() {
-        return Ok(());
-    }
-    let alone: Vec<Vec<String>> = walk
-        .locals
-        .iter()
-        .map(|local| vec![local.clone()])
-        .collect();
-    let given = (walk.name)(&alone)?;
-    let spelled = (walk.spell)(&given)?;
-    let by_colour = |branch: &[usize]| -> BTreeMap<&Colour, usize> {
-        branch.iter().map(|&at| (&colours[at], at)).collect()
-    };
-    for alike in groups.values() {
-        let first = by_colour(&alike[0]);
-        let mut swapping: Vec<BTreeMap<&Colour, usize>> = Vec::new();
-        for other in &alike[1..] {
-            let other = by_colour(other);
-            let swap = swapped(colours.len(), &first, &other);
-            // Named in the given order swapped: each variable takes the
-            // name the one it swaps with had.
-            let order: Vec<Vec<String>> = swap
-                .iter()
-                .map(|&at| vec![walk.locals[at].clone()])
-                .collect();
-            let renamed = (walk.name)(&order)?;
-            if (walk.spell)(&renamed)? == spelled {
-                swapping.push(other);
-            }
-        }
-        // The first swaps with each of these, and so any two of them
-        // swap: one clique, each branch its places in colour order.
-        if !swapping.is_empty() {
-            walk.cliques.push(
-                [first]
-                    .into_iter()
-                    .chain(swapping)
-                    .map(|branch| branch.into_values().collect())
-                    .collect(),
-            );
-        }
-    }
-    Ok(())
-}
-
-/// The permutation of `count` places that swaps the places of `one` and
-/// `other` of each colour and fixes every other place.
-fn swapped(
-    count: usize,
-    one: &BTreeMap<&Colour, usize>,
-    other: &BTreeMap<&Colour, usize>,
-) -> Vec<usize> {
-    let mut swap: Vec<usize> = (0..count).collect();
-    for (colour, &at) in one {
-        if let Some(&to) = other.get(colour) {
-            swap[at] = to;
-            swap[to] = at;
-        }
-    }
-    swap
-}
-
-/// The permutation of the places of `locals` that takes each variable to
-/// the one `earlier` gives the name `names` gives it: a symmetry, when
-/// both spell the whole alike. None unless both name every local, no two
-/// alike.
-fn permutation(locals: &[String], earlier: &Rename, names: &Rename) -> Option<Vec<usize>> {
-    let named: BTreeMap<&String, usize> = locals
-        .iter()
-        .enumerate()
-        .map(|(at, local)| Some((earlier.get(local)?, at)))
-        .collect::<Option<_>>()?;
-    let permutation: Vec<usize> = locals
-        .iter()
-        .map(|local| named.get(names.get(local)?).copied())
-        .collect::<Option<_>>()?;
-    let mut image = permutation.clone();
-    image.sort_unstable();
-    image.dedup();
-    (named.len() == locals.len() && image.len() == locals.len()).then_some(permutation)
+    })?;
+    names(&order, rule)
 }
 
 /// A variable's colour: a hash of where it occurs and, round by round,
@@ -2196,15 +1686,14 @@ type Colour = [u8; 32];
 /// Where each variable occurs: for each of `locals`, by place, the atoms
 /// it occurs in and the slot it fills there, in the atoms' order; for
 /// each slot of each atom, the place of the variable it holds, if a
-/// local; whether each atom's slots are in key order; and, made only
-/// once a search branches, the hash of each occurrence's shape and key
-/// begun, which every refinement after goes on from.
+/// local; whether each atom's slots are in key order; and, made only where a
+/// part is refined again, the hash of each occurrence's shape and key.
 struct Occurrences<'a> {
     atoms: &'a [Atom],
     of: Vec<Vec<(usize, usize)>>,
     places: Vec<Vec<Option<usize>>>,
     sorted: Vec<bool>,
-    begun: OnceCell<Vec<Vec<blake3::Hasher>>>,
+    marks: Vec<OnceCell<Vec<Colour>>>,
 }
 
 impl<'a> Occurrences<'a> {
@@ -2245,30 +1734,18 @@ impl<'a> Occurrences<'a> {
             of,
             places,
             sorted,
-            begun: OnceCell::new(),
+            marks: vec![OnceCell::new(); locals.len()],
         }
     }
 
-    /// The hash of the shape and key of the `nth` occurrence of the
-    /// variable at `place` begun: kept once `kept` asks for it, a search
-    /// refining the same occurrences again and again, and made afresh
-    /// otherwise, a rule refined once keeping nothing.
-    fn begin(&self, place: usize, nth: usize, kept: bool) -> blake3::Hasher {
-        if kept {
-            let begun = self.begun.get_or_init(|| {
-                self.of
-                    .iter()
-                    .map(|of| {
-                        of.iter()
-                            .map(|&(index, slot)| self.start(index, slot))
-                            .collect()
-                    })
-                    .collect()
-            });
-            return begun[place][nth].clone();
-        }
-        let (index, slot) = self.of[place][nth];
-        self.start(index, slot)
+    /// The hash of the shape and key of each occurrence of the variable at
+    /// `place`.
+    fn marks(&self, place: usize) -> &[Colour] {
+        self.marks[place].get_or_init(|| {
+            let of = self.of[place].iter();
+            of.map(|&(index, slot)| *self.start(index, slot).finalize().as_bytes())
+                .collect()
+        })
     }
 
     fn start(&self, index: usize, slot: usize) -> blake3::Hasher {
@@ -2294,13 +1771,17 @@ fn initial(occurrences: &Occurrences<'_>) -> Vec<Colour> {
         .collect()
 }
 
+/// The most slots of an atom [`refine`] reads anew for each variable in it. Of
+/// a wider one each reads a hash made once, so that a set of ten thousand
+/// variables is not read ten thousand times a round.
+const WIDE: usize = 256;
+
 /// Refine colours by the colours of the variables each occurrence
 /// sits beside, until the partition stops splitting. A colour only
 /// ever folds its own history in, so classes never merge. A name an
 /// atom holds that is not among the variables is fixed, not labelled,
-/// and its colour is its own name. A search, refining again after each
-/// split, `kept`s the hashes every round begins with.
-fn refine(mut colours: Vec<Colour>, occurrences: &Occurrences<'_>, kept: bool) -> Vec<Colour> {
+/// and its colour is its own name.
+fn refine(mut colours: Vec<Colour>, occurrences: &Occurrences<'_>) -> Vec<Colour> {
     let mut distinct = count(&colours);
     let mut around: Vec<Option<Vec<Colour>>> = vec![None; occurrences.atoms.len()];
     let most = occurrences.of.iter().map(Vec::len).max().unwrap_or(0);
@@ -2313,13 +1794,17 @@ fn refine(mut colours: Vec<Colour>, occurrences: &Occurrences<'_>, kept: bool) -
             .of
             .iter()
             .zip(&colours)
-            .enumerate()
-            .map(|(place, (of, own))| {
+            .map(|(of, own)| {
                 occurring.clear();
-                for (nth, (index, _)) in of.iter().enumerate() {
-                    let neighbours = around[*index]
-                        .get_or_insert_with(|| neighbours(occurrences, *index, &colours));
-                    let mut hasher = occurrences.begin(place, nth, kept);
+                for (index, slot) in of {
+                    let neighbours = around[*index].get_or_insert_with(|| {
+                        let held = neighbours(occurrences, *index, &colours);
+                        match held.len() > WIDE {
+                            true => vec![hash_all(&held)],
+                            false => held,
+                        }
+                    });
+                    let mut hasher = occurrences.start(*index, *slot);
                     for colour in neighbours.iter() {
                         absorb(&mut hasher, colour);
                     }
@@ -2398,14 +1883,13 @@ fn classes(colours: &[Colour]) -> Vec<Vec<usize>> {
     by_colour.into_values().collect()
 }
 
-/// Canonical names in class order: `~0`, `~1`, ... Every variable but
+/// Canonical names in `order`: `~0`, `~1`, ... Every variable but
 /// `this` is renamed, so nothing is left for them to collide with. A
 /// key operand takes its field's name with the key suffix, since the
 /// head's encoding derives it from the field.
-fn names(classes: &[Vec<String>], rule: &Rule<'_>) -> Result<Rename, TypeError> {
-    let mut names: Rename = classes
+fn names(order: &[String], rule: &Rule<'_>) -> Result<Rename, TypeError> {
+    let mut names: Rename = order
         .iter()
-        .flatten()
         .enumerate()
         .map(|(index, local)| (local.clone(), format!("{PREFIX}{index}")))
         .collect();
@@ -2473,6 +1957,7 @@ fn spell(rule: &Rule<'_>, names: &Rename) -> Result<(Vec<u8>, Identity), TypeErr
                     listed: spec.listed.clone(),
                     by: spec.by.as_ref().map(|by| rename_term(by, names)),
                     with: renamed_with(spec, names)?,
+                    fits: spec.fits.clone(),
                 },
             ))
         })
@@ -2732,28 +2217,29 @@ fn blank_layered(query: &ConceptQuery, name: &str, field: &ConceptFieldDescripto
         && query.terms.get(name).is_some_and(Term::says_nothing)
 }
 
-/// Whether a premise of `premises` reads its relation in the layer `name`:
-/// such a read finds the facts stored in each layer, one row a layer, where
-/// a blank in its place finds what rules deduce beside them and elects one
-/// value across every layer (R45, `:in ?layer` against `:in _`), so the
-/// variable is not spelled as a blank though used once.
+/// The variables `premises` read a relation in the layer of: such a read finds
+/// the facts stored in each layer, one row a layer, where a blank in its place
+/// finds what rules deduce beside them and elects one value across every layer
+/// (R45, `:in ?layer` against `:in _`), so the variable is not spelled as a
+/// blank though used once.
 ///
 /// A concept premise needs no arm here: a layered field it leaves unbound
 /// is given a variable of its own (see [`unjoined`]).
-fn reads_each_layer(premises: &[Premise], name: &str) -> bool {
-    premises.iter().any(|premise| {
+fn layers_read(premises: &[Premise]) -> HashSet<&str> {
+    let layers = premises.iter().filter_map(|premise| {
         let (Premise::Assert(proposition) | Premise::Unless(Negation(proposition))) = premise;
         let layer = match proposition {
             Proposition::Attribute(query) => query.layer(),
             Proposition::OptionalAttribute(query) => query.query().layer(),
             Proposition::Shaped(shaped) => match &**shaped {
                 Shaped::Read(read) => &read.layer,
-                _ => return false,
+                _ => return None,
             },
-            _ => return false,
+            _ => return None,
         };
-        layer.name() == Some(name)
-    })
+        layer.name()
+    });
+    layers.collect()
 }
 
 /// Whether `premise` is a concept premise binding a required field read
@@ -3451,7 +2937,8 @@ fn encode<T: serde::Serialize>(value: &T) -> Result<Vec<u8>, TypeError> {
     })
 }
 
-/// The labeled variables among `parameters`, by key, in key order.
+/// The labeled variables among `parameters`, by key, in key order. `locals`,
+/// the variables to label, are sorted.
 fn slots<'a>(
     parameters: impl Iterator<Item = (&'a String, &'a Term<Any>)>,
     locals: &[String],
@@ -3459,10 +2946,8 @@ fn slots<'a>(
     let mut slots: Vec<(String, String)> = parameters
         .filter_map(|(key, term)| {
             let name = term.name()?;
-            locals
-                .iter()
-                .any(|local| local == name)
-                .then(|| (key.clone(), name.to_string()))
+            let local = locals.binary_search_by(|local| local.as_str().cmp(name));
+            local.is_ok().then(|| (key.clone(), name.to_string()))
         })
         .collect();
     slots.sort();
@@ -3506,10 +2991,6 @@ mod tests {
     wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
     use serde_json::{Value, json};
-    use std::cell::Cell;
-    use std::collections::BTreeMap;
-    #[cfg(not(target_arch = "wasm32"))]
-    use std::time::{Duration, Instant};
 
     use crate::error::TypeError;
 
@@ -4364,191 +3845,7 @@ mod tests {
             }
         }
     }
-
-    /// The atoms of `groups` alike branches, as in a select of concept
-    /// reads: one variable `e` every branch shares, and each branch a
-    /// variable of its own it uses twice, `(?e :t/v ?xi) (?xi :t/w _)`.
-    fn branches(groups: usize) -> (Vec<String>, Vec<super::Atom>) {
-        let mut locals = vec!["e".to_string()];
-        let mut atoms = Vec::new();
-        for branch in 0..groups {
-            let x = format!("x{branch}");
-            locals.push(x.clone());
-            atoms.push(super::Atom {
-                shape: b"t/v".to_vec(),
-                slots: vec![("is".into(), x.clone()), ("of".into(), "e".into())],
-            });
-            atoms.push(super::Atom {
-                shape: b"t/w".to_vec(),
-                slots: vec![("of".into(), x)],
-            });
-        }
-        (locals, atoms)
-    }
-
-    /// The labelling of `atoms`, with names by colour order and the
-    /// spelling the sorted atoms under them: what a rule's labelling is,
-    /// on atoms alone.
-    fn label_atoms(locals: &[String], atoms: &[super::Atom]) -> Option<BTreeMap<String, String>> {
-        let name = |classes: &[Vec<String>]| -> Result<BTreeMap<String, String>, ()> {
-            Ok(classes
-                .iter()
-                .flatten()
-                .enumerate()
-                .map(|(at, local)| (local.clone(), format!("v{at:04}")))
-                .collect())
-        };
-        let spell = |names: &BTreeMap<String, String>| -> Result<Vec<u8>, ()> {
-            let mut spelled: Vec<Vec<u8>> = atoms
-                .iter()
-                .map(|atom| {
-                    let mut bytes = atom.shape.clone();
-                    for (key, local) in &atom.slots {
-                        bytes.push(b'|');
-                        bytes.extend_from_slice(key.as_bytes());
-                        bytes.push(b'=');
-                        bytes.extend_from_slice(names[local].as_bytes());
-                    }
-                    bytes
-                })
-                .collect();
-            spelled.sort();
-            Ok(spelled.join(&b';'))
-        };
-        super::labelling(locals, atoms, name, spell).expect("no error")
-    }
-
-    /// Random atoms over a few shapes and variables, many of them alike
-    /// up to renaming, labelled with every [`orbit`](super::orbit) answer
-    /// checked against following the symmetries one by one: the orbits
-    /// decide as the search did before them, so they label every body as
-    /// it was labelled, and its identity does not move.
-    #[dialog_common::test]
-    fn orbits_answer_as_following_the_symmetries_on_random_atoms() {
-        let mut state: u64 = 0x2545_f491_4f6c_dd1d;
-        let mut next = |bound: usize| {
-            state ^= state << 13;
-            state ^= state >> 7;
-            state ^= state << 17;
-            (state % bound as u64) as usize
-        };
-        let shapes: [&[u8]; 3] = [b"a", b"b", b"c"];
-        for _ in 0..300 {
-            let count = 2 + next(6);
-            let locals: Vec<String> = (0..count).map(|at| format!("x{at}")).collect();
-            let mut atoms = Vec::new();
-            // A few branches written alike, then some atoms at random.
-            let template = 1 + next(3);
-            for branch in 0..count / 2 {
-                for step in 0..template {
-                    atoms.push(super::Atom {
-                        shape: shapes[step % 3].to_vec(),
-                        slots: vec![
-                            ("of".into(), locals[branch].clone()),
-                            ("is".into(), locals[(branch + count / 2) % count].clone()),
-                        ],
-                    });
-                }
-            }
-            for _ in 0..next(4) {
-                atoms.push(super::Atom {
-                    shape: shapes[next(3)].to_vec(),
-                    slots: vec![
-                        ("of".into(), locals[next(count)].clone()),
-                        ("is".into(), locals[next(count)].clone()),
-                    ],
-                });
-            }
-            let labelled = label_atoms(&locals, &atoms);
-            // One body written in another order is labelled alike.
-            atoms.reverse();
-            assert_eq!(label_atoms(&locals, &atoms).is_some(), labelled.is_some());
-        }
-    }
-
-    /// How long compiling a rule of `n` alike branches takes, each
-    /// `(?e :t/v ?xi) (?xi :t/w ?yi)` with `?yi` used once: the shape of a
-    /// select of `n` concept reads (#1186). Run by hand:
-    /// `cargo test --release -p dialog-query --lib -- --ignored --nocapture
-    /// measure_compiling_alike_branches`.
-    #[cfg(not(target_arch = "wasm32"))]
-    #[dialog_common::test]
-    #[ignore = "a measurement, run by hand"]
-    fn measure_compiling_alike_branches() {
-        super::CROSS_CHECK.with(|check| check.set(false));
-        for count in [20usize, 40, 80, 160, 320] {
-            // The first branch's variable is the head's field.
-            let name = |branch: usize| match branch {
-                0 => "v".to_string(),
-                _ => format!("x{branch}"),
-            };
-            let mut when = Vec::new();
-            for branch in 0..count {
-                when.push(json!({
-                    "assert": head("v", "t/v"),
-                    "where": {
-                        "this": { "?": { "name": "this" } },
-                        "v": { "?": { "name": name(branch) } }
-                    }
-                }));
-                when.push(json!({
-                    "assert": head("w", "t/w"),
-                    "where": {
-                        "this": { "?": { "name": name(branch) } },
-                        "w": { "?": { "name": format!("y{branch}") } }
-                    }
-                }));
-            }
-            let descriptor: DeductiveRuleDescriptor = serde_json::from_value(json!({
-                "deduce": head("v", "out/v"),
-                "when": when,
-            }))
-            .expect("descriptor parses");
-            super::ORBIT_WORK.with(|work| work.set(0));
-            let start = Instant::now();
-            let rule = descriptor.compile().expect("rule compiles");
-            let took = start.elapsed();
-            eprintln!(
-                "alike branches {count}: compile {took:?}, orbit work {}, {}",
-                super::ORBIT_WORK.with(Cell::get),
-                rule.this()
-            );
-        }
-        super::CROSS_CHECK.with(|check| check.set(true));
-    }
-
-    /// The work of the search's symmetry bookkeeping grows about as the
-    /// square of the number of alike branches, not as its fifth power: a
-    /// select of 160 concept reads took minutes to label (#1186).
-    #[dialog_common::test]
-    fn the_orbit_work_of_alike_branches_grows_about_quadratically() {
-        super::CROSS_CHECK.with(|check| check.set(false));
-        let mut work = Vec::new();
-        for groups in [40, 80, 160] {
-            let (locals, atoms) = branches(groups);
-            super::ORBIT_WORK.with(|work| work.set(0));
-            // Wall time only where a clock runs: the work counted below
-            // is the same on every target.
-            #[cfg(not(target_arch = "wasm32"))]
-            let started = Instant::now();
-            assert!(label_atoms(&locals, &atoms).is_some(), "{groups} label");
-            #[cfg(not(target_arch = "wasm32"))]
-            {
-                let took = started.elapsed();
-                assert!(
-                    took < Duration::from_secs(120),
-                    "{groups} alike branches took {took:?}"
-                );
-            }
-            work.push(super::ORBIT_WORK.with(Cell::get));
-        }
-        super::CROSS_CHECK.with(|check| check.set(true));
-        // Doubling the branches at most about quadruples the work, where
-        // following each symmetry for each member multiplied it by about
-        // forty.
-        eprintln!("orbit work at 40, 80 and 160 alike branches: {work:?}");
-        for pair in work.windows(2) {
-            assert!(pair[1] <= pair[0] * 6, "work {work:?}");
-        }
-    }
 }
+
+#[cfg(test)]
+mod atom_tests;
