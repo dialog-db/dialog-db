@@ -27,7 +27,17 @@ const CONCEPTS: &str = "(concept :a/v :the app.a/v :as any)
      (concept :b/v :the app.b/v :as any)
      (concept :c/v :the app.c/v :as any)
      (concept :e/to :the app.e/to :as entity)
-     (concept :e/n :the app.e/n :as natural)";
+     (concept :e/n :the app.e/n :as natural)
+     (concept :v/a :the app.v/a :as natural)
+     (concept :v/b :the app.v/b :as natural)
+     (concept :v/c :the app.v/c :as natural)
+     (concept :v/n :the app.v/n :as natural)
+     (concept :v/to :the app.v/to :as entity)
+     (concept :v/both :the app.v/both :as natural)
+     (concept :v/up :the app.v/up :as entity)
+     (rule (deduce (?p :v/both* ?n)) (?p :v/a* 1) (?p :v/b* 3) (?p :v/n* ?n))
+     (rule (deduce (?p :v/up* ?q)) (?p :v/to ?q) (?p :v/a* 1) (?p :v/b* 2))
+     (rule (deduce (?p :v/up* ?q)) (?p :v/up* ?m) (?m :v/to ?q) (?m :v/a* 1) (?m :v/b* 2))";
 
 fn name(at: usize) -> String {
     format!("id:{at:0>5}")
@@ -67,6 +77,42 @@ fn linked(at: usize) -> Vec<(&'static str, Value)> {
     if at.is_multiple_of(56) {
         held.push(("app.a/v", Value::from(7u128)));
         held.push(("app.b/v", Value::from(7u128)));
+    }
+    held
+}
+
+/// How many entities have [`drawn`].
+const DRAWN: usize = 2_000;
+
+/// Values drawn at random: of each of `app.v/a` to `app.v/f` half the entities
+/// have 1, one in 8 has 2 and one in 200 has 3, the others a number of their
+/// own. One in three has a second value beside. Each has half its place in
+/// `app.v/n` and one other entity in `app.v/to`.
+fn drawn(at: usize) -> Vec<(&'static str, Value)> {
+    let to = name((at * 7 + 1) % DRAWN).parse().expect("an entity");
+    let mut held = vec![
+        ("app.v/n", Value::from(at as u128 / 2)),
+        ("app.v/to", Value::Entity(to)),
+    ];
+    let relations = [
+        "app.v/a", "app.v/b", "app.v/c", "app.v/d", "app.v/e", "app.v/f",
+    ];
+    for (nth, relation) in relations.into_iter().enumerate() {
+        for again in 0..=usize::from(at % 3 == 1) {
+            let mut drawn = (at * 16 + nth + 8 * again) as u64 + 1 + (1 << 40);
+            for _ in 0..3 {
+                drawn = (drawn ^ (drawn >> 31)).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+            }
+            held.push((
+                relation,
+                Value::from(match (drawn >> 32) % 200 {
+                    0 => 3,
+                    1..26 => 2,
+                    26..126 => 1,
+                    _ => at as u128 + 100,
+                }),
+            ));
+        }
     }
     held
 }
@@ -248,5 +294,24 @@ async fn it_looks_up_what_follows_the_two_values_beside_one_another() -> Result<
         .map(|((text, most), (trips, rows))| (text, most, trips, rows.len()))
         .collect();
     assert!(longer.is_empty(), "{longer:#?}");
+    Ok(())
+}
+
+/// Where another beginning saves nothing the join begins as it was planned:
+/// where it reads the ranges side by side whichever is first, and where a rule
+/// that reads itself follows, whose rounds wait for less where a longer read
+/// fetched what they come to. Begun anew, they wait for 6 and 35 trips.
+#[tokio::test(start_paused = true)]
+async fn it_begins_as_planned_where_another_beginning_saves_nothing() -> Result<()> {
+    let _alone = simulation::counting().await;
+    let joins = [
+        ("(select (?p :v/both* ?n))", 5),
+        ("(select (?p :v/c* 2) (?p :v/a* 3) (?p :v/up* ?q))", 9),
+    ];
+    let told = trips(DRAWN, drawn, &joins.map(|(text, _)| text)).await?;
+    for ((text, most), (trips, rows)) in joins.iter().zip(&told) {
+        assert!(!rows.is_empty(), "{text}");
+        assert!(trips <= most, "{text}: {trips} trips");
+    }
     Ok(())
 }

@@ -5,6 +5,7 @@ use super::segments::{SEGMENT, Segments};
 use crate::attribute::The;
 use crate::attribute::query::DynamicAttributeQuery;
 use crate::attribute::query::all::pushes_interval;
+use crate::concept::query::affected::reads_of_premise;
 use crate::concept::query::nesting::Descent;
 use crate::concept::query::{ConceptNarrowing, ConceptQuery};
 use crate::merge_join::{Missing, held_merge_join, left_merge_join, multi_merge_join_repeating};
@@ -490,7 +491,41 @@ impl Conjunction {
         let ranges: Option<Vec<_>> = ranges.into_iter().collect();
         // One that fails to be read is met again, and reported, by the plan.
         let narrowest = Provider::<Narrowest>::execute(env, ranges?).await.ok()??;
-        narrowest.checked_sub(1)
+        let other = narrowest.checked_sub(1)?;
+        (!self.reads_the_same(row, env).await).then_some(other)
+    }
+
+    /// Whether this plan waits for no less where it begins with another read:
+    ///
+    /// - where it merges for `row`, it reads every range in full, side by
+    ///   side, whichever is first;
+    /// - where a step reads what a rule derives of itself, the rounds follow
+    ///   one another through entities that no round knows ahead, and what a
+    ///   longer read fetched is what they need not wait for (see
+    ///   [`as_planned`](Self::as_planned)).
+    async fn reads_the_same<'a, Env>(&self, row: &Match, env: &'a Env) -> bool
+    where
+        Env: crate::Scope<'a>,
+    {
+        let merged = self
+            .merge_variable()
+            .is_some_and(|variable| row.value_of(&variable).is_none());
+        if merged && self.scans_balanced_for(row, env).await {
+            return true;
+        }
+        for step in self.steps.iter().filter(|step| step.reads()) {
+            // One that fails to be read is met again, and reported, by the plan.
+            let recurs = match step {
+                Plan::Recall(..) => true,
+                step => reads_of_premise(&step.as_premise(), env)
+                    .await
+                    .map_or(true, |reads| reads.recurs()),
+            };
+            if recurs {
+                return true;
+            }
+        }
+        false
     }
 
     /// What the first read of this plan reads of what is stored for `row`,

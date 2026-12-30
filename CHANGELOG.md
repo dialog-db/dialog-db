@@ -8616,7 +8616,7 @@ What this changes for you:
 - The rows are the same, and in the same order. It is decided each time the
   query runs, so a rule, its identity and the order it is written in stay out of
   it. Only what is stored is compared: a join with a relation that a rule
-  derives begins as before.
+  derives begins as before. So does one with a relation whose rule reads itself.
 
 Why: each thing looked up on a device that holds nothing is fetched over the
 network.
