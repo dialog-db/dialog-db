@@ -37,7 +37,7 @@ Why: "Person across devices should be called Persona" (the maintainer,
 
 #### Compatibility and migration
 
-- **An invocation addressed to another than its subject** (#2672, #PRNUM) is
+- **An invocation addressed to another than its subject** (#2672, #2679) is
   refused by this release. Dialog's clients of 0.5 address the subject, so they go
   on working, and nothing stored changes. Commands of your own that your clients
   address to a service are refused once that service runs this release: change the
@@ -684,7 +684,7 @@ Why: `(option ?x)` means one thing wherever it stands.
 ### Breaking: an invocation is addressed to its subject, or refused
 
 [#2672](https://github.com/dialog-db/dialog-db/pull/2672) and
-[#PRNUM](https://github.com/dialog-db/dialog-db/pull/PRNUM).
+[#2679](https://github.com/dialog-db/dialog-db/pull/2679).
 
 An invocation forms a loop: its proofs lead from the subject to the issuer, and
 its audience leads back to the subject. The audience was never checked. Now one
