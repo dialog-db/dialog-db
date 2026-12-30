@@ -4,8 +4,9 @@ use std::str::from_utf8;
 use serde::{Deserialize, Serialize};
 
 use crate::key::varkey::{self, ValuePayload};
+use crate::key::{CoverageNames, coverage_key_by};
 use crate::model::decode_value;
-use crate::{Datum, DialogCorpusError, Entity, Key, Relation, State, coverage_key, history_key};
+use crate::{Datum, DialogCorpusError, Entity, Key, Relation, State, history_key};
 use dialog_search_tree::Manifest;
 
 use super::{Cause, Claim, Version};
@@ -75,7 +76,7 @@ impl Record {
     }
 
     /// The compact coverage entry mirroring this record, when it covers
-    /// anything: the [`coverage_key`] for the claim at `version`, and a
+    /// anything: the [`coverage_key`](crate::coverage_key) for the claim at `version`, and a
     /// [`Datum`] carrying only what a repair pass needs — the entity, the
     /// attribute, the superseded versions, and the polarity. No value
     /// bytes: coverage matches claims by version, never by content, and
@@ -83,12 +84,27 @@ impl Record {
     /// replacement since the sync base" a cheap scoped diff. `None` for
     /// records that cover nothing (plain assertions, genesis
     /// retractions).
-    pub fn coverage_entry(&self, version: &Version) -> Option<(Key, State<Datum>)> {
+    pub fn coverage_entry(
+        &self,
+        version: &Version,
+        manifest: &Manifest,
+    ) -> Option<(Key, State<Datum>)> {
+        self.coverage_entry_by(version, manifest, CoverageNames::Typed)
+    }
+
+    /// The [`coverage_entry`](Self::coverage_entry) whose key names the value
+    /// by `names`.
+    pub(crate) fn coverage_entry_by(
+        &self,
+        version: &Version,
+        manifest: &Manifest,
+        names: CoverageNames,
+    ) -> Option<(Key, State<Datum>)> {
         let claim = self.claim();
         if claim.cause.versions().is_empty() {
             return None;
         }
-        let key = coverage_key(version, &claim.of, &claim.the, &claim.is);
+        let key = coverage_key_by(version, &claim.of, &claim.the, &claim.is, manifest, names);
         let mut datum = Datum::default();
         datum.version = Some(*version);
         datum.supersedes = claim.cause.versions().to_vec();
