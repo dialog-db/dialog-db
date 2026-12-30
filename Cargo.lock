@@ -1872,6 +1872,7 @@ dependencies = [
  "icu_properties",
  "ipld-core",
  "merkle-reference",
+ "percent-encoding",
  "pin-project-lite",
  "serde",
  "serde_ignored",

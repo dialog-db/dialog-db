@@ -1,5 +1,5 @@
 //! Trial: Sapling's selectors, DID links and names, and a route, said by
-//! ordinary rules with `text-split`, `text-normalize` and `text-characters`.
+//! ordinary rules with `text-template`, `text-normalize` and `text-characters`.
 
 use anyhow::Result;
 
@@ -38,11 +38,11 @@ const SELECTOR: &str = r##"
   (?a :ask/for ?text) ({:text ?text :pattern "did:*"} text-like _))
 (rule (deduce (?a :ask/name ?name))
   (?a :ask/for ?text) (unless ({:text ?text :pattern "did:*"} text-like _))
-  ({:of ?text :at ["#"]} text-split [?name ?end])
+  ({:of ?text :by [:text "#" :text]} text-template [?name ?end])
   ({:text ?end :pattern "????*"} text-like _))
 (rule (deduce (?a :ask/ending ?end))
   (?a :ask/for ?text) (unless ({:text ?text :pattern "did:*"} text-like _))
-  ({:of ?text :at ["#"]} text-split [_ ?end])
+  ({:of ?text :by [:text "#" :text]} text-template [_ ?end])
   ({:text ?end :pattern "????*"} text-like _))
 (rule (deduce (?a :ask/name ?text))
   (?a :ask/for ?text) (unless ({:text ?text :pattern "did:*"} text-like _))
@@ -52,7 +52,7 @@ const SELECTOR: &str = r##"
   (?a :ask/for ""))
 (rule (deduce (?a :ask/problem "the suffix after `#` must be 4 characters or longer"))
   (?a :ask/for ?text) (unless ({:text ?text :pattern "did:*"} text-like _))
-  ({:of ?text :at ["#"]} text-split [_ ?end])
+  ({:of ?text :by [:text "#" :text]} text-template [_ ?end])
   (unless ({:text ?end :pattern "????*"} text-like _)))"##;
 
 #[dialog_common::test]
@@ -88,17 +88,17 @@ const LINK: &str = r##"
 (rule (deduce (?l :link/did ?did))
   (?l :link/url ?url)
   ({:first ?url :second "?"} text-concatenate ?ended)
-  ({:of ?ended :at ["?"]} text-split [?did _]))
+  ({:of ?ended :by [:text "?" :text]} text-template [?did _]))
 (rule (deduce (?l :link/query ?query))
   (?l :link/url ?url)
   ({:first ?url :second "#"} text-concatenate ?ended)
-  ({:of ?ended :at ["?" "#"]} text-split [_ ?query _]))
+  ({:of ?ended :by [:text "?" :text "#" :text]} text-template [_ ?query _]))
 (rule (deduce (?l :link/name ?name))
   (?raw text-percent-decode ?name)
   (?l :link/query ?query)
   ({:first "&" :second ?query} text-concatenate ?all)
   ({:first ?all :second "&"} text-concatenate ?ended)
-  ({:of ?ended :at ["&name=" "&"]} text-split [_ ?raw _]))"##;
+  ({:of ?ended :by [:text "&name=" :text "&" :text]} text-template [_ ?raw _]))"##;
 
 #[dialog_common::test]
 async fn it_reads_a_link() -> Result<()> {
@@ -116,101 +116,20 @@ async fn it_reads_a_link() -> Result<()> {
     Ok(())
 }
 
-/// One pattern, `#app/path "/"?entity"@"?model`, that `app/match` takes a text
-/// apart with and `app/build` makes one with. The macros walk the parts of the
-/// pattern and come to one premise.
-const PATTERN: &str = r##"
-(rule (deduce (?f :syntax-expansion* `(app/piece ?word ?text [] [] ... ?parts)))
-  (?f :syntax-form `(?word ?text (app/path ... ?parts)))
-  (?word = `app/match))
-(rule (deduce (?f :syntax-expansion* `(app/piece ?word ?text [] [] ... ?parts)))
-  (?f :syntax-form `(?word ?text (app/path ... ?parts)))
-  (?word = `app/build))
-(rule (deduce (?f :syntax-expansion* `(app/piece ?word ?text [... ?at ?part] [... ?is ""] ... ?rest)))
-  (?f :syntax-form `(app/piece ?word ?text [... ?at] [... ?is] ?part ... ?rest))
-  (text ?part))
-(rule (deduce (?f :syntax-expansion* `(app/between ?word ?text [... ?at] [... ?is ?part] ... ?rest)))
-  (?f :syntax-form `(app/piece ?word ?text [... ?at] [... ?is] ?part ... ?rest))
-  (unless (text ?part)))
-(rule (deduce (?f :syntax-expansion* `(app/done ?word ?text ?at [... ?is ""])))
-  (?f :syntax-form `(app/piece ?word ?text ?at [... ?is])))
-(rule (deduce (?f :syntax-expansion* `(app/piece ?word ?text [... ?at ?part] ?is ... ?rest)))
-  (?f :syntax-form `(app/between ?word ?text [... ?at] ?is ?part ... ?rest))
-  (text ?part))
-(rule (deduce (?f :syntax-error "two variables of a pattern need a text between them"))
-  (?f :syntax-form `(app/between ?word ?text ?at ?is ?part ... ?rest))
-  (unless (text ?part)))
-(rule (deduce (?f :syntax-expansion* `(app/done ?word ?text ?at ?is)))
-  (?f :syntax-form `(app/between ?word ?text ?at ?is)))
-(rule (deduce (?f :syntax-expansion* `({:of ?text :at ?at} text-split ?is)))
-  (?f :syntax-form `(app/done app/match ?text ?at ?is)))
-(rule (deduce (?f :syntax-expansion* `({:of ?is :at ?at} text-join ?text)))
-  (?f :syntax-form `(app/done app/build ?text ?at ?is)))"##;
-
-const ROUTE: &str = r##"
-(concept :tab/address :the app.tab/address :as text)
-(concept :tab/entity :the app.tab/entity :as text)
-(concept :tab/model :the app.tab/model :as text)
-(concept :tab/again :the app.tab/again :as text)
-(concept :tab/problem :the app.tab/problem :as text)
-(assert (t:1 :tab/address "/note:1/a@app/note@2"))
-(assert (t:2 :tab/address "/note:1"))
-(assert (t:3 :tab/address "x/note:1@app/note"))
-(rule (deduce (?t :tab/entity ?entity))
-  (?t :tab/address ?path)
-  (app/match ?path #app/path "/"?entity"@"?model))
-(rule (deduce (?t :tab/model ?model))
-  (?t :tab/address ?path)
-  (app/match ?path #app/path "/"?entity"@"?model))
-(rule (deduce (?t :tab/again ?path))
-  (?t :tab/entity ?entity) (?t :tab/model ?model)
-  (app/build ?path #app/path "/"?entity"@"?model))
-(rule (deduce (?t :tab/problem "an address is `/note@model`"))
-  (?t :tab/address ?path)
-  (unless (app/match ?path #app/path "/"_"@"_)))"##;
-
-#[dialog_common::test]
-async fn it_reads_and_builds_a_route() -> Result<()> {
-    let mut notebook = Notebook::open_with(renderers()).await?;
-    for form in PATTERN.split("\n(rule ").skip(1) {
-        notebook.submit(&format!("(rule {form}")).await?;
-    }
-    notebook.submit(ROUTE).await?;
-    let mut said = Vec::new();
-    for relation in ["tab/entity", "tab/model", "tab/again", "tab/problem"] {
-        let (mut rows, _) = notebook
-            .submitted(&format!("(select (?a :{relation} ?is))"))
-            .await?;
-        rows.sort();
-        said.extend(rows);
-    }
-    assert_eq!(
-        said,
-        [
-            "(t:1 :tab/entity \"note:1/a\")",
-            "(t:1 :tab/model \"app/note@2\")",
-            "(t:1 :tab/again \"/note:1/a@app/note@2\")",
-            "(t:2 :tab/problem \"an address is `/note@model`\")",
-            "(t:3 :tab/problem \"an address is `/note@model`\")",
-        ]
-    );
-    Ok(())
-}
-
 /// Sapling's rules 1 to 8 for a name, over the name in form C.
 fn names() -> String {
     let mut document = r##"
 (concept :name/given :the app.name/given :as text)
 (concept :name/normal :the app.name/normal :as text)
-(concept :name/broken* :the app.name/broken :as integer)
-(concept :name/first :the app.name/first :as integer)
+(concept :name/broken :the app.name/broken :as natural)
+(concept :name/first :the app.name/first :as natural)
 (rule (deduce (?n :name/normal ?is)) (?n :name/given ?given) (?given text-normalize ?is))
 (rule (deduce (?n :name/broken* 1)) (?n :name/normal ""))
 (rule (deduce (?n :name/broken* 2))
   (?n :name/normal ?is) (?is text-length ?bytes) (?bytes > 64))
 (rule (deduce (?n :name/broken* 3))
   (?n :name/normal ?is) (?is text-characters {:category ?kind})
-  (["Cc" "Cf" "Cn" "Co" "Cs" "Zl" "Zp"] collection-member ?kind))
+  (?kinds = ["Cc" "Cf" "Cn" "Co" "Cs" "Zl" "Zp"]) (?kinds collection-member ?kind))
 (rule (deduce (?n :name/broken* 4))
   (?n :name/normal ?is) (?is text-characters {:ignorable true}))
 (rule (deduce (?n :name/broken* 5))

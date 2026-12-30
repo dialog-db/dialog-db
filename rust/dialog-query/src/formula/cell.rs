@@ -116,6 +116,12 @@ impl Cell {
         self
     }
 
+    /// Sets what this cell needs, such as a choice group's.
+    pub(crate) fn needs(&mut self, requirement: Requirement) -> &mut Self {
+        self.requirement = requirement;
+        self
+    }
+
     /// Consumes and returns the cell, finalizing the builder chain.
     pub fn done(self) -> Self {
         self

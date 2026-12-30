@@ -110,6 +110,31 @@ impl ParseFloat {
     }
 }
 
+/// Parse a text as an entity. Registered as `entity/parse`.
+#[derive(Debug, Clone, Formula)]
+pub struct ParseEntity {
+    /// Text to parse
+    pub text: String,
+    /// The entity
+    #[output]
+    pub is: crate::Entity,
+}
+
+impl ParseEntity {
+    /// The entity `text` names, or nothing where it names none.
+    pub fn compute(input: Input<Self>) -> Vec<Self> {
+        input
+            .text
+            .parse()
+            .map(|is| ParseEntity {
+                text: input.text.clone(),
+                is,
+            })
+            .into_iter()
+            .collect()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #[cfg(target_arch = "wasm32")]

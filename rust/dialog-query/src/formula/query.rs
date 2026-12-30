@@ -186,6 +186,8 @@ define_formulas! {
     "text/lower-case"         => Lowercase(Lowercase, super::string::LowercaseQuery),
     "text/like"               => Like(Like, super::string::LikeQuery),
     "text/split" => Split(super::string::Split, super::string::SplitQuery),
+    "text/template" => Template(super::template::Template, super::template::Template),
+    "text/percent" => Percent(super::template::Percent, super::template::Percent),
     "text/join" => Join(super::string::Join, super::string::JoinQuery),
     "text/percent-decode" => PercentDecode(super::string::PercentDecode, super::string::PercentDecodeQuery),
     "text/normalize" => Normalize(super::string::Normalize, super::string::NormalizeQuery),
@@ -208,6 +210,7 @@ define_formulas! {
     "float/parse"             => ParseFloat(ParseFloat, conversions::ParseFloatQuery),
 
     "entity/derive"           => DeriveEntity(super::entity::Derive, super::entity::DeriveQuery),
+    "entity/parse" => ParseEntity(conversions::ParseEntity, conversions::ParseEntityQuery),
     "entity/from"             => EntityFrom(super::entity::FromRecord, super::entity::FromRecordQuery),
     "layer/memory"            => MemoryLayer(super::entity::MemoryLayer, super::entity::MemoryLayerQuery),
 

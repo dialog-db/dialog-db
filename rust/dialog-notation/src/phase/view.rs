@@ -881,6 +881,7 @@ fn formula_result(
         "entity-from" | "layer-memory" => word("entity"),
         // A member of a collection is whatever the collection holds.
         "text-split"
+        | "text-template"
         | "collection-member"
         | "collection-concatenate"
         | "collection-firsts"
@@ -895,6 +896,7 @@ pub(crate) fn number_type_made(name: &str) -> Option<&'static str> {
     match name {
         "math-floor" | "math-round" | "math-truncate" => Some("integer"),
         "text-length" | "text-common-suffix-length" => Some("natural"),
+        "entity-parse" => Some("entity"),
         "float-parse" => Some("float"),
         _ => None,
     }

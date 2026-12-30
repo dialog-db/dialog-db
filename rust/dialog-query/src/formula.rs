@@ -41,6 +41,7 @@ pub mod logic;
 pub mod math;
 /// String manipulation formulas (concatenate, length, uppercase, lowercase, like)
 pub mod string;
+pub mod template;
 
 /// Attribute decomposition (attribute-parts)
 pub mod attribute;

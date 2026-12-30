@@ -3068,7 +3068,10 @@ const ARITHMETIC: [&str; 7] = [
 /// Dialog-DB's formulas a rule may name, each with its inputs: the
 /// cells it reads, its value being `is`. A formula of one input takes it
 /// as the part before the fields.
-pub(crate) const ENGINE_FORMULAS: [(&str, &[&str]); 30] = [
+pub(crate) const ENGINE_FORMULAS: [(&str, &[&str]); 33] = [
+    ("text-template", &["of", "by"]),
+    ("text-percent", &["of"]),
+    ("entity-parse", &["text"]),
     ("text-join", &["of", "at"]),
     ("text-percent-decode", &["of"]),
     ("text-split", &["of", "at"]),
