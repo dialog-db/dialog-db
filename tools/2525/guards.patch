@@ -1,0 +1,74 @@
+diff --git a/rust/dialog-repository/src/repository/branch.rs b/rust/dialog-repository/src/repository/branch.rs
+index 9ef15697a..0bac830ab 100644
+--- a/rust/dialog-repository/src/repository/branch.rs
++++ b/rust/dialog-repository/src/repository/branch.rs
+@@ -1220,3 +1220,5 @@ impl Branch {
+         (entity, origin)
+     }
+ }
++
++pub(crate) fn zz_out(n: u32) -> bool { std::env::var("ZZ_OUT").is_ok_and(|at| at == n.to_string()) }
+diff --git a/rust/dialog-repository/src/repository/branch/pull.rs b/rust/dialog-repository/src/repository/branch/pull.rs
+index 376b93721..7d15a4058 100644
+--- a/rust/dialog-repository/src/repository/branch/pull.rs
++++ b/rust/dialog-repository/src/repository/branch/pull.rs
+@@ -2526,16 +2526,16 @@ impl PreparedPull<'_> {
+                     unheld,
+                 } = *note;
+                 let refused = match &aside {
+-                    Some(aside) if unheld && mended.is_none() => Some(PullError::DamagedHead {
++                    Some(aside) if !super::zz_out(1) && unheld && (mended.is_none() || super::zz_out(2)) => Some(PullError::DamagedHead {
+                         branch: branch.name().to_string(),
+                         upstream: upstream.clone(),
+                         reason: aside.reason.clone(),
+                     }),
+                     _ => None,
+                 };
+-                branch
++                if !(super::zz_out(3) && refused.is_some()) { branch
+                     .record_aside::<_, PullError>(&upstream, aside, env)
+-                    .await?;
++                    .await?; }
+                 if let Some(refused) = refused {
+                     return Err(refused);
+                 }
+diff --git a/rust/dialog-repository/src/repository/branch/push.rs b/rust/dialog-repository/src/repository/branch/push.rs
+index e735fb99f..5b0719fa1 100644
+--- a/rust/dialog-repository/src/repository/branch/push.rs
++++ b/rust/dialog-repository/src/repository/branch/push.rs
+@@ -576,7 +576,7 @@ where
+                 // not replaced: what it led to is not here, and may be nowhere
+                 // else, so only a person who knows that replaces it.
+                 let replaceable = |reason: &dyn Display| {
+-                    if base.is_some() || replacing {
++                    if super::zz_out(4) || base.is_some() || (replacing && !super::zz_out(5)) {
+                         return Ok(());
+                     }
+                     Err(PushError::DamagedHead {
+@@ -600,7 +600,7 @@ where
+                         }) =>
+                     {
+                         if let Some(aside) = &aside {
+-                            replaceable(&aside.reason)?;
++                            if !super::zz_out(6) { replaceable(&aside.reason)?; }
+                         }
+                         warn!(
+                             upstream = ?upstream_state.target(),
+@@ -612,7 +612,7 @@ where
+                     Examined::Sound { revision, .. } => (Some(revision), None),
+                     Examined::Refused(error) => return Err(DialogCorpusError::from(error).into()),
+                     Examined::Damaged { version, error, .. } => {
+-                        replaceable(&error)?;
++                        if !super::zz_out(7) { replaceable(&error)?; }
+                         warn!(
+                             upstream = ?upstream_state.target(),
+                             ?version,
+@@ -692,7 +692,7 @@ where
+                         branch,
+                         upstream_state.clone(),
+                         true,
+-                        replacing,
++                        replacing && !super::zz_out(8),
+                         carrying,
+                         served,
+                         env,
