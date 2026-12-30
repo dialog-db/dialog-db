@@ -1,0 +1,38 @@
+(concept :l/at :the xyz.l.at :as {position entity}) (concept :l/seen :the xyz.l/seen :as entity) (concept :r/key :the xyz.r/key :as any) (concept :e/add :the xyz.e/add :as {:item entity}) (concept :e/place :the xyz.e/place :as {:item entity :key text}) (concept :e/tidy :the xyz.e/tidy :as entity) (concept :p/key :the xyz.p/key :as any) (concept :c/note :the xyz.c/note :as text) (concept :rule/aside :the dialog.rule/set-aside :as text) (concept :m/key :the xyz.m/key :as any) (concept :r/where :the xyz.r/where :as entity) (concept :e/next :the xyz.e/next :as {:item entity :key text})
+(rule (_ :e/place! {:item ?t :key ?k}) (assert (l:1 :l/seen* ?t)))
+repeat 1000|(:e/place! {:item t:# :key "N#"})
+---
+(concept :l/at :the xyz.l.at :as {position entity}) (concept :l/seen :the xyz.l/seen :as entity) (concept :r/key :the xyz.r/key :as any) (concept :e/add :the xyz.e/add :as {:item entity}) (concept :e/place :the xyz.e/place :as {:item entity :key text}) (concept :e/tidy :the xyz.e/tidy :as entity) (concept :p/key :the xyz.p/key :as any) (concept :c/note :the xyz.c/note :as text) (concept :rule/aside :the dialog.rule/set-aside :as text) (concept :m/key :the xyz.m/key :as any) (concept :r/where :the xyz.r/where :as entity) (concept :e/next :the xyz.e/next :as {:item entity :key text})
+(rule (_ :e/place! {:item ?t :key ?k}) (assert (l:1 :l/seen* ?t :in session:)))
+repeat 1000|(:e/place! {:item t:# :key "N#"})
+---
+(concept :l/at :the xyz.l.at :as {position entity}) (concept :l/seen :the xyz.l/seen :as entity) (concept :r/key :the xyz.r/key :as any) (concept :e/add :the xyz.e/add :as {:item entity}) (concept :e/place :the xyz.e/place :as {:item entity :key text}) (concept :e/tidy :the xyz.e/tidy :as entity) (concept :p/key :the xyz.p/key :as any) (concept :c/note :the xyz.c/note :as text) (concept :rule/aside :the dialog.rule/set-aside :as text) (concept :m/key :the xyz.m/key :as any) (concept :r/where :the xyz.r/where :as entity) (concept :e/next :the xyz.e/next :as {:item entity :key text})
+(rule (_ :e/place! {:item ?t :key ?k}) (assert (?t :e/next! {:item ?t :key ?k})))
+(rule (_ :e/next! {:item ?t :key ?k}) (assert (l:1 :l/seen* ?t)))
+repeat 1000|(:e/place! {:item t:# :key "N#"})
+---
+(concept :l/at :the xyz.l.at :as {position entity}) (concept :l/seen :the xyz.l/seen :as entity) (concept :r/key :the xyz.r/key :as any) (concept :e/add :the xyz.e/add :as {:item entity}) (concept :e/place :the xyz.e/place :as {:item entity :key text}) (concept :e/tidy :the xyz.e/tidy :as entity) (concept :p/key :the xyz.p/key :as any) (concept :c/note :the xyz.c/note :as text) (concept :rule/aside :the dialog.rule/set-aside :as text) (concept :m/key :the xyz.m/key :as any) (concept :r/where :the xyz.r/where :as entity) (concept :e/next :the xyz.e/next :as {:item entity :key text})
+(rule (_ :e/place! {:item ?t :key ?k}) (assert (l:1 :l/seen* ?t)))
+repeat 4000|(:e/place! {:item t:# :key "N#"})
+---
+(concept :l/at :the xyz.l.at :as {position entity}) (concept :l/seen :the xyz.l/seen :as entity) (concept :r/key :the xyz.r/key :as any) (concept :e/add :the xyz.e/add :as {:item entity}) (concept :e/place :the xyz.e/place :as {:item entity :key text}) (concept :e/tidy :the xyz.e/tidy :as entity) (concept :p/key :the xyz.p/key :as any) (concept :c/note :the xyz.c/note :as text) (concept :rule/aside :the dialog.rule/set-aside :as text) (concept :m/key :the xyz.m/key :as any) (concept :r/where :the xyz.r/where :as entity) (concept :e/next :the xyz.e/next :as {:item entity :key text})
+(rule (_ :e/place! {:item ?t :key ?k}) (assert (l:1 :l/seen* ?t :in session:)))
+repeat 4000|(:e/place! {:item t:# :key "N#"})
+---
+(concept :l/at :the xyz.l.at :as {position entity}) (concept :l/seen :the xyz.l/seen :as entity) (concept :r/key :the xyz.r/key :as any) (concept :e/add :the xyz.e/add :as {:item entity}) (concept :e/place :the xyz.e/place :as {:item entity :key text}) (concept :e/tidy :the xyz.e/tidy :as entity) (concept :p/key :the xyz.p/key :as any) (concept :c/note :the xyz.c/note :as text) (concept :rule/aside :the dialog.rule/set-aside :as text) (concept :m/key :the xyz.m/key :as any) (concept :r/where :the xyz.r/where :as entity) (concept :e/next :the xyz.e/next :as {:item entity :key text})
+(rule (_ :e/place! {:item ?t :key ?k}) (assert (?t :e/next! {:item ?t :key ?k})))
+(rule (_ :e/next! {:item ?t :key ?k}) (assert (l:1 :l/seen* ?t)))
+repeat 4000|(:e/place! {:item t:# :key "N#"})
+---
+(concept :l/at :the xyz.l.at :as {position entity}) (concept :l/seen :the xyz.l/seen :as entity) (concept :r/key :the xyz.r/key :as any) (concept :e/add :the xyz.e/add :as {:item entity}) (concept :e/place :the xyz.e/place :as {:item entity :key text}) (concept :e/tidy :the xyz.e/tidy :as entity) (concept :p/key :the xyz.p/key :as any) (concept :c/note :the xyz.c/note :as text) (concept :rule/aside :the dialog.rule/set-aside :as text) (concept :m/key :the xyz.m/key :as any) (concept :r/where :the xyz.r/where :as entity) (concept :e/next :the xyz.e/next :as {:item entity :key text})
+(rule (_ :e/place! {:item ?t :key ?k}) (assert (l:1 :l/seen* ?t)))
+repeat 8000|(:e/place! {:item t:# :key "N#"})
+---
+(concept :l/at :the xyz.l.at :as {position entity}) (concept :l/seen :the xyz.l/seen :as entity) (concept :r/key :the xyz.r/key :as any) (concept :e/add :the xyz.e/add :as {:item entity}) (concept :e/place :the xyz.e/place :as {:item entity :key text}) (concept :e/tidy :the xyz.e/tidy :as entity) (concept :p/key :the xyz.p/key :as any) (concept :c/note :the xyz.c/note :as text) (concept :rule/aside :the dialog.rule/set-aside :as text) (concept :m/key :the xyz.m/key :as any) (concept :r/where :the xyz.r/where :as entity) (concept :e/next :the xyz.e/next :as {:item entity :key text})
+(rule (_ :e/place! {:item ?t :key ?k}) (assert (l:1 :l/seen* ?t :in session:)))
+repeat 8000|(:e/place! {:item t:# :key "N#"})
+---
+(concept :l/at :the xyz.l.at :as {position entity}) (concept :l/seen :the xyz.l/seen :as entity) (concept :r/key :the xyz.r/key :as any) (concept :e/add :the xyz.e/add :as {:item entity}) (concept :e/place :the xyz.e/place :as {:item entity :key text}) (concept :e/tidy :the xyz.e/tidy :as entity) (concept :p/key :the xyz.p/key :as any) (concept :c/note :the xyz.c/note :as text) (concept :rule/aside :the dialog.rule/set-aside :as text) (concept :m/key :the xyz.m/key :as any) (concept :r/where :the xyz.r/where :as entity) (concept :e/next :the xyz.e/next :as {:item entity :key text})
+(rule (_ :e/place! {:item ?t :key ?k}) (assert (?t :e/next! {:item ?t :key ?k})))
+(rule (_ :e/next! {:item ?t :key ?k}) (assert (l:1 :l/seen* ?t)))
+repeat 8000|(:e/place! {:item t:# :key "N#"})

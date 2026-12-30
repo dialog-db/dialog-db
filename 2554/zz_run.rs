@@ -90,7 +90,7 @@ async fn zz_run() -> Result<()> {
             };
             let done = on.submitted(form).await;
             let took = from.elapsed().as_millis();
-            if form.len() > 2000 { println!("TOOK {took} ms for {}", &form[..80]); }
+            if took > 100 { println!("TOOK {took} ms for {}", &form[..80]); }
             let shown: String = form.chars().take(400).collect();
             let form = &shown;
             match done {

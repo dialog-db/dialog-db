@@ -1,0 +1,43 @@
+(concept :l/at :the xyz.l.at :as {position entity}) (concept :l/seen :the xyz.l/seen :as entity) (concept :r/key :the xyz.r/key :as any) (concept :e/add :the xyz.e/add :as {:item entity}) (concept :e/place :the xyz.e/place :as {:item entity :key text}) (concept :e/tidy :the xyz.e/tidy :as entity) (concept :p/key :the xyz.p/key :as any) (concept :c/note :the xyz.c/note :as text) (concept :rule/aside :the dialog.rule/set-aside :as text) (concept :m/key :the xyz.m/key :as any) (concept :r/where :the xyz.r/where :as entity) (concept :e/next :the xyz.e/next :as {:item entity :key text}) (concept :e/say :the xyz.e/say :as {:item entity :key text :said text})
+(rule (deduce (?t :p/key* ?k)) (_ :e/say! {:item ?t :key ?k}))
+(rule (deduce (?t :p/key* ?k)) (?t :r/key ?k))
+(rule (_ :e/say! {:said ?s}) (?t :p/key* ?k) (assert (l:1 :l/at* {?k ?t})))
+other|(concept :l/at :the xyz.l.at :as {position entity}) (concept :l/seen :the xyz.l/seen :as entity) (concept :r/key :the xyz.r/key :as any) (concept :e/add :the xyz.e/add :as {:item entity}) (concept :e/place :the xyz.e/place :as {:item entity :key text}) (concept :e/tidy :the xyz.e/tidy :as entity) (concept :p/key :the xyz.p/key :as any) (concept :c/note :the xyz.c/note :as text) (concept :rule/aside :the dialog.rule/set-aside :as text) (concept :m/key :the xyz.m/key :as any) (concept :r/where :the xyz.r/where :as entity) (concept :e/next :the xyz.e/next :as {:item entity :key text}) (concept :e/say :the xyz.e/say :as {:item entity :key text :said text})
+other|(assert (t:2 :r/key "zz"))
+pull
+(:e/say! {:item t:9 :key "N9" :said "zz"})
+(select (?l :l/at* {?k ?t}))
+(select (?r :rule/aside* ?w :in :session))
+---
+(concept :l/at :the xyz.l.at :as {position entity}) (concept :l/seen :the xyz.l/seen :as entity) (concept :r/key :the xyz.r/key :as any) (concept :e/add :the xyz.e/add :as {:item entity}) (concept :e/place :the xyz.e/place :as {:item entity :key text}) (concept :e/tidy :the xyz.e/tidy :as entity) (concept :p/key :the xyz.p/key :as any) (concept :c/note :the xyz.c/note :as text) (concept :rule/aside :the dialog.rule/set-aside :as text) (concept :m/key :the xyz.m/key :as any) (concept :r/where :the xyz.r/where :as entity) (concept :e/next :the xyz.e/next :as {:item entity :key text}) (concept :e/say :the xyz.e/say :as {:item entity :key text :said text})
+(rule (deduce (?t :p/key* ?k)) (_ :e/say! {:item ?t :key ?k}))
+(rule (deduce (?t :p/key* ?k)) (?t :r/key ?k))
+(rule (_ :e/say! _) (?t :p/key* ?k) (assert (l:1 :l/at* {?k ?t})))
+other|(concept :l/at :the xyz.l.at :as {position entity}) (concept :l/seen :the xyz.l/seen :as entity) (concept :r/key :the xyz.r/key :as any) (concept :e/add :the xyz.e/add :as {:item entity}) (concept :e/place :the xyz.e/place :as {:item entity :key text}) (concept :e/tidy :the xyz.e/tidy :as entity) (concept :p/key :the xyz.p/key :as any) (concept :c/note :the xyz.c/note :as text) (concept :rule/aside :the dialog.rule/set-aside :as text) (concept :m/key :the xyz.m/key :as any) (concept :r/where :the xyz.r/where :as entity) (concept :e/next :the xyz.e/next :as {:item entity :key text}) (concept :e/say :the xyz.e/say :as {:item entity :key text :said text})
+other|(assert (t:2 :r/key "zz"))
+pull
+(:e/say! {:item t:9 :key "N9" :said "zz"})
+(select (?l :l/at* {?k ?t}))
+(select (?r :rule/aside* ?w :in :session))
+---
+(concept :l/at :the xyz.l.at :as {position entity}) (concept :l/seen :the xyz.l/seen :as entity) (concept :r/key :the xyz.r/key :as any) (concept :e/add :the xyz.e/add :as {:item entity}) (concept :e/place :the xyz.e/place :as {:item entity :key text}) (concept :e/tidy :the xyz.e/tidy :as entity) (concept :p/key :the xyz.p/key :as any) (concept :c/note :the xyz.c/note :as text) (concept :rule/aside :the dialog.rule/set-aside :as text) (concept :m/key :the xyz.m/key :as any) (concept :r/where :the xyz.r/where :as entity) (concept :e/next :the xyz.e/next :as {:item entity :key text}) (concept :e/say :the xyz.e/say :as {:item entity :key text :said text})
+(rule (deduce (?t :p/key* ?k)) (_ :e/say! {:item ?t :key ?k}))
+(rule (deduce (?t :p/key* ?k)) (?t :r/key ?k))
+(rule (_ :e/say! {:said ?s}) (?t :p/key* ?k) (assert (l:1 :l/at* {?k ?t})))
+other|(concept :l/at :the xyz.l.at :as {position entity}) (concept :l/seen :the xyz.l/seen :as entity) (concept :r/key :the xyz.r/key :as any) (concept :e/add :the xyz.e/add :as {:item entity}) (concept :e/place :the xyz.e/place :as {:item entity :key text}) (concept :e/tidy :the xyz.e/tidy :as entity) (concept :p/key :the xyz.p/key :as any) (concept :c/note :the xyz.c/note :as text) (concept :rule/aside :the dialog.rule/set-aside :as text) (concept :m/key :the xyz.m/key :as any) (concept :r/where :the xyz.r/where :as entity) (concept :e/next :the xyz.e/next :as {:item entity :key text}) (concept :e/say :the xyz.e/say :as {:item entity :key text :said text})
+other|(assert (t:2 :r/key "zz"))
+pull
+(:e/say! {:item t:9 :key "N9" :said "hello"})
+(select (?l :l/at* {?k ?t}))
+(select (?r :rule/aside* ?w :in :session))
+---
+(concept :l/at :the xyz.l.at :as {position entity}) (concept :l/seen :the xyz.l/seen :as entity) (concept :r/key :the xyz.r/key :as any) (concept :e/add :the xyz.e/add :as {:item entity}) (concept :e/place :the xyz.e/place :as {:item entity :key text}) (concept :e/tidy :the xyz.e/tidy :as entity) (concept :p/key :the xyz.p/key :as any) (concept :c/note :the xyz.c/note :as text) (concept :rule/aside :the dialog.rule/set-aside :as text) (concept :m/key :the xyz.m/key :as any) (concept :r/where :the xyz.r/where :as entity) (concept :e/next :the xyz.e/next :as {:item entity :key text}) (concept :e/say :the xyz.e/say :as {:item entity :key text :said text})
+(rule (deduce (?t :p/key* ?k)) (_ :e/say! {:item ?t :key ?k}))
+(rule (deduce (?t :p/key* ?k)) (?t :r/key ?k))
+(rule (_ :e/say! _) (?t :p/key* ?k) (assert (l:1 :l/at* {?k ?t})))
+other|(concept :l/at :the xyz.l.at :as {position entity}) (concept :l/seen :the xyz.l/seen :as entity) (concept :r/key :the xyz.r/key :as any) (concept :e/add :the xyz.e/add :as {:item entity}) (concept :e/place :the xyz.e/place :as {:item entity :key text}) (concept :e/tidy :the xyz.e/tidy :as entity) (concept :p/key :the xyz.p/key :as any) (concept :c/note :the xyz.c/note :as text) (concept :rule/aside :the dialog.rule/set-aside :as text) (concept :m/key :the xyz.m/key :as any) (concept :r/where :the xyz.r/where :as entity) (concept :e/next :the xyz.e/next :as {:item entity :key text}) (concept :e/say :the xyz.e/say :as {:item entity :key text :said text})
+other|(assert (t:2 :r/key "zz"))
+pull
+(:e/say! {:item t:9 :key "N9" :said "hello"})
+(select (?l :l/at* {?k ?t}))
+(select (?r :rule/aside* ?w :in :session))

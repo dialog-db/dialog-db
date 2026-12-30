@@ -1,0 +1,60 @@
+5 5
+===== 0 DIFF
+  (:e/say! {:item t:9 :key "N9" :said ""})
+      BASE -> []
+      HEAD !! nothing of this was stored, as a rule that acts on a command it sends cannot write what it is to: key "" is not a valid Sequence key for collection xyz.l.at. `(uninstall rule:6SXasr6hqsGPMmmmiPr2xJeVjAERXpC1t2isYpKTdXwr)` takes that rule out
+  (select (?l :l/at* {?k ?t}))
+      BASE -> ["(l:1 :l/at* {\"N9\" t:9})"]
+      HEAD -> []
+  (select (?r :rule/aside* ?w :in :session))
+      BASE -> ["(rule:6SXasr6hqsGPMmmmiPr2xJeVjAERXpC1t2isYpKTdXwr :rule/aside* \"rule rule:6SXasr6hqsGPMmmmiPr2xJeVjAERXpC1t2isYpKTdXwr set aside a match: the rule rule:6SXasr6hqsGPMmmmiPr2xJeVjAERXpC1t2isYpKTdXwr files an entry under a key its collection cannot hold: k
+      HEAD -> []
+  (select (?l :l/at* {?k ?t}))
+      BASE -> ["(l:1 :l/at* {\"N8\" t:9})", "(l:1 :l/at* {\"N9\" t:9})"]
+      HEAD -> ["(l:1 :l/at* {\"N8\" t:9})"]
+===== 1 DIFF
+  (:e/say! {:item t:9 :key "N9" :said ""})
+      BASE -> []
+      HEAD !! nothing of this was stored, as a rule that acts on a command it sends cannot write what it is to: key "" is not a valid Sequence key for collection xyz.l.at. `(uninstall rule:6SXasr6hqsGPMmmmiPr2xJeVjAERXpC1t2isYpKTdXwr)` takes that rule out
+  (select (?l :l/at* {?k ?t}))
+      BASE -> ["(l:1 :l/at* {\"N9\" t:9})"]
+      HEAD -> []
+  (select (?r :rule/aside* ?w :in :session))
+      BASE -> ["(rule:6SXasr6hqsGPMmmmiPr2xJeVjAERXpC1t2isYpKTdXwr :rule/aside* \"rule rule:6SXasr6hqsGPMmmmiPr2xJeVjAERXpC1t2isYpKTdXwr set aside a match: the rule rule:6SXasr6hqsGPMmmmiPr2xJeVjAERXpC1t2isYpKTdXwr files an entry under a key its collection cannot hold: k
+      HEAD -> []
+  (select (?l :l/at* {?k ?t}))
+      BASE -> ["(l:1 :l/at* {\"N8\" t:9})", "(l:1 :l/at* {\"N9\" t:9})"]
+      HEAD -> ["(l:1 :l/at* {\"N8\" t:9})"]
+===== 2 DIFF
+  (:e/say! {:item t:9 :key "N9" :said ""})
+      BASE -> []
+      HEAD !! nothing of this was stored, as a rule that acts on a command it sends cannot write what it is to: key "" is not a valid Sequence key for collection xyz.l.at. `(uninstall rule:6SXasr6hqsGPMmmmiPr2xJeVjAERXpC1t2isYpKTdXwr)` takes that rule out
+  (select (?l :l/at* {?k ?t}))
+      BASE -> ["(l:1 :l/at* {\"N9\" t:9})"]
+      HEAD -> []
+  (select (?r :rule/aside* ?w :in :session))
+      BASE -> ["(rule:6SXasr6hqsGPMmmmiPr2xJeVjAERXpC1t2isYpKTdXwr :rule/aside* \"rule rule:6SXasr6hqsGPMmmmiPr2xJeVjAERXpC1t2isYpKTdXwr set aside a match: the rule rule:6SXasr6hqsGPMmmmiPr2xJeVjAERXpC1t2isYpKTdXwr files an entry under a key its collection cannot hold: k
+      HEAD -> []
+  (select (?l :l/at* {?k ?t}))
+      BASE -> ["(l:1 :l/at* {\"N8\" t:9})", "(l:1 :l/at* {\"N9\" t:9})"]
+      HEAD -> ["(l:1 :l/at* {\"N8\" t:9})"]
+===== 3 DIFF
+  (:e/say! {:item t:9 :key "N9" :said ""})
+      BASE -> []
+      HEAD !! nothing of this was stored, as a rule that acts on a command it sends cannot write what it is to: key "N9" is not a valid Dictionary key for collection xyz.l.named. `(uninstall rule:3yvYaEUCrcaK9ER9UDeYhYjVB3qxsHMdKMhHEVHmeYKz)` takes that rule out
+  (select (?r :rule/aside* ?w :in :session))
+      BASE -> ["(rule:3yvYaEUCrcaK9ER9UDeYhYjVB3qxsHMdKMhHEVHmeYKz :rule/aside* \"rule rule:3yvYaEUCrcaK9ER9UDeYhYjVB3qxsHMdKMhHEVHmeYKz set aside a match: the rule rule:3yvYaEUCrcaK9ER9UDeYhYjVB3qxsHMdKMhHEVHmeYKz files an entry under a key its collection cannot hold: k
+      HEAD -> []
+  (:e/say! {:item t:9 :key "N8" :said "fine"})
+      BASE -> []
+      HEAD !! nothing of this was stored, as a rule that acts on a command it sends cannot write what it is to: key "N8" is not a valid Dictionary key for collection xyz.l.named. `(uninstall rule:3yvYaEUCrcaK9ER9UDeYhYjVB3qxsHMdKMhHEVHmeYKz)` takes that rule out
+===== 4 DIFF
+  (:e/say! {:item t:9 :key "N9" :said "a b"})
+      BASE -> []
+      HEAD !! nothing of this was stored, as a rule that acts on a command it sends cannot write what it is to: key "N9" is not a valid Dictionary key for collection xyz.l.named. `(uninstall rule:3yvYaEUCrcaK9ER9UDeYhYjVB3qxsHMdKMhHEVHmeYKz)` takes that rule out
+  (select (?r :rule/aside* ?w :in :session))
+      BASE -> ["(rule:3yvYaEUCrcaK9ER9UDeYhYjVB3qxsHMdKMhHEVHmeYKz :rule/aside* \"rule rule:3yvYaEUCrcaK9ER9UDeYhYjVB3qxsHMdKMhHEVHmeYKz set aside a match: the rule rule:3yvYaEUCrcaK9ER9UDeYhYjVB3qxsHMdKMhHEVHmeYKz files an entry under a key its collection cannot hold: k
+      HEAD -> []
+  (:e/say! {:item t:9 :key "N8" :said "fine"})
+      BASE -> []
+      HEAD !! nothing of this was stored, as a rule that acts on a command it sends cannot write what it is to: key "N8" is not a valid Dictionary key for collection xyz.l.named. `(uninstall rule:3yvYaEUCrcaK9ER9UDeYhYjVB3qxsHMdKMhHEVHmeYKz)` takes that rule out

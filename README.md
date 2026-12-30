@@ -162,6 +162,8 @@ At 7fe291892, against integration at 19dc3647f. `1831/range_review.rs` is the pr
 
 At 51f8a9f73, against a477a3826. `2554/zz_run.rs` runs a file of programs (`SCRIPT=`): put it in `rust/dialog-notation/tests/` with a `[[test]]` of its name. `{RULE}` is the rule the last error named, `repeat N|form` the form N times, `layered LAYER|CLAIMS|RULE` a rule stored in a layer. `zz_save.rs` counts what a save and a command cost an empty replica (`trips-*.txt`). `first-both.txt` shows both commits.
 
+Second look, 6140eb5e8 against integration 6c7c57887: `second-*.txt` are the programs, `second-*-both.txt` what both answer (`second-e` is the empty text that is refused), `many-again.txt` up to 8,000 commands in one commit, `trips-6140eb5e8.txt` and `trips-integration-6c7c57887.txt` the round trips.
+
 ### For the second look at #2178
 
 At c1df25a3d, against integration e30125362. `2178/zz_opt.rs` goes to `rust/dialog-notation/tests/`, with a `[[test]]` of its name, in a worktree of each. It reads random concepts with optional fields on a cold replica: `ZZ_FROM`, `ZZ_TO` (databases, 0 to 48 were run), `ZZ_READS=42`, or `ZZ_FIELDS="a b c?,d e?"`. A line is database, things, layers, each field in one layer, ahead, fields, rows, a hash of them, trips, blocks. `base.txt`, `fix.txt` and `cured.txt` are what integration, the head and the head with `cure.patch` gave. `cured.txt` was made with the condition behind a switch, not with the patch itself. The scripts have this machine's paths.

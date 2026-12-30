@@ -1,0 +1,31 @@
+4 4
+===== 0 DIFF
+  (:e/say! {:item t:9 :key "N9" :said "zz"})
+      BASE -> []
+      HEAD !! nothing of this was stored, as a rule that acts on a command it sends cannot write what it is to: key "zz" is not a valid Sequence key for collection xyz.l.at. `(uninstall rule:5SGNYEaScpiBM5jRCX3f5wj6PdaY1ohuLJ9Cd9ip4p9z)` takes that rule out
+  (select (?l :l/at* {?k ?t}))
+      BASE -> ["(l:1 :l/at* {\"N9\" t:9})"]
+      HEAD -> []
+  (select (?r :rule/aside* ?w :in :session))
+      BASE -> ["(rule:5SGNYEaScpiBM5jRCX3f5wj6PdaY1ohuLJ9Cd9ip4p9z :rule/aside* \"rule rule:5SGNYEaScpiBM5jRCX3f5wj6PdaY1ohuLJ9Cd9ip4p9z set aside a match: the rule rule:5SGNYEaScpiBM5jRCX3f5wj6PdaY1ohuLJ9Cd9ip4p9z files an entry under a key its collection cannot hold: k
+      HEAD -> []
+===== 1 DIFF
+  (:e/say! {:item t:9 :key "N9" :said "zz"})
+      BASE -> []
+      HEAD !! nothing of this was stored, as a rule that acts on a command it sends cannot write what it is to: key "zz" is not a valid Sequence key for collection xyz.l.at. `(uninstall rule:6SXasr6hqsGPMmmmiPr2xJeVjAERXpC1t2isYpKTdXwr)` takes that rule out
+  (select (?l :l/at* {?k ?t}))
+      BASE -> ["(l:1 :l/at* {\"N9\" t:9})"]
+      HEAD -> []
+  (select (?r :rule/aside* ?w :in :session))
+      BASE -> ["(rule:6SXasr6hqsGPMmmmiPr2xJeVjAERXpC1t2isYpKTdXwr :rule/aside* \"rule rule:6SXasr6hqsGPMmmmiPr2xJeVjAERXpC1t2isYpKTdXwr set aside a match: the rule rule:6SXasr6hqsGPMmmmiPr2xJeVjAERXpC1t2isYpKTdXwr files an entry under a key its collection cannot hold: k
+      HEAD -> []
+===== 2 same
+  (select (?l :l/at* {?k ?t}))
+      both -> ["(l:1 :l/at* {\"N9\" t:9})"]
+  (select (?r :rule/aside* ?w :in :session))
+      both -> ["(rule:5SGNYEaScpiBM5jRCX3f5wj6PdaY1ohuLJ9Cd9ip4p9z :rule/aside* \"rule rule:5SGNYEaScpiBM5jRCX3f5wj6PdaY1ohuLJ9Cd9ip4p9z set aside a match: the rule rule:5SGNYEaScpiBM5jRCX3f5wj6PdaY1ohuLJ9Cd9ip4p9z files an entry under a key its collection cannot hold: k
+===== 3 same
+  (select (?l :l/at* {?k ?t}))
+      both -> ["(l:1 :l/at* {\"N9\" t:9})"]
+  (select (?r :rule/aside* ?w :in :session))
+      both -> ["(rule:6SXasr6hqsGPMmmmiPr2xJeVjAERXpC1t2isYpKTdXwr :rule/aside* \"rule rule:6SXasr6hqsGPMmmmiPr2xJeVjAERXpC1t2isYpKTdXwr set aside a match: the rule rule:6SXasr6hqsGPMmmmiPr2xJeVjAERXpC1t2isYpKTdXwr files an entry under a key its collection cannot hold: k
