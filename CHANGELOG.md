@@ -683,9 +683,9 @@ Why: `(option ?x)` means one thing wherever it stands.
 
 Where two rules conclude one view's relation, a page draws the view stored
 last for every subject. A read of the relation as data elects a rule for
-each subject: the one whose facts were written last, and where none were, one
-chosen by a hash of the value. The two can differ, also where both views read
-the same facts. The warning
+each subject: the one whose facts were written last, and where they were
+written together the rule stored later (the entry above). The two can differ
+where the views read different facts. The warning
 the page already got named the rules and which is drawn. It now also says
 that a read may answer another of them for some subjects, or a subject the
 drawn view leaves out.
@@ -1983,6 +1983,75 @@ Why: whoever sends a command asks for all of it and is there to be told. 0.5.0
 refused it too. A save must not depend on what a peer's rule makes of it.
 
 Compatibility and migration: nothing stored or synced changes.
+
+### Breaking: of two answers that stand equal, the stored one wins, then the later rule's
+
+[#2424](https://github.com/dialog-db/dialog-db/pull/2424), part of
+[#2149](https://github.com/dialog-db/dialog-db/issues/2149). The order is
+argued in `design/views/differential-subscriptions.md` §3.12.
+
+A relation that holds one value elects it among its candidates: the one
+whose newest fact is the latest. That is unchanged. Where two candidates
+stand equal, a hash of their values used to choose. Now where they come
+from is asked first: a value that is stored wins over one a rule concludes,
+of two rules' values the rule installed later wins, and of two rules one
+commit installed the one whose entity sorts later. In such a read the hash
+decides only between two candidates of one source.
+
+```clj
+(view/html (?l :list/view [:p ?n])   (?l :list/name ?n))   ; stored first
+(view/html (?l :list/view [:div ?n]) (?l :list/name ?n))   ; stored later
+(select (?l :list/view ?view))
+```
+
+Both views conclude from the same fact, so their answers always stand
+equal. The select used to answer `[:p …]` for some lists and `[:div …]`
+for others, by the hash. It now answers `[:div …]` for every list, which is
+also the view a page draws.
+
+What this changes for you:
+
+- A read of a relation two rules conclude from the same facts answers the
+  later rule's value for every subject. Before, each subject got one of the
+  two by a hash of the values.
+- A value stored in the commit a rule concludes another from wins. Before,
+  the hash chose.
+- A page and the engine date a rule by its first install. A view stored
+  again while it stands is no later for it, so an older copy of an app that
+  stores its view at every start no longer takes a newer view's place on a
+  page. Two devices that stored two views in opposite orders draw and read
+  the same one once each holds what the other wrote.
+- A newer fact still wins over an older one, whichever rule or write it
+  comes from.
+- A pick, `(last ?v)`, `(max ?v)` or `(min ?v)`, at a use or in a rule's
+  body, is unchanged: among values that stand equal it still takes one by
+  the hash, whatever gave them
+  ([#2426](https://github.com/dialog-db/dialog-db/issues/2426)). So
+  `(last ?v)` and a read of one value can differ where two rules tie.
+- `fixpoint::Answer` is `#[non_exhaustive]` and has a field `installed`,
+  the `RuleSource` of the rule that gave the row. `ConceptRules::sources`
+  gives each installed rule's. Build an `Answer` with `Answer::new`.
+- The page's warning for two views of one relation now says that a read
+  answers the drawn view where the rules' facts were written together.
+
+Why: a hash of the values says nothing of what an author meant, and which
+rule was stored later does. A view defined again read as a mixture of the
+two for anyone who asked for it as data (#2149). The order is total, stored
+then install then entity then hash, so replicas that hold the same rules
+and facts elect alike in whatever order they meet the candidates.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten and no format changes. A replica on this
+  release and one on 0.5 elect differently where two candidates of one
+  relation stand equal and come from two sources. Each answers its own reads
+  consistently, but a rule that writes from such a read may write a different
+  value on each, and the two then overwrite one another at every sync until
+  both run this release.
+
+Still open in #2149: two views that read different facts. A read follows
+the newer fact for each subject and a page draws one view for all, and the
+page's warning says so.
 
 ### Breaking: an effect fires when all it reads matches, whichever fact comes last
 
