@@ -29,9 +29,11 @@
 //! derivation on each: the one through the old binding and the one
 //! through the new, and the premise is read again on each side for
 //! the fact's subject rather than bound to the changed value. The
-//! join keeps the premise the change was bound into, so the plan
-//! reads it again on its side with what the change bound and binds
-//! the rest of it: a target concept's fields.
+//! join keeps the premise the change was bound into where the rest
+//! of the body reads more of it than the change bound, so the plan
+//! reads it again on its side and binds that: a target concept's
+//! fields. Where the rest reads nothing more of it, it is left out:
+//! it would only be found again, with the rest waiting for it.
 //!
 //! The discovery over-approximates but never misses: a fact bound
 //! into a premise it merely *could* match yields candidate heads,
@@ -408,9 +410,6 @@ impl Heads {
 struct States<'a, Env, Before> {
     before: Before,
     after: &'a Env,
-    /// How many heads one join may find before the set counts as not
-    /// bounded; `None` for any number.
-    most: Option<usize>,
 }
 
 impl<'a, Env, Before> States<'a, Env, Before>
@@ -438,6 +437,7 @@ where
             side,
             matched,
             scope,
+            said,
         } in joins
         {
             let env = match side {
@@ -452,7 +452,7 @@ where
                 heads.on(side).insert(entity);
                 continue;
             }
-            let Some(plan) = plans.of(body, &scope) else {
+            let Some(plan) = plans.of(body, said, &scope) else {
                 return Ok(None);
             };
             asked.push((side, plan, matched, env));
@@ -465,7 +465,7 @@ where
                 .map(|(side, plan, matched, env)| {
                     let head = &head;
                     async move {
-                        let found = sideways_heads(plan, matched, head, self.most, env).await;
+                        let found = sideways_heads(plan, matched, head, env).await;
                         match side {
                             Side::Before => Ok((side, found.unwrap_or(None))),
                             Side::After => found.map(|found| (side, found)),
@@ -495,6 +495,9 @@ struct Join {
     side: Side,
     matched: Match,
     scope: Environment,
+    /// The premise the change was bound into, by its place, where the join
+    /// leaves it out.
+    said: Option<usize>,
 }
 
 /// The head entities of the concept `query` applies, read in the layers
@@ -528,11 +531,7 @@ where
 {
     let root = Target::of(query);
     let key = root.key();
-    let states = States {
-        before,
-        after,
-        most: None,
-    };
+    let states = States { before, after };
     let changes = changes_of(asserted, retracted);
     let Some(mut affected) = reached(vec![root], Some(&key), &changes, &states).await? else {
         return Ok(None);
@@ -559,11 +558,7 @@ where
     Env: crate::Scope<'a>,
     Before: Fn() -> Option<&'a Env> + ConditionalSync,
 {
-    let states = States {
-        before,
-        after,
-        most: None,
-    };
+    let states = States { before, after };
     let changes = changes_of(asserted, retracted);
     let derived = derived_reads(body.premises(), states.after).await?;
     let targets: Vec<Target> = body
@@ -673,14 +668,15 @@ where
 
 /// The entities at which the rows of `premise` alone, a concept's or an
 /// attribute's, can have moved with the changed facts, or `None` when they
-/// cannot be bounded, or one change reaches more than `most` of them through
-/// what other entities hold: as [`affected_entities`] finds them for a concept a
-/// query asks, and for a relation its facts and what rules derive of it.
+/// cannot be bounded: as [`affected_entities`] finds them for a concept a query
+/// asks, and for a relation its facts and what rules derive of it.
+///
+/// Each changed fact reaches its entities whatever the others are, so the
+/// facts may be asked for in parts and the answers put together.
 pub async fn affected_by_premise<'a, Env, Before>(
     premise: &Premise,
     asserted: &[Fact],
     retracted: &[Fact],
-    most: usize,
     after: &'a Env,
     before: Before,
 ) -> Result<Option<BTreeSet<Entity>>, EvaluationError>
@@ -688,11 +684,7 @@ where
     Env: crate::Scope<'a>,
     Before: Fn() -> Option<&'a Env> + ConditionalSync,
 {
-    let states = States {
-        before,
-        after,
-        most: Some(most),
-    };
+    let states = States { before, after };
     let changes = changes_of(asserted, retracted);
     let premises = slice::from_ref(premise);
     let mut entities = BTreeSet::new();
@@ -1030,7 +1022,7 @@ where
     let mut heads = Heads::default();
     let mut joins = Vec::new();
 
-    for premise in premises {
+    for (at, premise) in premises.iter().enumerate() {
         // Attribute premises (positive, optional, or negated) are
         // matched directly by the changed facts. An exact binding
         // takes the fact's value too; an optional one binds the
@@ -1071,10 +1063,13 @@ where
                 {
                     continue;
                 }
+                let exact = bind == (Bind::Exact { negated: false });
+                let said = (exact && says_enough(body, at, &scope)).then_some(at);
                 joins.extend(bind.sides(change.exists).map(|side| Join {
                     side,
                     matched: matched.clone(),
                     scope: scope.clone(),
+                    said,
                 }));
             }
             continue;
@@ -1092,6 +1087,11 @@ where
             let Some(this) = query.terms.get("this") else {
                 return Ok(None);
             };
+            // What a field is asked to be is checked by reading it.
+            let asks = |(field, term): (&String, &Term<Any>)| {
+                field != "this" && (term.is_constant() || is_named_in(term, this))
+            };
+            let checks = negated || query.terms.has_shapes() || query.terms.iter().any(asks);
             for (target_side, entities) in target_heads.sides() {
                 let side = target_side.derivation(negated);
                 for entity in entities {
@@ -1105,10 +1105,12 @@ where
                     ) {
                         continue;
                     }
+                    let said = (!checks && says_enough(body, at, &scope)).then_some(at);
                     joins.push(Join {
                         side,
                         matched,
                         scope,
+                        said,
                     });
                 }
             }
@@ -1143,6 +1145,7 @@ where
                     side: *side,
                     matched: matched.clone(),
                     scope: scope.clone(),
+                    said: None,
                 }));
             }
         }
@@ -1351,7 +1354,6 @@ where
         let states = States {
             before: || None,
             after: env,
-            most: None,
         };
         match reached(touched, None, &changes, &states).await? {
             Some(affected) => affected,
@@ -1503,19 +1505,53 @@ fn reads_many(premise: &Premise) -> bool {
     }
 }
 
-/// The plans of one body, by the variables a change binds in it. A plan is
-/// made of the body's premises, their types and which variables are bound,
+/// Whether `term` is the variable `other` is.
+fn is_named_in(term: &Term<Any>, other: &Term<Any>) -> bool {
+    term.name().is_some() && term.name() == other.name()
+}
+
+/// Whether the premise of `body` at `at` names no variable outside `scope`
+/// that the head or another premise reads, so that reading it tells the rest
+/// of the body nothing.
+fn says_enough(body: Body<'_>, at: usize, scope: &Environment) -> bool {
+    let premises = body.premises();
+    let parameters = premises[at].parameters();
+    let mut free = parameters.leaves().filter_map(Term::name);
+    let others = premises
+        .iter()
+        .enumerate()
+        .filter(|(other, _)| *other != at);
+    let others: Vec<_> = others.map(|(_, premise)| premise.parameters()).collect();
+    let is_read = |name: &str| {
+        let mut read = others.iter().flat_map(|terms| terms.leaves());
+        name == body.head() || read.any(|term| term.name() == Some(name))
+    };
+    free.all(|name| scope.contains(name) || !is_read(name))
+}
+
+/// The plans of one body, by the premise a join leaves out and the variables
+/// a change binds. A plan is made of the body's premises, their types and which variables are bound,
 /// and of nothing a store or the rules in force hold: what the variables
 /// are bound to is checked as it runs. Kept while the changes of one poll
 /// are read, which mostly bind the same variables.
 #[derive(Default)]
-struct Plans(Vec<(Environment, Option<Conjunction>)>);
+struct Plans(Vec<(Option<usize>, Environment, Option<Conjunction>)>);
 
 impl Plans {
-    /// The plan of `body` in `scope`, or `None` where it has none.
-    fn of(&mut self, body: Body<'_>, scope: &Environment) -> Option<Conjunction> {
+    /// The plan of `body` without the premise at `said` in `scope`, or `None`
+    /// where it has none.
+    fn of(
+        &mut self,
+        body: Body<'_>,
+        said: Option<usize>,
+        scope: &Environment,
+    ) -> Option<Conjunction> {
         let plan = || {
-            Planner::with_types(body.premises().to_vec(), body.types().clone())
+            let mut premises = body.premises().to_vec();
+            if let Some(said) = said {
+                premises.remove(said);
+            }
+            Planner::with_types(premises, body.types().clone())
                 .plan(scope)
                 .ok()
                 // A row left out here is no derivation, so its head is not
@@ -1527,12 +1563,13 @@ impl Plans {
                     plan.made_by(|| maker().about(body.head()))
                 })
         };
-        if let Some((_, kept)) = self.0.iter().find(|(known, _)| known == scope) {
+        let known = |(at, known, _): &&(_, _, _)| *at == said && known == scope;
+        if let Some((_, _, kept)) = self.0.iter().find(known) {
             debug_assert!(*kept == plan(), "a plan kept is the plan made again");
             return kept.clone();
         }
         let made = plan();
-        self.0.push((scope.clone(), made.clone()));
+        self.0.push((said, scope.clone(), made.clone()));
         made
     }
 }
@@ -1540,14 +1577,12 @@ impl Plans {
 /// Join the premises of a body, as `plan` orders them, against the bound
 /// match and project `head` (the body's head variable, `?this` for a rule) of
 /// every result. The premise the change was bound into is joined like the
-/// rest: what the change bound seeds it, and reading it again on this side
-/// binds whatever else it binds. `None` when a result leaves the head
-/// unbound, or once there are more than `most`: the caller falls back.
+/// rest where it binds more than the change did. `None` when a result leaves the head
+/// unbound: the caller falls back.
 async fn sideways_heads<'a, Env>(
     plan: Conjunction,
     matched: Match,
     head: &Term<Any>,
-    most: Option<usize>,
     env: &'a Env,
 ) -> Result<Option<BTreeSet<Entity>>, EvaluationError>
 where
@@ -1561,9 +1596,6 @@ where
                 heads.insert(entity);
             }
             _ => return Ok(None),
-        }
-        if most.is_some_and(|most| heads.len() > most) {
-            return Ok(None);
         }
     }
     Ok(Some(heads))
