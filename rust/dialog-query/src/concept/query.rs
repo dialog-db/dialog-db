@@ -61,7 +61,7 @@ use dialog_capability::Provider;
 use dialog_corpus::{Holding, LayerId, Lookahead, encode_value_owned};
 use exit::{Exit, Exiting};
 use futures_util::future::{Either, try_join};
-use futures_util::{Stream, StreamExt, TryStreamExt, stream};
+use futures_util::{FutureExt, Stream, StreamExt, TryStreamExt, stream};
 use lookup::{Elected, Holds, Lookup};
 use nesting::{Descent, Identity, Input, Nested};
 use serde::{Deserialize, Serialize};
@@ -1071,8 +1071,11 @@ impl ConceptQuery {
                 true => None,
                 false => query.whole_relation(&first, narrowing.as_deref()),
             };
+            let mut beside = None;
             let mut rules = match whole {
-                Some(relation) => while_waiting(asking, || reach(relation, env)).await?,
+                Some(relation) => {
+                    while_waiting(asking, &mut beside, || Box::pin(reach(relation, env))).await?
+                }
                 None => asking.await?,
             };
             let Some(query) = app.as_ref() else {
@@ -1156,12 +1159,12 @@ impl ConceptQuery {
                 // it did before a parameter could hold a pattern; a read
                 // with patterns takes each apart first.
                 if app.is_none() {
-                    while let Some(row) = unsorted.next().await {
+                    while let Some(row) = with(&mut beside, unsorted.next()).await {
                         let row = row?;
                         rows.push((key(&row), row));
                     }
                 } else {
-                    while let Some(row) = unsorted.next().await {
+                    while let Some(row) = with(&mut beside, unsorted.next()).await {
                         let taken = app
                             .as_ref()
                             .and_then(|query| pattern::take_apart(&query.terms, row));
@@ -1188,11 +1191,11 @@ impl ConceptQuery {
             // the stream holds no more than it did; the second loop is a
             // second place to resume at, not more to keep.
             if app.is_none() {
-                while let Some(row) = unsorted.next().await {
+                while let Some(row) = with(&mut beside, unsorted.next()).await {
                     yield row?;
                 }
             } else {
-                while let Some(row) = unsorted.next().await {
+                while let Some(row) = with(&mut beside, unsorted.next()).await {
                     let taken = app
                         .as_ref()
                         .and_then(|query| pattern::take_apart(&query.terms, row));
@@ -3216,29 +3219,55 @@ impl ConceptQuery {
 }
 
 /// `main`, with what `ahead` makes polled beside it once `main` waits for
-/// something. `main` never waits for it, and where it is done first what is
-/// left of the other is dropped.
-async fn while_waiting<T, Ahead: Future<Output = ()>>(
+/// something. `main` never waits for it: what is not done by then is left in
+/// `beside`, to be polled on [`with`] what comes next.
+async fn while_waiting<T, Ahead: Future<Output = ()> + Unpin>(
     main: impl Future<Output = T>,
+    beside: &mut Option<Ahead>,
     ahead: impl FnOnce() -> Ahead,
 ) -> T {
     let mut main = pin!(main);
-    let (mut ahead, mut reading) = (Some(ahead), None);
+    let mut ahead = Some(ahead);
     future::poll_fn(|context| {
         let polled = main.as_mut().poll(context);
         if polled.is_pending() {
             if let Some(ahead) = ahead.take() {
-                reading = Some(Box::pin(ahead()));
+                *beside = Some(ahead());
             }
-            if let Some(ahead) = &mut reading
-                && ahead.as_mut().poll(context).is_ready()
-            {
-                reading = None;
-            }
+            poll_beside(beside, context);
         }
         polled
     })
     .await
+}
+
+/// `main`, with `beside` polled whenever `main` waits. Were `beside` dropped
+/// instead, a block it had asked for would be given up on its way, and asked
+/// for again by the first read that needs it.
+async fn with<T, Ahead: Future<Output = ()> + Unpin>(
+    beside: &mut Option<Ahead>,
+    mut main: impl Future<Output = T> + Unpin,
+) -> T {
+    future::poll_fn(|context| {
+        let polled = main.poll_unpin(context);
+        if polled.is_pending() {
+            poll_beside(beside, context);
+        }
+        polled
+    })
+    .await
+}
+
+/// Poll `beside`, and drop it once it is done.
+fn poll_beside<Ahead: Future<Output = ()> + Unpin>(
+    beside: &mut Option<Ahead>,
+    context: &mut Context<'_>,
+) {
+    if let Some(ahead) = beside
+        && ahead.poll_unpin(context).is_ready()
+    {
+        *beside = None;
+    }
 }
 
 /// Read the first claim stored under `relation`, for what it fetches: a
