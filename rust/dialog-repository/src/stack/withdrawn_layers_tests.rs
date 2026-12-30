@@ -160,16 +160,19 @@ fn rule(
     )?)
 }
 
-/// Copies a tag of `memory:` into `memory:notes`, whichever layer it is
-/// written into.
+/// Copies a tag of `memory:` into `memory:notes` where it is not there,
+/// whichever layer the rule is written into.
 fn noting_rule() -> Result<InductiveRule> {
-    rule(
-        "doc/copy",
-        "memory:notes",
-        "text:",
-        "tag",
-        vec![tagged("memory:")],
-    )
+    let copy = json!({
+        "tag": { "the": "doc/copy", "as": "text:", "in": "memory:notes", "cardinality": "many" }
+    });
+    let mut unwritten = tagged("memory:notes");
+    unwritten["assert"]["with"] = copy.clone();
+    Ok(serde_json::from_value(json!({
+        "assert!": { "with": copy },
+        "when": [tagged("memory:")],
+        "unless": [unwritten],
+    }))?)
 }
 
 /// A `session:` premise on `the` of any entity, binding `?value`.
