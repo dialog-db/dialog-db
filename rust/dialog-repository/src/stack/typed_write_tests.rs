@@ -12,7 +12,7 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 use std::slice::from_ref;
 
 use anyhow::Result;
-use dialog_corpus::{Cardinality, Changes, Entity, Update as _, Value};
+use dialog_corpus::{Cardinality, Changes, Entity, Update as _, Value, ValueDataType};
 use dialog_peer::helpers::test_session_with_peer;
 use dialog_peer::{Peer, PeerSpace, Session};
 use dialog_query::attribute::Relation;
@@ -925,6 +925,125 @@ async fn writes_over_a_peers<S: PeerSpace>(peers: &(Peer<S, Session>, Peer<S>)) 
     Ok(())
 }
 
+/// A form of several values of one cell, each with the number type it is
+/// written through, if any.
+type Form = Vec<(Value, Option<ValueDataType>)>;
+
+/// The forms saved over and over below: every two of a text, a number and an
+/// entity whose hashes fall either way, all three, and numbers written through
+/// their type.
+fn forms() -> Vec<Form> {
+    let natural = |number: u64| Value::UnsignedInt(number.into());
+    let case = || (Value::Entity(entity("e:1")), None);
+    let mut forms = Vec::new();
+    for tag in ["a", "b", "c", "d"] {
+        let tag = || (text(tag), None);
+        let through = (natural(3), Some(ValueDataType::UnsignedInt));
+        forms.push(vec![tag(), case()]);
+        forms.push(vec![tag(), (natural(3), None)]);
+        forms.push(vec![tag(), through.clone()]);
+        forms.push(vec![tag(), through, case()]);
+    }
+    forms
+}
+
+/// `form` written into the cell in `layer`, in one commit.
+fn save(form: &Form, layer: &str) -> Result<Changes> {
+    let mut changes = Changes::new();
+    for (value, lens) in form.clone() {
+        let (the, of, one) = ("p/x".parse()?, entity("t:0"), Cardinality::One);
+        match layer {
+            "memory:" => changes.associate_through(the, of, value, one, lens),
+            _ => changes.associate_through_in(entity(layer), the, of, value, one, lens),
+        }
+    }
+    Ok(changes)
+}
+
+/// A form of values of several types over one cell, saved again as it is,
+/// changes nothing: each type and a read of any answer as after the first
+/// save, in every layer, whichever way round the form names its fields, and
+/// the primary's head stays where it is. That holds of a form over values
+/// saved one by one before, once it is saved itself. Saved with one field
+/// changed, it answers what it would had the form been new.
+async fn saves_again<S: PeerSpace>(peers: &(Peer<S, Session>, Peer<S>)) -> Result<()> {
+    let env = &peers.0;
+    for form in forms() {
+        let swapped: Form = form.iter().rev().cloned().collect();
+        let once = |field: &(Value, Option<ValueDataType>)| vec![field.clone()];
+        let one_by_one: Vec<Form> = form.iter().map(once).collect();
+        let reversed: Vec<Form> = swapped.iter().map(once).collect();
+        let mut said: Option<Vec<Vec<Value>>> = None;
+        for before in [Vec::new(), one_by_one, reversed] {
+            for layer in ["memory:"].iter().chain(&LAYERS) {
+                let stack = stack(peers).await?;
+                for field in &before {
+                    stack.assert(save(field, layer)?).perform(env).await?;
+                }
+                let mut head = None;
+                for form in [&form, &form, &swapped, &form] {
+                    stack.assert(save(form, layer)?).perform(env).await?;
+                    let answers = answers(&stack, env, Some(layer)).await?;
+                    let expected = said.get_or_insert_with(|| answers.clone());
+                    assert!(
+                        alike(&answers, expected),
+                        "{form:?} in {layer} after {before:?}: {answers:?}, not {expected:?}"
+                    );
+                    let now = stack.primary().revision();
+                    let head = head.get_or_insert_with(|| now.clone());
+                    assert_eq!(*head, now, "{form:?} in {layer} after {before:?}");
+                }
+            }
+        }
+        for at in 0..form.len() {
+            let mut changed = form.clone();
+            changed[at].0 = match &form[at].0 {
+                Value::String(_) => text("z"),
+                Value::Entity(_) => Value::Entity(entity("e:2")),
+                _ => Value::UnsignedInt(5),
+            };
+            for layer in ["memory:"].iter().chain(&LAYERS) {
+                let (held, fresh) = (stack(peers).await?, stack(peers).await?);
+                for form in [&form, &form, &changed] {
+                    held.assert(save(form, layer)?).perform(env).await?;
+                }
+                fresh.assert(save(&changed, layer)?).perform(env).await?;
+                let expected = answers(&fresh, env, Some(layer)).await?;
+                let answers = answers(&held, env, Some(layer)).await?;
+                assert!(
+                    alike(&answers, &expected),
+                    "{form:?} then {changed:?} in {layer}: {answers:?}, not {expected:?}"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_changes_nothing_where_a_form_of_several_types_is_saved_again() -> Result<()> {
+    saves_again(&test_session_with_peer().await).await
+}
+
+/// Two commands of one commit that write a cell a text and an entity by a
+/// rule, sent over and over, leave what the first two left.
+#[dialog_common::test]
+async fn it_reads_two_types_a_rule_writes_again_as_the_first_time() -> Result<()> {
+    let peers = test_session_with_peer().await;
+    for tag in ["a", "b", "c", "d"] {
+        let pair = [Put(text(tag)), Put(Value::Entity(entity("e:1")))];
+        for writer in [Writer::Commit, Writer::Command, Writer::Message] {
+            let once = written(&peers, &[&pair], "memory:", writer).await?;
+            for times in 2..5 {
+                let batches: Vec<&[Write]> = vec![&pair; times];
+                let answers = written(&peers, &batches, "memory:", writer).await?;
+                assert_eq!(answers, once, "{pair:?} {times} times by {writer:?}");
+            }
+        }
+    }
+    Ok(())
+}
+
 #[dialog_common::test]
 async fn it_writes_a_value_again_over_one_of_another_type_a_peer_wrote() -> Result<()> {
     writes_over_a_peers(&test_session_with_peer().await).await
@@ -1137,5 +1256,6 @@ async fn it_replaces_a_value_of_the_written_type_alone_on_the_filesystem() -> Re
     reads_the_last_across_layers(&peers).await?;
     writes_at_once(&peers).await?;
     writes_over_a_peers(&peers).await?;
+    saves_again(&peers).await?;
     overlays_alike(&peers).await
 }

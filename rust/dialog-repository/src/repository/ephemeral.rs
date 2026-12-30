@@ -41,6 +41,7 @@ use std::borrow::Borrow;
 use std::cell::OnceCell;
 use std::collections::hash_map::Entry;
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
+use std::iter::repeat_n;
 use std::ops::RangeInclusive;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -52,7 +53,7 @@ use dialog_corpus::tree::selector_range;
 use dialog_corpus::{
     Cardinality, Changes, DialogCorpusError, Entity, EntityKey, Fact, Instruction, Key,
     KeyViewConstruct, Relation, Selector, Settled, SortKey, Standing, Statement, Update, Value,
-    ValueDataType, fact_index_keys, order_bytes, selector_admits_key, sort_key,
+    Written, fact_index_keys, order_bytes, selector_admits_key, sort_key,
 };
 use dialog_search_tree::Manifest;
 use parking_lot::RwLock;
@@ -140,15 +141,11 @@ impl Row {
     }
 }
 
-/// What a write of `asserted` under cardinality one, through the number type
-/// `lens` if any, does to `rows`, all of its cell.
-fn settle(rows: &[Row], asserted: &Value, lens: Option<ValueDataType>) -> Settled {
-    let standings: Vec<Standing> = rows.iter().map(Row::standing).collect();
-    let claims = rows
-        .iter()
-        .zip(&standings)
-        .map(|(row, standing)| (&row.fact.is, Some(standing)));
-    Cardinality::settle(claims, asserted, lens)
+/// `rows`, all of a cell, as claims an election compares.
+fn standing(rows: &[Row]) -> Vec<(Value, Standing)> {
+    let rows = rows.iter();
+    rows.map(|row| (row.fact.is.clone(), row.standing()))
+        .collect()
 }
 
 /// How a line holds one fact: stored in it, hidden beneath it by a
@@ -848,20 +845,52 @@ impl Frozen {
         }
     }
 
-    fn apply(&mut self, instruction: Instruction, delta: &mut Delta) {
+    /// Apply `instructions`, a batch, which names a cell's writes one after
+    /// the other. Those of one cell are one question: whether it holds them
+    /// all already ([`Cardinality::stands`]).
+    fn apply(&mut self, instructions: Vec<Instruction>, delta: &mut Delta) {
+        let same = |one: &Instruction, other: &Instruction| {
+            let (one, other) = (one.fact(), other.fact());
+            one.of == other.of && one.the == other.the
+        };
+        let mut stands = Vec::with_capacity(instructions.len());
+        for cell in instructions.chunk_by(same) {
+            let elects = |write: &Written<'_>| write.cardinality == Some(Cardinality::One);
+            let held = cell.iter().map(Written::from).any(|write| elects(&write)) && {
+                let claims = standing(&self.facts.rivals(cell[0].fact()));
+                let claims = claims.iter().map(|(is, at)| (is, Some(at)));
+                Cardinality::stands(claims, cell.iter().map(Written::from)).is_some()
+            };
+            stands.extend(repeat_n(held, cell.len()));
+        }
+        for (instruction, stands) in instructions.into_iter().zip(stands) {
+            self.write_one(instruction, stands, delta);
+        }
+    }
+
+    /// Apply one write of a batch, of whose writes to the cell `stands` tells
+    /// whether the line holds them all already.
+    fn write_one(&mut self, instruction: Instruction, stands: bool, delta: &mut Delta) {
         let lens = instruction.lens();
         match instruction {
             Instruction::Assert(fact, Cardinality::Many) => self.write(fact, delta),
             // A write under cardinality one: the row a read of its type
             // returns gives way to the value, as in the tree.
-            Instruction::Assert(fact, Cardinality::One) | Instruction::AssertThrough(fact, _) => {
+            Instruction::Assert(mut fact, Cardinality::One)
+            | Instruction::AssertThrough(mut fact, _) => {
                 let rivals = self.facts.rivals(&fact);
-                match settle(&rivals, &fact.is, lens) {
+                let claims = standing(&rivals);
+                let claims = claims.iter().map(|(is, at)| (is, Some(at)));
+                match Cardinality::settle_beside(claims, &fact.is, lens, stands) {
                     // The cell reads as the value already, as an integer 4
                     // written over a held 4.3: nothing is written, as in the
                     // tree, and the row keeps its number.
                     Settled::Held(_) => return,
-                    Settled::Outranked(held) => {
+                    Settled::Renews(held) => {
+                        // Read through a type, it is written as it is stored.
+                        if lens.is_some() {
+                            fact.is = rivals[held].fact.is.clone();
+                        }
                         self.remove(&rivals[held].fact, delta);
                     }
                     Settled::Succeeds(newest) => {
@@ -976,8 +1005,8 @@ impl State {
         }
     }
 
-    fn apply(&mut self, instruction: Instruction, delta: &mut Delta) {
-        self.now.apply(instruction, delta);
+    fn apply(&mut self, instructions: Vec<Instruction>, delta: &mut Delta) {
+        self.now.apply(instructions, delta);
     }
 
     /// Mint an instant for a non-empty delta ([`Frozen::mint`]) and
@@ -1022,9 +1051,8 @@ impl Ephemeral {
         {
             let mut state = line.state.write();
             let mut delta = Delta::unrecorded(Moment::PENDING);
-            for instruction in state.now.instructions(changes) {
-                state.apply(instruction, &mut delta);
-            }
+            let instructions = state.now.instructions(changes);
+            state.apply(instructions, &mut delta);
             state.mint(delta);
         }
         line
@@ -1048,9 +1076,8 @@ impl Ephemeral {
         changes.take_assets();
         let mut state = State::from(self.frozen());
         let mut delta = Delta::unrecorded(written);
-        for instruction in state.now.instructions(changes) {
-            state.apply(instruction, &mut delta);
-        }
+        let instructions = state.now.instructions(changes);
+        state.apply(instructions, &mut delta);
         state.mint(delta);
         Self {
             state: Arc::new(RwLock::new(state)),
@@ -1146,9 +1173,8 @@ impl Ephemeral {
     fn land(&self, changes: Changes, written: Moment) -> Option<Instant> {
         let mut state = self.state.write();
         let mut delta = Delta::recorded(written);
-        for instruction in state.now.instructions(changes) {
-            state.apply(instruction, &mut delta);
-        }
+        let instructions = state.now.instructions(changes);
+        state.apply(instructions, &mut delta);
         state.mint(delta)
     }
 
@@ -1173,7 +1199,7 @@ impl Ephemeral {
                     .entry((fact.the.clone(), fact.of.clone()))
                     .or_default()
                     .push(fact),
-                other => state.apply(other, &mut delta),
+                other => state.apply(vec![other], &mut delta),
             }
         }
         for rows in cells.into_values() {
@@ -1217,9 +1243,8 @@ impl Ephemeral {
         let mut state = self.state.write();
         let settled = state.now.settled.clone();
         let mut delta = Delta::recorded(Moment::next());
-        for instruction in state.now.instructions(changes) {
-            state.apply(instruction, &mut delta);
-        }
+        let instructions = state.now.instructions(changes);
+        state.apply(instructions, &mut delta);
         let instant = state.mint(delta);
         state.now.settled = settled;
         Ok(instant)
