@@ -165,3 +165,5 @@ At 51f8a9f73, against a477a3826. `2554/zz_run.rs` runs a file of programs (`SCRI
 ### For the second look at #2178
 
 At c1df25a3d, against integration e30125362. `2178/zz_opt.rs` goes to `rust/dialog-notation/tests/`, with a `[[test]]` of its name, in a worktree of each. It reads random concepts with optional fields on a cold replica: `ZZ_FROM`, `ZZ_TO` (databases, 0 to 48 were run), `ZZ_READS=42`, or `ZZ_FIELDS="a b c?,d e?"`. A line is database, things, layers, each field in one layer, ahead, fields, rows, a hash of them, trips, blocks. `base.txt`, `fix.txt` and `cured.txt` are what integration, the head and the head with `cure.patch` gave. `cured.txt` was made with the condition behind a switch, not with the patch itself. The scripts have this machine's paths.
+
+`2178/other-*.txt` are the reads of `wip/join-review-probe` on integration, the head and the head with the condition.
