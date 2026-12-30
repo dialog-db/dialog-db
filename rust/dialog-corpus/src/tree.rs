@@ -35,6 +35,7 @@ use async_stream::try_stream;
 use async_trait::async_trait;
 use dialog_capability::{Provider, Resume};
 use dialog_common::{Blake3Hash as NodeHash, ConditionalSend, ConditionalSync};
+use dialog_effects::Rejection;
 use dialog_effects::archive::prelude::ArchiveScope;
 use dialog_search_tree::{
     Buffer, DialogSearchTreeError, Entry, Manifest, NodeCache, PersistentNode, PersistentTree,
@@ -68,12 +69,14 @@ use crate::{
 };
 use crate::{NUMBER_BAND, encode_key_value_owned};
 use ahead::fetched_ahead;
+use unlooked::AsHeld;
 
 mod ahead;
 pub mod distribution;
 pub mod rekey;
 mod replaced;
 mod under_attribute;
+mod unlooked;
 pub use under_attribute::UnderAttribute;
 
 pub use replaced::Replaced;
@@ -2088,6 +2091,13 @@ pub struct Told<'a> {
     /// [`Stamp::Amend`] does into what the tree holds, without reading: the
     /// tree holds nothing under a version the batch is the first to write.
     pub recorded: Option<&'a mut Vec<Recorded>>,
+    /// Lets the batch write a fact without having looked at what stands where
+    /// it lands, when that is not on this replica and the remote it would come
+    /// from does not answer. The entity key of each fact written so goes here:
+    /// the versions that stood at it are missing from the tree the batch makes
+    /// until somebody puts them back. Without this such a batch is refused, as
+    /// one that retracts what it cannot see always is.
+    pub unlooked: Option<&'a mut Vec<Key>>,
 }
 
 /// What a pass of a batch recorded at one history key ([`Told::recorded`]).
@@ -2122,6 +2132,24 @@ struct Lookahead<'a, I: Stream> {
     window: VecDeque<Instruction>,
     manifest: &'a Manifest,
     versioned: bool,
+    /// Whether an assertion may go in without a look ([`Told::unlooked`]).
+    unlooked: bool,
+    /// Whether a read of this batch found the remote away. No other assertion
+    /// of it asks again: each would wait for the same silence.
+    away: bool,
+}
+
+/// What a batch read of the tree for an assertion.
+struct Seen<T> {
+    found: T,
+    /// Whether it read all there is, and not only what the replica holds.
+    whole: bool,
+}
+
+/// Whether `error` is a remote that did not answer, as where there is no
+/// network. A refusal, and a node nobody has, are answers.
+fn is_away(error: &DialogSearchTreeError) -> bool {
+    error.rejection().is_some_and(Rejection::is_transient)
 }
 
 impl<I> Lookahead<'_, I>
@@ -2192,13 +2220,45 @@ where
         Ok(target.read(key, storage).await?)
     }
 
-    /// The claims `target` holds of the cell `entity_key` is in.
+    /// What `target` holds at `key`, for an assertion there: of what the
+    /// replica holds alone, where it may and the remote is away.
+    async fn look_up_to_assert<W, S>(
+        &mut self,
+        target: &W,
+        key: &Key,
+        storage: &S,
+    ) -> Result<Seen<Option<State<Datum>>>, DialogCorpusError>
+    where
+        W: CorpusWriter + ConditionalSync,
+        S: Provider<nodes::Read<CorpusNode>>
+            + Provider<nodes::Preload<CorpusNode>>
+            + ConditionalSync,
+    {
+        if let Ok(found) = target.read(key, &Held(storage)).await {
+            return Ok(Seen { found, whole: true });
+        }
+        if !self.away {
+            self.open(target, (key.clone(), key.clone()), storage).await;
+            match target.read(key, storage).await {
+                Ok(found) => return Ok(Seen { found, whole: true }),
+                Err(error) if self.unlooked && is_away(&error) => self.away = true,
+                Err(error) => return Err(error.into()),
+            }
+        }
+        let held = AsHeld::new(storage, target.subject(), self.manifest)?;
+        let found = target.read(key, &held).await?;
+        let whole = !held.missed();
+        Ok(Seen { found, whole })
+    }
+
+    /// The claims `target` holds of the cell `entity_key` is in: those the
+    /// replica holds alone, where the batch may and the remote is away.
     async fn scan<W, S>(
         &mut self,
         target: &W,
         entity_key: &EntityKey<Key>,
         storage: &S,
-    ) -> Result<Vec<Entry<Key, State<Datum>>>, DialogCorpusError>
+    ) -> Result<Seen<Vec<Entry<Key, State<Datum>>>>, DialogCorpusError>
     where
         W: CorpusWriter + ConditionalSync,
         S: Provider<nodes::Read<CorpusNode>>
@@ -2209,11 +2269,21 @@ where
         let held = Held(storage);
         let range = start.clone()..=end.clone();
         if let Ok(found) = collected(pin!(target.scan(range, &held))).await {
-            return Ok(found);
+            return Ok(Seen { found, whole: true });
         }
-        self.open(target, (start.clone(), end.clone()), storage)
-            .await;
-        Ok(collected(pin!(target.scan(start..=end, storage))).await?)
+        let range = start.clone()..=end.clone();
+        if !self.away {
+            self.open(target, (start, end), storage).await;
+            match collected(pin!(target.scan(range.clone(), storage))).await {
+                Ok(found) => return Ok(Seen { found, whole: true }),
+                Err(error) if self.unlooked && is_away(&error) => self.away = true,
+                Err(error) => return Err(error.into()),
+            }
+        }
+        let held = AsHeld::new(storage, target.subject(), self.manifest)?;
+        let found = collected(pin!(target.scan(range, &held))).await?;
+        let whole = !held.missed();
+        Ok(Seen { found, whole })
     }
 }
 
@@ -2350,6 +2420,9 @@ where
         window: VecDeque::new(),
         manifest,
         versioned: version.is_some(),
+        // Only a versioned write leaves versions behind that can be put back.
+        unlooked: version.is_some() && told.unlooked.is_some(),
+        away: false,
     };
     while let Some(instruction) = ahead.next().await {
         if let Some(relation) = refused(&instruction, scope) {
@@ -2402,11 +2475,18 @@ where
                 // nothing downstream may assume a commit hydrated the paths
                 // it touched (see notes/version-control.md, "Push from a
                 // partial replica").
-                if version.is_some()
-                    && let Some(State::Added(standing)) =
-                        ahead.look_up(&transient, &entity_key, storage).await?
-                {
-                    datum.absorb_versions(standing.versions());
+                if version.is_some() {
+                    let seen = ahead
+                        .look_up_to_assert(&transient, &entity_key, storage)
+                        .await?;
+                    if let Some(State::Added(standing)) = seen.found {
+                        datum.absorb_versions(standing.versions());
+                    }
+                    if !seen.whole
+                        && let Some(told) = told.unlooked.as_deref_mut()
+                    {
+                        told.push(entity_key.clone());
+                    }
                 }
                 let added = State::Added(datum);
                 transient = transient
@@ -2436,9 +2516,12 @@ where
                 // versions: they take no part in the election, and the
                 // write evicts them as it replaces the claim it elects.
                 let mut unread: Vec<(Key, Vec<Version>)> = Vec::new();
+                // Whether all of the cell was read.
+                let whole;
                 {
                     let cell = ahead.scan(&transient, &entity_key, storage).await?;
-                    for candidate in cell {
+                    whole = cell.whole;
+                    for candidate in cell.found {
                         if let State::Added(current_element) = &candidate.value {
                             let spilled = match fetch_spilled(
                                 storage,
@@ -2561,6 +2644,9 @@ where
                 let mut naming = Naming::default();
                 let mut several = false;
                 let written_key = entity_key.into_key();
+                if !whole && let Some(told) = told.unlooked.as_deref_mut() {
+                    told.push(written_key.clone());
+                }
                 if let Some(index) = elected {
                     let (key, versions, elected_value, _) = priors.swap_remove(index);
                     // A claim this batch asserted carries the batch's own
