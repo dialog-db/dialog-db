@@ -49,8 +49,9 @@ enum Unless {
     Nothing,
     /// That it was seen.
     Seen,
-    /// One fact of two relations: that it was seen and has a body, which
-    /// every document has, in the leaf that holds its kind.
+    /// One fact of two relations: that it was seen and has a language, which
+    /// every document has. It sorts between the kind and whether it was seen,
+    /// so it is held wherever both of those are.
     Fact,
 }
 
@@ -86,9 +87,9 @@ fn listed(held: Held, unless: Unless) -> Result<PremiseQuery> {
         Unless::Fact => Some(serde_json::from_value(json!({
             "assert": { "with": {
                 "seen": { "the": "log/seen", "as": "text:", "cardinality": "many" },
-                "body": { "the": "doc/body", "as": "text:", "cardinality": "many" }
+                "lang": { "the": "doc/lang", "as": "text:", "cardinality": "many" }
             } },
-            "where": { "this": var("this"), "seen": kind, "body": { "?": {} } }
+            "where": { "this": var("this"), "seen": kind, "lang": { "?": {} } }
         }))?),
     };
     premises.extend(seen.map(Negation).map(Premise::Unless));
@@ -117,6 +118,7 @@ async fn trips(
             let of = document(at);
             facts.push(fact("doc/body", &of, Value::String(format!("{at:0>300}")))?);
             facts.push(fact("doc/kind", &of, Value::String("kind".into()))?);
+            facts.push(fact("doc/lang", &of, Value::String("en".into()))?);
             if at % step == 0 && at / step < count {
                 let item = Value::Entity(of.parse()?);
                 facts.push(fact("list/item", "list:1", item)?);

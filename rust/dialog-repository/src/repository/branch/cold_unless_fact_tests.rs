@@ -3,6 +3,8 @@
 //! them, and none waits for another: it takes no more round trips than a
 //! negation of each relation does.
 
+use std::collections::BTreeSet;
+
 use anyhow::{Context as _, Result};
 use dialog_common::helpers::entropy;
 use dialog_corpus::{Cardinality, Changes, Entity, Fact, Instruction, Statement as _, Value};
@@ -340,11 +342,15 @@ async fn it_reads_one_negated_fact_of_a_stack_in_no_more_trips_than_its_relation
 
 /// A relation whose rule leaves out by one fact of two relations, joined with
 /// itself, takes no more round trips than such a rule took when the fact was
-/// read as any concept (`before`, on demand and ahead). Were the relations of
-/// the fact asked each by itself in a rule too, the join would take more.
+/// read as any concept, whether it is asked for as a concept or as a fact.
+/// With the relations of the fact each asked by itself in a rule too, the
+/// join took twice as many.
 #[dialog_common::test]
 async fn it_joins_a_rule_with_a_negated_fact_in_no_more_trips_than_before() -> Result<()> {
-    const THINGS: u64 = 2_400;
+    /// How often the pattern of [`PATTERN`] things is repeated.
+    const TIMES: u64 = 20;
+    /// Things after which what they hold repeats.
+    const PATTERN: u64 = 60;
     let var = |name: &str| json!({ "?": { "name": name } });
     let reading = |the: &str, is: &str| {
         json!({
@@ -359,28 +365,44 @@ async fn it_joins_a_rule_with_a_negated_fact_in_no_more_trips_than_before() -> R
             "is": var("a")
         }])
     };
-    // What each thing holds, spread so that no two relations go together.
-    let mixed = |at: u64, salt: u64| (at * 40 + salt).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 40;
-    let mut kept = 0;
+
+    // What the things hold, from a generator of its own, so that it is the
+    // same wherever this runs.
+    let mut state: u64 = 617_695;
+    let mut below = |limit: u64| {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (state >> 33) % limit
+    };
+    below(6);
+    let mut facts: BTreeSet<(&str, u64, u64)> = BTreeSet::new();
+    for the in ["p/some", "p/first", "p/most"] {
+        let (often, each) = (1 + below(8), 1 + below(3));
+        for at in 0..PATTERN {
+            if below(8) < often {
+                facts.extend((0..each).map(|_| (the, at, below(4))));
+            }
+        }
+    }
+    let kept = facts.iter().filter(|(the, at, value)| {
+        let some = facts.contains(&("p/some", *at, *value));
+        let most = (0..4).any(|value| facts.contains(&("p/most", *at, value)));
+        *the == "p/first" && !(some && most)
+    });
+    let kept = kept.count() * TIMES as usize;
     let mut written = Vec::new();
-    for at in 0..THINGS {
-        let value = |salt: u64| (mixed(at, salt) % 8 < 6).then(|| mixed(at, salt + 1) % 4);
-        let (first, some) = (value(1), value(3));
-        let most: Vec<u64> = (5..8).filter_map(|salt| value(salt * 2)).collect();
-        kept += usize::from(first.is_some() && (most.is_empty() || first != some));
-        let facts = [("p/first", first), ("p/some", some)]
-            .into_iter()
-            .filter_map(|(the, value)| Some((the, value?)))
-            .chain(most.into_iter().map(|value| ("p/most", value)));
-        for (the, value) in facts {
+    for (the, at, value) in facts {
+        for time in 0..TIMES {
             let fact = Fact {
                 the: the.parse()?,
-                of: format!("id:{at:05}").parse()?,
+                of: format!("id:{:05}", at + time * PATTERN).parse()?,
                 is: Value::UnsignedInt(value.into()),
             };
             written.push(Instruction::Assert(fact, Cardinality::Many));
         }
     }
+
     let mut held = Changes::from_iter(written);
     for rule in [
         json!({
@@ -404,17 +426,28 @@ async fn it_joins_a_rule_with_a_negated_fact_in_no_more_trips_than_before() -> R
             .assert(&mut held);
     }
     let upstream = Upstream::new(vec![held], &[]).await?;
-    for (ahead, before) in [(false, 0), (true, 0)] {
+    let concept = json!({
+        "assert": { "with": { "a": { "the": "kept/twice", "cardinality": "many" } } },
+        "where": { "this": var("x"), "a": var("a") }
+    });
+    for (ahead, asked, before) in [
+        (false, &concept, 0),
+        (true, &concept, 0),
+        (false, &reading("kept/twice", "a"), 0),
+        (true, &reading("kept/twice", "a"), 0),
+    ] {
         let (branch, env) = upstream.replica(ahead).await?;
-        let asked = Premise::Assert(serde_json::from_value(reading("kept/twice", "a"))?);
+        let premise = Premise::Assert(serde_json::from_value(asked.clone())?);
         let session = branch.query();
-        let query = PremiseQuery::new(vec![asked], ["x"])?;
+        let query = PremiseQuery::new(vec![premise], ["x", "a"])?;
         let rows = session.select(query).perform(&env).try_vec();
         let (rows, rounds) = env.rounds(Order::Together, rows).await;
-        assert_eq!(rows?.len(), kept, "ahead: {ahead}");
+        assert_eq!(rows?.len(), kept, "ahead: {ahead}, {asked}");
         let trips = rounds.len();
-        println!("KEPT ahead {ahead} {trips}");
-        assert!(trips <= before, "ahead: {ahead}: {trips} for {before}");
+        assert!(
+            trips <= before,
+            "ahead: {ahead}: {trips} for {before}, {asked}"
+        );
     }
     Ok(())
 }

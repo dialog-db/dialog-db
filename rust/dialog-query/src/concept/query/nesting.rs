@@ -296,8 +296,8 @@ fn reads_itself(cycle: Vec<Entity>) -> EvaluationError {
 /// long as the driver's poll lasts, so a descent is freed with the last
 /// of the streams it was handed to.
 ///
-/// It also says whether a read of a concept made it, below which no negation
-/// asks for each relation of a concept by itself
+/// It also says whether the reads on it may be of a rule's body, where no
+/// negation asks for each relation of a concept by itself
 /// ([`unsplit`](Self::unsplit)).
 #[derive(Clone, Default)]
 pub(crate) struct Descent<'a> {
@@ -317,9 +317,11 @@ impl<'a> Descent<'a> {
         }
     }
 
-    /// This descent for what a read of a concept asks, so that no negation
-    /// below asks for each relation of a concept by itself: the work of a
-    /// chain of rules would multiply with each.
+    /// This descent for a read that may evaluate the body of a rule: of a
+    /// concept, of a relation some rule derives, or of a body recalled. No
+    /// negation below it asks for each relation of a concept by itself, which
+    /// only a query's own `unless` does: the work of a chain of rules would
+    /// multiply with each.
     pub(crate) fn unsplit(self) -> Self {
         Descent {
             unsplit: true,

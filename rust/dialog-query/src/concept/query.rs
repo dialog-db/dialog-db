@@ -1065,8 +1065,6 @@ impl ConceptQuery {
     where
         Env: crate::Scope<'a>,
     {
-        // Whatever this read asks of a rule is asked as any concept is: only
-        // a query's own `unless` asks for each relation by itself.
         let descent = descent.unsplit();
         // The read of a concept of one field that picks is its own boxed
         // stream, entered through a pointer: held inline, its state would
@@ -2487,6 +2485,7 @@ impl ConceptQuery {
         Env: crate::Scope<'a>,
     {
         let selection: Pin<Box<dyn Selection + 'a>> = Box::pin(selection);
+        let descent = descent.unsplit();
         // A read in a layer no rule concludes in is of stored facts alone, and
         // on no cycle.
         let rules = rules.concluding_in(&LayersRead::of(&self.predicate, Some(&self.terms)));

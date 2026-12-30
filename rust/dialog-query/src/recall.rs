@@ -358,7 +358,7 @@ impl Recall {
             .body
             .as_ref()
             .clone()
-            .evaluate_within(seed.seed(), env, descent.clone())
+            .evaluate_within(seed.seed(), env, descent.clone().unsplit())
             .try_collect()
             .await?;
         let rows = Arc::new(rows);
