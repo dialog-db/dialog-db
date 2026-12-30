@@ -352,7 +352,10 @@ async fn it_retracts_one_of_two_numbers_its_type_reads_alike() -> Result<()> {
 /// With no command, an effect takes every number its read answers. One that
 /// takes the last alone leaves the other, which reads as 4 as well: what it
 /// acted on holds as before, so the commit that installs it is refused, and
-/// takes neither. Synced by a peer, or of another commit, it is set aside.
+/// takes neither. Synced by a peer, or of another commit, it is set aside. An
+/// `induce` with no `:on` is refused alike, and one stored before runs for what
+/// the pull brought: it takes the last, and leaves the other as it reads as the
+/// same 4.
 #[dialog_common::test]
 async fn it_retracts_what_an_effect_reads_until_none_is_left() -> Result<()> {
     const ONE: &str = "(rule (?p :i/score ?n) @name :demo.e/one (retract (?p :i/score ?n)))";
@@ -360,8 +363,14 @@ async fn it_retracts_what_an_effect_reads_until_none_is_left() -> Result<()> {
     const INDUCE: &str = "(induce {:when #{(?p :i/score ?n)} :retract #{(?p :i/score ?n)}})";
     let both = || vec!["Float(4.3)".to_string(), "Float(4.7)".to_string()];
     let mut wrong = Vec::new();
-    for (rule, left) in [(ONE, both()), (EVERY, vec![]), (INDUCE, vec![])] {
+    let other = vec!["Float(4.3)".to_string()];
+    for (rule, own, synced) in [
+        (ONE, both(), both()),
+        (EVERY, vec![], vec![]),
+        (INDUCE, both(), other),
+    ] {
         for pulled in [false, true] {
+            let left = if pulled { &synced } else { &own };
             let (mut ours, mut theirs) = Notebook::open_two().await?;
             ours.submit(CLAIMS).await?;
             ours.submit("(concept :t/label :the demo.t/label :as text)")
@@ -376,8 +385,8 @@ async fn it_retracts_what_an_effect_reads_until_none_is_left() -> Result<()> {
                 beside(&mut ours, &[4.3, 4.7]).await?;
                 let submitted = ours.submit(rule).await;
                 match submitted.as_ref().map_err(|error| error.downcast_ref()) {
-                    Ok(_) => assert_ne!(rule, ONE),
-                    Err(Some(Error::Unending(_))) => assert_eq!(rule, ONE),
+                    Ok(_) => assert_eq!(rule, EVERY),
+                    Err(Some(Error::Unending(_))) => assert_ne!(rule, EVERY),
                     refused => panic!("{rule}: {refused:?}"),
                 }
             }
@@ -388,7 +397,7 @@ async fn it_retracts_what_an_effect_reads_until_none_is_left() -> Result<()> {
                 ours.submit(&format!("(assert (p:2 :t/label \"{text}\"))"))
                     .await?;
                 let found = kept(&ours).await?;
-                if found != left {
+                if found != *left {
                     wrong.push(format!("{rule}, pulled {pulled}, commit {text}: {found:?}"));
                 }
             }
