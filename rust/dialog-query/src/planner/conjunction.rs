@@ -1928,9 +1928,9 @@ mod tests {
 
         let mut registry = RuleRegistry::new();
         let derives: DeductiveRuleDescriptor = serde_json::from_value(serde_json::json!({
-            "deduce": { "with": { "b": { "the": "test/b", "as": "Text", "cardinality": "many" } } },
+            "deduce": { "with": { "b": { "the": "test/b", "as": "text:", "cardinality": "many" } } },
             "when": [{
-                "assert": { "the": "test/d" },
+                "assert": { "the": { "symbol:": "test/d" }, "cardinality": "many" },
                 "where": { "of": { "?": { "name": "this" } }, "is": { "?": { "name": "b" } } }
             }]
         }))?;
