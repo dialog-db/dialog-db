@@ -1,0 +1,18 @@
+running 2 tests
+test repository::branch::made_again_tests::review_sleeper_filesystem ... transaction: the first branch wrote Version { origin: Origin(GTYVwagbrpjC3FHpKJ9FLQKPfEYDE5XBwZ8C6V75pCTZ), edition: Edition(1) }
+transaction: the sleeping handle is refused: Failed to publish new revision: Version mismatch: expected Some(Version(FAmGASFrub6FZD6r7iRW27X56YdLDkjiyaED1s5bHqGZ)), found an unknown state
+commit: the first branch wrote Version { origin: Origin(3xNA6WBQQ4S8rbz2cvGvCMeCxDtsMTaEu4binhRrss4J), edition: Edition(1) }
+commit: the sleeping handle wrote Version { origin: Origin(AD1jiy2w4JAx1t9sP2QTLn92jYwGGCsU5XRrLRLgQM8T), edition: Edition(1) }; the same version: false
+commit: side reads {"doc:start", "doc:z"}
+commit: the pull: Ok(())
+commit: main reads {"doc:a", "doc:start", "doc:z"}
+ok
+test repository::branch::made_again_tests::review_sleeper_volatile ... transaction: the first branch wrote Version { origin: Origin(G8pxgNWp5gVcPJqWzPh3LCp4jApaLPFqh6bGqwMf8E6h), edition: Edition(1) }
+transaction: the sleeping handle is refused: Failed to publish new revision: Version mismatch: expected Some(Version(9RDDMxhC3MC3EmhurLAYZYHX5MregVnU9m3j42r94rdc)), found an unknown state
+commit: the first branch wrote Version { origin: Origin(5kcFKcr8dMNXQNSz3BVZKENbf2Kgy2S14iKwHqtBeYCC), edition: Edition(1) }
+commit: the sleeping handle wrote Version { origin: Origin(9Y82xc6M3nidEFtDyXQujS2aHRUjwjyh2mLbkxK8qiSe), edition: Edition(1) }; the same version: false
+commit: side reads {"doc:start", "doc:z"}
+commit: the pull: Ok(())
+commit: main reads {"doc:a", "doc:start", "doc:z"}
+ok
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 3398 filtered out; finished in 0.15s

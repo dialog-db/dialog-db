@@ -1,0 +1,7 @@
+
+running 1 test
+{"delete true": 1975, "h": 7397, "main pulls h": 1584, "make at main, h": 630, "make at nothing, h": 628, "make at start, h": 616, "open h": 3170, "runs": 1000, "writes refused": 3157}
+test repository::branch::made_again_tests::review_random ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 3399 filtered out; finished in 23.97s
+

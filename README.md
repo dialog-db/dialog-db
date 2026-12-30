@@ -195,3 +195,7 @@ At d44e73aad against integration 966dd9d67. `2477/zz_ahead_tests.rs` goes to `ru
 ### For #2629
 
 `2629/`: the ranges a live query watches, before (1c8fb4927) and after (da8f67e63), in a crate of its own. `cargo run --release -- SEEDS STEPS` compares every answer over random additions and removals; `cargo run --release -- 0 200000` times both.
+
+### For the join of #2433 on wip/batch-12
+
+`2433/`: `2433-second-review.patch` run on 134593601: `review_sleeper`, `review_random` (seeds 1 to 3000), and the 158 tests on branches made again, damage, migration, the registry and what is held nowhere.

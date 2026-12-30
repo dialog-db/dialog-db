@@ -1,0 +1,7 @@
+
+running 1 test
+{"delete true": 1951, "h": 7428, "main pulls h": 1528, "make at main, h": 599, "make at nothing, h": 625, "make at start, h": 617, "make at start: Branch side cannot be created: it already points at a different revision": 3, "open h": 3249, "runs": 1000, "writes refused": 3141}
+test repository::branch::made_again_tests::review_random ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 3399 filtered out; finished in 24.62s
+
