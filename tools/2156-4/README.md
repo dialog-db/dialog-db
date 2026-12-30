@@ -16,3 +16,8 @@ New here:
   over nothing there when the device migrated. It prints; it asserts nothing.
 - `zz_echoes_apart` (R12): an effect with no trigger over a derived relation, and
   what a person edited or took back on 0.5.0. It prints how many are wrong.
+
+`arrives_on_integration.sh dev-int migrate` plays the same on integration, where
+`upgrade_rules` stands for the move. `dev-old` is `../2156-2/web/device.rs` built on
+0.5.0, `dev-int` is `device_for_integration.rs` built on integration, both as a test
+of `dialog-remote-fs`. The paths at the top of the script are of my machine.

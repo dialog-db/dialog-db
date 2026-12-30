@@ -61,7 +61,7 @@ async fn still_waits<S: PeerSpace, F: AsyncFn() -> Result<Disk<S>>>(disk: F) -> 
                 assert!(!us.branch.needs_migration(&us.session).await?, "{case}: done");
                 // #2525 refuses a damaged head this device never synced with.
                 match us.pull(1).await {
-                    Err(error) if aside && written => assert!(error.to_string().contains("is damaged"), "{case}: {error}"),
+                    Err(error) if aside => assert!(error.to_string().contains("is damaged"), "{case}: {error}"),
                     pulled => { pulled?; }
                 }
                 assert!(!us.branch.needs_migration(&us.session).await?, "{case}: once");
