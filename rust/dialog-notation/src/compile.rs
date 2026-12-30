@@ -4280,8 +4280,28 @@ impl Scope {
                     let term = formula
                         .at(cell)
                         .ok_or_else(|| missing(&format!("`:{cell}` field")))?;
-                    let term = match (cell, formula.at("as")) {
-                        ("is", Some(Term::Symbol(kind))) => self.typed(term, kind, &listed)?,
+                    let term = match (cell, term, formula.at("as")) {
+                        ("is", _, Some(Term::Symbol(kind))) => self.typed(term, kind, &listed)?,
+                        // The engine's cells hold no pattern: an equality
+                        // builds the list, the map or the set from what the
+                        // rule binds, that and no more, and its variable
+                        // stands here.
+                        ("source" | "fallback", Term::Struct(form), _) if !self.negated => {
+                            let pattern = concluded(form, &mut |name| match name {
+                                Some(name) => Variable::var(self.name(name)),
+                                None => Variable::var(self.fresh()),
+                            })?;
+                            let place = self.fresh();
+                            if self.facts {
+                                self.when.push(json!({
+                                    "assert": "==",
+                                    "where": { "this": variable(&place), "is": spelled(&pattern)? }
+                                }));
+                            } else {
+                                self.shapes.push((place.clone(), form.clone(), pattern));
+                            }
+                            variable(&place)
+                        }
                         _ => self.term(term, None)?,
                     };
                     cells.insert(cell.into(), term);
