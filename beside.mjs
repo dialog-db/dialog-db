@@ -1,0 +1,36 @@
+// 0.5 goes on writing a space that a trial build of 0.6 holds, taken in by its
+// link. Then the person of 0.6 presses the button.
+import { device, say, browser, origin, plain } from './mvlib.mjs';
+import fs from 'node:fs';
+import { chromium } from 'playwright';
+const J = { 'content-type': 'application/json' };
+const own = (name) => chromium.launch({ args: ['--user-agent=Device-' + name] });
+const [one, two] = [await own('A'), await own('B')];
+const a = await device('A', true, one);
+const set = (d, name, value) => fetch(`${origin}/__set?device=${d}&${name}=${value}`);
+await a.page.goto(origin); await a.page.waitForTimeout(5000);
+await a.ev('profile:tonk', 'space/create!:\n  name: "Shed"\n  open: "true"\n');
+await a.page.waitForURL(/\/space\/did/, { timeout: 40000 }); await a.page.waitForTimeout(8000);
+const key = decodeURIComponent(a.page.url()).split('/space/')[1].split('/')[0];
+const sync = async (d, what) => say(what, plain(await d.api('POST', `/api/repository/${key}/branch/main/sync`)).replace(/"(before|after)":\{[^}]*\}/g, '').slice(0, 330));
+await a.ev(key, fs.readFileSync('docs/notes.yaml', 'utf8')); await sync(a, 'A sync');
+const inv = JSON.parse((await a.api('POST', `/api/repository/${key}/invite`, '{}', J)).slice(4));
+const url = inv.url || inv.invite?.url || inv.link;
+const draw = async (d, who, ids = ['memo-a', 'memo-a2']) => { for (const id of ids) { await d.page.goto(`${origin}/space/${key}/id:${id}@memo`); await d.page.waitForTimeout(7000); say(who, id, plain(JSON.stringify(await d.texts())).slice(0, 170)); } };
+await set('B', 'release', '6');
+const b = await device('B', true, two);
+await a.ev(key, 'memo!: { this: id:memo-a, title: "from A" }'); await sync(a, 'A sync');
+await b.page.goto(url.replace(new URL(url).origin, origin)); for (let i = 0; i < 60 && !(await b.find('button', /Convert/)); i++) await b.page.waitForTimeout(500);
+say('B holds it', !!(await b.find('button', /Convert/)));
+await a.ev(key, 'memo!: { this: id:memo-a2, title: "A again" }'); await sync(a, 'A sync');
+await sync(b, 'B sync, held');
+await b.page.goto(url.replace(new URL(url).origin, origin)); await b.page.waitForTimeout(12000);
+say('B follows the link again', plain(b.page.url()), plain(JSON.stringify(await b.texts())).slice(0, 200));
+await b.page.waitForTimeout(30000); await a.page.reload(); await a.page.waitForTimeout(8000); await sync(a, 'A sync'); await draw(a, 'A of 0.5');
+await b.page.goto(origin + '/space/' + key); await b.page.waitForTimeout(8000);
+const button = await b.find('button', /Convert/); say('button', !!button);
+await button?.click(); await b.page.waitForTimeout(15000);
+await draw(b, 'B converted'); await sync(b, 'B sync');
+await a.page.goto(origin + '/space/' + key + '/id:memo-a@memo'); await a.page.waitForTimeout(9000); await sync(a, 'A of 0.5 sync');
+say('A of 0.5', plain(JSON.stringify(await a.texts())).slice(0, 300));
+await one.close(); await two.close(); await browser.close();

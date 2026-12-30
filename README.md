@@ -21,6 +21,7 @@ an access service, two builds of the app, made-up spaces.
 | `mvC.mjs Garden,Board seen link` | 0.6 | a fresh profile follows each link, looks, presses the visible button, looks, types, reloads. `none` for `seen` presses nothing |
 | `issue05.mjs` | 0.5 | joins Board by its link: what 0.5 draws there, also after 0.6 has held it |
 | `photo05.mjs`, `photo06.mjs` | 0.5, 0.6 | a page that draws its picture: one uploaded on 0.5, a second after the conversion |
+| `beside.mjs` | both, with `node serveboth.mjs dist05 dist06 8080` | 0.5 goes on writing a space that 0.6 holds unconverted; then the button is pressed. The two releases answer at one address, chosen for each browser by its user agent |
 | `left.mjs` | 0.6 | what the conversion of Album left as it was |
 
 A converted space stays converted on the service: run `mvA.mjs` or

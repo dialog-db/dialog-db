@@ -31,8 +31,8 @@ const shown = () => {
   walk(document.body);
   return out.join(' ').slice(0, 700);
 };
-export async function device(name, account = true) {
-  const ctx = await browser.newContext({ viewport: { width: 1100, height: 700 } });
+export async function device(name, account = true, own = browser) {
+  const ctx = await own.newContext({ viewport: { width: 1100, height: 700 } });
   const page = await ctx.newPage();
   const seen = new Set();
   ctx.on('console', (m) => {
