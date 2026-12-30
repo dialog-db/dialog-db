@@ -761,7 +761,7 @@ Why: what a program knew of a rule decided what the same facts and rules answere
 
 ### One `deduce` may conclude several relations of an entity
 
-[#NNNN](https://github.com/dialog-db/dialog-db/pull/NNNN).
+[#2684](https://github.com/dialog-db/dialog-db/pull/2684).
 
 `(rule (deduce (?t :a/b ?v :a/c ?w)) premise…)` is read as
 `(rule (deduce (?t :a/b ?v)) (deduce (?t :a/c ?w)) premise…)`. It was refused.
