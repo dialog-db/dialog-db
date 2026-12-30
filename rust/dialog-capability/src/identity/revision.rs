@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::Did;
 
-use super::{Entity, Fields, MINTS, READS_UP_TO};
+use super::{Entity, Fields, MINTS};
 use crate::history::{
     Context, Edition, HistoryError, Origin, Version, Watermark, ed25519_key_of,
     verify_issuer_signature,
@@ -703,6 +703,7 @@ mod tests {
 
     use super::*;
     use crate::history::{Origin, Version};
+    use crate::identity::READS_UP_TO;
 
     fn key(seed: u8) -> ed25519_dalek::SigningKey {
         ed25519_dalek::SigningKey::from_bytes(&[seed; 32])
