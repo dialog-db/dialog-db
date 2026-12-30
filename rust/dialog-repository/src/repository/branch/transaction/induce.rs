@@ -1033,7 +1033,6 @@ where
         let mut emitted_transients = Changes::new();
         // What the round reads of the author's commands, and hands on of them.
         // What a run that started again had handed on is none of it.
-        // What a run that started again had handed on is none of it.
         let received = take(&mut handed);
         let commanded = match round {
             1 => Commanded::of(given.sent),
