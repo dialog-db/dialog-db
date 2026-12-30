@@ -3626,11 +3626,12 @@ how a claim comes to hold.
   migrate apart and then sync agree on what they hold.
 - Pull before you migrate, where the branch has a remote. After the pull a
   migration brings back no rule another device withdrew, and carries no
-  reference over an edit that came with it. Two devices that migrate apart may
-  do both: a rule withdrawn on one comes back with the other, which is mended by
-  withdrawing it again, and of a reference one migrated and the other edited, a
-  read may give the migrated one, which is mended by editing it again. A rule
-  that comes back so runs over what is stored, and **writes over what a person
+  reference over an edit that came with it. Where two
+  devices migrate apart, a rule withdrawn on one comes back with the other,
+  which is mended by withdrawing it again. A reference one migrated and the
+  other edited keeps the edit once the device that merges migrates again, as
+  `needs_migration` tells it to
+  ([#2657](https://github.com/dialog-db/dialog-db/issues/2657)). A rule that comes back so runs over what is stored, and **writes over what a person
   changed since**: a label edited to "Edited" is "Ann" again, and only editing
   it again mends that
   ([#2295](https://github.com/dialog-db/dialog-db/issues/2295)). While the
@@ -6723,6 +6724,40 @@ What this changes for you:
 Why: building the store and naming its rule facts cost more than answering a
 query over a few facts, and neither depends on the facts read.
 
+### An edit that was not sent before another device migrated is kept
+
+Pull request pending, fixes [#2657](https://github.com/dialog-db/dialog-db/issues/2657).
+
+The migration of a branch 0.5.0 wrote gives a concept or a rule a new name,
+and writes each fact that names one anew. That write was newer than an edit
+made before on a device that had not sent it, so a view that somebody had
+pointed elsewhere went back, and one that was taken away returned. The name
+and the comment of a rule that somebody had changed there were left at the
+entity the rule had before, where nobody reads them. Now a reference the
+migration wrote counts for the one it was written from, and the edit stands.
+
+What this changes for you:
+
+- Nothing to call. The device that has both, the edit and what the other
+  migrated, puts it right in its own migration.
+- Where two devices each migrated before they met, `needs_migration` says yes
+  once more on the one that merges, after the pull. Nothing is refused
+  meanwhile: saves, pushes and pulls go on. So ask after every pull, as
+  before. An application that does not ask leaves the edit outvoted, as it was.
+- That second time `Migration::rules` is empty, as nothing 0.5.0 stored is
+  left. Withdraw and install a library where `rules` holds your old one, not
+  wherever `needs_migration` says yes.
+- Say the same `TransactionBatch::rename(old, new)` on every device: an edit of
+  what only another device renamed is not found.
+- Of two edits made before either device migrated the later one is read, as on
+  0.5.0. The device writes it again where it is, so it is newer than an edit
+  a third device sends after that.
+- Not covered: where two devices each migrated before they met, an edit made
+  after that on the one, before it pulls what the other merged, can still give
+  way to the reference the other wrote.
+
+Why: a person chose the one and nobody chose the other.
+
 ### Breaking: a branch 0.5.0 wrote is migrated once, before the first commit on it
 
 [#2156](https://github.com/dialog-db/dialog-db/pull/2156), for [#2036](https://github.com/dialog-db/dialog-db/issues/2036).
@@ -6809,6 +6844,8 @@ What this changes for you:
   device does not hold gains the same: it waited for them one by one.
 - `RulesUpgraded::layered` (new) lists the deductions whose head names a layer:
   0.5.0 answered them in every layer, this release in that one.
+- An edit that a person made on another device, and that was not sent before
+  this one migrated, stands: see the entry above.
 
 Why: a device is updated once, and everything that let old and new rules live
 side by side was paid for by every commit and every pull after it.
@@ -25391,6 +25428,12 @@ and names the rule.
 
 ### Compatibility and migration
 
+- **An edit that met a migration** (#2657). Nothing a space holds or syncs has
+  another form. Each device keeps two notes of its own beside its sync bases:
+  the revision at which it migrated, and the head it had before it merged one
+  migrated apart from it. An older release leaves both out of what it writes.
+  Where two devices each migrated with an unreleased build before they met,
+  neither note was made and the edit is not looked for: make it again.
 - **A rule or an effect over a whole keyed collection** (#2453) that 0.5.0
   stored with several values to an entry is rewritten by
   `Branch::migrate`, as every other rule is. A replica upgraded by an

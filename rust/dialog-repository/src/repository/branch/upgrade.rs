@@ -178,7 +178,7 @@
 //! [`DeductiveRule::stored_as`]: dialog_query::rule::DeductiveRule::stored_as
 
 use crate::repository::branch::commit::Commit;
-use crate::repository::branch::migrate::MigrateEnv;
+use crate::repository::branch::migrate::{MigrateEnv, Strays, strays};
 use crate::repository::branch::transaction::{concludes, installs_by, refuse_unwritable};
 use crate::rules::error::{
     Hydrated, RuleError, judge, refuse_heads, stored as stored_body, unknown_layer,
@@ -785,13 +785,25 @@ pub(super) async fn convert<Env: MigrateEnv>(
     env: &Env,
 ) -> Result<(TransactionBatch, RulesUpgraded, Vec<(Entity, Entity)>), CommitError> {
     let branch = batch.staged_view().clone();
-    let sources: Vec<_> = branch
-        .claims()
-        .select(Selector::new().the(source_attr()))
-        .perform(env)
-        .await?
-        .try_collect::<Vec<_>>()
-        .await?;
+    let sources = async {
+        let sources = Selector::new().the(source_attr());
+        let sources = branch.claims().select(sources).perform(env).await?;
+        Ok::<_, CommitError>(sources.try_collect::<Vec<_>>().await?)
+    };
+    let strays = async {
+        match &batch.migrating {
+            Some(held) => {
+                let (before, came) = held.met();
+                strays(&branch, before, came, env).await
+            }
+            None => Ok(Strays::default()),
+        }
+    };
+    let (sources, strays) = try_join(sources, Box::pin(strays)).await?;
+    let stored: BTreeSet<Entity> = sources
+        .iter()
+        .filter_map(|source| Some(source.to_owned().ok()?.of))
+        .collect();
 
     let mut upgraded = RulesUpgraded::default();
     // Rules an earlier release stored that type a cycle's relation
@@ -1108,17 +1120,42 @@ pub(super) async fn convert<Env: MigrateEnv>(
             Decoded::Inductive(rule) => transaction.assert(rule),
         };
     }
+    // What another device's migration did not know of. An entity that holds a
+    // body still is moved above, with all that is said of it, and a rule that
+    // is no longer stored takes nothing.
+    let mut takes = strays.withdrawn;
+    let mut again: Vec<Fact> = Vec::new();
+    for (fact, to) in strays.left {
+        let writes = Change::Assert(fact.is.clone(), Cardinality::Many);
+        if stored.contains(&fact.of)
+            || !stored.contains(&to)
+            || refuse_unwritable([&writes].into_iter()).is_err()
+        {
+            continue;
+        }
+        let (the, is) = (fact.the.clone(), fact.is.clone());
+        again.push(Fact { the, of: to, is });
+        takes.push(fact);
+    }
+    for fact in takes {
+        if by_machinery(fact.the.as_str()) {
+            withdrawn.push(Instruction::Retract(fact));
+        } else {
+            transaction = transaction.retract(statement(fact.the, fact.of, fact.is));
+        }
+    }
     // Written once every withdrawal is in, as the rules are.
     for (from, the, is) in said {
-        let machinery = by_machinery(the.as_str());
         for (_, to) in upgraded.reinstalled.iter().filter(|(of, _)| *of == from) {
             let (the, of, is) = (the.clone(), to.clone(), is.clone());
-            if machinery {
-                let fact = Fact { the, of, is };
-                withdrawn.push(Instruction::Assert(fact, Cardinality::Many));
-            } else {
-                transaction = transaction.assert(statement(the, of, is));
-            }
+            again.push(Fact { the, of, is });
+        }
+    }
+    for fact in again {
+        if by_machinery(fact.the.as_str()) {
+            withdrawn.push(Instruction::Assert(fact, Cardinality::Many));
+        } else {
+            transaction = transaction.assert(statement(fact.the, fact.of, fact.is));
         }
     }
     // A transient marker under a concluded concept's earlier

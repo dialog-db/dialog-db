@@ -147,7 +147,7 @@ use commanded::Commanded;
 use dormancy::Dormancy;
 use held::HeldClaims;
 use lag::{Arrivals, Install, Turn};
-pub(crate) use lag::{arrivals, awaits_migration, unmigrated};
+pub(crate) use lag::{arrivals, awaits_migration, between, unmigrated};
 pub(crate) use ring::Withdrawn;
 use ring::{Broken, Does, Firing as Turned, Firings, Link, Moved, Moves, Rests};
 use std::fmt::Display;

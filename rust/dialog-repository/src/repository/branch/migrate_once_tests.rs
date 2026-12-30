@@ -42,6 +42,7 @@ use std::slice::from_ref;
 mod replica;
 use replica::{Replica, SPACE};
 
+mod carried;
 mod chained;
 mod joined;
 mod left;

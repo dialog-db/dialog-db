@@ -24,9 +24,15 @@
 //! whole move for a branch such a release wrote, and until it ran a commit on
 //! the branch is refused with [`CommitError::NeedsMigration`], while reads and
 //! pulls go on, and a push of it is refused as well
-//! ([`PushError::NeedsMigration`](crate::PushError::NeedsMigration)). Whether it has to run is said by this replica's own record of
-//! where its rules last ran, and of a pull that brought what such a release
-//! wrote since: the migration runs again then, over what came.
+//! ([`PushError::NeedsMigration`](crate::PushError::NeedsMigration)). Whether
+//! it has to run is said by this replica's own record of where its rules last
+//! ran, and of a pull that brought what such a release wrote since: the
+//! migration runs again then, over what came.
+//!
+//! Two devices may each migrate before they meet. The one that merges the
+//! other's head is told to migrate once more, as an edit that one of them held
+//! unsent may have met what the other's migration wrote ([`carried`]). Nothing
+//! is refused while that waits.
 //!
 //! So ask [`Branch::needs_migration`] when a branch is opened and after every
 //! pull, and never remember that a branch is migrated. It fetches one block at
@@ -99,7 +105,9 @@ use crate::repository::archive::{TreeEnv, erased};
 use crate::repository::branch::commit::Commit;
 use crate::repository::branch::context::begin_successor;
 use crate::repository::branch::induction::MarkError;
-use crate::repository::branch::transaction::{Replacing, awaits_migration};
+use crate::repository::branch::transaction::{
+    Migrating, Replacing, awaits_migration, revise_bases,
+};
 use crate::repository::branch::upgrade::{Decoded, Read, convert, moved};
 use crate::repository::snapshot::Snapshot;
 use crate::rules::{is_rule_attribute, on_attr, source_attr};
@@ -109,6 +117,10 @@ use crate::{
     Branch, CommitError, Entry, Index, PublishError, REGISTRY, RemoteSite, Report, Revision,
     RulesUpgraded, TransactionBatch, TreeReference,
 };
+
+mod carried;
+use carried::settle;
+pub(super) use carried::{Strays, strays};
 
 /// What a migration runs with: every capability a commit needs.
 pub trait MigrateEnv:
@@ -317,6 +329,11 @@ impl Branch {
     /// head that release wrote since they ran, or where the head's tree is laid
     /// out as a release before that wrote it.
     ///
+    /// It says yes as well where nothing fails: this device migrated, and then
+    /// merged a head that another one had migrated apart from it. A migration
+    /// then finds the edits the other's did not know of, and
+    /// [`Migration::rules`] is empty where no earlier rule is left.
+    ///
     /// Of a space's registry of branches, [`REGISTRY`], only the first and the
     /// last are asked: this release leaves its head as the one before wrote
     /// it, so the head does not tell who did.
@@ -345,7 +362,7 @@ impl Branch {
         let Some(head) = self.revision() else {
             return Ok(false);
         };
-        if self.rules_await_migration(&head, env).await? {
+        if self.based().apart().is_some() || self.rules_await_migration(&head, env).await? {
             return Ok(true);
         }
         Ok(self
@@ -891,7 +908,7 @@ impl EndMigration {
         });
         let names = moved.chain(concepts.iter()).chain(said);
         let renamed: BTreeMap<Entity, Entity> = names.cloned().collect();
-        let batch = Box::pin(carry_names(batch, &renamed, env)).await?;
+        let (batch, carried) = Box::pin(carry_names(batch, &renamed, env)).await?;
         let (mut batch, needed, rows, replaced) = Box::pin(arrived(batch, &renamed, env)).await?;
         if let Some(migrating) = &mut batch.migrating {
             migrating.runs = Some((rows, replaced));
@@ -905,7 +922,7 @@ impl EndMigration {
             last = last.allow_empty();
         }
         let mut batch = Box::pin(last.perform(env)).await?;
-        let aside = batch.migrating.take().unwrap_or_default().aside;
+        let Migrating { aside, apart, .. } = *batch.migrating.take().unwrap_or_default();
         let aside = aside.into_iter().map(|(rule, reason)| RuleSetAside {
             installed: own.contains(&rule),
             rule,
@@ -915,7 +932,18 @@ impl EndMigration {
         // Stable: by rule and reason within each kind.
         set_aside.sort_by_key(|aside| !aside.installed);
         let unchanged = batch.is_unchanged();
+        // What it wrote under a new name may meet an edit of the earlier one.
+        if carried || !rules.reinstalled.is_empty() {
+            // Before the head is: one that never comes to be is seen by none,
+            // this branch's own included, so what is noted for it says nothing.
+            let at = batch.revision().version();
+            revise_bases(batch.bases(), |bases| bases.move_at(at), env).await?;
+        }
+        let bases = batch.bases().clone();
         let revision = Box::pin(batch.publish().perform(env)).await?;
+        if let Some((before, _)) = &apart {
+            revise_bases(&bases, |bases| bases.settle_apart(before), env).await?;
+        }
         let revision = (!unchanged).then_some(revision);
         rules.revision = revision.clone();
         rules.unsettled = report
@@ -944,15 +972,23 @@ impl EndMigration {
 ///
 /// A fact is carried where a read still gives it. One that a later edit of its
 /// cell stands over is left as it is: written anew it would stand over the
-/// edit, which may have come from another device.
+/// edit, which may have come from another device. Where another device carried
+/// one over an edit, that is put right ([`settle`]).
+///
+/// The answer says whether any was carried.
 ///
 /// [`rename`]: TransactionBatch::rename
 async fn carry_names<Env: MigrateEnv>(
     batch: TransactionBatch,
     renamed: &BTreeMap<Entity, Entity>,
     env: &Env,
-) -> Result<TransactionBatch, CommitError> {
+) -> Result<(TransactionBatch, bool), CommitError> {
     let view = batch.staged_view().clone();
+    let (mark, arrived) = match &batch.migrating {
+        Some(migrating) => migrating.met(),
+        None => (None, &[][..]),
+    };
+    let settled = Box::pin(settle(&view, mark, arrived, renamed, env));
     let named = renamed.iter().map(async |(from, to)| {
         let facts: Vec<Fact> = view
             .claims()
@@ -969,14 +1005,26 @@ async fn carry_names<Env: MigrateEnv>(
         let facts = facts.filter(|fact| !is_reserved(fact.the.as_str()));
         Ok::<_, CommitError>(facts.map(|fact| (fact, to)).collect::<Vec<_>>())
     });
-    let named = try_join_all(named).await?.into_iter().flatten();
-    // Which cells hold them is known only now, so these reads wait for those.
-    let stands = named.map(async |(fact, to)| {
-        let stands = stands(&view, &fact, env).await?;
-        Ok::<_, CommitError>(stands.then_some((fact, to)))
-    });
+    let standing = async {
+        let named = try_join_all(named).await?.into_iter().flatten();
+        // Which cells hold them is known only now, so these reads wait for
+        // those.
+        let stands = named.map(async |(fact, to)| {
+            let stands = stands(&view, &fact, env).await?;
+            Ok::<_, CommitError>(stands.then_some((fact, to)))
+        });
+        try_join_all(stands).await
+    };
+    let (standing, settled) = try_join(standing, settled).await?;
+    let carries = standing.iter().any(Option::is_some);
     let mut transaction = batch.transaction();
-    for (fact, to) in try_join_all(stands).await?.into_iter().flatten() {
+    for fact in settled.withdrawn {
+        transaction = transaction.retract(Said(fact));
+    }
+    for fact in settled.again {
+        transaction = transaction.assert(Said(fact));
+    }
+    for (fact, to) in standing.into_iter().flatten() {
         let (the, of) = (fact.the.clone(), fact.of.clone());
         transaction = transaction.retract(Said(fact)).assert(Said(Fact {
             the,
@@ -984,7 +1032,8 @@ async fn carry_names<Env: MigrateEnv>(
             is: Value::Entity(to.clone()),
         }));
     }
-    Box::pin(transaction.commit().perform(env)).await
+    let batch = Box::pin(transaction.commit().perform(env)).await?;
+    Ok((batch, carries))
 }
 
 /// Whether a read of its cell gives `fact`: no later revision wrote another
@@ -1010,9 +1059,18 @@ async fn stands<Env: MigrateEnv>(
     if own == latest {
         return Ok(true);
     }
+    holds_many(view, &fact.the, env).await
+}
+
+/// Whether `the` is declared to hold many values.
+async fn holds_many<Env: MigrateEnv>(
+    view: &Snapshot,
+    the: &Relation,
+    env: &Env,
+) -> Result<bool, CommitError> {
     let declared = Selector::new()
         .the(identifier_attr())
-        .is(Value::String(fact.the.to_string()));
+        .is(Value::String(the.to_string()));
     let declared = view.claims().select(declared).to_owned().perform(env);
     let declared: Vec<Fact> = declared.await?.try_collect().await?;
     for Fact { of, .. } in declared {

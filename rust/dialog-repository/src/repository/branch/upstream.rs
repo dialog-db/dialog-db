@@ -508,6 +508,18 @@ pub(crate) struct Bases {
     /// The claims pulls set aside, kept as `aside` is.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     claims: Vec<ClaimSetAside>,
+    /// The revision at which this device last wrote what an earlier release
+    /// stored under the names this one gives: a head that has not seen it and
+    /// awaits no migration was moved apart from this one. An older release
+    /// leaves it out of what it writes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    moved: Option<Version>,
+    /// The head this device had when it first merged one that was moved apart
+    /// from it, until a migration has gone over what the merges brought. It is
+    /// kept here and not said by the head, as a branch whose head awaits a
+    /// migration can be neither written nor pushed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    apart: Option<Revision>,
 }
 
 /// What a head says it has seen of a writer who has not written that far, as
@@ -579,6 +591,27 @@ struct DoubtedBase {
 }
 
 impl Bases {
+    /// Where this device moved the branch from the release before.
+    pub(crate) fn moved(&self) -> Option<&Version> {
+        self.moved.as_ref()
+    }
+
+    /// Hold `at` as where this device moved the branch.
+    pub(crate) fn move_at(&mut self, at: Version) {
+        self.moved = Some(at);
+    }
+
+    /// The head before the first merge with one moved apart from it that no
+    /// migration has gone over.
+    pub(crate) fn apart(&self) -> Option<&Revision> {
+        self.apart.as_ref()
+    }
+
+    /// Forget `before`, which a migration went over.
+    pub(crate) fn settle_apart(&mut self, before: &Revision) {
+        self.apart.take_if(|held| held == before);
+    }
+
     /// How far each writer is known to have written.
     pub(super) fn checked(&self) -> Context {
         self.checked.iter().copied().collect()
@@ -781,6 +814,20 @@ impl Branch {
 
     /// Apply `revise` to the bases cell, on what another write left in it
     /// where one came first. Writes nothing where it changes nothing.
+    /// Note that the branch, whose head was `before`, merges one that another
+    /// device migrated apart from it. An earlier such note stays, as nothing
+    /// has gone over what came since.
+    pub(super) async fn note_apart<Env, E>(&self, before: &Revision, env: &Env) -> Result<(), E>
+    where
+        Env: Provider<Publish> + Provider<Resolve> + ConditionalSync + 'static,
+        E: From<PublishError> + From<ResolveError>,
+    {
+        let note = |bases: &mut Bases| {
+            bases.apart.get_or_insert_with(|| before.clone());
+        };
+        self.revise_bases(note, env).await
+    }
+
     async fn revise_bases<Env, E>(
         &self,
         revise: impl Fn(&mut Bases) + ConditionalSend,

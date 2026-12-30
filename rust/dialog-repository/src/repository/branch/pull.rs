@@ -53,7 +53,7 @@ use crate::{
     Branch, Checkpoint, Download, DownloadBranch, Index, PublishError, PullError, Revision,
     TreeReference, Upstream, UpstreamBranch,
 };
-use crate::{RemoteFallback, RemoteSite, ResolveEnv};
+use crate::{REGISTRY, RemoteFallback, RemoteSite, ResolveEnv};
 
 /// Below this divergence mass (summed edition excess, roughly commits),
 /// a merge routes to the direct replay or screen instead of the graft:
@@ -995,6 +995,7 @@ async fn reconcile<'a, Env: ResolveEnv>(
                 dropped: None,
                 verdict: Verdict::met(&upstream_revision, local_revision.as_ref()),
                 found: None,
+                apart: None,
             })));
         }
 
@@ -1129,6 +1130,7 @@ async fn reconcile<'a, Env: ResolveEnv>(
                     Verdict::doubting,
                 ),
                 found: None,
+                apart: None,
             })));
         }
 
@@ -1188,6 +1190,7 @@ async fn reconcile<'a, Env: ResolveEnv>(
                     dropped: None,
                     verdict: Verdict::met(&upstream_revision, local_revision.as_ref()),
                     found: None,
+                    apart: None,
                 })));
             }
         }
@@ -1365,6 +1368,7 @@ async fn reconcile<'a, Env: ResolveEnv>(
                     dropped: None,
                     verdict: Verdict::sound(&checked),
                     found: None,
+                    apart: None,
                 })));
             }
         }
@@ -1372,6 +1376,15 @@ async fn reconcile<'a, Env: ResolveEnv>(
         // otherwise nothing, so every claim and record the upstream holds
         // is integrated, screened as on a first contact.
         let merge_base = if base_held { base.clone() } else { None };
+        // Decided from the two heads and contexts, which are in hand.
+        let apart = local_revision
+            .as_ref()
+            .zip(upstream_context.as_deref())
+            .filter(|(local, theirs)| {
+                let ours = (*local, &*local_context);
+                moved_apart(branch, ours, (&upstream_revision, theirs))
+            })
+            .map(|(local, _)| local.clone());
         let base_tree = if base_held { base_tree } else { index_at(None) };
 
         // Replicas that have never observed one another (no origin in
@@ -1440,6 +1453,7 @@ async fn reconcile<'a, Env: ResolveEnv>(
                 dropped,
                 verdict: Verdict::sound(&checked),
                 found: None,
+                apart,
             })));
         }
 
@@ -1653,6 +1667,7 @@ async fn reconcile<'a, Env: ResolveEnv>(
                         dropped: None,
                         verdict: Verdict::sound(&checked),
                         found: None,
+                        apart,
                     })));
                 }
                 if merged_tree == local.tree {
@@ -1667,6 +1682,7 @@ async fn reconcile<'a, Env: ResolveEnv>(
                         dropped: None,
                         verdict: Verdict::sound(&checked),
                         found: None,
+                        apart,
                     })));
                 }
 
@@ -1721,6 +1737,7 @@ async fn reconcile<'a, Env: ResolveEnv>(
                     dropped: None,
                     verdict: Verdict::sound(&checked),
                     found: None,
+                    apart,
                 })));
             }
             // Reverse replay, for first contact when we are the smaller
@@ -1835,6 +1852,7 @@ async fn reconcile<'a, Env: ResolveEnv>(
                         dropped: None,
                         verdict: Verdict::sound(&checked),
                         found: None,
+                        apart,
                     })));
                 }
                 if merged_tree == local.tree {
@@ -1849,6 +1867,7 @@ async fn reconcile<'a, Env: ResolveEnv>(
                         dropped: None,
                         verdict: Verdict::sound(&checked),
                         found: None,
+                        apart,
                     })));
                 }
 
@@ -1904,6 +1923,7 @@ async fn reconcile<'a, Env: ResolveEnv>(
                     dropped: None,
                     verdict: Verdict::sound(&checked),
                     found: None,
+                    apart,
                 })));
             }
         }
@@ -2059,6 +2079,7 @@ async fn reconcile<'a, Env: ResolveEnv>(
             dropped: None,
             verdict: Verdict::sound(&checked),
             found: None,
+            apart,
         })))
     }
 }
@@ -2599,6 +2620,25 @@ where
     Ok(revision)
 }
 
+/// Whether two devices each moved the branch from the release before, and
+/// neither had seen the other do so: `ours` holds the move this one made, and
+/// `theirs`, which awaits no migration, does not.
+///
+/// What a person wrote on the one side may then have met what the other's
+/// migration wrote, which only a migration over both can tell.
+fn moved_apart(
+    branch: &Branch,
+    (ours, seen): (&Revision, &Context),
+    (theirs, known): (&Revision, &Context),
+) -> bool {
+    let based = branch.based();
+    let moved = based.moved();
+    branch.name() != REGISTRY
+        && !ours.format.await_migration()
+        && !theirs.format.await_migration()
+        && moved.is_some_and(|at| seen.observes(at) && !known.observes(at))
+}
+
 /// The refusal of a pull of `theirs` into `branch` at `ours`, which hold
 /// different commits under one version.
 pub(super) fn raced(branch: &Branch, ours: &Revision, theirs: &Revision) -> PullError {
@@ -2752,6 +2792,8 @@ pub struct Merged<'a> {
     /// Our merge, where the new head is a rival of it and takes its place:
     /// the new head does not observe it, and holds all it held.
     dropped: Option<Version>,
+    /// Our head before a merge with one that was migrated apart from it.
+    apart: Option<Revision>,
     /// What was found of the claims of the two heads.
     verdict: Verdict,
     /// What of the new head its download found held nowhere: `None` where
@@ -2949,6 +2991,7 @@ impl PreparedPull<'_> {
             dropped,
             verdict,
             found,
+            apart,
         } = match self {
             PreparedPull::NoOp => return Ok(None),
             PreparedPull::Aside(note) => {
@@ -3016,6 +3059,11 @@ impl PreparedPull<'_> {
         }
         if let Some(found) = &found {
             Box::pin(branch.list_held_nowhere::<_, PullError>(found, env)).await?;
+        }
+        // On record before the head is, as nothing in the head says it.
+        if let Some(before) = &apart {
+            let noting = branch.note_apart::<_, PullError>(before, env);
+            Box::pin(noting).await?;
         }
         if branch.revision().as_ref() != Some(&new_revision) {
             move_head(branch, head, &new_revision, env).await?;

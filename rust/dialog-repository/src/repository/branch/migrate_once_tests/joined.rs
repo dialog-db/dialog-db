@@ -505,6 +505,14 @@ async fn it_agrees_with_the_device_that_wrote_the_space() -> Result<()> {
     let pull = copy.pull(Download::MinimalRanges).from(&tracked);
     pull.perform(session).await?;
     copy.refresh(session).await?;
+    // The one that merges is told to look for an edit the other did not know
+    // of. There is none, so nothing is written.
+    assert!(copy.needs_migration(session).await?);
+    let head = copy.revision();
+    let looked = copy.migrate().perform(session).await?;
+    assert!(looked.is_empty(), "{looked:?}");
+    copy.refresh(session).await?;
+    assert_eq!(copy.revision(), head);
     copy.push().to(&tracked).perform(session).await?;
     let pull = device.branch.pull(Download::MinimalRanges);
     pull.perform(&device.env).await?;

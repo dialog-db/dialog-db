@@ -20,8 +20,8 @@
 //! versions; nothing staged is ever rewritten.
 
 use super::induce::{
-    Firing, Induction, Reads, Replacing, RuleEnv, Run, Writes, arrivals, awaits_migration, induce,
-    read_triggers, unmigrated,
+    Firing, Induction, Reads, Replacing, RuleEnv, Run, Writes, arrivals, awaits_migration, between,
+    induce, read_triggers, unmigrated,
 };
 use super::retractions::{Asked, Retractions};
 use super::succession;
@@ -75,7 +75,7 @@ use crate::{
 use dialog_capability::history::Origin;
 use dialog_capability::{Capability, Did, Fork, Provider};
 use dialog_common::time::{Duration, sleep};
-use dialog_common::{ConditionalSync, Holds};
+use dialog_common::{ConditionalSend, ConditionalSync, Holds};
 use dialog_corpus::Instruction;
 use dialog_corpus::history::{
     CausalityCache, Context, ContextCache, RecordCache, RevisionRecord, Version,
@@ -100,7 +100,7 @@ use dialog_query::rule::statement::operator_attr;
 use dialog_query::{AttributeQuery, Cardinality, DeductiveRule, Relation, Term};
 use dialog_search_tree::Cache;
 use dialog_search_tree::nodes;
-use futures_util::future::{Either, FusedFuture, OptionFuture, select, try_join3};
+use futures_util::future::{Either, FusedFuture, OptionFuture, select, try_join, try_join3};
 use futures_util::{FutureExt as _, StreamExt as _, TryFutureExt as _, stream};
 use std::collections::BTreeSet;
 use std::iter::once;
@@ -242,6 +242,11 @@ pub struct TransactionBatch {
 pub(crate) struct Migrating {
     /// Whether this replica's rules last ran on the release before this one.
     pub(crate) needed: bool,
+    /// Where they did.
+    pub(crate) mark: Option<Revision>,
+    /// The head before a merge with one that was migrated apart from it, and
+    /// what came since.
+    pub(crate) apart: Option<(Revision, Vec<Instruction>)>,
     /// What arrived in the primary since they did.
     pub(crate) arrived: Vec<Instruction>,
     /// The rules that came since they did and that never ran here.
@@ -255,6 +260,17 @@ pub(crate) struct Migrating {
     pub(crate) runs: Option<(Vec<Instruction>, Replacing)>,
     /// What was set aside as they ran: each rule, and why.
     pub(crate) aside: BTreeSet<(Entity, String)>,
+}
+
+impl Migrating {
+    /// What another device may have written that this one's rules did not
+    /// know of, and the head before it came.
+    pub(crate) fn met(&self) -> (Option<&Revision>, &[Instruction]) {
+        match &self.apart {
+            Some((before, came)) => (Some(before), came),
+            None => (self.mark.as_ref(), &self.arrived),
+        }
+    }
 }
 
 impl TransactionBatch {
@@ -295,7 +311,18 @@ impl TransactionBatch {
         let needed = awaits_migration(branch, mark.as_ref(), &tip);
         let authority = Identify.perform(env).await?;
         let (line, _) = branch.commit_identity(authority.profile(), &authority.did());
-        let arrived = arrivals(&view, reads, &Changes::new(), true, env).await?;
+        let apart = branch.based().apart().cloned();
+        let store = erased(env);
+        let since = async {
+            let Some(before) = apart else {
+                return Ok(None);
+            };
+            let rows = Box::pin(between(branch, &before.tree, &tip.tree, &store)).await?;
+            Ok(Some((before, rows)))
+        };
+        let nothing = Changes::new();
+        let arrived = arrivals(&view, reads, &nothing, true, env);
+        let (arrived, apart) = try_join(arrived, since).await?;
         let mut owing = arrived.owing;
         // A head a migration landed is one the rules ran up to, though the
         // process ends before the mark says so.
@@ -341,6 +368,8 @@ impl TransactionBatch {
             declared: Vec::new(),
             migrating: Some(Box::new(Migrating {
                 needed,
+                mark,
+                apart,
                 arrived: arrived
                     .rows
                     .into_iter()
@@ -369,9 +398,37 @@ impl TransactionBatch {
         }
     }
 
+    /// The cell of what this device alone knows of the branch's syncs.
+    pub(crate) fn bases(&self) -> &Cell<Bases> {
+        &self.bases
+    }
+
     /// Whether anything is staged.
     pub(crate) fn is_unchanged(&self) -> bool {
         self.chain.is_empty()
+    }
+}
+
+/// Write `bases` as `revise` leaves it, over whatever another handle wrote
+/// meanwhile.
+pub(crate) async fn revise_bases<Env>(
+    bases: &Cell<Bases>,
+    revise: impl Fn(&mut Bases) + ConditionalSend,
+    env: &Env,
+) -> Result<(), CommitError>
+where
+    Env: Provider<Publish> + Provider<Resolve> + ConditionalSync,
+{
+    loop {
+        let mut held = bases.content().unwrap_or_default();
+        revise(&mut held);
+        match bases.publish(held).perform(env).await {
+            Ok(()) => return Ok(()),
+            Err(PublishError::VersionMismatch { .. }) => {
+                bases.resolve().perform(env).await?;
+            }
+            Err(error) => return Err(error.into()),
+        }
     }
 }
 
