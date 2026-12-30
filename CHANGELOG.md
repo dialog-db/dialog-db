@@ -14,6 +14,24 @@ says how to cut a release.
 
 ## Unreleased
 
+### A stored view that holds a drawing is drawn when the app is opened again
+
+[#2535](https://github.com/dialog-db/dialog-db/pull/2535), for [#2513](https://github.com/dialog-db/dialog-db/issues/2513).
+
+A view with an attribute SVG spells with capitals, `:viewBox` or `:gradientUnits`,
+was accepted and drawn by the app that wrote it. Read back from the branch it was
+refused, "an attribute's name is a keyword", and answered whole.
+
+What this changes for you:
+
+- Such a view is drawn by every app that reads the branch. One stored by an
+  earlier build of 0.6 is drawn as well: nothing has to be applied again.
+- An attribute's name with capitals may be written as text too,
+  `{"viewBox" ?box}`. It is stored as the same value.
+
+Why: a stored form keeps the name of an attribute as text, and only a lowercase
+one was read back as a name.
+
 ### Branches of two storage formats read together answer the newest claim
 
 [#2436](https://github.com/dialog-db/dialog-db/pull/2436), for
@@ -78,6 +96,30 @@ one that reads the loop itself was read as it was written.
 Compatibility and migration: nothing stored changes. A stored rule of this kind,
 your own or a peer's, answers right from the upgrade on, without being written
 again. 0.5.0 answers it with the values too many.
+
+### A merge writes through the buffers, as a commit does
+
+[#2395](https://github.com/dialog-db/dialog-db/pull/2395), for [#2394](https://github.com/dialog-db/dialog-db/issues/2394).
+
+A commit leaves its writes in the root of the tree until 256 of them or 64 KiB
+are there. A merge wrote each change into its leaf, so a sync where each side
+had changed one fact wrote a leaf for every index, and pushed them all. A merge
+now leaves its changes in the same buffers. When one is full, it is flushed into
+the nodes that the merge read to resolve its changes.
+
+What this changes for you:
+
+- A sync after a small change on each side uploads less, and mostly in fewer
+  round trips.
+- `TransientTree::integrate` and `integrate_in_turn` give a tree with buffers.
+  Two replicas that merge the same changes hold the same facts, but their
+  trees may have other roots. To compare what two trees hold, use
+  `HitchhikerTree::canonicalize`.
+- `TransientTree::buffer` writes changes that are already resolved the same way.
+- A merge that reads from the upstream's tree what the upstream has seen reads
+  what its own changes meet there at the same time, which spares a trip.
+
+Why: what a sync uploads should follow what changed, not how large the space is.
 
 ### A command invoked again after another one is the one that holds
 
@@ -208,6 +250,7 @@ Why: the difference was known and nothing told a page that draws a view it
 did not define. With one view the page and a read agree, and the warning says
 how to get there. A program that defines one of the views is still told
 nothing, and the difference itself is not cured (#2149).
+
 ### Breaking: a list or a record a rule builds reads alike on every device
 
 For [#2314](https://github.com/dialog-db/dialog-db/issues/2314),
@@ -423,6 +466,8 @@ before a release stores either.
 
 #### Compatibility and migration
 
+- **A merge that writes through the buffers** rewrites nothing and stores nothing
+  new: commits of 0.5 store and push trees with the same buffers, and read them.
 - Nothing stored is rewritten. A rule stored with a plain variable there, a
   peer's too, runs and answers as before. It is refused only when its text is
   submitted again. The marked text is another rule, so uninstall the first.
@@ -479,6 +524,51 @@ said so. The mark says it, as it does in a condition, a record and a head.
   and its form is kept beside the rule as it is now written. One that marks text, an
   attribute or a handler is stored as other rules than before.
 - Facts are not touched.
+
+### Breaking: a row of a list that may be missing says so
+
+[#2494](https://github.com/dialog-db/dialog-db/pull/2494), for [#2211](https://github.com/dialog-db/dialog-db/issues/2211).
+
+`[... (distinct ?note)]` was taken where only `(option ?note)` reads the note,
+and left out each row without one. A page refused it already.
+
+What this changes for you:
+
+- A plain `?note` that may be missing is refused as the whole row of a list, in
+  `... (distinct ?note)` and `... {?at ?note}`, with `Error::WritesUnmarked`.
+  Write `... (distinct (option ?note))`, which leaves the row out where there is
+  none, or add the premise `(text ?note)`.
+
+Why: reading the rule tells which rows it leaves out, as in the parts of a list
+and the members of a record.
+
+#### Compatibility and migration
+
+- Nothing is rewritten. A stored rule with a plain row runs on and answers as
+  before.
+
+### Breaking: a type inside `[... PATTERN]` or `#{... PATTERN}` is refused
+
+[#2482](https://github.com/dialog-db/dialog-db/pull/2482), for [#2199](https://github.com/dialog-db/dialog-db/issues/2199).
+
+`(?t :k/m [... {:a (text ?x)}])` also found the list `[{:a 4}]`, and
+`#{... {:a (text ?x)}}` the set `#{{:a 4}}`: the type was dropped, and nothing
+said so.
+
+What this changes for you:
+
+- A type on a variable or on `_` in what every item of a list or a set matches is
+  refused in a select and in a rule, with `CollectedError::MemberTyped`. The error says
+  how to read the items one at a time, `(?all collection-member {:a (text ?x)})`,
+  where the type holds.
+- Types elsewhere are asked as before: `[{:a (text ?x)}]`.
+
+Why: a rule stored with a type that is not asked would conclude less once it is,
+and two releases side by side would disagree. Types there come later.
+
+#### Compatibility and migration
+
+- Nothing is rewritten. A stored rule with such a type runs on without asking it.
 
 ### Breaking: a list of rows inside a list stays a list
 
@@ -696,6 +786,39 @@ What this changes for you:
 
 Why: since [#2270](https://github.com/dialog-db/dialog-db/pull/2270) an effect
 over lasting facts ends its match with an `unless`, so many commits have one.
+
+### Breaking: a fallback that is its own source is refused, and one that is a list, a map or a set is built
+
+[#2220](https://github.com/dialog-db/dialog-db/pull/2220), for [#2046](https://github.com/dialog-db/dialog-db/issues/2046) and [#2047](https://github.com/dialog-db/dialog-db/issues/2047).
+
+`({:source ?a :fallback ?a} coalesce ?b)` was accepted and dropped each row
+whose `?a` has no value, which is what a fallback is there to prevent. The check
+refuses it, and a source or a fallback built of what may have no value,
+`({:source ?a :fallback [?a 1]} coalesce ?b)`, which dropped the same rows.
+
+What this changes for you:
+
+- `Error::OwnFallback` is new, in a select and in every form of a rule.
+  A fallback that an `=` makes equal to the source, `(?f = ?a)`, is refused too:
+  both are read by one name. Write a value as the `:fallback`, or a variable that
+  another premise binds.
+  A source that always has a value is refused with it, and so is one under
+  `unless`: a fallback that is the source never stands in for it.
+- `Error::BuiltOfOptional` is new, for a list, a map or a set of a variable that
+  is read by `(option ?a)` and that no other premise keeps the rows of. Give the
+  variable a value first, `({:source ?a :fallback 0} coalesce ?n)`, and write
+  `[?n 1]`.
+- The source and the fallback of a `coalesce` may each be a list, a map or a set
+  with variables in it: `({:source ?m :fallback [?a 1]} coalesce ?b)`. A rule was
+  refused for it, and a select for a map. One that holds a `_` has no value and
+  is refused, `Error::BlankInput`. Under `unless` it is refused,
+  `Error::Unsupported`: bind it outside, `(?value = [1 1])`, and give `?value`.
+
+Nothing stored is rewritten. A stored rule that holds such a fallback, from a
+peer or an older release, answers as before.
+
+Why: the first lost rows with nothing said, and a select has to answer as the
+same premises in a rule do.
 
 ### The definitions a database stores can be asked for by their form
 
@@ -1099,6 +1222,29 @@ Why: what a page says in one place does not depend on what stands beside it.
 - A view or a rule of these kinds becomes other rules than before. No release has
   stored one. What an unreleased build of 0.6 stored answers as it did until its
   text is applied again.
+
+### An event that waited is sent as one of the stream it was fired under
+
+[#2530](https://github.com/dialog-db/dialog-db/pull/2530), for [#2529](https://github.com/dialog-db/dialog-db/issues/2529).
+
+A page sends its events one at a time. One that waited while the host's stream started
+over was sent as an event of the new stream, where its binding's number is another
+binding's: it could invoke the command of another record. Now the host is told which
+stream it was fired under, and refuses it.
+
+What this changes for you:
+
+- Such an event is refused as one of another stream, the page shows why, and the
+  control shows what the data holds. Nothing is written.
+- An embedder that uses `mount` of `applier.js` with a queue of its own has to send each
+  event under the nonce that stood when `fire` was called. `connect` does.
+
+Why: a command must only ever land on the record whose control was used.
+
+#### Compatibility and migration
+
+- Nothing stored or synced changes, nor does the wire. A page gets this with the
+  `applier.js` it loads.
 
 ### An element that shows a missing value is left out however the value is read
 
@@ -2758,6 +2904,63 @@ compiler worked with, which no text said and no answer could show.
   what was kept as one. Retract it and write it again.
 - An earlier build reads a list as the value it is, and shows it as `…`.
 
+### Breaking: a record or a listing read whole is of the type its concept says
+
+[#2386](https://github.com/dialog-db/dialog-db/pull/2386), for
+[#1891](https://github.com/dialog-db/dialog-db/issues/1891),
+[#1576](https://github.com/dialog-db/dialog-db/issues/1576) and
+[#2159](https://github.com/dialog-db/dialog-db/issues/2159).
+
+A concept may say that its value is a record, `:as {:rank natural :state [:a :b]}`,
+or one of some cases, `:as [:a :b]`. Read whole, `(?s :s/pick ?v)`, it answered
+anything stored there: a record of other types, or a value that is no record.
+Now it answers what is of the type its concept says.
+
+```clj
+(concept :s/pick :the x.s/pick :as {:rank natural})
+(concept :s/any :the x.s/pick :as any)
+(assert (s:1 :s/any {:rank "first"}))
+(select (?s :s/pick ?v))   ; nothing: it was {:rank "first"}
+(select (?s :s/any ?v))    ; (s:1 :s/any {:rank "first"})
+```
+
+What this changes for you:
+
+- A value of another type is no match, in a rule, a view, a `select`, a
+  subscription and under `unless`. Where a concept holds one value, one of its type is
+  chosen among those stored. To see everything stored, read the relation through a
+  concept of `any`.
+- A record with more members than the concept names is still a match.
+- A rule that names what it concludes in full, `(deduce (?s :x.s/pick …))`, is
+  judged by no concept, as before. What it concludes of another type no longer
+  reaches a reader of the concept.
+- A listed member read by its name, `{:state ?c}`, answers the listed cases alone,
+  as a member of any other type does. Only the members a pattern names are held to
+  their types: `{:rank ?r}` still answers a record whose `:state` is not listed, and
+  a pattern with `:size (option ?n)`, where nothing uses `?n`, one whose `:size` is
+  2.5 and the concept says `(option natural)`. Read whole, neither is a match.
+- A rule that reads one variable through two concepts whose listings share no case is
+  refused, `Error::Disjoint`, naming both listings: no value is in the two. Where
+  each reads it as `(option ?v)` it is taken as before, and answers what has neither.
+- You can write the type of a record on what reads it, `(?s :s/any ({:rank natural} ?v))`,
+  as you can a word or a listing. In a head or a write it types nothing, and is
+  refused, `Error::TypesNoRead`. The message of that error now begins "says what a value
+  is read as".
+- A record a rule writes whole narrows what it is read from, where that is read as
+  `any`. `(rule (deduce (?x :out/r* ?v)) (?x :in/any* ?v))` into `{:a text}` was
+  refused and is now the rule with `({:a text} ?v)` on its read. The same goes
+  through `=` and for the source of a `coalesce`. A fallback read as `any`, and a
+  record that is retracted, are still refused.
+- A type written on what `=` takes out of a value, `(?w = {:a (text ?a)})`, counts
+  where a record made of it is written whole, `(?r = {:v ?a})`. Such a rule was
+  refused, though the refusal said to write the type.
+- In a stored rule and in the primitive form such a read is
+  `({:rank natural :state [:a :b]} ?0)`. In the Rust API
+  `dialog_query::definition::Kind` has a new variant, `Record`, with `RecordMember`.
+
+Why: a rule that reads a record whole passed on what its concept rules out, and a
+page drew it.
+
 ### Breaking: `name:` names no part of a form, and a struct is one part of a call
 
 [#2029](https://github.com/dialog-db/dialog-db/pull/2029), for [#1346](https://github.com/dialog-db/dialog-db/issues/1346).
@@ -2957,63 +3160,6 @@ so.
   has no name, as before, and each use is warned of it.
 - An older release reads the name of a rule about syntax as a fact like any other,
   and does nothing with it.
-
-### Breaking: a record or a listing read whole is of the type its concept says
-
-[#2386](https://github.com/dialog-db/dialog-db/pull/2386), for
-[#1891](https://github.com/dialog-db/dialog-db/issues/1891),
-[#1576](https://github.com/dialog-db/dialog-db/issues/1576) and
-[#2159](https://github.com/dialog-db/dialog-db/issues/2159).
-
-A concept may say that its value is a record, `:as {:rank natural :state [:a :b]}`,
-or one of some cases, `:as [:a :b]`. Read whole, `(?s :s/pick ?v)`, it answered
-anything stored there: a record of other types, or a value that is no record.
-Now it answers what is of the type its concept says.
-
-```clj
-(concept :s/pick :the x.s/pick :as {:rank natural})
-(concept :s/any :the x.s/pick :as any)
-(assert (s:1 :s/any {:rank "first"}))
-(select (?s :s/pick ?v))   ; nothing: it was {:rank "first"}
-(select (?s :s/any ?v))    ; (s:1 :s/any {:rank "first"})
-```
-
-What this changes for you:
-
-- A value of another type is no match, in a rule, a view, a `select`, a
-  subscription and under `unless`. Where a concept holds one value, one of its type is
-  chosen among those stored. To see everything stored, read the relation through a
-  concept of `any`.
-- A record with more members than the concept names is still a match.
-- A rule that names what it concludes in full, `(deduce (?s :x.s/pick …))`, is
-  judged by no concept, as before. What it concludes of another type no longer
-  reaches a reader of the concept.
-- A listed member read by its name, `{:state ?c}`, answers the listed cases alone,
-  as a member of any other type does. Only the members a pattern names are held to
-  their types: `{:rank ?r}` still answers a record whose `:state` is not listed, and
-  a pattern with `:size (option ?n)`, where nothing uses `?n`, one whose `:size` is
-  2.5 and the concept says `(option natural)`. Read whole, neither is a match.
-- A rule that reads one variable through two concepts whose listings share no case is
-  refused, `Error::Disjoint`, naming both listings: no value is in the two. Where
-  each reads it as `(option ?v)` it is taken as before, and answers what has neither.
-- You can write the type of a record on what reads it, `(?s :s/any ({:rank natural} ?v))`,
-  as you can a word or a listing. In a head or a write it types nothing, and is
-  refused, `Error::TypesNoRead`. The message of that error now begins "says what a value
-  is read as".
-- A record a rule writes whole narrows what it is read from, where that is read as
-  `any`. `(rule (deduce (?x :out/r* ?v)) (?x :in/any* ?v))` into `{:a text}` was
-  refused and is now the rule with `({:a text} ?v)` on its read. The same goes
-  through `=` and for the source of a `coalesce`. A fallback read as `any`, and a
-  record that is retracted, are still refused.
-- A type written on what `=` takes out of a value, `(?w = {:a (text ?a)})`, counts
-  where a record made of it is written whole, `(?r = {:v ?a})`. Such a rule was
-  refused, though the refusal said to write the type.
-- In a stored rule and in the primitive form such a read is
-  `({:rank natural :state [:a :b]} ?0)`. In the Rust API
-  `dialog_query::definition::Kind` has a new variant, `Record`, with `RecordMember`.
-
-Why: a rule that reads a record whole passed on what its concept rules out, and a
-page drew it.
 
 ### A premise that needs a value refuses a blank
 

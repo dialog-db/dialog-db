@@ -50,7 +50,7 @@ use crate::pattern::collected::CollectedError;
 use crate::pattern::rest_of;
 use crate::primitive::{LIST, listed};
 use crate::syntax::{Syntax, unwritten};
-use crate::view::shape::spread::is_rows;
+use crate::view::shape::spread::{Gather, is_rows, said};
 
 /// The refusal of each of `premises`, all that must hold together, that
 /// reads what may be missing as if it never were, with its place among them.
@@ -65,6 +65,7 @@ pub(crate) fn unsaid(premises: &[&Syntax], relations: &Relations) -> Vec<(usize,
     unsaid.extend(unmarked_equal(premises, relations));
     for (at, premise) in premises.iter().enumerate() {
         let inside = misplaced(premise).into_iter().chain(unaligned(premise));
+        let inside = inside.chain(typed_items(premise));
         unsaid.extend(inside.map(|error| (at, error)));
     }
     unsaid
@@ -100,6 +101,53 @@ fn unaligned(read: &Syntax) -> Vec<Error> {
             parts.flat_map(unaligned).collect()
         }
         _ => Vec::new(),
+    }
+}
+
+/// The refusal of each `... PATTERN` of a list or a set in `read` that says a
+/// type, `[... {:a (text ?x)}]`. The engine matches an item without it, so the
+/// list `[{:a 4}]` would be found too, and a rule stored with it would conclude
+/// less once the type is asked. `(any ?x)` names no type, and is refused there
+/// by another check. Under a backtick it is no type but a list of the form.
+fn typed_items(read: &Syntax) -> Vec<Error> {
+    let typed = |item: &Syntax| {
+        let each = rest_of(item).filter(|_| !is_rows(item));
+        match each.and_then(typed_within) {
+            Some(typed) => vec![Error::Collected(CollectedError::MemberTyped {
+                typed: typed.to_string().into(),
+                part: item.to_string().into(),
+                each: each.unwrap_or(item).to_string().into(),
+            })],
+            None => typed_items(item),
+        }
+    };
+    match read {
+        _ if is_data(read) => Vec::new(),
+        Syntax::Tuple(items) => items.iter().flat_map(typed).collect(),
+        // A set's members are the values of a map with no names.
+        Syntax::Map(entries) => entries.iter().flat_map(|(_, value)| typed(value)).collect(),
+        Syntax::Application(_, operand) => {
+            let parts = operand.items.iter().chain(operand.terms.values());
+            parts.flat_map(typed_items).collect()
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// The first part of `read` that says a type, `(text ?x)` or `(text _)`.
+fn typed_within(read: &Syntax) -> Option<&Syntax> {
+    if let Some((word, _)) = written_type(read) {
+        return (word != "any").then_some(read);
+    }
+    match read {
+        _ if is_data(read) => None,
+        Syntax::Tuple(items) => items.iter().find_map(typed_within),
+        Syntax::Map(entries) => entries.iter().find_map(|(_, value)| typed_within(value)),
+        Syntax::Application(_, operand) => {
+            let mut parts = operand.items.iter().chain(operand.terms.values());
+            parts.find_map(typed_within)
+        }
+        _ => None,
     }
 }
 
@@ -377,6 +425,15 @@ fn omitted(form: &Syntax, written: &Syntax, kind: Option<&Type>, missing: &Missi
     match (Folded::of(written), written) {
         // The member a record is picked by is there in the one that is picked.
         (Some(folded), _) => {
+            if let Some((name, row)) = missing.held(folded.of).zip(folded.row) {
+                refused.push(missing.refused(form, folded.of, name, None, |_| {
+                    let mut marked = row.clone();
+                    if let Syntax::Application(_, operand) = &mut marked {
+                        operand.items[0] = super::apply("option", vec![folded.of.clone()]);
+                    }
+                    (said(row), Way::Row(said(&marked)))
+                }));
+            }
             let ranked = folded.by.and_then(plain).filter(|_| folded.picks);
             refused.extend(omitted(form, folded.of, None, &missing.without(ranked)));
         }
@@ -575,6 +632,8 @@ struct Folded<'a> {
     by: Option<&'a Syntax>,
     /// Whether it is one of them, a `max` or a `min`.
     picks: bool,
+    /// The spread it is, `... (distinct ?x)` or `... {?at ?x}`.
+    row: Option<&'a Syntax>,
 }
 
 impl<'a> Folded<'a> {
@@ -585,6 +644,7 @@ impl<'a> Folded<'a> {
                 of: items.first()?,
                 by: items.get(1),
                 picks: false,
+                row: Gather::of(tree).is_none().then_some(tree),
             });
         }
         let word = tree.applies()?;
@@ -596,7 +656,12 @@ impl<'a> Folded<'a> {
             Some((of, by)) => (of, Some(by)),
             None => (wrapped(tree, word)?, None),
         };
-        Some(Folded { of, by, picks })
+        Some(Folded {
+            of,
+            by,
+            picks,
+            row: None,
+        })
     }
 }
 
@@ -988,6 +1053,8 @@ pub enum Way {
     Whole(&'static str, String),
     /// The list with the mark on its last part, `[?name (option ?nick)]`.
     Last(String),
+    /// The row after the dots with its mark, `... (distinct (option ?nick))`.
+    Row(String),
     /// No way but to keep the rows that have it: the concept needs it.
     Kept,
 }
@@ -1038,6 +1105,11 @@ impl std::fmt::Display for Omitted {
                 f,
                 "`{written}` holds {variable} as if it always had a value, and only an `(option \
                  …)` reads it: write `{marked}`, which ends before it where there is none{or}"
+            ),
+            Way::Row(marked) => write!(
+                f,
+                "`{written}` lists {variable} as if it always had a value, and only an `(option \
+                 …)` reads it: write `{marked}`, which leaves the row out where there is none{or}"
             ),
             Way::Kept => write!(
                 f,
