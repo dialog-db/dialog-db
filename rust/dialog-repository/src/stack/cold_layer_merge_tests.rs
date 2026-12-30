@@ -550,8 +550,7 @@ async fn it_fetches_nothing_more_where_one_side_holds_much_more() -> Result<()> 
 /// [`PushError::NonFastForward`] and leaves the remote at what the other
 /// published. The next sync lands, and neither write is lost. The push asks
 /// nobody where the remote stands, since the pull just did, so it is the
-/// remote that refuses it. Where the sync lands first, it is the other replica
-/// that is refused, and that syncs in turn.
+/// remote that refuses it.
 #[dialog_common::test]
 async fn it_loses_no_write_that_lands_upstream_during_a_sync() -> Result<()> {
     let (mut refused, mut landed) = (0, 0);
@@ -588,34 +587,39 @@ async fn it_loses_no_write_that_lands_upstream_during_a_sync() -> Result<()> {
 
         let env = Interposing::new(session.clone());
         let (racing, writer) = (upstream.clone(), operator.clone());
-        let racing = async move {
-            let wrote = write(&racing, noted(["racing".into()]), &writer).await;
-            let Err(refused) = wrote else { return };
-            // The sync landed while this was on its way to the remote.
-            assert!(
-                matches!(
-                    refused.downcast_ref(),
-                    Some(PushError::NonFastForward { .. })
-                ),
-                "{refused:?}"
-            );
-            let stack = racing.stack().perform(&writer).await.expect("the layers");
-            stack
-                .sync(Download::MinimalRanges)
-                .perform(&writer)
-                .await
-                .expect("the other replica publishes");
+        // The sync may give up the read this runs under. The other replica
+        // does not notice, and goes on. Answers whether the remote took it.
+        let published = async move {
+            match write(&racing, noted(["racing".into()]), &writer).await {
+                Ok(()) => true,
+                Err(error) => match error.downcast_ref() {
+                    Some(PushError::NonFastForward { .. }) => false,
+                    _ => panic!("the other replica publishes: {error:?}"),
+                },
+            }
         }
         .shared();
-        let under = racing.clone();
-        env.under(Under::NodeRead, at, move |_| Box::pin(under));
+        let publishing = published.clone();
+        env.under(Under::NodeRead, at, move |_| {
+            Box::pin(async move {
+                publishing.await;
+            })
+        });
         let synced = stack.sync(Download::MinimalRanges).perform(&env).await;
         if !env.fired() {
             break;
         }
-        // The sync may give up the read this began under, a read ahead of a
-        // merge that has ended. The other replica's write goes on.
-        racing.await;
+        let given_up = published.peek().is_none();
+        if !published.await {
+            // This sync landed before the other replica pushed, which has to
+            // sync then.
+            assert!(given_up && synced.is_ok(), "read {at}: {synced:?}");
+            let other = upstream.stack().perform(operator).await?;
+            other
+                .sync(Download::MinimalRanges)
+                .perform(operator)
+                .await?;
+        }
         match synced {
             Ok(()) => landed += 1,
             Err(SyncError::Push(PushError::NonFastForward { .. })) => {
