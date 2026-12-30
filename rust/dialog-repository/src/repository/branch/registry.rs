@@ -406,6 +406,8 @@ fn at_level_0(changes: &[Instruction]) -> bool {
 /// release passes over; it matters to a merge of commits that wrote several
 /// values of one cell, and a registry is never merged. The other branches
 /// written through here hold a peer's state and move on as any branch does.
+/// The key of such a record names the value as that release names it
+/// ([`MachineryAtLevel0`](dialog_corpus::tree::WriteScope::MachineryAtLevel0)).
 pub(crate) async fn apply<Env: RegistryEnv>(
     registry: &Branch,
     changes: Changes,

@@ -3269,6 +3269,7 @@ impl Relations {
                 Error::UnstarredPosition(format!(":{name}"), format!(":{near}"))
             }
             Some(near) => Error::Misnamed(format!(":{name}"), format!(":{near}")),
+            None if matches!(name, "in" | "deduced") => Error::Modified(format!(":{name}")),
             None => Error::Undeclared(format!(":{name}")),
         }
     }

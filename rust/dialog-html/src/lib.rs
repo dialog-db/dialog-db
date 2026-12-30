@@ -356,8 +356,52 @@ fn written(name: &str, attribute: &Attribute, holes: &Holes) -> Option<String> {
         },
         Attribute::Parts(parts) => Some(pieces(parts)),
         Attribute::Present => boolean(name, true),
+        Attribute::Style(properties) => {
+            let (style, _) = styled(properties, holes);
+            (!style.is_empty()).then_some(style)
+        }
         // What `shown` never gives.
         Attribute::Option(..) => None,
+    }
+}
+
+/// The style that `properties` are for the row of `holes`, `--col-w: 240px`,
+/// and beside it each value that is not written, since a page could load what
+/// it names, or it would not end where its property does. A property with no
+/// value is left out.
+fn styled(properties: &[(String, Attribute)], holes: &Holes) -> (String, Vec<String>) {
+    let (mut style, mut left) = (Vec::new(), Vec::new());
+    for (property, value) in properties {
+        // As the attribute it is in: `background` is a property here, and not
+        // the attribute that takes a URL.
+        let value = written("style", value, holes).filter(|value| !value.is_empty());
+        let Some(value) = value else {
+            continue;
+        };
+        let drawn = policy::style::holds(&value);
+        let said = format!("{property}: {value}");
+        if drawn { &mut style } else { &mut left }.push(said);
+    }
+    (style.join("; "), left)
+}
+
+/// What a row has for the attribute `name` of `element` that a page leaves out
+/// of `value`, what [`written`] gives.
+fn omitted(
+    element: &Element,
+    name: &str,
+    attribute: &Attribute,
+    value: Option<&str>,
+    holes: &Holes,
+) -> Vec<String> {
+    match attribute.shown() {
+        _ if lacks(attribute, holes) => Vec::new(),
+        Attribute::Style(properties) => styled(properties, holes).1,
+        _ => value
+            .filter(|value| !draws(element, name, value))
+            .map(str::to_string)
+            .into_iter()
+            .collect(),
     }
 }
 
@@ -366,8 +410,9 @@ fn draws(element: &Element, name: &str, value: &str) -> bool {
     element.namespace != dialog_notation::view::Namespace::Svg || policy::svg::draws(name, value)
 }
 
-/// A value of a row that the page leaves out of a drawing, since a page could
-/// load what it names, or it is no clip or mask: [`HtmlMount::left_out`].
+/// A value of a row that the page leaves out of a drawing or a style, since a
+/// page could load what it names, or it is no clip or mask, or would not end
+/// where its property does: [`HtmlMount::left_out`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct LeftOut {
     /// The row it is in.
@@ -376,7 +421,8 @@ pub struct LeftOut {
     pub tag: String,
     /// The attribute it was for, `fill`.
     pub attribute: String,
-    /// The value, as it would have been written.
+    /// The value, as it would have been written: in a style with its property,
+    /// `--tone: url(…)`.
     pub value: String,
 }
 
@@ -395,7 +441,11 @@ impl std::fmt::Display for LeftOut {
             "`:{}` of `[:{} …]` is left out, {said:?}{more}: {}",
             self.attribute,
             self.tag,
-            policy::svg::takes(&self.attribute)
+            if self.attribute == "style" {
+                policy::style::TAKES
+            } else {
+                policy::svg::takes(&self.attribute)
+            }
         )
     }
 }
@@ -449,13 +499,10 @@ fn local(element: &Element, holes: &Holes, ids: &[u32]) -> Result<(HtmlNode, boo
             .map(|(name, attribute)| {
                 let value = written(name, attribute, holes);
                 // A row's paint, clip or mask could name what a page would
-                // load: a drawing is made without it, and
-                // [`HtmlMount::left_out`] says so.
-                let value = value.filter(|value| {
-                    let drawn = draws(element, name, value);
-                    left |= !drawn;
-                    drawn
-                });
+                // load: a drawing is made without it, as a style is without a
+                // property, and [`HtmlMount::left_out`] says so.
+                left |= !omitted(element, name, attribute, value.as_deref(), holes).is_empty();
+                let value = value.filter(|value| draws(element, name, value));
                 (name.clone(), value)
             })
             .collect(),
@@ -538,10 +585,10 @@ impl<H: HtmlHost> HtmlMount<H> {
     }
 
     /// The values the rows on the page have that it draws their elements
-    /// without, row by row: a paint, a clip or a mask from a fact that could
-    /// load something. It says what stands now, so one that is written again
-    /// is said no more. Only the rows that have one are looked at, so a page
-    /// may ask after every edit.
+    /// without, row by row: a paint, a clip, a mask or a style's property from
+    /// a fact that could load something. It says what stands now, so one that
+    /// is written again is said no more. Only the rows that have one are
+    /// looked at, so a page may ask after every edit.
     pub fn left_out(&self) -> Result<Vec<LeftOut>, HtmlError> {
         let mut found = Vec::new();
         for path in &self.left {
@@ -550,9 +597,9 @@ impl<H: HtmlHost> HtmlMount<H> {
             let drawn = row.left.iter().filter_map(|at| element_at(markup, at));
             for element in drawn {
                 for (name, attribute) in &element.attributes {
-                    if let Some(value) = written(name, attribute, &row.holes)
-                        && !draws(element, name, &value)
-                    {
+                    let value = written(name, attribute, &row.holes);
+                    let value = value.as_deref();
+                    for value in omitted(element, name, attribute, value, &row.holes) {
                         found.push(LeftOut {
                             path: path.clone(),
                             tag: element.tag.clone(),

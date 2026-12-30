@@ -337,6 +337,16 @@ pub enum QuarantineReason {
 }
 
 impl Quarantine {
+    /// The concepts of the cycle the rule was set aside over.
+    fn cycle(&self) -> &[Entity] {
+        match &self.reason {
+            QuarantineReason::Cycle { cycle, .. }
+            | QuarantineReason::TypedRecursion { cycle, .. }
+            | QuarantineReason::Unkept { cycle, .. }
+            | QuarantineReason::Unsettled { cycle } => cycle,
+        }
+    }
+
     /// The absence test a rule set aside for closing a cycle was set
     /// aside over, if any.
     pub fn tested(&self) -> Option<&Tested> {
@@ -501,29 +511,25 @@ fn rule_edges(rule: &DeductiveRule) -> Vec<Edge> {
         .collect()
 }
 
-/// The concepts the edges of `rule` lead to ([`rule_edges`]) that a premise
-/// reads under a type, each with the type.
-fn typed_reads(rule: &DeductiveRule) -> Vec<(Entity, Type)> {
+/// The nodes the edges of `rule` lead to ([`rule_edges`]) that a premise
+/// reads under a type, each with the type. A read of one entry of a keyed
+/// collection types that entry and those a rule concludes at a key it binds,
+/// where `apart` says the rule's reads of the collection are of its entries,
+/// else the collection.
+fn typed_reads(rule: &DeductiveRule, apart: impl Fn(&Entity) -> bool) -> Vec<(Node, Type)> {
     let mut reads = Vec::new();
-    let mut read = |target: &ConceptDescriptor| {
-        if let Some(kind) = read_type(target) {
-            reads.push((ProgramAnalysis::node(target), kind));
-        }
-    };
-    for premise in rule.analysis().premises() {
-        let query = match premise {
-            Premise::Assert(Proposition::Concept(query))
-            | Premise::Unless(Negation(Proposition::Concept(query))) => {
-                read(&query.predicate);
-                continue;
-            }
-            Premise::Assert(Proposition::Attribute(query))
-            | Premise::Unless(Negation(Proposition::Attribute(query))) => query,
-            Premise::Assert(Proposition::OptionalAttribute(query)) => query.query(),
-            _ => continue,
+    for (target, by, _) in rule_edges(rule) {
+        let Some(kind) = read_type(&target) else {
+            continue;
         };
-        let edges = attribute_edges(query, Polarity::Positive);
-        edges.iter().flatten().for_each(|(target, ..)| read(target));
+        let entry = Entries::keyed(&target).zip(Entries::entry(&target, by.key()));
+        match entry.filter(|(collection, _)| apart(collection)) {
+            Some((collection, key)) => {
+                reads.push((Node::Any(collection.clone()), kind));
+                reads.push((Node::Entry { collection, key }, kind));
+            }
+            None => reads.push((Node::Concept(ProgramAnalysis::node(&target)), kind)),
+        }
     }
     reads
 }
@@ -569,10 +575,55 @@ fn attribute_edges(read: &crate::AttributeQuery, polarity: Polarity) -> [Option<
     [relation, collection]
 }
 
-/// Each relation or keyed collection `rule` asks what no row of a cycle
-/// keeps, with what it asks, were the rule one of its cycle. A read of an
-/// entry that asks is one of the entry's relation and of the collection.
-fn unkept(rule: &DeductiveRule) -> Vec<(Node, FactDetail)> {
+/// What a rule asks of a relation, or of a keyed collection, that no row of a
+/// cycle keeps.
+struct Unkept {
+    /// The concept of the relation or the collection read.
+    read: Entity,
+    /// The entry read, where it is read at a text key or by its name.
+    entry: Option<Entity>,
+    /// The collection the entry is one of, where it is read by its name.
+    collection: Option<Entity>,
+    asked: FactDetail,
+}
+
+impl Unkept {
+    fn new(read: &ConceptQuery, asked: FactDetail) -> Self {
+        let node = ProgramAnalysis::node(&read.predicate);
+        let named = read.predicate.attribute_field().and_then(|(_, field)| {
+            let named = matches!(field.the(), The::Relation(_));
+            named.then(|| Reach::of(field.the()).half()?.on_entity())?
+        });
+        let entry = match &named {
+            Some(_) => Some(node.clone()),
+            None => Entries::entry(&read.predicate, read_key(read).key()),
+        };
+        Self {
+            read: node,
+            entry,
+            collection: named,
+            asked,
+        }
+    }
+
+    /// Whether `node`, one the rule reads, is one it asks this of: the entry it
+    /// reads, or one a rule concludes at any key, or the whole it reads.
+    fn asks_of(&self, node: &Node) -> bool {
+        match node {
+            Node::Concept(concept) => *concept == self.read,
+            Node::Entry { collection, key } => match &self.entry {
+                Some(entry) => key == entry,
+                None => *collection == self.read,
+            },
+            Node::Any(any) => *any == self.read || self.collection.as_ref() == Some(any),
+        }
+    }
+}
+
+/// What `rule` asks of the relations and the keyed collections it reads that no
+/// row of a cycle keeps, were the rule one of its cycle. A read of an entry that
+/// asks is one of the entry's relation and of the collection.
+fn unkept(rule: &DeductiveRule) -> Vec<Unkept> {
     rule.analysis()
         .premises()
         .filter_map(|premise| match premise {
@@ -589,10 +640,7 @@ fn unkept(rule: &DeductiveRule) -> Vec<(Node, FactDetail)> {
         .flatten()
         .filter_map(|(query, ranking)| {
             let asked = query.asks(ranking.as_ref())?;
-            Some((
-                Node::Concept(ProgramAnalysis::node(&query.predicate)),
-                asked,
-            ))
+            Some(Unkept::new(&query, asked))
         })
         .collect()
 }
@@ -1156,6 +1204,63 @@ pub struct ProgramAnalysis {
     /// Since when each rule that needs a relation derived is in force, by
     /// the rule ([`in_force_since`](Self::in_force_since)).
     waited: HashMap<Entity, Installed>,
+    /// The cycles the entries of each keyed collection taken apart are on
+    /// ([`Apart`]), by the collection's node: one evaluated whole, or none
+    /// of whose entries is on a cycle, has no place here.
+    loops: HashMap<Entity, EntryLoops>,
+}
+
+/// The cycles the entries of one keyed collection are on. Each is a
+/// component, and evaluated by a fixpoint of its own; an entry on none is
+/// evaluated top-down, whichever cycles it reads or is read by.
+#[derive(Clone, Debug, Default)]
+struct EntryLoops {
+    /// The entries some rule concludes at a text key that are on a cycle,
+    /// by their relation.
+    entries: HashMap<Entity, usize>,
+    /// The cycle of the rules concluding entries at a key they bind.
+    any: Option<usize>,
+    /// The cycle that reads the collection whole.
+    whole: Option<usize>,
+    /// The other nodes of the collection each cycle reads, however far.
+    read: HashSet<(usize, Node)>,
+}
+
+impl EntryLoops {
+    /// The cycle that yields the entry `entry`: the one it is on or, where
+    /// the rules concluding entries at a key they bind are on one that
+    /// reads the entry, theirs. One that reads the collection whole reads
+    /// every entry, those no rule names among them.
+    fn of(&self, entry: &Entity, collection: &Entity) -> Option<usize> {
+        let beside = || {
+            self.any.filter(|on| {
+                let node = Node::Entry {
+                    collection: collection.clone(),
+                    key: entry.clone(),
+                };
+                self.whole == Some(*on) || self.read.contains(&(*on, node))
+            })
+        };
+        self.entries.get(entry).copied().or_else(beside)
+    }
+
+    /// Every cycle an entry of the collection is on, each once.
+    fn all(&self) -> Vec<usize> {
+        let on: BTreeSet<usize> = self.entries.values().copied().chain(self.any).collect();
+        on.into_iter().collect()
+    }
+}
+
+/// Where a read is evaluated, by the cycles of rules it is on.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Yielded {
+    /// Top-down: what it reads is on no cycle.
+    TopDown,
+    /// By the fixpoint of this cycle.
+    By(usize),
+    /// A keyed collection read whole, some entries of which these cycles
+    /// yield, and none of them the rest.
+    InPart(Vec<usize>),
 }
 
 /// The layers the rules of each relation conclude in, by its node.
@@ -1248,6 +1353,14 @@ impl Node {
         }
     }
 
+    /// The concept whose rules conclude this node.
+    fn concept(&self) -> &Entity {
+        match self {
+            Node::Concept(entity) => entity,
+            Node::Entry { collection, .. } | Node::Any(collection) => collection,
+        }
+    }
+
     /// Whether a read of the concept `read` may be one of this node: the
     /// concept, or a collection or a relation this is an entry of.
     fn is_read_by(&self, read: &Entity) -> bool {
@@ -1314,13 +1427,13 @@ impl RuleEdges<'_> {
             let Some(source) = self.source else {
                 return Vec::new();
             };
-            typed_reads(source)
+            let apart = |whole: &Entity| {
+                let mut read = self.edges.iter();
+                read.any(|(read, _)| matches!(read, Node::Entry { collection, .. } if collection == whole))
+            };
+            typed_reads(source, apart)
                 .into_iter()
-                .filter_map(|(target, kind)| {
-                    let node = Node::Concept(target);
-                    let drawn = self.edges.iter().any(|(read, _)| *read == node);
-                    drawn.then_some((node, kind))
-                })
+                .filter(|(node, _)| self.edges.iter().any(|(read, _)| read == node))
                 .collect()
         })
     }
@@ -1410,6 +1523,10 @@ fn held_in(rules: &[RuleEdges<'_>], rule: &Entity) -> Vec<Entity> {
 /// nodes, only cycles through the collection's own rules fold it: a
 /// recursion of a plain relation `domain/key` alone never does, whichever
 /// read walks the graph.
+///
+/// One taken `apart` is never folded: each cycle of its entries is evaluated
+/// by itself, with the rules concluding what is on it, and an entry on none is
+/// read as any relation off a cycle is ([`EntryLoops`]).
 #[derive(Clone)]
 struct Entries {
     /// The collections analysed whole, by their node.
@@ -1430,12 +1547,13 @@ impl Entries {
     /// The node of the keyed collection `concept` is the attribute concept
     /// of, where it is analysed by its entries.
     fn collection(&self, concept: &ConceptDescriptor) -> Option<Entity> {
+        Self::keyed(concept).filter(|node| !self.whole.contains(node))
+    }
+
+    /// The node of the keyed collection `concept` is the attribute concept of.
+    fn keyed(concept: &ConceptDescriptor) -> Option<Entity> {
         let (_, field) = concept.attribute_field()?;
-        if !matches!(field.the(), The::Collection { .. }) {
-            return None;
-        }
-        let node = ProgramAnalysis::node(concept);
-        (!self.whole.contains(&node)).then_some(node)
+        matches!(field.the(), The::Collection { .. }).then(|| ProgramAnalysis::node(concept))
     }
 
     /// The relation entity of the entry of the keyed collection `concept`
@@ -1602,11 +1720,11 @@ impl Entries {
     }
 
     /// The collections an entry, the any node or the node of which is in
-    /// `recursive`. Every collection already in `self.whole` has neither
-    /// entry nor any nodes and is absent from `self.concluded`, so each
-    /// non-empty result adds at least one new collection to fold and the
-    /// pass loop terminates.
-    fn on(&self, recursive: &HashSet<Node>) -> HashSet<Entity> {
+    /// `recursive`, but for those taken `apart`. Every collection already in
+    /// `self.whole` has neither entry nor any nodes and is absent from
+    /// `self.concluded`, so each non-empty result adds at least one new
+    /// collection to fold and the pass loop terminates.
+    fn on(&self, recursive: &HashSet<Node>, apart: &Apart) -> HashSet<Entity> {
         let mut folded = HashSet::new();
         for node in recursive {
             match node {
@@ -1619,6 +1737,7 @@ impl Entries {
                 Node::Concept(_) => {}
             }
         }
+        folded.retain(|collection| !apart.contains(collection));
         folded
     }
 }
@@ -1766,10 +1885,12 @@ impl Graph {
                 continue;
             }
             let here = component(&rule.concept);
-            let asks = unkept(source).into_iter().find(|(read, _)| {
-                recursive.contains(read)
-                    && rule.edges.iter().any(|(drawn, _)| drawn == read)
-                    && component(read) == here
+            let on_cycle: Vec<&Node> = (rule.edges.iter().map(|(read, _)| read))
+                .filter(|read| recursive.contains(read) && component(read) == here)
+                .collect();
+            let asks = unkept(source).into_iter().find_map(|unkept| {
+                let read = on_cycle.iter().find(|read| unkept.asks_of(read))?;
+                Some(((*read).clone(), unkept.asked))
             });
             if let Some(asks) = asks {
                 found.entry((&rule.installed, id)).or_insert(asks);
@@ -2068,6 +2189,7 @@ impl Graph {
                     cycle: cycle.clone(),
                     given: types.into_iter().collect(),
                     relation: relation.shown(),
+                    concept: relation.concept().clone(),
                 }
             })
             .collect()
@@ -2088,6 +2210,59 @@ impl Graph {
             })
             .map(|(_, node)| node.clone())
             .collect()
+    }
+
+    /// The cycles the entries of each keyed collection are on, of the nodes
+    /// `recursive`.
+    fn entry_loops(&self, recursive: &HashSet<Node>) -> HashMap<Entity, EntryLoops> {
+        let mut loops: HashMap<Entity, EntryLoops> = HashMap::new();
+        for node in recursive {
+            let on = Some(self.component[self.index_of[node]]);
+            match node {
+                Node::Entry { collection, key } => {
+                    let entries = &mut loops.entry(collection.clone()).or_default().entries;
+                    entries.extend(on.map(|on| (key.clone(), on)));
+                }
+                Node::Any(collection) => {
+                    loops.entry(collection.clone()).or_default().any = on;
+                }
+                Node::Concept(_) => {}
+            }
+        }
+        for (collection, of) in &mut loops {
+            let whole = Node::Concept(collection.clone());
+            of.whole = recursive
+                .contains(&whole)
+                .then(|| self.component[self.index_of[&whole]]);
+            for on in of.all() {
+                of.read
+                    .extend(self.read_by(on).into_iter().filter_map(|at| {
+                        let node = &self.nodes[at];
+                        match node {
+                            Node::Entry { collection: of, .. } | Node::Any(of) => {
+                                (of == collection).then(|| (on, node.clone()))
+                            }
+                            Node::Concept(_) => None,
+                        }
+                    }));
+            }
+        }
+        loops
+    }
+
+    /// Every node the component `on` reads, however far, that is not in it.
+    fn read_by(&self, on: usize) -> HashSet<usize> {
+        let mut read = HashSet::new();
+        let within = (0..self.nodes.len()).filter(|at| self.component[*at] == on);
+        let mut queue: Vec<usize> = within.collect();
+        while let Some(at) = queue.pop() {
+            for &to in &self.adjacency[at] {
+                if self.component[to] != on && read.insert(to) {
+                    queue.push(to);
+                }
+            }
+        }
+        read
     }
 
     /// The concepts of the component `node` is in, as they are shown,
@@ -2144,15 +2319,11 @@ impl Graph {
         })
     }
 
-    /// The concepts among the nodes of
-    /// [`testing_themselves`](Self::testing_themselves), a collection standing
-    /// for its entries.
-    fn concepts_testing_themselves(&self) -> HashSet<Entity> {
+    /// The nodes of [`testing_themselves`](Self::testing_themselves), as
+    /// `apart` tells them apart ([`Apart::stands`]).
+    fn nodes_testing_themselves(&self, apart: &Apart) -> HashSet<Node> {
         self.testing_themselves(|_| true)
-            .map(|node| match node {
-                Node::Entry { collection, .. } | Node::Any(collection) => collection.clone(),
-                Node::Concept(concept) => concept.clone(),
-            })
+            .map(|node| apart.stands(node))
             .collect()
     }
 
@@ -2163,6 +2334,43 @@ impl Graph {
             .filter(|(_, at)| **at == component)
             .map(|(node, _)| node.clone())
             .collect()
+    }
+}
+
+/// The keyed collections an analysis takes apart by their entries where one of
+/// those is on a cycle. Every other is analysed, and evaluated, whole there.
+///
+/// A collection is whole unless that costs a rule. Whole, its entries share one
+/// cycle, where by themselves they are on several or on none. That one can go
+/// through an absence test, or give a relation two types, where none of theirs
+/// does ([`ProgramAnalysis::analyze_with`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Apart {
+    /// Every one.
+    Every,
+    /// These, by their node.
+    These(BTreeSet<Entity>),
+}
+
+impl Apart {
+    fn contains(&self, collection: &Entity) -> bool {
+        match self {
+            Apart::Every => true,
+            Apart::These(these) => these.contains(collection),
+        }
+    }
+
+    /// What `node` is one of where its collection is whole: the collection,
+    /// unless it is taken apart.
+    fn stands(&self, node: &Node) -> Node {
+        match node {
+            Node::Entry { collection, .. } | Node::Any(collection)
+                if !self.contains(collection) =>
+            {
+                Node::Concept(collection.clone())
+            }
+            _ => node.clone(),
+        }
     }
 }
 
@@ -2585,8 +2793,10 @@ impl<'a> Edges<'a> {
 /// as leaving rules out only breaks cycles.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TypedCycle {
-    /// The relation.
+    /// The relation, or the entry of a keyed collection.
     relation: Entity,
+    /// The concept whose rules conclude it: of an entry, the collection.
+    concept: Entity,
     /// The concepts of the cycle, sorted.
     cycle: Arc<[Entity]>,
     /// Each type given.
@@ -2597,6 +2807,12 @@ impl TypedCycle {
     /// The relation the cycle types.
     pub fn relation(&self) -> &Entity {
         &self.relation
+    }
+
+    /// The concept whose rules conclude the relation: of an entry of a keyed
+    /// collection, the collection's.
+    pub fn concept(&self) -> &Entity {
+        &self.concept
     }
 
     /// Whether the cycle gives the relation more than one type.
@@ -2690,15 +2906,17 @@ impl<'a> Deref for Kept<'_, 'a> {
 struct Program<'a, 'p> {
     bundles: &'p [(&'p Entity, &'a ConceptRules)],
     derived: &'p HashSet<Entity>,
+    apart: Apart,
     /// The edges drawn with no collection whole, by [`Draw`]: most programs
-    /// need no others.
-    by_entries: [OnceCell<Drawn<'a>>; 2],
+    /// need no others. They are the same whichever are taken apart.
+    by_entries: Rc<[OnceCell<Drawn<'a>>; 2]>,
     /// Those drawn with some whole, the last asked for last, at most
     /// [`Self::KEPT`].
     drawn: RefCell<Vec<Rc<Drawn<'a>>>>,
-    /// The concepts and collections that read themselves through an absence
-    /// test by each rule alone, by the rule.
-    alone: RefCell<HashMap<(Draw, Entity), HashSet<Entity>>>,
+    /// The nodes that read themselves through an absence test by each rule
+    /// alone, by the rule, a collection standing for its entries unless it is
+    /// taken apart.
+    alone: RefCell<HashMap<(Draw, Entity), HashSet<Node>>>,
 }
 
 impl<'a, 'p> Program<'a, 'p> {
@@ -2707,14 +2925,41 @@ impl<'a, 'p> Program<'a, 'p> {
     /// drawing is as large as the program.
     const KEPT: usize = 8;
 
-    fn new(bundles: &'p [(&'p Entity, &'a ConceptRules)], derived: &'p HashSet<Entity>) -> Self {
+    fn new(
+        bundles: &'p [(&'p Entity, &'a ConceptRules)],
+        derived: &'p HashSet<Entity>,
+        apart: Apart,
+    ) -> Self {
         Program {
             bundles,
             derived,
-            by_entries: [OnceCell::new(), OnceCell::new()],
+            apart,
+            by_entries: Rc::default(),
             drawn: RefCell::default(),
             alone: RefCell::default(),
         }
+    }
+
+    /// The same program, the collections `apart` says taken apart.
+    fn taking(&self, apart: Apart) -> Self {
+        Program {
+            by_entries: self.by_entries.clone(),
+            ..Program::new(self.bundles, self.derived, apart)
+        }
+    }
+
+    /// The keyed collections some rule concludes entries of that are on a
+    /// cycle one of `quarantined` was set aside over.
+    fn keyed(&self, quarantined: &[Quarantine]) -> Vec<Entity> {
+        if quarantined.is_empty() {
+            return Vec::new();
+        }
+        let drawn = self.edges(&HashSet::new(), Draw::Evaluated);
+        let concluded = &drawn.edges.borrow().entries.concluded;
+        let on = quarantined.iter().flat_map(Quarantine::cycle);
+        on.filter(|it| concluded.contains_key(it))
+            .cloned()
+            .collect()
     }
 
     /// The program's edges, the collections in `whole` drawn as one node each.
@@ -2729,7 +2974,7 @@ impl<'a, 'p> Program<'a, 'p> {
             }
         };
         if whole.is_empty() {
-            let [evaluated, named] = &self.by_entries;
+            let [evaluated, named] = &*self.by_entries;
             let drawing = match draw {
                 Draw::Evaluated => evaluated,
                 Draw::Named => named,
@@ -2769,12 +3014,10 @@ impl<'a, 'p> Program<'a, 'p> {
             let others = rules.iter().filter_map(RuleEdges::rule);
             let others = others.filter(|other| *other != rule).cloned().collect();
             ProgramAnalysis::by_themselves(self, draw, &others, Reads::Every, |graph, _| {
-                graph.concepts_testing_themselves()
+                graph.nodes_testing_themselves(&self.apart)
             })
         });
-        members
-            .iter()
-            .any(|node| matches!(node, Node::Concept(it) if own.contains(it)))
+        members.iter().any(|node| own.contains(*node))
     }
 }
 
@@ -2792,13 +3035,44 @@ impl ProgramAnalysis {
     /// but never resolved reads each such attribute through its
     /// attribute concept, and contributes that edge beside its
     /// structural ones.
+    ///
+    /// A keyed collection an entry of which is on a cycle is analysed, and
+    /// evaluated, whole, unless that sets aside a rule that stands where every
+    /// such collection is taken apart by its entries. Then the collections on
+    /// the cycles that rule was set aside over are taken apart, and no other
+    /// ([`Apart`]). So the rules set aside are always those a cycle of the
+    /// entries themselves costs, and which collections are taken apart follows
+    /// from the rules alone, not from what was analysed before.
     pub fn analyze_with<'a>(
         entries: impl IntoIterator<Item = (&'a Entity, &'a ConceptRules)>,
         derived: HashSet<Entity>,
     ) -> Self {
         let bundles: Vec<(&Entity, &ConceptRules)> = entries.into_iter().collect();
-        let program = Program::new(&bundles, &derived);
-        let (mut analysis, has_named) = Self::settled(&program, Draw::Evaluated, Vec::new());
+        let program = Program::new(&bundles, &derived, Apart::These(BTreeSet::new()));
+        let mut chosen = Self::judging(&program);
+        if !program.keyed(&chosen.quarantined).is_empty() {
+            let every = Self::judging(&program.taking(Apart::Every));
+            let least = out_of(&every.quarantined);
+            let mut apart = BTreeSet::new();
+            // Each turn takes another collection apart, or is the last.
+            while out_of(&chosen.quarantined) != least {
+                let known = apart.len();
+                let (_, lost): (Vec<_>, Vec<_>) = (chosen.quarantined.iter().cloned())
+                    .partition(|aside| least.contains(&aside.rule));
+                apart.extend(program.keyed(&lost));
+                if apart.len() == known {
+                    chosen = every;
+                    break;
+                }
+                chosen = Self::judging(&program.taking(Apart::These(apart.clone())));
+            }
+        }
+        ProgramAnalysis { derived, ..chosen }
+    }
+
+    /// The analysis of `program`, the collections it says taken apart.
+    fn judging(program: &Program<'_, '_>) -> Self {
+        let (mut analysis, has_named) = Self::settled(program, Draw::Evaluated, Vec::new());
         if has_named {
             // A cycle through an absence test is looked for over the reads
             // by name too, first, and the rest is asked of the reads made
@@ -2806,10 +3080,10 @@ impl ProgramAnalysis {
             // is the last.
             let mut set_aside = Vec::new();
             loop {
-                let (named, _) = Self::settled(&program, Draw::Named, set_aside);
+                let (named, _) = Self::settled(program, Draw::Named, set_aside);
                 let known = named.quarantined.len();
                 let evaluated = named.quarantined.clone();
-                (analysis, _) = Self::settled(&program, Draw::Evaluated, evaluated);
+                (analysis, _) = Self::settled(program, Draw::Evaluated, evaluated);
                 if analysis.quarantined.len() == known {
                     analysis.edges = named.edges;
                     analysis.absences = named.absences;
@@ -2819,10 +3093,7 @@ impl ProgramAnalysis {
                 set_aside = analysis.quarantined;
             }
         }
-        ProgramAnalysis {
-            derived,
-            ..analysis
-        }
+        analysis
     }
 
     /// The analysis of `program`, over the reads `draw`
@@ -2872,7 +3143,7 @@ impl ProgramAnalysis {
         derived: &HashSet<Entity>,
     ) -> Vec<Quarantine> {
         let bundles: Vec<(&Entity, &ConceptRules)> = entries.into_iter().collect();
-        let program = Program::new(&bundles, derived);
+        let program = Program::new(&bundles, derived, Apart::Every);
         let mut found: Vec<Quarantine> = Vec::new();
         loop {
             let typed = Self::typing(&program, &out_of(&found), Reads::Stratified);
@@ -2893,7 +3164,7 @@ impl ProgramAnalysis {
         let bundles: Vec<(&Entity, &ConceptRules)> = entries.into_iter().collect();
         let (none, every) = (HashSet::new(), Reads::Every);
         Self::by_themselves(
-            &Program::new(&bundles, derived),
+            &Program::new(&bundles, derived, Apart::Every),
             Draw::Evaluated,
             &none,
             every,
@@ -2916,7 +3187,7 @@ impl ProgramAnalysis {
     ) -> T {
         let bundles: Vec<(&Entity, &ConceptRules)> = entries.into_iter().collect();
         let (none, reads) = (HashSet::new(), Reads::Stratified);
-        let program = Program::new(&bundles, derived);
+        let program = Program::new(&bundles, derived, Apart::Every);
         Self::by_themselves(&program, Draw::Evaluated, &none, reads, ask)
     }
 
@@ -2960,7 +3231,7 @@ impl ProgramAnalysis {
                 }
             };
             if edges.has_collections {
-                let folded = edges.entries.on(&graph.recursive());
+                let folded = edges.entries.on(&graph.recursive(), &program.apart);
                 if !folded.is_empty() {
                     whole.extend(folded);
                     continue;
@@ -3084,12 +3355,7 @@ impl ProgramAnalysis {
         // reads itself through an absence test in the program without the
         // rules `aside`, as that program is by itself.
         let by_itself = |aside: &HashSet<Entity>, members: &HashSet<&Node>| {
-            let of = |node: &Node| match node {
-                Node::Entry { collection, .. } | Node::Any(collection) => {
-                    members.contains(&Node::Concept(collection.clone()))
-                }
-                Node::Concept(_) => members.contains(node),
-            };
+            let of = |node: &Node| members.contains(&program.apart.stands(node));
             Self::by_themselves(program, draw, aside, Reads::Every, |graph, _| {
                 graph.reading_themselves(of).next().is_some()
             })
@@ -3119,7 +3385,7 @@ impl ProgramAnalysis {
             // rule is set aside before every such one is, as the rule that
             // closes a cycle may close it there.
             if has_collections {
-                let folded = entries.on(&graph.recursive());
+                let folded = entries.on(&graph.recursive(), &program.apart);
                 if !folded.is_empty() {
                     return Err(Again::Whole(folded));
                 }
@@ -3192,13 +3458,19 @@ impl ProgramAnalysis {
             if !alone.is_empty() {
                 tests.retain(|test| test.owner.as_ref().is_some_and(|it| alone.contains(it)));
             }
+            // An entry counts as its collection here and in what is preferred
+            // below, so that of the rules of one loop the same goes whether the
+            // collection is taken apart or not.
+            let entire = |node: &Node| Node::Concept(node.concept().clone());
             let test = tests.into_iter().max_by(|a, b| {
-                (a.polarity.strength(), &a.target, &a.owner).cmp(&(
+                (a.polarity.strength(), entire(&a.target), &a.owner).cmp(&(
                     b.polarity.strength(),
-                    &b.target,
+                    entire(&b.target),
                     &b.owner,
                 ))
             });
+            let target = test.as_ref().map(|test| entire(&test.target));
+            let derives_it = |rule: &RuleEdges<'_>| Some(entire(&rule.concept)) == target;
             // The rule that closes the cycle over the rules feeding it which
             // were installed before: those evaluated without one. A rule no
             // cycle needs, as one that only passes along what another
@@ -3217,18 +3489,18 @@ impl ProgramAnalysis {
             let asks = feeding.iter().any(|(_, rule)| {
                 let asked = rule.source.map(unkept);
                 let mut asked = asked.into_iter().flatten();
-                asked.any(|(read, _)| members.contains(&read))
+                asked.any(|unkept| members.iter().any(|node| unkept.asks_of(node)))
             });
             let preferred = |id: &Entity, rule: &RuleEdges<'_>| -> bool {
                 !asks
                     && test.as_ref().is_some_and(|test| {
                         let derives = feeding.iter().any(|(owner, rule)| {
-                            Some(owner) == test.owner.as_ref() && rule.concept == test.target
+                            Some(owner) == test.owner.as_ref() && derives_it(rule)
                         });
                         if derives {
                             test.owner.as_ref() == Some(id)
                         } else {
-                            rule.concept == test.target
+                            derives_it(rule)
                         }
                     })
             };
@@ -3322,6 +3594,7 @@ impl ProgramAnalysis {
         // A concept is recursive when its component has more than
         // one member, or when it has a self-edge.
         let recursive = graph.recursive();
+        let loops = graph.entry_loops(&recursive);
         let Graph {
             edges,
             nodes,
@@ -3359,13 +3632,12 @@ impl ProgramAnalysis {
             }
         }
 
-        // Every recursive node here is a `Node::Concept`: any recursive
-        // `Node::Entry` or `Node::Any` returned `Again::Whole` above.
+        // A keyed collection is recursive where one of its entries is.
         let recursive: HashSet<Entity> = recursive
             .into_iter()
-            .filter_map(|node| match node {
-                Node::Concept(entity) => Some(entity),
-                Node::Entry { .. } | Node::Any(_) => None,
+            .map(|node| match node {
+                Node::Concept(entity) | Node::Any(entity) => entity,
+                Node::Entry { collection, .. } => collection,
             })
             .collect();
 
@@ -3403,11 +3675,114 @@ impl ProgramAnalysis {
             quarantined,
             waited,
             violations,
+            loops,
             // The caller's, which it gives the analysis it keeps.
             derived: HashSet::new(),
             heads,
         };
         Ok((analysis, has_named))
+    }
+
+    /// What yields the rows of a read of `query`.
+    pub(crate) fn yielding(&self, query: &ConceptQuery) -> Yielded {
+        let key = query
+            .predicate
+            .attribute_field()
+            .and_then(|(name, _)| query.terms.get(&The::key_operand(name)));
+        self.yielded(&query.predicate, key)
+    }
+
+    /// What yields the rows of a read of `concept`, at `key` where it is a
+    /// keyed collection.
+    pub(crate) fn yielded(&self, concept: &ConceptDescriptor, key: Option<&Term<Any>>) -> Yielded {
+        let node = Self::node(concept);
+        let node = self.key(&node);
+        if !self.recursive.contains(node) {
+            return Yielded::TopDown;
+        }
+        let Some(loops) = self.loops.get(node) else {
+            let on = self.component.get(node);
+            return on.map_or(Yielded::TopDown, |on| Yielded::By(*on));
+        };
+        match (Entries::entry(concept, key), loops.whole) {
+            (Some(entry), _) => {
+                let on = loops.of(&entry, node);
+                on.map_or(Yielded::TopDown, Yielded::By)
+            }
+            (None, Some(whole)) => Yielded::By(whole),
+            (None, None) => Yielded::InPart(loops.all()),
+        }
+    }
+
+    /// Whether `rule`, of a concept the cycle `on` reads or concludes, is on
+    /// the cycle: of the rules of a keyed collection, those that conclude an
+    /// entry on it.
+    pub(crate) fn is_on(&self, rule: &DeductiveRule, on: usize) -> bool {
+        let Some((loops, entry)) = self.entry_of(rule) else {
+            return true;
+        };
+        match entry {
+            Node::Entry { key, .. } => loops.entries.get(&key) == Some(&on),
+            _ => loops.any == Some(on),
+        }
+    }
+
+    /// Whether the cycle `on` reads what `rule`, which is not on it,
+    /// concludes together with what is: an entry beside those concluded at a
+    /// key a rule of the cycle binds, any entry where the cycle reads the
+    /// collection whole, and what is concluded at a key the rule binds.
+    pub(crate) fn is_read_with(&self, rule: &DeductiveRule, on: usize) -> bool {
+        self.entry_of(rule).is_some_and(|(loops, entry)| {
+            let whole = loops.any == Some(on) || loops.whole == Some(on);
+            (whole || matches!(entry, Node::Any(_))) && loops.read.contains(&(on, entry))
+        })
+    }
+
+    /// Whether some keyed collection is taken apart by its entries.
+    pub(crate) fn takes_apart(&self) -> bool {
+        !self.loops.is_empty()
+    }
+
+    /// The node of the entries `rule` concludes, and the cycles of their
+    /// collection, where it concludes entries of one that is on some.
+    fn entry_of(&self, rule: &DeductiveRule) -> Option<(&EntryLoops, Node)> {
+        if !self.takes_apart() {
+            return None;
+        }
+        let collection = Entries::keyed(rule.conclusion())?;
+        let loops = self.loops.get(&collection)?;
+        let key = rule.origin().and_then(|origin| origin.key.as_ref());
+        let node = match Entries::entry(rule.conclusion(), key) {
+            Some(key) => Node::Entry { collection, key },
+            None => Node::Any(collection),
+        };
+        Some((loops, node))
+    }
+
+    /// Whether the cycle `on` yields the entry at the text `key` of the
+    /// collection of `concept`.
+    pub(crate) fn yields(&self, concept: &ConceptDescriptor, key: &str, on: usize) -> bool {
+        let key = Term::<Any>::Constant(crate::Value::String(key.to_string()));
+        self.yielded(concept, Some(&key)) == Yielded::By(on)
+    }
+
+    /// The entries of keyed collections the cycle `on` goes through, sorted:
+    /// each concluded at a text key by its relation, and those concluded at a
+    /// key a rule binds by their collection.
+    pub(crate) fn entries_on(&self, on: usize) -> Vec<Entity> {
+        let mut entries = Vec::new();
+        for (collection, loops) in &self.loops {
+            let named = loops.entries.iter().filter(|(_, cycle)| **cycle == on);
+            entries.extend(named.map(|(entry, _)| entry.clone()));
+            entries.extend(
+                loops
+                    .any
+                    .filter(|any| *any == on)
+                    .map(|_| collection.clone()),
+            );
+        }
+        entries.sort();
+        entries
     }
 
     /// The rules set aside because each closed a cycle through an
@@ -3816,7 +4191,7 @@ impl ProgramAnalysis {
         }
         if order
             .iter()
-            .any(|node| matches!(node, Node::Concept(entity) if self.recursive.contains(entity)))
+            .any(|node| self.recursive.contains(node.concept()))
         {
             Ok(Closure::Recursive)
         } else {
@@ -4119,6 +4494,7 @@ mod tests {
 
         let unfolded = HashSet::new();
         let mut entries = Entries::new(&unfolded);
+        let none = Apart::These(BTreeSet::new());
         entries.concluded.insert(
             whole.clone(),
             (BTreeSet::from([on("app.list/b"), on("app.list/c")]), true),
@@ -4140,20 +4516,20 @@ mod tests {
         // `on()` folds the collection when its whole node, any node, or an
         // entry node is recursive, and never for a plain relation node.
         assert_eq!(
-            entries.on(&HashSet::from([Node::Concept(whole.clone())])),
+            entries.on(&HashSet::from([Node::Concept(whole.clone())]), &none),
             HashSet::from([whole.clone()])
         );
         assert_eq!(
-            entries.on(&HashSet::from([any.clone()])),
+            entries.on(&HashSet::from([any.clone()]), &none),
             HashSet::from([whole.clone()])
         );
         assert_eq!(
-            entries.on(&HashSet::from([entry_b.clone()])),
+            entries.on(&HashSet::from([entry_b.clone()]), &none),
             HashSet::from([whole.clone()])
         );
         assert!(
             entries
-                .on(&HashSet::from([Node::Concept(on("app.list/b"))]))
+                .on(&HashSet::from([Node::Concept(on("app.list/b"))]), &none)
                 .is_empty(),
             "a plain relation node alone never folds the collection"
         );
@@ -4166,7 +4542,7 @@ mod tests {
         assert!(after_fold.wholes().is_empty());
         assert!(
             after_fold
-                .on(&HashSet::from([Node::Concept(whole.clone())]))
+                .on(&HashSet::from([Node::Concept(whole.clone())]), &none)
                 .is_empty(),
             "an already-folded collection is never folded a second time"
         );
@@ -4571,6 +4947,14 @@ mod tests {
     /// The analysis of `rules`, installed one after another, or `None` where
     /// they are refused together.
     fn analysed(rules: &[DeductiveRule]) -> Option<ProgramAnalysis> {
+        let (bundles, derived) = bundled(rules)?;
+        Some(ProgramAnalysis::analyze_with(&bundles, derived))
+    }
+
+    /// The rules, by the concept each is held for, and what they derive.
+    fn bundled(
+        rules: &[DeductiveRule],
+    ) -> Option<(BTreeMap<Entity, ConceptRules>, HashSet<Entity>)> {
         let heads: Vec<_> = (rules.iter())
             .map(|rule| rule.heads().expect("its heads").remove(0))
             .collect();
@@ -4590,7 +4974,7 @@ mod tests {
             let head = read.unwrap_or_else(|| head.rule.clone());
             bundle.install_head(head, Installed::Registered(at), rule);
         }
-        Some(ProgramAnalysis::analyze_with(&bundles, derived))
+        Some((bundles, derived))
     }
 
     /// Whether each of `rules`, installed one after another, is set aside,
@@ -4803,11 +5187,10 @@ mod tests {
             .collect()
     }
 
-    /// Where the entries of a keyed collection are on a cycle and a rule of it
-    /// asks one of them what no row keeps, the last installed of the cycle goes,
-    /// and no other: whether the cycle is by the
-    /// two entries or by the whole collection. The report names the rule that
-    /// asks.
+    /// Where a rule of a keyed collection is on a cycle of its entries and asks
+    /// one of them what no row keeps, the last installed of the cycle goes, and
+    /// no other. The report names the rule that asks. One that asks from beside
+    /// the cycle is of no cycle, and all of them stay.
     #[dialog_common::test]
     fn it_sets_aside_the_last_installed_of_a_rule_that_asks_an_entry_and_its_cycle() {
         let base = concluding(text("x"), vec![fact("base/item", "list", var("item"))]);
@@ -4819,30 +5202,36 @@ mod tests {
             beside["where"]["cause"] = var("cause");
             vec![read, beside]
         };
-        // By the whole collection `x` reads itself, whatever derives `y`.
-        for (back, needs) in [
-            (entry(text("y")), &[1usize, 2, 3][..]),
-            (entry(var("any")), &[2, 3][..]),
-        ] {
+        // By the two entries the rule that asks is of no cycle, and stays. By the
+        // whole collection `x` reads the entry of the rule that asks, which is on
+        // the cycle then: with what derives `y` where it asks `y`, and without
+        // it where it asks `x`.
+        for (back, whole) in [(entry(text("y")), false), (entry(var("any")), true)] {
             let back = concluding(text("x"), vec![back]);
-            for (what, asks) in [
+            for (what, asks, needs) in [
                 (
                     "an entry of its own, deduced",
                     concluding(text("z"), vec![deduced("app.list/x")]),
+                    &[2usize, 3][..],
                 ),
                 (
                     "an entry of its own, cause",
                     concluding(text("z"), of_cause("app.list/y")),
+                    &[1, 2, 3],
                 ),
             ] {
+                let needs = if whole { needs } else { &[] };
                 let rules = [&base, &on, &back, &asks];
                 for order in orders(rules.len()) {
                     let program: Vec<DeductiveRule> =
                         order.iter().map(|at| rules[*at].clone()).collect();
                     let analysis = analysed(&program).expect("they stand");
                     let aside = analysis.quarantined();
-                    let last = order.iter().rfind(|at| needs.contains(at));
-                    let last = rules[*last.expect("one of them")];
+                    let Some(last) = order.iter().rfind(|at| needs.contains(at)) else {
+                        assert!(aside.is_empty(), "{what}, {order:?}: {aside:?}");
+                        continue;
+                    };
+                    let last = rules[*last];
                     let asked_by = match last.this() == asks.this() {
                         true => vec![],
                         false => vec![asks.this()],
@@ -4894,6 +5283,51 @@ mod tests {
         }
     }
 
+    /// A keyed collection on a cycle is analysed whole where that sets no rule
+    /// aside, else no rule goes but those that go where every collection is
+    /// taken apart, whatever order the rules came in.
+    #[dialog_common::test]
+    fn it_takes_a_collection_apart_only_where_whole_it_costs_a_rule() {
+        let mut seed = 2562u64;
+        let mut draw = |below: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % below as u64) as usize
+        };
+        let (mut whole, mut apart) = (0, 0);
+        for _ in 0..4_000 {
+            let typed = draw(2) == 0;
+            let rules: Vec<DeductiveRule> = (0..3 + draw(4))
+                .map(|_| match typed {
+                    true => drawn_typed(&mut draw),
+                    false => drawn(&mut draw),
+                })
+                .collect();
+            let Some((bundles, derived)) = bundled(&rules) else {
+                continue;
+            };
+            let held: Vec<(&Entity, &ConceptRules)> = bundles.iter().collect();
+            let taking = |apart| {
+                let program = Program::new(&held, &derived, apart);
+                ProgramAnalysis::judging(&program)
+            };
+            let folded = taking(Apart::These(BTreeSet::new()));
+            let every = taking(Apart::Every);
+            let chosen = ProgramAnalysis::analyze_with(&bundles, derived.clone());
+            assert_eq!(out_of(&chosen.quarantined), out_of(&every.quarantined));
+            let costs = out_of(&folded.quarantined) != out_of(&every.quarantined);
+            if !costs {
+                assert!(chosen.loops.is_empty(), "taken apart for nothing");
+                assert_eq!(chosen.quarantined, folded.quarantined);
+                whole += usize::from(!every.loops.is_empty());
+                continue;
+            }
+            apart += 1;
+        }
+        assert!(whole > 100 && apart > 100, "{whole} whole, {apart} apart");
+    }
+
     /// The same of rules that type a relation of their cycle twice.
     #[dialog_common::test]
     fn it_judges_no_type_again_for_a_rule_installed_after_it() {
@@ -4913,7 +5347,8 @@ mod tests {
     /// collection. The program is drawn twice however many they are, and what
     /// is judged grows as they do, but for the halves each is searched for by.
     /// Where each has a collection of its own, that is whole without the
-    /// others, so the program is drawn once for each.
+    /// others, so the program is drawn once for each. It is judged once more
+    /// with every collection taken apart.
     #[dialog_common::test]
     fn it_draws_a_program_no_oftener_for_the_rules_it_sets_aside() {
         // `b{n}` from `x` unless `c/n{n}` says it, and `c/n{n}` from any entry.
@@ -4956,7 +5391,8 @@ mod tests {
                 })
                 .collect()
             };
-        // Each reads any entry, its own among them, and whether `x` is deduced.
+        // Each reads any entry, its own among them, and whether `x` is
+        // deduced. No rule concludes `x`, so each stands.
         let lone = |rules: usize| -> Vec<DeductiveRule> {
             (0..rules)
                 .map(|n| {
@@ -4967,15 +5403,15 @@ mod tests {
         };
         for n in [8usize, 64] {
             let halves = n.ilog2() as usize;
-            for (rules, drawings, judgements) in [
-                (pairs(n, false), 2, n * (7 + halves)),
-                (pairs(n, true), n + 1, 4 * n),
-                (lone(n), 2, 4 * n + 1),
+            for (rules, aside, drawings, judgements) in [
+                (pairs(n, false), n, 2, 2 * n * (7 + halves)),
+                (pairs(n, true), n, n + 1, 8 * n),
+                (lone(n), 0, 2, 4 * n + 6),
             ] {
-                let (drawn, judged) = worked(&rules, n);
+                let (drawn, judged) = worked(&rules, aside);
                 assert!(
                     drawn <= drawings && judged <= judgements,
-                    "{n} set aside: {drawn} drawings of {drawings}, {judged} graphs of {judgements}"
+                    "{aside} of {n} set aside: {drawn} drawings of {drawings}, {judged} graphs of {judgements}"
                 );
             }
         }
