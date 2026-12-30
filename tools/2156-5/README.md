@@ -28,3 +28,11 @@ and with `ZZ_PLAIN=1` runs a replacing effect without the comparison:
 
     [ZZ_PLAIN=1] cargo test -p dialog-repository --features helpers --lib \
       it_replaces_a_library -- --nocapture
+
+## The vault after the move, at 7b0e11de
+
+`zz_stored_persona.rs`: a peer's files of v0.5.1, whose state branch then
+migrates. Put it in `rust/dialog-remote-fs/tests/`, beside
+`stored_persona.rs`, whose fixture it reads, and run
+
+    cargo test -p dialog-remote-fs --test zz_stored_persona -- --nocapture
