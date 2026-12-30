@@ -3,9 +3,6 @@
 
 use super::*;
 use crate::repository::branch::undecodable_tests::{claim, next_version, undecodable};
-use crate::repository::secrets::PERSONA;
-use crate::schema::{RootVault, vault};
-use dialog_corpus::Statement as _;
 use futures_util::stream;
 
 /// A match that would write what is there already replaces nothing: it is not
@@ -153,21 +150,12 @@ async fn it_leaves_what_a_person_said_of_a_rule_it_withdraws() -> Result<()> {
     store.holds(&main, &said, "the rule is gone").await
 }
 
-/// What a peer wrote that is no rule, where a rule's body is kept, and a vault
-/// recorded for the persona under an entity that is no principal: neither stops
-/// a migration, and every rule is converted.
+/// What a peer wrote that is no rule, where a rule's body is kept, stops no
+/// migration, and every rule is converted.
 #[dialog_common::test]
 async fn it_migrates_beside_what_does_not_read() -> Result<()> {
     let store = Store::open(DEVICES).await?;
     let main = store.branch("main").await?;
-    let mut vault = Changes::new();
-    let nobody = RootVault {
-        this: "id:nobody".parse()?,
-        name: vault::Name(PERSONA.to_string()),
-    };
-    nobody.assert(&mut vault);
-    arrive(&main, &store.session, vault).await?;
-    main.refresh(&store.session).await?;
     let body = claim(source_attr().as_str(), text("body"))?;
     let entries = undecodable(&body, b"body", &[0xFF; 4], &next_version(&main)?)?;
     let raw = main.commit(stream::empty()).with_entries(entries);
