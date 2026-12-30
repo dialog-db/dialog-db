@@ -1406,6 +1406,8 @@ mod tests {
         assert!(CommitError::Tree(fetched).unfetched());
         let fetched = through(ArchiveError::Rejected(silent()));
         assert!(CommitError::probing("committed", fetched).unfetched());
+        let reason = "no network".to_string();
+        assert!(CommitError::RulesUnread { reason }.unfetched());
 
         for other in [
             DialogStorageError::Storage("the disk".into()),
@@ -1626,11 +1628,13 @@ impl CommitError {
     /// Whether the commit failed because it reads a block this replica does
     /// not hold and the remote it would come from did not answer, as where
     /// there is no network. Nothing was written, and the same commit may
-    /// succeed once the remote answers.
+    /// succeed once the remote answers. So is one refused because what the
+    /// rules need is not held here ([`RulesUnread`](Self::RulesUnread)).
     pub fn unfetched(&self) -> bool {
         let rejection = match self {
             Self::Fact(DialogCorpusError::Rejected(rejection)) => Some(rejection),
             Self::Tree(error) => error.rejection(),
+            Self::RulesUnread { .. } => return true,
             _ => None,
         };
         rejection.is_some_and(Rejection::is_transient)
