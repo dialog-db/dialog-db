@@ -361,6 +361,8 @@ mod stray_entry_tests;
 #[cfg(test)]
 mod subscribe_deduced_tests;
 #[cfg(test)]
+mod subscribe_fan_tests;
+#[cfg(test)]
 mod subscribe_joined_tests;
 #[cfg(test)]
 mod subscribe_number_tests;
