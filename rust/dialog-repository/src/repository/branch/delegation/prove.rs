@@ -72,7 +72,7 @@ const MAX_DEPTH: usize = 10;
 
 impl<'a> Delegations<'a> {
     /// The delegations retained here that `issuer` signed, each as its
-    /// own chain: what an account delegated, to re-issue or retract when
+    /// own chain: what a persona delegated, to re-issue or retract when
     /// its key is rotated.
     pub fn issued_by(self, issuer: Did) -> IssuedBy<'a> {
         IssuedBy {

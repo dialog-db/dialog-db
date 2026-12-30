@@ -203,7 +203,7 @@ where
     ///
     /// A claim's value that spilled out of its key is its own block, and
     /// over a hydrating store that block is a round trip: a device that
-    /// has just joined an account holds none of its history locally (the
+    /// has just joined a persona holds none of its history locally (the
     /// operational download leaves that region by reference), so reading
     /// one revision's claims one record at a time cost one round trip per
     /// record, strictly in sequence. The walk runs in two stages instead:
