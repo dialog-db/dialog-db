@@ -16,7 +16,7 @@
 //!   a laid-only relation is not silently dropped from that read: the
 //!   read's report says it was left out.
 //!
-//! The upgrade probe fails at e45766ef1: `upgrade_rules` stops at the
+//! The upgrade probe fails at e45766ef1: `migrate` stops at the
 //! reserved rule, `CommitError::InvalidRule` with `RuleError::Reserved`,
 //! and upgrades no rule on the branch. The upgrade judges a body by
 //! `judge` and reinstalls it through a checked transaction, which now
@@ -231,7 +231,7 @@ async fn upgrade_scenario<S: PeerSpace>(operator: &Peer<S, Session>, peer: &Peer
     branch.refresh(operator).await?;
     assert_eq!(subjects(&branch, operator).await?.0, hello(), "before");
 
-    let upgraded = branch.upgrade_rules().perform(operator).await;
+    let upgraded = branch.migrate().perform(operator).await;
     assert!(upgraded.is_ok(), "the upgrade completes: {upgraded:?}");
     let branch = repo.branch("main").load().perform(operator).await?;
     assert_eq!(subjects(&branch, operator).await?.0, hello(), "after");

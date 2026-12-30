@@ -1369,7 +1369,7 @@ async fn refused_commit_scenario<S: PeerSpace>(
 /// A rule an earlier release stored in an earlier format naming a layer
 /// it declared `mail:box`, in a concept premise, an attribute premise
 /// under `when` or `unless`, or an equality, is left as it is by
-/// [`Branch::upgrade_rules`](crate::Branch::upgrade_rules) and reported
+/// [`Branch::migrate`](crate::Branch::migrate) and reported
 /// with the layer it names. So is one naming both `control:` and
 /// `mail:box`, its `control:` not renamed. The rest of the upgrade goes
 /// on: a rule
@@ -1436,7 +1436,7 @@ async fn upgrade_scenario<S: PeerSpace>(operator: &Peer<S, Session>, peer: &Peer
     arrive(&branch, operator, stored).await?;
     branch.refresh(operator).await?;
 
-    let upgraded = branch.upgrade_rules().perform(operator).await?;
+    let upgraded = branch.migrate().perform(operator).await?.rules;
     branch.refresh(operator).await?;
     let mailbox: Entity = "mail:box".parse()?;
     let mut reported = upgraded.unknown_layers.clone();
@@ -1474,7 +1474,7 @@ async fn upgrade_scenario<S: PeerSpace>(operator: &Peer<S, Session>, peer: &Peer
         );
     }
 
-    let again = branch.upgrade_rules().perform(operator).await?;
+    let again = branch.migrate().perform(operator).await?.rules;
     assert_eq!(
         again.unknown_layers.len(),
         1 + unknown.len(),
@@ -1652,7 +1652,7 @@ fn in_format_3(rule: &Decoded) -> Result<Vec<u8>> {
 
 /// A rule naming `control:` that needs a relation derived, or is named as
 /// an effect too, needs it still once
-/// [`Branch::upgrade_rules`](crate::Branch::upgrade_rules) renames it
+/// [`Branch::migrate`](crate::Branch::migrate) renames it
 /// `channel:` (#1129): it moves to the identity of the rule naming
 /// `channel:` and needing the same, whose body is all that identity
 /// holds. The bodies arrive as a peer's do.
@@ -1695,7 +1695,7 @@ async fn needing_rename_scenario<S: PeerSpace>(
     arrive(&branch, operator, stored).await?;
     branch.refresh(operator).await?;
 
-    let upgraded = branch.upgrade_rules().perform(operator).await?;
+    let upgraded = branch.migrate().perform(operator).await?.rules;
     branch.refresh(operator).await?;
     let mut moved: Vec<(Entity, Entity)> = control
         .iter()
@@ -1714,7 +1714,7 @@ async fn needing_rename_scenario<S: PeerSpace>(
             .collect();
         assert_eq!(held, vec![Value::Bytes(new.encode())]);
     }
-    let again = branch.upgrade_rules().perform(operator).await?;
+    let again = branch.migrate().perform(operator).await?.rules;
     assert_eq!(again.revision, None, "{again:?}");
     Ok(())
 }
@@ -1723,7 +1723,7 @@ async fn needing_rename_scenario<S: PeerSpace>(
 /// `control:`, in a head, a premise, or a term a premise binds a layer
 /// variable to, deductive and inductive, stored in format 3 or in the
 /// current format, are renamed `channel:` by
-/// [`Branch::upgrade_rules`](crate::Branch::upgrade_rules): the old body
+/// [`Branch::migrate`](crate::Branch::migrate): the old body
 /// is retracted, and the renamed rule, another rule since the layers a
 /// rule names are part of its identity, is all its own entity holds. A
 /// replica that already held the rule naming `channel:` ends with that
@@ -1796,7 +1796,7 @@ async fn control_rename_scenario<S: PeerSpace>(
             .await?;
         branch.refresh(operator).await?;
 
-        let upgraded = branch.upgrade_rules().perform(operator).await?;
+        let upgraded = branch.migrate().perform(operator).await?.rules;
         branch.refresh(operator).await?;
         let mut identities: Vec<Entity> = control.iter().map(Decoded::this).collect();
         identities.sort();
@@ -1893,7 +1893,7 @@ async fn control_rename_scenario<S: PeerSpace>(
             );
         }
 
-        let again = branch.upgrade_rules().perform(operator).await?;
+        let again = branch.migrate().perform(operator).await?.rules;
         assert_eq!(again.revision, None, "format 3 {format_3}: {again:?}");
         assert!(again.renamed.is_empty(), "format 3 {format_3}: {again:?}");
         // The upgrade renames rules alone.
@@ -2015,7 +2015,7 @@ fn var(name: &str) -> serde_json::Value {
 
 /// A bound an ordering comparison orders a layer variable against is
 /// not a layer: a rule naming one under no scheme, or `control:`, there
-/// is installed. [`Branch::upgrade_rules`] reports a stored rule in
+/// is installed. [`Branch::migrate`] reports a stored rule in
 /// `ordered_layers` exactly when one of its comparisons holds of the
 /// loopback, or of a `control:<name>` it names, under one of its names
 /// and not the other, with the bound, both names and which way it held,
@@ -2141,7 +2141,7 @@ async fn ordered_layer_scenario<S: PeerSpace>(
         Ok(expected)
     };
 
-    let upgraded = branch.upgrade_rules().perform(operator).await?;
+    let upgraded = branch.migrate().perform(operator).await?.rules;
     branch.refresh(operator).await?;
     let mut reported = upgraded.ordered_layers.clone();
     reported.sort_by(|(a, _), (b, _)| a.cmp(b));
@@ -2169,7 +2169,7 @@ async fn ordered_layer_scenario<S: PeerSpace>(
     }
 
     // Reported again, the renamed rule under its own identity.
-    let again = branch.upgrade_rules().perform(operator).await?;
+    let again = branch.migrate().perform(operator).await?.rules;
     let mut reported = again.ordered_layers.clone();
     reported.sort_by(|(a, _), (b, _)| a.cmp(b));
     assert_eq!(reported, expected(&renamed)?, "still reported: {again:?}");
@@ -2897,7 +2897,7 @@ async fn synced_control_rule<S: PeerSpace>(
 /// author writes again into `session:tab`, in place of one an earlier
 /// release synced naming `control:`, is another rule, under an entity
 /// of its own, and fires beside the old body, which is inert where it
-/// stands. [`Branch::upgrade_rules`](crate::Branch::upgrade_rules)
+/// stands. [`Branch::migrate`](crate::Branch::migrate)
 /// renames the old body to name `channel:` and moves it to that rule's
 /// identity, leaving nothing under the entity it stood under; the rule
 /// written again is left as it is and still fires. Retracting the
@@ -2929,7 +2929,7 @@ async fn rewritten_beside_scenario<S: PeerSpace>(
         "the rule written again fires beside the old body"
     );
 
-    let upgraded = branch.upgrade_rules().perform(operator).await?;
+    let upgraded = branch.migrate().perform(operator).await?.rules;
     branch.refresh(operator).await?;
     assert_eq!(upgraded.renamed, vec![earlier.clone()], "{upgraded:?}");
     assert_eq!(
@@ -3078,7 +3078,7 @@ async fn unindexed_body_scenario<S: PeerSpace>(
                 let stays = committed(&branch, operator, source, &shared).await?;
                 assert_eq!(stays.len(), 1, "{kind}: nothing finds the body");
             }
-            let upgraded = branch.upgrade_rules().perform(operator).await?;
+            let upgraded = branch.migrate().perform(operator).await?.rules;
             branch.refresh(operator).await?;
             let moved = vec![(shared.clone(), own.clone())];
             let (listed, other) = match uninstalled {
@@ -3098,7 +3098,7 @@ async fn unindexed_body_scenario<S: PeerSpace>(
                 let found = committed(&branch, operator, the.as_str(), &own).await?;
                 assert!(!uninstalled || found.is_empty(), "{kind}: {found:?}");
             }
-            let again = branch.upgrade_rules().perform(operator).await?;
+            let again = branch.migrate().perform(operator).await?.rules;
             assert_eq!(again, crate::RulesUpgraded::default(), "{kind}");
         }
     }
@@ -3186,7 +3186,7 @@ async fn left_beside_moved_scenario<S: PeerSpace>(
             "{other}: the indexes of the rule naming mail:box"
         );
 
-        let upgraded = branch.upgrade_rules().perform(operator).await?;
+        let upgraded = branch.migrate().perform(operator).await?.rules;
         branch.refresh(operator).await?;
         let mail_box: Entity = "mail:box".parse()?;
         assert_eq!(
@@ -3215,7 +3215,7 @@ async fn left_beside_moved_scenario<S: PeerSpace>(
             "{other}: the body that moved, under its own identity"
         );
 
-        let again = branch.upgrade_rules().perform(operator).await?;
+        let again = branch.migrate().perform(operator).await?.rules;
         assert_eq!(
             again.unknown_layers,
             vec![(shared.clone(), mail_box)],

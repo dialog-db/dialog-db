@@ -1,6 +1,7 @@
 //! A save that wakes an effect lands while a layer the effect reads is away,
 //! and the effect fires once the layer reads (#1598).
 
+use dialog_capability::identity::Fields;
 use dialog_corpus::{Composite, DialogCorpusError, MAX_DEPTH, Selector};
 use dialog_query::DeductiveRule;
 
@@ -1173,28 +1174,17 @@ async fn again<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> Resul
     Ok(())
 }
 
-/// An effect an earlier release stored, which an upgrade moves while a layer
-/// it reads is away: here, or on a peer, whose move arrives. It fires for what
-/// came since the earlier release stopped, once, as with the layer there, and
-/// not for what it had met, however long it waits and also where the layer is
-/// away again when it is saved again.
+/// An effect an earlier release stored, which `Branch::migrate` moves while a
+/// layer it reads is away. It fires for what came since the earlier release
+/// stopped, once, as with the layer there, and not for what it had met, however
+/// long it waits.
 async fn moves<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> Result<()> {
     let repo = test_repo(&operator, &peer).await;
     let minted = mint_apart(&repo, &operator, "rows", note("doc:30")?).await?;
     let before: Entity = "rule:11111111111111111111111111111111".parse()?;
     let rule = effect(None, None)?;
     let body = Value::Bytes(rule.encode());
-    for (case, here, last) in [
-        ("arrives", false, note("doc:7")?),
-        ("arrives-woken", false, done(&["doc:2"])?),
-        ("arrives-again", false, {
-            let mut saved = done(&["doc:2"])?;
-            rule.clone().assert(&mut saved);
-            saved
-        }),
-        ("here", true, note("doc:7")?),
-        ("here-woken", true, done(&["doc:2"])?),
-    ] {
+    for (case, last) in [("unrelated", note("doc:7")?), ("woken", done(&["doc:2"])?)] {
         let mut fires = Vec::new();
         for (way, away) in [
             ("there", vec![]),
@@ -1210,16 +1200,10 @@ async fn moves<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> Resul
             arrive(&branch, &operator, stored).await?;
             let branch = holding(&repo, &operator, &name, vec![], &minted).await?;
 
-            let mut since = done(&["doc:3"])?;
-            if !here {
-                rule.clone().assert(&mut since);
-                since.dissociate(source_attr(), before.clone(), body.clone());
-            }
-            arrive(&branch, &operator, since).await?;
+            arrive(&branch, &operator, done(&["doc:3"])?).await?;
             branch.refresh(&operator).await?;
-            if here {
-                branch.upgrade_rules().perform(&operator).await?;
-            }
+            let migrated = branch.migrate().perform(&operator).await?.rules;
+            assert_eq!(migrated.reinstalled, [(before.clone(), rule.this())]);
             for changes in [note("doc:8")?, last.clone(), note("doc:9")?] {
                 branch.refresh(&operator).await?;
                 let at = branch.revision();
@@ -1230,9 +1214,6 @@ async fn moves<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> Resul
             HeldCaches::of(&operator).clear();
             let branch = repo.branch(&name).open().perform(&operator).await?;
             let mut rows = fired(&branch, &operator).await?;
-            if !here && !away.is_empty() {
-                assert_eq!(rows, NONE, "{name}: it waits");
-            }
             let [then, later] = after(&branch, &operator).await?;
             assert_eq!(later, NONE, "{name}: once");
             rows.extend(then);
@@ -1241,11 +1222,93 @@ async fn moves<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> Resul
             let waits = waiting(&repo, &operator, &name, &[]).await?;
             assert_eq!(waits, [], "{name}: nothing waits any more");
         }
-        let expected = match case.ends_with("woken") || case.ends_with("again") {
+        let expected = match case == "woken" {
             true => vec![row("doc:2", "a"), row("doc:3", "a")],
             false => vec![row("doc:3", "a")],
         };
         assert_eq!(fires, [expected.clone(), expected], "{case}");
+    }
+    Ok(())
+}
+
+/// Leave the mark of `branch` as the release before this one would have.
+async fn ran_before<S: PeerSpace>(branch: &Branch, operator: &Peer<S, Session>) -> Result<()> {
+    let cell = branch.induction_cell();
+    cell.resolve().perform(operator).await?;
+    let mut mark = cell.content().expect("the rules ran");
+    mark.format = Fields::at_level(0);
+    cell.publish(mark).perform(operator).await?;
+    branch.refresh(operator).await?;
+    assert!(branch.needs_migration(operator).await?);
+    Ok(())
+}
+
+/// One device migrates an effect the earlier release ran, and another that
+/// holds it still pulls that and migrates, while a layer the effect reads is
+/// there or away. On neither does it fire again for what it had met. It fires
+/// for what came since, once on each, as it does for any fact that arrives.
+async fn moves_elsewhere<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> Result<()> {
+    let repo = test_repo(&operator, &peer).await;
+    let minted = mint_apart(&repo, &operator, "rows", note("doc:30")?).await?;
+    let before: Entity = "rule:11111111111111111111111111111111".parse()?;
+    let body = Value::Bytes(effect(None, None)?.encode());
+    for (case, since) in [("nothing", &[][..]), ("since", &["doc:3"])] {
+        for (way, away) in [
+            ("there", vec![]),
+            ("away", vec![(root(&minted), Fault::Away)]),
+        ] {
+            let names = ["first", "second"].map(|it| format!("{case}-{way}-{it}"));
+            let first = repo.branch(&names[0]).open().perform(&operator).await?;
+            let mut stored = done(&["doc:1"])?;
+            let source = body.clone();
+            stored.associate(source_attr(), before.clone(), source, Cardinality::One);
+            arrive(&first, &operator, stored).await?;
+            let first = holding(&repo, &operator, &names[0], vec![], &minted).await?;
+            let second = repo.branch(&names[1]).open().perform(&operator).await?;
+            let pull = second.pull(Download::MinimalRanges).from(&first);
+            pull.perform(&operator).await?;
+            stacked!(second, &operator, note("doc:51")?);
+            for branch in [&first, &second] {
+                ran_before(branch, &operator).await?;
+            }
+            if !since.is_empty() {
+                arrive(&first, &operator, done(since)?).await?;
+                first.refresh(&operator).await?;
+            }
+
+            let expected: Vec<String> = since.iter().map(|of| row(of, "a")).collect();
+            for (at, name) in names.iter().enumerate() {
+                let (branch, from) = match at {
+                    0 => (&first, None),
+                    _ => (&second, Some(&first)),
+                };
+                if let Some(from) = from {
+                    let pull = branch.pull(Download::MinimalRanges).from(from);
+                    pull.perform(&operator).await?;
+                    branch.refresh(&operator).await?;
+                }
+                assert!(branch.needs_migration(&operator).await?, "{name}");
+                branch.migrate().perform(&operator).await?;
+                commit_without(&repo, &operator, name, &away, note("doc:8")?).await?;
+                HeldCaches::of(&operator).clear();
+                let mut rows = fired(branch, &operator).await?;
+                let [then, later] = after(branch, &operator).await?;
+                rows.extend(then);
+                assert_eq!(rows, expected, "{name}");
+                assert_eq!(later, NONE, "{name}: once");
+            }
+            for (to, from) in [(&first, &second), (&second, &first)] {
+                let pull = to.pull(Download::MinimalRanges).from(from);
+                pull.perform(&operator).await?;
+                to.refresh(&operator).await?;
+                let fires = after(to, &operator).await?;
+                assert_eq!(fires, [NONE, NONE], "{case}-{way}: synced");
+            }
+            for name in &names {
+                let waits = waiting(&repo, &operator, name, &[]).await?;
+                assert_eq!(waits, [], "{name}: nothing waits any more");
+            }
+        }
     }
     Ok(())
 }
@@ -1280,7 +1343,7 @@ async fn moves_again<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) ->
             commit_without(&repo, &operator, &name, &away, note("doc:7")?).await?;
             branch.refresh(&operator).await?;
             if here {
-                branch.upgrade_rules().perform(&operator).await?;
+                branch.migrate().perform(&operator).await?;
             } else {
                 let mut moved = Changes::new();
                 rule.clone().assert(&mut moved);
@@ -2083,6 +2146,9 @@ on_both_providers! {
     moves:
         it_fires_a_moved_effect_once_after_a_layer_was_away_on_a_volatile_replica,
         it_fires_a_moved_effect_once_after_a_layer_was_away_on_a_filesystem_replica;
+    moves_elsewhere:
+        it_fires_nothing_again_on_a_device_that_pulls_a_migration_on_a_volatile_replica,
+        it_fires_nothing_again_on_a_device_that_pulls_a_migration_on_a_filesystem_replica;
     moves_again:
         it_fires_a_waiting_effect_moved_again_once_on_a_volatile_replica,
         it_fires_a_waiting_effect_moved_again_once_on_a_filesystem_replica;
