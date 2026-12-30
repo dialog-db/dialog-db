@@ -1,91 +1,120 @@
-//! The texts of a space's notebooks, where a run on one device and a person
-//! on another wrote one apart.
+//! What a run writes over a value of a person's, where another device wrote
+//! one apart: the text of a notebook's cell, the page a space opens on.
 //!
-//! A run writes a converted cell over the text a person wrote, and that is no
-//! edit of anybody's. What someone wrote meanwhile on another device stands
-//! beside it after a sync, and the store reads the one that was written after
-//! more commits: the run's, often. So a run leaves on each text it writes how
-//! old the text is that it was made of, and the later one by that age stands.
+//! A run says in 0.6's words what stood there, and that is no edit of
+//! anybody's. What someone wrote meanwhile on another device stands beside it
+//! after a sync, and the store reads the one that was written after more
+//! commits: the run's, often. So a run leaves on each value it writes how old
+//! the one is that it was made of, and the later one by that age stands.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
-use dialog_corpus::{Entity, Selector, Value};
+use dialog_corpus::{Entity, Fact, Relation, Selector, Value};
 use dialog_notation::live::Reader;
 use dialog_repository::Branch;
-use futures_util::TryStreamExt as _;
+use futures_util::{StreamExt as _, TryStreamExt as _, stream};
 use sha2::{Digest as _, Sha256};
 
-use crate::store::ReadError;
+use crate::names::HOME;
+use crate::store::{READS, ReadError};
 
 /// The relation of a block's text.
 pub(crate) const SOURCE: &str = "xyz.tonk.notebook.block/source";
 
-/// What a person wrote last in a block.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Text {
-    pub source: String,
+/// Where a value stands: its relation and its entity.
+pub(crate) type Place = (String, Entity);
+
+/// What a person wrote last in one place.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Latest {
+    pub is: Value,
     /// The causal depth of the commit that a person wrote it in.
     pub age: u64,
     /// Whether another one, that a run wrote, is read in its place.
     pub hidden: bool,
+    /// Whether none else stands there.
+    pub alone: bool,
 }
 
-/// What a run says of a text it writes: its age, and which text it is.
-pub(crate) fn aged(source: &str, age: u64) -> String {
-    let sum = Sha256::digest(source.as_bytes());
-    let sum: String = sum[..16].iter().map(|byte| format!("{byte:02x}")).collect();
-    format!("{age} {sum}")
+pub(crate) fn place(fact: &Fact) -> Place {
+    (fact.the.to_string(), fact.of.clone())
 }
 
-/// The text of each block of `branch`, where runs have said `said` of those
-/// they wrote.
-pub(crate) async fn texts<E: Reader>(
+/// What a run says of a value it writes: its age, which one it is, and the
+/// relation it is of.
+pub(crate) fn aged(the: &str, is: &Value, age: u64) -> String {
+    format!("{age} {} {the}", sum(is))
+}
+
+fn sum(is: &Value) -> String {
+    let sum = Sha256::digest(is.to_bytes());
+    sum[..16].iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// What a person wrote last in each block of `branch`, in `places`, for the
+/// page the space opens on, and wherever a run wrote a value and has `said` so.
+pub(crate) async fn latest<E: Reader>(
     branch: &Branch,
     said: impl Iterator<Item = (&Entity, &str)>,
+    places: impl Iterator<Item = Place>,
     env: &E,
-) -> Result<BTreeMap<Entity, Text>, ReadError> {
+) -> Result<BTreeMap<Place, Latest>, ReadError> {
+    let home = format!("id:{HOME}").parse()?;
+    let mut places: BTreeSet<Place> = places.collect();
+    places.insert(("db.name/referent".into(), home));
     // A peer may have written any of them. One that says no age says nothing.
-    let mut ages: BTreeMap<(&Entity, &str), u64> = BTreeMap::new();
+    let mut ages: BTreeMap<(Place, &str), u64> = BTreeMap::new();
     for (of, said) in said {
-        if let Some((age, sum)) = said.split_once(' ')
+        let mut words = said.splitn(3, ' ');
+        if let (Some(age), Some(sum), Some(the)) = (words.next(), words.next(), words.next())
             && let Ok(age) = age.parse()
+            && the.parse::<Relation>().is_ok()
         {
-            let held = ages.entry((of, sum)).or_insert(age);
+            let place = (the.to_string(), of.clone());
+            places.insert(place.clone());
+            let held = ages.entry((place, sum)).or_insert(age);
             *held = age.max(*held);
         }
     }
-    let blocks = Selector::new().the(SOURCE.parse()?);
-    let blocks = branch.claims().select(blocks).perform(env).await?;
-    let mut blocks = Box::pin(blocks);
-    let mut held: BTreeMap<Entity, Vec<_>> = BTreeMap::new();
-    while let Some(block) = blocks.try_next().await? {
-        let read = block.standing();
-        // One that does not parse is passed over by every read.
-        let Ok(fact) = block.to_owned() else {
-            continue;
-        };
-        let Value::String(source) = fact.is else {
-            continue;
-        };
-        let named = aged(&source, 0);
-        let sum = named.split_once(' ').map_or("", |(_, sum)| sum);
-        let written = read.map_or(0, |(edition, _)| edition.value());
-        let age = ages.get(&(&fact.of, sum)).copied().unwrap_or(written);
-        held.entry(fact.of).or_default().push((age, read, source));
+    // The blocks are read in one scan.
+    let mut reads = vec![Selector::new().the(SOURCE.parse()?)];
+    for (the, of) in places.into_iter().filter(|(the, _)| the != SOURCE) {
+        reads.push(Selector::new().the(the.parse()?).of(of));
     }
-    let settled = held.into_iter().filter_map(|(of, mut texts)| {
-        let read = texts.iter().max_by_key(|(_, read, _)| *read)?.0;
-        texts.sort();
-        let (age, _, source) = texts.pop()?;
-        let hidden = age > read;
-        Some((
-            of,
-            Text {
-                source,
-                age,
-                hidden,
-            },
-        ))
+    let read = async |facts| -> Result<Vec<_>, ReadError> {
+        let facts = branch.claims().select(facts).perform(env).await?;
+        Ok(facts.try_collect().await?)
+    };
+    let reads: Vec<_> = reads.into_iter().map(read).collect();
+    let found: Vec<Vec<_>> = stream::iter(reads).buffered(READS).try_collect().await?;
+    let mut held: BTreeMap<Place, Vec<_>> = BTreeMap::new();
+    for row in found.into_iter().flatten() {
+        // One that does not parse is passed over by every read.
+        let Ok(fact) = row.to_owned() else {
+            continue;
+        };
+        let read = row.standing();
+        let place = place(&fact);
+        let sum = sum(&fact.is);
+        let written = read.map_or(0, |(edition, _)| edition.value());
+        let age = ages.get(&(place.clone(), sum.as_str())).copied();
+        let found = (age.unwrap_or(written), read, sum, fact.is);
+        held.entry(place).or_default().push(found);
+    }
+    let settled = held.into_iter().filter_map(|(place, found)| {
+        let alone = found.len() == 1;
+        let read = found.iter().max_by_key(|(_, read, ..)| *read)?.0;
+        let latest = found
+            .into_iter()
+            .max_by(|a, b| (a.0, a.1, &a.2).cmp(&(b.0, b.1, &b.2)));
+        let (age, _, _, is) = latest?;
+        let latest = Latest {
+            is,
+            age,
+            hidden: age > read,
+            alone,
+        };
+        Some((place, latest))
     });
     Ok(settled.collect())
 }

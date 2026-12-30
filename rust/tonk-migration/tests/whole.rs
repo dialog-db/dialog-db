@@ -276,6 +276,15 @@ impl Garden {
         Ok(rows)
     }
 
+    /// What a read of `the` of `of` as one value gives.
+    async fn read(&self, branch: &Branch, the: &str, of: &str) -> Result<Option<Value>> {
+        let facts = Selector::new().the(the.parse()?).of(of.parse()?);
+        let rows = branch.claims().select(facts).perform(&self.session).await?;
+        let rows: Vec<_> = rows.try_collect().await?;
+        let read = rows.iter().max_by_key(|row| row.standing());
+        Ok(read.map(|row| row.value()).transpose()?)
+    }
+
     async fn facts(&self, branch: &Branch, the: &str) -> Result<BTreeSet<String>> {
         let facts = Selector::new().the(the.parse()?);
         let facts = branch.claims().select(facts).to_owned();
@@ -293,7 +302,20 @@ fn names(changed: &[Changed]) -> BTreeSet<&str> {
 
 fn libraries<'a>(library: &[&'a str]) -> Vec<Library<'a>> {
     let sources = [
-        "/one", "/two", "/three", "/four", "/five", "/six", "/seven", "/eight",
+        "/one",
+        "/two",
+        "/three",
+        "/four",
+        "/five",
+        "/six",
+        "/seven",
+        "/eight",
+        "/nine",
+        "/ten",
+        "/eleven",
+        "/twelve",
+        "/thirteen",
+        "/fourteen",
     ];
     let library = sources.into_iter().zip(library);
     library
@@ -768,7 +790,7 @@ fn seeded() -> Result<Vec<Fact>> {
 
 /// The library brings the first notebook again, and what a person wrote in it
 /// stands: the text, the title, and that a block is gone. A block they left
-/// alone says what it did.
+/// alone has the library's new text.
 #[tokio::test]
 async fn it_keeps_what_a_person_made_of_the_first_notebook() -> Result<()> {
     let garden = Garden::of(OWN).await?;
@@ -795,7 +817,7 @@ async fn it_keeps_what_a_person_made_of_the_first_notebook() -> Result<()> {
         asked.contains(":name ?n") && asked.contains("```dialog\\n"),
         "{asked}"
     );
-    assert_eq!(block("3"), Some(r#"String("The last")"#));
+    assert_eq!(block("3"), Some(r#"String("The last, anew")"#));
     let placed = garden
         .says(&main, "(select (?n :notebook/at* {?k ?b}))")
         .await?;
@@ -837,41 +859,54 @@ async fn it_keeps_what_a_person_made_of_the_first_notebook() -> Result<()> {
 async fn it_keeps_what_another_device_wrote_in_the_first_notebook() -> Result<()> {
     let library: Vec<&str> = LIBRARY.iter().copied().chain([NOTEBOOK]).collect();
     let seeds = seeded()?;
-    for both in [false, true] {
+    for (both, other) in [(false, false), (true, false), (true, true)] {
         let garden = Garden::of(OWN).await?;
         let theirs = garden.branch("main").await?;
         let first = garden.branch(SEEDED).await?;
-        // Its move is of more commits than the other's.
-        let mut more = library.clone();
-        more.resize(8, "(concept :app/more :the app.example/more :as text)");
+        // Its move writes the notebook after more commits than the other's.
+        let mut more = LIBRARY.to_vec();
+        more.resize(7, "(concept :app/more :the app.example/more :as text)");
+        more.push(NOTEBOOK);
         let (report, _) = garden.install(&first, &more, &seeds).await?;
         report.context("a report")?;
         if both {
             let (report, _) = garden.install(&theirs, &library, &seeds).await?;
             report.context("a report")?;
         }
-        assert!(!needed(&first, &garden.session).await?);
-        garden.pull(&first, &theirs).await?;
+        let (one, two) = match other {
+            true => (&theirs, &first),
+            false => (&first, &theirs),
+        };
+        assert!(!needed(one, &garden.session).await?);
+        garden.pull(one, two).await?;
         // By depth the store reads the text that the first one's move wrote.
-        assert!(needed(&first, &garden.session).await?, "{both}");
-        garden.install(&first, &library, &seeds).await?;
-        garden.pull(&theirs, &first).await?;
+        assert!(needed(one, &garden.session).await?, "{both} {other}");
+        garden.install(one, &library, &seeds).await?;
+        garden.pull(two, one).await?;
         // As at each opening: a device keeps for itself that Dialog's own move
         // has run.
-        garden.install(&theirs, &library, &seeds).await?;
-        garden.pull(&first, &theirs).await?;
+        garden.install(two, &library, &seeds).await?;
+        garden.pull(one, two).await?;
         for device in [&first, &theirs] {
             let title = garden.facts(device, "xyz.tonk.notebook/title").await?;
             let mine = r#"id:notebook/scratch String("My notes")"#;
-            assert_eq!(title, BTreeSet::from([mine.to_string()]), "{both}");
-            let blocks = garden.facts(device, "xyz.tonk.notebook.block/source");
-            let blocks = Vec::from_iter(blocks.await?);
-            assert_eq!(blocks.len(), 4, "{both} {blocks:?}");
-            assert!(blocks[1].contains("My shopping list"), "{both} {blocks:?}");
-            assert!(blocks[2].contains(":name ?n"), "{both} {blocks:?}");
+            assert_eq!(title, BTreeSet::from([mine.to_string()]), "{both} {other}");
+            for (block, says) in [
+                ("1", "My shopping list"),
+                ("2", ":name ?n"),
+                ("3", "The last, anew"),
+            ] {
+                let of = format!("id:notebook/scratch/{block}");
+                let read = garden.read(device, "xyz.tonk.notebook.block/source", &of);
+                let read = read.await?;
+                assert!(
+                    matches!(&read, Some(Value::String(text)) if text.contains(says)),
+                    "{both} {other} {read:?}"
+                );
+            }
             let ninth = garden.facts(device, "xyz.tonk.notebook/N9").await?;
-            assert_eq!(ninth, BTreeSet::new(), "{both}");
-            assert!(!needed(device, &garden.session).await?, "{both}");
+            assert_eq!(ninth, BTreeSet::new(), "{both} {other}");
+            assert!(!needed(device, &garden.session).await?, "{both} {other}");
         }
     }
     Ok(())
@@ -1702,6 +1737,56 @@ async fn it_converts_a_concept_that_comes_late() -> Result<()> {
         !marks.iter().any(|mark| mark.contains(concept)),
         "{marks:?}"
     );
+    Ok(())
+}
+
+/// The page that a person has the space open on stands, where another device
+/// moved the space meanwhile: whichever moves and syncs first, and where the
+/// store would read what the other one's move wrote.
+#[tokio::test]
+async fn it_opens_on_the_page_that_was_chosen_on_another_device() -> Result<()> {
+    let mut more = LIBRARY.to_vec();
+    more.resize(14, "(concept :app/more :the app.example/more :as text)");
+    let mut rows = field(STRAY, "xyz.late.plant/name");
+    rows.extend([
+        ("db.meta/concept", "space:home", entity("space:home")),
+        ("db.concept.with/name", "space:home", entity(STRAY)),
+        ("db.name/referent", "id:zoo/home", entity("space:home")),
+        ("db.name/referent", "id:tonk/space", entity("space:home")),
+    ]);
+    for (both, other) in [(false, false), (true, false), (true, true)] {
+        let garden = Garden::open().await?;
+        let first = garden.device("first").await?;
+        let main = garden.branch("main").await?;
+        // The device has written before: theirs is the later page of the two.
+        for title in ["one", "two", "three"] {
+            let title = Value::String(title.into());
+            brings(&garden, &main, &[("app.example/title", "id:far", title)]).await?;
+        }
+        brings(&garden, &main, &rows).await?;
+        garden.migrate(&first, &more).await?.context("a report")?;
+        if both {
+            garden.migrate(&main, LIBRARY).await?.context("a report")?;
+        }
+        let (one, two) = match other {
+            true => (&main, &first),
+            false => (&first, &main),
+        };
+        garden.pull(one, two).await?;
+        assert!(needed(one, &garden.session).await?, "{both} {other}");
+        garden.migrate(one, LIBRARY).await?;
+        garden.pull(two, one).await?;
+        garden.migrate(two, LIBRARY).await?;
+        for device in [&first, &main] {
+            let page = garden.read(device, "db.name/referent", "id:tonk/space");
+            assert_eq!(
+                page.await?,
+                Some(entity("xyz.late.plant.zoo/home:")),
+                "{both} {other}"
+            );
+            assert!(!needed(device, &garden.session).await?, "{both} {other}");
+        }
+    }
     Ok(())
 }
 

@@ -23,6 +23,13 @@ pub(crate) struct Stated {
     layer: Option<Entity>,
 }
 
+impl Stated {
+    /// Whether its place holds one value.
+    pub fn is_one(&self) -> bool {
+        self.held != Cardinality::Many
+    }
+}
+
 impl Statement for Stated {
     fn assert(self, update: &mut impl Update) {
         let Fact { the, of, is } = self.fact;

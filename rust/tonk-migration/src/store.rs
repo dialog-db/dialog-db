@@ -17,6 +17,7 @@ use sha2::{Digest as _, Sha256};
 
 use crate::migrate::DOMAIN;
 use crate::names::{HOME, address_now, hashed};
+use crate::text::{Latest, Place, place};
 use crate::{Cell, Rule, Space};
 
 /// Every domain a definition of 0.5 has a fact in.
@@ -199,6 +200,7 @@ pub(crate) fn opens(fact: &Fact) -> bool {
 pub(crate) async fn naming<E: Reader>(
     branch: &Branch,
     space: &Space,
+    latest: &BTreeMap<Place, Latest>,
     env: &E,
 ) -> Result<Vec<(Fact, Fact)>, ReadError> {
     let moved = crate::moved(space);
@@ -238,11 +240,11 @@ pub(crate) async fn naming<E: Reader>(
             continue;
         }
         let mut now = was.clone();
-        // Where two devices gave the space a page each, one is read.
+        // Where two devices gave the space a page each, it opens on one.
         if opens(&was)
-            && let Some(read) = last(branch, &was.the, &was.of, env).await?
+            && let Some(latest) = latest.get(&place(&was))
         {
-            now = read;
+            now.is = latest.is.clone();
         }
         if hashed(&was.of.to_string())
             && let Some(of) = moved_to.get(&was.of)
