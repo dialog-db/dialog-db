@@ -3654,3 +3654,62 @@ async fn it_tells_no_row_apart_by_what_is_not_drawn() -> Result<()> {
     assert!(wrong.is_empty(), "{}: {}", wrong.len(), wrong.join("\n"));
     Ok(())
 }
+
+/// A page that shows each list's view, which shows each item's.
+const DEEP: &str = r#"
+(concept :board/list :the app.board/list :as entity)
+(concept :board/view :the app.board/view :as {:html any})
+(view/html (?b :board/view [:main ... (distinct ?part)])
+  (?b :board/list ?l) (?l :list/view {:html ?part}))
+(assert (b:1 :board/list l:1))
+"#;
+
+/// What a stored view compiled to is kept from one check to the next, and a
+/// view changed inside it is seen at any depth, though the rule of the view
+/// between them, and its form, stay as they are: at once where it is written,
+/// and on another replica once it is pulled. Each time what is shown is what
+/// the author's own program shows, and going back shows the first again.
+#[dialog_common::test]
+async fn it_draws_a_view_changed_deep_inside_a_kept_one() -> Result<()> {
+    const BOARD: &str = "(select (b:1 :board/view {:html ?html}))";
+    let row = |item: &str| {
+        let list = format!("[:section [:h1 \"Groceries\"] [:ul {item}]]");
+        [format!("(b:1 :board/view {{:html [:main {list}]}})")]
+    };
+    const ITEM: &str = "(view/html (?i :item/view [:li ?t]) (?i :item/title ?t))";
+    let origin = Origin::new().await?;
+    let mut author = Program::open(&origin.branch, &origin.writer).await?;
+    author.write(&format!("{VIEWS} {DEEP}")).await?;
+    author.write(FACTS).await?;
+    author.write("(retract (i:2 :item/list l:1))").await?;
+    author.write(ITEM).await?;
+    let (env, branch) = origin.replica().await?;
+    let declared = "(concept :board/view :the app.board/view :as {:html any})";
+    let plain = row(r#"[:li "Milk"]"#);
+    let bold = row(r#"[:li [:b "Milk"]]"#);
+
+    let mut last = None;
+    for (item, shown) in [(None, &plain), (Some(BOLD), &bold), (Some(ITEM), &plain)] {
+        if let Some(item) = item {
+            // The view between them is stored as before.
+            author.write(item).await?;
+            sync(&origin, &branch, &env).await?;
+        }
+        for (branch, env) in [(&origin.branch, &origin.writer), (&branch, &env)] {
+            // Twice, so that the second finds what the first kept.
+            for _ in 0..2 {
+                let text = format!("{declared} {BOARD}");
+                let checked = Program::open(branch, env).await?.check(&text).await?;
+                let subscribed = |step: &Step| matches!(step, Step::Subscribed(_));
+                assert!(checked.steps().iter().any(subscribed));
+                let mut rows = Vec::new();
+                for form in answer(branch, &checked, env).await.forms {
+                    rows.extend(form.answered?.iter().map(ToString::to_string));
+                }
+                assert_eq!(&rows, shown, "{item:?}, after {last:?}");
+            }
+        }
+        last = item;
+    }
+    Ok(())
+}

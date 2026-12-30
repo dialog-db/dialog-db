@@ -759,6 +759,34 @@ Why: what a program knew of a rule decided what the same facts and rules answere
 - Nothing is stored differently and nothing is rewritten. An older build reads
   what this one stores, and answers as it did for the rules it knows.
 
+### A page that opens again does not compile its views again
+
+[#2638](https://github.com/dialog-db/dialog-db/pull/2638), [#2595](https://github.com/dialog-db/dialog-db/issues/2595).
+
+A check that draws a stored view reads the form the view is written as and
+compiles it, and decodes the rule stored beside it. That was done for every
+view of a page each time the page opened, and in a browser took about 0.2 s
+of the opening. What a form compiles to, and the rule its bytes hold, are now
+kept for as long as the program runs, and used again where the same form and
+the same bytes are read.
+
+What this changes for you:
+
+- Opening a page whose views were drawn before by the same program takes
+  less time. The first opening gains only where it reads a view twice.
+- Nothing has to be told that a view changed, and no API is new. A kept
+  view is found by its form and by every view inside it, at any depth, as
+  the branch holds them at that check. A view that a commit or a pull
+  changes is another form, so it is compiled, and so is each view that
+  places it.
+- A page's policy is still asked at each check.
+- What is kept is bounded by what it holds, its rules and levels, to about
+  40 MB of memory for views and 10 MB for stored rules, and to 512 of each.
+  Those used longest ago go first.
+
+Why: a page asks for about a dozen views, some of them six deep, and what
+each compiles to follows from its form and from the views it reaches alone.
+
 ### A rule that adds to a number it reads gets a warning
 
 [#2377](https://github.com/dialog-db/dialog-db/pull/2377), for [#2184](https://github.com/dialog-db/dialog-db/issues/2184).

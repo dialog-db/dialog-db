@@ -2143,6 +2143,30 @@ impl Shaped {
             && self.held == other.held
     }
 
+    /// Whether `other` was compiled of the same form over shapes that are the
+    /// same: what a form that reaches it comes to is the same of either. A rule
+    /// compiled again has other names for the variables no one wrote, so each
+    /// is told by its entity, and not what the two are laid out as, which holds
+    /// such names too and follows from the rest.
+    #[cfg(feature = "repository")]
+    pub(crate) fn comes_to(&self, other: &Shaped) -> bool {
+        use dialog_query::DeductiveRule;
+        let same = |own: &[DeductiveRule], others: &[DeductiveRule]| {
+            own.iter()
+                .map(DeductiveRule::this)
+                .eq(others.iter().map(DeductiveRule::this))
+        };
+        self.same_rule(other)
+            && self.entity == other.entity
+            && self.stored_of == other.stored_of
+            && self.reads == other.reads
+            && self.held == other.held
+            && self.warnings == other.warnings
+            && self.source == other.source
+            && same(&self.laid, &other.laid)
+            && same(&self.stored, &other.stored)
+    }
+
     /// The premises of the parts it gathers whose holes `asked` does
     /// not take, and of every part below one: what a read that leaves
     /// a gathered field out does not read.
@@ -2748,6 +2772,32 @@ pub(crate) fn reaches(
     }
 }
 
+/// The shapes of `shapes` that `tree` reaches: each whose relation it names,
+/// and each that one of those names, in what it is stored as or in what the page
+/// reads of it. What `tree` compiles to under `shapes` follows from these alone.
+#[cfg(feature = "repository")]
+pub(crate) fn reached<'a>(
+    tree: &Syntax,
+    shapes: &'a BTreeMap<String, Shaped>,
+) -> BTreeMap<&'a str, &'a Shaped> {
+    let mut found = BTreeMap::new();
+    let mut open = vec![tree];
+    while let Some(tree) = open.pop() {
+        let named = RefCell::new(Vec::new());
+        relation_in(tree, &|name| {
+            named.borrow_mut().extend(shapes.get_key_value(name));
+            None
+        });
+        for (relation, shaped) in named.into_inner() {
+            if found.insert(relation.as_str(), shaped).is_none() {
+                let stored = shaped.stored_of.as_deref().map(|(_, reads, _)| reads);
+                open.extend(stored.into_iter().flatten().chain(&shaped.premises));
+            }
+        }
+    }
+    found
+}
+
 /// The indexes of `premises` that read the value of a rule of `shapes` where
 /// `asked` says so of that rule.
 pub(crate) fn calls(
@@ -2829,9 +2879,21 @@ fn relation_in<'a>(tree: &Syntax, known: &dyn Fn(&str) -> Option<&'a str>) -> Op
                 })
         }
         Syntax::Tuple(items) => items.iter().find_map(|item| relation_in(item, known)),
-        Syntax::Map(entries) => entries
-            .iter()
-            .find_map(|(key, value)| relation_in(key, known).or_else(|| relation_in(value, known))),
+        Syntax::Map(entries) => {
+            // `{:domain app.list.card :name ?k}`, a collection as a fact names
+            // it, is read as `app.list.card/entry`.
+            let mut parts = entries.iter();
+            let domain = parts.find(|(key, _)| crate::phase::member(key) == Some("domain"));
+            let domain = domain.and_then(|(_, value)| value.as_label());
+            domain
+                .and_then(|domain| known(&format!("{domain}/entry")))
+                .or_else(|| {
+                    entries.iter().find_map(|(key, value)| {
+                        relation_in(key, known).or_else(|| relation_in(value, known))
+                    })
+                })
+        }
+        Syntax::Said(form, _) => relation_in(form, known),
         _ => None,
     }
 }

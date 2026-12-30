@@ -143,6 +143,7 @@ mod from_branch {
     use crate::phase::claim::{Claim, Type};
     use crate::syntax::Syntax;
     use crate::view::answering::Answering;
+    use crate::view::kept;
     use crate::view::shape::selected;
     use crate::{Analyzer, Checked, Diagnostic, Error, Segment, Step};
 
@@ -217,13 +218,10 @@ mod from_branch {
     /// hash of. What it concludes is for the caller to ask: the branch finds a
     /// rule by what is written beside it, which a peer may write.
     fn body(entity: &Entity, bodies: &[Read]) -> Option<DeductiveRule> {
-        bodies
-            .iter()
-            .filter_map(|body| match &body.is {
-                Value::Bytes(bytes) => DeductiveRule::decode(bytes).ok(),
-                _ => None,
-            })
-            .find(|rule| rule.stored_as(entity))
+        bodies.iter().find_map(|body| match &body.is {
+            Value::Bytes(bytes) => kept::stored(entity, bytes),
+            _ => None,
+        })
     }
 
     /// The rules that a read of each of `relations` runs without, though the
@@ -763,13 +761,9 @@ mod from_branch {
     /// with one of them set aside it has no list. What a rule is stored as
     /// does not follow from the shapes it places, so none is needed for this.
     fn behind(form: &Syntax, entity: &Entity) -> Vec<DeductiveRule> {
-        let steps = crate::compile::compiled_with(form, &Default::default()).unwrap_or_default();
-        let shaped = steps.into_iter().filter_map(|step| match step {
-            Step::Shaped(shaped) => Some(shaped),
-            _ => None,
-        });
+        let shaped = kept::compiled(entity, form, &Default::default()).unwrap_or_default();
         shaped
-            .filter(|shaped| shaped.rule().is_some_and(|rule| rule.this() == *entity))
+            .into_iter()
             .flat_map(|shaped| shaped.stored)
             .collect()
     }
@@ -965,12 +959,8 @@ mod from_branch {
         analyzer: &Analyzer,
     ) -> Result<Shaped, Undrawn> {
         let mut refused = another(view);
-        for step in crate::compile::compiled_with(form, analyzer.shapes())? {
-            let Step::Shaped(shaped) = step else {
-                continue;
-            };
-            let rule = shaped.rule().map(DeductiveRule::this);
-            if shaped.name != relation || rule.as_ref() != Some(&view.rule) {
+        for shaped in kept::compiled(&view.rule, form, analyzer.shapes())? {
+            if shaped.name != relation {
                 continue;
             }
             if drawn && !says_html(&shaped.value) {
@@ -978,7 +968,7 @@ mod from_branch {
                 continue;
             }
             match shaped.templated(analyzer.policies()) {
-                Ok(_) => return Ok(*shaped),
+                Ok(_) => return Ok(shaped),
                 Err(error) => refused = error.into(),
             }
         }
