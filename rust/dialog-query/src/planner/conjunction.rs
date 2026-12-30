@@ -110,6 +110,14 @@ const MERGE_NUMBER_BALANCE: usize = 20;
 /// times the faster.
 const MERGE_FETCHING_BALANCE: usize = 256;
 
+/// How many rows are looked up at once. A range that holds no more is read as
+/// a range whatever is estimated of it.
+pub(crate) const LOOKED_UP: usize = 1024;
+
+/// A range is kept, and the plan without it not taken. See
+/// [`Conjunction::ranges_widely`].
+struct Kept;
+
 /// How many rows of the narrow scan are looked at to say whether what the
 /// loop reads is at hand. The first row waits for the look, so it is short. A
 /// replica may hold the leaves of these rows alone, and the loop then fetches
@@ -857,6 +865,90 @@ impl Conjunction {
             }
         }
         true
+    }
+
+    /// Whether [`ranges_widely`](Self::ranges_widely) is worth asking, as the
+    /// plans tell without a read: `whole` can merge, and no one entity is asked
+    /// for, which is looked up whatever its other values are.
+    pub(crate) fn may_range_widely(&self, whole: &Self, base: &Match) -> bool {
+        let merged = whole.merge_variable();
+        self.steps.len() > 1 && merged.is_some_and(|by| base.value_of(&by).is_none())
+    }
+
+    /// Whether a range this plan reads by value leaves so many rows that
+    /// `whole`, the same plan without it, answers sooner by a merge.
+    ///
+    /// Rows found by their value come in no order of their entity, so every
+    /// other field is looked up for each of them, so many at a time and each
+    /// time a round trip. The merge reads the fields side by side.
+    ///
+    /// The estimate of a range counts the facts of other relations that hold
+    /// the same values, so it alone does not say that rows are many: they are
+    /// counted, up to [`LOOKED_UP`].
+    ///
+    /// Asked where [`may_range_widely`](Self::may_range_widely) says so.
+    pub(crate) async fn ranges_widely<'a, Env>(
+        &self,
+        whole: &Self,
+        base: &Match,
+        env: &'a Env,
+    ) -> bool
+    where
+        Env: crate::Scope<'a>,
+    {
+        let scans = |plan: &Self, ranged: bool| -> Result<Vec<_>, Kept> {
+            let scans = plan.steps.iter().filter_map(|step| match step {
+                Plan::Scan(_, query) => Some(query),
+                _ => None,
+            });
+            scans
+                .filter(|query| !ranged || query.is_ranged())
+                .map(|query| query.resolved_selector(base).map_err(|_| Kept))
+                .collect()
+        };
+        let (Ok(ranged), Ok(all)) = (scans(self, true), scans(whole, false)) else {
+            return false;
+        };
+        let size = async |selector: &Selector<Constrained>| {
+            let estimate = Provider::<Estimate>::execute(env, selector.clone());
+            estimate.await.ok().flatten().ok_or(Kept)
+        };
+        let compared = async {
+            let (ranged, all) = try_join(
+                try_join_all(ranged.iter().map(&size)),
+                try_join_all(all.iter().map(&size)),
+            )
+            .await?;
+            let range = ranged.into_iter().min().ok_or(Kept)?;
+            let widest = all.into_iter().max().ok_or(Kept)?;
+            // An estimate is never too low.
+            let many = range > LOOKED_UP as u64;
+            let near = many && widest <= range.saturating_mul(MERGE_NUMBER_BALANCE as u64);
+            near.then_some(()).ok_or(Kept)
+        };
+        // The whole plan is of use only where it merges.
+        let merges = async {
+            let merges = whole.scans_balanced_for(base, env).await;
+            merges.then_some(()).ok_or(Kept)
+        };
+        // Asked side by side, and the first that says no ends the question. An
+        // error does too: the read of the range meets it again and reports it.
+        if try_join(compared, merges).await.is_err() {
+            return false;
+        }
+        // Counted last, so that few rows are read twice. The read of the range
+        // has asked for these blocks by now.
+        let many = try_join_all(ranged.iter().map(async |selector| {
+            let rows = Provider::<Select>::execute(env, selector.clone()).await;
+            let mut rows = rows.map_err(|_| Kept)?.take(LOOKED_UP + 1);
+            let mut found = 0;
+            while let Some(row) = rows.next().await {
+                row.map_err(|_| Kept)?;
+                found += 1;
+            }
+            (found > LOOKED_UP).then_some(()).ok_or(Kept)
+        }));
+        many.await.is_ok()
     }
 
     /// Whether what the loop would look up for the first rows of `narrow`,
