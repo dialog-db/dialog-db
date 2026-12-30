@@ -1,0 +1,108 @@
+diff --git a/rust/tonk-library/build.rs b/rust/tonk-library/build.rs
+index e8f47f08..d2eab374 100644
+--- a/rust/tonk-library/build.rs
++++ b/rust/tonk-library/build.rs
+@@ -7,8 +7,11 @@
+ //! they include. The media beside them are not.
+ //!
+ //! The output is `bundled.rs`: `(path, bytes)` pairs keyed by the path
+-//! relative to the library directory, read by `src/lib.rs`.
++//! relative to the library directory, read by `src/lib.rs`; and
++//! `relations.rs`: the relations the documents declare, sorted. The worker in
++//! a browser asks for those alone, and then holds none of the files.
+ 
++use std::collections::BTreeSet;
+ use std::path::{Path, PathBuf};
+ 
+ /// The library directory, relative to this crate.
+@@ -25,7 +28,16 @@ fn main() {
+     files.sort();
+ 
+     let mut entries = String::new();
++    let mut relations = BTreeSet::new();
+     for path in files {
++        let text = std::fs::read_to_string(&path).expect("a library file is text");
++        let mut words = text.split_ascii_whitespace();
++        while words.any(|word| word == ":the") {
++            if let Some(word) = words.next() {
++                relations.insert(word.trim_end_matches(')').to_owned());
++            }
++        }
++
+         let relative = path.strip_prefix(&directory).expect("inside the library");
+         let relative: Vec<_> = relative
+             .components()
+@@ -40,6 +52,9 @@ fn main() {
+     let out = PathBuf::from(std::env::var("OUT_DIR").expect("set by cargo"));
+     std::fs::write(out.join("bundled.rs"), format!("&[\n{entries}]\n"))
+         .expect("OUT_DIR is writable");
++    let relations: Vec<_> = relations.into_iter().collect();
++    std::fs::write(out.join("relations.rs"), format!("&{relations:?}\n"))
++        .expect("OUT_DIR is writable");
+ }
+ 
+ /// The documents and scripts in `directory` and below it. A new or removed
+diff --git a/rust/tonk-library/src/lib.rs b/rust/tonk-library/src/lib.rs
+index 9a766e67..6070a5e8 100644
+--- a/rust/tonk-library/src/lib.rs
++++ b/rust/tonk-library/src/lib.rs
+@@ -14,9 +14,6 @@
+ 
+ mod include;
+ 
+-use std::collections::HashSet;
+-use std::sync::LazyLock;
+-
+ use url::Url;
+ 
+ pub use include::{Included, Load, Missing, include};
+@@ -41,6 +38,10 @@ pub const PROFILE: &[&str] = &["profile.clj", "profile-views.clj", "profile-elem
+ /// Each document and script of the library, by its path relative to [`ROOT`].
+ const FILES: &[(&str, &[u8])] = include!(concat!(env!("OUT_DIR"), "/bundled.rs"));
+ 
++/// Every relation a document of the library declares, sorted. It is made with
++/// [`FILES`], so that a program that asks for these alone holds no file.
++const RELATIONS: &[&str] = include!(concat!(env!("OUT_DIR"), "/relations.rs"));
++
+ /// Every document and script of the library, by its path relative to [`ROOT`]
+ /// and as written.
+ pub fn files() -> impl Iterator<Item = (&'static str, &'static str)> {
+@@ -63,17 +64,7 @@ pub fn document(path: &str) -> Option<&'static str> {
+ /// Whether a document tonk ships names `relation`: `xyz.tonk/table` is its
+ /// own, and what a person declared in a space is not.
+ pub fn declares(relation: &str) -> bool {
+-    static RELATIONS: LazyLock<HashSet<&str>> = LazyLock::new(|| {
+-        let words = files().flat_map(|(_, text)| {
+-            let mut words = text.split_ascii_whitespace();
+-            std::iter::from_fn(move || {
+-                words.find(|word| *word == ":the")?;
+-                words.next()
+-            })
+-        });
+-        words.map(|word| word.trim_end_matches(')')).collect()
+-    });
+-    RELATIONS.contains(relation)
++    RELATIONS.binary_search(&relation).is_ok()
+ }
+ 
+ /// Serves the library's own files, and nothing else: a reference that
+@@ -115,6 +106,19 @@ mod tests {
+         }
+     }
+ 
++    /// What the library declares is known by name, and what it only mentions
++    /// is not.
++    #[dialog_common::test]
++    fn it_knows_the_relations_it_declares() {
++        for relation in ["xyz.tonk/table", "xyz.tonk/issue", "xyz.tonk.hub/pinned"] {
++            assert!(declares(relation), "{relation}");
++        }
++        for relation in ["", ":the", "table", "my.garden/plant", "xyz.tonk/nothing"] {
++            assert!(!declares(relation), "{relation}");
++        }
++        assert!(RELATIONS.is_sorted());
++    }
++
+     /// Every document of the library finds every file it includes.
+     #[dialog_common::test]
+     async fn it_puts_in_all_the_library_includes() {
