@@ -2958,6 +2958,63 @@ so.
 - An older release reads the name of a rule about syntax as a fact like any other,
   and does nothing with it.
 
+### Breaking: a record or a listing read whole is of the type its concept says
+
+[#2386](https://github.com/dialog-db/dialog-db/pull/2386), for
+[#1891](https://github.com/dialog-db/dialog-db/issues/1891),
+[#1576](https://github.com/dialog-db/dialog-db/issues/1576) and
+[#2159](https://github.com/dialog-db/dialog-db/issues/2159).
+
+A concept may say that its value is a record, `:as {:rank natural :state [:a :b]}`,
+or one of some cases, `:as [:a :b]`. Read whole, `(?s :s/pick ?v)`, it answered
+anything stored there: a record of other types, or a value that is no record.
+Now it answers what is of the type its concept says.
+
+```clj
+(concept :s/pick :the x.s/pick :as {:rank natural})
+(concept :s/any :the x.s/pick :as any)
+(assert (s:1 :s/any {:rank "first"}))
+(select (?s :s/pick ?v))   ; nothing: it was {:rank "first"}
+(select (?s :s/any ?v))    ; (s:1 :s/any {:rank "first"})
+```
+
+What this changes for you:
+
+- A value of another type is no match, in a rule, a view, a `select`, a
+  subscription and under `unless`. Where a concept holds one value, one of its type is
+  chosen among those stored. To see everything stored, read the relation through a
+  concept of `any`.
+- A record with more members than the concept names is still a match.
+- A rule that names what it concludes in full, `(deduce (?s :x.s/pick …))`, is
+  judged by no concept, as before. What it concludes of another type no longer
+  reaches a reader of the concept.
+- A listed member read by its name, `{:state ?c}`, answers the listed cases alone,
+  as a member of any other type does. Only the members a pattern names are held to
+  their types: `{:rank ?r}` still answers a record whose `:state` is not listed, and
+  a pattern with `:size (option ?n)`, where nothing uses `?n`, one whose `:size` is
+  2.5 and the concept says `(option natural)`. Read whole, neither is a match.
+- A rule that reads one variable through two concepts whose listings share no case is
+  refused, `Error::Disjoint`, naming both listings: no value is in the two. Where
+  each reads it as `(option ?v)` it is taken as before, and answers what has neither.
+- You can write the type of a record on what reads it, `(?s :s/any ({:rank natural} ?v))`,
+  as you can a word or a listing. In a head or a write it types nothing, and is
+  refused, `Error::TypesNoRead`. The message of that error now begins "says what a value
+  is read as".
+- A record a rule writes whole narrows what it is read from, where that is read as
+  `any`. `(rule (deduce (?x :out/r* ?v)) (?x :in/any* ?v))` into `{:a text}` was
+  refused and is now the rule with `({:a text} ?v)` on its read. The same goes
+  through `=` and for the source of a `coalesce`. A fallback read as `any`, and a
+  record that is retracted, are still refused.
+- A type written on what `=` takes out of a value, `(?w = {:a (text ?a)})`, counts
+  where a record made of it is written whole, `(?r = {:v ?a})`. Such a rule was
+  refused, though the refusal said to write the type.
+- In a stored rule and in the primitive form such a read is
+  `({:rank natural :state [:a :b]} ?0)`. In the Rust API
+  `dialog_query::definition::Kind` has a new variant, `Record`, with `RecordMember`.
+
+Why: a rule that reads a record whole passed on what its concept rules out, and a
+page drew it.
+
 ### A premise that needs a value refuses a blank
 
 [#1912](https://github.com/dialog-db/dialog-db/pull/1912), for [#1903](https://github.com/dialog-db/dialog-db/issues/1903).
@@ -3037,63 +3094,6 @@ the app reads in place cannot be told from one that failed.
 - A rule stored before that retracts a number written out says the type the
   number was spelled in, `natural` for a `4`, and is now retracted through
   that. An older release retracts the number the rule names, as it did.
-
-### Breaking: a record or a listing read whole is of the type its concept says
-
-[#2386](https://github.com/dialog-db/dialog-db/pull/2386), for
-[#1891](https://github.com/dialog-db/dialog-db/issues/1891),
-[#1576](https://github.com/dialog-db/dialog-db/issues/1576) and
-[#2159](https://github.com/dialog-db/dialog-db/issues/2159).
-
-A concept may say that its value is a record, `:as {:rank natural :state [:a :b]}`,
-or one of some cases, `:as [:a :b]`. Read whole, `(?s :s/pick ?v)`, it answered
-anything stored there: a record of other types, or a value that is no record.
-Now it answers what is of the type its concept says.
-
-```clj
-(concept :s/pick :the x.s/pick :as {:rank natural})
-(concept :s/any :the x.s/pick :as any)
-(assert (s:1 :s/any {:rank "first"}))
-(select (?s :s/pick ?v))   ; nothing: it was {:rank "first"}
-(select (?s :s/any ?v))    ; (s:1 :s/any {:rank "first"})
-```
-
-What this changes for you:
-
-- A value of another type is no match, in a rule, a view, a `select`, a
-  subscription and under `unless`. Where a concept holds one value, one of its type is
-  chosen among those stored. To see everything stored, read the relation through a
-  concept of `any`.
-- A record with more members than the concept names is still a match.
-- A rule that names what it concludes in full, `(deduce (?s :x.s/pick …))`, is
-  judged by no concept, as before. What it concludes of another type no longer
-  reaches a reader of the concept.
-- A listed member read by its name, `{:state ?c}`, answers the listed cases alone,
-  as a member of any other type does. Only the members a pattern names are held to
-  their types: `{:rank ?r}` still answers a record whose `:state` is not listed, and
-  a pattern with `:size (option ?n)`, where nothing uses `?n`, one whose `:size` is
-  2.5 and the concept says `(option natural)`. Read whole, neither is a match.
-- A rule that reads one variable through two concepts whose listings share no case is
-  refused, `Error::Disjoint`, naming both listings: no value is in the two. Where
-  each reads it as `(option ?v)` it is taken as before, and answers what has neither.
-- You can write the type of a record on what reads it, `(?s :s/any ({:rank natural} ?v))`,
-  as you can a word or a listing. In a head or a write it types nothing, and is
-  refused, `Error::TypesNoRead`. The message of that error now begins "says what a value
-  is read as".
-- A record a rule writes whole narrows what it is read from, where that is read as
-  `any`. `(rule (deduce (?x :out/r* ?v)) (?x :in/any* ?v))` into `{:a text}` was
-  refused and is now the rule with `({:a text} ?v)` on its read. The same goes
-  through `=` and for the source of a `coalesce`. A fallback read as `any`, and a
-  record that is retracted, are still refused.
-- A type written on what `=` takes out of a value, `(?w = {:a (text ?a)})`, counts
-  where a record made of it is written whole, `(?r = {:v ?a})`. Such a rule was
-  refused, though the refusal said to write the type.
-- In a stored rule and in the primitive form such a read is
-  `({:rank natural :state [:a :b]} ?0)`. In the Rust API
-  `dialog_query::definition::Kind` has a new variant, `Record`, with `RecordMember`.
-
-Why: a rule that reads a record whole passed on what its concept rules out, and a
-page drew it.
 
 ### A definition is lowered to the rule the engine runs
 
