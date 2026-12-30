@@ -193,15 +193,14 @@ where
             let selector = Arc::new(selector);
             let walked = selector.clone();
             let future = async move {
+                // A read of the primary alone reads no other line.
+                let primary = walked.layer() == Some(&memory_layer());
+                let lines = if primary { 1 } else { sources.len() };
+                let sources = sources.into_iter().take(lines);
                 // A range asked for whole, just before it is read: from each
-                // line beside the others, as the read takes them, or from the
-                // primary's alone where it reads no other.
+                // line beside the others, as the read takes them.
                 if walked.spans_one_attribute() {
-                    let primary = walked.layer() == Some(&memory_layer());
-                    let lines = if primary { 1 } else { sources.len() };
                     let walks = sources
-                        .into_iter()
-                        .take(lines)
                         .map(|source| warm_source(source, &routes, env, &walked, likelihood));
                     let _ = join_all(walks).await;
                     return likelihood;
