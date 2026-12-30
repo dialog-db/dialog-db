@@ -416,9 +416,11 @@
    "short": "member/expel"
   },
   "notebook": {
-   "fields": [],
-   "full": "xyz.tonk.notebook/title",
-   "short": "notebook/title"
+   "fields": [
+    "title"
+   ],
+   "full": "xyz.tonk/notebook",
+   "short": "tonk/notebook"
   },
   "notebook/block": {
    "fields": [
@@ -613,9 +615,11 @@
    "short": "state/reported"
   },
   "table": {
-   "fields": [],
-   "full": "xyz.tonk.table/name",
-   "short": "table/name"
+   "fields": [
+    "name"
+   ],
+   "full": "xyz.tonk/table",
+   "short": "tonk/table"
   },
   "table/cell": {
    "fields": [
