@@ -16,16 +16,22 @@ use futures_util::TryStreamExt as _;
 use futures_util::future::join;
 use std::collections::BTreeSet;
 
+#[cfg(not(target_arch = "wasm32"))]
+use super::unlooked::Unlooked;
 use super::unlooked::settling::{Settling, settle};
-use crate::helpers::{Counting, Failing, Refusal, connect};
+use crate::helpers::{Counting, Failing, Refusal, connect, yield_once};
+#[cfg(not(target_arch = "wasm32"))]
+use crate::helpers::{filesystem_session_with_peer, test_repo};
 use crate::repository::memory::RepositoryMemoryExt as _;
 use crate::{
-    Branch, CommitError, ConnectedBranch, Download, PullError, RepositoryExt as _, Revision,
-    SiteAddress, Upstream,
+    Branch, CommitError, ConnectedBranch, Download, PublishError, PullError, RepositoryExt as _,
+    Revision, SiteAddress, Upstream,
 };
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
+
+mod schedules;
 
 type Env = Failing<Counting<Peer<VolatileSpace, Session>>>;
 
@@ -456,11 +462,10 @@ async fn it_hands_a_head_with_a_note_open_to_another_branch() -> Result<()> {
             .open()
             .perform(&env)
             .await?;
-        sibling
-            .pull(Download::MinimalRanges)
-            .from(&branch)
-            .perform(&env)
-            .await?;
+        branch.push_to(&sibling).perform(&env).await?;
+        branch.push().to(&sibling).perform(&env).await?;
+        sibling.refresh(&env).await?;
+        pull(&sibling, &branch, &env).await?;
         let side = other
             .subject()
             .branch("side")
@@ -496,6 +501,9 @@ async fn it_hands_a_head_with_a_note_open_to_another_branch() -> Result<()> {
         take_out(&sibling, &env, "id:1300", text(1300)).await?;
 
         let remote = remote_of(&branch, &env).await?;
+        let pull = sibling.pull(Download::MinimalRanges);
+        pull.from(remote.clone()).perform(&env).await?;
+        sibling.refresh(&env).await?;
         sibling.push().to(remote).perform(&env).await?;
         assert_eq!(branch.unlooked().noted(&env).await?.len(), 0);
         let remote = remote_of(&other, &there).await?;
@@ -532,5 +540,100 @@ async fn it_keeps_the_notes_of_two_handles_that_save_at_once() -> Result<()> {
     let noted = branch.unlooked().noted(&env).await?;
     let keys: BTreeSet<Vec<u8>> = noted.iter().map(|note| note.key().to_vec()).collect();
     assert_eq!(keys.len(), 2);
+    Ok(())
+}
+
+/// A pull settles the branch of this device that it takes from, in a commit
+/// there. One that somebody else makes on that branch at the same moment stays:
+/// whichever lands first, the branch holds both.
+#[dialog_common::test]
+async fn it_keeps_a_commit_made_on_the_source_while_a_pull_settles_it() -> Result<()> {
+    let mut brought = BTreeSet::new();
+    for turns in [0, 256, 1 << 10, 1 << 12, 1 << 14, 1 << 16, 1 << 18] {
+        let (branch, env) = part().await?;
+        save(&branch, &env, says("id:7", text(1), Cardinality::Many)?).await?;
+        let draft = branch.subject().branch("draft").open();
+        let draft = draft.perform(&env).await?;
+        save(&draft, &env, says("aa:own", text(2), Cardinality::Many)?).await?;
+        env.offline(true);
+        let again = says("id:1200", text(1200), Cardinality::Many)?;
+        save(&branch, &env, again).await?;
+        env.offline(false);
+
+        let writer = branch.subject().branch("main").open();
+        let writer = writer.perform(&env).await?;
+        let between = async {
+            for _ in 0..turns {
+                yield_once().await;
+            }
+            loop {
+                let between = says("aa:between", text(3), Cardinality::Many)?;
+                match save(&writer, &env, between).await {
+                    Err(CommitError::Publish(PublishError::VersionMismatch { .. })) => {
+                        writer.refresh(&env).await?;
+                    }
+                    saved => break anyhow::Ok(saved?),
+                }
+            }
+        };
+        let (pulled, saved) = join(pull(&draft, &branch, &env), between).await;
+        pulled?;
+        saved?;
+
+        branch.refresh(&env).await?;
+        draft.refresh(&env).await?;
+        assert_eq!(branch.unlooked().noted(&env).await?.len(), 0);
+        assert_eq!(held(&branch, &env, "aa:between").await?, [text(3)]);
+        for device in [&branch, &draft] {
+            assert_eq!(held(device, &env, "id:1200").await?, [text(1200)]);
+        }
+        brought.insert(held(&draft, &env, "aa:between").await?.len());
+    }
+    assert_eq!(
+        brought.len(),
+        2,
+        "the commit landed on one side of the pull only"
+    );
+    Ok(())
+}
+
+/// The notes are kept on the filesystem as in memory: another handle finds
+/// them, and once they are settled finds by which commit.
+///
+/// Native only, as the filesystem provider is. In the browser every other test
+/// here runs over the volatile one.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_keeps_its_notes_on_the_filesystem() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+    let repo = test_repo(&session, &peer).await;
+    let branch = repo.branch("main").open().perform(&session).await?;
+    let mut heads = Vec::new();
+    for of in ["id:1", "id:2"] {
+        let commit = branch
+            .transaction()
+            .integrate(says(of, text(1), Cardinality::Many)?);
+        commit.commit().publish().perform(&session).await?;
+        branch.refresh(&session).await?;
+        heads.push(branch.revision().context("a head")?);
+    }
+    let key = dialog_corpus::Key::from(vec![0, 1, 2]);
+    let note = Unlooked::new(&heads[0].tree, &key, heads[0].version());
+    let notes = BTreeSet::from([note.clone()]);
+    branch.unlooked().add(notes.clone(), &session).await?;
+
+    let beside = repo.branch("beside").open().perform(&session).await?;
+    assert_eq!(beside.unlooked().noted(&session).await?, notes);
+    let by = heads[1].version();
+    let notes = [note];
+    let settled = beside.unlooked().settle(&notes, &[], by, &session);
+    settled.await?;
+    assert_eq!(branch.unlooked().noted(&session).await?.len(), 0);
+    let standing = branch.unlooked().standing(&session).await?;
+    let [noted] = standing.notes.as_slice() else {
+        bail!("one note was settled");
+    };
+    assert_eq!(noted.by, BTreeSet::from([by]));
     Ok(())
 }

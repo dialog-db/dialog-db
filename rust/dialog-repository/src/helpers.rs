@@ -469,7 +469,7 @@ struct InFlight {
 
 /// Yields to the executor exactly once, so work polled alongside the
 /// caller gets a chance to run before the caller resumes.
-async fn yield_once() {
+pub(crate) async fn yield_once() {
     let mut yielded = false;
     poll_fn(move |context| {
         if yielded {

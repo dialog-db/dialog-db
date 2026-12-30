@@ -1,0 +1,232 @@
+//! Random schedules over the engine, each run twice: with a device that
+//! writes while the remote is away, and with the remote always there.
+
+use std::collections::BTreeMap;
+
+use anyhow::{Result, ensure};
+
+use super::*;
+
+/// What one step of a schedule does, on one of four branches: the two of the
+/// device that loses the remote, then the two of the one that never does.
+#[derive(Debug, Clone, Copy)]
+enum Step {
+    /// The first device loses the remote, or has it again.
+    Away(bool),
+    /// The branch writes the value that the key held at first.
+    Save(usize, usize),
+    /// The branch takes that value out.
+    TakeOut(usize, usize),
+    /// The branch writes more than any other did.
+    Much(usize),
+    /// The branch pulls from the remote.
+    Pull(usize),
+    /// The branch pulls from the remote and pushes to it.
+    Push(usize),
+    /// The branch pulls from the other one of its device.
+    Beside(usize),
+    /// The branch pushes to the other one of its device.
+    Hand(usize),
+}
+
+const KEYS: usize = 3;
+
+/// Numbers that a seed fixes, the same on every platform (splitmix64).
+struct Numbers(u64);
+
+impl Numbers {
+    fn below(&mut self, end: usize) -> usize {
+        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut mixed = self.0;
+        mixed = (mixed ^ (mixed >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        mixed = (mixed ^ (mixed >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        ((mixed ^ (mixed >> 31)) % end as u64) as usize
+    }
+}
+
+fn schedule(rng: &mut Numbers) -> Vec<Step> {
+    let steps = 10 + rng.below(20);
+    let mut schedule = vec![Step::Away(true)];
+    // The branches beside each device's own meet the remote for the first time
+    // in the schedule. One that has written more by then merges into its own
+    // tree, where nothing but a record takes a fact out.
+    for branch in [1, 3] {
+        if rng.below(2) == 0 {
+            schedule.push(Step::Much(branch));
+        }
+    }
+    for _ in 0..steps {
+        // Most is done on the device that is away.
+        let branch = match rng.below(3) {
+            0 => rng.below(4),
+            _ => rng.below(2),
+        };
+        let key = rng.below(KEYS);
+        schedule.push(match rng.below(20) {
+            0..3 => Step::Away(rng.below(10) < 7),
+            3..8 => Step::Save(branch, key),
+            8..12 => Step::TakeOut(branch, key),
+            12 => Step::Much(branch),
+            13 | 14 => Step::Pull(branch),
+            15 | 16 => Step::Push(branch),
+            17 | 18 => Step::Beside(branch),
+            _ => Step::Hand(branch),
+        });
+    }
+    schedule
+}
+
+/// The four branches, the env each is used through, and the branch at the
+/// remote as each device knows it.
+struct World {
+    branches: Vec<Branch>,
+    envs: Vec<Env>,
+    remotes: Vec<ConnectedBranch>,
+}
+
+impl World {
+    async fn new() -> Result<Self> {
+        let ((other, there), (branch, env)) = devices().await?;
+        let (mut branches, mut envs, mut remotes) = (vec![], vec![], vec![]);
+        for (main, env) in [(branch, env), (other, there)] {
+            save(&main, &env, says("id:7", text(1), Cardinality::Many)?).await?;
+            let beside = main.subject().branch("beside").open();
+            let beside = beside.perform(&env).await?;
+            main.push_to(&beside).perform(&env).await?;
+            main.push().to(&beside).perform(&env).await?;
+            beside.refresh(&env).await?;
+            pull(&beside, &main, &env).await?;
+            save(&beside, &env, says("id:7", text(2), Cardinality::Many)?).await?;
+            let remote = remote_of(&main, &env).await?;
+            for branch in [main, beside] {
+                branches.push(branch);
+                envs.push(env.clone());
+                remotes.push(remote.clone());
+            }
+        }
+        Ok(Self {
+            branches,
+            envs,
+            remotes,
+        })
+    }
+
+    async fn sync(&self, at: usize, pushes: bool) -> Result<()> {
+        let (branch, env) = (&self.branches[at], &self.envs[at]);
+        let pull = branch.pull(Download::MinimalRanges);
+        pull.from(self.remotes[at].clone()).perform(env).await?;
+        branch.refresh(env).await?;
+        if pushes {
+            let push = branch.push().to(self.remotes[at].clone());
+            push.perform(env).await?;
+        }
+        Ok(())
+    }
+
+    async fn take(&self, step: Step, keys: &[usize]) -> Result<()> {
+        let of = |key: usize| format!("id:{}", keys[key]);
+        match step {
+            Step::Away(away) => self.envs[0].offline(away),
+            Step::Save(at, key) => {
+                let says = says(&of(key), text(keys[key]), Cardinality::Many)?;
+                save(&self.branches[at], &self.envs[at], says).await?;
+            }
+            Step::TakeOut(at, key) => {
+                let (branch, env) = (&self.branches[at], &self.envs[at]);
+                take_out(branch, env, &of(key), text(keys[key])).await?;
+            }
+            Step::Much(at) => write_much(&self.branches[at], &self.envs[at]).await?,
+            Step::Pull(at) => self.sync(at, false).await?,
+            Step::Push(at) => self.sync(at, true).await?,
+            Step::Beside(at) => {
+                pull(&self.branches[at], &self.branches[at ^ 1], &self.envs[at]).await?;
+            }
+            Step::Hand(at) => {
+                let push = self.branches[at].push().to(&self.branches[at ^ 1]);
+                push.perform(&self.envs[at]).await?;
+            }
+        }
+        Ok(())
+    }
+
+    async fn refresh(&self) -> Result<()> {
+        for (branch, env) in self.branches.iter().zip(&self.envs) {
+            branch.refresh(env).await?;
+        }
+        Ok(())
+    }
+
+    /// Every branch syncs until all hold the same, and what that is.
+    async fn settled(&self, keys: &[usize]) -> Result<Vec<BTreeMap<usize, usize>>> {
+        self.envs[0].offline(false);
+        for _ in 0..3 {
+            for at in 0..4 {
+                self.sync(at, true).await?;
+                self.refresh().await?;
+            }
+        }
+        let mut held_by = Vec::new();
+        for (branch, env) in self.branches.iter().zip(&self.envs) {
+            let mut facts = BTreeMap::new();
+            for key in keys {
+                let found = held(branch, env, &format!("id:{key}")).await?.len();
+                facts.insert(*key, found);
+            }
+            held_by.push(facts);
+        }
+        Ok(held_by)
+    }
+}
+
+/// Runs the schedule of `seed` both ways, and says how many saves were noted.
+async fn compare(seed: u64) -> Result<usize> {
+    let mut rng = Numbers(seed);
+    let keys: Vec<usize> = (0..KEYS).map(|_| 100 + rng.below(ENTITIES - 100)).collect();
+    let schedule = schedule(&mut rng);
+
+    let world = World::new().await?;
+    let (mut taken, mut noted) = (Vec::new(), 0);
+    for step in schedule {
+        let before = world.branches[0].unlooked().noted(&world.envs[0]).await?;
+        // What needs the remote is refused while it is away.
+        if world.take(step, &keys).await.is_ok() {
+            taken.push(step);
+        }
+        world.refresh().await?;
+        let after = world.branches[0].unlooked().noted(&world.envs[0]).await?;
+        noted += after.difference(&before).count();
+    }
+    let found = world.settled(&keys).await?;
+    let left = world.branches[0].unlooked().noted(&world.envs[0]).await?;
+
+    let ideal = World::new().await?;
+    for step in &taken {
+        if !matches!(step, Step::Away(_)) {
+            ideal.take(*step, &keys).await?;
+            ideal.refresh().await?;
+        }
+    }
+    let wanted = ideal.settled(&keys).await?;
+    ensure!(
+        found == wanted,
+        "seed {seed}: {found:?}, and with the remote there {wanted:?}, after {taken:?} over {keys:?}"
+    );
+    ensure!(left.is_empty(), "seed {seed}: {left:?} is left open");
+    Ok(noted)
+}
+
+/// Whatever a device writes, takes out and hands from branch to branch with the
+/// remote away, every branch comes to hold what it would had the remote been
+/// there all along.
+#[dialog_common::test]
+async fn it_comes_to_what_an_online_device_would() -> Result<()> {
+    let mut noted = 0;
+    for seed in 0..12 {
+        noted += compare(seed).await?;
+    }
+    assert!(
+        noted > 12,
+        "too few saves were made without a look: {noted}"
+    );
+    Ok(())
+}
