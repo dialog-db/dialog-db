@@ -101,6 +101,8 @@ use crate::{
 
 mod layer_rules_trips;
 mod nested_value_tests;
+#[cfg(not(target_arch = "wasm32"))]
+mod power_cut_tests;
 mod rewritten_fact_tests;
 
 /// One replica: a peer with a store of its own, its repository, and the
@@ -178,7 +180,7 @@ impl<S: PeerSpace> Apart<S> {
         if let Some(revision) = self.stack.pointed(&notes()) {
             primary
                 .download(Download::Everything)
-                .tree(revision.tree, None)
+                .tree(notes(), revision.tree, None)
                 .perform(&self.operator)
                 .await
                 .map_err(|error| anyhow!("{} downloads its layer: {error}", self.name))?;

@@ -497,6 +497,36 @@ fn is_not_found_error(value: &JsValue) -> bool {
         .unwrap_or(false)
 }
 
+/// How many times the contents of a file are asked for where another writer
+/// replaces the file each time.
+///
+/// Measured in Chromium against one writer that did nothing else: up to 27% of
+/// the reads of a small file were refused, never more than three in a row, and
+/// about 40% of those of 1 MB, one at a time. Three such writers at once were
+/// in the way up to 20 times in a row. A cell is written by one at a time,
+/// under a lock ([`swap`]), so this many is enough there.
+const TRIES: usize = 10;
+
+/// Whether a file's contents were refused because the file was replaced or
+/// removed since it was opened: a [`web_sys::File`] stands for the file as it
+/// was then. A file being replaced is gone for a moment, so both are said of
+/// one that is there. The browser words a lack of permission as it does the
+/// first, so a reader does not try for ever.
+fn is_replaced_error(value: &JsValue) -> bool {
+    value
+        .dyn_ref::<js_sys::Error>()
+        .is_some_and(|error| error.name() == "NotReadableError")
+        || is_not_found_error(value)
+}
+
+/// [`js_io_error`] of an operation tried `tries` times.
+fn js_io_error_after(op: &str, tries: usize, error: JsValue) -> FileSystemError {
+    match tries {
+        1 => js_io_error(op, error),
+        _ => js_io_error(&format!("{op}, tried {tries} times"), error),
+    }
+}
+
 fn js_io_error(op: &str, error: JsValue) -> FileSystemError {
     FileSystemError::Io(format!("{op}: {}", display_js_value(&error)))
 }
@@ -570,26 +600,46 @@ pub(super) async fn read(handle: &FileSystemHandle) -> Result<Vec<u8>, FileSyste
         .ok_or_else(|| FileSystemError::NotFound(handle.url().path().to_string()))
 }
 
-pub(super) async fn read_optional(
-    handle: &FileSystemHandle,
-) -> Result<Option<Vec<u8>>, FileSystemError> {
+/// The file at `handle` as it is now, or `None` where there is none.
+async fn get_file(handle: &FileSystemHandle) -> Result<Option<web_sys::File>, FileSystemError> {
     let Some((parent, name)) = handle.navigate_parent(false).await? else {
         return Ok(None);
     };
     let Some(file_handle) = get_file_handle(&parent, &name, false).await? else {
         return Ok(None);
     };
-    let file: web_sys::File = JsFuture::from(file_handle.get_file())
+    let file = JsFuture::from(file_handle.get_file())
         .await
         .map_err(|e| js_io_error("getting file", e))?
         .dyn_into()
         .map_err(|_| FileSystemError::Io("expected File".into()))?;
-    let buffer: js_sys::ArrayBuffer = JsFuture::from(file.array_buffer())
-        .await
-        .map_err(|e| js_io_error("reading file contents", e))?
-        .dyn_into()
-        .map_err(|_| FileSystemError::Io("expected ArrayBuffer".into()))?;
-    Ok(Some(Uint8Array::new(&buffer).to_vec()))
+    Ok(Some(file))
+}
+
+/// The contents of one write, whole. A file replaced before it was read is read
+/// again, [`TRIES`] times at most.
+pub(super) async fn read_optional(
+    handle: &FileSystemHandle,
+) -> Result<Option<Vec<u8>>, FileSystemError> {
+    let mut tries = 1;
+    loop {
+        let Some(file) = get_file(handle).await? else {
+            return Ok(None);
+        };
+        let error = match JsFuture::from(file.array_buffer()).await {
+            Ok(buffer) => {
+                let buffer: js_sys::ArrayBuffer = buffer
+                    .dyn_into()
+                    .map_err(|_| FileSystemError::Io("expected ArrayBuffer".into()))?;
+                return Ok(Some(Uint8Array::new(&buffer).to_vec()));
+            }
+            Err(error) => error,
+        };
+        if tries == TRIES || !is_replaced_error(&error) {
+            return Err(js_io_error_after("reading file contents", tries, error));
+        }
+        tries += 1;
+    }
 }
 
 pub(super) async fn files(handle: &FileSystemHandle) -> Result<Vec<String>, FileSystemError> {
@@ -699,41 +749,95 @@ where
 /// Streaming reader. Slices to the requested range (a `Blob.slice`), then
 /// streams the result incrementally via `Blob.stream()` — nothing buffers the
 /// whole file.
+///
+/// A file replaced before its first part was given out is opened again,
+/// [`TRIES`] times at most. After that the stream fails: the rest would be of
+/// another file.
 pub(super) async fn open_reader(
     handle: &FileSystemHandle,
     offset: u64,
     len: Option<u64>,
 ) -> Result<FileReader, FileSystemError> {
-    let Some((parent, name)) = handle.navigate_parent(false).await? else {
-        return Err(FileSystemError::Io("file not found".into()));
+    let range = Range {
+        handle: handle.clone(),
+        offset,
+        len,
     };
-    let Some(file_handle) = get_file_handle(&parent, &name, false).await? else {
-        return Err(FileSystemError::Io("file not found".into()));
-    };
-    let file: web_sys::File = JsFuture::from(file_handle.get_file())
-        .await
-        .map_err(|e| js_io_error("getting file", e))?
-        .dyn_into()
-        .map_err(|_| FileSystemError::Io("expected File".into()))?;
-
-    let readable: web_sys::ReadableStream = if offset > 0 || len.is_some() {
-        let start = offset as f64;
-        let end = match len {
-            Some(len) => (offset + len) as f64,
-            None => file.size(),
-        };
-        let blob = file
-            .slice_with_f64_and_f64(start, end)
-            .map_err(|e| js_io_error("slicing file", e))?;
-        blob.stream()
-    } else {
-        file.stream()
-    };
-
-    Ok(Box::pin(read_chunks(readable)))
+    let reading = range.open().await?;
+    Ok(Box::pin(read_chunks(range, reading)))
 }
 
-/// The chunks of `readable`, read through its default reader.
+/// What of a file a stream reads.
+struct Range {
+    handle: FileSystemHandle,
+    offset: u64,
+    len: Option<u64>,
+}
+
+impl Range {
+    /// Open the file as it is now.
+    async fn open(&self) -> Result<Reading, FileSystemError> {
+        let Some(file) = get_file(&self.handle).await? else {
+            return Err(FileSystemError::Io("file not found".into()));
+        };
+        let readable = if self.offset > 0 || self.len.is_some() {
+            let start = self.offset as f64;
+            let end = match self.len {
+                Some(len) => (self.offset + len) as f64,
+                None => file.size(),
+            };
+            let blob = file
+                .slice_with_f64_and_f64(start, end)
+                .map_err(|e| js_io_error("slicing file", e))?;
+            blob.stream()
+        } else {
+            file.stream()
+        };
+        Ok(Reading {
+            file,
+            reader: readable.get_reader().unchecked_into(),
+            done: false,
+        })
+    }
+}
+
+/// A reader that gives the stream back at its end, and cancels the
+/// stream if it is dropped before that.
+struct Reading {
+    file: web_sys::File,
+    reader: web_sys::ReadableStreamDefaultReader,
+    done: bool,
+}
+
+impl Reading {
+    fn end(&mut self) {
+        if !self.done {
+            self.done = true;
+            self.reader.release_lock();
+        }
+    }
+
+    /// Whether the file was replaced since it was opened. A stream that fails
+    /// says nothing of why, so the file is asked for one byte.
+    async fn is_replaced(&self) -> bool {
+        let Ok(byte) = self.file.slice_with_f64_and_f64(0.0, 1.0) else {
+            return false;
+        };
+        let read = JsFuture::from(byte.array_buffer()).await;
+        read.is_err_and(|error| is_replaced_error(&error))
+    }
+}
+
+impl Drop for Reading {
+    fn drop(&mut self) {
+        if !self.done {
+            let _ = self.reader.cancel();
+            self.end();
+        }
+    }
+}
+
+/// The chunks of `range`, of which `reading` is the first try.
 ///
 /// This reads the stream with web-sys alone rather than through the
 /// `wasm-streams` crate: that crate exports its stream adapters through
@@ -742,49 +846,36 @@ pub(super) async fn open_reader(
 /// embedder that links another copy (the Cloudflare `worker` crate needs
 /// one) could not pick a version that both agreed on.
 fn read_chunks(
-    readable: web_sys::ReadableStream,
+    range: Range,
+    reading: Reading,
 ) -> impl futures_util::Stream<Item = Result<Vec<u8>, FileSystemError>> {
-    /// A reader that gives the stream back at its end, and cancels the
-    /// stream if it is dropped before that.
-    struct Reading {
-        reader: web_sys::ReadableStreamDefaultReader,
-        done: bool,
-    }
-
-    impl Reading {
-        fn end(&mut self) {
-            if !self.done {
-                self.done = true;
-                self.reader.release_lock();
-            }
-        }
-    }
-
-    impl Drop for Reading {
-        fn drop(&mut self) {
-            if !self.done {
-                let _ = self.reader.cancel();
-                self.end();
-            }
-        }
-    }
-
-    let reader: web_sys::ReadableStreamDefaultReader = readable.get_reader().unchecked_into();
+    // The tries so far, or `None` once a part was given out.
+    let first = (reading, Some(1));
     futures_util::stream::unfold(
-        Reading {
-            reader,
-            done: false,
-        },
-        |mut reading| async move {
+        (range, first),
+        |(range, (mut reading, mut tries))| async move {
             if reading.done {
                 return None;
             }
-            let result = match JsFuture::from(reading.reader.read()).await {
-                Ok(result) => result,
-                Err(error) => {
-                    reading.end();
-                    return Some((Err(js_io_error("reading stream", error)), reading));
-                }
+            let result = loop {
+                let error = match JsFuture::from(reading.reader.read()).await {
+                    Ok(result) => break result,
+                    Err(error) => error,
+                };
+                reading.end();
+                let again = tries.filter(|tries| *tries < TRIES);
+                let failed = match again {
+                    Some(again) if reading.is_replaced().await => match range.open().await {
+                        Ok(opened) => {
+                            reading = opened;
+                            tries = Some(again + 1);
+                            continue;
+                        }
+                        Err(error) => error,
+                    },
+                    _ => js_io_error_after("reading stream", tries.unwrap_or(1), error),
+                };
+                return Some((Err(failed), (range, (reading, tries))));
             };
             let field = |name: &str| js_sys::Reflect::get(&result, &JsValue::from_str(name));
             let done = field("done").ok().and_then(|done| done.as_bool());
@@ -795,7 +886,7 @@ fn read_chunks(
             let chunk = field("value")
                 .map(|value| Uint8Array::new(&value).to_vec())
                 .map_err(|error| js_io_error("reading stream", error));
-            Some((chunk, reading))
+            Some((chunk, (range, (reading, None))))
         },
     )
 }
@@ -1092,18 +1183,8 @@ pub(super) async fn list(handle: &FileSystemHandle) -> Result<Vec<String>, FileS
 }
 
 pub(super) async fn size(handle: &FileSystemHandle) -> Result<Option<u64>, FileSystemError> {
-    let Some((parent, name)) = handle.navigate_parent(false).await? else {
-        return Ok(None);
-    };
-    let Some(file_handle) = get_file_handle(&parent, &name, false).await? else {
-        return Ok(None);
-    };
-    let file: web_sys::File = JsFuture::from(file_handle.get_file())
-        .await
-        .map_err(|e| js_io_error("getting file", e))?
-        .dyn_into()
-        .map_err(|_| FileSystemError::Io("expected File".into()))?;
-    Ok(Some(file.size() as u64))
+    let file = get_file(handle).await?;
+    Ok(file.map(|file| file.size() as u64))
 }
 
 pub(super) async fn exists(handle: &FileSystemHandle) -> bool {
@@ -1208,6 +1289,9 @@ fn lock_manager() -> Result<web_sys::LockManager, FileSystemError> {
         .dyn_into::<web_sys::LockManager>()
         .map_err(|_| FileSystemError::Lock("navigator.locks is unavailable".into()))
 }
+
+#[cfg(test)]
+mod replaced_tests;
 
 #[cfg(test)]
 mod tests {

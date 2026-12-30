@@ -192,7 +192,7 @@ pub(crate) async fn withdraw_uninstalled_rules(
                 }
                 // One of a newer release is not this one's to judge: it is no
                 // rule here, and no upgrade here installs it.
-                Read::Unmapped(_) | Read::Undecodable => {
+                Read::Unmapped(_) | Read::Undecodable(_) => {
                     format_of(&bytes).is_some_and(|format| format > FORMAT)
                 }
             };
@@ -594,7 +594,7 @@ async fn settle_at(
     for bytes in held.chain(asserted) {
         match Decoded::read(&bytes) {
             Read::Rule(decoded) => left.push(decoded),
-            Read::Unmapped(_) | Read::Undecodable => opaque = true,
+            Read::Unmapped(_) | Read::Undecodable(_) => opaque = true,
         }
     }
     // No body is left: the rule is gone, and its source maps with it.
