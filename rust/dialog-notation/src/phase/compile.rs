@@ -401,9 +401,8 @@ fn shaped(
     // A rule that reads its own value, directly or through the rules it reads, is
     // what it says alone: the one of its relation known here is the one it is
     // written in place of, and no part of it.
-    let own = |premise| crate::view::shape::circular(relation, premise, shapes).is_err();
-    if shapes.contains_key(relation) && reads.iter().any(own) {
-        let mut shaped = match shaped(definition, &without(relation, shapes))? {
+    if shapes.contains_key(relation) && shape::reached(&reads, shapes).contains(relation) {
+        let mut shaped = match shaped(definition, &without(relation, &reads, shapes))? {
             Some(shaped) => shaped,
             // An ordinary rule. It takes the place of the one known, so it is
             // kept as it did, and its page reads what the branch holds.
@@ -517,29 +516,35 @@ fn deduced(definition: &Definition) -> Result<Vec<DeductiveRule>, Error> {
     Ok(deduced.collect())
 }
 
-/// `shapes` as a program keeps them that knows no rule of `relation`: each that
-/// its rule was put in is laid out again without it, after those it reads. One
-/// that is refused so is none of them: that is said where it is checked.
-fn without(relation: &str, shapes: &Shapes) -> Shapes {
-    let reads = |shaped: &shape::Shaped, name: &str, shapes: &Shapes| {
-        let stored_of = shaped.stored_of.as_deref();
-        let mut reads = stored_of.iter().flat_map(|(_, reads, _)| reads);
-        reads.any(|premise| shape::circular(name, premise, shapes).is_err())
-    };
-    let (mut waiting, mut known): (Shapes, Shapes) = shapes
-        .iter()
-        .filter(|(name, _)| *name != relation)
-        .map(|(name, shaped)| (name.clone(), shaped.clone()))
-        .partition(|(_, shaped)| reads(shaped, relation, shapes));
+/// The rules of `shapes` that one of `relation` made of `premises` comes to, as a
+/// program keeps them that knows no rule of `relation`: each that its rule was
+/// put in is laid out again without it, after those it reads. One that is
+/// refused so is none of them: that is said where it is checked.
+///
+/// The rest are left out. The rule reads none of them, and to lay each out
+/// again would make an edit cost as much as every rule that reads this one.
+fn without(relation: &str, premises: &[Syntax], shapes: &Shapes) -> Shapes {
+    let mut others = shapes.clone();
+    others.remove(relation);
+    let reached = shape::reached(premises, &others);
+    others.retain(|name, _| reached.contains(name));
+    let (mut waiting, mut known): (Shapes, Shapes) = others
+        .into_iter()
+        .partition(|(_, shaped)| shape::reached(shaped.stored_reads(), shapes).contains(relation));
     let none = Shapes::new();
-    // Of those that read each other the first by name is laid out first.
-    while let Some(next) = waiting
+    let mut reads: BTreeMap<String, BTreeSet<String>> = waiting
         .iter()
-        .find(|(_, shaped)| !waiting.keys().any(|name| reads(shaped, name, &none)))
-        .or(waiting.first_key_value())
+        .map(|(name, shaped)| (name.clone(), shape::reached(shaped.stored_reads(), &none)))
+        .collect();
+    // Of those that read each other the first by name is laid out first.
+    while let Some(next) = reads
+        .iter()
+        .find(|(_, read)| !read.iter().any(|name| waiting.contains_key(name)))
+        .or(reads.first_key_value())
         .map(|(name, _)| name.clone())
         && let Some(before) = waiting.remove(&next)
     {
+        reads.remove(&next);
         if let Some(stored_of) = before.stored_of.as_deref()
             && let Ok(Some(shaped)) = shaped(&stored_of.2, &known)
         {

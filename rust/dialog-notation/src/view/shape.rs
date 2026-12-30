@@ -169,6 +169,11 @@ impl Shaped {
     pub fn rule(&self) -> Option<&dialog_query::DeductiveRule> {
         self.stored.last()
     }
+
+    /// The premises it was written with, a read of another shape a read.
+    pub(crate) fn stored_reads(&self) -> &[Syntax] {
+        self.stored_of.as_deref().map_or(&[], |(_, reads, _)| reads)
+    }
 }
 
 /// A shape that cannot be laid out as levels.
@@ -2861,7 +2866,22 @@ pub(crate) fn circular(
     premise: &Syntax,
     shapes: &BTreeMap<String, Shaped>,
 ) -> Result<(), ShapeError> {
-    let mut open = vec![premise];
+    if reached([premise], shapes).contains(relation) {
+        return Err(ShapeError::Recursive {
+            premise: spoken(premise),
+            relation: relation.to_string(),
+        });
+    }
+    Ok(())
+}
+
+/// The relations `premises` read as they are stored, with those that the rules
+/// of `shapes` they come to read in turn.
+pub(crate) fn reached<'a>(
+    premises: impl IntoIterator<Item = &'a Syntax>,
+    shapes: &'a BTreeMap<String, Shaped>,
+) -> BTreeSet<String> {
+    let mut open: Vec<&Syntax> = premises.into_iter().collect();
     let mut seen = BTreeSet::new();
     while let Some(tree) = open.pop() {
         let found = RefCell::new(Vec::new());
@@ -2870,22 +2890,16 @@ pub(crate) fn circular(
             None
         });
         for name in found.into_inner() {
-            if name == relation {
-                return Err(ShapeError::Recursive {
-                    premise: spoken(premise),
-                    relation: name,
-                });
+            if seen.contains(&name) {
+                continue;
             }
-            if let Some((_, reads, _)) = shapes
-                .get(&name)
-                .and_then(|shaped| shaped.stored_of.as_deref())
-                && seen.insert(name)
-            {
-                open.extend(reads);
+            if let Some(shaped) = shapes.get(&name) {
+                open.extend(shaped.stored_reads());
             }
+            seen.insert(name);
         }
     }
-    Ok(())
+    seen
 }
 
 /// Whether `value` is what `pattern` asks, each of its variables bound
