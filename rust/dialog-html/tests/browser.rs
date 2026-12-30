@@ -2248,6 +2248,58 @@ async fn it_keeps_and_marks_text_that_may_not_have_been_saved() -> Result<(), Js
     Ok(())
 }
 
+/// Someone fills in a form after a pause: a title is typed, and the next one
+/// begun while the first is on its way. The host was stopped, so the answer is a
+/// whole new stream with the first title in it. The second keeps its text,
+/// selection and focus, and is saved in its turn.
+#[wasm_bindgen_test]
+async fn it_keeps_the_next_field_while_the_first_is_saved() -> Result<(), JsValue> {
+    let (_, root) = mount_root()?;
+    let replies = serde_json::json!([
+        told(200, "7", &[title_of(""), title_of("")]),
+        told(200, "8", &[title_of("first"), title_of("")]),
+        { "status": 200, "json": { "nonce": "8", "from": 5, "ops": [
+            { "Set": { "id": 1, "node": title_of("second") } }
+        ] } },
+    ]);
+    let host = scripted(&js_sys::JSON::parse(&replies.to_string())?);
+    let say = js_sys::Function::new_no_args("");
+    let page = connect_page(&root, &host.transport(), &say);
+    wasm_bindgen_futures::JsFuture::from(page.poll()).await?;
+    let inputs = root.query_selector_all("input")?;
+    let first: HtmlInputElement = inputs.get(0).ok_or("a first")?.dyn_into()?;
+    let second: HtmlInputElement = inputs.get(1).ok_or("a second")?.dyn_into()?;
+    first.set_value("first");
+    first.dispatch_event(&plain("change"))?;
+    second.focus()?;
+    second.set_value("sec");
+    second.set_selection_range(1, 2)?;
+    wasm_bindgen_futures::JsFuture::from(page.settled()).await?;
+    wasm_bindgen_futures::JsFuture::from(pause(0)).await?;
+    assert_eq!(
+        (first.value(), second.value()),
+        ("first".into(), "sec".into())
+    );
+    assert!(first.is_connected() && focused_on(&second)?);
+    assert_eq!(
+        (second.selection_start()?, second.selection_end()?),
+        (Some(1), Some(2))
+    );
+
+    second.set_value("second");
+    second.dispatch_event(&plain("change"))?;
+    wasm_bindgen_futures::JsFuture::from(page.settled()).await?;
+    assert_eq!(
+        (first.value(), second.value()),
+        ("first".into(), "second".into())
+    );
+    let posted: Vec<serde_json::Value> = serde_json::from_str(&host.posted()).map_err(failed)?;
+    assert_eq!(posted.len(), 3, "each once");
+    assert_eq!(posted[2][1]["nonce"], "8");
+    root.remove();
+    Ok(())
+}
+
 /// A page that goes sends at once what waited for an earlier answer, each event
 /// once, and says that it is going. One that comes back takes the answers.
 #[wasm_bindgen_test]
