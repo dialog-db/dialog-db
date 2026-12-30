@@ -11,7 +11,7 @@
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
-use dialog_search_tree::helpers::{Blocks, test_subject};
+use dialog_search_tree::helpers::{Blocks, canonical, test_subject};
 use dialog_search_tree::{Manifest, Prefetch};
 use futures_util::StreamExt as _;
 
@@ -204,7 +204,11 @@ async fn a_write_stands_unless_a_side_that_had_seen_it_withdrew_it() -> anyhow::
                     };
                     let case = format!("base {base:?}, ours {ours:?}, theirs {theirs:?}, {shape}");
                     assert_eq!(one.get(&key, &store).await?, held, "{case}");
-                    assert_eq!(one.root(), other.root(), "the other way, {case}");
+                    let roots = [
+                        canonical(&one, &store).await?,
+                        canonical(&other, &store).await?,
+                    ];
+                    assert_eq!(roots[0], roots[1], "the other way, {case}");
                     assert_eq!(one.root(), again.root(), "merged twice, {case}");
                     tried += 1;
                 }
@@ -265,7 +269,7 @@ fn untagged(from: &Tags, to: &Tags, author: Author) -> anyhow::Result<Vec<(Key, 
         if !gone.is_empty() {
             let record = Record::Retract(tag(value, gone)?);
             let version = retracted_by(author, value);
-            entries.extend(record.coverage_entry(&version));
+            entries.extend(record.coverage_entry(&version, &Manifest::default()));
             entries.push(record.into_entry(&version, &Manifest::default()));
         }
     }
@@ -395,7 +399,11 @@ async fn a_retraction_leaves_the_other_value_its_commit_wrote() -> anyhow::Resul
                 };
                 assert_eq!(held, standing(&expected, value), "{name}, {case}");
             }
-            assert_eq!(one.root(), other.root(), "the other way, {case}");
+            let roots = [
+                canonical(&one, &store).await?,
+                canonical(&other, &store).await?,
+            ];
+            assert_eq!(roots[0], roots[1], "the other way, {case}");
             assert_eq!(one.root(), again.root(), "merged twice, {case}");
             tried += 1;
         }

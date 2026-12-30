@@ -216,9 +216,10 @@ impl HeldValues {
         self.before.iter().chain(&self.written)
     }
 
-    /// Whether the cell holds `value`.
+    /// Whether the cell holds `value`. A number is one value whatever type it
+    /// is written in: the store reads a signed 1 back as the natural it is.
     pub fn contains(&self, value: &Value) -> bool {
-        self.values().any(|held| held == value)
+        self.values().any(|held| held.same_number(value))
     }
 
     /// The value a read of the stratum of `is` returns, of the ones `lens`
@@ -235,13 +236,13 @@ impl HeldValues {
         if self.contains(value) {
             self.gone.push(value.clone());
         }
-        self.before.retain(|held| held != value);
-        self.written.retain(|held| held != value);
+        self.before.retain(|held| !held.same_number(value));
+        self.written.retain(|held| !held.same_number(value));
     }
 
     fn write(&mut self, value: Value) {
         self.remove(&value);
-        self.gone.retain(|gone| *gone != value);
+        self.gone.retain(|gone| !gone.same_number(&value));
         let at = self
             .written
             .iter()

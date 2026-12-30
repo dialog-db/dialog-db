@@ -550,6 +550,62 @@ async fn it_reads_records_of_other_members_alike_in_every_arrival() -> Result<()
     one_outcome_in_every_arrival(&SHAPES).await
 }
 
+/// Two replicas that write a reader of a concept nobody claims, one after
+/// both definitions of what it reads and one between them, wrote one rule:
+/// the reader says no type found of the definitions held, which another
+/// order of arrival gives another of. Synced both ways, each writes it again
+/// as the rule it has, and both answer alike.
+#[dialog_common::test]
+async fn it_writes_one_reader_on_two_replicas_in_two_orders() -> Result<()> {
+    let wide = "(rule (deduce (?x :app.k/b {:m ?v :n ?v})) (?x :c/any ?v))";
+    let one = "(rule (deduce (?x :app.k/b {:m ?v})) (?x :c/k ?v))";
+    for reader in [
+        "(rule (deduce (?x :app.k/r {:m ?v})) (?x :app.k/b ?v))",
+        "(rule (deduce (?x :out/a* 1)) (?x :c/any _) (unless (?x :app.k/b _)))",
+        "(induce {:on :c/go :when #{(_ :c/go ?y) (?y :app.k/b ?v)} :assert #{(?y :out/f* ?v)}} @name :app.k/fires)",
+    ] {
+        let (mut here, mut there) = Notebook::open_two().await?;
+        let mut written = BTreeSet::new();
+        for (notebook, order) in [
+            (&mut here, [wide, one, reader]),
+            (&mut there, [one, reader, wide]),
+        ] {
+            notebook.submit(BASE).await?;
+            for text in order {
+                let checked = notebook.check(text);
+                if text == reader {
+                    written.extend(identities(&checked));
+                }
+                notebook.submit(text).await?;
+            }
+        }
+        assert_eq!(written.len(), 1, "{reader}: {written:?}");
+        for (into, from) in [(&here, &there), (&there, &here)] {
+            (into.branch.set_upstream(&from.branch))
+                .perform(&into.operator)
+                .await?;
+            (into.branch.pull(dialog_repository::Download::MinimalRanges))
+                .perform(&into.operator)
+                .await?;
+            into.branch.refresh(&into.operator).await?;
+        }
+        let mut answers = Vec::new();
+        for notebook in [&mut here, &mut there] {
+            written.extend(identities(&notebook.check(reader)));
+            let mut rows = Vec::new();
+            for read in ["(?x :app.k/b ?v)", "(?x :out/a* ?v)", "(?x :out/f* ?v)"] {
+                rows.extend(notebook.submit(&format!("(select {read})")).await?.0);
+            }
+            rows.sort();
+            answers.push(rows);
+        }
+        assert_eq!(written.len(), 1, "{reader}: {written:?}");
+        assert!(!answers[0].is_empty());
+        assert_eq!(answers[0], answers[1], "{reader}");
+    }
+    Ok(())
+}
+
 /// Two definitions of one concept that give it other members are both
 /// taken, and the author of each is told of the other and how to retract
 /// it, in either order and in one text or two. Two of the same members are

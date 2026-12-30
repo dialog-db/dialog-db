@@ -2,21 +2,24 @@ use dialog_effects::archive::Load as ArchiveLoad;
 use dialog_effects::blob::Load as BlobLoad;
 use dialog_effects::blob::Read as BlobRead;
 use dialog_search_tree::nodes;
+use parking_lot::Mutex;
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
 use std::iter::once;
 
+use super::context::successor;
 use dialog_capability::{Capability, Fork, Provider, Resume, Subject};
 use dialog_common::{Blake3Hash, Buffer, ConditionalSend, ConditionalSync, Held, Holds};
-use dialog_corpus::history::Edition;
+use dialog_corpus::history::{Edition, History as _, Origin, Version};
 use dialog_corpus::selector::Constrained;
 use dialog_corpus::tree::{ATTRIBUTE_STORAGE, CorpusNode, selector_range};
 use dialog_corpus::{
     AtHand, Changes, DialogCorpusError, EachAtHand, Entity, Estimate, Fact, FactStream, FactView,
-    Holding, LayerIndex, Layered, Likelihood, Lookahead, Outlook, Overlaid, Preload, PreloadQueue,
-    PreloadRequest, Select, SelectIn, Selector, SortKey, Speculation, Statement, sort_key,
+    Holding, LayerIndex, Layered, Likelihood, Lookahead, Narrowest, Outlook, Overlaid, Preload,
+    PreloadQueue, PreloadRequest, Select, SelectIn, Selector, SortKey, Speculation, Statement,
+    sort_key,
 };
 use dialog_corpus::{Relation as CorpusRelation, Standing, Value};
 use dialog_effects::archive::{ArchiveError, Get, Put};
@@ -45,7 +48,7 @@ use dialog_query::type_system::reads_concluded;
 use dialog_query::unmade::{self, LeavesOut, Question};
 use dialog_query::{DeductiveRule, InductiveRule, Negation, Premise, Proposition, Selection};
 use dialog_search_tree::DialogSearchTreeError;
-use dialog_search_tree::{KeyRanges, Manifest};
+use dialog_search_tree::{Extents, KeyRanges, Manifest};
 use futures_util::future::{join, join_all, try_join, try_join_all};
 use futures_util::{FutureExt as _, StreamExt, TryStreamExt as _, poll, stream};
 use std::future::Future;
@@ -59,9 +62,13 @@ use std::sync::{Arc, LazyLock};
 use std::task::Poll;
 use tokio::sync::OnceCell;
 
+use super::held_nowhere::{held_nowhere_attr, listed};
 use crate::CommitError;
 use crate::REGISTRY;
-use crate::layer::{Hidden, MergeKeys, Order, filter_hidden, merge_grouped, merge_grouped_in};
+use crate::layer::{
+    Hidden, MergeKeys, Order, filter_hidden, merge_grouped, merge_grouped_in, newest_format,
+    order_alike, runs_in_order,
+};
 use crate::placement::{is_channel, is_session, memory_layer, session_layer};
 use crate::report::{Alike, Answered, Entry, Report};
 use crate::repository::archive::{TreeEnv, erased};
@@ -294,6 +301,15 @@ impl Composite {
     pub(crate) fn read_durables(&mut self, durables: &[DurableLayer]) {
         for (source, durable) in self.sources.iter_mut().skip(1).zip(durables) {
             *source = durable.source();
+        }
+    }
+
+    /// Read each durable layer as a query does
+    /// ([`DurableLayer::read`]): at its tree also where a commit missed a
+    /// block of it.
+    pub(crate) fn read_missed(&mut self, durables: &[DurableLayer]) {
+        for (source, durable) in self.sources.iter_mut().skip(1).zip(durables) {
+            *source = durable.read();
         }
     }
 
@@ -530,7 +546,7 @@ impl<'a> QueryLayer<'a> {
                     .map(|_| None)
                     .chain(durables.layers().iter().cloned().map(Some))
                     .collect();
-                sources.extend(durables.lines(pinned).iter().map(DurableLayer::source));
+                sources.extend(durables.lines(pinned).iter().map(DurableLayer::read));
                 names
             }
             _ => Vec::new(),
@@ -1079,6 +1095,9 @@ pub(crate) struct QueryEnv<'a> {
     /// evaluation continues (or rebuilds into) the retained answer
     /// table instead of computing a throwaway one.
     fixpoint: Option<(Entity, Continuation)>,
+    /// The `derives` key whose rules but these are left out (see
+    /// [`only`](Self::only)).
+    only: Option<Arc<(Entity, Vec<Entity>)>>,
     /// What the query asks for ahead of reading it, shared by clones.
     ahead: Arc<Ahead>,
     /// The per-query memo rule heads share their source body's rows
@@ -1101,8 +1120,16 @@ pub(crate) struct QueryEnv<'a> {
     /// apart so that an evaluation, which has none, is no larger for it
     /// ([`judging`](Self::judging), [`noting_unheld`](Self::noting_unheld)).
     verdict: Option<Arc<Verdict>>,
+    /// The rules each recursion judged over this environment is evaluated
+    /// without, by its concepts, where it keeps them
+    /// ([`keeping_judged`](Self::keeping_judged)).
+    judged: Option<Judgements>,
     env: &'a Erased<'a>,
 }
+
+/// The rules each recursion is evaluated without, by its concepts, shared by
+/// the clones of an environment.
+type Judgements = Arc<Mutex<BTreeMap<Vec<Entity>, Vec<Quarantine>>>>;
 
 /// How many of the rows left out alike are asked about one by one, where they
 /// cannot be asked about together.
@@ -1124,8 +1151,12 @@ pub(crate) struct Ahead {
     /// in ([`Likelihood::Needed`]). They are the query's own: no other evaluation drives them, and they end
     /// with it. Made for the first of them, as most queries hold none.
     needed: OnceLock<Box<PreloadQueue>>,
-    /// How many rows the query's premises hold ahead between them.
-    held: AtomicUsize,
+    /// How many rows each of the query's premises says it holds ahead
+    /// ([`Holding`]), by its [place](Outlook::place). One that holds none is
+    /// not listed.
+    held: Mutex<BTreeMap<usize, usize>>,
+    /// How many premises have a place.
+    places: AtomicUsize,
     /// The rules each line stores, by the line's place, once a read of
     /// every rule has read them whole ([`QueryEnv::read_every_rule`]). The
     /// environments sharing this read the same lines at the same heads.
@@ -1194,26 +1225,50 @@ struct SessionLayers {
 /// match exactly as the trees' own rows do. Lines written under different
 /// manifests are still read together rather than refused: each line's rows
 /// are filtered with tombstones keyed under its own manifest, and the merge
-/// derives every row's key from its fields under the first line's
-/// ([`MergeKeys::Fields`]), a slower path that keeps retracts and dedup
-/// exact across formats.
+/// derives every row's key from its fields under the manifest of the newest
+/// value encoding among them ([`MergeKeys::Fields`]), with each run of a
+/// line under another manifest put in its order ([`Format::aligned`]): a
+/// slower path that keeps retracts, dedup and which copy of a claim is
+/// newest exact across formats, whichever line comes first.
 struct Format {
-    /// The manifest overlay rows and merge keys are taken under: the lines'
-    /// shared manifest, or the first line's when they differ.
+    /// The first line's manifest, which what a read demands is recorded
+    /// under: the primary is the line whose moves are held against it.
     manifest: Manifest,
+    /// The manifest overlay rows and merge keys are taken under: the lines'
+    /// shared manifest, or when they differ that of the first line in the
+    /// newest value encoding among them.
+    merged: Manifest,
     /// How the merge keys rows: off stored bytes when every line shares
-    /// `manifest`, from fields when they do not.
+    /// one manifest, from fields when they do not.
     keys: MergeKeys,
     /// Per line, in line order: its manifest and the tombstone sets its
     /// streams are filtered with.
     lines: Vec<LineFormat>,
     /// Per memory layer, in the order [`QueryEnv::memories`] gives them:
     /// every fact the per-query changes retract, and the staged layers
-    /// bound for that memory layer, keyed under `manifest`. What the
+    /// bound for that memory layer, keyed under `merged`. What the
     /// layer's stream is filtered with. Empty when nothing is hidden in
     /// any memory layer, so a read that hides nothing there allocates
     /// nothing for it.
     memories: Vec<Hidden>,
+}
+
+impl Format {
+    /// `rows`, read from `line` or its overlay in `order`, as the merge
+    /// takes them: as they are where the line's tree orders values as the
+    /// merge does, and otherwise with each run put in its order
+    /// ([`runs_in_order`]).
+    ///
+    /// A descending read takes them as they are in any case. It is a read
+    /// of a collection's greatest keys, which looks at no value and at no
+    /// version, and its lines are read a leaf at a time: to hold a long
+    /// cell there would wait once for each of its leaves.
+    fn aligned<'a>(&self, rows: FactStream<'a>, line: &LineFormat, order: Order) -> FactStream<'a> {
+        if order == Order::Descending || order_alike(&line.manifest, &self.merged) {
+            return rows;
+        }
+        runs_in_order(rows, &line.manifest, self.merged.clone())
+    }
 }
 
 /// One line's manifest and the tombstone sets its streams are filtered
@@ -1283,11 +1338,13 @@ impl<'a> QueryEnv<'a> {
             reporting,
             shared,
             fixpoint: None,
+            only: None,
             ahead: Arc::default(),
             memo: Memo::default(),
             own,
             plans: None,
             verdict: None,
+            judged: None,
             env,
         }
     }
@@ -1359,13 +1416,18 @@ impl<'a> QueryEnv<'a> {
     }
 
     /// Whether any line can fetch what it lacks.
-    fn fetches(&self) -> bool {
+    pub(crate) fn fetches(&self) -> bool {
         *self.ahead.fetches.get_or_init(|| {
-            let routes = crate::Routes::of(self.env);
+            let routes = self.routes();
             self.sources
                 .iter()
                 .any(|source| routes.fetches(source.as_view().subject().did()))
         })
+    }
+
+    /// The routes the lines fetch what they lack from.
+    pub(crate) fn routes(&self) -> crate::Routes {
+        crate::Routes::of(self.env)
     }
 
     /// Every row of `rows`, an evaluation over this environment, driving
@@ -1529,7 +1591,35 @@ impl<'a> QueryEnv<'a> {
     /// so reading them costs a range read however many there are.
     pub(crate) fn with_layers(mut self, layers: Vec<Staged>) -> Self {
         self.layers = layers;
+        self.judged = None;
         self
+    }
+
+    /// This environment keeping which rules a recursion does not end with,
+    /// once it found them, for every read of it. The branch keeps that for a
+    /// read of what it stores, and nothing does beside staged writes: a commit
+    /// that settles many cells would find it for each, a second or more every
+    /// time.
+    ///
+    /// For an environment of one step of a commit: what is found stands for all
+    /// that step reads.
+    pub(crate) fn keeping_judged(mut self) -> Self {
+        self.judged = Some(Judgements::default());
+        self
+    }
+
+    /// This environment reading `rules` as the only rules filed under the
+    /// `derives` key `on`. Every other key reads all of its own.
+    pub(crate) fn only(&self, on: &Entity, rules: &[Entity]) -> Self {
+        let mut rules = rules.to_vec();
+        rules.sort();
+        let mut only = self.clone();
+        only.only = Some(Arc::new((on.clone(), rules)));
+        // What this read leaves out is no report of the one beside it.
+        only.reporting = false;
+        only.shared = Report::default();
+        only.judged = None;
+        only
     }
 
     /// This environment as a verdict on the rules `written`, a commit's
@@ -1603,11 +1693,13 @@ impl<'a> QueryEnv<'a> {
             reporting: false,
             shared: Report::default(),
             fixpoint: None,
+            only: None,
             ahead: self.ahead.clone(),
             memo: Memo::default(),
             own: self.sources.is_empty().then(Arc::default),
             plans: None,
             verdict: None,
+            judged: None,
             env: self.env,
         }
     }
@@ -1716,7 +1808,7 @@ impl<'a> QueryEnv<'a> {
                 unshared: Vec::new(),
                 earlier: self.earlier(),
             };
-            Box::pin(settlement.advance(&composite, &self.overlay, layer, self.env))
+            Box::pin(settlement.advance(&composite, &self.overlay, layer, None, self.env))
                 .await
                 .map_err(failed)?;
             let settlements: Vec<CellSettlement> = cells
@@ -1954,6 +2046,7 @@ impl QueryEnv<'_> {
                 // With no line there is no tree, and the overlay is read
                 // as a new tree would order it.
                 let manifest = lines.first().cloned().unwrap_or_default();
+                let merged = newest_format(&lines).cloned().unwrap_or_default();
                 let keys = if lines.iter().all(|line| *line == manifest) {
                     MergeKeys::Stored
                 } else {
@@ -1993,12 +2086,12 @@ impl QueryEnv<'_> {
                 // any keeps none.
                 let mut memories: Vec<Hidden> = Vec::new();
                 if !self.memories().is_empty() {
-                    let changes = self.overlay.tombstones(&manifest);
+                    let changes = self.overlay.tombstones(&merged);
                     for (index, (name, _)) in self.memories().iter().enumerate() {
                         let mut hidden = Hidden::default().facts(changes.clone());
                         for layer in layers {
                             if layer.layer() == Some(name) {
-                                hidden = hidden.facts(layer.tombstones(&manifest));
+                                hidden = hidden.facts(layer.tombstones(&merged));
                             }
                         }
                         if hidden.is_empty() {
@@ -2012,6 +2105,7 @@ impl QueryEnv<'_> {
                 }
                 Ok(Format {
                     manifest,
+                    merged,
                     keys,
                     lines,
                     memories,
@@ -2103,8 +2197,10 @@ impl Clone for QueryEnv<'_> {
             reporting: self.reporting,
             shared: self.shared.clone(),
             fixpoint: self.fixpoint.clone(),
+            only: self.only.clone(),
             ahead: self.ahead.clone(),
             memo: Memo::default(),
+            judged: self.judged.clone(),
             own: self.own.clone(),
             plans: self.plans.clone(),
             env: self.env,
@@ -2416,6 +2512,10 @@ impl<'a> QueryEnv<'a> {
     /// `Env` is the environment of the read that asks for it, and takes no
     /// other part: being generic over it, the reverse read compiles where
     /// that read is made (see [`select_ordered`](Self::select_ordered)).
+    ///
+    /// Over lines of different formats, the values of one cell come in no
+    /// order, and a claim two lines hold may come with its older version:
+    /// it is for a read of the cells and not of what stands in them.
     pub(crate) fn select_reverse<Env: ?Sized + 'static>(
         &self,
         selector: Selector<Constrained>,
@@ -2472,8 +2572,8 @@ impl<'a> QueryEnv<'a> {
                 return Ok(A::rows(in_order(rows, order).await?));
             }
             let format = self.format().await?;
-            let manifest = format.manifest.clone();
-            self.record_demand(&input, &manifest);
+            self.record_demand(&input, &format.manifest);
+            let manifest = format.merged.clone();
             let wanted = input.layer().cloned();
             let named = A::NAMED || wanted.is_some();
             let mut sessions: Vec<FactStream<'a>> = Vec::new();
@@ -2547,13 +2647,14 @@ impl<'a> QueryEnv<'a> {
                 if let Some(unread) = source.unread() {
                     return Err(unread);
                 }
-                self.record_line(index, &manifest);
+                self.record_line(index, &format.manifest);
                 let raw = W::line(source, self.env, input.clone()).await?;
                 let mut hidden = line.tombstones.within(&input);
                 if succeeds {
                     hidden = hidden.facts(hidden_in(index, &line.manifest));
                 }
                 let rows = filter_hidden(raw, hidden, line.manifest.clone());
+                let rows = format.aligned(rows, line, order);
                 // A read naming no layer reads every line as one stream,
                 // and a row of a durable layer says which it came from,
                 // so what is deduced from it lies there too. The primary's
@@ -2608,11 +2709,8 @@ impl<'a> QueryEnv<'a> {
                         .into_iter()
                         .map(move |row| Ok(session_row(row, stamp.as_ref()))),
                 ));
-                sessions.push(filter_hidden(
-                    rows,
-                    line.staged.clone(),
-                    line.manifest.clone(),
-                ));
+                let rows = filter_hidden(rows, line.staged.clone(), line.manifest.clone());
+                sessions.push(format.aligned(rows, line, order));
                 layers.extend(layer.map(|layer| (Group::Sessions, layer)));
             }
 
@@ -2677,13 +2775,27 @@ impl<'a> QueryEnv<'a> {
                 else {
                     continue;
                 };
-                let rows = store.select_within(&window, &manifest);
+                let mut rows = store.select_within(&window, &manifest);
+                let settled = settled.iter().filter(|(at, _)| *at == index);
+                let renewed = settled.clone().flat_map(|(_, cells)| cells);
+                let renewed = renewed.flat_map(|cell| cell.renewed.iter().cloned());
+                let mut again = Changes::new();
+                for Fact { the, of, is } in renewed {
+                    dialog_corpus::Update::associate(
+                        &mut again,
+                        the,
+                        of,
+                        is,
+                        dialog_corpus::Cardinality::Many,
+                    );
+                }
+                if !again.is_empty() {
+                    rows.extend(Staged::from(again).select_within(&window, &manifest));
+                }
                 if rows.is_empty() {
                     continue;
                 }
                 let held: HashSet<SortKey> = settled
-                    .iter()
-                    .filter(|(settled_index, _)| *settled_index == index)
                     .flat_map(|(_, cells)| cells.iter())
                     .flat_map(|cell| cell.held.iter().chain(cell.succeeded.iter()))
                     .map(|fact| sort_key(fact, &manifest))
@@ -2868,6 +2980,26 @@ impl Provider<Estimate> for QueryEnv<'_> {
 }
 
 #[dialog_capability::provider]
+impl Provider<Narrowest> for QueryEnv<'_> {
+    async fn execute(
+        &self,
+        input: Vec<Selector<Constrained>>,
+    ) -> Result<Option<usize>, DialogCorpusError> {
+        let env: &dyn TreeEnv = self.env;
+        let reads = input.iter().map(|selector| async move {
+            let extents = of_each(&self.sources, |_, source| {
+                crate::Select::from_view(source.as_view(), selector.clone()).extent(env)
+            });
+            // A line with no tree has none for any of the reads.
+            let extents = extents.await.into_iter().filter_map(Result::transpose);
+            extents.collect::<Result<Vec<_>, _>>()
+        });
+        let extents = Extents::new(try_join_all(reads).await?);
+        Ok(extents.narrowest(Narrowest::TOGETHER, &env).await?)
+    }
+}
+
+#[dialog_capability::provider]
 impl Provider<AtHand> for QueryEnv<'_> {
     async fn execute(&self, input: Selector<Constrained>) -> bool {
         // Where nothing can be fetched, there is nothing to spare.
@@ -2943,11 +3075,18 @@ impl Provider<Preload> for QueryEnv<'_> {
 impl Provider<Lookahead> for QueryEnv<'_> {
     async fn execute(&self, holding: Holding) -> Outlook {
         let ahead = &self.ahead;
-        let held = &ahead.held;
-        held.fetch_add(holding.now, AtomicOrdering::Relaxed);
-        let before = held.fetch_sub(holding.before, AtomicOrdering::Relaxed);
+        let place =
+            (holding.place).unwrap_or_else(|| ahead.places.fetch_add(1, AtomicOrdering::Relaxed));
+        let mut held = ahead.held.lock();
+        match holding.now {
+            0 => held.remove(&place),
+            rows => held.insert(place, rows),
+        };
+        let after = held.range(place + 1..).map(|(_, rows)| rows).sum();
+        drop(held);
         let mut outlook = Outlook {
-            held: before - holding.before,
+            place,
+            held: after,
             ..Outlook::default()
         };
         let Some(ambient) = ahead.ambient.get() else {
@@ -3439,8 +3578,8 @@ impl<'a> QueryEnv<'a> {
 
     /// The committed rule entities under `index` at `key` on `source`,
     /// each with the standing of the commit it is indexed since: discovery
-    /// alone, no body read. Cached per (key, head); a head move
-    /// (commit/pull) re-scans.
+    /// alone, no body read. Cached per key and rules root; a commit of rule
+    /// facts, a pull or a merge re-scans.
     async fn durable_rule_entities(
         &self,
         source: &Source,
@@ -3448,12 +3587,12 @@ impl<'a> QueryEnv<'a> {
         key: &Entity,
     ) -> Result<Vec<(Entity, Installed)>, EvaluationError> {
         let cache = source.as_view().rule_cache();
-        let head = source.revision();
-        let discovered = head.and_then(|h| match index {
-            Index::Deriving => cache.derived(key, h),
-        });
+        let rules = cache.rules_root(source.as_view().root());
+        let discovered = match index {
+            Index::Deriving => cache.derived(key, rules),
+        };
         if let Some(entities) = discovered {
-            // Served from the head's discovery, the read is still one the
+            // Served from an earlier discovery, the read is still one the
             // rule set assembled from it depends on.
             self.read_rules(&index.selector(key), &self.format().await?.manifest);
             return Ok(entities);
@@ -3496,12 +3635,8 @@ impl<'a> QueryEnv<'a> {
             .into_iter()
             .map(|(claim, standing)| (claim.of, Installed::Committed(standing)))
             .collect();
-        if let Some(head) = head {
-            match index {
-                Index::Deriving => {
-                    cache.record_derived(key.clone(), head.clone(), entities.clone())
-                }
-            }
+        match index {
+            Index::Deriving => cache.record_derived(key.clone(), rules, entities.clone()),
         }
         Ok(entities)
     }
@@ -3849,7 +3984,11 @@ impl Provider<Settled> for QueryEnv<'_> {
             });
         }
         let (Some(facts), Some(source)) = (self.facts_key(), self.sources.first()) else {
-            return Ok(dialog_query::source::Verdict::default());
+            let kept = self.judged.as_ref();
+            return Ok(dialog_query::source::Verdict {
+                over: None,
+                rules: kept.and_then(|kept| kept.lock().get(&input.component).cloned()),
+            });
         };
         let cache = source.as_view().rule_cache();
         let SettledHere {
@@ -3898,6 +4037,13 @@ impl Provider<Unsettled> for QueryEnv<'_> {
             over,
             reads,
         } = input;
+        if let (None, Some(kept)) = (over, &self.judged) {
+            let _known = kept.lock().insert(component.clone(), rules.clone());
+            #[cfg(test)]
+            if let (None, Some(source)) = (_known, self.sources.first()) {
+                source.as_view().rule_cache().note_judged();
+            }
+        }
         if let (Some(over), Some(facts)) = (over, self.facts_key())
             && let Some(source) = self.sources.first()
         {
@@ -4289,6 +4435,45 @@ impl QueryEnv<'_> {
             .read_shared_route(cover, reads)
             .await
             .map_err(|error| EvaluationError::Store(format!("derives index lookup: {error:?}")))
+    }
+
+    /// Read what minting a revision under `origin` takes of the one the first
+    /// line is at: its record, and what its context says of `origin`. A commit
+    /// that writes anything reads them once it knows that it does; what fails
+    /// here fails there.
+    pub(crate) fn read_parent(&self, origin: Origin) -> Resume<'_, ()> {
+        Resume::later(async move {
+            let Some(source) = self.sources.first() else {
+                return;
+            };
+            let source = source.as_view();
+            let Some(parent) = source.revision() else {
+                return;
+            };
+            let history = source.history(self.env);
+            let version = parent.version();
+            // A head minted before the region existed has its whole context
+            // read: not for a commit that may write nothing.
+            let context = async {
+                if parent.region {
+                    let version = Version::new(origin, parent.edition.successor());
+                    let (contexts, subject) = (source.contexts(), source.subject());
+                    let store = self.env;
+                    let history = || source.history(store);
+                    let _ = successor(
+                        Some(parent),
+                        version,
+                        source.dropped(),
+                        &contexts,
+                        &subject,
+                        &store,
+                        history,
+                    )
+                    .await;
+                }
+            };
+            let _ = join(history.revision_record(&version), context).await;
+        })
     }
 
     /// The names of the `derives` keys rules are filed under, where the
@@ -4834,6 +5019,7 @@ impl QueryEnv<'_> {
             overlay,
             layers,
             format,
+            only,
             verdict,
             own,
             plans,
@@ -4849,11 +5035,13 @@ impl QueryEnv<'_> {
             reporting: false,
             shared: Report::default(),
             fixpoint: None,
+            only,
             ahead: Arc::default(),
             memo: Memo::default(),
             own,
             plans,
             verdict,
+            judged: None,
             env: near,
         }
     }
@@ -5067,6 +5255,9 @@ static ERROR: LazyLock<CorpusRelation> = LazyLock::new(error_attr);
 /// The `dialog.source/invalid` attribute, compared on every select.
 static SOURCE_INVALID: LazyLock<CorpusRelation> = LazyLock::new(source_invalid_attr);
 
+/// The `dialog.fact/held-nowhere` attribute, compared on every select.
+static HELD_NOWHERE: LazyLock<CorpusRelation> = LazyLock::new(held_nowhere_attr);
+
 /// The `dialog.rule/dormant` attribute, compared on every select.
 static DORMANT: LazyLock<CorpusRelation> = LazyLock::new(dormant_attr);
 
@@ -5097,6 +5288,7 @@ fn is_report(the: &CorpusRelation) -> bool {
         &INVALID,
         &ERROR,
         &SOURCE_INVALID,
+        &HELD_NOWHERE,
         &WARNING,
         &DORMANT,
     ]
@@ -5129,6 +5321,7 @@ impl<'a> QueryEnv<'a> {
                 .enumerate()
                 .filter_map(held)
                 .collect(),
+            only: self.only.clone(),
             earlier: self.earlier(),
         }
     }
@@ -5150,6 +5343,7 @@ impl<'a> QueryEnv<'a> {
             Some(the) if *the == *INVALID => self.select_invalid(input).await,
             Some(the) if *the == *ERROR => self.select_error(input).await,
             Some(the) if *the == *SOURCE_INVALID => self.select_source_invalid(input).await,
+            Some(the) if *the == *HELD_NOWHERE => self.select_held_nowhere(input).await,
             Some(the) if *the == *WARNING => self.select_warning(input).await,
             _ => self.select_dormant(input).await,
         }
@@ -6254,6 +6448,41 @@ impl<'a> QueryEnv<'a> {
         Ok(errors)
     }
 
+    /// `dialog.fact/held-nowhere` rows: one per value or blob that the head
+    /// of the branch read names and no remote of it holds, of the entity
+    /// of the fact that names it (of the blob where none does) and valued
+    /// with what is missing, narrowed by the selector's entity and value.
+    async fn select_held_nowhere(
+        &self,
+        input: Selector<Constrained>,
+    ) -> Result<FactStream<'a>, DialogCorpusError> {
+        let mut rows: Vec<Fact> = Vec::new();
+        for source in &self.sources {
+            let view = source.as_view();
+            let Some(branch) = view.named() else {
+                continue;
+            };
+            let listed = listed(branch, view.revision(), self.env)
+                .await
+                .map_err(|error| DialogCorpusError::Storage(format!("held nowhere: {error}")))?;
+            for entry in listed {
+                rows.push(Fact {
+                    the: HELD_NOWHERE.clone(),
+                    of: entry.of()?,
+                    is: Value::String(entry.to_string()),
+                });
+            }
+        }
+        rows.retain(|row| {
+            input.entity().is_none_or(|of| *of == row.of)
+                && input.value().is_none_or(|is| *is == row.is)
+        });
+        rows.dedup();
+        Ok(Box::pin(stream::iter(
+            rows.into_iter().map(|row| Ok(row.into())),
+        )))
+    }
+
     /// `dialog.source/invalid` rows: one per source map the layers hold
     /// and this release does not read ([`source_errors`](Self::source_errors)),
     /// of the entity holding the map and valued with why, narrowed by the
@@ -6532,9 +6761,14 @@ impl<'a> QueryEnv<'a> {
             staged.retain(|rule| self.admits(rule));
             rules.extend(staged);
         }
+        let only = match (index, self.only.as_deref()) {
+            (Index::Deriving, Some((on, rules))) if on == key => Some(rules),
+            _ => None,
+        };
         let mut resolved = Vec::with_capacity(rules.len());
         for rule in rules {
             match rule {
+                Ok((rule, _)) if only.is_some_and(|only| !only.contains(&rule.this())) => {}
                 Ok(rule) => resolved.push(rule),
                 Err((rule, reason)) => skipped.push(Entry::RuleSkipped {
                     rule,
@@ -6593,6 +6827,17 @@ impl<'a> QueryEnv<'a> {
             cache.record_head(identity, on.clone(), heads.clone());
         }
         Some(heads)
+    }
+
+    /// The rules filed under the `derives` key `on`, by the entities they
+    /// are stored under. The rules a bundle holds do not say: one that reads
+    /// a keyed collection is held as it is evaluated, which is another rule
+    /// than the one stored.
+    pub(crate) async fn rules_deriving(&self, on: &Entity) -> Result<Vec<Entity>, EvaluationError> {
+        let rules = self
+            .resolve_rules(Index::Deriving, on, &mut Vec::new())
+            .await?;
+        Ok(rules.into_iter().map(|(rule, _)| rule.this()).collect())
     }
 
     /// The rule bundle for `descriptor`, resolved from every layer.
@@ -7715,17 +7960,38 @@ impl<'a> QueryEnv<'a> {
                 }
                 return Ok(());
             }
-            let read = env
+            let (read, underived) = env
                 .asking_derives(|derives| {
+                    let underived = RefCell::new(BTreeSet::new());
+                    let derives = |name: &str| {
+                        let derived = derives(name);
+                        if !derived {
+                            underived.borrow_mut().insert(name.to_string());
+                        }
+                        derived
+                    };
                     let derived = |the: &The| derives_name(the).is_some_and(|name| derives(&name));
-                    bundle
+                    let read = bundle
                         .installed()
                         .iter()
-                        .flat_map(|rule| ProgramAnalysis::reads(rule, derives, &derived, &known))
-                        .collect::<Vec<_>>()
+                        .flat_map(|rule| ProgramAnalysis::reads(rule, &derives, &derived, &known))
+                        .collect::<Vec<_>>();
+                    (read, underived.into_inner())
                 })
                 .await?;
             queue.extend(read);
+            // The first rule that derives one of these may close a cycle, and
+            // be left out for it. So its key is rule demand, though the body
+            // may stop before it reads the relation. A commit's verdict keeps
+            // no rule set and is no live query.
+            if env.verdict_on().is_none() && !underived.is_empty() {
+                let manifest = &env.format().await?.manifest;
+                for name in &underived {
+                    if let Ok(on) = format!("on:{name}").parse() {
+                        env.read_rules(&Index::Deriving.selector(&on), manifest);
+                    }
+                }
+            }
             Ok(())
         }
 
@@ -7979,7 +8245,7 @@ impl Program {
         let twice: HashSet<&Entity> = typed
             .iter()
             .filter(|cycle| cycle.is_typed_twice())
-            .map(TypedCycle::relation)
+            .map(TypedCycle::concept)
             .collect();
         self.entries
             .iter()

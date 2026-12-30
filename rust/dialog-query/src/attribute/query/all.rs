@@ -2,6 +2,7 @@ use crate::Cardinality;
 use crate::Claim;
 use crate::attribute::Relation;
 use crate::attribute::query::Pipelined;
+use crate::attribute::query::ends::{Ends, ends};
 use crate::corpus::{Constrained, CorpusRelation, Selector};
 use crate::environment::Environment;
 use crate::formula::number::Numeric;
@@ -413,6 +414,21 @@ impl AttributeQueryAll {
     /// is marked [`ranged`](Self::ranged) for.
     pub(crate) fn is_ranged(&self) -> bool {
         self.ranged
+    }
+
+    /// Whether this reads every entity, and the attribute is a variable whose
+    /// range holds one attribute, as a read gives it that writes out the key
+    /// of a collection's entry: the scan [`Selector::spans_one_attribute`] is
+    /// asked of.
+    pub(crate) fn reads_one_attribute(&self) -> bool {
+        if self.the.is_constant() || self.of.is_constant() {
+            return false;
+        }
+        let kind = self.the.kind();
+        kind.as_ref()
+            .and_then(Kind::refinement)
+            .and_then(|refinement| refinement.interval.as_ref())
+            .is_some_and(|within| within.lower.is_some() && within.lower == within.upper)
     }
 
     /// Return a copy with the `the`/`of` variable terms carrying
@@ -973,6 +989,21 @@ impl AttributeQueryAll {
     where
         Env: crate::Scope<'a>,
     {
+        self.evaluate_as(env, selection, false)
+    }
+
+    /// [`evaluate`](Self::evaluate), of rows that may be left before the last
+    /// where they are `partial`
+    /// ([`Descent::in_part`](crate::concept::query::nesting::Descent::in_part)).
+    pub(crate) fn evaluate_as<'a, Env, M: Selection + 'a>(
+        self,
+        env: &'a Env,
+        selection: M,
+        partial: bool,
+    ) -> Pin<Box<dyn Selection + 'a>>
+    where
+        Env: crate::Scope<'a>,
+    {
         let selector = self;
         // Pipeline the probes: while this loop awaits one row's scan, the
         // scans the next rows will issue are offered as preload hints, so
@@ -1008,6 +1039,12 @@ impl AttributeQueryAll {
                 if resolved.matches_none() {
                     continue;
                 }
+                // Asked for with a selector of its own: one held over this
+                // wait would be room in every scan that asks for nothing.
+                let mut asked = Ends::default();
+                if resolved.reads_one_attribute() {
+                    asked = ends(env, selector.selecting(&resolved, &base)?, partial).await;
+                }
                 let input = selector.selecting(&resolved, &base)?;
                 let reading = selector.reading(&resolved, &base);
 
@@ -1020,14 +1057,14 @@ impl AttributeQueryAll {
                 // its.
                 if resolved.binds_layer() {
                     let mut layered = Box::pin(reading.extend_layered(env, &base, input));
-                    while let Some(extension) = selection.during(layered.next()).await {
+                    while let Some(extension) = selection.during(asked.beside(layered.next())).await {
                         yield extension?;
                     }
                 } else {
                     let pinned = resolved.pinned_layer();
                     let opening = Provider::<Select<'_>>::execute(env, input);
-                    let mut stream = selection.during(opening).await?;
-                    while let Some(fact) = selection.during(stream.next()).await {
+                    let mut stream = selection.during(asked.beside(opening)).await?;
+                    while let Some(fact) = selection.during(asked.beside(stream.next())).await {
                         if let Some(extension) = reading.extend(&mut placement, &base, fact?, pinned)? {
                             yield extension;
                         }
@@ -1389,7 +1426,7 @@ impl AttributeQueryAll {
                                     Some(push_bound(selector.take(), number, inclusive, lower));
                             }
                         }
-                        selector = selector.map(Selector::across_numbers);
+                        selector = selector.map(|it| it.across_numbers().read_whole());
                     }
                     Reach::Point if by_places(value) => {
                         selector = Some(match selector {

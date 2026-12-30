@@ -339,7 +339,7 @@ async fn it_refuses_a_write_whose_value_cannot_be_its_fields_type() -> Result<()
     assert!(rows.is_empty(), "no rule installed: {rows:?}");
     notebook
         .submit(
-            "(induce {:when   #{(?m :message/n ?n)}
+            "(induce {:when   #{(?m :message/n ?n) (unless (?m :message/any ?n))}
                           :assert #{(?m :message/any ?n)}})",
         )
         .await?;

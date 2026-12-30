@@ -1,7 +1,7 @@
 //! Tests reproducing the scenarios illustrated in `notes/version-control.md`
 
 use dialog_effects::archive::prelude::ArchiveScope;
-use dialog_search_tree::helpers::test_subject;
+use dialog_search_tree::helpers::{canonical, test_subject};
 use std::str::FromStr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -1716,9 +1716,9 @@ async fn it_unions_contended_claim_versions_in_either_direction() -> Result<()> 
     delta.flush_into(&store);
 
     assert_eq!(
-        a.root(),
-        b.root(),
-        "opposite integration directions must land on byte-identical roots"
+        canonical(&a, &storage).await?,
+        canonical(&b, &storage).await?,
+        "opposite integration directions must land on byte-identical canonical roots"
     );
 
     let data = a.select_data(store.clone(), &entity, &the).await?;
@@ -2705,9 +2705,8 @@ async fn it_mirrors_covering_records_into_the_coverage_region() -> Result<()> {
         // Coverage stays value-free: the key carries the 32-byte whole-value
         // hash (coverage matches claims by version, never by content), and the
         // payload carries only the lineage. Under the in-band spill encoding
-        // that is a spilled payload whose in-key prefix is EMPTY: the value
-        // slot holds the encoding of zero raw bytes, so the key still parses,
-        // and no value bytes ride along.
+        // that is a spilled payload whose in-key prefix is EMPTY, and no value
+        // bytes ride along. The hash is marked with the type of the value.
         let parts = parse_key(entry.key.as_ref()).expect("coverage key parses");
         let ValuePayload::Spilled { prefix, hash } = &parts.value else {
             panic!("coverage carries the whole-value hash, never value bytes");

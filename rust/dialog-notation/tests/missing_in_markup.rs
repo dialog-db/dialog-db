@@ -155,6 +155,7 @@ impl Page {
                 WireOp::Create {
                     id,
                     node: HtmlNode::Element { tag, events, .. },
+                    ..
                 } => {
                     if tag == "li" {
                         self.rows.insert(id);
@@ -189,7 +190,11 @@ impl Page {
     fn fired(&self, binding: u32) -> Result<String, Refused> {
         let wire = self.wire.as_ref().expect("a page that is drawn");
         let data = Vec::new();
-        let command = wire.fired(&Fired { binding, data })?;
+        let command = wire.fired(&Fired {
+            binding,
+            data,
+            command: None,
+        })?;
         Ok(command.text().expect("a command that can be written"))
     }
 

@@ -2070,10 +2070,10 @@ piece:
   to `{... {?k ?v}}`: the inversion writes it, the engine alone and a rule
   over data refuse it as not supported yet.
 - **A set of many alike variables linked in a chain or a ring**,
-  `#{[?1 ?2] [?2 ?3] …}` with every one read by one relation: past eight
-  or nine links the rule is refused where it is written, "too symmetric to
-  name canonically" (`TypeError::Unlabellable`), under every naming. It is
-  the limit premises of that shape already have.
+  `#{[?1 ?2] [?2 ?3] …}` with every one read by one relation, was refused past
+  eight or nine links as too symmetric to name. It is taken since #2249, which
+  numbers alike variables part by part; `one_identity.rs` has rings and a chain
+  of twelve.
 - **One variable for a set's rest and for another thing**, `?r #{... ?r}`:
   refused under both, though a form could fit it.
 - **`...` inside a pattern written after `...`**, `#{... [?a ... ?r]}`: the

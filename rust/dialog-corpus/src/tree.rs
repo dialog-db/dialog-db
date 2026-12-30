@@ -38,12 +38,13 @@ use dialog_common::{Blake3Hash as NodeHash, ConditionalSend, ConditionalSync};
 use dialog_effects::archive::prelude::ArchiveScope;
 use dialog_search_tree::{
     Buffer, DialogSearchTreeError, Entry, Manifest, NodeCache, PersistentNode, PersistentTree,
-    Value as TreeValue,
+    RangeExtent, Value as TreeValue,
 };
 use futures_util::stream::Fuse;
 use futures_util::{Stream, StreamExt, poll};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::iter::repeat_n;
+use std::mem::take;
 use std::ops::RangeInclusive;
 use std::pin::{Pin, pin};
 use std::sync::{Arc, Mutex};
@@ -602,8 +603,8 @@ fn apply_prefix_bounds<K: KeyViewMut + AsRef<[u8]>>(
     // encodes order-preservingly, so its bytes are a key range edge; the open
     // side is the band edge of the bound's type (its lowest/highest inline
     // value). Exclusive bounds (`>`/`<`) still set the key edge at the bound
-    // value — the range stays a superset and the per-entry re-check drops the
-    // boundary value. An exact value takes precedence and skips this.
+    // value, so the range stays a superset and the per-entry re-check drops
+    // the boundary value. An exact value takes precedence and skips this.
     if selector.value().is_none() && has_value_bounds {
         // Both edges must sit in the same type band, so derive the band type
         // from whichever bound is present (they share a type when both are).
@@ -628,6 +629,16 @@ fn apply_prefix_bounds<K: KeyViewMut + AsRef<[u8]>>(
         };
         start = start.set_value(band, ValuePayload::Inline(lo));
         end = end.set_value(band, ValuePayload::Inline(hi));
+        // Below a number, the range ends where that number's facts begin: a
+        // number that many things have fills leaves that hold none of it.
+        if band == ValueDataType::Number
+            && selector.value_upper().is_some_and(|bound| !bound.inclusive)
+            && end.as_ref().first() == Some(&VALUE_KEY_TAG)
+        {
+            end = end
+                .set_attribute(AttributeKeyPart(&[]))
+                .set_entity(EntityKeyPart(&[]));
+        }
     }
     (start, end)
 }
@@ -919,6 +930,21 @@ pub trait CorpusExt {
             + ConditionalSync
             + Clone;
 
+    /// The key range of `selector` as [`Extents`](dialog_search_tree::Extents)
+    /// compares it with others. Reads the root, for the format of its keys.
+    async fn extent<S>(
+        self,
+        store: S,
+        selector: Selector<Constrained>,
+    ) -> Result<RangeExtent, DialogCorpusError>
+    where
+        Self: Sized,
+        S: Provider<nodes::Read<CorpusNode>>
+            + Provider<nodes::Preload<CorpusNode>>
+            + ConditionalSend
+            + ConditionalSync
+            + Clone;
+
     /// Read the nodes that a scan of `one` and a scan of `other` both begin
     /// with, so that the two can then run at once and find them in the node
     /// cache (see `PersistentTree::read_shared_route`).
@@ -1131,11 +1157,11 @@ impl CorpusExt for Corpus {
             // `apply_versioned` does), not the default: an edit through the
             // default restamps the touched path with the default format,
             // silently rewriting a tree built under other constants.
-            let mut transient = self.edit();
-            for (key, entry) in entries {
-                transient = transient.insert(key, entry, &storage).await?;
-            }
-            transient
+            //
+            // They are buffered, as a commit's own records are, so a record
+            // reads nothing beside the root while its buffer has room.
+            let entries = entries.into_iter().map(|(key, entry)| (key, Some(entry)));
+            self.edit().buffer(entries, &storage).await?
         };
         *self = transient.persist(delta.nodes())?;
         Ok(())
@@ -1170,6 +1196,28 @@ impl CorpusExt for Corpus {
         Ok(tree.range_estimate(lower, &upper, &storage).await?)
     }
 
+    async fn extent<S>(
+        self,
+        store: S,
+        selector: Selector<Constrained>,
+    ) -> Result<RangeExtent, DialogCorpusError>
+    where
+        S: Provider<nodes::Read<CorpusNode>>
+            + Provider<nodes::Preload<CorpusNode>>
+            + ConditionalSend
+            + ConditionalSync
+            + Clone,
+    {
+        let manifest = self.manifest(&store).await?;
+        let selector = selector.for_manifest(&manifest);
+        let range = selector_range(&selector, &manifest);
+        // Half-open, as in [`estimate`](Self::estimate).
+        let lower = range.start().as_ref().to_vec();
+        let mut upper = range.end().as_ref().to_vec();
+        upper.push(0);
+        Ok(self.range_extent(lower, upper))
+    }
+
     async fn read_shared_route<S>(
         self,
         store: S,
@@ -1189,7 +1237,8 @@ impl CorpusExt for Corpus {
         let one = selector_range(&one.for_manifest(&manifest), &manifest);
         let other = selector_range(&other.for_manifest(&manifest), &manifest);
         let (one, other) = (one.start().as_ref(), other.start().as_ref());
-        Ok(PersistentTree::read_shared_route(&self, one, other, &store).await?)
+        PersistentTree::read_shared_route(&self, one, other, &store).await?;
+        Ok(())
     }
 
     fn scan<'s, S>(
@@ -1271,7 +1320,15 @@ impl CorpusExt for Corpus {
                 let selector = &selector;
                 async move {
                     let SpilledRow { raw, layout, verdict, hash } = row;
-                    let spilled = fetch_spilled_reference(raw_store, archive, cache, &hash).await?;
+                    let spilled = match fetch_spilled_reference(raw_store, archive, cache, &hash).await {
+                        Ok(spilled) => spilled,
+                        // Set aside: held nowhere this replica can ask.
+                        Err(DialogCorpusError::CorruptEntry(reason)) => {
+                            crate::pass_over(Some(raw.key.as_ref()), reason);
+                            return Ok(None);
+                        }
+                        Err(error) => return Err(error),
+                    };
                     // The block is in hand now (it was fetched for the
                     // view anyway), so the value predicates can be
                     // answered past the in-key prefix.
@@ -1404,7 +1461,15 @@ impl CorpusExt for Corpus {
                 let selector = &selector;
                 async move {
                     let SpilledRow { raw, layout, verdict, hash } = row;
-                    let spilled = fetch_spilled_reference(raw_store, archive, cache, &hash).await?;
+                    let spilled = match fetch_spilled_reference(raw_store, archive, cache, &hash).await {
+                        Ok(spilled) => spilled,
+                        // Set aside: held nowhere this replica can ask.
+                        Err(DialogCorpusError::CorruptEntry(reason)) => {
+                            crate::pass_over(Some(raw.key.as_ref()), reason);
+                            return Ok(None);
+                        }
+                        Err(error) => return Err(error),
+                    };
                     let parts = layout.view(raw.key.as_ref());
                     let State::Added(datum) = &raw.value else {
                         unreachable!("Added state checked above")
@@ -1503,7 +1568,15 @@ where
             verdict,
             hash,
         } = row;
-        let spilled = fetch_spilled_reference(storage, archive, cache, &hash).await?;
+        let spilled = match fetch_spilled_reference(storage, archive, cache, &hash).await {
+            Ok(spilled) => spilled,
+            // Set aside: held nowhere this replica can ask.
+            Err(DialogCorpusError::CorruptEntry(reason)) => {
+                crate::pass_over(Some(raw.key.as_ref()), reason);
+                return Ok(None);
+            }
+            Err(error) => return Err(error),
+        };
         // The block is in hand now (it was fetched for the view anyway),
         // so the value predicates can be answered past the in-key
         // prefix.
@@ -2041,10 +2114,37 @@ where
         manifest,
         instructions,
         scope,
-        None,
+        Told::default(),
         &mut Replaced::default(),
     )
     .await
+}
+
+/// Where a batch puts what it finds of the facts it writes. It reads each to
+/// write it, so nothing is read for this.
+#[derive(Debug, Default)]
+pub struct Told<'a> {
+    /// Each fact the batch retracts, in order, with whether it was there.
+    pub retracted: Option<&'a mut Vec<(Fact, bool)>>,
+    /// Each fact asserted under cardinality one that the tree reads as
+    /// already, from a commit before this one: the batch wrote nothing for
+    /// it.
+    pub unchanged: Option<&'a mut Vec<Fact>>,
+    /// What the batch recorded of the cells of `unchanged`. A later pass of
+    /// the batch is handed it, and folds what it records into it, as
+    /// [`Stamp::Amend`] does into what the tree holds, without reading: the
+    /// tree holds nothing under a version the batch is the first to write.
+    pub recorded: Option<&'a mut Vec<Recorded>>,
+}
+
+/// What a pass of a batch recorded at one history key ([`Told::recorded`]).
+#[derive(Debug)]
+pub struct Recorded {
+    key: Key,
+    /// The versions superseded at it.
+    superseded: Vec<Version>,
+    /// What the record says of the claims it takes out.
+    naming: Naming,
 }
 
 /// How many instructions are held so that what they read of the tree can be
@@ -2244,7 +2344,7 @@ pub(crate) async fn write_instructions_telling<W, S, I>(
     manifest: &Manifest,
     instructions: I,
     scope: WriteScope,
-    mut told: Option<&mut Vec<(Fact, bool)>>,
+    mut told: Told<'_>,
     replaced: &mut Replaced,
 ) -> Result<(W, bool), DialogCorpusError>
 where
@@ -2399,9 +2499,18 @@ where
                                 // does not know does not parse: neither
                                 // its stratum nor its other orderings can
                                 // be read off it, so the write passes it
-                                // over and leaves it in place.
+                                // over and leaves it in place. The key of a
+                                // value that was set aside says both, and it
+                                // is evicted as a readable one would be
+                                // succeeded.
                                 Err(DialogCorpusError::CorruptEntry(reason)) => {
                                     crate::pass_over(Some(candidate.key.as_ref()), reason);
+                                    if of_stratum(&candidate.key, &fact) {
+                                        unread.push((
+                                            candidate.key.clone(),
+                                            current_element.versions().copied().collect(),
+                                        ));
+                                    }
                                     continue;
                                 }
                                 Err(error) => return Err(error),
@@ -2468,8 +2577,18 @@ where
                 let claims = priors
                     .iter()
                     .map(|(_, _, value, standing)| (value, Some(standing)));
-                let Settled::Succeeds(elected) = Cardinality::settle(claims, &fact.is, lens) else {
-                    continue;
+                let elected = match Cardinality::settle(claims, &fact.is, lens) {
+                    Settled::Succeeds(elected) => elected,
+                    Settled::Held(index) => {
+                        // A claim the batch made itself stands at the batch's
+                        // own version, which writing it again would not raise.
+                        if let Some(unchanged) = told.unchanged.as_deref_mut()
+                            && !version.is_some_and(|version| priors[index].1.contains(&version))
+                        {
+                            unchanged.push(fact);
+                        }
+                        continue;
+                    }
                 };
                 changed = true;
                 // From here the written value's own claim, when the cell
@@ -2608,7 +2727,7 @@ where
                 let Some(State::Added(standing)) =
                     ahead.look_up(&transient, &entity_key, storage).await?
                 else {
-                    if let Some(told) = told.as_deref_mut() {
+                    if let Some(told) = told.retracted.as_deref_mut() {
                         told.push((fact, false));
                     }
                     continue;
@@ -2656,7 +2775,7 @@ where
                 transient = transient.erase(&entity_key, storage).await?;
                 transient = transient.erase(&attribute_key, storage).await?;
                 transient = transient.erase(&value_key, storage).await?;
-                if let Some(told) = told.as_deref_mut() {
+                if let Some(told) = told.retracted.as_deref_mut() {
                     told.push((fact, true));
                 }
             }
@@ -2671,22 +2790,37 @@ where
     // the same folded lineage.
     if let Some(version) = &version {
         let mut entries = Vec::with_capacity(history_records.len() * 2);
-        // An amended version already has history recorded under it:
-        // fold into the record at this key the way two writes of one
-        // batch fold, so amending a commit records exactly what one
-        // commit making both sets of writes would have. All of them before
-        // any is written, as this may find claims to retract.
-        if matches!(stamp, Stamp::Amend(_)) {
+        // An amended version already has history recorded under it, and so has
+        // one an earlier pass of the batch wrote: fold into the record at this
+        // key the way two writes of one batch fold, so amending a commit
+        // records exactly what one commit making both sets of writes would
+        // have. All of them before any is written, as this may find claims to
+        // retract.
+        //
+        // The records of an earlier pass are taken: what this one adds is
+        // noted in their place.
+        let mut recorded = told.recorded;
+        let earlier = recorded.as_deref_mut().map(take).unwrap_or_default();
+        let amends = matches!(stamp, Stamp::Amend(_));
+        if amends || !earlier.is_empty() {
             for (key, (record, naming)) in &mut history_records {
-                let Some(State::Added(stored)) = transient.read(key, storage).await? else {
-                    continue;
+                let (superseded, before) = if amends {
+                    let Some(State::Added(stored)) = transient.read(key, storage).await? else {
+                        continue;
+                    };
+                    let covers = !stored.supersedes.is_empty();
+                    let before = Naming::stored(stored.retraction, covers, stored.named());
+                    (stored.supersedes, before)
+                } else {
+                    let Some(held) = earlier.iter().find(|held| held.key == *key) else {
+                        continue;
+                    };
+                    (held.superseded.clone(), held.naming)
                 };
-                let covers = !stored.supersedes.is_empty();
-                let before = Naming::stored(stored.retraction, covers, stored.named());
                 let (both, several) = before.then(*naming);
                 *naming = both;
-                if covers {
-                    *record = fold_record(&stored.supersedes, record.clone());
+                if !superseded.is_empty() {
+                    *record = fold_record(&superseded, record.clone());
                 }
                 if several && let Some(claim) = claim_of_record(key) {
                     replaced.retract_each(&claim);
@@ -2699,8 +2833,20 @@ where
                 (naming, _) = Naming::withdrawing(true).then(naming);
             }
             let record = fold_record(&withdrawn, record);
+            if let Some(recorded) = recorded.as_deref_mut()
+                && let Some(unchanged) = told.unchanged.as_deref()
+                && unchanged
+                    .iter()
+                    .any(|fact| fact.the == record.claim().the && fact.of == record.claim().of)
+            {
+                recorded.push(Recorded {
+                    key: key.clone(),
+                    superseded: record.claim().cause.versions().to_vec(),
+                    naming,
+                });
+            }
             let named = naming.settle(!record.is_assertion());
-            if let Some((key, mut entry)) = record.coverage_entry(version) {
+            if let Some((key, mut entry)) = record.coverage_entry(version, manifest) {
                 if let State::Added(datum) = &mut entry {
                     datum.set_named(named);
                 }

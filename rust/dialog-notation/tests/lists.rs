@@ -414,7 +414,8 @@ async fn redraws_what_a_row_is_drawn_from<E: Writer>(branch: &Branch, operator: 
         &mut analyzer,
         branch,
         operator,
-        r#"(induce {:when   #{(list:home :list/item {"a" ?todo})}
+        r#"(induce {:when   #{(list:home :list/item {"a" ?todo})
+                              (unless (?todo :todo/title "Buy oat milk"))}
                     :assert #{(?todo :todo/title "Buy oat milk")}})"#,
     )
     .await?;
@@ -433,7 +434,8 @@ async fn redraws_what_a_row_is_drawn_from<E: Writer>(branch: &Branch, operator: 
         &mut analyzer,
         branch,
         operator,
-        r#"(induce {:when   #{(list:home :list/item {"b" ?todo})}
+        r#"(induce {:when   #{(list:home :list/item {"b" ?todo})
+                              (unless (?todo :todo/status :done))}
                     :assert #{(?todo :todo/status :done)}})"#,
     )
     .await?;
@@ -518,6 +520,7 @@ async fn it_sends_the_command_of_the_row_a_button_is_drawn_in() -> Result<()> {
     let command = page.html.fired(&Fired {
         binding: 1,
         data: Vec::new(),
+        command: None,
     })?;
     let (_, did) = submit(&mut analyzer, &branch, &operator, &command.text()?).await?;
     ensure!(!did.is_empty(), "the send is applied");

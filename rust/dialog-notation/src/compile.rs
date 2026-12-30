@@ -48,6 +48,7 @@ use serde_json::{Map, Value as Json, json};
 
 use crate::Error;
 use crate::pattern::{REST, rest_of};
+use crate::phase::claim::Type;
 use crate::phase::primitive::RESOLVERS;
 use crate::primitive::{
     Field, Formula, Head, Keyed, Premise, QUASIQUOTE, QUOTE, Read, Rule, TYPED, TYPES, Term, sized,
@@ -471,7 +472,7 @@ fn once(rule: &Rule, form: &Syntax) -> Result<Step, Error> {
             pick: None,
             cardinality: None,
             listed: Vec::new(),
-            only: Vec::new(),
+            only: None,
             deduced: None,
             layer: None,
             key: None,
@@ -706,8 +707,9 @@ fn redomained(
 
 impl Query {
     /// The facts its premises ask the store for, whatever the others
-    /// answer: each relation read, of the entity and with the value the form
-    /// gives where it gives one.
+    /// answer: each relation read, and each entry of a collection whose key the
+    /// form writes out, of the entity and with the value it gives where it
+    /// gives one.
     #[cfg(feature = "repository")]
     pub(crate) fn scans(&self) -> impl Iterator<Item = AttributeQueryAll> + '_ {
         self.premises.iter().flat_map(|premise| match premise {
@@ -793,9 +795,12 @@ fn facts_of(read: &Proposition, subject: Option<&Entity>) -> Vec<AttributeQueryA
             fields
                 .filter_map(|(name, field)| {
                     let is = given(name).map(dialog_query::Term::Constant);
-                    let the = field.the().to_string().parse::<dialog_query::Relation>();
+                    let the = match read.entry_named(name, field) {
+                        Some(entry) => dialog_query::Relation::from(entry),
+                        None => field.the().to_string().parse().ok()?,
+                    };
                     Some(fact(
-                        dialog_query::Term::from(the.ok()?),
+                        dialog_query::Term::from(the),
                         of.clone(),
                         is.unwrap_or_else(|| dialog_query::Term::var("is")),
                     ))
@@ -1930,7 +1935,7 @@ pub(crate) fn ruled(rule: Rule, form: &Syntax) -> Result<Vec<Step>, Error> {
                 pick: None,
                 cardinality: Some("one".into()),
                 listed: Vec::new(),
-                only: Vec::new(),
+                only: None,
                 deduced: None,
                 layer: None,
                 key: None,
@@ -2289,7 +2294,7 @@ pub(crate) fn rule_of(
                 pick: None,
                 cardinality: Some("one".into()),
                 listed: Vec::new(),
-                only: Vec::new(),
+                only: None,
                 deduced: None,
                 layer: None,
                 key: None,
@@ -2365,8 +2370,8 @@ fn number(text: &str, kind: Option<&str>) -> Result<Json, Error> {
             .parse::<f64>()
             .map(Json::from)
             .map_err(|_| not("float")),
-        Some((other, _)) => Err(not(other)),
-        None => Ok(match syntax::number(text)? {
+        Some((other, _)) if other != crate::primitive::NUMBER => Err(not(other)),
+        _ => Ok(match syntax::number(text)? {
             Value::UnsignedInt(natural) => match u64::try_from(natural) {
                 Ok(natural) => Json::from(natural),
                 Err(_) => decimal(natural),
@@ -2805,12 +2810,12 @@ fn shape_as(
                         ),
                     )));
                 }
-                if let Some((cases, Syntax::Variable(variable))) = crate::phase::listing(inner)
+                if let Some((said, Syntax::Variable(variable))) = crate::phase::stating(inner)
                     && let Variable::Variable {
                         name: Some(named), ..
                     } = name(Some(variable))
                 {
-                    let kind = among(entity_kind().optional(), &cases)?;
+                    let kind = kind_of(&said)?.optional();
                     return Ok(Pattern::Term(Variable::<Any>::typed_var(
                         named.to_string(),
                         kind,
@@ -2831,6 +2836,18 @@ fn shape_as(
                 };
                 Pattern::Term(optional_member(word, named.to_string())?)
             }
+            // One typed by a listing or a record, `([:done :todo] ?s)` or
+            // `({:x text} ?r)`: a variable or a blank of just those values.
+            Syntax::Application(..) if crate::phase::stating(node).is_some() => {
+                let Some((said, inner)) = crate::phase::stating(node) else {
+                    return Err(Error::Refused(format!("{node} types nothing")));
+                };
+                let hole = match inner {
+                    Syntax::Variable(variable) => name(Some(variable)),
+                    _ => name(None),
+                };
+                Pattern::Term(hole.with_kind(kind_of(&said)?))
+            }
             // A member of a type, `(boolean ?done)` or `(entity _)`: a
             // variable or a blank of the type, which takes only a value
             // the type reads.
@@ -2846,16 +2863,7 @@ fn shape_as(
                     return Err(Error::Refused(format!("{node} types a constant")));
                 };
                 let named = named.map(|named| named.to_string());
-                Pattern::Term(match crate::phase::listing(node) {
-                    Some((cases, _)) => {
-                        let kind = among(entity_kind(), &cases)?;
-                        match named {
-                            Some(name) => Variable::<Any>::typed_var(name, kind),
-                            None => Variable::<Any>::blank().with_kind(kind),
-                        }
-                    }
-                    None => typed_member(word, named)?,
-                })
+                Pattern::Term(typed_member(word, named)?)
             }
             // An aggregator folds the whole value a read gives, or a
             // field of a concept's head: anywhere else, it is refused.
@@ -2901,13 +2909,40 @@ fn shape_as(
     walk(form, name, open)
 }
 
-/// The engine's type of an entity, a keyword's.
-pub(crate) fn entity_kind() -> dialog_query::type_system::Type {
-    dialog_query::types::Type::Entity.into()
+/// The engine's type of the values of `said`, a claim's type.
+pub(crate) fn kind_of(said: &Type) -> Result<ValueKind, Error> {
+    match said {
+        Type::Any => Ok(ValueKind::from(Primitive::ALL)),
+        Type::Keyword => Ok(CorpusType::Entity.into()),
+        Type::Enum(cases) => among(CorpusType::Entity.into(), cases),
+        Type::Word(word) => {
+            let corpus: CorpusType = serde_json::from_value(json!(type_uri(word)))
+                .map_err(|error| refused("the type", error))?;
+            Ok(ValueKind::from(corpus))
+        }
+        Type::Record(members) => {
+            let members = members
+                .iter()
+                .map(|(name, field)| {
+                    let kind = kind_of(&field.kind)?;
+                    let kind = match field.optional {
+                        true => kind.optional(),
+                        false => kind,
+                    };
+                    Ok((Value::String(name.clone()), kind))
+                })
+                .collect::<Result<Vec<_>, Error>>()?;
+            ValueKind::record(members).map_err(|error| refused("the record", error))
+        }
+        Type::Keyed { .. } => Err(Error::Refused(format!(
+            "{} is no type of one value: a keyed collection is read by its entries",
+            said.form()
+        ))),
+    }
 }
 
 /// `kind`, an entity's, narrowed to the `cases` a listing names.
-pub(crate) fn among<S: AsRef<str>>(
+fn among<S: AsRef<str>>(
     kind: dialog_query::type_system::Type,
     cases: &[S],
 ) -> Result<dialog_query::type_system::Type, Error> {
@@ -2945,6 +2980,14 @@ fn optional_member(word: &str, name: String) -> Result<Variable<Any>, Error> {
             )));
         }
     })
+}
+
+/// The engine's type of the claim type `word`, written out.
+fn engine_type(word: &str) -> Result<Json, Error> {
+    let corpus: dialog_query::types::Type = serde_json::from_value(json!(type_uri(word)))
+        .map_err(|error| refused("the type", error))?;
+    serde_json::to_value(dialog_query::type_system::Type::from(corpus))
+        .map_err(|error| refused("the type", error))
 }
 
 /// The engine's type of `word` where it is a sized number type, `natural8` to
@@ -3794,12 +3837,16 @@ impl Scope {
             }
             // What must not hold is one proposition, whose record is the
             // pattern in its cell.
-            Term::Struct(form) if self.negated => self.unmatched(form, true),
+            Term::Struct(form) if self.negated => {
+                let form = self.members_tied(form)?;
+                self.unmatched(&form, true)
+            }
             Term::Struct(form) => {
                 // A blank is a variable of its own here, which binds
                 // what stood there and joins nothing, so that a row can
                 // say it.
-                let pattern = shape(form, true, &mut |name| match name {
+                let tied = self.members_tied(form)?;
+                let pattern = shape(&tied, true, &mut |name| match name {
                     Some(name) => Variable::var(self.name(name)),
                     None => Variable::var(self.fresh()),
                 })?;
@@ -3872,8 +3919,8 @@ impl Scope {
             let mut term = match (&field.term, field.kind.as_deref()) {
                 // The field's attribute says its type, not which cases the
                 // read asks for.
-                (Term::Variable(_) | Term::Blank, Some(kind)) if !field.only.is_empty() => {
-                    self.typed(&field.term, kind, &field.only)?
+                (Term::Variable(_) | Term::Blank, kind) if field.only.is_some() => {
+                    self.typed(&field.term, kind, field.only.as_ref())?
                 }
                 (term, kind) => self.term(term, kind)?,
             };
@@ -3962,14 +4009,18 @@ impl Scope {
             terms.insert("key".into(), self.term(key, None)?);
         }
         let is = match (&field.term, field.kind.as_deref()) {
-            (Term::Variable(_) | Term::Blank, Some(kind)) => {
-                self.typed(&field.term, kind, &field.only)?
+            (Term::Variable(_) | Term::Blank, kind) if kind.is_some() || field.only.is_some() => {
+                self.typed(&field.term, kind, field.only.as_ref())?
+            }
+            (Term::Number(_), Some(kind)) if crate::phase::claim::number(kind) => {
+                self.tied(&field.term, kind)?
             }
             // A record read takes the members it names, and any more,
             // `... _` written or not: a record in a fact pattern is open
             // by default. A record built (`==`, a write, `entity-from`)
             // is closed.
             (Term::Struct(form), _) => {
+                let form = &self.members_tied(form)?;
                 let pattern = shape(form, true, &mut |name| match name {
                     Some(name) => Variable::var(self.name(name)),
                     None => Variable::blank(),
@@ -4006,17 +4057,74 @@ impl Scope {
         Ok(json!({ "assert": head, "where": terms }))
     }
 
+    /// `number`, a number written out in a read of a claim of `kind`, as the
+    /// variable of that type an `==` ties to it: `(?p :a/i 4)` is the rule
+    /// `(?p :a/i ?x) (?x = 4)`, which finds every stored number `kind` reads
+    /// as 4 (#1592). The `==` stands among the premises that must hold, a
+    /// read under `unless` included, whose variables they bind.
+    fn tied(&mut self, number: &Term, kind: &str) -> Result<Json, Error> {
+        let mut place = variable(&self.tie(number)?);
+        if let Some(variable) = place.get_mut("?").and_then(Json::as_object_mut) {
+            variable.insert("type".into(), engine_type(kind)?);
+        }
+        Ok(place)
+    }
+
+    /// The variable of the compile's own an `==` ties to `number`.
+    fn tie(&mut self, number: &Term) -> Result<String, Error> {
+        let place = self.fresh();
+        let is = self.term(number, None)?;
+        self.when.push(json!({
+            "assert": "==",
+            "where": { "this": variable(&place), "is": is }
+        }));
+        Ok(place)
+    }
+
+    /// `form`, a record read, with each number typed by its member, `{:n
+    /// (integer 4)}`, tied to a variable of the member's type, `{:n (integer
+    /// ?v)}`, as one in a fact's value is ([`Self::tied`]).
+    fn members_tied(&mut self, form: &Syntax) -> Result<Syntax, Error> {
+        if let Some((word, number)) = crate::phase::typed_number(form) {
+            let place = self.tie(&crate::primitive::term(number)?)?;
+            // The name a pattern's variable goes by here begins with the
+            // `?` that `name` gives it.
+            let place = place.strip_prefix('?').unwrap_or(&place).to_string();
+            self.bound.insert(place.clone());
+            return Ok(crate::phase::apply(word, vec![Syntax::Variable(place)]));
+        }
+        Ok(match form {
+            Syntax::Map(entries) => Syntax::Map(
+                entries
+                    .iter()
+                    .map(|(key, value)| Ok((key.clone(), self.members_tied(value)?)))
+                    .collect::<Result<_, Error>>()?,
+            ),
+            Syntax::Tuple(items) => Syntax::Tuple(
+                items
+                    .iter()
+                    .map(|item| self.members_tied(item))
+                    .collect::<Result<_, Error>>()?,
+            ),
+            other => other.clone(),
+        })
+    }
+
     /// `term`, a variable or a blank, as the engine's term of the claim
     /// type `kind`: what a read of a fact's value binds, read through
-    /// the claim's type, and narrowed to the cases `only` lists, if any.
-    fn typed(&mut self, term: &Term, kind: &str, only: &[String]) -> Result<Json, Error> {
-        let mut term = self.term(term, Some(kind))?;
-        let corpus: dialog_query::types::Type = serde_json::from_value(json!(type_uri(kind)))
-            .map_err(|error| refused("the type", error))?;
-        let mut kind = dialog_query::type_system::Type::from(corpus);
-        if !only.is_empty() {
-            kind = among(kind, only)?;
-        }
+    /// the claim's type, or as `only` says it where that says more.
+    fn typed(
+        &mut self,
+        term: &Term,
+        kind: Option<&str>,
+        only: Option<&Type>,
+    ) -> Result<Json, Error> {
+        let mut term = self.term(term, kind)?;
+        let kind = match (only, kind) {
+            (Some(only), _) => kind_of(only)?,
+            (None, Some(word)) => kind_of(&Type::Word(word.to_string()))?,
+            (None, None) => return Ok(term),
+        };
         let kind = serde_json::to_value(kind).map_err(|error| refused("the type", error))?;
         if let Some(variable) = term.get_mut("?").and_then(Json::as_object_mut) {
             variable.insert("type".into(), kind);
@@ -4065,8 +4173,11 @@ impl Scope {
         // engine reads it as that type or missing. The head takes no `as`:
         // an older build's rule decoding refuses a field it does not know.
         let is = match (&field.term, field.kind.as_deref()) {
-            (Term::Variable(_) | Term::Blank, Some(kind)) => {
-                self.typed(&field.term, kind, &field.only)?
+            (Term::Variable(_) | Term::Blank, kind) if kind.is_some() || field.only.is_some() => {
+                self.typed(&field.term, kind, field.only.as_ref())?
+            }
+            (Term::Number(_), Some(kind)) if crate::phase::claim::number(kind) => {
+                self.tied(&field.term, kind)?
             }
             (term, kind) => self.term(term, kind)?,
         };
@@ -4197,19 +4308,41 @@ impl Scope {
             // is no match.
             "coalesce" if result.is_none() => {
                 let mut cells = Map::new();
-                let listed: Vec<String> = match formula.at("cases") {
-                    Some(Term::Struct(Syntax::Tuple(cases))) => cases
-                        .iter()
-                        .filter_map(|case| case.as_label().map(str::to_string))
-                        .collect(),
-                    _ => Vec::new(),
+                let only = match formula.at("cases") {
+                    Some(Term::Struct(said)) => Some(Type::read(said)?),
+                    _ => None,
                 };
                 for cell in ["source", "fallback", "is"] {
                     let term = formula
                         .at(cell)
                         .ok_or_else(|| missing(&format!("`:{cell}` field")))?;
-                    let term = match (cell, formula.at("as")) {
-                        ("is", Some(Term::Symbol(kind))) => self.typed(term, kind, &listed)?,
+                    let term = match (cell, term, formula.at("as")) {
+                        ("is", _, Some(Term::Symbol(kind))) => {
+                            self.typed(term, Some(kind), only.as_ref())?
+                        }
+                        ("is", _, None) if only.is_some() => {
+                            self.typed(term, None, only.as_ref())?
+                        }
+                        // The engine's cells hold no pattern: an equality
+                        // builds the list, the map or the set from what the
+                        // rule binds, that and no more, and its variable
+                        // stands here.
+                        ("source" | "fallback", Term::Struct(form), _) if !self.negated => {
+                            let pattern = concluded(form, &mut |name| match name {
+                                Some(name) => Variable::var(self.name(name)),
+                                None => Variable::var(self.fresh()),
+                            })?;
+                            let place = self.fresh();
+                            if self.facts {
+                                self.when.push(json!({
+                                    "assert": "==",
+                                    "where": { "this": variable(&place), "is": spelled(&pattern)? }
+                                }));
+                            } else {
+                                self.shapes.push((place.clone(), form.clone(), pattern));
+                            }
+                            variable(&place)
+                        }
                         _ => self.term(term, None)?,
                     };
                     cells.insert(cell.into(), term);
@@ -5183,7 +5316,7 @@ fn report(rule: &Rule, read: &Read, site: &str) -> Result<Step, Error> {
                         pick: None,
                         cardinality: None,
                         listed: Vec::new(),
-                        only: Vec::new(),
+                        only: None,
                         deduced: None,
                         layer: None,
                         key: None,
@@ -5211,7 +5344,7 @@ fn report(rule: &Rule, read: &Read, site: &str) -> Result<Step, Error> {
                     pick: None,
                     cardinality: None,
                     listed: Vec::new(),
-                    only: Vec::new(),
+                    only: None,
                     deduced: None,
                     layer: None,
                     key: None,
@@ -5251,7 +5384,7 @@ fn report(rule: &Rule, read: &Read, site: &str) -> Result<Step, Error> {
             pick: None,
             cardinality: None,
             listed: Vec::new(),
-            only: Vec::new(),
+            only: None,
             deduced: None,
             layer: None,
             key: None,
@@ -5289,7 +5422,7 @@ fn report(rule: &Rule, read: &Read, site: &str) -> Result<Step, Error> {
             pick: None,
             cardinality: None,
             listed: Vec::new(),
-            only: Vec::new(),
+            only: None,
             deduced: None,
             layer: None,
             key: None,

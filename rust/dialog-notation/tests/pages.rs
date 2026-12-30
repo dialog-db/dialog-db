@@ -266,6 +266,7 @@ async fn click(notebook: &mut Notebook, select: &str) -> Result<()> {
     let command = page.html.fired(&Fired {
         binding: event.binding,
         data: Vec::new(),
+        command: None,
     })?;
     let (_, said) = notebook.submit(&command.text()?).await?;
     assert!(said.is_empty(), "{said:?}");

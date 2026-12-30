@@ -433,21 +433,22 @@ impl DynamicAttributeQuery {
         // A read of written facts alone, a concept's scan of its stored
         // claims among them, is the scan, and builds nothing more.
         if self.written_only() {
-            return self.scan(env, selection);
+            return self.scan(env, selection, descent.is_partial());
         }
         let Some(reach) = self.reach() else {
-            return self.scan(env, selection);
+            return self.scan(env, selection, descent.is_partial());
         };
+        let partial = descent.is_partial();
         Box::pin(try_stream! {
             // The stored facts are read whatever the answer, so the scan
             // sets out while a question that is not answered from memory
             // is on its way.
             let question = Provider::<DerivesRelation>::execute(env, reach);
             let answered =
-                beside(question, selection, |rows| self.clone().scan(env, rows)).await?;
+                beside(question, selection, |rows| self.clone().scan(env, rows, partial)).await?;
             let rows = match answered {
                 Answered::Read(rows) => rows,
-                Answered::Known(false, selection) => self.scan(env, selection),
+                Answered::Known(false, selection) => self.scan(env, selection, partial),
                 Answered::Known(true, selection) => {
                     let selection: Pin<Box<dyn Selection + 'a>> = Box::pin(selection);
                     self.deduced_too(env, selection, name_blanks, descent).await?
@@ -667,22 +668,24 @@ impl DynamicAttributeQuery {
                 });
             }
         }
-        Ok(self.scan(env, selection))
+        Ok(self.scan(env, selection, descent.is_partial()))
     }
 
     /// The scan of the facts written under the relation, dispatching to
-    /// the cardinality variant.
+    /// the cardinality variant. Its rows may be left before the last where
+    /// it is `partial` ([`Descent::in_part`]).
     fn scan<'a, Env, M: Selection + 'a>(
         self,
         env: &'a Env,
         selection: M,
+        partial: bool,
     ) -> Pin<Box<dyn Selection + 'a>>
     where
         Env: crate::Scope<'a>,
     {
         match self {
-            DynamicAttributeQuery::All(query) => query.evaluate(env, selection),
-            DynamicAttributeQuery::Only(query) => query.evaluate(env, selection),
+            DynamicAttributeQuery::All(query) => query.evaluate_as(env, selection, partial),
+            DynamicAttributeQuery::Only(query) => query.evaluate_as(env, selection, partial),
         }
     }
 
@@ -757,14 +760,16 @@ impl DynamicAttributeQuery {
     /// collections rules conclude entries of
     /// ([`DeductiveRule::reading_derived`](crate::DeductiveRule::reading_derived)):
     /// a read whose attribute is a variable, or one asking for a fact's
-    /// cause, its layer or whether it was deduced, which no rewrite turns into
-    /// a concept read. Any other read of an entry is rewritten wherever
-    /// some rule concludes entries of its collection, so it reads the
-    /// collection's attribute concept as a concept premise, and none is
-    /// built for it here.
+    /// cause, its layer or whether it was deduced, or picking the greatest or
+    /// the least value, which no rewrite turns into a concept read. Any other
+    /// read of an entry is rewritten wherever some rule concludes entries of
+    /// its collection, so it reads the collection's attribute concept as a
+    /// concept premise, and none is built for it here.
     pub(crate) fn unrewritten_collection_read(&self) -> Option<CollectionRead> {
-        let asks =
-            !self.cause().is_blank() || !self.deduced().is_blank() || self.layer().name().is_some();
+        let asks = !self.cause().is_blank()
+            || !self.deduced().is_blank()
+            || self.layer().name().is_some()
+            || self.ranking().is_some();
         if matches!(self.the(), Term::Constant(_)) && !asks {
             return None;
         }

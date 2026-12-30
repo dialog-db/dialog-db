@@ -358,6 +358,35 @@ const LISTS: &[Case] = &[
             ],
         ],
     },
+    // The rows of a list, each the note alone.
+    Case {
+        rule: "(rule (deduce (?l :list/all [... (distinct %note)])) ROWS)",
+        select: LIST,
+        answers: [
+            &[r#"(l:1 :list/all ["oat"])"#],
+            &[r#"(l:1 :list/all ["free range" "oat"])"#],
+            &["(l:1 :list/all [])"],
+        ],
+    },
+    Case {
+        rule: "(rule (deduce (?l :list/all {:all [... {?name %note}]})) ROWS)",
+        select: LIST,
+        answers: [
+            &[r#"(l:1 :list/all {:all ["oat"]})"#],
+            &[r#"(l:1 :list/all {:all ["free range" "oat"]})"#],
+            &["(l:1 :list/all {:all []})"],
+        ],
+    },
+    Case {
+        rule: "(rule (deduce (?l :list/all [... (distinct [?name [... (distinct %note)]])])) \
+               ROWS)",
+        select: LIST,
+        answers: [
+            &[r#"(l:1 :list/all [["Eggs" []] ["Milk" ["oat"]]])"#],
+            &[r#"(l:1 :list/all [["Eggs" ["free range"]] ["Milk" ["oat"]]])"#],
+            &[r#"(l:1 :list/all [["Eggs" []] ["Milk" []]])"#],
+        ],
+    },
 ];
 
 /// Each rule, with a variable that may be missing at `%`.
@@ -423,6 +452,14 @@ fn it_says_what_to_write() -> Result<()> {
         ),
         (LISTS[0].rule, "`[?name ?note]`|`[?name (option ?note)]`"),
         (LISTS[8].rule, "`[?note]`|`[(option ?note)]`"),
+        (
+            "(rule (deduce (?l :list/all [... (distinct %note)])) ROWS)",
+            "`... (distinct ?note)`|`... (distinct (option ?note))`",
+        ),
+        (
+            "(rule (deduce (?l :list/all [... {?name %note}])) ROWS)",
+            "`... {?name ?note}`|`... {?name (option ?note)}`",
+        ),
     ] {
         let text = filled(rule, false);
         let found = refusals(&text)?;
@@ -854,6 +891,120 @@ async fn it_refuses_a_part_of_every_item_that_may_be_missing() -> Result<()> {
         let rows = program.rows(&read(marked)).await?;
         assert_eq!(rows.len(), 3, "{marked}: {rows:?}");
         assert_eq!(rows, program.rows(&read(plain)).await?, "{marked}");
+    }
+    Ok(())
+}
+
+/// A type inside `... PATTERN` of a list or a set is not asked of the members
+/// yet, so a select and a rule that say one are refused, and nothing is written.
+/// The error says how to read the members one at a time, where the type holds.
+/// The same type beside the `...` is taken as before.
+#[dialog_common::test]
+async fn it_refuses_a_type_inside_what_every_item_matches() -> Result<()> {
+    let notebook = Notebook::open().await?;
+    let mut program = Program::open(&notebook.branch, &notebook.operator).await?;
+    program
+        .write(
+            r#"(assert (l:1 :list/all [{:a "b"}])) (assert (l:2 :list/all [{:a 4}]))
+               (assert (l:3 :list/all #{{:a "b"}})) (assert (l:4 :list/all #{{:a 4}}))"#,
+        )
+        .await?;
+    // A macro that hands a value on.
+    program
+        .write(
+            r#"(rule (deduce (?f :syntax-expansion*
+                        `(rule (deduce (?l :item/tag "yes")) (?l :list/all ?list))))
+                 (?f :syntax-form `(app/tag ?l ?list)))"#,
+        )
+        .await?;
+    let head = notebook.branch.revision();
+    for (list, typed, each) in [
+        ("[... {:a (text ?x)}]", "(text ?x)", "{:a (text ?x)}"),
+        ("[... {:a (text _)}]", "(text _)", "{:a (text _)}"),
+        ("[... (text ?x)]", "(text ?x)", "(text ?x)"),
+        (
+            "[?first ... [_ (natural _)]]",
+            "(natural _)",
+            "[_ (natural _)]",
+        ),
+        ("{:in [... [(text _)]]}", "(text _)", "[(text _)]"),
+        ("#{... {:a (text _)}}", "(text _)", "{:a (text _)}"),
+        ("#{... {:a (text ?x)}}", "(text ?x)", "{:a (text ?x)}"),
+        ("#{... (text _)}", "(text _)", "(text _)"),
+        ("#{... [... (text _)]}", "(text _)", "[... (text _)]"),
+        ("[:ul ... [:li (text ?x)]]", "(text ?x)", "[:li (text ?x)]"),
+    ] {
+        for text in [
+            format!("(select (?l :list/all {list}))"),
+            format!("(select (?l :list/all ?v) (?v = {list}))"),
+            format!("(rule (deduce (?l :item/tag \"yes\")) (?l :list/all {list}))"),
+            format!(
+                "(rule (_ :item/go! {{:item ?l}}) (?l :list/all {list}) (assert (?l :item/tag \"yes\")))"
+            ),
+        ] {
+            let checked = check(&program.analyzer, program.branch, &text, program.env).await?;
+            let found: Vec<_> = checked
+                .refusals()
+                .filter_map(|said| said.refusal.clone())
+                .collect();
+            let Some(
+                error @ Error::Collected(CollectedError::MemberTyped {
+                    typed: said,
+                    each: whole,
+                    ..
+                }),
+            ) = found.first()
+            else {
+                bail!("{text}: {found:?}");
+            };
+            assert_eq!((&**said, &**whole), (typed, each), "{text}");
+            let way = format!("(?all collection-member {each})");
+            assert!(error.to_string().contains(&way), "{error}");
+            assert_eq!(notebook.branch.revision(), head, "{text}");
+        }
+    }
+    // No macro writes the pattern, and none can be given it.
+    for text in [
+        r#"(rule (deduce (?f :syntax-expansion*
+                    `(rule (deduce (?l :item/tag "yes")) (?l :list/all ['... {:a (text ?x)}]))))
+             (?f :syntax-form `(app/typed ?l ?x)))"#,
+        "(app/tag ?l [... {:a (text ?x)}])",
+    ] {
+        let checked = check(&program.analyzer, program.branch, text, program.env).await?;
+        let found: Vec<_> = checked
+            .refusals()
+            .filter_map(|said| said.refusal.clone())
+            .collect();
+        assert!(
+            matches!(&found[..], [Error::Refused(_) | Error::Unsupported(_)]),
+            "{text}: {found:?}"
+        );
+        assert_eq!(notebook.branch.revision(), head, "{text}");
+    }
+    // Under a backtick `(text ?x)` is a list of the form, and no type.
+    program
+        .write(
+            r#"(assert (l:5 :list/all '[(f ~(text 4))])) (assert (l:6 :list/all '[~(text 4)]))
+                  (assert (l:7 :list/all '(f ~(text 4))))"#,
+        )
+        .await?;
+    let read = |rest: &str| format!("(select (?l :list/all {rest}))");
+    for (text, found) in [
+        // What the error says to write.
+        (
+            read("?all) (?all collection-member {:a (text ?x)}"),
+            vec!["l:1", "l:3"],
+        ),
+        (read("[{:a (text _)}]"), vec!["l:1"]),
+        (read("[... {:a _}]"), vec!["l:1", "l:2"]),
+        (read("#{... {:a _}}"), vec!["l:3", "l:4"]),
+        (read("[... `(f ~(text ?x))]"), vec!["l:5"]),
+        (read("`[... ~(text ?x)]"), vec!["l:6"]),
+        (read("`(f ... ~(text ?x))"), vec!["l:7"]),
+    ] {
+        let rows = program.rows(&text).await?;
+        let of: Vec<_> = rows.iter().map(|row| &row[1..4]).collect();
+        assert_eq!(of, found, "{text}");
     }
     Ok(())
 }
