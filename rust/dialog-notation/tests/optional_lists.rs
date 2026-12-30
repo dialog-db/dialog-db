@@ -7,7 +7,10 @@ use anyhow::{Context as _, Result, bail};
 use dialog_corpus::{Changes, Statement as _};
 use dialog_notation::apply::Writer;
 use dialog_notation::live::{Live, Standing};
-use dialog_notation::{Analyzer, Error, Step, answer, apply, check, compiler, phase};
+use dialog_notation::view::shape::ShapeError;
+use dialog_notation::{
+    Analyzer, CollectedError, Error, Step, answer, apply, check, compiler, phase,
+};
 use dialog_query::DeductiveRule;
 use dialog_repository::Branch;
 use dialog_repository::helpers::arrive;
@@ -335,6 +338,55 @@ const LISTS: &[Case] = &[
             &[r#"(l:1 :list/all [["Eggs" {}] ["Milk" {}]])"#],
         ],
     },
+    // A list of rows inside a list is one part of it.
+    Case {
+        rule: "(rule (deduce (?i :item/any [?name [... (distinct ?t)] %note])) ITEM \
+               (?l :list/item* ?i) (?l :list/name ?t))",
+        select: ANY,
+        answers: [
+            &[
+                r#"(i:1 :item/any ["Milk" ["Groceries"] "oat"])"#,
+                r#"(i:2 :item/any ["Eggs" ["Groceries"]])"#,
+            ],
+            &[
+                r#"(i:1 :item/any ["Milk" ["Groceries"] "oat"])"#,
+                r#"(i:2 :item/any ["Eggs" ["Groceries"] "free range"])"#,
+            ],
+            &[
+                r#"(i:1 :item/any ["Milk" ["Groceries"]])"#,
+                r#"(i:2 :item/any ["Eggs" ["Groceries"]])"#,
+            ],
+        ],
+    },
+    // The rows of a list, each the note alone.
+    Case {
+        rule: "(rule (deduce (?l :list/all [... (distinct %note)])) ROWS)",
+        select: LIST,
+        answers: [
+            &[r#"(l:1 :list/all ["oat"])"#],
+            &[r#"(l:1 :list/all ["free range" "oat"])"#],
+            &["(l:1 :list/all [])"],
+        ],
+    },
+    Case {
+        rule: "(rule (deduce (?l :list/all {:all [... {?name %note}]})) ROWS)",
+        select: LIST,
+        answers: [
+            &[r#"(l:1 :list/all {:all ["oat"]})"#],
+            &[r#"(l:1 :list/all {:all ["free range" "oat"]})"#],
+            &["(l:1 :list/all {:all []})"],
+        ],
+    },
+    Case {
+        rule: "(rule (deduce (?l :list/all [... (distinct [?name [... (distinct %note)]])])) \
+               ROWS)",
+        select: LIST,
+        answers: [
+            &[r#"(l:1 :list/all [["Eggs" []] ["Milk" ["oat"]]])"#],
+            &[r#"(l:1 :list/all [["Eggs" ["free range"]] ["Milk" ["oat"]]])"#],
+            &[r#"(l:1 :list/all [["Eggs" []] ["Milk" []]])"#],
+        ],
+    },
 ];
 
 /// Each rule, with a variable that may be missing at `%`.
@@ -400,6 +452,14 @@ fn it_says_what_to_write() -> Result<()> {
         ),
         (LISTS[0].rule, "`[?name ?note]`|`[?name (option ?note)]`"),
         (LISTS[8].rule, "`[?note]`|`[(option ?note)]`"),
+        (
+            "(rule (deduce (?l :list/all [... (distinct %note)])) ROWS)",
+            "`... (distinct ?note)`|`... (distinct (option ?note))`",
+        ),
+        (
+            "(rule (deduce (?l :list/all [... {?name %note}])) ROWS)",
+            "`... {?name ?note}`|`... {?name (option ?note)}`",
+        ),
     ] {
         let text = filled(rule, false);
         let found = refusals(&text)?;
@@ -685,6 +745,268 @@ async fn it_refuses_a_list_with_another_part_that_may_be_missing() -> Result<()>
             "(view/html (?i :item/view [:p (option ?note) ?name]) {ITEM})"
         ))
         .await
+}
+
+/// Lists of rows inside a list stay lists of their own, wherever they stand.
+/// `... ROW` in the list itself is more of its items. In a page a list of rows
+/// is no element, and is refused.
+#[dialog_common::test]
+async fn it_keeps_a_list_of_rows_inside_a_list() -> Result<()> {
+    for (value, expected) in [
+        (
+            "[?t [... (distinct ?name)]]",
+            r#"["Groceries" ["Eggs" "Milk"]]"#,
+        ),
+        (
+            "[?t ... (distinct ?name)]",
+            r#"["Groceries" "Eggs" "Milk"]"#,
+        ),
+        (
+            "[[... (distinct ?name)] ?t]",
+            r#"[["Eggs" "Milk"] "Groceries"]"#,
+        ),
+        (
+            "[?t [[... (distinct ?name)]]]",
+            r#"["Groceries" [["Eggs" "Milk"]]]"#,
+        ),
+        (
+            "[[... (distinct ?name)] [... (distinct {:n ?name})] ?t]",
+            r#"[["Eggs" "Milk"] [{:n "Eggs"} {:n "Milk"}] "Groceries"]"#,
+        ),
+        (
+            "{:in [?t [... (distinct ?name)]]}",
+            r#"{:in ["Groceries" ["Eggs" "Milk"]]}"#,
+        ),
+        (
+            "{:html [:ul [:p ?t] ... (distinct [:li ?name])]}",
+            r#"{:html [:ul [:p "Groceries"] [:li "Eggs"] [:li "Milk"]]}"#,
+        ),
+        (
+            "{:as [:ul [... (distinct [:li ?name])]]}",
+            r#"{:as [:ul [[:li "Eggs"] [:li "Milk"]]]}"#,
+        ),
+    ] {
+        let notebook = Notebook::open().await?;
+        let (branch, env) = (&notebook.branch, &notebook.operator);
+        let mut author = Program::open(branch, env).await?;
+        author.write(FACTS).await?;
+        author
+            .write(&format!(
+                "(rule (deduce (?l :list/all {value})) (?l :list/name ?t) (?l :list/item* ?i) \
+                 (?i :item/name ?name))"
+            ))
+            .await?;
+        let second = Program::open(branch, env).await?;
+        for program in [&author, &second] {
+            assert_eq!(
+                program.rows(LIST).await?,
+                [format!("(l:1 :list/all {expected})")],
+                "{value}"
+            );
+        }
+    }
+    let page = refusals(&format!(
+        "(rule (deduce (?l :list/all {{:html [:ul [... (distinct [:li ?name])]]}})) {ROWS})"
+    ))?;
+    assert!(
+        matches!(&page[..], [Error::Shape(ShapeError::Unplaced { .. })]),
+        "{page:?}"
+    );
+    Ok(())
+}
+
+/// `... PATTERN` takes a part of every item side by side, so none of them may be
+/// missing: a select and a rule that mark one are refused, in a list and in a
+/// set, and nothing is written. The error says how to read the items one at a
+/// time, which finds the shorter list too.
+#[dialog_common::test]
+async fn it_refuses_a_part_of_every_item_that_may_be_missing() -> Result<()> {
+    let notebook = Notebook::open().await?;
+    let mut program = Program::open(&notebook.branch, &notebook.operator).await?;
+    program
+        .write(
+            r#"(assert (l:1 :list/all [["Milk" "oat"]]))
+               (assert (l:2 :list/all [["Eggs"]]))
+               (assert (l:3 :list/all [{:n "Eggs"} {:n "Milk" :o "oat"}]))"#,
+        )
+        .await?;
+    let head = notebook.branch.revision();
+    for (each, name) in [
+        ("[?item (option ?note)]", "note"),
+        ("{:n ?item :o (option ?note)}", "note"),
+        ("[?item [(option ?note)]]", "note"),
+    ] {
+        for (open, close) in [("[", "]"), ("[?first ", "]"), ("#{", "}")] {
+            let text = format!("(select (?l :list/all {open}... {each}{close}))");
+            let checked = check(&program.analyzer, program.branch, &text, program.env).await?;
+            let found: Vec<_> = checked
+                .refusals()
+                .filter_map(|said| said.refusal.clone())
+                .collect();
+            let [
+                error @ Error::Collected(CollectedError::MemberMissing {
+                    name: said,
+                    each: whole,
+                    ..
+                }),
+            ] = &found[..]
+            else {
+                bail!("{text}: {found:?}");
+            };
+            assert_eq!((&**said, &**whole), (name, each), "{text}");
+            let way = format!("(?all collection-member {each})");
+            assert!(error.to_string().contains(&way), "{error}");
+            assert_eq!(notebook.branch.revision(), head, "{text}");
+        }
+    }
+    let rule = "(rule (deduce (?l :list/view {:html [... ?item]})) \
+                (?l :list/all [... [?item (option ?note)]]))";
+    let found = refusals(rule)?;
+    assert!(
+        matches!(
+            &found[..],
+            [Error::Collected(CollectedError::MemberMissing { .. })]
+        ),
+        "{found:?}"
+    );
+    // What the error says to write.
+    let read = |each: &str| format!("(select (?l :list/all ?all) (?all collection-member {each}))");
+    assert_eq!(
+        program.rows(&read("[?item (option ?note)]")).await?,
+        [
+            r#"(l:1 :list/all [["Milk" "oat"]])"#,
+            r#"(l:2 :list/all [["Eggs"]])"#
+        ]
+    );
+    assert_eq!(
+        program.rows(&read("{:n ?item :o (option ?note)}")).await?,
+        [r#"(l:3 :list/all [{:n "Eggs"} {:n "Milk" :o "oat"}])"#]
+    );
+    // An item is always there, so the mark on it changes nothing.
+    for (marked, plain) in [
+        ("[... (option ?x)]", "[... ?x]"),
+        ("[?first ... (option ?x)]", "[?first ... ?x]"),
+    ] {
+        let read = |list: &str| format!("(select (?l :list/all {list}))");
+        let rows = program.rows(&read(marked)).await?;
+        assert_eq!(rows.len(), 3, "{marked}: {rows:?}");
+        assert_eq!(rows, program.rows(&read(plain)).await?, "{marked}");
+    }
+    Ok(())
+}
+
+/// A type inside `... PATTERN` of a list or a set is not asked of the members
+/// yet, so a select and a rule that say one are refused, and nothing is written.
+/// The error says how to read the members one at a time, where the type holds.
+/// The same type beside the `...` is taken as before.
+#[dialog_common::test]
+async fn it_refuses_a_type_inside_what_every_item_matches() -> Result<()> {
+    let notebook = Notebook::open().await?;
+    let mut program = Program::open(&notebook.branch, &notebook.operator).await?;
+    program
+        .write(
+            r#"(assert (l:1 :list/all [{:a "b"}])) (assert (l:2 :list/all [{:a 4}]))
+               (assert (l:3 :list/all #{{:a "b"}})) (assert (l:4 :list/all #{{:a 4}}))"#,
+        )
+        .await?;
+    // A macro that hands a value on.
+    program
+        .write(
+            r#"(rule (deduce (?f :syntax-expansion*
+                        `(rule (deduce (?l :item/tag "yes")) (?l :list/all ?list))))
+                 (?f :syntax-form `(app/tag ?l ?list)))"#,
+        )
+        .await?;
+    let head = notebook.branch.revision();
+    for (list, typed, each) in [
+        ("[... {:a (text ?x)}]", "(text ?x)", "{:a (text ?x)}"),
+        ("[... {:a (text _)}]", "(text _)", "{:a (text _)}"),
+        ("[... (text ?x)]", "(text ?x)", "(text ?x)"),
+        (
+            "[?first ... [_ (natural _)]]",
+            "(natural _)",
+            "[_ (natural _)]",
+        ),
+        ("{:in [... [(text _)]]}", "(text _)", "[(text _)]"),
+        ("#{... {:a (text _)}}", "(text _)", "{:a (text _)}"),
+        ("#{... {:a (text ?x)}}", "(text ?x)", "{:a (text ?x)}"),
+        ("#{... (text _)}", "(text _)", "(text _)"),
+        ("#{... [... (text _)]}", "(text _)", "[... (text _)]"),
+        ("[:ul ... [:li (text ?x)]]", "(text ?x)", "[:li (text ?x)]"),
+    ] {
+        for text in [
+            format!("(select (?l :list/all {list}))"),
+            format!("(select (?l :list/all ?v) (?v = {list}))"),
+            format!("(rule (deduce (?l :item/tag \"yes\")) (?l :list/all {list}))"),
+            format!(
+                "(rule (_ :item/go! {{:item ?l}}) (?l :list/all {list}) (assert (?l :item/tag \"yes\")))"
+            ),
+        ] {
+            let checked = check(&program.analyzer, program.branch, &text, program.env).await?;
+            let found: Vec<_> = checked
+                .refusals()
+                .filter_map(|said| said.refusal.clone())
+                .collect();
+            let Some(
+                error @ Error::Collected(CollectedError::MemberTyped {
+                    typed: said,
+                    each: whole,
+                    ..
+                }),
+            ) = found.first()
+            else {
+                bail!("{text}: {found:?}");
+            };
+            assert_eq!((&**said, &**whole), (typed, each), "{text}");
+            let way = format!("(?all collection-member {each})");
+            assert!(error.to_string().contains(&way), "{error}");
+            assert_eq!(notebook.branch.revision(), head, "{text}");
+        }
+    }
+    // No macro writes the pattern, and none can be given it.
+    for text in [
+        r#"(rule (deduce (?f :syntax-expansion*
+                    `(rule (deduce (?l :item/tag "yes")) (?l :list/all ['... {:a (text ?x)}]))))
+             (?f :syntax-form `(app/typed ?l ?x)))"#,
+        "(app/tag ?l [... {:a (text ?x)}])",
+    ] {
+        let checked = check(&program.analyzer, program.branch, text, program.env).await?;
+        let found: Vec<_> = checked
+            .refusals()
+            .filter_map(|said| said.refusal.clone())
+            .collect();
+        assert!(
+            matches!(&found[..], [Error::Refused(_) | Error::Unsupported(_)]),
+            "{text}: {found:?}"
+        );
+        assert_eq!(notebook.branch.revision(), head, "{text}");
+    }
+    // Under a backtick `(text ?x)` is a list of the form, and no type.
+    program
+        .write(
+            r#"(assert (l:5 :list/all '[(f ~(text 4))])) (assert (l:6 :list/all '[~(text 4)]))
+                  (assert (l:7 :list/all '(f ~(text 4))))"#,
+        )
+        .await?;
+    let read = |rest: &str| format!("(select (?l :list/all {rest}))");
+    for (text, found) in [
+        // What the error says to write.
+        (
+            read("?all) (?all collection-member {:a (text ?x)}"),
+            vec!["l:1", "l:3"],
+        ),
+        (read("[{:a (text _)}]"), vec!["l:1"]),
+        (read("[... {:a _}]"), vec!["l:1", "l:2"]),
+        (read("#{... {:a _}}"), vec!["l:3", "l:4"]),
+        (read("[... `(f ~(text ?x))]"), vec!["l:5"]),
+        (read("`[... ~(text ?x)]"), vec!["l:6"]),
+        (read("`(f ... ~(text ?x))"), vec!["l:7"]),
+    ] {
+        let rows = program.rows(&text).await?;
+        let of: Vec<_> = rows.iter().map(|row| &row[1..4]).collect();
+        assert_eq!(of, found, "{text}");
+    }
+    Ok(())
 }
 
 /// A rule that writes a list writes one that ends before what is missing.
