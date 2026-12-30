@@ -7852,7 +7852,7 @@ came back once the value over it was retracted.
 
 ### Breaking: a value saved again is read back where one of another type was written since
 
-Fixes #1542.
+[#2572](https://github.com/dialog-db/dialog-db/pull/2572) (fixes #1542).
 
 A relation that takes `any` type of value can store a number and a text side by
 side. A single-valued write was compared with the stored values of its own type
