@@ -931,7 +931,7 @@ fn touched_by(demand: &Demand, instants: Vec<crate::Instant>) -> Touched {
 }
 
 /// How many of the cells a change touched are read at once.
-const CELLS_TOGETHER: usize = 64;
+const CELLS_TOGETHER: usize = 1024;
 
 /// Every claim `cell` holds, each with the layer it is read from.
 async fn claims_of(
