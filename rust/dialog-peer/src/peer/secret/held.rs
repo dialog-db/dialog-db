@@ -486,6 +486,7 @@ mod tests {
     use dialog_effects::credential::CredentialError;
     use dialog_effects::storage::Location;
     use dialog_identity::OpenCredential;
+    use dialog_repository::secrets::PERSONA;
     use dialog_repository::{BranchReference, Repository, RepositoryExt as _, secrets, spaces};
     use dialog_storage::Flaky;
     use dialog_storage::provider::storage::{Storage, VolatileSpace};
@@ -971,7 +972,7 @@ mod tests {
 
         let persona = peer
             .state()
-            .vault("persona")
+            .vault(PERSONA)
             .load()
             .via(&custodian)
             .perform(&peer)

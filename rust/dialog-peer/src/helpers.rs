@@ -16,6 +16,7 @@ use dialog_corpus::{Entity, Fact, Relation, Value};
 use dialog_credentials::{Ed25519Signer, SignerCredential};
 use dialog_effects::credential::CredentialError;
 use dialog_effects::storage::{Directory, Location};
+use dialog_repository::secrets::PERSONA;
 use dialog_repository::{ACCESS_BRANCH, BranchReference, Repository};
 use dialog_storage::provider::storage::{CredentialStore, Storage, VolatileSpace};
 use dialog_varsig::{Did, Principal as _};
@@ -128,7 +129,7 @@ pub async fn onboard<S: PeerSpace>(peer: &Peer<S>) -> Result<SignerCredential, C
     if peer.authority().await.is_ok() {
         return Ok(custodian);
     }
-    let persona = peer.state().vault("persona").create().perform(peer).await?;
+    let persona = peer.state().vault(PERSONA).create().perform(peer).await?;
     persona.add(custodian.did()).perform(peer).await?;
     persona.delegate(peer.did()).perform(peer).await?;
     Ok(custodian)

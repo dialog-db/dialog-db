@@ -530,7 +530,8 @@ mod tests {
     use dialog_effects::credential::CredentialError;
     use dialog_effects::storage::{self as storage_fx, Directory, Location, LocationExt as _};
     use dialog_identity::OpenCredential;
-    use dialog_repository::{BranchReference, Repository, RepositoryExt as _, secrets, spaces};
+    use dialog_repository::secrets::{self, PERSONA};
+    use dialog_repository::{BranchReference, Repository, RepositoryExt as _, spaces};
     use dialog_storage::provider::storage::{CredentialStore, Storage, VolatileSpace};
     use dialog_ucan::{Parameters, Scope, Ucan, UcanDelegation};
     use dialog_ucan_core::command::Command as UcanCommand;
@@ -848,7 +849,7 @@ mod tests {
         let custodian = test_custodian(&peer).await?;
         let vault = peer
             .state()
-            .vault("persona")
+            .vault(PERSONA)
             .load()
             .via(&custodian)
             .perform(&peer)
@@ -930,7 +931,7 @@ mod tests {
         let custodian = test_custodian(&peer).await?;
         let persona = peer
             .state()
-            .vault("persona")
+            .vault(PERSONA)
             .load()
             .via(&custodian)
             .perform(&peer)
@@ -958,7 +959,7 @@ mod tests {
 
         let refused = peer
             .state()
-            .vault("persona")
+            .vault(PERSONA)
             .load()
             .via(&custodian)
             .perform(&peer)
@@ -970,7 +971,7 @@ mod tests {
         let owner = SignerCredential::from(Ed25519Signer::import(&seed_of(&owner).await?).await?);
         let opened = peer
             .state()
-            .vault("persona")
+            .vault(PERSONA)
             .load()
             .via(&owner)
             .perform(&peer)
@@ -1144,7 +1145,7 @@ mod tests {
         let custodian = test_custodian(&peer).await?;
         let persona = peer
             .state()
-            .vault("persona")
+            .vault(PERSONA)
             .load()
             .via(&custodian)
             .perform(&peer)
@@ -1182,7 +1183,7 @@ mod tests {
         let custodian = test_custodian(&peer).await?;
         let persona = peer
             .state()
-            .vault("persona")
+            .vault(PERSONA)
             .load()
             .via(&custodian)
             .perform(&peer)
@@ -1216,7 +1217,7 @@ mod tests {
         let custodian = test_custodian(&peer).await?;
         let old = peer
             .state()
-            .vault("persona")
+            .vault(PERSONA)
             .load()
             .via(&custodian)
             .perform(&peer)

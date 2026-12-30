@@ -16,6 +16,7 @@
 //! a signer handle, and the vault's key stays inside.
 //!
 //! ```no_run
+//! # use dialog_repository::secrets::PERSONA;
 //! # use dialog_peer::{Peer, SpaceVaultExt as _};
 //! # use dialog_varsig::Principal as _;
 //! # async fn example(
@@ -24,12 +25,12 @@
 //! # ) -> anyhow::Result<()> {
 //! // Onboarding: the persona is created, guarded by a custodian, and
 //! // delegates to the peer. The peer holds no copy of its key.
-//! let persona = peer.state().vault("persona").create().perform(peer).await?;
+//! let persona = peer.state().vault(PERSONA).create().perform(peer).await?;
 //! persona.add(custodian.did()).perform(peer).await?;
 //! persona.delegate(peer.did()).perform(peer).await?;
 //!
 //! // Later: the persona opens only through its custodian.
-//! let persona = peer.state().vault("persona").open().via(custodian).perform(peer).await?;
+//! let persona = peer.state().vault(PERSONA).open().via(custodian).perform(peer).await?;
 //! let rotated = persona.rotate().perform(peer).await?;
 //! # let _ = rotated;
 //! # Ok(())
@@ -61,7 +62,7 @@ use dialog_credentials::{Ed25519Signer, Ed25519Verifier, Extractable, Signer, Si
 use dialog_effects::credential::{self, CredentialError, Secret as SiteSecret};
 use dialog_repository::registry::RegistryEnv;
 use dialog_repository::schema::SealedMessage;
-use dialog_repository::secrets::{self, LEGACY_PERSONA, PERSONA};
+use dialog_repository::secrets::{self, PERSONA};
 use dialog_repository::spaces;
 use dialog_repository::{Branch, BranchReference};
 use dialog_ucan::{Parameters, Scope, Ucan, UcanDelegation};
@@ -549,34 +550,6 @@ async fn obtain<S: PeerSpace, M: Mode>(
     Ok(Some(parent.derive(branch, last, create, peer).await?))
 }
 
-/// The DID of the top-level vault `branch` records as `name`.
-///
-/// A persona recorded only by the name of an earlier release is refused as
-/// not migrated. To say that there is none would have an application that
-/// onboards a peer without a persona create a second person beside the one
-/// the space holds. The earlier name is looked up only where the current
-/// one finds nothing.
-async fn root<Env: RegistryEnv>(
-    branch: &Branch,
-    name: &str,
-    env: &Env,
-) -> Result<Option<Did>, CredentialError> {
-    let found = secrets::root(branch, name, env)
-        .await
-        .map_err(unavailable)?;
-    if found.is_none()
-        && name == PERSONA
-        && let Some(did) = secrets::root(branch, LEGACY_PERSONA, env)
-            .await
-            .map_err(unavailable)?
-    {
-        return Err(CredentialError::NeedsMigration(format!(
-            "the persona {did} is recorded as `{LEGACY_PERSONA}`"
-        )));
-    }
-    Ok(found)
-}
-
 /// The DID of the vault `names` names below `start` (or at the top level
 /// without one) in `branch`: each child as its parent vouches for it.
 async fn resolve<S: PeerSpace, M: Mode>(
@@ -591,7 +564,10 @@ async fn resolve<S: PeerSpace, M: Mode>(
             let Some((first, rest)) = names.split_first() else {
                 return Ok(None);
             };
-            let Some(did) = root(branch, first, peer).await? else {
+            let Some(did) = secrets::root(branch, first, peer)
+                .await
+                .map_err(unavailable)?
+            else {
                 return Ok(None);
             };
             (did, rest)
@@ -1272,8 +1248,9 @@ impl<S: Clone, M: Mode> Peer<S, M> {
         Self: RegistryEnv,
     {
         self.state().refresh(self).await.map_err(unavailable)?;
-        root(self.state(), PERSONA, self)
-            .await?
+        secrets::root(self.state(), PERSONA, self)
+            .await
+            .map_err(unavailable)?
             .ok_or_else(|| CredentialError::NotFound("no persona vault".to_string()))
     }
 }
@@ -1420,7 +1397,7 @@ mod tests {
     #[cfg(target_arch = "wasm32")]
     wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
-    use super::{LEGACY_PERSONA, PERSONA, SpaceVaultExt as _};
+    use super::{PERSONA, SpaceVaultExt as _};
     use crate::Peer;
     use crate::helpers::{
         onboard, test_credential_store, test_custodian, test_grant, test_owned, test_peer,
@@ -1471,7 +1448,7 @@ mod tests {
     async fn it_opens_creates_and_loads_as_asked() -> anyhow::Result<()> {
         let peer = bare_peer().await?;
         let custodian = test_custodian(&peer).await?;
-        let persona = || peer.state().vault("persona");
+        let persona = || peer.state().vault(PERSONA);
 
         let missing = persona().load().via(&custodian).perform(&peer).await;
         assert!(
@@ -1497,101 +1474,13 @@ mod tests {
         Ok(())
     }
 
-    /// A space an earlier release onboarded records its persona as
-    /// `account`. Until that is moved, a peer on it is told to migrate,
-    /// not that there is no persona, and neither opening nor creating one
-    /// makes a second. Moved, it is the same persona, opened by the same
-    /// custodian, and moving it again writes nothing.
-    #[dialog_common::test]
-    async fn it_makes_no_second_persona_beside_an_unmigrated_one() -> anyhow::Result<()> {
-        let peer = bare_peer().await?;
-        let custodian = test_custodian(&peer).await?;
-        let before = peer
-            .state()
-            .vault(LEGACY_PERSONA)
-            .create()
-            .perform(&peer)
-            .await?;
-        before.add(custodian.did()).perform(&peer).await?;
-        before.delegate(peer.did()).perform(&peer).await?;
-        let head = peer.state().revision();
-
-        let asked = peer.authority().await;
-        assert!(
-            matches!(asked, Err(CredentialError::NeedsMigration(_))),
-            "{asked:?}"
-        );
-        let persona = || peer.state().vault(PERSONA);
-        for (how, vault) in [
-            ("create", persona().create()),
-            ("open", persona().open()),
-            ("load", persona().load()),
-        ] {
-            let refused = vault.via(&custodian).perform(&peer).await;
-            assert!(
-                matches!(refused, Err(CredentialError::NeedsMigration(_))),
-                "{how}: {refused:?}"
-            );
-        }
-        assert_eq!(peer.state().revision(), head, "nothing was written");
-
-        secrets::rename_root(peer.state(), LEGACY_PERSONA, PERSONA, &peer).await?;
-        assert_eq!(peer.authority().await?, *before.did());
-        let opened = persona().load().via(&custodian).perform(&peer).await?;
-        assert_eq!(opened.did(), before.did());
-        assert_eq!(
-            secrets::root(peer.state(), LEGACY_PERSONA, &peer).await?,
-            None,
-            "the earlier name is gone"
-        );
-
-        let head = peer.state().revision();
-        secrets::rename_root(peer.state(), LEGACY_PERSONA, PERSONA, &peer).await?;
-        assert_eq!(peer.state().revision(), head, "moved once");
-        Ok(())
-    }
-
-    /// The migration of the branch that keeps a peer's state moves the persona
-    /// with the rest, so an embedder that migrates its branches has done all:
-    /// the peer acts for the same persona after it, and as before it is told
-    /// to migrate until then.
-    #[dialog_common::test]
-    async fn it_moves_the_persona_in_the_migration_of_the_state() -> anyhow::Result<()> {
-        let peer = bare_peer().await?;
-        let custodian = test_custodian(&peer).await?;
-        let before = peer
-            .state()
-            .vault(LEGACY_PERSONA)
-            .create()
-            .perform(&peer)
-            .await?;
-        before.add(custodian.did()).perform(&peer).await?;
-        before.delegate(peer.did()).perform(&peer).await?;
-        let asked = peer.authority().await;
-        assert!(
-            matches!(asked, Err(CredentialError::NeedsMigration(_))),
-            "{asked:?}"
-        );
-
-        peer.state().migrate().perform(&peer).await?;
-        assert_eq!(peer.authority().await?, *before.did());
-        assert_eq!(
-            secrets::root(peer.state(), LEGACY_PERSONA, &peer).await?,
-            None,
-            "the earlier name is gone"
-        );
-        let again = peer.state().migrate().perform(&peer).await?;
-        assert_eq!(again.revision, None, "moved once");
-        Ok(())
-    }
-
     /// The peer is not a member of its persona: it acts for the persona
     /// through what the persona delegates to it, and opens no copy of
     /// the persona's key.
     #[dialog_common::test]
     async fn it_holds_no_copy_of_its_personas_key() -> anyhow::Result<()> {
         let peer = test_peer().await;
-        let refused = peer.state().vault("persona").load().perform(&peer).await;
+        let refused = peer.state().vault(PERSONA).load().perform(&peer).await;
         assert!(
             matches!(refused, Err(CredentialError::Withheld(_))),
             "{refused:?}"
@@ -1599,7 +1488,7 @@ mod tests {
         let custodian = test_custodian(&peer).await?;
         assert!(
             peer.state()
-                .vault("persona")
+                .vault(PERSONA)
                 .load()
                 .via(&custodian)
                 .perform(&peer)
@@ -1616,18 +1505,13 @@ mod tests {
     async fn it_derives_a_child_from_the_key_above_it() -> anyhow::Result<()> {
         let peer = bare_peer().await?;
         let custodian = test_custodian(&peer).await?;
-        let persona = peer
-            .state()
-            .vault("persona")
-            .create()
-            .perform(&peer)
-            .await?;
+        let persona = peer.state().vault(PERSONA).create().perform(&peer).await?;
         persona.add(custodian.did()).perform(&peer).await?;
 
         let in_hand = persona.vault("peer").open().perform(&peer).await?;
         let through_copy = peer
             .state()
-            .vault("persona")
+            .vault(PERSONA)
             .vault("peer")
             .open()
             .via(&custodian)
@@ -1642,25 +1526,20 @@ mod tests {
     #[dialog_common::test]
     async fn it_opens_a_child_its_member_holds_without_the_parent() -> anyhow::Result<()> {
         let peer = bare_peer().await?;
-        let persona = peer
-            .state()
-            .vault("persona")
-            .create()
-            .perform(&peer)
-            .await?;
+        let persona = peer.state().vault(PERSONA).create().perform(&peer).await?;
         let peers = persona.vault("peer").open().perform(&peer).await?;
         let other = peer_on(peer.state().into(), peer.storage().clone()).await?;
         peers.add(other.did()).perform(&peer).await?;
 
         let opened = other
             .state()
-            .vault("persona")
+            .vault(PERSONA)
             .vault("peer")
             .load()
             .perform(&other)
             .await?;
         assert_eq!(opened.did(), peers.did());
-        let above = other.state().vault("persona").load().perform(&other).await;
+        let above = other.state().vault(PERSONA).load().perform(&other).await;
         assert!(
             matches!(above, Err(CredentialError::Withheld(_))),
             "{above:?}"
@@ -1673,16 +1552,12 @@ mod tests {
     #[dialog_common::test]
     async fn it_refuses_a_vault_its_peer_has_no_key_toward() -> anyhow::Result<()> {
         let peer = bare_peer().await?;
-        peer.state()
-            .vault("persona")
-            .create()
-            .perform(&peer)
-            .await?;
+        peer.state().vault(PERSONA).create().perform(&peer).await?;
         let other = peer_on(peer.state().into(), peer.storage().clone()).await?;
 
         let opened = other
             .state()
-            .vault("persona")
+            .vault(PERSONA)
             .vault("peer")
             .open()
             .perform(&other)
@@ -1731,12 +1606,7 @@ mod tests {
     async fn it_ignores_a_child_record_its_parent_did_not_sign() -> anyhow::Result<()> {
         let peer = bare_peer().await?;
         let custodian = test_custodian(&peer).await?;
-        let persona = peer
-            .state()
-            .vault("persona")
-            .create()
-            .perform(&peer)
-            .await?;
+        let persona = peer.state().vault(PERSONA).create().perform(&peer).await?;
         persona.add(custodian.did()).perform(&peer).await?;
         let forger = Ed25519Signer::generate().await?;
         secrets::record_child(
@@ -1751,7 +1621,7 @@ mod tests {
 
         let peers = peer
             .state()
-            .vault("persona")
+            .vault(PERSONA)
             .vault("peer")
             .open()
             .via(&custodian)
@@ -1767,12 +1637,7 @@ mod tests {
     async fn it_acts_for_the_persona_its_space_records() -> anyhow::Result<()> {
         let peer = bare_peer().await?;
         assert!(peer.authority().await.is_err());
-        let persona = peer
-            .state()
-            .vault("persona")
-            .create()
-            .perform(&peer)
-            .await?;
+        let persona = peer.state().vault(PERSONA).create().perform(&peer).await?;
         assert_eq!(peer.authority().await?, *persona.did());
         assert_ne!(*persona.did(), peer.did(), "the persona's key is its own");
         Ok(())
@@ -1787,7 +1652,7 @@ mod tests {
         let custodian = test_custodian(&peer).await?;
         let persona = peer
             .state()
-            .vault("persona")
+            .vault(PERSONA)
             .open()
             .via(&custodian)
             .perform(&peer)
@@ -1802,7 +1667,7 @@ mod tests {
             .await?;
         let peers = peer
             .state()
-            .vault("persona")
+            .vault(PERSONA)
             .vault("peer")
             .load()
             .perform(&peer)
@@ -1842,7 +1707,7 @@ mod tests {
         let custodian = test_custodian(&peer).await?;
         let old = peer
             .state()
-            .vault("persona")
+            .vault(PERSONA)
             .load()
             .via(&custodian)
             .perform(&peer)
@@ -1864,7 +1729,7 @@ mod tests {
 
         let reopened = peer
             .state()
-            .vault("persona")
+            .vault(PERSONA)
             .load()
             .via(&custodian)
             .perform(&peer)
@@ -1881,7 +1746,7 @@ mod tests {
             b"kept"
         );
 
-        for names in [vec!["persona"], vec!["persona", "peer"]] {
+        for names in [vec![PERSONA], vec![PERSONA, "peer"]] {
             let mut reference = removed.state().vault(names[0]);
             for name in &names[1..] {
                 reference = reference.vault(*name);
@@ -1924,7 +1789,7 @@ mod tests {
         );
         let persona = peer
             .state()
-            .vault("persona")
+            .vault(PERSONA)
             .load()
             .via(&custodian)
             .perform(&peer)
@@ -1972,7 +1837,7 @@ mod tests {
             .await?;
         let persona = peer
             .state()
-            .vault("persona")
+            .vault(PERSONA)
             .load()
             .via(&custodian)
             .perform(&peer)
@@ -1996,7 +1861,7 @@ mod tests {
         assert_eq!(peer.authority().await?, *persona.did());
         let reopened = peer
             .state()
-            .vault("persona")
+            .vault(PERSONA)
             .load()
             .via(&custodian)
             .perform(&peer)
@@ -2004,7 +1869,7 @@ mod tests {
         assert_eq!(reopened.did(), persona.did());
         let refused = peer
             .state()
-            .vault("persona")
+            .vault(PERSONA)
             .load()
             .via(&owner)
             .perform(&peer)
@@ -2035,7 +1900,7 @@ mod tests {
         let custodian = test_custodian(&peer).await?;
         let peers = peer
             .state()
-            .vault("persona")
+            .vault(PERSONA)
             .vault("peer")
             .open()
             .via(&custodian)

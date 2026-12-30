@@ -88,7 +88,7 @@ use dialog_query::attribute::declaration::{Declaration, identifier_attr};
 use dialog_query::rule::statement::name_attr;
 use dialog_search_tree::Manifest;
 use dialog_search_tree::nodes;
-use futures_util::future::{join, try_join_all, try_join3};
+use futures_util::future::{join, try_join, try_join_all};
 use futures_util::{TryStreamExt as _, stream};
 use std::collections::{BTreeMap, BTreeSet};
 use std::mem::take;
@@ -101,7 +101,6 @@ use crate::repository::branch::context::begin_successor;
 use crate::repository::branch::induction::MarkError;
 use crate::repository::branch::transaction::{Replacing, awaits_migration};
 use crate::repository::branch::upgrade::{Decoded, Read, convert, moved};
-use crate::repository::secrets::{LEGACY_PERSONA, PERSONA, SecretError, renamed_root};
 use crate::repository::snapshot::Snapshot;
 use crate::rules::{is_rule_attribute, on_attr, source_attr};
 use crate::stack::durable::{claims, facts_of, on_entity, tree_named};
@@ -645,15 +644,10 @@ impl BeginMigration<'_> {
             let rules = stored_rules(&archive, &root, bodies, store).await?;
             Ok::<_, CommitError>((rules, unrun))
         };
-        let read = try_join3(
-            primary,
-            layer_rules(&archive, &root, store),
-            persona(branch, env),
-        );
+        let read = try_join(primary, layer_rules(&archive, &root, store));
         let (read, ()) = join(read, count).await;
-        let ((rules, unrun), layers, persona) = read?;
+        let ((rules, unrun), layers) = read?;
         if let Some(migrating) = &mut batch.migrating {
-            migrating.persona = persona;
             migrating.unrun = unrun;
         }
         Ok(Some(Migration {
@@ -661,22 +655,6 @@ impl BeginMigration<'_> {
             rules,
             layers,
         }))
-    }
-}
-
-/// What moves the vault a peer acts for, on the branch that keeps its state, to
-/// the name this release knows it by. Nothing on any other branch.
-async fn persona<Env: MigrateEnv>(
-    branch: &Branch,
-    env: &Env,
-) -> Result<Vec<Instruction>, CommitError> {
-    let mut changes = Changes::new();
-    match renamed_root(branch, LEGACY_PERSONA, PERSONA, &mut changes, env).await {
-        // A vault recorded under an entity that is no DID is a peer's doing,
-        // and holds the name: nobody acts for it, and nothing is moved.
-        Ok(()) | Err(SecretError::Encoding(_)) => Ok(changes.into_instructions()),
-        Err(SecretError::Query(error)) => Err(error.into()),
-        Err(SecretError::Commit(error)) => Err(error),
     }
 }
 
@@ -904,16 +882,6 @@ impl EndMigration {
         let own = wrote.filter(|(the, _)| *the == source_attr());
         let own: BTreeSet<Entity> = own.map(|(_, of)| of.clone()).collect();
         let (mut batch, mut rules, concepts) = Box::pin(convert(batch, env)).await?;
-        let persona = batch
-            .migrating
-            .iter_mut()
-            .map(|held| take(&mut held.persona));
-        let persona: Vec<Instruction> = persona.flatten().collect();
-        if !persona.is_empty() {
-            let commit = Commit::new(batch.staged_view(), stream::iter(persona));
-            Box::pin(commit.machinery().perform(env)).await?;
-            batch.adopt();
-        }
         let said = batch.migrating.iter().flat_map(|held| held.renamed.iter());
         // A rule whose entity held several names none of them by itself: what
         // names that entity is left as it is.
