@@ -546,6 +546,59 @@ async fn kept_out<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> R
     Ok(())
 }
 
+/// A rule that hands a command on to itself does not settle, so it is set aside
+/// and the commit's rules run again without it. What it handed on is then no
+/// command: a match over a stored fact of the same relation and entity is set
+/// aside for that fact's key, and the command lands.
+async fn started_again<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
+    let field = |name: &str, kind: &str| json!({ "the": format!("cmd.loop/{name}"), "as": kind, "in": "channel:" });
+    let mut again = reads("cmd.loop", &[("item", "item"), ("key", "key")]);
+    again["assert"]["with"]["item"]["as"] = json!("text:");
+    again["assert"]["with"]["key"]["as"] = json!("text:");
+    again["assert"]["with"]["list"] = json!({ "the": "cmd.loop/list", "as": "entity:" });
+    again["where"]["list"] = var("list");
+    again["where"]["this"] = var("this");
+    let turns: InductiveRule = serde_json::from_value(json!({
+        "assert!": { "with": {
+            "list": field("list", "entity:"),
+            "item": field("item", "text:"),
+            "key": field("key", "text:")
+        } },
+        "when": [again]
+    }))?;
+    let mark = json!({ "mark": { "the": "todo.list/mark", "as": "text:" } });
+    let marks = puts(mark.clone(), "cmd.loop", &[("item", "mark")])?;
+    let mut asked = reads("cmd.loop", &[("key", "entry/key")]);
+    asked["assert"]["with"]["key"]["as"] = json!("text:");
+    asked["assert"]["with"]["list"] = json!({ "the": "cmd.loop/list", "as": "entity:" });
+    asked["where"]["list"] = var("this");
+    asked["where"]["this"] = var("asked");
+    let files: InductiveRule = serde_json::from_value(json!({
+        "assert!": { "with": { "entry": entry() } },
+        "when": [
+            { "assert": { "with": mark }, "where": { "this": var("this"), "mark": var("entry") } },
+            asked
+        ]
+    }))?;
+
+    let branch = open(session, peer, &[turns.clone(), marks, files.clone()]).await?;
+    let mut arrived = asks("cmd.loop", "cmd:1", text("zz"))?;
+    let item = "cmd.loop/item".parse()?;
+    arrived.associate(item, "cmd:1".parse()?, text("old"), Cardinality::One);
+    arrive(&branch, session, arrived).await?;
+    branch.refresh(session).await?;
+    let asked = command(&branch, session, asks("cmd.loop", "cmd:1", text("N7"))?).await;
+    ensure!(asked.is_ok(), "{asked:?}");
+    let said = aside(&branch, &turns.this())?;
+    ensure!(
+        said.iter().any(|said| said.contains("did not settle")),
+        "{said:?}"
+    );
+    let said = aside(&branch, &files.this())?;
+    ensure!(said.iter().any(|said| said.contains("zz")), "{said:?}");
+    Ok(())
+}
+
 #[dialog_common::test]
 async fn it_refuses_a_command_a_rule_cannot_answer() -> Result<()> {
     let (session, peer) = test_session_with_peer().await;
@@ -588,4 +641,18 @@ async fn it_lands_a_command_beside_a_stored_key_no_list_holds_on_a_filesystem() 
     let root = tempfile::tempdir()?;
     let (session, peer) = filesystem_session_with_peer(root.path()).await?;
     kept_out(&session, &peer).await
+}
+
+#[dialog_common::test]
+async fn it_reads_no_command_a_run_that_started_again_handed_on() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    started_again(&session, &peer).await
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_reads_no_command_a_run_that_started_again_handed_on_on_a_filesystem() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+    started_again(&session, &peer).await
 }
