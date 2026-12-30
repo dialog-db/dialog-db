@@ -72,7 +72,7 @@
 //! analysis has it. A cycle of reads repeats a concept and a key, since
 //! the keys a program's rules name are finitely many.
 
-use super::exit::{Exit, Exiting};
+use super::exit::{Exit, Exiting, Way};
 use crate::concept::descriptor::ConceptDescriptor;
 use crate::error::EvaluationError;
 use crate::memo::Memo;
@@ -336,17 +336,18 @@ impl<'a> Descent<'a> {
             .is_some_and(|it| lock(it).settled.is_some())
     }
 
-    /// What `reading` read of `concept`, on a cycle of rules, by `analysis`,
-    /// if that is kept.
+    /// What `reading` read of `concept`, on a cycle of rules, by `analysis`
+    /// and `way`, if that is kept.
     pub(crate) fn settled(
         &self,
         concept: &ConceptDescriptor,
         analysis: &Arc<ProgramAnalysis>,
+        way: &Way,
         reading: &Exiting,
     ) -> Option<Arc<Exit>> {
         let state = lock(self.shared.as_ref()?);
         let mut kept = state.settled.as_ref()?.iter();
-        let found = kept.find(|exit| exit.answers(concept, analysis, reading));
+        let found = kept.find(|exit| exit.answers(concept, analysis, way, reading));
         found.cloned()
     }
 
