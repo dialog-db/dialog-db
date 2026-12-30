@@ -880,6 +880,62 @@ async fn it_tells_a_commands_key_from_a_stored_one_through_a_record() -> Result<
     Ok(())
 }
 
+/// The move and the placement of a block as Tonk's library writes them, two
+/// rules each: one to a key that is no position is refused as it is sent and
+/// leaves the block where it was, and one to a position moves it.
+#[dialog_common::test]
+async fn it_leaves_a_block_where_it_was_for_a_move_to_no_position() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    notebook
+        .submit(
+            "(concept :notebook/at :the xyz.tonk.notebook.at :as {position entity})
+             (concept :block/place :the xyz.tonk.block/place
+               :as {:subject entity :notebook entity :key text})
+             (concept :block/move :the xyz.tonk.block/move
+               :as {:subject entity :notebook entity :from text :key text})
+             (induce {:when #{(_ :block/place! {:subject ?b :notebook ?n :key ?k})}
+                      :assert #{(?n :notebook/at* {?k ?b})}})
+             (induce {:when #{(_ :block/place! {:subject ?b :notebook ?n :key ?k})
+                              (?n :notebook/at* {?old ?b})
+                              (unless (?old = ?k))}
+                      :retract #{(?n :notebook/at* {?old ?b})}})
+             (induce {:when #{(_ :block/move! {:subject ?b :notebook ?n :key ?k})}
+                      :assert #{(?n :notebook/at* {?k ?b})}})
+             (induce {:when #{(_ :block/move! {:subject ?b :notebook ?n :key ?k})
+                              (?n :notebook/at* {?old ?b})
+                              (unless (?old = ?k))}
+                      :retract #{(?n :notebook/at* {?old ?b})}})",
+        )
+        .await?;
+    notebook
+        .submit(r#"(assert (id:nb :notebook/at* {"Z" id:block}))"#)
+        .await?;
+    let place = "(select (id:nb :notebook/at* {?k ?b}))";
+    for sent in [
+        r#"(:block/move! {:subject id:block :notebook id:nb :from "Z" :key "zz"})"#,
+        r#"(:block/place! {:subject id:block :notebook id:nb :key "zz"})"#,
+    ] {
+        let error = notebook.submit(sent).await.expect_err(sent);
+        assert!(
+            matches!(error.downcast_ref(), Some(ApplyError::Unanswered { .. })),
+            "{sent}: {error:?}"
+        );
+        assert_eq!(
+            report(&mut notebook, place).await?,
+            [r#"(id:nb :notebook/at* {"Z" id:block})"#],
+            "{sent}"
+        );
+    }
+    notebook
+        .submit(r#"(:block/move! {:subject id:block :notebook id:nb :from "Z" :key "N3"})"#)
+        .await?;
+    assert_eq!(
+        report(&mut notebook, place).await?,
+        [r#"(id:nb :notebook/at* {"N3" id:block})"#]
+    );
+    Ok(())
+}
+
 /// A stored key refuses nothing for being a text that the command says too, as
 /// its title: neither read straight, nor where a deduction joins the two.
 #[dialog_common::test]
