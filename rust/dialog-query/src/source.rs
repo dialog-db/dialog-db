@@ -87,7 +87,8 @@ pub struct MissedCycle {
 /// reports them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Unsettled {
-    /// The concepts of the recursion, sorted.
+    /// The concepts of the recursion, sorted, then the entries of a keyed
+    /// collection it goes through, by which two of one collection differ.
     pub component: Vec<crate::Entity>,
     /// The rules left out of it, in the order they were installed.
     pub rules: Vec<Quarantine>,
@@ -107,7 +108,8 @@ pub struct Unsettled {
 /// that a rule reads, answers the default. One that fails ends the evaluation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Settled {
-    /// The concepts of the recursion, sorted.
+    /// The concepts of the recursion, sorted, then the entries of a keyed
+    /// collection it goes through, by which two of one collection differ.
     pub component: Vec<crate::Entity>,
 }
 
@@ -200,6 +202,11 @@ pub(crate) mod test {
         selects: Arc<AtomicUsize>,
         /// Whether what it reads is held locally, as it says it is.
         at_hand: bool,
+        /// Which read of several finds fewest, where that is not read: what
+        /// it says, and after how many polls. None for never.
+        narrowest: Option<Option<(usize, Option<usize>)>>,
+        /// How many times it was asked that.
+        compared: Arc<AtomicUsize>,
     }
 
     /// What evaluation keeps between queries is the operator's to hold.
@@ -231,7 +238,16 @@ pub(crate) mod test {
                 streamed: Arc::default(),
                 selects: Arc::default(),
                 at_hand: true,
+                narrowest: None,
+                compared: Arc::default(),
             }
+        }
+
+        /// This env, saying of any reads that `told` finds fewest, once it
+        /// was polled so many times, or never saying it.
+        pub fn telling_narrowest(mut self, told: Option<(usize, Option<usize>)>) -> Self {
+            self.narrowest = Some(told);
+            self
         }
 
         /// This env, saying that nothing it reads is held locally.
@@ -251,6 +267,11 @@ pub(crate) mod test {
         /// [`reset`](Self::reset).
         pub fn selects(&self) -> usize {
             self.selects.load(Ordering::SeqCst)
+        }
+
+        /// How many times it was asked which read of several finds fewest.
+        pub fn compared(&self) -> usize {
+            self.compared.load(Ordering::Relaxed)
         }
 
         /// Start counting streamed facts and selects from zero.
@@ -369,6 +390,29 @@ pub(crate) mod test {
                 .select(input)
                 .estimate_perform(self.operator)
                 .await
+        }
+    }
+
+    #[dialog_capability::provider]
+    impl Provider<dialog_corpus::Narrowest> for TestEnv<'_> {
+        async fn execute(
+            &self,
+            input: Vec<Selector<Constrained>>,
+        ) -> Result<Option<usize>, DialogCorpusError> {
+            self.compared.fetch_add(1, Ordering::Relaxed);
+            match self.narrowest {
+                Some(Some((polls, told))) => {
+                    for _ in 0..polls {
+                        tokio::task::yield_now().await;
+                    }
+                    Ok(told)
+                }
+                Some(None) => std::future::pending().await,
+                None => {
+                    let claims = self.branch.claims();
+                    claims.narrowest(input, self.operator).await
+                }
+            }
         }
     }
 
