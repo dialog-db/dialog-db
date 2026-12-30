@@ -144,17 +144,18 @@ impl Planner {
     /// A premise that can run once some variables are bound can run once
     /// more are, and then leaves all of its own bound. So what the whole
     /// binds is the same in every order that runs, and it is found here
-    /// without choosing the cheapest. Only a body that has no order, or
-    /// that holds a formula, whose outputs planning may read through a type,
-    /// is planned.
+    /// without choosing the cheapest. A formula's outputs may be read through
+    /// a type, by premises that planning adds, so a body that holds one is
+    /// [narrowed](Self::narrow) first, as a plan of it is. Only a body that
+    /// has no order is planned, for its error.
     pub(crate) fn binds(
         premises: &[Premise],
         types: &Arc<TypeEnv>,
     ) -> Result<Environment, TypeError> {
+        let planner = || Planner::with_types(premises.to_vec(), types.clone());
         let planned = || {
-            Planner::with_types(premises.to_vec(), types.clone())
-                .plan(&Environment::new())
-                .map(|plan| plan.binds)
+            let plan = planner().plan(&Environment::new());
+            plan.map(|plan| plan.binds)
         };
         let formulas = premises.iter().any(|premise| {
             matches!(
@@ -163,9 +164,16 @@ impl Planner {
                     | Premise::Unless(Negation(Proposition::Formula(_)))
             )
         });
-        if formulas {
-            return planned();
-        }
+        let narrowed = match formulas {
+            true => {
+                let mut planner = planner();
+                planner.premises = pattern::lower(planner.premises);
+                planner.narrow()?;
+                Some(planner.premises)
+            }
+            false => None,
+        };
+        let premises = narrowed.as_deref().unwrap_or(premises);
         let mut bound = Environment::new();
         let mut waiting: Vec<Needs> = premises.iter().map(Needs::of).collect();
         while !waiting.is_empty() {

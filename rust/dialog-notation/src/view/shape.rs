@@ -2054,6 +2054,21 @@ impl Shaped {
             && self.parts == other.parts
     }
 
+    /// Whether a rule that reads `other`'s value, or `other`'s own form
+    /// compiled again, comes to what it does of this one: it is the same but
+    /// for what is said of it and what it is written and drawn as elsewhere.
+    pub(crate) fn reads_as(&self, other: &Shaped) -> bool {
+        self.same_rule(other)
+            && self.entity == other.entity
+            && self.layers == other.layers
+            && self.chains == other.chains
+            && self.laid == other.laid
+            && self.stored == other.stored
+            && self.stored_of == other.stored_of
+            && self.reads == other.reads
+            && self.held == other.held
+    }
+
     /// The premises of the parts it gathers whose holes `asked` does
     /// not take, and of every part below one: what a read that leaves
     /// a gathered field out does not read.
@@ -2591,6 +2606,36 @@ pub(crate) fn reads<'a>(tree: &Syntax, shapes: &'a BTreeMap<String, Shaped>) -> 
             .get_key_value(name)
             .map(|(relation, _)| relation.as_str())
     })
+}
+
+/// Whether `tree` reads or writes a relation of `sought` anywhere, or one of
+/// `shapes` whose rule, as written, comes to one through any others.
+pub(crate) fn reaches(
+    tree: &Syntax,
+    sought: &BTreeSet<&str>,
+    shapes: &BTreeMap<String, Shaped>,
+) -> bool {
+    if sought.is_empty() {
+        return false;
+    }
+    let mut reached: BTreeSet<&str> = sought.clone();
+    loop {
+        let known = |name: &str| reached.get(name).copied();
+        let more: Vec<&str> = shapes
+            .iter()
+            .filter(|(relation, _)| !reached.contains(relation.as_str()))
+            .filter(|(_, shaped)| {
+                let reads = shaped.stored_of.as_deref().map(|(_, reads, _)| reads);
+                let mut reads = reads.into_iter().flatten().chain(&shaped.premises);
+                reads.any(|premise| relation_in(premise, &known).is_some())
+            })
+            .map(|(relation, _)| relation.as_str())
+            .collect();
+        if more.is_empty() {
+            return relation_in(tree, &known).is_some();
+        }
+        reached.extend(more);
+    }
 }
 
 /// The indexes of `premises` that read the value of a rule of `shapes` where
