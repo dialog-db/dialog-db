@@ -200,6 +200,29 @@ is read in both formats until the last of them is.
 
 - Nothing stored is rewritten, and there is nothing to run. An older release
   reading such a mix still answers as it did.
+### In a browser, a file replaced while it is read is read again
+
+[#2547](https://github.com/dialog-db/dialog-db/pull/2547), for [#2542](https://github.com/dialog-db/dialog-db/issues/2542).
+
+In a browser's file system, a read of a file that another tab, worker or sync
+was writing at that moment failed, and the save or sync with it. The file is now
+opened again, ten times at most.
+
+What this changes for you:
+
+- "The requested file could not be read" and "network error" no longer come of
+  two writers at work. Where a file is replaced at each of the ten tries the
+  error says so: `tried 10 times`.
+- A file that is removed while it is read is answered as one that is not there.
+- A file read in parts is opened again only before its first part. After that
+  the read may still fail, since the rest would be of another file.
+- A read of a file nobody replaces asks the browser for nothing more.
+
+Why: a browser hands out a file as it was when it was opened, and refuses to read
+it once it was replaced. Nothing was lost, and the next try went through.
+
+Compatibility and migration: nothing stored changes. 0.5.1 still fails such a
+read.
 
 ### In a loop of rules, a head that names a type concludes that type alone
 
