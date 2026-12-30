@@ -930,8 +930,9 @@ What this changes for you:
   `(option ?x)` leaves its property out where it has no value. No other
   attribute takes a record.
 - The properties are drawn in the order of their names, on every device. Where
-  the order matters (`flex-flow` after `flex-direction` sets it again), write
-  the longer names alone.
+  the order matters, write the longer names alone: `border-width` comes after
+  `border-bottom` and sets its width again, `border-radius` after
+  `border-bottom-left-radius`, and `flex-flow` after `flex-direction`.
 - A value holds text, numbers, colors and the functions that load nothing. One
   with `url(…)` or another function that may load, an open quote or bracket, a
   `;`, `{`, `}` or `\` is refused where the view is written. One that a fact

@@ -372,7 +372,10 @@ fn written(name: &str, attribute: &Attribute, holes: &Holes) -> Option<String> {
 fn styled(properties: &[(String, Attribute)], holes: &Holes) -> (String, Vec<String>) {
     let (mut style, mut left) = (Vec::new(), Vec::new());
     for (property, value) in properties {
-        let Some(value) = written(property, value, holes).filter(|value| !value.is_empty()) else {
+        // As the attribute it is in: `background` is a property here, and not
+        // the attribute that takes a URL.
+        let value = written("style", value, holes).filter(|value| !value.is_empty());
+        let Some(value) = value else {
             continue;
         };
         let drawn = policy::style::holds(&value);

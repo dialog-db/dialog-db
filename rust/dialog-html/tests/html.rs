@@ -1003,6 +1003,51 @@ async fn it_writes_a_style_from_facts() -> Result<()> {
     Ok(())
 }
 
+/// A property that is also the name of an attribute that takes a URL,
+/// `background`, is written as its facts have it, in a list as alone, and not
+/// percent-encoded as a part of an address is.
+#[dialog_common::test]
+async fn it_writes_a_background_from_facts_as_it_is() -> Result<()> {
+    for (style, tone, drawn) in [
+        ("?tone", "rgb(1, 2, 3)", "rgb(1, 2, 3)"),
+        ("[?tone]", "#0a0b0c", "#0a0b0c"),
+        (r#"[?tone " none"]"#, "rgb(1, 2, 3)", "rgb(1, 2, 3) none"),
+        (
+            r#"["linear-gradient(" ?tone ")"]"#,
+            "red, blue",
+            "linear-gradient(red, blue)",
+        ),
+    ] {
+        let mut notebook = Notebook::open().await?;
+        let document = format!(
+            r#"
+            (concept :panel/tone :the xyz.panel/tone :as text)
+            (concept :panel/item :the xyz.panel/item :as {{:html any}})
+            (view/html (?p :panel/item ?item)
+              (?p :panel/tone ?tone)
+              (?item = [:section {{:style {{:background {style}}}}} "Inbox"]))"#
+        );
+        write(&mut notebook, &document).await?;
+        write(
+            &mut notebook,
+            &format!("(assert (p:1 :panel/tone \"{tone}\"))"),
+        )
+        .await?;
+        let select = "(select (?p :panel/item {:html ?item}))";
+        let mut page = drawing(&mut notebook, select).await?;
+        notebook.frame(&mut page).await?;
+        let expected = format!("<section style=\"background: {drawn}\">Inbox</section>");
+        assert_eq!(page.html.host().render(), expected, "{style}");
+        assert_eq!(
+            once(&notebook, &document, select).await?,
+            expected,
+            "{style}"
+        );
+        assert!(page.html.left_out()?.is_empty(), "{style}");
+    }
+    Ok(())
+}
+
 /// What `select` is to a page that has just started: it is told of no
 /// document, and reads the view the branch holds.
 async fn arrived(notebook: &Notebook, select: &str) -> Result<dialog_notation::Checked> {
