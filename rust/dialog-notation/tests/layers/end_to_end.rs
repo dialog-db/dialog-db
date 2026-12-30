@@ -715,6 +715,7 @@ async fn redraws_a_view_after_its_button_writes_a_layer<E: Writer>(
     let command = page.fired(&Fired {
         binding: handler.binding,
         data: Vec::new(),
+        command: None,
     })?;
     layered.write(&command.text()?).await?;
     assert_eq!(

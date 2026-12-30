@@ -17,8 +17,9 @@ use dialog_corpus::selector::Constrained;
 use dialog_corpus::tree::{ATTRIBUTE_STORAGE, CorpusNode, selector_range};
 use dialog_corpus::{
     AtHand, Changes, DialogCorpusError, EachAtHand, Entity, Estimate, Fact, FactStream, FactView,
-    Holding, LayerIndex, Layered, Likelihood, Lookahead, Outlook, Overlaid, Preload, PreloadQueue,
-    PreloadRequest, Select, SelectIn, Selector, SortKey, Speculation, Statement, sort_key,
+    Holding, LayerIndex, Layered, Likelihood, Lookahead, Narrowest, Outlook, Overlaid, Preload,
+    PreloadQueue, PreloadRequest, Select, SelectIn, Selector, SortKey, Speculation, Statement,
+    sort_key,
 };
 use dialog_corpus::{Relation as CorpusRelation, Standing, Value};
 use dialog_effects::archive::{ArchiveError, Get, Put};
@@ -47,7 +48,7 @@ use dialog_query::type_system::reads_concluded;
 use dialog_query::unmade::{self, LeavesOut, Question};
 use dialog_query::{DeductiveRule, InductiveRule, Negation, Premise, Proposition, Selection};
 use dialog_search_tree::DialogSearchTreeError;
-use dialog_search_tree::{KeyRanges, Manifest};
+use dialog_search_tree::{Extents, KeyRanges, Manifest};
 use futures_util::future::{join, join_all, try_join, try_join_all};
 use futures_util::{FutureExt as _, StreamExt, TryStreamExt as _, poll, stream};
 use std::future::Future;
@@ -303,6 +304,15 @@ impl Composite {
         }
     }
 
+    /// Read each durable layer as a query does
+    /// ([`DurableLayer::read`]): at its tree also where a commit missed a
+    /// block of it.
+    pub(crate) fn read_missed(&mut self, durables: &[DurableLayer]) {
+        for (source, durable) in self.sources.iter_mut().skip(1).zip(durables) {
+            *source = durable.read();
+        }
+    }
+
     /// Read none of `layers`, durable layers of a stack's composite: as the
     /// stack does once it holds them no more.
     pub(crate) fn drop_durables(&mut self, layers: &[Entity]) {
@@ -536,7 +546,7 @@ impl<'a> QueryLayer<'a> {
                     .map(|_| None)
                     .chain(durables.layers().iter().cloned().map(Some))
                     .collect();
-                sources.extend(durables.lines(pinned).iter().map(DurableLayer::source));
+                sources.extend(durables.lines(pinned).iter().map(DurableLayer::read));
                 names
             }
             _ => Vec::new(),
@@ -1141,8 +1151,12 @@ pub(crate) struct Ahead {
     /// in ([`Likelihood::Needed`]). They are the query's own: no other evaluation drives them, and they end
     /// with it. Made for the first of them, as most queries hold none.
     needed: OnceLock<Box<PreloadQueue>>,
-    /// How many rows the query's premises hold ahead between them.
-    held: AtomicUsize,
+    /// How many rows each of the query's premises says it holds ahead
+    /// ([`Holding`]), by its [place](Outlook::place). One that holds none is
+    /// not listed.
+    held: Mutex<BTreeMap<usize, usize>>,
+    /// How many premises have a place.
+    places: AtomicUsize,
     /// The rules each line stores, by the line's place, once a read of
     /// every rule has read them whole ([`QueryEnv::read_every_rule`]). The
     /// environments sharing this read the same lines at the same heads.
@@ -2966,6 +2980,26 @@ impl Provider<Estimate> for QueryEnv<'_> {
 }
 
 #[dialog_capability::provider]
+impl Provider<Narrowest> for QueryEnv<'_> {
+    async fn execute(
+        &self,
+        input: Vec<Selector<Constrained>>,
+    ) -> Result<Option<usize>, DialogCorpusError> {
+        let env: &dyn TreeEnv = self.env;
+        let reads = input.iter().map(|selector| async move {
+            let extents = of_each(&self.sources, |_, source| {
+                crate::Select::from_view(source.as_view(), selector.clone()).extent(env)
+            });
+            // A line with no tree has none for any of the reads.
+            let extents = extents.await.into_iter().filter_map(Result::transpose);
+            extents.collect::<Result<Vec<_>, _>>()
+        });
+        let extents = Extents::new(try_join_all(reads).await?);
+        Ok(extents.narrowest(Narrowest::TOGETHER, &env).await?)
+    }
+}
+
+#[dialog_capability::provider]
 impl Provider<AtHand> for QueryEnv<'_> {
     async fn execute(&self, input: Selector<Constrained>) -> bool {
         // Where nothing can be fetched, there is nothing to spare.
@@ -3041,11 +3075,18 @@ impl Provider<Preload> for QueryEnv<'_> {
 impl Provider<Lookahead> for QueryEnv<'_> {
     async fn execute(&self, holding: Holding) -> Outlook {
         let ahead = &self.ahead;
-        let held = &ahead.held;
-        held.fetch_add(holding.now, AtomicOrdering::Relaxed);
-        let before = held.fetch_sub(holding.before, AtomicOrdering::Relaxed);
+        let place =
+            (holding.place).unwrap_or_else(|| ahead.places.fetch_add(1, AtomicOrdering::Relaxed));
+        let mut held = ahead.held.lock();
+        match holding.now {
+            0 => held.remove(&place),
+            rows => held.insert(place, rows),
+        };
+        let after = held.range(place + 1..).map(|(_, rows)| rows).sum();
+        drop(held);
         let mut outlook = Outlook {
-            held: before - holding.before,
+            place,
+            held: after,
             ..Outlook::default()
         };
         let Some(ambient) = ahead.ambient.get() else {
@@ -7919,17 +7960,38 @@ impl<'a> QueryEnv<'a> {
                 }
                 return Ok(());
             }
-            let read = env
+            let (read, underived) = env
                 .asking_derives(|derives| {
+                    let underived = RefCell::new(BTreeSet::new());
+                    let derives = |name: &str| {
+                        let derived = derives(name);
+                        if !derived {
+                            underived.borrow_mut().insert(name.to_string());
+                        }
+                        derived
+                    };
                     let derived = |the: &The| derives_name(the).is_some_and(|name| derives(&name));
-                    bundle
+                    let read = bundle
                         .installed()
                         .iter()
-                        .flat_map(|rule| ProgramAnalysis::reads(rule, derives, &derived, &known))
-                        .collect::<Vec<_>>()
+                        .flat_map(|rule| ProgramAnalysis::reads(rule, &derives, &derived, &known))
+                        .collect::<Vec<_>>();
+                    (read, underived.into_inner())
                 })
                 .await?;
             queue.extend(read);
+            // The first rule that derives one of these may close a cycle, and
+            // be left out for it. So its key is rule demand, though the body
+            // may stop before it reads the relation. A commit's verdict keeps
+            // no rule set and is no live query.
+            if env.verdict_on().is_none() && !underived.is_empty() {
+                let manifest = &env.format().await?.manifest;
+                for name in &underived {
+                    if let Ok(on) = format!("on:{name}").parse() {
+                        env.read_rules(&Index::Deriving.selector(&on), manifest);
+                    }
+                }
+            }
             Ok(())
         }
 
@@ -8183,7 +8245,7 @@ impl Program {
         let twice: HashSet<&Entity> = typed
             .iter()
             .filter(|cycle| cycle.is_typed_twice())
-            .map(TypedCycle::relation)
+            .map(TypedCycle::concept)
             .collect();
         self.entries
             .iter()

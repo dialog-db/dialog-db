@@ -580,6 +580,38 @@ pub(crate) fn row_field(at: usize) -> String {
     format!("r{at}")
 }
 
+/// `value`, a pattern as its claim reads it, with each number typed by its
+/// member, `{:n (integer 4)}`, read at a variable of that type, `{:n (integer
+/// ?v)}`, and in `ties` the `(?v = 4)` that says the number: a member is
+/// compared as the claim reads it (#1592), and a number alone is of its own
+/// type.
+fn numbers_tied(
+    value: &Syntax,
+    fresh: &mut dyn FnMut() -> Syntax,
+    ties: &mut Vec<Syntax>,
+) -> Syntax {
+    if let Some((word, number)) = super::typed_number(value) {
+        let place = fresh();
+        ties.push(Syntax::Application(
+            Box::new(place.clone()),
+            Parameters {
+                items: vec![Syntax::Reference("=".into()), number.clone()],
+                terms: BTreeMap::new(),
+            },
+        ));
+        return apply(word, vec![place]);
+    }
+    match value {
+        Syntax::Map(entries) => Syntax::Map(
+            entries
+                .iter()
+                .map(|(key, member)| (key.clone(), numbers_tied(member, fresh, ties)))
+                .collect(),
+        ),
+        other => other.clone(),
+    }
+}
+
 /// `value`, a pattern a fact's relation is matched by, with each part
 /// it does not name named, at any depth: a blank, the members of a map it
 /// does not name (a map in a fact is open, a record or a dictionary) and
@@ -874,7 +906,10 @@ impl Asking<'_> {
                         Some(resolved @ (Syntax::Map(_) | Syntax::Tuple(_))) => resolved,
                         _ => value,
                     };
-                    let pattern = named_pattern(written, &mut fresh);
+                    let mut ties = Vec::new();
+                    let written = numbers_tied(written, &mut fresh, &mut ties);
+                    taken.append(&mut ties);
+                    let pattern = named_pattern(&written, &mut fresh);
                     taken.push(Syntax::Application(
                         Box::new(whole.clone()),
                         Parameters {

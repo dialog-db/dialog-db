@@ -36,12 +36,16 @@ pub(crate) const PROBE_LOOKAHEAD: usize = 256;
 
 /// How many rows a premise holds ahead of the one being probed where nothing
 /// is fetched on a guess, once its reader has taken `taken` before it and the
-/// evaluation's other premises hold `others`, which they may have taken from
-/// this one to look ahead. A reader that stops early never says so, so what
-/// it has taken is all there is to go by. A few rows are held from the first
-/// on, which costs a reader of one row a few blocks at most and saves every
-/// longer read a round trip, and [`PROBE_LOOKAHEAD`] once it took a row that no
-/// other premise holds.
+/// premises that read what it gives hold `others`, which they may have taken
+/// from this one to look ahead. A reader that stops early never says so, so
+/// what it has taken is all there is to go by. A few rows are held from the
+/// first on, which costs a reader of one row a few blocks at most and saves
+/// every longer read a round trip, and [`PROBE_LOOKAHEAD`] once it took a row
+/// that no later premise holds.
+///
+/// Two things are no reason to wait. What a premise before this one holds was
+/// never taken from it. And a premise after it that holds [`PROBE_LOOKAHEAD`]
+/// does so because its own reader reads on, which its rows are then for.
 fn held_ahead(taken: usize, others: usize) -> usize {
     const FIRST: usize = 16;
     match taken <= others {
@@ -50,7 +54,8 @@ fn held_ahead(taken: usize, others: usize) -> usize {
     }
 }
 
-/// How many rows a premise told `env` it holds ahead ([`Lookahead`]).
+/// How many rows a premise told `env` it holds ahead for a reader that may
+/// stop ([`Lookahead`]).
 ///
 /// They are taken back when this is dropped, by a read that ended or one its
 /// reader let go of: rows nobody holds would count against how far the
@@ -58,6 +63,8 @@ fn held_ahead(taken: usize, others: usize) -> usize {
 struct Held<'a, Env: Provider<Lookahead>> {
     env: &'a Env,
     rows: usize,
+    /// Its place among the evaluation's premises, once the env told it.
+    place: Option<usize>,
 }
 
 impl<Env: Provider<Lookahead>> Held<'_, Env> {
@@ -67,19 +74,24 @@ impl<Env: Provider<Lookahead>> Held<'_, Env> {
             let holds = Holding {
                 before: self.rows,
                 now: rows,
+                place: self.place,
             };
             self.rows = rows;
-            Provider::<Lookahead>::execute(self.env, holds).await;
+            let outlook = Provider::<Lookahead>::execute(self.env, holds).await;
+            self.place = Some(outlook.place);
         }
     }
 
     /// What the env makes of looking ahead with the rows held now.
-    async fn outlook(&self) -> Outlook {
+    async fn outlook(&mut self) -> Outlook {
         let holding = Holding {
             before: self.rows,
             now: self.rows,
+            place: self.place,
         };
-        Provider::<Lookahead>::execute(self.env, holding).await
+        let outlook = Provider::<Lookahead>::execute(self.env, holding).await;
+        self.place = Some(outlook.place);
+        outlook
     }
 }
 
@@ -89,6 +101,7 @@ impl<Env: Provider<Lookahead>> Drop for Held<'_, Env> {
             let ends = Holding {
                 before: self.rows,
                 now: 0,
+                place: self.place,
             };
             // An env counts rows without waiting for anything.
             let _ = Provider::<Lookahead>::execute(self.env, ends).now_or_never();
@@ -156,7 +169,11 @@ where
             refused: false,
             taken: 0,
             hold: 0,
-            held: Held { env, rows: 0 },
+            held: Held {
+                env,
+                rows: 0,
+                place: None,
+            },
             ended: None,
         }
     }
@@ -180,14 +197,11 @@ where
             // how far it will read: the rows the other premises hold are
             // left out of what is counted as taken.
             Some(Likelihood::Needed) => {
-                let others = self
-                    .held
-                    .outlook()
-                    .await
-                    .held
-                    .saturating_sub(self.held.rows);
+                let others = self.held.outlook().await.held;
                 let hold = held_ahead(self.taken, others);
-                self.held.hold(hold).await;
+                // The rows it holds once its reader reads on are no guess.
+                let guessed = if hold < PROBE_LOOKAHEAD { hold } else { 0 };
+                self.held.hold(guessed).await;
                 hold
             }
             Some(_) => PROBE_LOOKAHEAD - 1,
@@ -296,7 +310,8 @@ mod tests {
         /// held row, where it is to.
         after: usize,
         asked: AtomicUsize,
-        held: Mutex<usize>,
+        /// What each premise says it holds, by its place.
+        held: Mutex<Vec<usize>>,
         hinted: Mutex<Vec<Likelihood>>,
     }
 
@@ -329,11 +344,36 @@ mod tests {
             let asked = self.asked.fetch_add(1, Ordering::Relaxed);
             let later = (asked >= self.after).then_some(Likelihood::Needed);
             let mut held = self.held.lock().expect("no panic");
-            *held = *held + holding.now - holding.before;
+            let place = holding.place.unwrap_or(held.len());
+            if place == held.len() {
+                held.push(0);
+            }
+            assert_eq!(held[place], holding.before, "what it said last");
+            held[place] = holding.now;
             Outlook {
                 likelihood: self.takes.or(later),
-                held: *held,
+                place,
+                held: held[place + 1..].iter().sum(),
             }
+        }
+    }
+
+    impl Listening {
+        /// Another premise says for the first time what it holds.
+        async fn another_holds(&self, rows: usize) {
+            let holds = Holding {
+                now: rows,
+                ..Holding::default()
+            };
+            Provider::<Lookahead>::execute(self, holds).await;
+        }
+
+        fn hints(&self) -> usize {
+            self.hinted.lock().expect("no panic").len()
+        }
+
+        fn held(&self) -> Vec<usize> {
+            self.held.lock().expect("no panic").clone()
         }
     }
 
@@ -388,16 +428,17 @@ mod tests {
     /// The rows a later premise only holds are no sign that the reader reads
     /// on: they are left out of what it has taken.
     #[dialog_common::test]
-    async fn it_leaves_out_the_rows_another_premise_holds() -> anyhow::Result<()> {
+    async fn it_leaves_out_the_rows_a_later_premise_holds() -> anyhow::Result<()> {
         let env = Listening::to(Some(Likelihood::Needed));
-        let holds = Holding { before: 0, now: 16 };
-        Provider::<Lookahead>::execute(&env, holds).await;
         let mut read = Box::pin(pipelined(rows(1000), &env, probe));
         let mut hinted = Vec::new();
         for taken in 1..=18 {
             read.next().await.expect("a row")?;
+            if taken == 1 {
+                env.another_holds(16).await;
+            }
             if matches!(taken, 16..=18) {
-                hinted.push(env.hinted.lock().expect("no panic").len());
+                hinted.push(env.hints());
             }
         }
         assert_eq!(
@@ -406,7 +447,39 @@ mod tests {
             "16 ahead until it took one past those"
         );
         while read.next().await.transpose()?.is_some() {}
-        assert_eq!(*env.held.lock().expect("no panic"), 16, "it holds none now");
+        assert_eq!(env.held(), [0, 16], "it holds none now");
+        Ok(())
+    }
+
+    /// What an earlier premise holds was not taken from this one, so it says
+    /// nothing of how far this one's reader reads: counted, it kept every
+    /// premise of a join at a few rows for as long as another was.
+    #[dialog_common::test]
+    async fn it_looks_ahead_whatever_an_earlier_premise_holds() -> anyhow::Result<()> {
+        let env = Listening::to(Some(Likelihood::Needed));
+        env.another_holds(16).await;
+        let mut read = Box::pin(pipelined(rows(1000), &env, probe));
+        let mut hinted = Vec::new();
+        for _ in 1..=2 {
+            read.next().await.expect("a row")?;
+            hinted.push(env.hints());
+        }
+        assert_eq!(hinted, [16, 257], "as where no other holds any");
+        Ok(())
+    }
+
+    /// A premise whose reader reads on says that it holds none, so that it
+    /// keeps none before it from looking ahead: it took their rows to read
+    /// them.
+    #[dialog_common::test]
+    async fn it_keeps_no_other_waiting_once_its_reader_reads_on() -> anyhow::Result<()> {
+        let env = Listening::to(Some(Likelihood::Needed));
+        let mut read = Box::pin(pipelined(rows(1000), &env, probe));
+        read.next().await.expect("a row")?;
+        assert_eq!(env.held(), [16], "its reader may stop here");
+        read.next().await.expect("a row")?;
+        assert_eq!(env.hints(), 257);
+        assert_eq!(env.held(), [0], "it holds 256, for a reader that goes on");
         Ok(())
     }
 
@@ -414,15 +487,17 @@ mod tests {
     /// got: they would keep another premise from looking ahead.
     #[dialog_common::test]
     async fn it_holds_no_rows_once_it_is_let_go_of() -> anyhow::Result<()> {
-        let env = Listening::to(Some(Likelihood::Needed));
         for taken in 1..=3 {
+            let env = Listening::to(Some(Likelihood::Needed));
             let mut read = Box::pin(pipelined(rows(1000), &env, probe));
             for _ in 0..taken {
                 read.next().await.expect("a row")?;
             }
-            assert!(*env.held.lock().expect("no panic") >= 16, "it looks ahead");
+            if taken == 1 {
+                assert_eq!(env.held(), [16], "it looks ahead");
+            }
             drop(read);
-            assert_eq!(*env.held.lock().expect("no panic"), 0, "{taken} taken");
+            assert_eq!(env.held(), [0], "{taken} taken");
         }
         Ok(())
     }
