@@ -61,3 +61,8 @@ the player's:
 each in a directory named by the number of rules, with `shared` a link to `.`.
 `replace_trips_sum.py <dir>` counts runs kept there as `m-new-1.txt` and
 `m-old-1.txt`.
+
+`moved_again.py` saves a value of 0.5.0 again right after the move, #2572 with
+#2156. It wants `$TOOLS/bin/player50`, and as `$TOOLS/bin/dev-12` the device of
+`device_for_batch_12.rs`, put in `rust/dialog-remote-fs/tests/device.rs`, with
+`tempfile` and `dialog-query` among the crate's dev-dependencies.
