@@ -19,6 +19,7 @@ mod html;
 mod migrate;
 mod names;
 mod route;
+mod seed;
 mod store;
 mod view;
 
@@ -32,6 +33,7 @@ pub use migrate::{
     Changed, Entry, Install, Library, MigrationError, Report, Standing, beside, changed, migrate,
     needed, standing,
 };
+pub use seed::yielding;
 pub use store::{ReadError, space};
 
 /// What a store of 0.5 holds that the notation says. Everything is as it is
@@ -87,6 +89,22 @@ pub struct Concept {
     pub optional: Vec<String>,
 }
 
+impl Concept {
+    /// The fields that a person gave this one of `space` at `address`, one of
+    /// tonk's own: by the attribute, whose address is of what it says.
+    fn added<'a>(
+        &'a self,
+        space: &'a Space,
+        address: &str,
+    ) -> impl Iterator<Item = (&'a String, &'a String)> {
+        let known = space.library.contains(address);
+        let fields = self.fields.iter().filter(move |_| known);
+        fields.filter(|(_, attribute)| {
+            space.attributes.contains_key(*attribute) && !space.library.contains(*attribute)
+        })
+    }
+}
+
 /// An attribute.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -104,6 +122,14 @@ pub struct Attribute {
     /// `top:` they are in the order of their rank, the first that is there
     /// being the one read. One that is not listed is taken too.
     pub among: Vec<String>,
+}
+
+impl Attribute {
+    /// Its relation, a collection by its domain.
+    pub(crate) fn relation(&self) -> &str {
+        let id = self.id.as_str();
+        id.split_once("/[").map_or(id, |(domain, _)| domain)
+    }
 }
 
 /// How an event of the page fills a command.
@@ -258,6 +284,12 @@ pub enum Kept {
     /// No concept of the space has this field, and 0.6 defines one with the
     /// concept that does.
     Unused,
+    /// The space holds values of this field, and no text of 0.6 declares it:
+    /// it is of a library that is not among those put in.
+    Undeclared {
+        /// Its relation.
+        relation: String,
+    },
     /// What it needs was not converted itself.
     Needs {
         /// What was kept.
@@ -288,6 +320,12 @@ impl fmt::Display for Kept {
             Kept::Unreadable { found } => write!(f, "it does not read: {found}"),
             Kept::NoCounterpart { said } => write!(f, "nothing says it now: {said}"),
             Kept::Unused => write!(f, "it is a field that no concept has"),
+            Kept::Undeclared { relation } => {
+                write!(
+                    f,
+                    "nothing reads its values, {relation} is declared nowhere"
+                )
+            }
             Kept::Needs { origin } => write!(f, "it needs {origin}, which is kept as it was"),
             Kept::Refused { said } => write!(f, "refused: {said}"),
         }
@@ -368,6 +406,10 @@ pub fn convert(space: &Space) -> Vec<Outcome> {
         of: Origin::Attribute(address.clone()),
         result: Err(Kept::Unused),
     }));
+    // One that is a field of what has a text, and that no text says: tonk's
+    // own command of 0.6 is the one that is sent, without what they gave it.
+    let unread = unread(space, &names, &fields, &out);
+    out.extend(unread);
     // What is neither of these is a rule that does not decode.
     let rules = space.unreadable.iter().filter(|(address, _)| {
         !space.concepts.contains_key(*address)
@@ -381,4 +423,64 @@ pub fn convert(space: &Space) -> Vec<Outcome> {
         }),
     }));
     out
+}
+
+/// The relations that `texts` declare, a collection by its domain.
+pub(crate) fn declared<'a>(texts: impl Iterator<Item = &'a str>) -> BTreeSet<&'a str> {
+    let mut declared = BTreeSet::new();
+    for text in texts {
+        let mut words = text.split_whitespace();
+        while words.any(|word| word == ":the") {
+            declared.extend(words.next().map(|word| word.trim_end_matches(')')));
+        }
+    }
+    declared
+}
+
+/// The attributes of a person's own that the converted texts declare nothing
+/// of, where what they are fields of is not kept itself.
+fn unread(
+    space: &Space,
+    names: &names::Names,
+    fields: &BTreeSet<&String>,
+    outcomes: &[Outcome],
+) -> Vec<Outcome> {
+    let texts = outcomes.iter().filter_map(|of| of.result.as_ref().ok());
+    let declared = declared(texts.map(|converted| converted.text.as_str()));
+    let kept: BTreeSet<&String> = outcomes
+        .iter()
+        .filter(|outcome| outcome.result.is_err())
+        .filter_map(|outcome| match &outcome.of {
+            Origin::Concept(of) | Origin::Command(of) => space.concepts.get(of),
+            _ => None,
+        })
+        .flat_map(|concept| concept.fields.values())
+        .collect();
+    let of_library = |address: &String| space.library.contains(address);
+    let known: BTreeSet<&str> = space
+        .attributes
+        .iter()
+        .filter(|(address, _)| of_library(address))
+        .map(|(_, attribute)| attribute.id.as_str())
+        .collect();
+    let mut unread = Vec::new();
+    for (address, attribute) in &space.attributes {
+        let id = attribute.id.as_str();
+        let relation = attribute.relation();
+        if fields.contains(address)
+            && !of_library(address)
+            && !kept.contains(address)
+            && !known.contains(id)
+            && !declared.contains(relation)
+            && !names.says(relation)
+        {
+            unread.push(Outcome {
+                of: Origin::Attribute(address.clone()),
+                result: Err(Kept::NoCounterpart {
+                    said: format!("{id}, a field that a person gave one of tonk's own"),
+                }),
+            });
+        }
+    }
+    unread
 }

@@ -21,10 +21,10 @@ use crate::migrate::DOMAIN;
 use crate::names::hashed;
 use crate::store::{DOMAINS, INDEXES, ReadError, SOURCE, defining, is_of_0_5, opens};
 
-/// Who asked: another release may answer otherwise of the same space, so every
-/// device asks once more. The number after its version counts up where
-/// [`standing`](crate::standing) does within one.
-const BY: &str = concat!(env!("CARGO_PKG_VERSION"), " 1");
+/// Which converter asked. Another may answer otherwise of the same space, so
+/// count it up with every change to what it reads, converts or keeps: each
+/// device asks once more then, and not at each release of the application.
+const BY: &str = "2";
 
 /// The cell of the branch that holds the answer. It stays on the device.
 const CELL: &str = "tonk-migration";

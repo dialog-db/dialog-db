@@ -49,7 +49,7 @@ pub(crate) const INDEXES: [&str; 2] = ["derives", "on"];
 pub(crate) const SOURCE: &str = "source";
 
 /// How many reads of [`naming`] wait at once.
-const READS: usize = 32;
+pub(crate) const READS: usize = 32;
 
 /// What tonk's own library stored on 0.5, of each release from v0.6.16 to
 /// v0.9.5.
@@ -174,6 +174,17 @@ pub(crate) async fn facts<E: Reader>(
     Ok(facts.await?.try_collect().await?)
 }
 
+/// The facts of the relation `the`.
+pub(crate) async fn valued<E: Reader>(
+    branch: &Branch,
+    the: &str,
+    env: &E,
+) -> Result<Vec<Fact>, ReadError> {
+    let facts = Selector::new().the(the.parse()?);
+    let facts = branch.claims().select(facts).to_owned().perform(env);
+    Ok(facts.await?.try_collect().await?)
+}
+
 /// Whether `fact` says which page the space opens on. It is stored as the
 /// name of a definition is, and read as any fact that names one.
 pub(crate) fn opens(fact: &Fact) -> bool {
@@ -252,7 +263,7 @@ pub(crate) async fn naming<E: Reader>(
 }
 
 /// What a read of `the` of `of` as one value gives.
-async fn last<E: Reader>(
+pub(crate) async fn last<E: Reader>(
     branch: &Branch,
     the: &Relation,
     of: &Entity,

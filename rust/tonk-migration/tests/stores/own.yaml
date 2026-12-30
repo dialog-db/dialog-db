@@ -1,0 +1,32 @@
+# A field of a person's own on tonk's concepts, and on a command of tonk's.
+attribute!: &repository/motto
+  the: xyz.example.repository/motto
+  as: text
+  description: What it goes by
+concept!: &tonk/repository
+  this: tonk:repository
+  with:
+    name: { description: "What it is called", the: xyz.tonk.repo/name, as: text }
+    motto: repository/motto
+view!:
+  this: tonk/repository
+  show:
+    label: "<p>{name}: {motto}</p>"
+tonk/repository!: { this: id:repo/mine, name: "Garden", motto: "Grow slowly" }
+---
+attribute!: &table/owner-name
+  the: xyz.example.table/owner-name
+  as: text
+  description: Whose it is
+concept!: &table
+  this: tonk:table
+  with:
+    name: { description: "What it is called", the: xyz.tonk.table/name, as: text }
+    keeper: table/owner-name
+table!: { this: id:table/mine, name: "My own table", keeper: "Zoë" }
+---
+# A cell that asks for both.
+notebook/block!:
+  this: id:note/own
+  notebook: id:notebook/own
+  source: "```dialog-yaml\ntonk/repository:\n  name: ?n\n  motto: ?m\n```"

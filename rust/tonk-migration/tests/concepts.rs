@@ -175,9 +175,29 @@ fn it_gives_no_outcome_for_the_library() {
         .concepts
         .keys()
         .chain(space.rules.keys())
+        .chain(space.attributes.keys())
         .cloned()
         .collect();
     assert!(convert(&space).is_empty());
+}
+
+/// A field that a person gave a command of tonk's is no field of the one that
+/// is sent now, and the report says so.
+#[test]
+fn it_names_a_field_given_to_a_command_of_the_library() {
+    let mut space = one("entity:", false, json!({}));
+    for concept in space.concepts.values_mut() {
+        concept.command = true;
+    }
+    space.library = space.concepts.keys().cloned().collect();
+    let outcomes = convert(&space);
+    let [outcome] = &outcomes[..] else {
+        panic!("one field: {outcomes:?}");
+    };
+    assert_eq!(outcome.of, Origin::Attribute("the:bell".into()));
+    assert!(matches!(outcome.result, Err(Kept::NoCounterpart { .. })));
+    space.library.extend(space.attributes.keys().cloned());
+    assert_eq!(convert(&space), []);
 }
 
 /// A route names its page by the page's address, and 0.6 finds a page by its

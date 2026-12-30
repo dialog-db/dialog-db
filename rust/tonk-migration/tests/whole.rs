@@ -26,7 +26,7 @@ use futures_util::{FutureExt as _, TryStreamExt as _};
 use tempfile::TempDir;
 use tonk_migration::{
     Changed, Entry, Install, Kept, Library, MigrationError, Origin, Report, Standing, beside,
-    changed, migrate, needed, standing,
+    changed, migrate, needed, standing, yielding,
 };
 
 const GARDEN: &[u8] = include_bytes!("stores/garden.json.zst");
@@ -39,12 +39,29 @@ const RANKED: &[u8] = include_bytes!("stores/ranked.json.zst");
 /// of an earlier release, and a page with an address of a person's own.
 const EARLIER: &[u8] = include_bytes!("stores/earlier.json.zst");
 
+/// The space `stores/own.sh` makes: what a person made of tonk's own.
+const OWN: &[u8] = include_bytes!("stores/own.json.zst");
+
+/// The first notebook as tonk's new library seeds it.
+const NOTEBOOK: &str = r##"
+    (concept :notebook/title :the xyz.tonk.notebook/title :as text)
+    (concept :notebook/at :the xyz.tonk.notebook :as {position entity})
+    (concept :block/source :the xyz.tonk.notebook.block/source :as text)
+    (assert (id:notebook/scratch :notebook/title "Scratch"
+                                 :notebook/at* {"N1" id:notebook/scratch/1}))
+    (assert (id:notebook/scratch :notebook/at* {"N5" id:notebook/scratch/2}))
+    (assert (id:notebook/scratch :notebook/at* {"N9" id:notebook/scratch/3}))
+    (assert (id:notebook/scratch/1 :block/source "# Scratch, anew"))
+    (assert (id:notebook/scratch/2 :block/source "```dialog\n(select (?a :app/title ?t))\n```"))
+    (assert (id:notebook/scratch/3 :block/source "The last, anew"))"##;
+
 /// The branch as it was before the last pet, by the name tonk gave it.
 const BEFORE: &str = "restore-5-ddd1fe30e478cb99";
 
 /// What stands for tonk's new library.
 const LIBRARY: &[&str] = &[
     "(concept :app/title :the app.garden/title :as text)
+     (concept :repo/name :the xyz.tonk.repo/name :as text)
      (concept :app/label :the app.garden/label :as text)
      (concept :workspace/shell :the xyz.tonk.workspace/shell :as {:repo text})
      (concept :directory/route :the xyz.tonk.directory/route :as {:model text})
@@ -658,6 +675,13 @@ async fn it_brings_over_what_names_a_definition() -> Result<()> {
         .says(&main, "(select (?k :feeder/letter ?l))")
         .await?;
     assert_eq!(feeder, [r#"(k:1 :feeder/letter "f")"#]);
+    // The old name leads to the address of 0.5, and that to the name of now.
+    let referent = garden.facts(&main, "db.name/referent").await?;
+    let named = format!("id:feed Entity({FEED})");
+    assert!(referent.contains(&named), "{referent:?}");
+    let became = garden.facts(&main, "xyz.tonk.migration/became").await?;
+    assert!(became.contains(&format!(r#"{FEED} String("xyz.pets/feed")"#)));
+    assert!(became.contains(&format!(r#"{PET} String("xyz.pets/pet")"#)));
     // One that is made now is found by the rule as well.
     garden
         .says(
@@ -708,6 +732,204 @@ async fn it_keeps_a_persons_change_of_a_view_of_tonk() -> Result<()> {
     Ok(())
 }
 
+/// What the install of 0.5 wrote of the first notebook.
+fn seeded() -> Result<Vec<Fact>> {
+    let of = "id:notebook/scratch";
+    let place = |at: u8| format!("{of}/{at}").parse().map(Value::Entity);
+    let text = |text: &str| Value::String(text.into());
+    let block = "xyz.tonk.notebook.block/source";
+    let said = [
+        (of.to_string(), "xyz.tonk.notebook/title", text("Scratch")),
+        (of.to_string(), "xyz.tonk.notebook/N1", place(1)?),
+        (of.to_string(), "xyz.tonk.notebook/N5", place(2)?),
+        (of.to_string(), "xyz.tonk.notebook/N9", place(3)?),
+        (format!("{of}/1"), block, text("# Scratch")),
+        (
+            format!("{of}/2"),
+            block,
+            text("```dialog-yaml\nconcept:\n```"),
+        ),
+        (format!("{of}/3"), block, text("The last")),
+    ];
+    let said = said.into_iter().map(|(of, the, is)| {
+        Ok(Fact {
+            the: the.parse()?,
+            of: of.parse()?,
+            is,
+        })
+    });
+    said.collect()
+}
+
+/// The library seeds the first notebook again, and what a person wrote in it
+/// stands: the text, the title, and that a block is gone. A block they left
+/// alone has the library's new text.
+#[tokio::test]
+async fn it_keeps_what_a_person_made_of_the_first_notebook() -> Result<()> {
+    let garden = Garden::of(OWN).await?;
+    let main = garden.branch("main").await?;
+    let library: Vec<&str> = LIBRARY.iter().copied().chain([NOTEBOOK]).collect();
+    let (report, _) = garden.install(&main, &library, &seeded()?).await?;
+    report.context("a report")?;
+    assert_eq!(
+        garden
+            .says(&main, "(select (?n :notebook/title ?t))")
+            .await?,
+        [r#"(id:notebook/scratch :notebook/title "My notes")"#]
+    );
+    let blocks = garden
+        .facts(&main, "xyz.tonk.notebook.block/source")
+        .await?;
+    let block = |of: &str| {
+        let mut blocks = blocks.iter();
+        blocks.find_map(|said| said.strip_prefix(&format!("id:notebook/scratch/{of} ")))
+    };
+    assert_eq!(block("1"), Some(r##"String("# My shopping list")"##));
+    let asked = block("2").context("the cell")?;
+    assert!(
+        asked.contains(":name ?n") && asked.contains("```dialog\\n"),
+        "{asked}"
+    );
+    assert_eq!(block("3"), Some(r#"String("The last, anew")"#));
+    let placed = garden
+        .says(&main, "(select (?n :notebook/at* {?k ?b}))")
+        .await?;
+    assert_eq!(placed.len(), 2, "{placed:?}");
+    assert!(!placed.concat().contains("N9"), "{placed:?}");
+
+    // Without what the old install wrote, nothing there is known for tonk's,
+    // and without the library that declares it the report names each field.
+    let garden = Garden::of(OWN).await?;
+    let main = garden.branch("main").await?;
+    let report = garden.migrate(&main, LIBRARY).await?.context("a report")?;
+    let kept = kept(&report);
+    let named: BTreeSet<&str> = kept
+        .iter()
+        .filter_map(|(_, kept)| match kept {
+            Kept::Undeclared { relation } => Some(relation.as_str()),
+            _ => None,
+        })
+        .collect();
+    let block = ["notebook", "source"].map(|name| format!("xyz.tonk.notebook.block/{name}"));
+    let mut expected = BTreeSet::from(["xyz.tonk.notebook", "xyz.tonk.notebook/title"]);
+    expected.extend(block.iter().map(String::as_str));
+    assert_eq!(named, expected);
+    let garden = Garden::of(OWN).await?;
+    let main = garden.branch("main").await?;
+    let (report, _) = garden.install(&main, &library, &[]).await?;
+    report.context("a report")?;
+    let blocks = garden
+        .facts(&main, "xyz.tonk.notebook.block/source")
+        .await?;
+    assert!(blocks.iter().any(|said| said.contains("My shopping list")));
+    Ok(())
+}
+
+/// The library that is put in again at each upgrade leaves what a person made
+/// of its data, in a space that 0.6 made as well: unchanged, and in new words.
+#[tokio::test]
+async fn it_keeps_what_a_person_made_of_a_seed_through_upgrades() -> Result<()> {
+    let garden = Garden::open().await?;
+    let new = garden.branch("new").await?;
+    garden.says(&new, NOTEBOOK).await?;
+    let mut installs = vec![new.revision().context("a head")?.version()];
+    for edit in [
+        r##"(assert (id:notebook/scratch :notebook/title "My notes"))"##,
+        r##"(assert (id:notebook/scratch/1 :block/source "# My list"))"##,
+        r##"(retract (id:notebook/scratch :notebook/at* {"N9" id:notebook/scratch/3}))"##,
+    ] {
+        let known = NOTEBOOK.split("(assert").next().context("the claims")?;
+        garden.says(&new, &format!("{known} {edit}")).await?;
+    }
+    let said = async |of: &str| -> Result<BTreeSet<String>> {
+        let held = garden.facts(&new, "xyz.tonk.notebook.block/source").await?;
+        Ok(held
+            .into_iter()
+            .filter(|fact| fact.starts_with(of))
+            .collect())
+    };
+    let title = || garden.facts(&new, "xyz.tonk.notebook/title");
+    let ninth = || garden.facts(&new, "xyz.tonk.notebook/N9");
+    let (list, titled) = (said("id:notebook/scratch/1 ").await?, title().await?);
+    let reworded = NOTEBOOK.replace("anew", "in new words");
+    for (at, text) in [NOTEBOOK, &reworded, NOTEBOOK].into_iter().enumerate() {
+        let mut before = Vec::new();
+        for version in &installs {
+            before.extend(garden.asserted(&new, version).await?);
+        }
+        let reads = garden.branch(&format!("reads-{at}")).await?;
+        garden.says(&reads, text).await?;
+        let read = reads.revision().context("a head")?.version();
+        let library = garden.asserted(&reads, &read).await?;
+        let theirs = yielding(&new, &library, &before, &garden.session).await;
+        let theirs = theirs.map_err(|error| anyhow::anyhow!(error))?;
+        assert_eq!(theirs.len(), 3, "{theirs:?}");
+
+        // As tonk does it: one commit takes the last install back, and the
+        // next one puts the library in.
+        let last = installs.last().context("an install")?;
+        let mut transaction = new.transaction();
+        for fact in garden.asserted(&new, last).await? {
+            transaction = transaction.retract(Said(fact));
+        }
+        let batch = transaction.commit().perform(&garden.session).await?;
+        let mut transaction = batch.transaction();
+        for fact in library.into_iter().filter(|fact| !theirs.contains(fact)) {
+            transaction = transaction.assert(Said(fact));
+        }
+        let batch = transaction.commit().perform(&garden.session).await?;
+        installs.push(batch.version());
+        batch.publish().perform(&garden.session).await?;
+        new.refresh(&garden.session).await?;
+
+        assert_eq!(said("id:notebook/scratch/1 ").await?, list);
+        assert_eq!(title().await?, titled);
+        assert_eq!(ninth().await?, BTreeSet::new());
+        let last = said("id:notebook/scratch/3 ").await?;
+        assert_eq!(last.len(), 1, "{last:?}");
+        let words = ["anew", "in new words"][at % 2];
+        assert!(last.iter().all(|text| text.contains(words)), "{last:?}");
+    }
+    Ok(())
+}
+
+/// A field that a person gave one of tonk's own concepts is read as before:
+/// by its own claim, by a record that holds it beside tonk's, by their view
+/// and by a cell.
+#[tokio::test]
+async fn it_keeps_a_persons_field_of_a_concept_of_tonk() -> Result<()> {
+    let garden = Garden::of(OWN).await?;
+    let main = garden.branch("main").await?;
+    let library: Vec<&str> = LIBRARY.iter().copied().chain([NOTEBOOK]).collect();
+    let report = garden.migrate(&main, &library).await?;
+    let report = report.context("a report")?;
+    let kept = kept(&report);
+    // The one relation that the library here lacks.
+    let lacks = "xyz.tonk.notebook.block/notebook";
+    let is_lacking =
+        |kept: &Kept| matches!(kept, Kept::Undeclared { relation } if relation == lacks);
+    assert!(kept.len() == 1 && is_lacking(kept[0].1), "{kept:?}");
+    assert_eq!(
+        garden
+            .says(&main, "(select (?r :repository/motto ?m))")
+            .await?,
+        [r#"(id:repo/mine :repository/motto "Grow slowly")"#]
+    );
+    assert_eq!(
+        garden
+            .says(&main, "(select (?r :tonk/repository-own ?own))")
+            .await?,
+        [r#"(id:repo/mine :tonk/repository-own {:motto "Grow slowly" :name "Garden"})"#]
+    );
+    let tables = garden
+        .says(&main, "(select (?t :space/table-own _))")
+        .await?;
+    assert_eq!(tables.len(), 1, "{tables:?}");
+    assert!(tables[0].contains("Zoë"), "{tables:?}");
+    assert_eq!(garden.migrate(&main, LIBRARY).await?.map(drop), None);
+    Ok(())
+}
+
 /// Two devices that convert one space apart hold one definition of each after
 /// they sync, and the same as one that converted alone.
 #[tokio::test]
@@ -728,6 +950,7 @@ async fn it_converts_alike_on_two_devices() -> Result<()> {
         "dialog.rule/derives",
         "xyz.tonk.migration/kept",
         "xyz.tonk.migration/converted",
+        "xyz.tonk.migration/became",
         "xyz.pets.shortcut/command",
         WORDS,
         "xyz.tonk.notebook.block/source",
@@ -890,7 +1113,9 @@ const RANKED_ROWS: &[(&str, &[&str])] = &[
 async fn it_reads_every_pick_as_it_was_read() -> Result<()> {
     let ranked = Garden::of(RANKED).await?;
     let main = ranked.branch("main").await?;
-    let report = ranked.migrate(&main, &[]).await?.context("a report")?;
+    let library = ["(concept :repo/name :the xyz.tonk.repo/name :as text)"];
+    let report = ranked.migrate(&main, &library).await?;
+    let report = report.context("a report")?;
     assert_eq!(kept(&report), []);
     assert_eq!(report.migrated.set_aside.len(), 0);
     for (concept, rows) in RANKED_ROWS {
@@ -1447,6 +1672,11 @@ async fn it_opens_on_its_own_page() -> Result<()> {
         ("db.name/referent", "id:zoo/home", entity("space:home")),
         page("space:home"),
     ]);
+    // The device has written before: theirs is the later page of the two.
+    for title in ["one", "two", "three"] {
+        let title = Value::String(title.into());
+        brings(&garden, &main, &[("app.example/title", "id:far", title)]).await?;
+    }
     brings(&garden, &main, &rows).await?;
     garden.migrate(&main, LIBRARY).await?.context("a report")?;
     let home = async || -> Result<Vec<String>> {

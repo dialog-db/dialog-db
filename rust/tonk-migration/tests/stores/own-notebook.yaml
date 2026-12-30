@@ -1,0 +1,4 @@
+# What a person made of the first notebook. The last block is gone.
+notebook!: { this: id:notebook/scratch, title: "My notes", block: { N9: _ } }
+notebook/block!: { this: id:notebook/scratch/1, notebook: id:notebook/scratch, source: "# My shopping list" }
+notebook/block!: { this: id:notebook/scratch/2, notebook: id:notebook/scratch, source: "```dialog-yaml\ntable:\n  name: ?n\n```" }

@@ -25,7 +25,6 @@ pub(crate) fn outcomes(space: &Space, names: &Names) -> Vec<Outcome> {
     space
         .cells
         .iter()
-        .filter(|(address, _)| !space.library.contains(*address))
         .filter_map(|(address, cell)| {
             let result = block(space, names, &cell.source);
             // Nothing in it is of 0.5.

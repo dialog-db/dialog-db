@@ -16,7 +16,8 @@ pub(crate) fn outcomes(space: &Space, names: &Names, naming: &BTreeSet<String>) 
     let mut out = Vec::new();
     let mut declared = BTreeSet::new();
     for (address, record) in &names.concepts {
-        if space.library.contains(address) {
+        let mut added = space.concepts[address].added(space, address);
+        if space.library.contains(address) && added.next().is_none() {
             continue;
         }
         let result = record

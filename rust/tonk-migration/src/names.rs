@@ -177,6 +177,12 @@ pub(crate) struct Names {
     /// What the library of 0.6 calls each concept of 0.5's that it still has,
     /// by its address.
     pub library: BTreeMap<String, String>,
+    /// The full name of each of those that a person gave a field of their
+    /// own: what names it by its address means the library's.
+    shared: BTreeMap<String, String>,
+    /// The relations that the library of 0.6 declares, and those that are
+    /// fields of a command of a person's own.
+    known: BTreeSet<String>,
 }
 
 impl Names {
@@ -211,7 +217,18 @@ impl Names {
                     .library
                     .extend(short.map(|short| (address.clone(), short.clone())));
             }
-            if let (Ok(record), Some(known)) = (&mut record, known.get(address)) {
+            // One that a person gave a field of their own is what they made
+            // it, beside the library's.
+            if let Ok(record) = &mut record
+                && concept.added(space, address).next().is_some()
+                && !concept.command
+            {
+                if let Some(known) = known.get(address) {
+                    names.shared.insert(address.clone(), known.full.clone());
+                }
+                record.full += "-own";
+                record.short += "-own";
+            } else if let (Ok(record), Some(known)) = (&mut record, known.get(address)) {
                 record.short = known.short.clone();
                 record.full = known.full.clone();
                 record.held = Some(known.fields.clone());
@@ -344,6 +361,16 @@ impl Names {
             }
         }
         names.part(&taken);
+        names.known = library.keys().cloned().collect();
+        for (address, command) in &names.commands {
+            if let Ok(command) = command
+                && !space.library.contains(address)
+            {
+                let relations = command.fields.values();
+                let relations = relations.map(|field| field.relation.clone());
+                names.known.extend(relations);
+            }
+        }
         names
     }
 
@@ -469,6 +496,8 @@ impl Names {
             })
             .map(|(address, record)| (address.clone(), format!(":{}", record.full)))
             .collect();
+        let shared = self.shared.iter();
+        moved.extend(shared.map(|(address, full)| (address.clone(), format!(":{full}"))));
         for (address, attribute) in &space.attributes {
             if hashed(address) && attribute.id.contains('/') && !attribute.id.contains('[') {
                 moved.insert(address.clone(), format!(":{}", attribute.id));
@@ -528,6 +557,12 @@ impl Names {
                     .all(|relation| record.label(relation).is_some())
             })
             .min_by_key(|(_, record)| record.fields.len())
+    }
+
+    /// Whether tonk's own library declares `relation`, or a command of the
+    /// space's own holds it.
+    pub fn says(&self, relation: &str) -> bool {
+        self.known.contains(relation)
     }
 
     /// Whether some command has `relation` and no concept does.

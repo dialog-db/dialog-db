@@ -1,0 +1,42 @@
+# The first notebook, as tonk's library of 0.5 seeds one.
+
+concept!: &notebook
+  description: |
+    A notebook - prose with live dialog query cells. Its content is the
+    `block` sequence: every block, keyed by a fractional position, in
+    document order.
+  with:
+    title:
+      description: The notebook's title.
+      the: xyz.tonk.notebook/title
+      as: text
+    block:
+      description: The notebook's blocks, in document order.
+      the: "xyz.tonk.notebook"
+      # Per ENTRY, and explicit: an omitted cardinality defaults to
+      # `one`, which marks the field SCALAR for the renderer — the
+      # template then substitutes `{block}` once instead of iterating
+      # the entries, so the order rows never render and every block
+      # reads as unplaced.
+      pick: :all
+      as: {[position]: entity}
+
+concept!: &notebook/block
+  description: One markdown block of a notebook.
+  with:
+    notebook:
+      description: The notebook this block belongs to.
+      the: xyz.tonk.notebook.block/notebook
+      as: entity
+    source:
+      description: The block's markdown source.
+      the: xyz.tonk.notebook.block/source
+      as: text
+
+---
+notebook!: { this: id:notebook/scratch, title: "Scratch", block: { N1: id:notebook/scratch/1 } }
+notebook!: { this: id:notebook/scratch, block: { N5: id:notebook/scratch/2 } }
+notebook!: { this: id:notebook/scratch, block: { N9: id:notebook/scratch/3 } }
+notebook/block!: { this: id:notebook/scratch/1, notebook: id:notebook/scratch, source: "# Scratch" }
+notebook/block!: { this: id:notebook/scratch/2, notebook: id:notebook/scratch, source: "```dialog-yaml\nconcept:\n```" }
+notebook/block!: { this: id:notebook/scratch/3, notebook: id:notebook/scratch, source: "The last" }
