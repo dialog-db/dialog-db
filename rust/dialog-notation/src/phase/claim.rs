@@ -203,6 +203,14 @@ impl Type {
         matches!(self, Type::Keyed { key, .. } if key == POSITION)
     }
 
+    /// What a read of a keyed collection gives its key as: a text, whatever
+    /// the collection says of its keys, `{keyword text}` too. An entry is kept
+    /// under a relation named by the key, and that name is what is read back
+    /// (#2460).
+    pub(crate) fn key_read() -> Type {
+        Type::Word("text".into())
+    }
+
     /// The type word a variable of this type is annotated with,
     /// `(boolean ?done)`: none for `any`, a record or a collection. A
     /// keyword, and a case of an enum, is an entity.
@@ -863,6 +871,17 @@ impl Claim {
         self.value == other.value
     }
 
+    /// Whether this is `other`, declared again: of the same attribute and type,
+    /// in whatever order the type's cases or members are written.
+    fn is_again(&self, other: &Claim) -> bool {
+        self.the == other.the && (self.same_signature(other) || self.refers() == other.refers())
+    }
+
+    /// The line that takes it back, `(uninstall concept:…)`.
+    pub(crate) fn taking_back(&self) -> String {
+        format!("(uninstall {})", self.refers())
+    }
+
     /// The selector its facts are read and written through.
     pub fn selector(&self) -> super::primitive::Selector {
         match self.cardinality {
@@ -1459,37 +1478,6 @@ impl Claim {
         })
     }
 
-    /// What tells this claim from another of its relation, the same for both
-    /// of the relation's [names](Self::names): a concept's its attribute, as
-    /// its shape is that of whichever definitions are held.
-    #[cfg(feature = "repository")]
-    pub(crate) fn told_by(&self) -> String {
-        match self.concept {
-            true => self.the.clone(),
-            false => {
-                let form = self.form_of(self.name.trim_end_matches('*'));
-                form.to_string()
-            }
-        }
-    }
-
-    /// What a rule that reads or writes this claim is indexed under, of a
-    /// form that writes `words`: its attribute, or, of a collection, either
-    /// half of its domain and each entry the form may name.
-    #[cfg(feature = "repository")]
-    pub(crate) fn indexed(&self, words: &BTreeSet<String>) -> Vec<String> {
-        if !matches!(self.value, Type::Keyed { .. }) {
-            return vec![self.the.clone()];
-        }
-        let keys = words.iter().map(String::as_str);
-        let keys = keys.filter(|word| !word.contains('/') && !word.starts_with(['?', '_']));
-        ["_position", "_symbol"]
-            .into_iter()
-            .chain(keys)
-            .map(|key| format!("{}/{key}", self.the))
-            .collect()
-    }
-
     /// Whether it is the claim a view brings for its name where no claim
     /// declares one ([`inferred`](Self::inferred)), as its attribute says.
     fn brought(&self) -> bool {
@@ -1709,6 +1697,54 @@ pub(crate) fn meets(one: &Type, other: &Type) -> bool {
         (Type::Enum(cases), Type::Enum(others)) => cases.iter().any(|case| others.contains(case)),
         (one, other) => one == other,
     }
+}
+
+/// Whether a value of `one` or of `other`, written out in full, is taken for
+/// one of the other too ([`Type::misfit`]), so that no write of it says which
+/// claim it is of (dialog-db#1187). A record is taken for one of another type
+/// where that type has every member it needs, whatever more it asks for: what
+/// a write leaves out is asked once its claim is known.
+pub(crate) fn overlaps(one: &Type, other: &Type) -> bool {
+    fn taken(one: &Type, other: &Type) -> bool {
+        let needed = |members: &[(String, Field)], alone: Option<&str>| {
+            members
+                .iter()
+                .all(|(name, field)| field.optional || alone == Some(name))
+        };
+        match (one, other) {
+            (Type::Any, _) | (_, Type::Any) => true,
+            (Type::Record(members), Type::Record(others)) => members
+                .iter()
+                .filter(|(_, field)| !field.optional)
+                .all(|(name, field)| {
+                    let beside = others.iter().find(|(other, _)| other == name);
+                    beside.is_some_and(|(_, beside)| taken(&field.kind, &beside.kind))
+                }),
+            // An entry is written as a record of one member is.
+            (Type::Record(members), Type::Keyed { value, .. }) => {
+                members.iter().any(|(name, field)| {
+                    needed(members, Some(name.as_str())) && taken(&field.kind, value)
+                })
+            }
+            (Type::Keyed { key, value }, Type::Record(members)) => {
+                key == "keyword" && members.iter().any(|(_, field)| taken(value, &field.kind))
+            }
+            (Type::Keyed { value, .. }, Type::Keyed { value: beside, .. }) => taken(value, beside),
+            (Type::Word(one), Type::Word(other)) => {
+                // Zero is of every number type.
+                one == other || (number(one) && number(other))
+            }
+            (Type::Enum(cases), Type::Enum(others)) => {
+                cases.iter().any(|case| others.contains(case))
+            }
+            // A keyword is the entity it names.
+            (Type::Keyword | Type::Enum(_), Type::Keyword | Type::Enum(_)) => true,
+            (Type::Keyword | Type::Enum(_), Type::Word(word))
+            | (Type::Word(word), Type::Keyword | Type::Enum(_)) => word == "entity",
+            _ => false,
+        }
+    }
+    taken(one, other) || taken(other, one)
 }
 
 /// Whether `typed` is `other`, or says more of it: a member, an entry's
@@ -2084,9 +2120,6 @@ pub struct Relations {
     /// The entities of the rules held that define each name, the name with
     /// no star: what the refusal of a retract by a name says to retract.
     named: Uncompared<BTreeMap<String, BTreeSet<String>>>,
-    /// Where the document being read is on the branch already, what it has
-    /// given so far ([`landed`](Self::landed)).
-    own: Uncompared<Option<Own>>,
     /// The claims taken from a database for the document being read, each
     /// among [`claims`](Self::claims) unless the document claims the name
     /// ([`supply`](Self::supply)).
@@ -2102,17 +2135,6 @@ pub struct Relations {
     contested: BTreeMap<String, Vec<String>>,
 }
 
-/// What a document already on the branch gives, by what each is found by.
-#[derive(Clone, Debug, Default)]
-struct Own {
-    /// The claims it declares and its concepts infer.
-    claims: BTreeSet<Concept>,
-    /// The attributes it derives into.
-    derived: BTreeSet<String>,
-    /// The folds it answers.
-    folded: BTreeSet<String>,
-}
-
 /// `name` with neither the star of a use of every value nor the `!` of
 /// the channel: what every use of a claim's short name has in common.
 pub(crate) fn bare(name: &str) -> &str {
@@ -2121,7 +2143,7 @@ pub(crate) fn bare(name: &str) -> &str {
 
 /// What a document changed of the relations declared: what putting it in
 /// force ([`Relations::admit`]) changes of whatever is declared then.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default)]
 pub(crate) struct Declared {
     /// By name, the claims the document took the place of, and the ones
     /// it gave.
@@ -2133,35 +2155,6 @@ pub(crate) struct Declared {
 }
 
 impl Declared {
-    /// Whether this declares what `other` does, whatever the definitions
-    /// that derive into each attribute read: a refusal says those, and none
-    /// is made for them.
-    #[cfg(feature = "repository")]
-    pub(crate) fn declares_as(&self, other: &Declared) -> bool {
-        let derives = |declared: &Declared| -> Vec<(String, String)> {
-            let derived = declared.derived.iter();
-            derived
-                .map(|(attribute, derived)| (attribute.clone(), derived.name.clone()))
-                .collect()
-        };
-        self.claims == other.claims
-            && self.folded == other.folded
-            && derives(self) == derives(other)
-    }
-
-    /// Every name and attribute it declares or derives into.
-    #[cfg(feature = "repository")]
-    pub(crate) fn names(&self) -> impl Iterator<Item = &str> {
-        let claims = self
-            .claims
-            .values()
-            .flat_map(|(_, given)| given)
-            .flat_map(|claim| [claim.name.as_str(), claim.the.as_str()]);
-        claims
-            .chain(self.derived.keys().map(String::as_str))
-            .chain(self.folded.keys().map(String::as_str))
-    }
-
     /// Whether it changes no claim.
     pub(crate) fn claims_nothing(&self) -> bool {
         self.claims.is_empty()
@@ -2188,29 +2181,6 @@ impl Declared {
             .all(|claim| super::fold::is_folded(&claim.the))
             && self.derived.keys().all(|of| super::fold::is_folded(of))
     }
-}
-
-/// The names a document reads of what others declare and define.
-#[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) struct Wanted {
-    pub(crate) names: BTreeSet<String>,
-    /// Those it reads by what it claims itself, whatever else others say of
-    /// them.
-    pub(crate) own: BTreeSet<String>,
-}
-
-/// Whether what is called `name`, and is kept under the attribute `the`, is
-/// `read`, as all is where that is not given. A name is taken with its star
-/// or `!` or without.
-pub(crate) fn reads(read: Option<&Wanted>, name: &str, the: &str) -> bool {
-    let bare = |name: &str| {
-        let name = name.trim_start_matches(':');
-        name.trim_end_matches(['!', '*']).to_string()
-    };
-    read.is_none_or(|read| {
-        let name = bare(name);
-        !read.own.contains(&name) && (read.names.contains(&name) || read.names.contains(&bare(the)))
-    })
 }
 
 /// A concept, by its name and the attribute it derives into.
@@ -2243,28 +2213,7 @@ pub(crate) struct Derived {
 pub(crate) struct Defined {
     pub(crate) head: Syntax,
     pub(crate) when: Vec<Syntax>,
-    /// The premises as text, which tells those of two definitions apart.
-    pub(crate) reads: Arc<str>,
     pub(crate) value: Type,
-}
-
-/// The attributes of the claims of each name asked for, as documents are put
-/// in force one after another: many may claim one name, and what a document
-/// claims of it is most often not there yet.
-#[derive(Default)]
-pub(crate) struct Told(BTreeMap<String, BTreeSet<String>>);
-
-impl Told {
-    /// Whether one of `claims`, those of `name`, may be of the attribute
-    /// `the`, which one is from here on.
-    fn may_hold(&mut self, name: &str, the: &str, claims: &[Claim]) -> bool {
-        if !self.0.contains_key(name) {
-            let held = claims.iter().map(|claim| claim.the.clone()).collect();
-            self.0.insert(name.to_string(), held);
-        }
-        let held = self.0.entry(name.to_string()).or_default();
-        !held.insert(the.to_string())
-    }
 }
 
 /// The relation a member approves two rules about syntax together by, as
@@ -2296,58 +2245,160 @@ impl Relations {
         Relations::default()
     }
 
-    /// The claim `claim` would take the place of were it declared: one
-    /// of its name and value naming another attribute, or the claim of a
-    /// concept a definition of which a read can be of as well as of `claim`
-    /// ([`meets`]), whatever attribute `claim` names
-    /// ([`crate::Error::Supplants`]): the definition was not checked against
-    /// `claim`, and a read of the value would fit both. A claim of another
-    /// value is kept beside it. Declaring a claim as it was declared before
-    /// replaces no other, whatever documents read apart from its own claimed
-    /// the name for ([`admit`](Self::admit)).
-    pub(crate) fn supplanted(&self, claim: &Claim) -> Option<&Claim> {
-        (claim.names().iter()).find_map(|claim| self.supplanted_of_name(claim))
+    /// The claim of a concept that `claim` would take the place of were it
+    /// declared, whatever attribute `claim` names: one a definition of which a
+    /// read can be of as well as of `claim` ([`meets`]), or that holds a value
+    /// `claim` does ([`overlaps`]). The definition was not checked against
+    /// `claim`, and a use of the value would fit both. Of several, the same
+    /// whichever was told first.
+    fn supplanted(&self, claim: &Claim) -> Option<&Claim> {
+        let of = claim.names();
+        let held = of
+            .iter()
+            .filter_map(|claim| self.claims.get(&claim.name))
+            .flat_map(|claims| claims.iter())
+            .filter(|known| known.concept);
+        let again = held.clone().any(|known| known.the == claim.the);
+        held.filter(|known| {
+            let fits = |value: &Type| meets(value, &claim.value) || overlaps(value, &claim.value);
+            let concept = (known.name.clone(), known.the.clone());
+            if claim.concept {
+                return !again;
+            }
+            match self.defined.get(&concept) {
+                Some(held) => held.iter().any(|held| fits(&held.value)),
+                None => fits(&known.value),
+            }
+        })
+        .min_by_key(|known| known.form.to_string())
     }
 
-    /// [`supplanted`](Self::supplanted), of the claims of `claim`'s own name.
-    fn supplanted_of_name(&self, claim: &Claim) -> Option<&Claim> {
-        let claims = self.claims.get(&claim.name)?;
-        let claims = claims.iter().filter(|known| self.answers_to(known));
-        let same = |known: &Claim| match (known.concept, claim.concept) {
-            (false, _) => known.same_signature(claim),
-            (true, concept) => concept,
+    /// The claims `claim` cannot be declared beside: those of its name, held
+    /// here or among `beside`, that hold a value it does ([`overlaps`]), of
+    /// another attribute or of the same one under another type. A claim
+    /// declared again as it was before is beside each held here already,
+    /// whatever documents read apart from its own claimed the name for
+    /// ([`admit`](Self::admit)). What a concept infers for itself is held
+    /// against the claims of other attributes alone: one of its own attribute
+    /// is the claim it stands on.
+    fn overlapped<'a>(
+        &'a self,
+        claim: &Claim,
+        beside: &'a [Claim],
+    ) -> (Vec<&'a Claim>, Vec<&'a Claim>) {
+        let of = claim.names();
+        let held: Vec<&Claim> = of
+            .iter()
+            .filter_map(|claim| self.claims.get(&claim.name))
+            .flat_map(|claims| claims.iter())
+            .filter(|known| !known.concept)
+            .collect();
+        let overlapping = |known: &&Claim| {
+            !known.is_again(claim)
+                && !(claim.concept && known.the == claim.the)
+                && overlaps(&known.value, &claim.value)
         };
-        let again = claims
-            .clone()
-            .any(|known| same(known) && known.the == claim.the);
-        claims
-            .filter(|known| match (known.concept, claim.concept) {
-                (true, false) => {
-                    let concept = (known.name.clone(), known.the.clone());
-                    match self.defined.get(&concept) {
-                        Some(held) => held.iter().any(|held| meets(&held.value, &claim.value)),
-                        None => meets(&known.value, &claim.value),
-                    }
-                }
-                _ => !again && same(known),
-            })
-            // Of several, the same whichever was told first.
-            .min_by_key(|known| known.form.to_string())
+        let held = match held.iter().any(|known| known.is_again(claim)) {
+            true => Vec::new(),
+            false => held.into_iter().filter(overlapping).collect(),
+        };
+        (held, beside.iter().filter(overlapping).collect())
     }
 
-    /// The refusal of `claim`, written as `form`, where it would take the
-    /// place of a claim ([`Self::supplanted`]).
-    pub(crate) fn supplants(&self, claim: &Claim) -> Option<crate::Error> {
-        let known = self.supplanted(claim)?;
-        let earlier = match known.concept {
-            true => format!(":{}", known.name),
-            false => known.spelled().to_string(),
+    /// The refusal of `claim` where it would take the place of a concept's
+    /// claim ([`crate::Error::Supplants`]), or where nothing would tell it
+    /// from another of its name ([`crate::Error::Overlapping`]), one held here
+    /// or one of `beside`, those its document declares of the name. The claims
+    /// are named sorted, so the refusal is the same whichever of them came
+    /// first.
+    ///
+    /// Of those that stand, a claim made before the document is taken back by a
+    /// line anywhere in it. One the document makes again stands after such a line
+    /// unless the line is below it, which is said of it apart; so is a claim that
+    /// one of `retracted`, the entities the document retracts, takes back above
+    /// where it is made.
+    pub(crate) fn conflicting(
+        &self,
+        claim: &Claim,
+        beside: &[Claim],
+        retracted: &BTreeSet<String>,
+    ) -> Option<crate::Error> {
+        if let Some(known) = self.supplanted(claim) {
+            return Some(crate::Error::Supplants(
+                claim.spelled().to_string(),
+                format!(":{}", known.name),
+            ));
+        }
+        let (held, beside) = self.overlapped(claim, beside);
+        if held.is_empty() && beside.is_empty() {
+            return None;
+        }
+        let stands = |claim: &Claim| {
+            let mut known = (self.claims.get(&claim.name).into_iter()).flat_map(|held| held.iter());
+            retracted.contains(&claim.refers()) || known.any(|known| known.is_again(claim))
         };
-        Some(crate::Error::Supplants(
-            claim.spelled().to_string(),
-            earlier,
-            known.concept,
+        let written: Vec<&Claim> = beside.iter().copied().chain([claim]).collect();
+        let again: BTreeSet<String> = written
+            .iter()
+            .filter(|claim| stands(claim))
+            .map(|claim| claim.taking_back())
+            .collect();
+        let before: BTreeSet<String> = held
+            .iter()
+            .filter(|held| !written.iter().any(|claim| held.is_again(claim)))
+            .map(|held| held.taking_back())
+            .collect();
+        let lines: BTreeSet<String> = held
+            .into_iter()
+            .chain(beside)
+            .chain([claim])
+            .map(Claim::line)
+            .collect();
+        Some(crate::Error::Overlapping(
+            format!(":{}", bare(&claim.name)),
+            lines.into_iter().collect(),
+            Box::new(crate::TakingBack {
+                before: before.into_iter().collect(),
+                again: again.into_iter().collect(),
+            }),
         ))
+    }
+
+    /// Let go of each claim among `retracted`, entities the document being read
+    /// retracts, that `claim`, which it declares, could not stand beside: the
+    /// document says the name means `claim` now, wherever in it the two lines
+    /// stand. The others are let go once it is applied
+    /// ([`unclaim`](Self::unclaim)).
+    pub(crate) fn succeed(&mut self, claim: &Claim, retracted: &BTreeSet<String>) {
+        if retracted.is_empty() {
+            return;
+        }
+        let of = claim.names();
+        let gone: Vec<Claim> = of
+            .iter()
+            .filter_map(|claim| self.claims.get(&claim.name))
+            .flat_map(|claims| claims.iter())
+            .filter(|known| !known.concept && overlaps(&known.value, &claim.value))
+            .filter(|known| retracted.contains(&known.refers()))
+            .cloned()
+            .collect();
+        gone.iter().for_each(|claim| self.leave(claim));
+    }
+
+    /// Leave the name of `claims`, those one document declares of it, open
+    /// where two of them overlap: a use of it there is refused naming them, and
+    /// is not read as of either.
+    pub(crate) fn leave_open(&mut self, claims: &[Claim]) {
+        let open = claims.iter().enumerate().any(|(at, one)| {
+            claims[at + 1..]
+                .iter()
+                .any(|other| !one.is_again(other) && overlaps(&one.value, &other.value))
+        });
+        if let (true, Some(claim)) = (open, claims.first()) {
+            let lines: BTreeSet<String> = claims.iter().map(Claim::line).collect();
+            self.contested
+                .insert(bare(&claim.name).to_string(), lines.into_iter().collect());
+        }
     }
 
     /// Declare `claim`: kept beside the claims of its name with another
@@ -2369,16 +2420,6 @@ impl Relations {
     fn declare_name(&mut self, claim: Claim) {
         let name = claim.name.clone();
         let claims = Arc::make_mut(self.claims.entry(name.clone()).or_default());
-        if let Some(own) = &mut self.own.0 {
-            // What other documents claimed the name for is covered.
-            own.claims.insert((name.clone(), claim.the.clone()));
-            claims.retain(|known| {
-                !(known.same_signature(&claim) || (claim.concept && known.concept))
-            });
-            claims.push(claim);
-            self.rechannel_name(&name);
-            return;
-        }
         // Several of one signature stand where documents read apart each
         // claimed the name ([`admit`](Self::admit)): of those, its own.
         let replaced =
@@ -2392,74 +2433,6 @@ impl Relations {
             None => claims.push(claim),
         }
         self.rechannel_name(&name);
-    }
-
-    /// Read the next document as one already on the branch. It was accepted
-    /// where it was written, knowing nothing of what other documents claim:
-    /// a claim of its own covers theirs while it is read, and what it is
-    /// said to give ([`declared_since`](Self::declared_since)) is all it
-    /// gives, whether another gives it too.
-    #[cfg(feature = "repository")]
-    pub(crate) fn landed(&mut self) {
-        self.own = Uncompared(Some(Own::default()));
-    }
-
-    /// The claims in force of each relation, once for both of its
-    /// [names](Claim::names): by the one with no star, where it has that.
-    #[cfg(feature = "repository")]
-    pub(crate) fn in_force(&self) -> impl Iterator<Item = (&String, Vec<&Claim>)> {
-        let relations = self.claims.iter().filter(|(name, _)| {
-            let last = name.strip_suffix('*');
-            last.is_none_or(|last| !self.claims.contains_key(last))
-        });
-        relations.map(|(name, claims)| {
-            let mut claims: Vec<&Claim> = claims.iter().collect();
-            let every = self.claims.get(&format!("{name}*")).into_iter();
-            for claim in every.flat_map(|claims| claims.iter()) {
-                let known = |known: &&Claim| {
-                    known.the == claim.the
-                        && known.concept == claim.concept
-                        && (known.concept || known.same_signature(claim))
-                };
-                if !claims.iter().any(known) {
-                    claims.push(claim);
-                }
-            }
-            (name, claims)
-        })
-    }
-
-    /// Declare none of `hidden`, claims by the name of their relation, either
-    /// one, and [what tells each apart](Claim::told_by).
-    #[cfg(feature = "repository")]
-    pub(crate) fn hide(&mut self, hidden: &BTreeSet<(String, String)>) {
-        let mut of: BTreeMap<String, BTreeSet<&String>> = BTreeMap::new();
-        for (name, told) in hidden {
-            let last = name.trim_end_matches('*');
-            for name in [last.to_string(), format!("{last}*")] {
-                of.entry(name).or_default().insert(told);
-            }
-        }
-        for (name, hidden) in &of {
-            if let Some(claims) = self.claims.get_mut(name) {
-                let claims = Arc::make_mut(claims);
-                claims.retain(|claim| !hidden.contains(&claim.told_by()));
-                if claims.is_empty() {
-                    self.claims.remove(name);
-                }
-                self.rechannel_name(name);
-            }
-        }
-    }
-
-    /// Whether a claim of the document being read answers to `known`: to
-    /// every claim in force, or, of a document already on the branch, to
-    /// its own alone.
-    pub(crate) fn answers_to(&self, known: &Claim) -> bool {
-        self.own.as_ref().is_none_or(|own| {
-            own.claims
-                .contains(&(known.name.clone(), known.the.clone()))
-        })
     }
 
     /// Derive the `!` entry of the claims of `name`, or of the claim it
@@ -2480,21 +2453,6 @@ impl Relations {
             .collect();
         if !derived.is_empty() {
             self.channels.insert(sent, Arc::new(derived));
-        }
-    }
-
-    /// Derive what [`rechannel_name`](Self::rechannel_name) does of `name`,
-    /// whose claims are those it was derived from and then `added`.
-    fn channel_more(&mut self, name: &str, added: &[Claim]) {
-        let sent = format!("{name}!");
-        if name.ends_with('!') || self.claims.contains_key(&sent) {
-            return self.rechannel_name(name);
-        }
-        let mut derived = added.iter().filter_map(|claim| claim.sent_as(&sent));
-        if let Some(first) = derived.next() {
-            let channel = Arc::make_mut(self.channels.entry(sent.clone()).or_default());
-            channel.push(first);
-            channel.extend(derived);
         }
     }
 
@@ -2530,13 +2488,6 @@ impl Relations {
     /// member typed where the other's is `any`, is declared alone; two
     /// that differ otherwise are both kept, as two claims of one name.
     pub(crate) fn infer(&mut self, inferred: Vec<Claim>) {
-        if let Some(own) = &mut self.own.0 {
-            own.claims.extend(
-                inferred
-                    .iter()
-                    .map(|claim| (claim.name.clone(), claim.the.clone())),
-            );
-        }
         let mut changed = BTreeSet::new();
         for claim in &inferred {
             changed.insert(claim.name.clone());
@@ -2582,9 +2533,6 @@ impl Relations {
         refused: &BTreeSet<usize>,
     ) -> Declared {
         self.forget_transient();
-        if let Some(own) = self.own.0.take() {
-            return self.given(&own);
-        }
         let defined: BTreeSet<&Concept> = self
             .fresh_definitions
             .iter()
@@ -2634,64 +2582,18 @@ impl Relations {
         }
     }
 
-    /// What these relations declare that is `own`, a document's already on
-    /// the branch. It takes the place of nothing: what it covered while it
-    /// was read stands beside it.
-    fn given(self, own: &Own) -> Declared {
-        let claims = self
-            .claims
-            .into_iter()
-            .filter_map(|(name, claims)| {
-                let given =
-                    |claim: &&Claim| own.claims.contains(&(name.clone(), claim.the.clone()));
-                let claims: Vec<Claim> = claims.iter().filter(given).cloned().collect();
-                (!claims.is_empty()).then_some((name, (Vec::new(), claims)))
-            })
-            .collect();
-        Declared {
-            claims,
-            derived: self
-                .derived
-                .0
-                .into_iter()
-                .filter(|(attribute, _)| own.derived.contains(attribute))
-                .collect(),
-            folded: self
-                .folded
-                .into_iter()
-                .filter(|(fold, _)| own.folded.contains(fold))
-                .collect(),
-        }
-    }
-
     /// Declare what `declared`, a document's, does beside what is declared
     /// now. A claim it took the place of goes, where it still stands; one
     /// declared since the document was read, which the document did not
     /// see, stays beside the document's, and a use both fit is refused as
     /// ambiguous. So documents read apart give the same claims in either
     /// order.
-    ///
-    /// `told` is one of all that is admitted in a row, with nothing else
-    /// declared between. Only what one of the names `read` is, or is kept
-    /// under, is declared, where those are given.
-    pub(crate) fn admit(&mut self, declared: &Declared, told: &mut Told, read: Option<&Wanted>) {
+    pub(crate) fn admit(&mut self, declared: &Declared) {
         self.forget_transient();
         for (name, (dropped, given)) in &declared.claims {
-            let mut claims = dropped.iter().chain(given);
-            if !claims.any(|claim| reads(read, name, &claim.the)) {
-                continue;
-            }
             let claims = Arc::make_mut(self.claims.entry(name.clone()).or_default());
-            let before = claims.len();
-            if !dropped.is_empty() {
-                claims.retain(|known| !dropped.iter().any(|claim| claim.alike(known)));
-            }
-            let mut kept = claims.len() == before;
+            claims.retain(|known| !dropped.iter().any(|claim| claim.alike(known)));
             for claim in given {
-                if !told.may_hold(name, &claim.the, claims) {
-                    claims.push(claim.clone());
-                    continue;
-                }
                 if claims.iter().any(|known| known.alike(claim)) {
                     continue;
                 }
@@ -2700,28 +2602,16 @@ impl Relations {
                 let concept =
                     |known: &&mut Claim| known.concept && claim.concept && known.the == claim.the;
                 match claims.iter_mut().find(concept) {
-                    Some(known) => {
-                        *known = known.shaped(shape(&known.value, &claim.value));
-                        kept = false;
-                    }
+                    Some(known) => *known = known.shaped(shape(&known.value, &claim.value)),
                     None => claims.push(claim.clone()),
                 }
             }
-            // Many documents may claim one name, so its channel is derived
-            // anew only where a claim of it went or changed.
-            let added = kept.then(|| claims[before..].to_vec());
             if claims.is_empty() {
                 self.claims.remove(name);
             }
-            match added {
-                Some(added) => self.channel_more(name, &added),
-                None => self.rechannel_name(name),
-            }
+            self.rechannel_name(name);
         }
         for (attribute, derived) in &declared.derived {
-            if !reads(read, &derived.name, attribute) {
-                continue;
-            }
             self.derive(&Derivation {
                 attribute: attribute.clone(),
                 name: derived.name.clone(),
@@ -2873,9 +2763,6 @@ impl Relations {
     /// Keep that a definition derives as `derivation` says, beside what
     /// others of its attribute read.
     pub(crate) fn derive(&mut self, derivation: &Derivation) {
-        if let Some(own) = &mut self.own.0 {
-            own.derived.insert(derivation.attribute.clone());
-        }
         let kept = self
             .derived
             .entry(derivation.attribute.clone())
@@ -2893,11 +2780,6 @@ impl Relations {
             if !kept.reads.contains(read) {
                 kept.reads.push(read.clone());
             }
-        }
-        // Documents read together each add theirs to the others', round
-        // after round: in no order but one would they come to rest.
-        if self.own.0.is_some() {
-            kept.reads.sort();
         }
     }
 
@@ -2928,13 +2810,8 @@ impl Relations {
 
     /// The refusal of `write`, a write of `attribute`, where a concept or a
     /// view derives into it ([`derive`](Self::derive)): what it names to
-    /// write instead leaves out a relation that is itself derived. A
-    /// document already on the branch is refused for what it derives itself
-    /// alone: what others derive into came after it, or unknown to it.
+    /// write instead leaves out a relation that is itself derived.
     pub(crate) fn derived_write(&self, attribute: &str, write: &Syntax) -> Option<crate::Error> {
-        if matches!(&self.own.0, Some(own) if !own.derived.contains(attribute)) {
-            return None;
-        }
         // A view the program knows by the claim it brought alone, stored by
         // another, is no more written than one of its own.
         let brought = || {
@@ -2981,9 +2858,6 @@ impl Relations {
     /// Answer a select reporting the fold of Dialog-DB's domain `fold`
     /// as the relation folded, `domain` and `name`.
     pub(crate) fn answer_fold(&mut self, fold: String, domain: String, name: String) {
-        if let Some(own) = &mut self.own.0 {
-            own.folded.insert(fold.clone());
-        }
         self.folded.insert(fold, (domain, name));
     }
 

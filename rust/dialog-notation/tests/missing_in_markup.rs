@@ -155,6 +155,7 @@ impl Page {
                 WireOp::Create {
                     id,
                     node: HtmlNode::Element { tag, events, .. },
+                    ..
                 } => {
                     if tag == "li" {
                         self.rows.insert(id);

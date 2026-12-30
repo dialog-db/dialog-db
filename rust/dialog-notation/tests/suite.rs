@@ -142,12 +142,20 @@ mod elected_shapes;
 mod election;
 #[path = "engine_rules.rs"]
 mod engine_rules;
+#[path = "entry_elections.rs"]
+mod entry_elections;
+#[path = "entry_restated.rs"]
+mod entry_restated;
+#[path = "entry_trips.rs"]
+mod entry_trips;
 #[path = "equalities.rs"]
 mod equalities;
 #[path = "evaluation_trips.rs"]
 mod evaluation_trips;
 #[path = "every_problem.rs"]
 mod every_problem;
+#[path = "failed_frames.rs"]
+mod failed_frames;
 #[path = "fallback_types.rs"]
 mod fallback_types;
 #[path = "fired_numbers.rs"]
@@ -242,10 +250,6 @@ mod keyed_read_cycle;
 mod laid_families;
 #[path = "landed.rs"]
 mod landed;
-#[path = "landed_together.rs"]
-mod landed_together;
-#[path = "landed_words.rs"]
-mod landed_words;
 #[path = "large_picked.rs"]
 mod large_picked;
 #[path = "last_installed_goes.rs"]
@@ -322,6 +326,8 @@ mod missing_in_markup;
 mod model;
 #[path = "mount.rs"]
 mod mount;
+#[path = "moving_reads.rs"]
+mod moving_reads;
 #[path = "mutual_concepts.rs"]
 mod mutual_concepts;
 #[path = "narrowing.rs"]
@@ -356,10 +362,14 @@ mod numbers_as_written;
 mod older_reports;
 #[path = "one_answer.rs"]
 mod one_answer;
+#[path = "one_identity.rs"]
+mod one_identity;
 #[path = "one_name.rs"]
 mod one_name;
 #[path = "one_rule.rs"]
 mod one_rule;
+#[path = "opened_again.rs"]
+mod opened_again;
 #[path = "option_select.rs"]
 mod option_select;
 #[path = "option_typed.rs"]
@@ -382,6 +392,8 @@ mod optional_through_concept;
 mod optional_two_types;
 #[path = "optional_written.rs"]
 mod optional_written;
+#[path = "overlapping_claims.rs"]
+mod overlapping_claims;
 #[path = "own_name.rs"]
 mod own_name;
 #[path = "paged_query.rs"]
@@ -390,6 +402,8 @@ mod paged_query;
 mod pages;
 #[path = "passing_rule.rs"]
 mod passing_rule;
+#[path = "pattern_equality.rs"]
+mod pattern_equality;
 #[path = "phases.rs"]
 mod phases;
 #[path = "pick_fits_its_claim.rs"]
