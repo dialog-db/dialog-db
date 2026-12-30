@@ -2722,6 +2722,7 @@ where
                     .filter(|deferred| deferred.is_open())
                     .map(|deferred| (deferred, &mut aside)),
                 rebuild: None,
+                keeps_level: false,
                 entry: names.filter(|_| writes).map(|names| Before {
                     names,
                     owing: owing.clone(),

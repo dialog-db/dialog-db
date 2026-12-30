@@ -90,7 +90,8 @@ async fn it_writes_a_record_a_rule_builds() -> Result<()> {
         .submit(
             r#"(concept :grocery/card :the demo.grocery/card
                  :as {:title text :done boolean})
-               (induce {:when   #{(?i :grocery/name ?n :grocery/done ?d)}
+               (induce {:when   #{(?i :grocery/name ?n :grocery/done ?d)
+                                  (unless (?i :grocery/card _))}
                         :assert #{(?i :grocery/card {:title ?n :done ?d})}})
                (assert (item:1 :grocery/name "milk" :grocery/done false))"#,
         )
