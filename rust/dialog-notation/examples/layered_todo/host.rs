@@ -170,6 +170,9 @@ pub struct At {
     pub nonce: u64,
     /// How many of its ops the page applied.
     pub after: usize,
+    /// Whether the page is going, and sends what still waited for the answer
+    /// to an earlier event.
+    pub leaving: bool,
 }
 
 impl At {
@@ -188,7 +191,11 @@ impl At {
                 _ => None,
             })
             .unwrap_or_default() as usize;
-        At { nonce, after }
+        At {
+            nonce,
+            after,
+            leaving: false,
+        }
     }
 }
 
@@ -619,30 +626,34 @@ impl Host {
     ///
     /// A page behind in this stream is refused whatever it says: a toggle
     /// posts the same from a box that showed otherwise, and would do the
-    /// opposite of what the person saw.
+    /// opposite of what the person saw. One that is going can't be told the
+    /// rest: it is behind by what it sent itself, and its event is taken by
+    /// what it posts, as another stream's.
     fn meant(&self, at: At, fired: &Fired) -> Result<Fired, HostError> {
         if let Some(stopped) = &self.stopped {
             return Err(HostError::Stopped(stopped.clone()));
         }
-        if at.nonce != self.nonce {
-            return match self.kept.html.posting(fired) {
-                Some(binding) => Ok(Fired {
-                    binding,
-                    ..fired.clone()
-                }),
-                None => Err(HostError::Stream {
-                    held: at.nonce,
-                    now: self.nonce,
-                }),
-            };
+        if at.nonce == self.nonce && at.after == self.log.len() {
+            return Ok(fired.clone());
         }
-        if at.after != self.log.len() {
-            return Err(HostError::Behind {
-                held: at.after,
-                now: self.log.len(),
+        if (at.nonce != self.nonce || at.leaving)
+            && let Some(binding) = self.kept.html.posting(fired)
+        {
+            return Ok(Fired {
+                binding,
+                ..fired.clone()
             });
         }
-        Ok(fired.clone())
+        if at.nonce != self.nonce {
+            return Err(HostError::Stream {
+                held: at.nonce,
+                now: self.nonce,
+            });
+        }
+        Err(HostError::Behind {
+            held: at.after,
+            now: self.log.len(),
+        })
     }
 
     /// Send what the binding of `fired` posts, from a page standing `at`,
