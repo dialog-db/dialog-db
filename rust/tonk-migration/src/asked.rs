@@ -24,7 +24,7 @@ use crate::store::{DOMAINS, INDEXES, ReadError, SOURCE, defining, is_of_0_5, ope
 /// Which converter asked. Another may answer otherwise of the same space, so
 /// count it up with every change to what it reads, converts or keeps: each
 /// device asks once more then, and not at each release of the application.
-const BY: &str = "2";
+const BY: &str = "3";
 
 /// The cell of the branch that holds the answer. It stays on the device.
 const CELL: &str = "tonk-migration";

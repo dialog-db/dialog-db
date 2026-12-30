@@ -26,7 +26,7 @@ use futures_util::{FutureExt as _, TryStreamExt as _};
 use tempfile::TempDir;
 use tonk_migration::{
     Changed, Entry, Install, Kept, Library, MigrationError, Origin, Report, Standing, beside,
-    changed, migrate, needed, standing, yielding,
+    changed, is_document, migrate, needed, standing, yielding,
 };
 
 const GARDEN: &[u8] = include_bytes!("stores/garden.json.zst");
@@ -41,6 +41,9 @@ const EARLIER: &[u8] = include_bytes!("stores/earlier.json.zst");
 
 /// The space `stores/own.sh` makes: what a person made of tonk's own.
 const OWN: &[u8] = include_bytes!("stores/own.json.zst");
+
+/// The branch of `OWN` as it was before a person wrote in the first notebook.
+const SEEDED: &str = "restore-3-6bfb9f58cb72d789";
 
 /// The first notebook as tonk's new library seeds it.
 const NOTEBOOK: &str = r##"
@@ -289,8 +292,10 @@ fn names(changed: &[Changed]) -> BTreeSet<&str> {
 }
 
 fn libraries<'a>(library: &[&'a str]) -> Vec<Library<'a>> {
-    let sources = ["/one", "/two", "/three", "/four", "/five"].into_iter();
-    let library = sources.zip(library);
+    let sources = [
+        "/one", "/two", "/three", "/four", "/five", "/six", "/seven", "/eight",
+    ];
+    let library = sources.into_iter().zip(library);
     library
         .map(|(source, text)| Library { source, text })
         .collect()
@@ -761,9 +766,9 @@ fn seeded() -> Result<Vec<Fact>> {
     said.collect()
 }
 
-/// The library seeds the first notebook again, and what a person wrote in it
+/// The library brings the first notebook again, and what a person wrote in it
 /// stands: the text, the title, and that a block is gone. A block they left
-/// alone has the library's new text.
+/// alone says what it did.
 #[tokio::test]
 async fn it_keeps_what_a_person_made_of_the_first_notebook() -> Result<()> {
     let garden = Garden::of(OWN).await?;
@@ -790,7 +795,7 @@ async fn it_keeps_what_a_person_made_of_the_first_notebook() -> Result<()> {
         asked.contains(":name ?n") && asked.contains("```dialog\\n"),
         "{asked}"
     );
-    assert_eq!(block("3"), Some(r#"String("The last, anew")"#));
+    assert_eq!(block("3"), Some(r#"String("The last")"#));
     let placed = garden
         .says(&main, "(select (?n :notebook/at* {?k ?b}))")
         .await?;
@@ -822,6 +827,53 @@ async fn it_keeps_what_a_person_made_of_the_first_notebook() -> Result<()> {
         .facts(&main, "xyz.tonk.notebook.block/source")
         .await?;
     assert!(blocks.iter().any(|said| said.contains("My shopping list")));
+    Ok(())
+}
+
+/// One device moves the space while another, still on 0.5, writes in the first
+/// notebook. What it wrote stands on both, whichever moves and syncs first: the
+/// move writes nothing there that this could lose against.
+#[tokio::test]
+async fn it_keeps_what_another_device_wrote_in_the_first_notebook() -> Result<()> {
+    let library: Vec<&str> = LIBRARY.iter().copied().chain([NOTEBOOK]).collect();
+    let seeds = seeded()?;
+    for both in [false, true] {
+        let garden = Garden::of(OWN).await?;
+        let theirs = garden.branch("main").await?;
+        let first = garden.branch(SEEDED).await?;
+        // Its move is of more commits than the other's.
+        let mut more = library.clone();
+        more.resize(8, "(concept :app/more :the app.example/more :as text)");
+        let (report, _) = garden.install(&first, &more, &seeds).await?;
+        report.context("a report")?;
+        if both {
+            let (report, _) = garden.install(&theirs, &library, &seeds).await?;
+            report.context("a report")?;
+        }
+        assert!(!needed(&first, &garden.session).await?);
+        garden.pull(&first, &theirs).await?;
+        // By depth the store reads the text that the first one's move wrote.
+        assert!(needed(&first, &garden.session).await?, "{both}");
+        garden.install(&first, &library, &seeds).await?;
+        garden.pull(&theirs, &first).await?;
+        // As at each opening: a device keeps for itself that Dialog's own move
+        // has run.
+        garden.install(&theirs, &library, &seeds).await?;
+        garden.pull(&first, &theirs).await?;
+        for device in [&first, &theirs] {
+            let title = garden.facts(device, "xyz.tonk.notebook/title").await?;
+            let mine = r#"id:notebook/scratch String("My notes")"#;
+            assert_eq!(title, BTreeSet::from([mine.to_string()]), "{both}");
+            let blocks = garden.facts(device, "xyz.tonk.notebook.block/source");
+            let blocks = Vec::from_iter(blocks.await?);
+            assert_eq!(blocks.len(), 4, "{both} {blocks:?}");
+            assert!(blocks[1].contains("My shopping list"), "{both} {blocks:?}");
+            assert!(blocks[2].contains(":name ?n"), "{both} {blocks:?}");
+            let ninth = garden.facts(device, "xyz.tonk.notebook/N9").await?;
+            assert_eq!(ninth, BTreeSet::new(), "{both}");
+            assert!(!needed(device, &garden.session).await?, "{both}");
+        }
+    }
     Ok(())
 }
 
@@ -863,16 +915,19 @@ async fn it_keeps_what_a_person_made_of_a_seed_through_upgrades() -> Result<()> 
         let library = garden.asserted(&reads, &read).await?;
         let theirs = yielding(&new, &library, &before, &garden.session).await;
         let theirs = theirs.map_err(|error| anyhow::anyhow!(error))?;
-        assert_eq!(theirs.len(), 3, "{theirs:?}");
+        // Its title, three positions and three texts: all of the notebook.
+        assert_eq!(theirs.len(), 7, "{theirs:?}");
 
         // As tonk does it: one commit takes the last install back, and the
         // next one puts the library in.
         let last = installs.last().context("an install")?;
         let mut transaction = new.transaction();
-        for fact in garden.asserted(&new, last).await? {
+        let last = garden.asserted(&new, last).await?.into_iter();
+        for fact in last.filter(|fact| !is_document(fact)) {
             transaction = transaction.retract(Said(fact));
         }
-        let batch = transaction.commit().perform(&garden.session).await?;
+        let commit = transaction.commit().allow_empty();
+        let batch = commit.perform(&garden.session).await?;
         let mut transaction = batch.transaction();
         for fact in library.into_iter().filter(|fact| !theirs.contains(fact)) {
             transaction = transaction.assert(Said(fact));
@@ -887,8 +942,7 @@ async fn it_keeps_what_a_person_made_of_a_seed_through_upgrades() -> Result<()> 
         assert_eq!(ninth().await?, BTreeSet::new());
         let last = said("id:notebook/scratch/3 ").await?;
         assert_eq!(last.len(), 1, "{last:?}");
-        let words = ["anew", "in new words"][at % 2];
-        assert!(last.iter().all(|text| text.contains(words)), "{last:?}");
+        assert!(last.iter().all(|text| text.contains("anew")), "{last:?}");
     }
     Ok(())
 }

@@ -21,6 +21,7 @@ mod names;
 mod route;
 mod seed;
 mod store;
+mod text;
 mod view;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -33,7 +34,7 @@ pub use migrate::{
     Changed, Entry, Install, Library, MigrationError, Report, Standing, beside, changed, migrate,
     needed, standing,
 };
-pub use seed::yielding;
+pub use seed::{is_document, yielding};
 pub use store::{ReadError, space};
 
 /// What a store of 0.5 holds that the notation says. Everything is as it is

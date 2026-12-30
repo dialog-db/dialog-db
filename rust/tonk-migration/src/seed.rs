@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use dialog_corpus::{Cardinality, Entity, Fact, Relation, Selector, Statement, Update, Value};
 use dialog_notation::live::Reader;
-use dialog_notation::{Did, DocumentReport};
+use dialog_notation::{Did, DocumentReport, FormReport, Point, Segment, parse_written};
 use dialog_query::attribute::Attribution;
 use dialog_repository::Branch;
 use futures_util::{StreamExt as _, TryStreamExt as _, stream};
@@ -21,6 +21,18 @@ pub(crate) struct Stated {
     /// The layer it names, the primary's name included: what takes its place
     /// in one transaction names the same.
     layer: Option<Entity>,
+}
+
+impl Statement for Stated {
+    fn assert(self, update: &mut impl Update) {
+        let Fact { the, of, is } = self.fact;
+        match self.layer {
+            Some(layer) => update.associate_in(layer, the, of, is, self.held),
+            None => update.associate(the, of, is, self.held),
+        }
+    }
+
+    fn retract(self, _: &mut impl Update) {}
 }
 
 /// What a person has where a library states something else.
@@ -50,7 +62,11 @@ impl Statement for Theirs {
 
 /// The facts that staging a document wrote, but for what defines.
 pub(crate) fn stated(report: &DocumentReport) -> Vec<Stated> {
-    let did = report.forms.iter().flat_map(|form| &form.did);
+    report.forms.iter().flat_map(said_by).collect()
+}
+
+fn said_by(form: &FormReport) -> Vec<Stated> {
+    let did = form.did.iter();
     let statements = did.filter_map(|did| match did {
         Did::Asserted(statement) => Some(statement),
         _ => None,
@@ -68,6 +84,52 @@ pub(crate) fn stated(report: &DocumentReport) -> Vec<Stated> {
         statement.with.iter().map(stated)
     });
     stated.collect()
+}
+
+/// `text` without the forms that say nothing but facts of a document, and those
+/// facts, where staging it wrote `report`. A write of what stands already is a
+/// write all the same, and a device that has not seen it could lose by it.
+pub(crate) fn parted(text: &str, report: &DocumentReport) -> Option<(String, Vec<Stated>)> {
+    let mut documents = Vec::new();
+    let mut spans = Vec::new();
+    let (_, written) = parse_written(text).ok()?;
+    for form in &report.forms {
+        let asserts = |did: &Did| matches!(did, Did::Asserted(_));
+        let said = said_by(form);
+        if said.is_empty()
+            || !form.did.iter().all(asserts)
+            || !said.iter().all(|said| is_document(&said.fact))
+        {
+            continue;
+        }
+        spans.push(written.span(&[Segment::Item(form.form)])?);
+        documents.extend(said);
+    }
+    if documents.is_empty() {
+        return None;
+    }
+    let mut left = String::new();
+    let mut at = Point::default();
+    for held in text.chars() {
+        if held == '\n'
+            || !spans
+                .iter()
+                .any(|span| (span.start..span.end).contains(&at))
+        {
+            left.push(held);
+        }
+        at = match held {
+            '\n' => Point {
+                line: at.line + 1,
+                column: 0,
+            },
+            _ => Point {
+                column: at.column + 1,
+                ..at
+            },
+        };
+    }
+    Some((left, documents))
 }
 
 /// Of what a library states, what a person has made of it on `branch`, where
@@ -95,8 +157,13 @@ pub(crate) async fn theirs<E: Reader>(
         let fact = &stated.fact;
         let one = stated.held != Cardinality::Many;
         let standing = standing(branch, &fact.the, &fact.of, env).await?;
+        // What stands in a document stays, the library's own words too.
+        if is_document(fact) {
+            let stands = !standing.is_empty() || cells.contains(&cell(fact));
+            return Ok::<_, ReadError>(stands.then_some(Theirs { stated, is: None }));
+        }
         if standing.contains(&fact.is) {
-            return Ok::<_, ReadError>(None);
+            return Ok(None);
         }
         let known = match one {
             true => cells.contains(&cell(fact)),
@@ -125,6 +192,10 @@ pub(crate) async fn theirs<E: Reader>(
 /// A value of a person's stands, and so does that they took one away. What
 /// defines a thing is never among them, nor is what still stands as it was
 /// written.
+///
+/// Of a document ([`is_document`]) all is left out that has a value or had one,
+/// an earlier install's too. So don't take one back with that install either,
+/// or what nobody touched is gone.
 pub async fn yielding<E: Reader>(
     branch: &Branch,
     library: &[Fact],
@@ -151,9 +222,18 @@ pub async fn yielding<E: Reader>(
         .collect())
 }
 
-/// Whether `fact` is the text of a notebook's block.
-pub(crate) fn is_block(fact: &Fact) -> bool {
-    fact.the.to_string() == "xyz.tonk.notebook.block/source"
+/// Whether `fact` is of a document: a notebook, a table or a page of prose. A
+/// library brings one of each as an example, and from there on it is a
+/// person's. An install that finds one writes nothing over it, and one that is
+/// taken back leaves it. All else that a library says of a thing is its own to
+/// change.
+pub fn is_document(fact: &Fact) -> bool {
+    const DOCUMENTS: [&str; 3] = ["io.gozala.prose", "xyz.tonk.notebook", "xyz.tonk.table"];
+    let the = fact.the.to_string();
+    DOCUMENTS.into_iter().any(|of| {
+        let rest = the.strip_prefix(of);
+        rest.is_some_and(|rest| rest.starts_with(['.', '/']))
+    })
 }
 
 fn cell(fact: &Fact) -> (String, &Entity) {
