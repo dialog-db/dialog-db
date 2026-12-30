@@ -266,7 +266,7 @@
 ; a concept the identity of its attributes and no way to pin one. YAML 392.
 
 ; The entity is derived from the route's fields, as the YAML derives a
-; claim's entity from its body, though not by the same hash.
+; record's entity from its body, though not by the same hash.
 
 ; The index, `/space/{repo}/notebook`, with no entity: its own route and its
 ; own concept, not the entity route with an optional field. A literal path
@@ -393,7 +393,7 @@
          :assert #{(?i :retitle/subject ?n)}})
 
 ; A retitle someone follows (the command palette) gets the notebook it
-; renamed as its output, so they are told it took. Its claim is in
+; renamed as its output, so they are told it took. Its record is in
 ; `session:`, where it stays for the session, never committed and never
 ; synced. YAML 851.
 
