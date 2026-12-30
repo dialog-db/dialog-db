@@ -3098,6 +3098,34 @@ What this changes for you:
 Why: one word means one thing in every place. The maintainer decided it for
 data and for pages on 2026-12-28.
 
+### A file of facts can be staged in a transaction
+
+[#2588](https://github.com/dialog-db/dialog-db/pull/2588)
+
+`Import::read` judges a file and writes nothing, and `Transaction::import` or
+`StackTransaction::import` stages what it gives.
+
+What this changes for you:
+
+- What a file holds lands in one commit with writes of your own, or neither
+  does. `Import::perform` still commits a file by itself.
+- `FactsRead::missing` names what the file says and the branch would not take.
+  Stage the file only where it is empty to have the whole of it or nothing.
+- The commit of a staged file runs the effects, which `Import::perform` does
+  not.
+- A file goes in beside what the branch holds and takes nothing out, as one
+  imported by itself does. A person's title and the file's are then both stored,
+  and a read of one gives the file's, as the newer.
+- A revocation the branch holds stays stored, but where the file declares the
+  attribute it is in force again, and effects fired on it run. A file imported
+  by itself does the same.
+- A `declare` or `revoke` after the file, in one transaction, wins over it.
+- A file made by another revision of Dialog-DB goes in quietly. Make it with the
+  revision you ship, and compare it with what the text gives in a test.
+
+Why: an app can check its library once, when it is built, and a first visit
+takes the facts that came of it with the record that it is installed.
+
 ### Breaking: a read under `unless` is of the type its variable has outside
 
 [#2338](https://github.com/dialog-db/dialog-db/pull/2338), for [#1851](https://github.com/dialog-db/dialog-db/issues/1851).
