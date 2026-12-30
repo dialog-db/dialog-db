@@ -310,7 +310,8 @@ fn it_notes_what_it_leaves_out() {
 }
 
 /// A view that names the library's concepts names them as 0.6's library
-/// does.
+/// does: `xyz.tonk/table`, whose views are `xyz.tonk.table.view/ui` and the
+/// rest, and not the one claim that 0.5's concept was.
 #[test]
 fn it_names_the_library() {
     let mut space = doors("ui", "<tonk-display model=table entity={this} />");
@@ -329,7 +330,7 @@ fn it_names_the_library() {
     );
     let text = shown(&space).expect("a text").text;
     assert!(
-        text.contains("[:tonk-display {:model :xyz.tonk.table/name :entity ?this}]"),
+        text.contains("[:tonk-display {:model :xyz.tonk/table :entity ?this}]"),
         "{text}"
     );
 }
