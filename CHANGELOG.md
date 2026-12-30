@@ -10756,6 +10756,7 @@ What this changes for you:
   query runs, so a rule, its identity and the order it is written in stay out of
   it. Only what is stored is compared: a join with a relation that a rule
   derives begins as before. So does one with a relation whose rule reads itself.
+  So does the body of an effect, which a save waits for.
 
 Why: each thing looked up on a device that holds nothing is fetched over the
 network.
