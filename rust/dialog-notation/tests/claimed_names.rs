@@ -224,6 +224,16 @@ async fn resolves_beside_a_name<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
             .await?,
         ["(:app.todo/toggle :todo/title \"Toggle\")"]
     );
+
+    // One nobody declared is refused there too, and nothing is written.
+    let before = desk.branch.revision();
+    let unknown = "(assert (:app.todo/toggle :nobody/declared \"x\"))";
+    assert!(matches!(
+        desk.refused(unknown).await?,
+        Error::Undeclared(name) if name == ":nobody/declared"
+    ));
+    assert!(desk.submit(unknown).await.is_err());
+    assert_eq!(desk.branch.revision(), before);
     Ok(())
 }
 

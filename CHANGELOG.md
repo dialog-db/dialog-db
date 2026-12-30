@@ -70,6 +70,30 @@ Nothing stored or synced changes its form.
 Why: a repeat was told by its form alone, whatever came between, so the
 answer was the one before last with nothing said.
 
+### A relation beside an entity written as a name is looked up
+
+[#2569](https://github.com/dialog-db/dialog-db/pull/2569).
+
+A fact can be about a relation, with its entity written as that relation's
+name:
+
+```clj
+(assert (:xyz.tonk/rename-repository :action/name "rename"))
+```
+
+- On a branch that holds the claim of `:action/name`, this was refused with
+  `Error::Undeclared` unless the same document claimed the name or used it
+  somewhere else. It is now written, and read by a `select` of the same form.
+- A name no concept declares is refused there as before, and nothing is
+  written.
+- One item alone beside a name is still a value, `(:todo/open? :todo/done)`,
+  and is not looked up.
+
+Nothing stored or synced changes its form.
+
+Why: the name in front was taken for the relation of the fact, so the names
+after it were never looked for on the branch.
+
 ### Breaking: a list says `(option ?x)` of a last part that may be missing, and ends before it
 
 [#2330](https://github.com/dialog-db/dialog-db/pull/2330), for [#2211](https://github.com/dialog-db/dialog-db/issues/2211) and
