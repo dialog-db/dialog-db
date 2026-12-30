@@ -1,0 +1,137 @@
+//! Settling what was written without a look.
+//!
+//! A fact written without a look ([`Told::unlooked`](super::Told::unlooked))
+//! stands alone at its key, and the versions of the same fact that stood there
+//! are hidden: neither live nor covered by a record. [`settled`] reads them in
+//! the tree the write stood on and says what makes them one or the other.
+
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, BTreeSet};
+
+use dialog_common::ConditionalSync;
+use futures_util::future::{try_join_all, try_join3};
+
+use super::Corpus;
+use crate::history::Version;
+use crate::key::varkey::unparsed;
+use crate::key::{coverage_key_of, history_key_of};
+use crate::merge::covered_keys;
+use crate::reads::*;
+use crate::{Datum, DialogCorpusError, Key, State};
+
+/// A write that did not look at what stood where it landed.
+pub struct Unseen {
+    /// The tree it stood on.
+    pub before: Corpus,
+    /// The key of the fact, in the entity order.
+    pub key: Key,
+    /// The version it was made under.
+    pub version: Version,
+}
+
+/// What a tree holds of one such write.
+struct Look<'a> {
+    write: &'a Unseen,
+    /// The versions that stood where it landed.
+    hidden: Vec<Version>,
+    /// What stands there now.
+    stands: Option<Datum>,
+}
+
+fn added(entry: Option<State<Datum>>) -> Option<Datum> {
+    match entry {
+        Some(State::Added(datum)) => Some(datum),
+        _ => None,
+    }
+}
+
+/// The entries that settle `writes` in `head`, for a revision `version` that
+/// stands on it: none where they hid nothing.
+///
+/// Where the write itself stands, the versions it hid are put back beside it.
+/// Where it was taken out since, a record of `version` covers them with it, as
+/// whoever took it out would have, had they been seen.
+///
+/// `head` says nothing of a write that its history has no record of. That is
+/// asked of the record and not of the version alone: a commit that stopped
+/// before its head moved leaves its version to the next one, which may have
+/// written something else.
+pub async fn settled<S>(
+    head: &Corpus,
+    writes: &[Unseen],
+    version: &Version,
+    store: &S,
+) -> Result<Vec<(Key, State<Datum>)>, DialogCorpusError>
+where
+    S: Provider<nodes::Read<CorpusNode>> + Provider<nodes::Preload<CorpusNode>> + ConditionalSync,
+{
+    // All at once: a write reads two trees, whose paths share nothing.
+    let looks = try_join_all(writes.iter().map(|write| async move {
+        let record = history_key_of(&write.key, &write.version);
+        let (before, stands, record) = try_join3(
+            write.before.get(&write.key, store),
+            head.get(&write.key, store),
+            head.get(&record, store),
+        )
+        .await?;
+        let hidden = added(before).filter(|_| added(record).is_some());
+        Ok::<_, DialogCorpusError>(Look {
+            write,
+            hidden: hidden.map_or_else(Vec::new, |datum| datum.versions().copied().collect()),
+            stands: added(stands),
+        })
+    }))
+    .await?;
+
+    let mut standing: BTreeMap<&Key, Option<Datum>> = BTreeMap::new();
+    let mut back: BTreeSet<&Key> = BTreeSet::new();
+    let mut gone: BTreeMap<&Key, BTreeSet<Version>> = BTreeMap::new();
+    for look in &looks {
+        let stands = standing.entry(&look.write.key);
+        stands.or_insert_with(|| look.stands.clone());
+    }
+    // The newest first: one such write may have hidden another.
+    let mut looks: Vec<&Look> = looks.iter().collect();
+    looks.sort_by_key(|look| Reverse(look.write.version));
+    for look in looks {
+        let key = &look.write.key;
+        let stands = standing.get_mut(key).expect("every key was read");
+        let is_live = |version: &Version| {
+            let live = stands.as_ref();
+            live.is_some_and(|live| live.versions().any(|live| live == version))
+        };
+        let hidden = look.hidden.iter().filter(|version| !is_live(version));
+        let hidden: Vec<Version> = hidden.copied().collect();
+        if hidden.is_empty() {
+            continue;
+        }
+        if is_live(&look.write.version) {
+            if let Some(stands) = stands {
+                stands.absorb_versions(&hidden);
+                back.insert(key);
+            }
+        } else {
+            gone.entry(key).or_default().extend(hidden);
+        }
+    }
+
+    let mut entries = Vec::new();
+    for key in back {
+        let Some(datum) = &standing[key] else {
+            continue;
+        };
+        let keys = covered_keys(key).into_iter().flatten();
+        entries.extend(keys.map(|key| (key, State::Added(datum.clone()))));
+    }
+    for (key, versions) in gone {
+        let mut record = Datum::default();
+        record.version = Some(*version);
+        record.supersedes = versions.into_iter().collect();
+        record.retraction = true;
+        let covers = coverage_key_of(key, version)
+            .ok_or_else(|| DialogCorpusError::CorruptEntry(unparsed(key.as_ref())))?;
+        entries.push((covers, State::Added(record.clone())));
+        entries.push((history_key_of(key, version), State::Added(record)));
+    }
+    Ok(entries)
+}

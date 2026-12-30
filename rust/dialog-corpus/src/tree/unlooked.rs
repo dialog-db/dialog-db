@@ -107,10 +107,13 @@ mod tests {
     use futures_util::stream;
 
     use crate::history::{Edition, Origin, Version};
+    use crate::key::history_key_of;
+    use crate::merge::covered_keys;
+    use crate::tree::hidden::{Unseen, settled};
     use crate::tree::{Corpus, CorpusExt as _, CorpusNode, Replaced, Stamp, Told, WriteScope};
     use crate::{
         ArchiveDelta, BufferedBatch, Cardinality, DialogCorpusError, EntityKey, Fact, Instruction,
-        Key, SpineSlot, Value, apply_buffered,
+        Key, SpineSlot, Value, apply_buffered, coverage_key,
     };
 
     /// How the remote of a [`Part`] answers.
@@ -385,6 +388,163 @@ mod tests {
                 "{refused:?}"
             );
         }
+        Ok(())
+    }
+
+    /// What settling `writes`, each a key and the version it was written
+    /// under on `before`, makes of `tree`.
+    async fn settle(
+        whole: &Blocks,
+        tree: &Corpus,
+        before: &Corpus,
+        writes: &[(Key, Version)],
+    ) -> Result<(Corpus, usize)> {
+        let writes: Vec<Unseen> = writes
+            .iter()
+            .map(|(key, version)| Unseen {
+                before: before.clone(),
+                key: key.clone(),
+                version: *version,
+            })
+            .collect();
+        let entries = settled(tree, &writes, &version(2, 9), whole).await?;
+        let count = entries.len();
+        let (mut tree, mut delta) = (tree.clone(), ArchiveDelta::zero());
+        tree.record(whole, &mut delta, entries.into()).await?;
+        delta.flush_into(whole);
+        Ok((tree, count))
+    }
+
+    /// Commits `writes` under `version` with everything at hand.
+    async fn commit(
+        whole: &Blocks,
+        tree: &Corpus,
+        version: Version,
+        writes: Vec<Instruction>,
+    ) -> Result<Corpus> {
+        let (mut tree, mut delta) = (tree.clone(), ArchiveDelta::zero());
+        let writes = stream::iter(writes);
+        apply_buffered(&mut tree, whole, &mut delta, Some(version), writes, true).await?;
+        delta.flush_into(whole);
+        Ok(tree)
+    }
+
+    /// The versions a record of `by` covers for the fact.
+    async fn covered(
+        whole: &Blocks,
+        tree: &Corpus,
+        by: Version,
+        fact: &Fact,
+    ) -> Result<Vec<Version>> {
+        let key = coverage_key(&by, &fact.of, &fact.the, &fact.is);
+        Ok(match tree.get(&key, whole).await? {
+            Some(crate::State::Added(datum)) => datum.supersedes.clone(),
+            _ => Vec::new(),
+        })
+    }
+
+    /// The versions a write hid are put back beside it while it stands, and
+    /// covered by a record once it was taken out. Settled again, nothing is
+    /// left to do for the first, and the second comes to the same.
+    #[dialog_common::test]
+    async fn it_puts_back_or_covers_what_a_write_hid() -> Result<()> {
+        let whole = Blocks::new();
+        let (tree, part) = part(&whole, Remote::Away).await?;
+        let assert = |at, value| Instruction::Assert(fact(at, value), Cardinality::Many);
+        let writes = vec![assert(3, "old"), assert(9000, "new")];
+        let (written, keys) = write(&whole, &tree, &part, writes).await?;
+        let notes: Vec<(Key, Version)> = keys.into_iter().map(|key| (key, version(2, 2))).collect();
+
+        let (standing, count) = settle(&whole, &written, &tree, &notes).await?;
+        assert_eq!(count, 3, "one fact in three orders, and no record");
+        let old = Value::String("old".to_string());
+        let both = vec![version(1, 1), version(2, 2)];
+        assert_eq!(held(&whole, &standing, 3).await?, [(old, both)]);
+        let (_, count) = settle(&whole, &standing, &tree, &notes).await?;
+        assert_eq!(count, 0, "it is settled");
+
+        let retract = vec![Instruction::Retract(fact(3, "old"))];
+        let taken = commit(&whole, &written, version(2, 3), retract).await?;
+        let gone = fact(3, "old");
+        assert_eq!(
+            covered(&whole, &taken, version(2, 3), &gone).await?,
+            [version(2, 2)],
+            "whoever took it out saw this one alone"
+        );
+        let (taken, count) = settle(&whole, &taken, &tree, &notes).await?;
+        assert_eq!(count, 2, "a record and what it covers");
+        assert_eq!(held(&whole, &taken, 3).await?, []);
+        assert_eq!(
+            covered(&whole, &taken, version(2, 9), &gone).await?,
+            [version(1, 1)]
+        );
+        Ok(())
+    }
+
+    /// Two such writes at one key, the later over a tree that does not show the
+    /// earlier: each asks for its own, the later first.
+    #[dialog_common::test]
+    async fn it_settles_a_write_that_hid_another() -> Result<()> {
+        let whole = Blocks::new();
+        let (tree, part) = part(&whole, Remote::Away).await?;
+        let old = || vec![Instruction::Assert(fact(3, "old"), Cardinality::Many)];
+        let (first, keys) = write(&whole, &tree, &part, old()).await?;
+        let key = keys[0].clone();
+        // The tree a commit under a later version leaves where it saw nothing.
+        let last = version(2, 4);
+        let bare = Corpus::empty_in(test_subject());
+        let other = commit(&whole, &bare, last, old()).await?;
+        let mut hiding = first.clone();
+        let mut delta = ArchiveDelta::zero();
+        let mut entries = Vec::new();
+        for key in covered_keys(&key).expect("the key reads") {
+            let entry = other.get(&key, &whole).await?.expect("it was written");
+            entries.push((key, entry));
+        }
+        let record = history_key_of(&key, &last);
+        let entry = other.get(&record, &whole).await?.expect("it is recorded");
+        entries.push((record, entry));
+        hiding.record(&whole, &mut delta, entries.into()).await?;
+        delta.flush_into(&whole);
+
+        let unseen = |before: &Corpus, version| Unseen {
+            before: before.clone(),
+            key: key.clone(),
+            version,
+        };
+        let writes = [unseen(&tree, version(2, 2)), unseen(&first, last)];
+        let entries = settled(&hiding, &writes, &version(2, 9), &whole).await?;
+        let mut delta = ArchiveDelta::zero();
+        hiding.record(&whole, &mut delta, entries.into()).await?;
+        delta.flush_into(&whole);
+        assert_eq!(
+            held(&whole, &hiding, 3).await?,
+            [(
+                Value::String("old".to_string()),
+                vec![version(1, 1), version(2, 2), last]
+            )]
+        );
+        Ok(())
+    }
+
+    /// A commit that stopped before its head moved leaves its version to the
+    /// next, and its note names a write that never was. What stands is left.
+    #[dialog_common::test]
+    async fn it_leaves_what_stands_where_the_write_never_landed() -> Result<()> {
+        let whole = Blocks::new();
+        let (tree, part) = part(&whole, Remote::Away).await?;
+        let old = vec![Instruction::Assert(fact(3, "old"), Cardinality::Many)];
+        let (_, keys) = write(&whole, &tree, &part, old).await?;
+
+        let other = vec![Instruction::Assert(fact(4, "new"), Cardinality::Many)];
+        let next = commit(&whole, &tree, version(2, 2), other).await?;
+        let notes = [(keys[0].clone(), version(2, 2))];
+        let (next, count) = settle(&whole, &next, &tree, &notes).await?;
+        assert_eq!(count, 0);
+        assert_eq!(
+            held(&whole, &next, 3).await?,
+            [(Value::String("old".to_string()), vec![version(1, 1)])]
+        );
         Ok(())
     }
 }

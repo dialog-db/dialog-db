@@ -73,6 +73,7 @@ use unlooked::AsHeld;
 
 mod ahead;
 pub mod distribution;
+pub mod hidden;
 pub mod rekey;
 mod replaced;
 mod under_attribute;
