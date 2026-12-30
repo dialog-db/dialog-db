@@ -4246,12 +4246,15 @@ async fn emit_matches<'a>(
             }
             answers[first].command = true;
             match head {
-                Err(Stray { by, .. }) => answers[at].stray = commanded.gives(rule, matched, by),
+                Err(strays) => {
+                    let given = |stray: &Stray| {
+                        stray.polarity == Polarity::Assert
+                            && commanded.gives(rule, matched, &stray.by)
+                    };
+                    answers[at].stray = strays.iter().position(given);
+                }
                 Ok(_) => {
                     let layers = layers_given(rule, matched, commanded);
-                    if let Some(reason) = unplaced(rule, matched, &layers) {
-                        unanswered(emits, reason);
-                    }
                     answers[first].layers.extend(layers);
                 }
             }
@@ -4301,15 +4304,18 @@ async fn emit_matches<'a>(
 struct Answer {
     /// Whether it answers one.
     command: bool,
-    /// Whether the key or the layer its head is refused for is the command's,
-    /// or the rule's own.
-    stray: bool,
+    /// Which of the strays of its head is for a key or a layer that is the
+    /// command's, or the rule's own.
+    stray: Option<usize>,
     /// The layers of its head that are.
     layers: BTreeSet<Entity>,
 }
 
-/// A head the data binds to no cell.
+/// A write of a head that the data binds to no cell.
 struct Stray {
+    /// Whether it asserts or retracts. No cell is what a retraction is to
+    /// leave, so a command is never refused for one.
+    polarity: Polarity,
     /// Why.
     error: CommitError,
     /// The key or the layer it is refused for.
@@ -4345,7 +4351,7 @@ fn unanswered(emits: &mut Emits<'_>, reason: CommitError) {
 async fn emit_heads(
     rule: &InductiveRule,
     transient_head: bool,
-    heads: Vec<(Result<WrittenHead, Stray>, Answer)>,
+    heads: Vec<(Result<WrittenHead, Vec<Stray>>, Answer)>,
     view: &QueryEnv<'_>,
     emits: &mut Emits<'_>,
 ) -> Result<(), CommitError> {
@@ -4356,11 +4362,14 @@ async fn emit_heads(
         // attribute, is the data's: the match is set aside.
         let cells = match cells {
             Ok(cells) => cells,
-            Err(Stray { error, .. }) if answers.stray => {
-                unanswered(emits, error);
-                continue;
-            }
-            Err(Stray { error, .. }) => {
+            Err(mut strays) => {
+                if let Some(given) = answers.stray {
+                    unanswered(emits, strays.swap_remove(given).error);
+                    continue;
+                }
+                let Some(Stray { error, .. }) = strays.into_iter().next() else {
+                    continue;
+                };
                 note(
                     emits.aside,
                     format!("rule {this} set aside a match: {error}"),
@@ -4737,10 +4746,10 @@ fn note(aside: &mut Vec<String>, reason: String) {
 /// terms to. A write whose entity or value the match leaves unbound (an
 /// optional value the body found absent) writes nothing for it. A cell
 /// whose descriptor names no layer lands in the primary, and one naming
-/// a layer whose name is no layer is left out. Each match is its own
+/// a layer whose name is no layer is refused. Each match is its own
 /// result: one whose head the data binds to no layer, or to a key that
 /// names no attribute, is refused alone ([`written_head`]).
-fn written_heads(rule: &InductiveRule, matches: &[Match]) -> Vec<Result<WrittenHead, Stray>> {
+fn written_heads(rule: &InductiveRule, matches: &[Match]) -> Vec<Result<WrittenHead, Vec<Stray>>> {
     matches
         .iter()
         .map(|matched| written_head(rule, matched))
@@ -4750,9 +4759,10 @@ fn written_heads(rule: &InductiveRule, matches: &[Match]) -> Vec<Result<WrittenH
 /// The cells `matched` writes (see [`written_heads`]), or why the data it
 /// binds names no cell: a layer that is no entity, a key of no text type,
 /// or one its collection cannot hold.
-fn written_head(rule: &InductiveRule, matched: &Match) -> Result<WrittenHead, Stray> {
+fn written_head(rule: &InductiveRule, matched: &Match) -> Result<WrittenHead, Vec<Stray>> {
     let writes = rule.writes();
     let mut cells = Vec::with_capacity(writes.len());
+    let mut strays = Vec::new();
     for (polarity, write) in writes.iter() {
         let of = match matched.lookup(&write.of) {
             Ok(Binding::Present(Value::Entity(entity))) => entity,
@@ -4790,7 +4800,8 @@ fn written_head(rule: &InductiveRule, matched: &Match) -> Result<WrittenHead, St
                     // A key of no text type names no attribute: the
                     // entry is refused, never dropped unsaid.
                     Ok(Binding::Present(other)) => {
-                        return Err(Stray {
+                        strays.push(Stray {
+                            polarity,
                             error: CommitError::HeadKeyNotText {
                                 rule: rule.this(),
                                 attribute: relation.to_string(),
@@ -4798,18 +4809,26 @@ fn written_head(rule: &InductiveRule, matched: &Match) -> Result<WrittenHead, St
                             },
                             by: key.clone(),
                         });
+                        continue;
                     }
                     // A write that leaves the key unbound concludes no
                     // entry, as an unbound field concludes no value.
                     _ => continue,
                 };
-                relation.entry(&text).map_err(|error| Stray {
-                    error: CommitError::Key {
-                        rule: rule.this(),
-                        error,
-                    },
-                    by: key.clone(),
-                })?
+                match relation.entry(&text) {
+                    Ok(entry) => entry,
+                    Err(error) => {
+                        strays.push(Stray {
+                            polarity,
+                            error: CommitError::Key {
+                                rule: rule.this(),
+                                error,
+                            },
+                            by: key.clone(),
+                        });
+                        continue;
+                    }
+                }
             }
         };
         // The layer the cell lands in (`in:`): the descriptor's
@@ -4828,7 +4847,8 @@ fn written_head(rule: &InductiveRule, matched: &Match) -> Result<WrittenHead, St
                 match bound {
                     Some(Binding::Present(Value::Entity(layer))) => Some(layer),
                     Some(Binding::Present(value)) => {
-                        return Err(Stray {
+                        strays.push(Stray {
+                            polarity,
                             error: CommitError::HeadLayerNotEntity {
                                 rule: rule.this(),
                                 attribute: attribute.to_string(),
@@ -4836,9 +4856,11 @@ fn written_head(rule: &InductiveRule, matched: &Match) -> Result<WrittenHead, St
                             },
                             by: by(),
                         });
+                        continue;
                     }
                     _ => {
-                        return Err(Stray {
+                        strays.push(Stray {
+                            polarity,
                             error: CommitError::HeadLayerNotEntity {
                                 rule: rule.this(),
                                 attribute: attribute.to_string(),
@@ -4846,14 +4868,29 @@ fn written_head(rule: &InductiveRule, matched: &Match) -> Result<WrittenHead, St
                             },
                             by: by(),
                         });
+                        continue;
                     }
                 }
             }
             None => None,
         };
-        // A layer whose name is no layer takes no write: the cell is
-        // left out.
-        if named.as_ref().is_some_and(|layer| !is_layer(layer)) {
+        // A layer whose name is no layer takes no write. There is nothing in
+        // it to retract, and an assertion takes the whole match with it: to
+        // leave the cell out would land what the match retracts beside it.
+        if let Some(named) = named.as_ref().filter(|layer| !is_layer(layer)) {
+            if polarity == Polarity::Assert {
+                strays.push(Stray {
+                    polarity,
+                    error: CommitError::UnboundLayer {
+                        attribute: attribute.to_string(),
+                        layer: named.to_string(),
+                    },
+                    by: write
+                        .layer()
+                        .map(Term::<Any>::from)
+                        .unwrap_or_else(|| Term::Constant(Value::Entity(named.clone()))),
+                });
+            }
             continue;
         }
         let layer = named.filter(|layer| *layer != memory_layer());
@@ -4870,35 +4907,10 @@ fn written_head(rule: &InductiveRule, matched: &Match) -> Result<WrittenHead, St
             layer,
         ));
     }
-    Ok(cells)
-}
-
-/// The layer among `given` that `matched` binds for a write of `rule` and that
-/// is no layer by its name, as [`written_head`] leaves that cell out.
-fn unplaced(
-    rule: &InductiveRule,
-    matched: &Match,
-    given: &BTreeSet<Entity>,
-) -> Option<CommitError> {
-    rule.writes().iter().find_map(|(_, write)| {
-        let Some(Term::Variable {
-            name: Some(name), ..
-        }) = write.layer()
-        else {
-            return None;
-        };
-        match matched.lookup(&Term::<Any>::var(name.as_ref())) {
-            Ok(Binding::Present(Value::Entity(layer)))
-                if !is_layer(&layer) && given.contains(&layer) =>
-            {
-                Some(CommitError::UnboundLayer {
-                    attribute: write.the().to_string(),
-                    layer: layer.to_string(),
-                })
-            }
-            _ => None,
-        }
-    })
+    match strays.is_empty() {
+        true => Ok(cells),
+        false => Err(strays),
+    }
 }
 
 /// `value` as a write of the type `kind` holds it: a number in the type, or

@@ -1736,9 +1736,8 @@ and the commit reported success.
 What this changes for you:
 
 - A command is refused with `CommitError::CommandUnanswered`, and nothing of the
-  commit is stored, where a rule that reads it writes or takes out an entry
-  under a key its collection cannot hold, or writes into a layer there is none
-  of. The key or the layer is one the command gives, or the rule writes out. The
+  commit is stored, where a rule that reads it writes an entry under a key its
+  collection cannot hold, or writes into a layer there is none of. The key or the layer is one the command gives, or the rule writes out. The
   error names the rule, and its `reason` is the error for the key or the layer.
   From the notation it is `ApplyError::Unanswered`, which says the
   `(uninstall rule:…)` that takes the rule out.
@@ -1747,6 +1746,9 @@ What this changes for you:
 - A key or a layer that a stored fact gives refuses nothing, as the fact may be
   a peer's: what the rule writes for it is set aside and reported under
   `dialog.rule/set-aside`, and the rest of the command lands.
+- A rule that takes a value out and writes one does both or neither. Where a
+  stored fact gave it a layer that is none by its name, such as `mail:box`, the
+  write was left out, unreported, and the value still taken out.
 - A plain save lands as before, with what a rule could not write set aside in
   the same way. So does a rule over facts that a command stored.
 - A rule that can never write, a peer's as well, refuses every use of the

@@ -20,7 +20,7 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::Result;
 use dialog_notation::{ApplyError, Error};
-use dialog_repository::CommitError;
+use dialog_repository::{CommitError, Download};
 
 #[path = "support/session.rs"]
 mod session;
@@ -750,6 +750,146 @@ async fn it_refuses_a_command_that_gives_a_key_its_listing_cannot_hold() -> Resu
             notebook.submit(&put(bad)).await?;
         }
     }
+    Ok(())
+}
+
+/// What the tests below write: a key or a layer kept on a note, and commands
+/// over the notes.
+const NOTES: &str = "(concept :r/where :the xyz.r/where :as entity)
+    (concept :e/tidy :the xyz.e/tidy :as entity)
+    (concept :e/place :the xyz.e/place :as {:item entity :key text})";
+
+/// Why each rule's matches were set aside.
+const ASIDE: &str = "(select (?r :rule/aside* ?why :in :session))";
+
+/// A key that another replica stored, brought by a pull, refuses no command
+/// over it: the rule files the notes whose key its list can hold, the other
+/// rules of the command land, and the one note is reported. So it is of a
+/// command over all the notes, and of one over the note at fault.
+#[dialog_common::test]
+async fn it_files_the_other_notes_beside_a_pulled_key_no_list_holds() -> Result<()> {
+    for (files, asks) in [
+        (
+            "(rule (_ :e/tidy! _) (?t :r/key ?k) (assert (l:1 :l/at* {?k ?t})))
+             (rule (_ :e/tidy! ?x) (assert (l:1 :l/seen* ?x)))",
+            ["(assert (e:1 :e/tidy! x:1))", "(assert (e:2 :e/tidy! x:2))"],
+        ),
+        (
+            "(rule (_ :e/add! {:item ?t}) (?t :r/key ?k) (assert (l:1 :l/at* {?k ?t})))
+             (rule (_ :e/add! {:item ?t}) (assert (l:1 :l/seen* ?t)))",
+            [
+                "(assert (e:1 :e/add! {:item t:1}))",
+                "(assert (e:2 :e/add! {:item t:2}))",
+            ],
+        ),
+    ] {
+        let (mut mine, mut theirs) = Notebook::open_two().await?;
+        mine.submit(&format!("{LISTS} {NOTES}")).await?;
+        mine.submit(&format!("{files} (assert (t:1 :r/key \"N1\"))"))
+            .await?;
+        theirs.submit(LISTS).await?;
+        theirs.submit("(assert (t:2 :r/key \"zz\"))").await?;
+        let (branch, operator) = (&mine.branch, &mine.operator);
+        branch
+            .set_upstream(&theirs.branch)
+            .perform(operator)
+            .await?;
+        let pulled = branch
+            .pull(Download::MinimalRanges)
+            .perform(operator)
+            .await?;
+        assert!(pulled.is_some());
+        for ask in asks {
+            mine.submit(ask).await?;
+        }
+        assert_eq!(
+            report(&mut mine, "(select (l:1 :l/at* {?k ?t}))").await?,
+            ["(l:1 :l/at* {\"N1\" t:1})"],
+            "{files}"
+        );
+        let seen = report(&mut mine, "(select (l:1 :l/seen* ?t))").await?;
+        assert_eq!(seen.len(), 2, "{files}: {seen:?}");
+        let aside = report(&mut mine, ASIDE).await?;
+        assert!(
+            matches!(&aside[..], [why] if why.contains("zz")),
+            "{files}: {aside:?}"
+        );
+    }
+    Ok(())
+}
+
+/// One rule that takes a note out of one place and puts it in another does
+/// both or neither: where a stored fact gives a key the list cannot hold, or a
+/// layer nobody declared or that is none, the note stays where it was.
+#[dialog_common::test]
+async fn it_takes_nothing_out_for_a_match_it_sets_aside() -> Result<()> {
+    let asked = "(_ :e/tidy! _)";
+    let saved = "(l:0 :l/seen _)";
+    for (woken, wakes) in [
+        (asked, "(assert (e:1 :e/tidy! x:1))"),
+        (saved, "(assert (l:0 :l/seen x:1))"),
+    ] {
+        for (place, bad, writes) in [
+            (":r/key", "\"zz\"", "(l:1 :l/at* {?at ?t})"),
+            (":r/where", "memory:drafts", "(l:1 :l/seen* ?t :in ?at)"),
+            (":r/where", "mail:box", "(l:1 :l/seen* ?t :in ?at)"),
+        ] {
+            let mut notebook = Notebook::open().await?;
+            notebook.submit(&format!("{LISTS} {NOTES}")).await?;
+            notebook
+                .submit(&format!(
+                    "(rule {woken} (?t {place} ?at) (assert {writes}) (retract (?t {place} ?at)))"
+                ))
+                .await?;
+            notebook
+                .submit(&format!("(assert (t:2 {place} {bad}))"))
+                .await?;
+            notebook.submit(wakes).await?;
+            assert_eq!(
+                report(&mut notebook, &format!("(select (t:2 {place} ?at))")).await?,
+                [format!("(t:2 {place} {bad})")],
+                "{woken} {bad}"
+            );
+            let aside = report(&mut notebook, ASIDE).await?;
+            assert!(
+                matches!(&aside[..], [why] if why.contains(bad.trim_matches('"'))),
+                "{woken} {bad}: {aside:?}"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// To take an entry out at a key the list cannot hold loses nothing, as there
+/// is none there, so the command is not refused for it. It is where the same
+/// rule is to put one at such a key.
+#[dialog_common::test]
+async fn it_refuses_no_command_for_taking_out_at_a_key_no_list_holds() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    notebook.submit(&format!("{LISTS} {NOTES}")).await?;
+    notebook
+        .submit(
+            "(rule (_ :e/place! {:item ?t :key ?k}) (retract (l:1 :l/at* {?k ?t})))
+             (rule (_ :e/place! {:item ?t :key ?k}) (assert (l:1 :l/seen* ?t)))",
+        )
+        .await?;
+    let place = "(assert (e:1 :e/place! {:item t:9 :key \"zz\"}))";
+    notebook.submit(place).await?;
+    assert_eq!(
+        report(&mut notebook, "(select (l:1 :l/seen* ?t))").await?,
+        ["(l:1 :l/seen* t:9)"]
+    );
+    notebook
+        .submit(
+            "(rule (_ :e/place! {:item ?t :key ?k})
+                   (retract (l:2 :l/at* {?k ?t})) (assert (l:3 :l/at* {?k ?t})))",
+        )
+        .await?;
+    let error = notebook.submit(place).await.expect_err("the command");
+    assert!(
+        matches!(error.downcast_ref(), Some(ApplyError::Unanswered { .. })),
+        "{error:?}"
+    );
     Ok(())
 }
 
