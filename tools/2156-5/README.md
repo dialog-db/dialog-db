@@ -36,3 +36,8 @@ migrates. Put it in `rust/dialog-remote-fs/tests/`, beside
 `stored_persona.rs`, whose fixture it reads, and run
 
     cargo test -p dialog-remote-fs --test zz_stored_persona -- --nocapture
+
+`zz_second.rs` is now the one that ran at 7b0e11de, with two programs more:
+`zz_owed_when_moved` (R16), a branch of 0.5.0 whose effects had yet to run,
+moved before and after a save is tried, and `zz_two_first_saves` (R17), two
+handles that make the first save of one branch at once.

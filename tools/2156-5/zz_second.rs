@@ -1814,3 +1814,176 @@ async fn zz_effect_replaced() -> Result<()> {
     }
     Ok(())
 }
+
+/// R16: the rules of 0.5.0 had stopped half way on `a`: what a pull brought
+/// they had not run over. This release then saves, on the branch or through the
+/// stack, before it moves the branch, or moves it first. Whichever way, `a` has
+/// what 0.5.0 writes at its next commit.
+#[tokio::test(flavor = "multi_thread")]
+async fn zz_owed_when_moved() -> Result<()> {
+    async fn stacked(device: &New, is: &str) -> Result<()> {
+        let mut changes = Changes::new();
+        changes.associate("plain/note".parse()?, "id:s".parse()?, text(is), Cardinality::One);
+        let stack = device.branch.stack().perform(&device.session).await?;
+        stack.transaction().assert(changes).commit().publish().perform(&device.session).await?;
+        device.branch.refresh(&device.session).await?;
+        Ok(())
+    }
+    let installed = "write a app.user/name user:bob Bob; push a; pull b; rules b labels; push b; pull a; write a plain/note id:a ran; push a; pull b";
+    let mut wrong = 0;
+    for (case, steps) in [
+        ("a fact came to an effect that ran", "write a app.user/name user:bob Bob; push a; pull b; rules a labels; write b app.user/name user:ann Ann; push b; pull a".to_string()),
+        ("the effect came to a fact", "write a app.user/name user:bob Bob; push a; pull b; write a app.user/name user:ann Ann; rules b labels; push b; pull a".to_string()),
+        ("the effect was replaced", format!("{installed}; write a app.user/title user:ann Dr; drop b labels; rules b titled; push b; pull a")),
+        ("a fact came with two effects in a chain", "write a app.user/name user:bob Bob; push a; pull b; rules a alias echoes; write b app.user/name user:ann Ann; push b; pull a".to_string()),
+        ("a fact came to a layer", "layer a memory:notes; rules a labels; write a app.user/name user:bob Bob; sync a; layer b memory:notes; sync b; into b memory:notes app.user/name user:ann Ann; sync b; pull a".to_string()),
+        ("nothing was owed", "write a app.user/name user:bob Bob; push a; pull b; rules a labels; write a app.user/name user:ann Ann".to_string()),
+    ] {
+        let mut expected: Option<[Vec<String>; 2]> = None;
+        for how in ["0.5.0", "moved first", "saved first", "saved twice and opened again", "saved the fact it reads", "stacked first", "stacked, then saved", "taken by a pull"] {
+            let root = TempDir::new()?;
+            let mut old = Old::start(root.path());
+            old.plays(&steps);
+            if how == "0.5.0" {
+                old.plays("stacked a plain/note id:s x; write a plain/note id:a x");
+            }
+            old.plays("close a; close b");
+            let mut a = New::open(root.path(), "a").await?;
+            let read = |a: &New| {
+                let (session, branch) = (a.session.clone(), a.branch.clone());
+                async move {
+                    let mut said = Vec::new();
+                    for the in ["app.out/label", "app.out/echo"] {
+                        let facts = branch.claims().select(Selector::new().the(the.parse()?)).to_owned();
+                        let facts: Vec<Fact> = facts.perform(&session).await?.try_collect().await?;
+                        let mut held: Vec<String> = facts.into_iter().map(|fact| format!("{}={:?}", fact.of, fact.is)).collect();
+                        held.sort();
+                        said.push(held);
+                    }
+                    anyhow::Ok([said.remove(0), said.remove(0)])
+                }
+            };
+            if how == "0.5.0" {
+                let held = read(&a).await?;
+                println!("R16 {case}, {how}: {held:?}");
+                expected = Some(held);
+                continue;
+            }
+            // Before the move a save is refused, and leaves the branch as it is.
+            let before = (a.branch.revision(), a.held().await?);
+            let mut tries: Vec<Result<()>> = Vec::new();
+            match how {
+                "saved first" => tries.push(a.write("plain/note", "id:a", "one").await.map_err(Into::into)),
+                "saved twice and opened again" => {
+                    tries.push(a.write("plain/note", "id:a", "one").await.map_err(Into::into));
+                    a = a.again().await?;
+                    tries.push(a.write("plain/note", "id:a", "two").await.map_err(Into::into));
+                    a = a.again().await?;
+                }
+                "saved the fact it reads" => tries.push(a.write("app.user/name", "user:cat", "Cat").await.map_err(Into::into)),
+                "stacked first" => tries.push(stacked(&a, "one").await),
+                "stacked, then saved" => {
+                    tries.push(stacked(&a, "one").await);
+                    tries.push(a.write("plain/note", "id:a", "two").await.map_err(Into::into));
+                }
+                "taken by a pull" => {
+                    let _ = a.pull().await;
+                    tries.push(a.write("plain/note", "id:a", "one").await.map_err(Into::into));
+                }
+                _ => {}
+            }
+            a.branch.refresh(&a.session).await?;
+            let tries: Vec<String> = tries.into_iter().map(|tried| tried.map_or_else(|error| format!("{error:#}").chars().take(60).collect(), |()| "SAVED".to_string())).collect();
+            let kept = how == "taken by a pull" || before == (a.branch.revision(), a.held().await?);
+            let needed = a.needs().await?;
+            let done = a.branch.migrate().perform(&a.session).await?;
+            a.branch.refresh(&a.session).await?;
+            let moved = read(&a).await?;
+            stacked(&a, "after").await?;
+            a.write("plain/note", "id:a", "after").await?;
+            let mut held = read(&a).await?;
+            held[0].retain(|label| !label.starts_with("user:cat"));
+            held[1].retain(|label| !label.starts_with("user:cat"));
+            let again = a.branch.migrate().perform(&a.session).await?;
+            let ok = Some(&held) == expected.as_ref() && needed && kept && again.revision.is_none();
+            wrong += usize::from(!ok);
+            println!("R16 {case}, {how}: {} tries {:?} kept {kept} needed {needed}, aside {:?}, moved {moved:?}, saved {held:?}, a second move wrote {}", if ok { "as 0.5.0" } else { "DIFFERS" }, tries, done.set_aside, again.revision.is_some());
+        }
+    }
+    println!("R16 {wrong} differ from 0.5.0");
+    Ok(())
+}
+
+/// R17: two handles over one branch whose mark was never written make its first
+/// save at once, each waking a rule. The second runs whole after the first has
+/// waited `at` times. Each effect is there, and what a person then takes back
+/// is not written again.
+#[tokio::test(flavor = "multi_thread")]
+async fn zz_two_first_saves() -> Result<()> {
+    let mut wrong = 0;
+    let mut said = BTreeMap::<String, usize>::new();
+    for other in ["app.user/name", "plain/note"] {
+        for at in 0..60 {
+            let root = TempDir::new()?;
+            let mut old = Old::start(root.path());
+            old.plays("write a app.user/name user:bob Bob; rules a labels; write a plain/note id:a x; dump b id:x; close a; close b");
+            let a = New::open(root.path(), "a").await?;
+            a.branch.migrate().perform(&a.session).await?;
+            a.branch.refresh(&a.session).await?;
+            a.push().await?;
+            let one = New::open(root.path(), "b").await?;
+            one.pull().await?;
+            let two = New::open(root.path(), "b").await?;
+            let mut first = Box::pin(one.write("app.user/name", "user:ann", "Ann"));
+            let mut polls = 0;
+            let early = futures_util::future::poll_fn(|cx| match first.as_mut().poll(cx) {
+                Poll::Ready(done) => Poll::Ready(Some(done)),
+                Poll::Pending => {
+                    polls += 1;
+                    if polls > at { Poll::Ready(None) } else { Poll::Pending }
+                }
+            })
+            .await;
+            let ended = early.is_some();
+            let (second, first) = futures_util::future::join(two.write(other, "user:eve", "Eve"), async {
+                match early {
+                    Some(done) => done,
+                    None => first.await,
+                }
+            })
+            .await;
+            let how = format!("first {}, second {}", first.is_ok(), second.is_ok());
+            // As an application does where another tab was first.
+            for (device, the, of, is, done) in [(&one, "app.user/name", "user:ann", "Ann", first), (&two, other, "user:eve", "Eve", second)] {
+                if let Err(error) = done {
+                    if !matches!(error, CommitError::Publish(_)) {
+                        println!("R17 at {at}: {error:#}");
+                    }
+                    device.branch.refresh(&device.session).await?;
+                    device.write(the, of, is).await?;
+                }
+            }
+            one.branch.refresh(&one.session).await?;
+            let ann = one.values("app.out/label", "user:ann").await?;
+            let eve = one.values("app.out/label", "user:eve").await?;
+            one.unwrite("app.out/label", "user:ann", "Ann").await?;
+            one.write("plain/note", "id:b", "later").await?;
+            let fresh = one.again().await?;
+            fresh.write("plain/note", "id:b", "last").await?;
+            let gone = fresh.values("app.out/label", "user:ann").await?;
+            let want = if other == "app.user/name" { vec!["Eve".to_string()] } else { Vec::new() };
+            let ok = ann == ["Ann"] && eve == want && gone.is_empty();
+            if !ok {
+                wrong += 1;
+                println!("R17 {other} at {at} WRONG: {how}, ann {ann:?}, eve {eve:?}, taken back {gone:?}");
+            }
+            *said.entry(format!("{other}: {how}, {}", if ok { "right" } else { "WRONG" })).or_default() += 1;
+            if ended {
+                println!("R17 {other}: the first ends after {at}");
+                break;
+            }
+        }
+    }
+    println!("R17 {wrong} wrong; {said:?}");
+    Ok(())
+}
