@@ -17972,20 +17972,20 @@ What this changes for you:
 
 Why: the key is part of what a keyed collection's row is, and written as a field it is read, written, threaded and collected as every other field is.
 
-### A first read of a derived relation takes a round trip less
+### A first read of a relation takes a round trip less
 
 [#2580](https://github.com/dialog-db/dialog-db/pull/2580), for
 [#1630](https://github.com/dialog-db/dialog-db/issues/1630).
 
-A query for a relation that rules derive asked for the rules first, and for
-what is stored under the relation only once it had them. It now asks for the
-first stored claim while it waits for the rules.
+A query for a relation asked for the rules that derive it first, and for what
+is stored under it only once it had them, also where no rule derives it. It
+now asks for the first stored claim while it waits for the rules.
 
 What this changes for you:
 
 - On a replica that holds none of it yet, such a query takes a round trip
-  less wherever the two were waited for one after the other. None takes
-  more, and the same blocks are fetched.
+  less wherever the two were waited for one after the other, on a branch and
+  through open layers. None takes more, and no block is asked for twice.
 - It applies to a query for one relation that gives neither the entity nor
   the value. A query of a relation's layer, of a range of its values, or of
   a concept of several fields asks as before.
