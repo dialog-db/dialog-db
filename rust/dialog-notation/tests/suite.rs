@@ -262,6 +262,8 @@ mod laid_families;
 mod landed;
 #[path = "large_picked.rs"]
 mod large_picked;
+#[path = "zz_order.rs"]
+mod zz_order;
 #[path = "last_installed_goes.rs"]
 mod last_installed_goes;
 #[path = "layer_after_commit.rs"]
