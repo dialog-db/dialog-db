@@ -669,7 +669,7 @@ fn rewrite(node: &mut Ipld, unmapped: &mut Vec<Unmapped>) -> bool {
 }
 
 /// Whether `map` is an attribute's wire form: it names its relation, or
-/// relations, under `the` as text.
+/// relations, under `the` as text, or the collection its entries are of.
 fn is_attribute(map: &BTreeMap<String, Ipld>) -> bool {
     match map.get("the") {
         Some(Ipld::String(_)) => true,
@@ -679,7 +679,17 @@ fn is_attribute(map: &BTreeMap<String, Ipld>) -> bool {
                     .iter()
                     .all(|relation| matches!(relation, Ipld::String(_)))
         }
+        Some(Ipld::Map(collection)) => collection_named(collection).is_some(),
         _ => false,
+    }
+}
+
+/// The domain of the collection `the` names, where it names one: `{ "domain":
+/// "doc.tags", "keyed": "dictionary" }`.
+fn collection_named(the: &BTreeMap<String, Ipld>) -> Option<&String> {
+    match (the.get("domain"), the.get("keyed")) {
+        (Some(Ipld::String(domain)), Some(_)) => Some(domain),
+        _ => None,
     }
 }
 
@@ -692,6 +702,10 @@ fn rewrite_attribute(map: &mut BTreeMap<String, Ipld>, unmapped: &mut Vec<Unmapp
     };
     let relations: Vec<String> = match map.get("the") {
         Some(Ipld::String(the)) => vec![the.clone()],
+        Some(Ipld::Map(the)) => match collection_named(the) {
+            Some(domain) => vec![domain.clone()],
+            None => return false,
+        },
         Some(Ipld::List(list)) => list
             .iter()
             .filter_map(|relation| match relation {
@@ -755,6 +769,15 @@ fn rewrite_attribute(map: &mut BTreeMap<String, Ipld>, unmapped: &mut Vec<Unmapp
             return false;
         }
     };
+    // Each entry of a collection is a claim of its own here, so none is picked
+    // among them.
+    if let (Some(Ipld::Map(_)), Some(picked)) = (map.get("the"), picked) {
+        unmapped.push(Unmapped::Pick {
+            the: relations.into_iter().next().unwrap_or_default(),
+            pick: picked.to_string(),
+        });
+        return false;
+    }
     // A `top` that carried its ranking in the pick lists it under `as`,
     // best first as it was.
     if picked == Some("top")
@@ -1130,6 +1153,45 @@ mod tests {
                 ],
                 expected
             );
+        }
+        Ok(())
+    }
+
+    /// The pick of a collection's entries is replaced as that of a relation.
+    #[dialog_common::test]
+    fn it_rewrites_the_pick_of_a_collection() -> anyhow::Result<()> {
+        for keyed in ["dictionary", "sequence"] {
+            let the = json!({ "domain": "doc.tags", "keyed": keyed });
+            for (was, now) in [
+                (
+                    json!({ "the": the, "as": "text:", "pick": "all:" }),
+                    json!({ "the": the, "as": "text:", "cardinality": "many" }),
+                ),
+                (
+                    json!({ "the": the, "as": "text:", "pick": "last:" }),
+                    json!({ "the": the, "as": "text:" }),
+                ),
+            ] {
+                let bytes = serde_ipld_dagcbor::to_vec(&json!({ "tag": was }))?;
+                let Ok(Rewritten::Rewritten(bytes)) = rewrite_body(&bytes) else {
+                    anyhow::bail!("not rewritten: {was}");
+                };
+                let rewritten: serde_json::Value = serde_ipld_dagcbor::from_slice(&bytes)?;
+                assert_eq!(rewritten, json!({ "tag": now }));
+                serde_json::from_value::<AttributeDescriptor>(now)?;
+            }
+            // What has no spelling here is named by the collection: a ranking of
+            // its entries, which are each a claim of their own, among them.
+            for pick in ["max", "oldest"] {
+                let ranked = json!({ "the": the, "as": "text:", "pick": format!("{pick}:") });
+                assert_eq!(
+                    rewrite_body(&serde_ipld_dagcbor::to_vec(&ranked)?),
+                    Ok(Rewritten::Unmapped(vec![Unmapped::Pick {
+                        the: "doc.tags".into(),
+                        pick: pick.into(),
+                    }]))
+                );
+            }
         }
         Ok(())
     }
