@@ -810,10 +810,12 @@ pub enum CommitError {
 
     /// A rule that answers a command the commit sends cannot write what it
     /// answers it with: a key its collection cannot hold, or a layer there
-    /// is none of. Another rule may take away for the same command what this
-    /// one was to put elsewhere, so nothing of the commit is written. Without
-    /// a command, a rule that cannot write is set aside instead, and reported
-    /// under `dialog.rule/set-aside`.
+    /// is none of, that the command gives or the rule writes out. Another rule
+    /// may take away for the same command what this one was to put elsewhere,
+    /// so nothing of the commit is written. Without a command, or for a key or
+    /// a layer that a stored fact gives, which may be a peer's, a rule that
+    /// cannot write is set aside instead, and reported under
+    /// `dialog.rule/set-aside`.
     #[error("nothing of the command was written, as the rule {rule} cannot answer it: {reason}")]
     CommandUnanswered {
         /// The rule that fired.

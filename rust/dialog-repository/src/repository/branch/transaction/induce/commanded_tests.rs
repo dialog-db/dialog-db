@@ -434,6 +434,119 @@ async fn lands<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Resu
     Ok(())
 }
 
+/// A key or a layer that a stored fact gives, a peer's perhaps, refuses no
+/// command: the match over it is set aside, and all else lands. So it is where
+/// a rule hands the key on in a command of its own, and where one concludes it.
+async fn kept_out<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
+    let list = |domain: &str, of: &str| {
+        json!({
+            "assert": { "with": {
+                "list": { "the": format!("{domain}/list"), "as": "entity:" }
+            } },
+            "where": { "this": var(of), "list": var("list") }
+        })
+    };
+    let note = |key: &str| {
+        let mut read = reads("todo.note", &[("item", "item"), ("key", key)]);
+        read["assert"]["with"]["item"]["as"] = json!("text:");
+        read["assert"]["with"]["list"] = json!({ "the": "todo.note/list", "as": "entity:" });
+        read["where"]["list"] = var("list");
+        read["where"]["this"] = var("note");
+        read
+    };
+    let fields = |domain: &str, channel: bool| {
+        let field = |name: &str, kind: &str| {
+            let mut field = json!({ "the": format!("{domain}/{name}"), "as": kind });
+            if channel {
+                field["in"] = json!("channel:");
+            }
+            field
+        };
+        json!({
+            "list": field("list", "entity:"),
+            "item": field("item", "text:"),
+            "key": field("key", "text:")
+        })
+    };
+    let body = |key: &str| json!([list("cmd.tidy", "asked"), note(key)]);
+    let renamed = |json: Json, from: &str, to: &str| -> Result<Json> {
+        let from = serde_json::to_string(&var(from))?;
+        let to = serde_json::to_string(&var(to))?;
+        Ok(serde_json::from_str(
+            &serde_json::to_string(&json)?.replace(&from, &to),
+        )?)
+    };
+
+    let straight: InductiveRule = serde_json::from_value(json!({
+        "assert!": { "with": { "entry": entry() } },
+        "when": renamed(renamed(body("entry/key"), "list", "this")?, "item", "entry")?
+    }))?;
+    let hands: InductiveRule = serde_json::from_value(json!({
+        "assert!": { "with": fields("cmd.file", true) },
+        "when": renamed(body("key"), "note", "this")?
+    }))?;
+    let concludes: DeductiveRule = serde_json::from_value(json!({
+        "deduce": { "with": fields("todo.place", false) },
+        "when": renamed(body("key"), "note", "this")?
+    }))?;
+    let mut deduction = Changes::new();
+    (&concludes).assert(&mut deduction);
+
+    let filed = entries(&[("N1", "one"), ("N3", "five"), ("N9", "nine")]);
+    for (name, rules, writes, brought) in [
+        ("straight", vec![straight.clone()], straight, Changes::new()),
+        (
+            "handed on",
+            vec![hands, files("cmd.file")?],
+            files("cmd.file")?,
+            Changes::new(),
+        ),
+        (
+            "concluded",
+            vec![files("todo.place")?],
+            files("todo.place")?,
+            deduction,
+        ),
+    ] {
+        let rules = [rules, vec![takes("cmd.tidy")?]].concat();
+        let branch = open(session, peer, &rules).await?;
+        let mut arrived = brought;
+        asks("todo.note", "note:1", text("N3"))?.assert(&mut arrived);
+        asks("todo.note", "note:2", text("zz"))?.assert(&mut arrived);
+        arrive(&branch, session, arrived).await?;
+        branch.refresh(session).await?;
+        let asked = command(&branch, session, asks("cmd.tidy", "cmd:1", text("N7"))?).await;
+        ensure!(asked.is_ok(), "{name}: {asked:?}");
+        assert_eq!(listed(&branch, session).await?, filed, "{name}");
+        let said = aside(&branch, &writes.this())?;
+        ensure!(
+            said.len() == 1 && said[0].contains("zz"),
+            "{name}: {said:?}"
+        );
+    }
+
+    let drafts: InductiveRule = serde_json::from_value(json!({
+        "assert!": { "with": { "draft": {
+            "the": "todo.list/draft", "as": "text:", "in": var("layer")
+        } } },
+        "when": renamed(renamed(body("layer"), "list", "this")?, "item", "draft")?
+    }))?;
+    let rules = [drafts.clone(), takes("cmd.tidy")?];
+    let branch = open(session, peer, &rules).await?;
+    let nowhere = Value::Entity("memory:drafts".parse()?);
+    arrive(&branch, session, asks("todo.note", "note:1", nowhere)?).await?;
+    branch.refresh(session).await?;
+    command(&branch, session, asks("cmd.tidy", "cmd:1", text("N7"))?).await?;
+    let taken = entries(&[("N1", "one"), ("N9", "nine")]);
+    assert_eq!(listed(&branch, session).await?, taken);
+    let said = aside(&branch, &drafts.this())?;
+    ensure!(
+        said.len() == 1 && said[0].contains("memory:drafts"),
+        "{said:?}"
+    );
+    Ok(())
+}
+
 #[dialog_common::test]
 async fn it_refuses_a_command_a_rule_cannot_answer() -> Result<()> {
     let (session, peer) = test_session_with_peer().await;
@@ -462,4 +575,18 @@ async fn it_lands_a_save_beside_a_rule_that_cannot_write_on_a_filesystem() -> Re
     let root = tempfile::tempdir()?;
     let (session, peer) = filesystem_session_with_peer(root.path()).await?;
     lands(&session, &peer).await
+}
+
+#[dialog_common::test]
+async fn it_lands_a_command_beside_a_stored_key_no_list_holds() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    kept_out(&session, &peer).await
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_lands_a_command_beside_a_stored_key_no_list_holds_on_a_filesystem() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+    kept_out(&session, &peer).await
 }
