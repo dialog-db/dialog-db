@@ -803,6 +803,74 @@ async fn it_waits_no_longer_for_a_rule_with_no_trigger() -> Result<()> {
             "{costs:?}"
         );
     }
+    // As counted once #2375 was in; it was 117 for the last before.
+    let trips: Vec<u128> = costs.iter().map(|cost| cost.trips).collect();
+    assert!(
+        trips
+            .iter()
+            .zip([12, 7, 7])
+            .all(|(trips, most)| *trips <= most),
+        "{costs:?}"
+    );
+    Ok(())
+}
+
+/// One save that changes many facts asks for what a rule that writes
+/// replaces all at once, not match by match (#2471): for 2,000 facts it waits
+/// for a few round trips more than for 20, not for more with each match.
+#[tokio::test(start_paused = true)]
+async fn it_waits_no_longer_for_a_rule_that_writes_for_many_facts() -> Result<()> {
+    use dialog_corpus::{Cardinality, Update as _, Value};
+    let _alone = simulation::counting().await;
+    let up = "(concept :g/up :the app.g/up :as entity)";
+    let rule = format!("{up} (induce {{:when #{{(?t :g/parent ?x)}} :assert #{{(?t :g/up ?x)}}}})");
+    let mut costs = Vec::new();
+    for (text, many) in [(up, 2000), (rule.as_str(), 20), (rule.as_str(), 2000)] {
+        let device = device_of(Claims::AndTree, Before::Evaluated, text, 1, false).await?;
+        let Device {
+            session, branch, ..
+        } = &device;
+        // No node has this one for a parent before.
+        let parent: dialog_corpus::Entity = format!("g:{}", NODES - 1).parse()?;
+        let mut facts = dialog_corpus::Changes::new();
+        for at in 0..many {
+            facts.record(
+                "app.g/parent".parse()?,
+                format!("g:{}", 1 + at * (NODES / many - 1)).parse()?,
+                Value::Entity(parent.clone()),
+                Cardinality::One,
+            );
+        }
+        simulation::lockstep(true);
+        let tally = simulation::tally();
+        let started = tokio::time::Instant::now();
+        branch
+            .transaction()
+            .integrate(facts)
+            .commit()
+            .publish()
+            .perform(session)
+            .await?;
+        costs.push(Cost {
+            trips: started.elapsed().as_millis(),
+            requests: simulation::tally().since(&tally).total().0,
+        });
+        simulation::lockstep(false);
+        branch.refresh(session).await?;
+        // The rule replaced what it wrote for each of them.
+        let written = if text == up { 0 } else { many };
+        let read = format!("(select (?t :g/up g:{}))", NODES - 1);
+        assert_eq!(answered_anew(&device, &read).await?, written, "{text}");
+    }
+    // #2471 counted 120 for such a save while each match asked for its own.
+    let trips: Vec<u128> = costs.iter().map(|cost| cost.trips).collect();
+    assert!(
+        trips
+            .iter()
+            .zip([6, 9, 13])
+            .all(|(trips, most)| *trips <= most),
+        "{costs:?}"
+    );
     Ok(())
 }
 
