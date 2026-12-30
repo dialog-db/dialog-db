@@ -1210,7 +1210,8 @@ impl ConceptQuery {
 
     /// The relation whose stored claims this reads from the first on,
     /// whatever rules derive it too: that of an attribute concept in no layer
-    /// by name, where `row` leaves the entity and the value free and nothing
+    /// by name, or of the one entry it names of a collection by a key written
+    /// out, where `row` leaves the entity and the value free and nothing
     /// bounds the value or says what it begins with.
     fn whole_relation(
         &self,
@@ -1230,16 +1231,16 @@ impl ConceptQuery {
         if narrowing.is_some_and(|it| it.fields.iter().any(|(_, kind)| bounded(kind))) {
             return None;
         }
+        let whole = field.descriptor().layer().is_none()
+            && !self.terms.has_shapes()
+            && free("this")
+            && free(name);
+        if !whole {
+            return None;
+        }
         match field.the() {
-            The::Relation(relation)
-                if field.descriptor().layer().is_none()
-                    && !self.terms.has_shapes()
-                    && free("this")
-                    && free(name) =>
-            {
-                Some(relation.into())
-            }
-            _ => None,
+            The::Relation(relation) => Some(relation.into()),
+            _ => self.entry_named(name, field),
         }
     }
 
