@@ -1380,7 +1380,7 @@ async fn reconcile<'a, Env: ResolveEnv>(
         // history screen in particular would otherwise scan the other
         // tree once per covering record, the first of them a root-to-
         // leaf descent, before the integrate can begin. This is the
-        // shape of a device joining an account it was seeded apart
+        // shape of a device joining a persona it was seeded apart
         // from. Decided from the two watermarks; an upstream that
         // published no watermark is screened as before, and so is a side
         // whose watermark may leave out an origin.

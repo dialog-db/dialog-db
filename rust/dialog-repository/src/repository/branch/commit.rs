@@ -4,7 +4,6 @@ use super::merge::merge_with_winner;
 use super::transaction::induction_ignores;
 use crate::repository::archive::erased;
 use crate::repository::archive::persist;
-use crate::repository::branch::induction::Inherited;
 use crate::repository::branch::transaction::succession::Deferred;
 use crate::repository::source::{Live, View};
 use crate::{
@@ -653,17 +652,9 @@ where
     if standing != built_on {
         return Ok(());
     }
-    let inherited = Inherited::before(Some(&standing), None);
     branch
         .owed()
-        .record(
-            Some(standing.edition),
-            revision,
-            owed,
-            false,
-            inherited,
-            env,
-        )
+        .record(Some(standing.edition), revision, owed, false, env)
         .await?;
     // The head is already published, so this commit stands whatever happens
     // here. A watermark another writer moved in the meantime is left where
@@ -961,11 +952,14 @@ where
         }
         if !self.machinery.is_empty() {
             // Boxed: the second pass over the write path is a large future.
-            // It writes under the version the first pass just used, so it
-            // amends that version.
+            // It writes under the version the first pass just used.
+            let stamp = match &self.amend {
+                Some(_) => Stamp::Amend(version),
+                None => Stamp::Continue(version),
+            };
             batch = Box::pin(batch.then_apply(
                 &store,
-                Stamp::Amend(version),
+                stamp,
                 stream::iter(self.machinery),
                 WriteScope::Machinery,
             ))
@@ -1105,6 +1099,11 @@ where
         if self.keeps_level && base_revision.is_none_or(|base| matches!(base.format.level(), Ok(0)))
         {
             revision.format = Fields::at_level(0);
+        } else if source.migrates() {
+            revision.format = revision
+                .format
+                .migrated()
+                .map_err(DialogCorpusError::from)?;
         }
         debug_assert_eq!(revision.version(), version);
         // Sign the record before it enters the tree: the issuer's signature

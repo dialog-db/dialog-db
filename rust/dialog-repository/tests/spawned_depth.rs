@@ -76,11 +76,33 @@ async fn it_spawns_a_publish_eighteen_calls_deep() -> anyhow::Result<()> {
 }
 
 #[dialog_common::test]
-async fn it_spawns_an_upgrade_of_rules_eighteen_calls_deep() -> anyhow::Result<()> {
-    async fn upgrade(branch: Branch, peer: Peer<VolatileSpace>) -> bool {
-        branch.upgrade_rules().perform(&peer).await.is_ok()
+async fn it_spawns_a_migration_eighteen_calls_deep() -> anyhow::Result<()> {
+    async fn migrate(branch: Branch, peer: Peer<VolatileSpace>) -> bool {
+        branch.migrate().perform(&peer).await.is_ok()
     }
-    calls!(upgrade a b c d e f g h i j k l m n o p q r);
+    calls!(migrate a b c d e f g h i j k l m n o p q r);
+
+    let peer = test_peer().await;
+    let repo = test_repo(&peer, &peer).await;
+    let branch = repo.branch("main").open().perform(&peer).await?;
+    assert!(spawnable(r(branch, peer)).await);
+    Ok(())
+}
+
+/// A migration an application adds to: its three steps in one call.
+#[dialog_common::test]
+async fn it_spawns_an_applications_migration_eighteen_calls_deep() -> anyhow::Result<()> {
+    async fn migrate(branch: Branch, peer: Peer<VolatileSpace>) -> bool {
+        let Ok(Some(begun)) = branch.migration().perform(&peer).await else {
+            // A branch with no head has nothing to migrate.
+            return branch.revision().is_none();
+        };
+        match begun.batch.transaction().commit().perform(&peer).await {
+            Ok(batch) => batch.migrate().perform(&peer).await.is_ok(),
+            Err(_) => false,
+        }
+    }
+    calls!(migrate a b c d e f g h i j k l m n o p q r);
 
     let peer = test_peer().await;
     let repo = test_repo(&peer, &peer).await;

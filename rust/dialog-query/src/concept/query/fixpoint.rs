@@ -1413,7 +1413,8 @@ pub(crate) fn declared(descriptor: &ConceptDescriptor) -> impl Fn(&str) -> Optio
 /// `occurrence` with each number field read through the type its concept
 /// declares: the table holds a number as it was stored or concluded, and
 /// a premise reads it as the stored scan of the field would.
-fn reading_declared(mut occurrence: ConceptQuery) -> ConceptQuery {
+fn reading_declared(occurrence: ConceptQuery) -> ConceptQuery {
+    let mut occurrence = occurrence.asking_floats();
     for (name, declared) in number_fields(&occurrence.predicate) {
         let Some(term) = occurrence.terms.get(&name) else {
             continue;
@@ -1587,7 +1588,8 @@ pub(super) fn meeting(
     Ok(merged)
 }
 
-/// The numbers written out that `input` asks `terms` for, by operand.
+/// The decimals written with their places that `input` asks `terms` for, by
+/// operand.
 pub(crate) fn written_in(input: &Match, terms: &Parameters) -> Vec<(String, Value)> {
     terms
         .iter()
@@ -1599,10 +1601,7 @@ pub(crate) fn written_in(input: &Match, terms: &Parameters) -> Vec<(String, Valu
                 } if input.written(name) => input.value_of(name)?,
                 Term::Variable { .. } => return None,
             };
-            value
-                .data_type()
-                .is_number()
-                .then(|| (operand.clone(), value.clone()))
+            matching::by_places(value).then(|| (operand.clone(), value.clone()))
         })
         .collect()
 }
@@ -2569,9 +2568,8 @@ where
     let mut next = Vec::new();
     for partial in partials {
         let held = partial.is_bounded().then(|| partial.weight());
-        let rows = plan
-            .clone()
-            .evaluate_within(partial.seed(), env, descent.clone());
+        let plan = plan.clone().as_planned();
+        let rows = plan.evaluate_within(partial.seed(), env, descent.clone());
         let Some(held) = held else {
             let rows: Vec<Match> = rows.try_collect().await?;
             next.extend(rows);
@@ -2806,7 +2804,7 @@ pub(crate) fn project_complete(
 fn conclude(types: &TypeEnv, mut row: Match) -> Option<Match> {
     for (name, kind) in types.concluded() {
         if let Some(value) = row.value_of(name) {
-            let read = kind.view(value.clone())?;
+            let read = kind.concluding(value.clone())?;
             row.rebind(name, read);
         }
     }
@@ -3308,7 +3306,9 @@ where
             if !split.occurrences.is_empty() {
                 continue;
             }
-            let plan = split.reading(split.rule.plan(&Environment::new()));
+            let plan = split
+                .reading(split.rule.plan(&Environment::new()))
+                .as_planned();
             let body = plan.evaluate_within(Match::eager().seed(), env, descent.clone());
             let mut met = LimitsMet::new();
             let results: Vec<Match> = match split.rule.reducer() {
@@ -6390,6 +6390,91 @@ mod derived_edge_tests {
         )
         .expect("step rule compiles");
         vec![base, step]
+    }
+
+    /// The rules of a recursion begin with the read they were planned with,
+    /// and nothing is compared to begin with another. The same join outside of
+    /// one is compared.
+    #[dialog_common::test]
+    async fn it_compares_no_reads_to_begin_a_recursions_rule() -> anyhow::Result<()> {
+        use crate::query::Application as _;
+        use crate::rule::DeductiveRuleDescriptor;
+        use serde_json::json;
+
+        let (operator, profile) = test_session_with_peer().await;
+        let repo = test_repo(&operator, &profile).await;
+        let branch = repo.branch("main").open().perform(&operator).await?;
+        let mut transaction = branch.transaction();
+        let link = |at: usize| format!("id:{at}").parse::<Entity>();
+        for at in 0..4 {
+            transaction = transaction
+                .assert(the!("link/to").of(link(at)?).is(link(at + 1)?))
+                .assert(the!("link/kind").of(link(at)?).is("open".to_string()))
+                .assert(the!("link/state").of(link(at)?).is("kept".to_string()));
+        }
+        transaction.commit().publish().perform(&operator).await?;
+
+        let variable = |name: &str| json!({ "?": { "name": name } });
+        let read = |the: &str, of: &str, is: serde_json::Value| {
+            json!({
+                "assert": { "with": { "is": { "the": the, "pick": "all" } } },
+                "where": { "this": variable(of), "is": is }
+            })
+        };
+        let body = |of: &str| {
+            vec![
+                read("link/to", of, variable("to")),
+                read("link/kind", of, json!("open")),
+                read("link/state", of, json!("kept")),
+            ]
+        };
+        let rule = |the: &str, when: Vec<serde_json::Value>| {
+            let rule = json!({
+                "deduce": { "with": { "to": { "the": the, "pick": "all" } } },
+                "when": when
+            });
+            anyhow::Ok(serde_json::from_value::<DeductiveRuleDescriptor>(rule)?.compile()?)
+        };
+        let mut onward = body("on");
+        onward.push(read("link/reaches", "this", variable("on")));
+        for (the, rules, found) in [
+            ("link/open", vec![rule("link/open", body("this"))?], 4),
+            (
+                "link/reaches",
+                vec![
+                    rule("link/reaches", body("this"))?,
+                    rule("link/reaches", onward)?,
+                ],
+                10,
+            ),
+        ] {
+            let recursive = rules.len() > 1;
+            let mut registry = RuleRegistry::new();
+            for rule in rules {
+                registry.register(rule)?;
+            }
+            let predicate: ConceptDescriptor = serde_json::from_value(json!({
+                "with": { "to": { "the": the, "pick": "all" } }
+            }))?;
+            assert_eq!(
+                registry.is_recursive(&predicate.this())?,
+                recursive,
+                "{the}"
+            );
+            let mut terms = Parameters::new();
+            for name in ["this", "to"] {
+                terms.insert(name.to_string(), Term::<Any>::var(name));
+            }
+            let env = TestEnv::new(&branch, &operator, registry);
+            let rows: Vec<Match> = ConceptQuery { terms, predicate }
+                .evaluate(Match::new().seed(), &env)
+                .try_collect()
+                .await?;
+            assert_eq!(rows.len(), found, "{the}");
+            let compared = env.compared();
+            assert_eq!(compared == 0, recursive, "{the} compared {compared} times");
+        }
+        Ok(())
     }
 
     #[dialog_common::test]

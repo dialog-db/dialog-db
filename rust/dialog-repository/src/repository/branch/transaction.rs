@@ -1,4 +1,6 @@
 mod batch;
+#[cfg(test)]
+mod collection_migration;
 mod induce;
 #[cfg(test)]
 mod invariants;
@@ -13,6 +15,8 @@ mod left_rule_migration;
 #[cfg(test)]
 mod migration;
 #[cfg(test)]
+mod named_key_migration;
+#[cfg(test)]
 mod oracle;
 #[cfg(test)]
 mod pick_migration;
@@ -22,7 +26,7 @@ mod quarantine;
 mod refuse_tests;
 #[cfg(test)]
 mod sized_float_migration;
-pub(crate) use induce::{ahead, induction_ignores, probe_lines};
+pub(crate) use induce::{Withdrawn, ahead, induction_ignores, probe_lines};
 mod query;
 mod retractions;
 pub(crate) mod succession;
@@ -31,6 +35,8 @@ mod withdraw;
 pub(in crate::repository::branch) use batch::refuse_unwritable_value;
 pub use batch::*;
 use batch::{apply_shares, mint_link, retract_from_overlay};
+use induce::Firing;
+pub(crate) use induce::{Replacing, awaits_migration};
 pub use query::{TransactionQuery, TransactionSelectQuery};
 pub use retractions::{Retraction, RetractionOutcome, Retractions};
 pub(crate) use succession::ReadSettlement;
@@ -666,6 +672,7 @@ impl TransactionCommit<&Snapshot> {
             &[],
             self.tell,
             None,
+            Firing::Lag,
             env,
         ))
         .await?;
