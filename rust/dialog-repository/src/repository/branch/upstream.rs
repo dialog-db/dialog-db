@@ -18,6 +18,7 @@ use dialog_corpus::Entity;
 use dialog_corpus::history::{RevisionRecord, Version};
 use dialog_effects::memory::{Publish, Resolve, Version as Edition};
 use serde::{Deserialize, Serialize};
+use std::fmt::{self, Display, Formatter};
 
 use super::twin::Doubts;
 
@@ -31,6 +32,16 @@ pub enum Target {
     Local(String),
     /// A branch on a peer's replica.
     Remote(Entity),
+}
+
+/// The branch's name, or the entity of a branch at a peer.
+impl Display for Target {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Local(name) => f.write_str(name),
+            Self::Remote(entity) => write!(f, "{entity}"),
+        }
+    }
 }
 
 /// An upstream a branch pulls from or pushes to, with the tree the branch

@@ -110,9 +110,9 @@ where
     fn decode(block: Buffer, name: &Blake3Hash) -> Result<Self, DialogSearchTreeError> {
         if block.blake3_hash() != name {
             return Err(DialogSearchTreeError::Storage(
-                DialogStorageError::Verification(
-                    "Retrieved bytes did not match the provided hash".to_string(),
-                ),
+                DialogStorageError::Verification(format!(
+                    "Retrieved bytes did not match the provided hash of the block {name}"
+                )),
             ));
         }
         PersistentNode::try_from(block)
