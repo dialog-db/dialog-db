@@ -437,3 +437,54 @@ async fn it_drops_the_same_of_random_rows_asked_at_once_and_one_by_one() -> Resu
     );
     Ok(())
 }
+
+/// A row whose value is a number passes an `unless` that reads by an entity,
+/// wherever it stands among rows the `unless` settles and rows it reads and
+/// finds nothing for: every arrangement of the three over two rows and three,
+/// of a stored relation, of what a rule gives and of what two do.
+#[dialog_common::test]
+async fn it_keeps_a_row_the_unless_cannot_be_read_by_beside_any_others() -> Result<()> {
+    let mut document = "(concept :b/stored :the xyz.b/stored :as integer)
+         (concept :b/other :the xyz.b/other :as integer)
+         (concept :b/ruled :the xyz.b/ruled :as integer)
+         (concept :b/twice :the xyz.b/twice :as integer)
+         (rule (deduce (?q :b/ruled ?v)) (?q :b/stored ?v))
+         (rule (deduce (?q :b/twice ?v)) (?q :b/stored ?v))
+         (rule (deduce (?q :b/twice ?v)) (?q :b/other ?v))
+         (assert (q:0 :b/stored 0)) (assert (q:0 :b/other 1))\n"
+        .to_string();
+    // A thing the `unless` finds, one it does not, and a number.
+    let values = ["q:0", "q:1", "7"];
+    let mut asked = Vec::new();
+    for count in [2, 3] {
+        for arranged in 0..values.len().pow(count) {
+            let relation = format!(":a/v{count}x{arranged}");
+            document += &format!("(concept {relation} :the xyz{relation} :as any)\n")
+                .replace("xyz:", "xyz.");
+            let mut kept = BTreeSet::new();
+            for at in 0..count {
+                let value = values[arranged / values.len().pow(at) % values.len()];
+                document += &format!("(assert (p:{at} {relation} {value}))\n");
+                if value != "q:0" {
+                    kept.insert(format!("(p:{at} {relation} {value})"));
+                }
+            }
+            asked.push((relation, kept));
+        }
+    }
+    let mut notebook = Notebook::open().await?;
+    let (_, said) = notebook.submit(&document).await?;
+    assert!(said.iter().all(|it| it.refusal.is_none()), "{said:?}");
+    let mut wrong = Vec::new();
+    for (relation, kept) in &asked {
+        for negated in [":b/stored", ":b/ruled", ":b/twice"] {
+            let select = format!("(select (?p {relation} ?v) (unless (?v {negated} _)))");
+            let found: BTreeSet<String> = notebook.submit(&select).await?.0.into_iter().collect();
+            if found != *kept {
+                wrong.push(format!("{select}: {found:?}, not {kept:?}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{} wrong:\n{wrong:#?}", wrong.len());
+    Ok(())
+}

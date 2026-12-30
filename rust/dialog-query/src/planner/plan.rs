@@ -37,8 +37,7 @@ use futures_util::TryStreamExt;
 use futures_util::stream;
 use std::collections::BTreeSet;
 use std::collections::{HashMap, HashSet};
-use std::mem;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 /// Planning metadata shared by every [`Plan`] variant.
 ///
@@ -558,23 +557,22 @@ where
         // candidate passes without being read. (The bulk read above binds
         // layers alone, so it reads by no other value of a candidate.)
         let checks = inner.slot_checks();
-        let asked = candidates.len();
-        let readable = move |candidate: &Match| checks.iter().all(|check| check.admits(candidate));
-        let unread = candidates.iter().filter(|it| !readable(it)).count();
-        let callers: Arc<Mutex<Vec<Arc<Match>>>> = Arc::new(Mutex::new(Vec::new()));
-        let kept = callers.clone();
+        let mut callers = Vec::with_capacity(candidates.len());
+        let mut seeds = Vec::with_capacity(candidates.len());
+        for mut candidate in candidates {
+            candidate.share();
+            let readable = checks.iter().all(|check| check.admits(&candidate));
+            let seed = readable.then(|| candidate.clone());
+            let caller = Arc::new(candidate);
+            seeds.extend(seed.map(|seed| Ok(seed.within(caller.clone()))));
+            callers.push(caller);
+        }
+        let asked = seeds.len();
         // Box both streams: `Plan::Negate` calls back into
         // `Plan::evaluate`, so the inner stream's type would otherwise
         // be infinitely self-referential. Erasing them to trait objects
         // breaks the recursion.
-        let seeds: Pin<Box<dyn Selection + 'a>> =
-            Box::pin(stream::iter(candidates.into_iter().filter_map(move |mut candidate| {
-                candidate.share();
-                let seed = readable(&candidate).then(|| candidate.clone());
-                let caller = Arc::new(candidate);
-                kept.lock().expect("negation lock").push(caller.clone());
-                Some(Ok(seed?.within(caller)))
-            })));
+        let seeds: Pin<Box<dyn Selection + 'a>> = Box::pin(stream::iter(seeds));
         let output: Pin<Box<dyn Selection + 'a>> =
             Box::pin(inner.evaluate_within(seeds, env, descent));
         tokio::pin!(output);
@@ -584,13 +582,12 @@ where
             if let Some(caller) = result.take_caller() {
                 matched.insert(Arc::as_ptr(&caller) as usize);
             }
-            // One match settles a candidate. Once each has its own, no other
-            // is waited for.
-            if matched.len() + unread == asked {
+            // One match settles a candidate. Once each that is read has its
+            // own, no other is waited for.
+            if matched.len() == asked {
                 break;
             }
         }
-        let callers = mem::take(&mut *callers.lock().expect("negation lock"));
         for caller in callers {
             if matched.contains(&(Arc::as_ptr(&caller) as usize)) {
                 continue;
