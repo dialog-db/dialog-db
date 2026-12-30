@@ -77,7 +77,9 @@ use dialog_capability::{Capability, Did, Fork, Provider};
 use dialog_common::time::{Duration, sleep};
 use dialog_common::{ConditionalSync, Holds};
 use dialog_corpus::Instruction;
-use dialog_corpus::history::{CausalityCache, Context, ContextCache, RevisionRecord, Version};
+use dialog_corpus::history::{
+    CausalityCache, Context, ContextCache, RecordCache, RevisionRecord, Version,
+};
 use dialog_corpus::tree::CorpusNode;
 use dialog_corpus::tree::{Replaced, WriteScope};
 use dialog_corpus::{
@@ -170,7 +172,7 @@ pub struct TransactionBatch {
     /// What the chain tip replaced, for a link that amends it.
     replaced: Replaced,
     /// The branch's shared memos, seeded at publish.
-    records: Cache<Version, RevisionRecord>,
+    records: RecordCache,
     contexts: ContextCache,
     /// The transients rule heads emitted while inducing the staged
     /// links, across every round of every link. See
@@ -362,7 +364,7 @@ impl TransactionBatch {
         let caches = self.snapshot.caches();
         if let Some(record) = caches.records.get_cached(&version) {
             self.context = None;
-            self.chain.push((version, record));
+            self.chain.push((version, record.as_ref().clone()));
             self.commits.push(0);
         }
     }
@@ -1012,7 +1014,7 @@ impl BatchPublish {
         // keyed by version, and until the CAS settled, a competing
         // writer could have owned these editions.
         for (version, record) in chain {
-            records.insert(version, record);
+            records.insert(version, Arc::new(record));
         }
         if let Some(context) = context {
             contexts.insert(tip.version(), context);
@@ -1575,7 +1577,10 @@ impl TransactionCommit<&Branch> {
                 } = *minted;
                 let snapshot = Snapshot::staged(branch.subject(), revision.clone(), caches, line);
                 let version = revision.version();
-                snapshot.caches().records.insert(version, record.clone());
+                snapshot
+                    .caches()
+                    .records
+                    .insert(version, Arc::new(record.clone()));
                 if let Some(context) = &context {
                     snapshot.caches().contexts.insert(version, context.clone());
                 }
@@ -1752,7 +1757,7 @@ impl TransactionCommit<TransactionBatch> {
                 .snapshot
                 .caches()
                 .records
-                .insert(version, record.clone());
+                .insert(version, Arc::new(record.clone()));
             if let Some(context) = &context {
                 batch
                     .snapshot

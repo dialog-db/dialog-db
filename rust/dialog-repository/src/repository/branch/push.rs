@@ -30,6 +30,7 @@ use std::ops::RangeInclusive;
 
 use super::context::{full_context, head_observes, rival};
 use super::resolve::resolve;
+use super::twin::{Verdict, signed_in};
 use super::upstream::{Damage, Target};
 use crate::RemoteFallback;
 use crate::ResolveEnv;
@@ -323,7 +324,8 @@ fn refuse_rival(
 /// Our head holds `theirs` when its context observes `theirs`, or when
 /// `theirs` is exactly the sync base recorded with `upstream` and our head
 /// observes the head that held the base when the sync recorded it (see
-/// `Bases::held`). The second is a head kept against a rival merge: it holds
+/// `Bases::held`). Where its context alone says so, the signed record of
+/// `theirs` has to be in our tree. The second is a head kept against a rival merge: it holds
 /// the rival's data without its revision, and pushing it over the rival,
 /// which nothing has built on, drops only the rival's own record. A head a
 /// reset moved does not observe the recorded holder, so it stays refused.
@@ -376,6 +378,26 @@ async fn holds<Env: ResolveEnv>(
         Target::Local(name) => format!("branch {name}"),
         Target::Remote(entity) => format!("upstream {entity}"),
     };
+    let unconfirmed = |error: DialogCorpusError| {
+        let absent = unreadable_content(&error);
+        let error = match &serving {
+            Some(remote) => PushError::Unreachable {
+                upstream: remote.clone(),
+                reason: format!(
+                    "could not confirm that branch {}'s head holds the head of {target}: \
+                     reading what the head holds by reference from {remote} failed: \
+                     {error}",
+                    branch.name(),
+                ),
+            },
+            None => error.into(),
+        };
+        if absent {
+            Unconfirmed::Absent(error)
+        } else {
+            Unconfirmed::Failed(error)
+        }
+    };
     let observes = async |version: &Version| -> Result<bool, Unconfirmed> {
         let answer = async {
             if let Some(seen) = head_observes(
@@ -394,29 +416,23 @@ async fn holds<Env: ResolveEnv>(
             let known = full_context(head, &branch.contexts(), &subject, &store, &history).await?;
             Ok::<_, DialogCorpusError>(known.context.observes(version))
         };
-        answer.await.map_err(|error| {
-            let absent = unreadable_content(&error);
-            let error = match &serving {
-                Some(remote) => PushError::Unreachable {
-                    upstream: remote.clone(),
-                    reason: format!(
-                        "could not confirm that branch {}'s head holds the head of {target}: \
-                         reading what the head holds by reference from {remote} failed: \
-                         {error}",
-                        branch.name(),
-                    ),
-                },
-                None => error.into(),
-            };
-            if absent {
-                Unconfirmed::Absent(error)
-            } else {
-                Unconfirmed::Failed(error)
-            }
-        })
+        answer.await.map_err(unconfirmed)
     };
     if observes(&theirs.version()).await? {
-        return Ok(true);
+        // That is our head's word, and it can have taken the claim over from a
+        // peer that never held those commits. A push over them would take them
+        // from the remote (#1890). It is our own line, what the last sync with
+        // the upstream held, or what a pull checked, or its record is in our
+        // tree.
+        let version = theirs.version();
+        if version.origin == head.origin()
+            || base.is_some_and(|base| *base == theirs.tree)
+            || branch.based().checked().observes(&version)
+        {
+            return Ok(true);
+        }
+        let tree = Index::at(subject.clone(), NodeHash::from(*head.tree.hash()));
+        return signed_in(&tree, &version, store).await.map_err(unconfirmed);
     }
     let settled = base.filter(|base| **base == theirs.tree).and_then(|base| {
         branch
@@ -888,7 +904,7 @@ where
             .record_base::<_, PushError>(
                 target,
                 revision.tree.clone(),
-                (revision.version(), None),
+                (revision.version(), Verdict::default()),
                 revision.version(),
                 None,
                 env,
