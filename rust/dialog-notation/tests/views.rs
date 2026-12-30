@@ -874,10 +874,19 @@ async fn it_draws_an_attribute_named_as_a_type_is() -> Result<()> {
     Ok(())
 }
 
-/// An attribute's name is a keyword still: text or a variable is none.
+/// An attribute's name is a keyword still: text or a variable is none. Nor is
+/// the text of a handler's name, whatever its capitals: no page would run it.
 #[dialog_common::test]
 fn it_refuses_an_attribute_named_by_no_keyword() -> Result<()> {
-    for name in ["\"text\"", "?name", "3"] {
+    for name in [
+        "\"text\"",
+        "?name",
+        "3",
+        "\"on/click\"",
+        "\"on/Click\"",
+        "\"ON/click\"",
+        "\"onClick\"",
+    ] {
         let refused = refusals(&format!(
             "(view/html (?item :grocery/row ?view)
                (?item :grocery/item {{:name ?name :done ?done}})

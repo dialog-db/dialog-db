@@ -793,6 +793,51 @@ said so. The mark says it, as it does in a condition, a record and a head.
   attribute or a handler is stored as other rules than before.
 - Facts are not touched.
 
+### Breaking: a row of a list that may be missing says so
+
+[#2494](https://github.com/dialog-db/dialog-db/pull/2494), for [#2211](https://github.com/dialog-db/dialog-db/issues/2211).
+
+`[... (distinct ?note)]` was taken where only `(option ?note)` reads the note,
+and left out each row without one. A page refused it already.
+
+What this changes for you:
+
+- A plain `?note` that may be missing is refused as the whole row of a list, in
+  `... (distinct ?note)` and `... {?at ?note}`, with `Error::WritesUnmarked`.
+  Write `... (distinct (option ?note))`, which leaves the row out where there is
+  none, or add the premise `(text ?note)`.
+
+Why: reading the rule tells which rows it leaves out, as in the parts of a list
+and the members of a record.
+
+#### Compatibility and migration
+
+- Nothing is rewritten. A stored rule with a plain row runs on and answers as
+  before.
+
+### Breaking: a type inside `[... PATTERN]` or `#{... PATTERN}` is refused
+
+[#2482](https://github.com/dialog-db/dialog-db/pull/2482), for [#2199](https://github.com/dialog-db/dialog-db/issues/2199).
+
+`(?t :k/m [... {:a (text ?x)}])` also found the list `[{:a 4}]`, and
+`#{... {:a (text ?x)}}` the set `#{{:a 4}}`: the type was dropped, and nothing
+said so.
+
+What this changes for you:
+
+- A type on a variable or on `_` in what every item of a list or a set matches is
+  refused in a select and in a rule, with `CollectedError::MemberTyped`. The error says
+  how to read the items one at a time, `(?all collection-member {:a (text ?x)})`,
+  where the type holds.
+- Types elsewhere are asked as before: `[{:a (text ?x)}]`.
+
+Why: a rule stored with a type that is not asked would conclude less once it is,
+and two releases side by side would disagree. Types there come later.
+
+#### Compatibility and migration
+
+- Nothing is rewritten. A stored rule with such a type runs on without asking it.
+
 ### Breaking: a list of rows inside a list stays a list
 
 [#2428](https://github.com/dialog-db/dialog-db/pull/2428), for [#2420](https://github.com/dialog-db/dialog-db/issues/2420).

@@ -461,16 +461,17 @@ fn node(
 ///
 /// SVG spells some with capitals, `:viewBox`. A form that is stored keeps the
 /// name as text, and only a lowercase one is read back as a name, so one with
-/// capitals comes from the branch as that text. Any other keyword or value
-/// names none.
+/// capitals comes from the branch as that text. A handler is not named so,
+/// `"on/Click"`: no page fires an event with capitals, and none is stored. Any
+/// other keyword or value names none.
 pub(crate) fn attribute_name(key: &Syntax) -> Option<&str> {
     match key {
         Syntax::Reference(name) => Some(name),
-        Syntax::Constant(Value::String(name))
-            if name.chars().any(|part| part.is_ascii_uppercase())
-                && crate::compile::label(&name.to_ascii_lowercase()) =>
-        {
-            Some(name)
+        Syntax::Constant(Value::String(name)) => {
+            let lowered = name.to_ascii_lowercase();
+            let is_stored_so =
+                lowered != *name && crate::compile::label(&lowered) && !lowered.starts_with("on");
+            is_stored_so.then_some(name)
         }
         other => other
             .as_label()
