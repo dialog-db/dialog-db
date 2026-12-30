@@ -65,7 +65,8 @@ use crate::written::{Path, Segment};
 use super::resolve::{self, Fit};
 use super::view::Bound;
 use super::{
-    Refusal, apply, is_type_word, listing, member, option, typed, typed_number, written_type,
+    Refusal, apply, is_type_word, listing, member, option, recorded, typed, typed_number,
+    written_type,
 };
 
 /// The type of a relation's value.
@@ -326,6 +327,12 @@ impl Type {
                 if own.iter().map(String::as_str).collect::<BTreeSet<_>>()
                     == cases.into_iter().collect()));
         }
+        if let Some((written, _)) = recorded(value) {
+            return Some(
+                matches!(self, Type::Record(_))
+                    && Type::read(written).is_ok_and(|written| written == *self),
+            );
+        }
         if let Some((written, _)) = written_type(value) {
             return Some(match self {
                 Type::Any => written == "any",
@@ -378,6 +385,31 @@ impl Type {
                 .into_iter()
                 .find(unheld)
                 .map(|case| format!("{value} lists `:{case}`, and the value is {}", self.form()));
+        }
+        if let Some((written, _)) = recorded(value) {
+            let said = match Type::read(written) {
+                Ok(Type::Record(said)) => said,
+                Ok(other) => {
+                    return Some(format!("{value} is typed {}, no record", other.form()));
+                }
+                Err(error) => return Some(error.to_string()),
+            };
+            // Each member is asked as one typed where it is read by name.
+            let members = said
+                .iter()
+                .filter(|(_, field)| field.kind != Type::Any)
+                .map(|(name, field)| {
+                    let term = super::stated(&field.kind, Syntax::Blank);
+                    (super::keyword(name), term)
+                });
+            return match self {
+                Type::Any => None,
+                Type::Record(_) => self.misfit(&Syntax::Map(members.collect())),
+                _ => Some(format!(
+                    "{value} is typed a record, and the value is {}",
+                    self.form()
+                )),
+            };
         }
         if let Some(("any", _)) = written_type(value) {
             return (*self != Type::Any)
@@ -1737,6 +1769,73 @@ pub(crate) fn overlaps(one: &Type, other: &Type) -> bool {
         }
     }
     taken(one, other) || taken(other, one)
+}
+
+/// The type of a value that is of `one` and of `other`, where the check can say
+/// one; `None` where no value is of both, or nothing says it.
+pub(crate) fn both(one: &Type, other: &Type) -> Option<Type> {
+    match (one, other) {
+        (Type::Any, kind) | (kind, Type::Any) => Some(kind.clone()),
+        (Type::Record(members), Type::Record(others)) => {
+            let mut all: BTreeMap<String, Field> = members.iter().cloned().collect();
+            for (name, beside) in others {
+                let field = match all.get(name) {
+                    Some(field) => Field {
+                        kind: both(&field.kind, &beside.kind)?,
+                        optional: field.optional && beside.optional,
+                    },
+                    None => beside.clone(),
+                };
+                all.insert(name.clone(), field);
+            }
+            Some(Type::Record(all.into_iter().collect()))
+        }
+        (Type::Enum(cases), Type::Enum(others)) => {
+            let cases: Vec<String> = cases
+                .iter()
+                .filter(|case| others.contains(case))
+                .cloned()
+                .collect();
+            (!cases.is_empty()).then_some(Type::Enum(cases))
+        }
+        (listing @ Type::Enum(_), Type::Keyword) | (Type::Keyword, listing @ Type::Enum(_)) => {
+            Some(listing.clone())
+        }
+        (narrow @ (Type::Enum(_) | Type::Keyword), Type::Word(word))
+        | (Type::Word(word), narrow @ (Type::Enum(_) | Type::Keyword)) => {
+            (word == "entity").then(|| narrow.clone())
+        }
+        (Type::Word(word), Type::Word(beside)) if number(word) && number(beside) => {
+            match (number_holds(word, beside), number_holds(beside, word)) {
+                (true, _) => Some(other.clone()),
+                (_, true) => Some(one.clone()),
+                _ => None,
+            }
+        }
+        (one, other) => (one == other).then(|| one.clone()),
+    }
+}
+
+/// `held`, the type a value is read as, with what it has `any` for, itself or a
+/// member, as `asked` types it. The rest stays as it is held: whether that fits
+/// is judged where the value is written, by its name or whole.
+pub(crate) fn asked_of(held: &Type, asked: &Type) -> Type {
+    match (held, asked) {
+        (Type::Any, asked) => asked.clone(),
+        (Type::Record(members), Type::Record(others)) => {
+            let members = members.iter().map(|(name, field)| {
+                let beside = others.iter().find(|(known, _)| known == name);
+                let kind = match beside {
+                    Some((_, beside)) => asked_of(&field.kind, &beside.kind),
+                    None => field.kind.clone(),
+                };
+                let optional = field.optional;
+                (name.clone(), Field { kind, optional })
+            });
+            Type::Record(members.collect())
+        }
+        (held, _) => held.clone(),
+    }
 }
 
 /// Whether `typed` is `other`, or says more of it: a member, an entry's
