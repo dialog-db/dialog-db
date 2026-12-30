@@ -40,6 +40,8 @@ mod asked_of_a_cycle;
 mod assert_rule;
 #[path = "attribute_named_of.rs"]
 mod attribute_named_of;
+#[path = "begun_with_the_rarer.rs"]
+mod begun_with_the_rarer;
 #[path = "blank_inputs.rs"]
 mod blank_inputs;
 #[path = "bound_field.rs"]
