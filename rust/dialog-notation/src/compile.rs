@@ -3068,7 +3068,11 @@ const ARITHMETIC: [&str; 7] = [
 /// Dialog-DB's formulas a rule may name, each with its inputs: the
 /// cells it reads, its value being `is`. A formula of one input takes it
 /// as the part before the fields.
-pub(crate) const ENGINE_FORMULAS: [(&str, &[&str]); 26] = [
+pub(crate) const ENGINE_FORMULAS: [(&str, &[&str]); 30] = [
+    ("text-join", &["of", "at"]),
+    ("text-percent-decode", &["of"]),
+    ("text-split", &["of", "at"]),
+    ("text-normalize", &["of"]),
     ("math-sum", &["of", "with"]),
     ("math-difference", &["of", "subtract"]),
     ("math-product", &["of", "times"]),
@@ -3106,7 +3110,7 @@ pub(crate) const PARTITION: &str = "collection-partition";
 /// separator of one of its spans. Each gives rows of several cells, as a
 /// resolver does, and is written as one is: `({:of ?key} key-part {:kind
 /// ?kind :text ?text})`.
-pub(crate) const KEY_FORMULAS: [&str; 2] = ["key-part", "separator-part"];
+pub(crate) const KEY_FORMULAS: [&str; 3] = ["key-part", "separator-part", "text-characters"];
 
 /// The engine's own schema of `name`, one of its sources of rows ([`CELLS`]).
 fn source_schema(name: &str) -> Option<Schema> {

@@ -867,12 +867,21 @@ fn formula_result(
         }
         name if number_type_made(name).is_some() => word(number_type_made(name)?),
         // `text-like` gives the text it matched, not whether it did.
-        "text-concatenate" | "text-upper-case" | "text-lower-case" | "text-like"
-        | "text-suffix" | "text-from" | "position" => word("text"),
+        "text-concatenate"
+        | "text-upper-case"
+        | "text-lower-case"
+        | "text-like"
+        | "text-suffix"
+        | "text-normalize"
+        | "text-join"
+        | "text-percent-decode"
+        | "text-from"
+        | "position" => word("text"),
         "boolean-and" | "boolean-or" | "boolean-not" => word("boolean"),
         "entity-from" | "layer-memory" => word("entity"),
         // A member of a collection is whatever the collection holds.
-        "collection-member"
+        "text-split"
+        | "collection-member"
         | "collection-concatenate"
         | "collection-firsts"
         | "collection-whole" => Some(Bound::Typed(Type::Any)),

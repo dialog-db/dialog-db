@@ -185,6 +185,11 @@ define_formulas! {
     "text/upper-case"         => Uppercase(Uppercase, super::string::UppercaseQuery),
     "text/lower-case"         => Lowercase(Lowercase, super::string::LowercaseQuery),
     "text/like"               => Like(Like, super::string::LikeQuery),
+    "text/split" => Split(super::string::Split, super::string::SplitQuery),
+    "text/join" => Join(super::string::Join, super::string::JoinQuery),
+    "text/percent-decode" => PercentDecode(super::string::PercentDecode, super::string::PercentDecodeQuery),
+    "text/normalize" => Normalize(super::string::Normalize, super::string::NormalizeQuery),
+    "text/characters" => Characters(super::string::Characters, super::string::CharactersQuery),
     "text/suffix"             => Suffix(Suffix, super::string::SuffixQuery),
     "text/common-suffix-length" => CommonSuffixLength(CommonSuffixLength, super::string::CommonSuffixLengthQuery),
 

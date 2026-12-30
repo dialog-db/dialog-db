@@ -64,7 +64,10 @@ pub use revision::{
     Revision as RevisionFormula, RevisionParent as RevisionParentFormula,
     RevisionSlot as RevisionSlotFormula,
 };
-pub use string::{CommonSuffixLength, Concatenate, Length, Like, Lowercase, Suffix, Uppercase};
+pub use string::{
+    Characters, CommonSuffixLength, Concatenate, Join, Length, Like, Lowercase, Normalize,
+    PercentDecode, Split, Suffix, Uppercase,
+};
 
 use crate::Parameters;
 use crate::Predicate;

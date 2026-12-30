@@ -7,6 +7,9 @@ description = "Query engine for Dialog-DB"
 license.workspace = true
 
 [dependencies]
+percent-encoding = "2"
+icu_properties = "2"
+unicode-normalization = "0.1"
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 # Serialization

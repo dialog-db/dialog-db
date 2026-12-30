@@ -4,6 +4,7 @@
 //! concatenation, length calculation, case conversion, and basic string processing.
 
 pub use crate::Formula;
+use crate::corpus::{Composite, Value};
 use crate::formula::Input;
 
 /// Concatenate formula that joins two strings
@@ -155,6 +156,209 @@ impl Suffix {
             length: input.length,
             is: input.of[start..].to_string(),
         }]
+    }
+}
+
+/// Split formula: the pieces of a text between the texts of the list `at`,
+/// each found at its first occurrence after the one before it. Registered as
+/// `text/split`. One piece more than `at` holds; nothing where one of them is
+/// not there, or is empty, or is no text.
+#[derive(Debug, Clone, Formula)]
+pub struct Split {
+    /// The text to split
+    pub of: String,
+    /// The texts between the pieces, a list
+    pub at: Value,
+    /// The pieces, a list
+    #[output]
+    pub is: Value,
+}
+
+impl Split {
+    /// Split `of` at each of `at`, in order
+    pub fn compute(input: Input<Self>) -> Vec<Self> {
+        let pieces = || {
+            let Value::Composite(at) = &input.at else {
+                return None;
+            };
+            if !at.is_tuple() {
+                return None;
+            }
+            let mut left = input.of.as_str();
+            let mut pieces = Vec::new();
+            for text in at.items() {
+                let Value::String(text) = text else {
+                    return None;
+                };
+                if text.is_empty() {
+                    return None;
+                }
+                let (piece, after) = left.split_once(text.as_str())?;
+                pieces.push(Value::String(piece.to_string()));
+                left = after;
+            }
+            pieces.push(Value::String(left.to_string()));
+            Composite::tuple(pieces).ok()
+        };
+        pieces()
+            .map(|is| Split {
+                of: input.of.clone(),
+                at: input.at.clone(),
+                is: is.into(),
+            })
+            .into_iter()
+            .collect()
+    }
+}
+
+/// Join formula: the pieces `of` with the texts of the list `at` between
+/// them, only where `text/split` takes the text apart into those pieces
+/// again. Registered as `text/join`.
+#[derive(Debug, Clone, Formula)]
+pub struct Join {
+    /// The pieces, a list
+    pub of: Value,
+    /// The texts between them, a list with one member less
+    pub at: Value,
+    /// The text
+    #[output]
+    pub is: String,
+}
+
+impl Join {
+    /// Join `of` with `at`
+    pub fn compute(input: Input<Self>) -> Vec<Self> {
+        let texts = |value: &Value| match value {
+            Value::Composite(held) if held.is_tuple() => held
+                .items()
+                .map(|item| match item {
+                    Value::String(text) => Some(text),
+                    _ => None,
+                })
+                .collect::<Option<Vec<_>>>(),
+            _ => None,
+        };
+        let (Some(pieces), Some(at)) = (texts(&input.of), texts(&input.at)) else {
+            return Vec::new();
+        };
+        if pieces.len() != at.len() + 1 {
+            return Vec::new();
+        }
+        let mut is = String::new();
+        for (piece, text) in pieces.iter().zip(&at) {
+            is.push_str(piece);
+            is.push_str(text);
+        }
+        is.push_str(&pieces[at.len()]);
+        let apart = Split::compute(Input::<Split> {
+            of: is.clone(),
+            at: input.at.clone(),
+        });
+        if apart.iter().any(|split| split.is == input.of) {
+            vec![Join {
+                of: input.of,
+                at: input.at,
+                is,
+            }]
+        } else {
+            Vec::new()
+        }
+    }
+}
+
+/// Percent-decode formula: a text with each `%` and two hexadecimal digits
+/// read as a byte. Nothing where the bytes are no UTF-8. Registered as
+/// `text/percent-decode`.
+#[derive(Debug, Clone, Formula)]
+pub struct PercentDecode {
+    /// The encoded text
+    pub of: String,
+    /// The text
+    #[output]
+    pub is: String,
+}
+
+impl PercentDecode {
+    /// Decode `of`
+    pub fn compute(input: Input<Self>) -> Vec<Self> {
+        percent_encoding::percent_decode_str(&input.of)
+            .decode_utf8()
+            .map(|is| PercentDecode {
+                is: is.into_owned(),
+                of: input.of.clone(),
+            })
+            .into_iter()
+            .collect()
+    }
+}
+
+/// Normalize formula: a text in Unicode's form C. Registered as
+/// `text/normalize`.
+#[derive(Debug, Clone, Formula)]
+pub struct Normalize {
+    /// The text
+    pub of: String,
+    /// It in form C
+    #[output]
+    pub is: String,
+}
+
+impl Normalize {
+    /// `of` in form C
+    pub fn compute(input: Input<Self>) -> Vec<Self> {
+        use unicode_normalization::UnicodeNormalization;
+        vec![Normalize {
+            is: input.of.nfc().collect(),
+            of: input.of,
+        }]
+    }
+}
+
+/// Characters formula: a row for each character of a text, with what Unicode
+/// says it is. Registered as `text/characters`.
+#[derive(Debug, Clone, Formula)]
+pub struct Characters {
+    /// The text
+    pub of: String,
+    /// Its place, from 0
+    #[output]
+    pub at: u128,
+    /// The character
+    #[output]
+    pub is: String,
+    /// Its general category, `Lu`, `Zs`
+    #[output]
+    pub category: String,
+    /// Its code point as Unicode writes it, `U+200B`
+    #[output]
+    pub code: String,
+    /// Whether it is shown as nothing where it is not known
+    #[output]
+    pub ignorable: bool,
+}
+
+impl Characters {
+    /// Each character of `of`
+    pub fn compute(input: Input<Self>) -> Vec<Self> {
+        use icu_properties::props::{
+            DefaultIgnorableCodePoint, GeneralCategory, NamedEnumeratedProperty as _,
+        };
+        use icu_properties::{CodePointMapData, CodePointSetData};
+        let categories = CodePointMapData::<GeneralCategory>::new();
+        let ignorable = CodePointSetData::new::<DefaultIgnorableCodePoint>();
+        input
+            .of
+            .chars()
+            .enumerate()
+            .map(|(at, is)| Characters {
+                of: input.of.clone(),
+                at: at as u128,
+                is: is.to_string(),
+                category: categories.get(is).short_name().to_string(),
+                code: format!("U+{:04X}", u32::from(is)),
+                ignorable: ignorable.contains(is),
+            })
+            .collect()
     }
 }
 
