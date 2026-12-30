@@ -685,12 +685,11 @@ fn rewrites(rule: &DeductiveRule, query: &ConceptQuery) -> bool {
     };
     // A stored rule names the key it reads and the one it concludes by
     // variables a premise equates.
-    let at = query.terms.get(&key);
-    let at_key = match at {
+    let at_key = || match query.terms.get(&key) {
         Some(at) => (rule.equated(at).into_iter()).any(|read| same(&key, Some(read))),
         None => same(&key, None),
     };
-    same("this", query.terms.get("this")) && at_key
+    same("this", query.terms.get("this")) && at_key()
 }
 
 /// Whether `rule` decides on the value `term` binds in its premise
@@ -4190,6 +4189,51 @@ mod tests {
         );
         assert!(analysis.quarantined().is_empty());
         assert!(!analysis.is_recursive(&whole));
+    }
+
+    /// A long rule whose keys are tied to one another by its premises is
+    /// analysed in a time that follows the square of its length at most: four
+    /// times as long takes nearer the sixteen of that than the sixty-four a
+    /// pass over every premise for every key of every read takes. A peer
+    /// writes such a rule, and a plain query waits for it.
+    ///
+    /// Native only: it reads the clock, which a browser's worker answers
+    /// coarsely. The web run of
+    /// `it_keeps_a_rule_that_rewrites_an_entry_it_names_by_a_premise` covers
+    /// what equated keys mean there.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn it_analyses_a_long_rule_of_equated_keys_in_little_time() {
+        let list = serde_json::json!({
+            "with": { "is": { "the": { "domain": "app.list", "keyed": "dictionary" }, "as": "text:" } }
+        });
+        let named = |name: &str, at: usize| var(&format!("{name}{at}"));
+        let analysed = |count: usize| {
+            let reads = (0..count).map(|at| {
+                serde_json::json!({ "assert": list, "where": { "this": var("this"), "is": named("v", at), "is/key": named("k", at) } })
+            });
+            let ties = (0..count).map(|at| {
+                let next = if at + 1 == count { var("is/key") } else { named("k", at + 1) };
+                serde_json::json!({ "assert": "==", "where": { "this": named("k", at), "is": next } })
+            });
+            let head = serde_json::json!({ "assert": "==", "where": { "this": var("is"), "is": var("v0") } });
+            let when: Vec<_> = reads.chain(ties).chain([head]).collect();
+            let rule = serde_json::json!({ "deduce": list, "when": when });
+            let rule = serde_json::from_value::<DeductiveRuleDescriptor>(rule).expect("a rule");
+            let rule = rule.compile().expect("compiles");
+            (0..3)
+                .map(|_| {
+                    let mut registry = RuleRegistry::new();
+                    registry.register(rule.clone()).expect("registered");
+                    let start = dialog_common::time::Instant::now();
+                    registry.analysis().expect("analysed");
+                    start.elapsed()
+                })
+                .min()
+                .expect("a time")
+        };
+        let (few, many) = (analysed(50), analysed(200));
+        assert!(many < few * 32, "50 in {few:?}, 200 in {many:?}");
     }
 
     /// A rule that rewrites the entry it reads is kept however it says which
