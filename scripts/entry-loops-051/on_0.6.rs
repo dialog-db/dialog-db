@@ -115,7 +115,7 @@ async fn zz_random_stored() -> Result<()> {
             arrive(&branch, &env, changes).await?;
             branch.refresh(&env).await?;
         }
-        let done = branch.upgrade_rules().perform(&env).await?;
+        let done = branch.migrate().perform(&env).await?.rules;
         branch.refresh(&env).await?;
         println!(
             "ZZR\t{}\t{} of {} moved, {} undecodable\t{:?}",

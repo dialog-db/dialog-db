@@ -15,7 +15,7 @@ conclude entries of one dictionary.
 - `compare.py BEFORE AFTER`: each row that 0.5.1 and BEFORE give and AFTER does
   not. AFTER and BEFORE are logs of `on_0.6.rs`, or one of the files here.
 
-To read them on a version of 0.6:
+To read them on a version of 0.6 (before #2156, put `upgrade_rules().perform(&env).await?` for `migrate().perform(&env).await?.rules`):
 
     gunzip -c programs.json.stored.gz > /tmp/prog.json.stored
     cp on_0.6.rs rust/dialog-repository/src/repository/branch/zz_random_tests.rs
