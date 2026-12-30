@@ -234,6 +234,11 @@ impl Branch {
     /// none holds fails nothing: it is set aside, and
     /// [`held_nowhere`](Self::held_nowhere) says of which facts.
     ///
+    /// Over a branch 0.5 wrote, a pull that only takes the upstream's newer
+    /// head leaves it readable by 0.5. Where both sides had commits, the pull
+    /// merges them in a head of this release, and 0.5 no longer opens the
+    /// branch on this device.
+    ///
     /// A branch with durable layers syncs with [`Stack::sync`]: a pull merges
     /// no layer, so one that both sides moved is read on its newer side alone
     /// until a sync, or a write into the layer, merges it, and
