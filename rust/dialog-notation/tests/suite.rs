@@ -150,6 +150,8 @@ mod election;
 mod engine_rules;
 #[path = "entry_elections.rs"]
 mod entry_elections;
+#[path = "entry_loops.rs"]
+mod entry_loops;
 #[path = "entry_restated.rs"]
 mod entry_restated;
 #[path = "entry_trips.rs"]
@@ -310,6 +312,8 @@ mod listings;
 mod lists;
 #[path = "live.rs"]
 mod live;
+#[path = "live_entry_loops.rs"]
+mod live_entry_loops;
 #[path = "live_equal_rows.rs"]
 mod live_equal_rows;
 #[path = "live_in_layers.rs"]

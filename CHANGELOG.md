@@ -2993,6 +2993,65 @@ peer could have written it, and the caller learns of the rest.
   with `RuleError::Older`, since their bodies are of a format this release
   does not read as it stands.
 
+### Breaking: a rule of a keyed collection is set aside only for a loop its entries are on
+
+[#2636](https://github.com/dialog-db/dialog-db/pull/2636), for [#2562](https://github.com/dialog-db/dialog-db/issues/2562).
+
+Rules among the entries of one keyed collection are evaluated as one loop as
+soon as some entry reads itself. That one loop could go through an absence test,
+or give a relation two types, where the entries themselves do neither, and then a
+rule was set aside. Now the collection is taken apart by its entries there, and
+the rule answers.
+
+What this changes for you:
+
+- These three rules answer, where the second was set aside:
+
+  ```clj
+  (rule (deduce (?p :k/x {"a" ?v})) (?p :c/base ?v) (unless (?p :c/tag ?v)))
+  (rule (deduce (?p :c/tag ?v)) (?p :k/x {"b" ?v}))
+  (rule (deduce (?p :k/x {"c" ?v})) (?p :k/x {"a" ?v}))
+  ```
+
+- With `{"b" ?v}` for the third rule's `{"c" ?v}` the entries do form a loop
+  through the test. The third is set aside, as the one installed last, and
+  `dialog.rule/quarantined` names it. It answered, and the second was set aside
+  in its place.
+- A commit is no longer refused for a rule that types such a collection's loop
+  twice, or asks one of its entries whether it is deduced, where the entry is on
+  no loop with it.
+- Where taking the collection whole sets no rule aside, or the same ones,
+  nothing changes: the answers, the reads and the requests are as they were.
+- A live query over a collection that is taken apart reads all its rows again
+  when a commit moves an entry it reads from a loop, as one over a relation
+  beside a loop does. Only a query of the loop itself reads the moved rows alone.
+- `fixpoint::Continuation::new` takes an `Arc<Mutex<Retained>>`, the tables of
+  every loop a standing query rests on, where it took the one table.
+  `Continuation::answering` names the loop that yields the query's own rows, the
+  only one that may answer for the things that moved alone. `TypedCycle::concept`
+  is the concept whose rules conclude the relation: of an entry, the collection.
+
+Why: rules that 0.5.1 stored and answered by lost their rows on this release, to
+loops that are not there. What works today keeps its order and its cost, so the
+entries are told apart only where that saves a rule.
+
+#### Compatibility and migration
+
+- Nothing stored or synced changes, and there is nothing to run. Each replica
+  judges anew which rules it sets aside, from the rules it holds. A replica on an
+  older release goes on setting aside the others.
+- On upgrade a rule that was set aside may begin to answer, and another may stop,
+  as in the second example. A migration stores the rules of a space in one
+  commit, so none of them is the last installed, and a tie-break decides. Of
+  these three, as 0.5.1 stored them, the first answered and the others were set
+  aside; now the others answer and the first goes:
+
+  ```clj
+  (rule (deduce (?p :k/s {"a" "yes"})) (?p :k/s {_ _}))
+  (rule (deduce (?p :k/s {"b" ?t})) (?p :r/up ?u) (?u :k/s {_ ?t}) (?p :k/s {"c" "open"}))
+  (rule (deduce (?p :k/s {"c" "open"})) (?p :r/from _) (?p :k/s {"a" "open"}))
+  ```
+
 ### An edit made while a view's host was stopped is saved by the next one
 
 [#2551](https://github.com/dialog-db/dialog-db/pull/2551), for [#2546](https://github.com/dialog-db/dialog-db/issues/2546).
