@@ -1194,15 +1194,32 @@ where
             //
             // What the branch holds revoked is asked for beside it, and beside
             // the rules found, where a rule fires on what the round touched: it
-            // decides whether that one sleeps, and waits for none of them.
+            // decides whether that one sleeps, and waits for none of them. So
+            // is whether what the rules it brings conclude is a command: their
+            // bodies are at hand.
             let watched = dispatch.files_on(&touched, &overlay);
+            let brings = saved.values().flat_map(BTreeMap::keys);
+            let brings: Vec<Entity> = brings.chain(&installed).cloned().collect();
             let mut revoked = pin!(
                 async {
-                    if watched {
-                        // One that fails is asked again, and says so, where a
-                        // rule needs it.
-                        let _ = Box::pin(revocations(&dispatch.view, env)).await;
-                    }
+                    // One that fails is asked again, and says so, where a rule
+                    // needs it.
+                    let revoked = async {
+                        if watched {
+                            let _ = Box::pin(revocations(&dispatch.view, env)).await;
+                        }
+                    };
+                    let commands = async {
+                        let mut heads = Vec::new();
+                        for rule in &brings {
+                            let rule = dispatch.load(rule, &unnamed, &overlay, env);
+                            if let Ok(Some(rule)) = Box::pin(rule).await {
+                                heads.push(rule.conclusion().this());
+                            }
+                        }
+                        let _ = dispatch.transients(&heads, &overlay, env).await;
+                    };
+                    join(revoked, commands).await;
                 }
                 .fuse()
             );
