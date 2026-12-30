@@ -167,6 +167,21 @@ pub enum CollectedError {
         /// What each member matches, as written.
         each: Box<str>,
     },
+    /// A `... PATTERN` of a list or a set says the type of a part of an item,
+    /// which is not asked yet.
+    #[error(
+        "`{part}` says the type `{typed}` of a part of every item, and types in a `... PATTERN` \
+         aren't supported yet. Read the items one at a time, `(?all collection-member {each})`, \
+         with `?all` for the whole list or set"
+    )]
+    MemberTyped {
+        /// The typed part, as written.
+        typed: Box<str>,
+        /// The `... PATTERN`, as written.
+        part: Box<str>,
+        /// What each item matches, as written.
+        each: Box<str>,
+    },
     /// A rule about syntax asserts, as the value of a key, a variable that
     /// holds nothing where the form leaves its own key out, and does not
     /// say so.

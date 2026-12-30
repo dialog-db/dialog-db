@@ -1009,7 +1009,7 @@ async fn it_gives_what_a_document_declares_as_data() -> Result<()> {
     };
     let mut expected = Vec::new();
     for (at, (name, kind, attr, layer, description, written_form, descriptor)) in [
-        ("todo/list", "entity", "xyz.todo/list", "", Some("Something to do, on a list. A claim is one attribute: its relation and\ntype, and the attribute it is kept as; one claim a to-do."), "(concept :todo/list :the xyz.todo/list :as entity)", json!({"the": "xyz.todo/list", "as": "entity:"})),
+        ("todo/list", "entity", "xyz.todo/list", "", Some("Something to do, on a list. A concept is one attribute: its relation and\ntype, and the attribute it is kept as; one value a to-do."), "(concept :todo/list :the xyz.todo/list :as entity)", json!({"the": "xyz.todo/list", "as": "entity:"})),
         ("todo/text", "text", "xyz.todo/text", "", None, "(concept :todo/text :the xyz.todo/text :as text)", json!({"the": "xyz.todo/text", "as": "text:"})),
         ("todo/state", "[:open :done]", "xyz.todo/state", "", None, "(concept :todo/state :the xyz.todo/state :as [:open :done])", json!({"the": "xyz.todo/state", "as": "entity:"})),
         // A command is a claim in no layer, sent by its `!` name (R46);
