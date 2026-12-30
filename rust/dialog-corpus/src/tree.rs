@@ -2142,6 +2142,12 @@ pub struct Recorded {
 /// many instructions, with the bounds of what each reads.
 const WRITE_LOOKAHEAD: usize = 256;
 
+/// Whether `instruction` writes the cell of `cell`.
+fn of_cell(instruction: &Instruction, cell: &Fact) -> bool {
+    let fact = instruction.fact();
+    fact.of == cell.of && fact.the == cell.the
+}
+
 /// The instructions of a batch, and the reads of their cells.
 ///
 /// A cell is looked up in what the replica holds first, which costs no more
@@ -2156,7 +2162,8 @@ struct Lookahead<'a, I: Stream> {
     instructions: Fuse<Pin<&'a mut I>>,
     scope: WriteScope,
     /// The instructions in hand, whose cells have been read for, but for one
-    /// taken to see where a cell's writes end ([`stands`](Self::stands)).
+    /// taken to see where a cell's writes end
+    /// ([`take_cell`](Self::take_cell)).
     window: VecDeque<Instruction>,
     manifest: &'a Manifest,
     versioned: bool,
@@ -2173,42 +2180,35 @@ where
         }
     }
 
-    /// Whether what the cell of `cell`, a fact asserted under cardinality one
-    /// through `lens`, holds of the batch's writes there stands as it is, and
-    /// whether that is the answer for the writes after it too: where those are of
-    /// several kinds of value they are weighed together
-    /// ([`Written::several`]). A batch names a cell's writes one after the
-    /// other.
-    ///
-    /// The first instruction of the next cell is taken in hand to see where
-    /// this one ends.
-    async fn stands(
-        &mut self,
-        cell: &Fact,
-        lens: Option<ValueDataType>,
-        claims: &[Contender<'_>],
-    ) -> (bool, bool) {
-        let of_cell = |other: &Instruction| {
-            let other = other.fact();
-            other.of == cell.of && other.the == cell.the
-        };
-        while self.window.back().is_none_or(of_cell)
+    /// Takes in hand every write the batch makes to the cell of `cell`. A
+    /// batch names a cell's writes one after the other, so the first
+    /// instruction of the next cell is taken too, to see where this one ends.
+    async fn take_cell(&mut self, cell: &Fact) {
+        while self.window.back().is_none_or(|last| of_cell(last, cell))
             && let Some(after) = self.instructions.next().await
         {
             self.window.push_back(after);
         }
-        let after = self.window.iter().take_while(|after| of_cell(after));
+    }
+
+    /// Whether what the cell of `cell`, a fact asserted under cardinality one
+    /// through `lens`, holds of the batch's writes there, all of them
+    /// [in hand](Self::take_cell), stands as it is. None where those are of
+    /// one kind of value, each weighed as it lands ([`Written::several`]).
+    fn stands<'c>(
+        &'c self,
+        cell: &'c Fact,
+        lens: Option<ValueDataType>,
+        claims: impl IntoIterator<Item = Contender<'c>>,
+    ) -> Option<bool> {
+        let after = self.window.iter().take_while(|after| of_cell(after, cell));
         let next = Written {
             value: &cell.is,
             cardinality: Some(Cardinality::One),
             lens,
         };
         let writes = once(next).chain(after.map(Written::from));
-        let claims = claims.iter().copied();
-        match Written::several(writes.clone()) {
-            true => (Cardinality::stands(claims, writes), true),
-            false => (Cardinality::stands(claims, [next]), false),
-        }
+        Written::several(writes.clone()).then(|| Cardinality::stands(claims, writes))
     }
 
     /// Reads `cell` and the cells of the instructions that are ready after
@@ -2614,29 +2614,38 @@ where
                 // Whether one held stands as it is is asked of all the batch
                 // writes into the cell at once, before the first of them
                 // lands, where those are of several kinds of value.
-                let claims: Vec<Contender<'_>> = priors
+                let known = judged
+                    .as_ref()
+                    .filter(|(the, of, _)| *the == fact.the && *of == fact.of)
+                    .map(|(.., stands)| *stands);
+                if known.is_none() {
+                    ahead.take_cell(&fact).await;
+                }
+                let claims = priors
                     .iter()
                     .map(|(_, _, value, standing)| (value, Some(standing)))
-                    .chain(others.iter().map(|(is, at)| (is, Some(at))))
-                    .collect();
-                let stands = match &judged {
-                    Some((the, of, stands)) if *the == fact.the && *of == fact.of => *stands,
-                    _ => {
-                        let (stands, all) = ahead.stands(&fact, lens, &claims).await;
-                        let beside = landed.as_ref().is_some_and(|landed| {
-                            landed.the == fact.the
-                                && landed.of == fact.of
-                                && landed.is.stratum() != fact.is.stratum()
-                        });
-                        let stands = stands || beside;
-                        if all {
+                    .chain(others.iter().map(|(is, at)| (is, Some(at))));
+                let beside = landed.as_ref().is_some_and(|landed| {
+                    landed.the == fact.the
+                        && landed.of == fact.of
+                        && landed.is.stratum() != fact.is.stratum()
+                });
+                let stands = match known {
+                    Some(stands) => Some(stands),
+                    None => match ahead.stands(&fact, lens, claims.clone()) {
+                        Some(stands) => {
+                            let stands = stands || beside;
                             judged = Some((fact.the.clone(), fact.of.clone(), stands));
+                            Some(stands)
                         }
-                        stands
-                    }
+                        None => beside.then_some(true),
+                    },
                 };
-                let claims = claims.iter().copied();
-                let elected = match Cardinality::settle_beside(claims, &fact.is, lens, stands) {
+                let settled = match stands {
+                    Some(stands) => Cardinality::settle_beside(claims, &fact.is, lens, stands),
+                    None => Cardinality::settle(claims, &fact.is, lens),
+                };
+                let elected = match settled {
                     Settled::Succeeds(elected) => elected,
                     // At the written key it takes the commit's version. At
                     // another it is succeeded, as any claim is. One at the

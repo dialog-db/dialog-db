@@ -51,7 +51,7 @@ use dialog_corpus::history::Edition;
 use dialog_corpus::selector::Constrained;
 use dialog_corpus::tree::selector_range;
 use dialog_corpus::{
-    Cardinality, Changes, DialogCorpusError, Entity, EntityKey, Fact, Instruction, Key,
+    Cardinality, Changes, Contender, DialogCorpusError, Entity, EntityKey, Fact, Instruction, Key,
     KeyViewConstruct, Relation, Selector, Settled, SortKey, Standing, Statement, Update, Value,
     Written, fact_index_keys, order_bytes, selector_admits_key, sort_key,
 };
@@ -146,11 +146,19 @@ fn standing(written: Moment) -> Standing {
     Standing::new(Some((Edition::GENESIS, order_bytes(written.count()))))
 }
 
-/// `rows`, all of a cell, as claims an election compares.
-fn contending(rows: &[Row]) -> Vec<(Value, Standing)> {
-    let rows = rows.iter();
-    rows.map(|row| (row.fact.is.clone(), row.standing()))
-        .collect()
+/// `rows`, all of a cell, which stand at `standings`, as claims an election
+/// compares.
+fn contending<'a>(
+    rows: &'a [Row],
+    standings: &'a [Standing],
+) -> impl Iterator<Item = Contender<'a>> + Clone {
+    let rows = rows.iter().zip(standings);
+    rows.map(|(row, standing)| (&row.fact.is, Some(standing)))
+}
+
+/// Where each of `rows` stands.
+fn standings(rows: &[Row]) -> Vec<Standing> {
+    rows.iter().map(Row::standing).collect()
 }
 
 /// How a line holds one fact: stored in it, hidden beneath it by a
@@ -863,8 +871,9 @@ impl Frozen {
         for cell in instructions.chunk_by(same) {
             let several = Written::several(cell.iter().map(Written::from));
             let held = several.then(|| {
-                let claims = contending(&self.facts.rivals(cell[0].fact()));
-                let claims = claims.iter().map(|(is, at)| (is, Some(at)));
+                let rivals = self.facts.rivals(cell[0].fact());
+                let standings = standings(&rivals);
+                let claims = contending(&rivals, &standings);
                 Cardinality::stands(claims, cell.iter().map(Written::from))
             });
             stands.extend(repeat_n(held, cell.len()));
@@ -885,8 +894,8 @@ impl Frozen {
             // returns gives way to the value, as in the tree.
             Instruction::Assert(fact, Cardinality::One) | Instruction::AssertThrough(fact, _) => {
                 let rivals = self.facts.rivals(&fact);
-                let claims = contending(&rivals);
-                let claims = claims.iter().map(|(is, at)| (is, Some(at)));
+                let standings = standings(&rivals);
+                let claims = contending(&rivals, &standings);
                 let settled = match stands {
                     Some(stands) => Cardinality::settle_beside(claims, &fact.is, lens, stands),
                     None => Cardinality::settle(claims, &fact.is, lens),
@@ -1211,7 +1220,7 @@ impl Ephemeral {
                     .entry((fact.the.clone(), fact.of.clone()))
                     .or_default()
                     .push(fact),
-                other => state.apply(vec![other], &mut delta),
+                other => state.now.write_one(other, None, &mut delta),
             }
         }
         for rows in cells.into_values() {

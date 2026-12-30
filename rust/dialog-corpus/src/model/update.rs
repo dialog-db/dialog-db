@@ -411,17 +411,16 @@ impl Cardinality {
     /// This is a write alone in its commit, or beside writes of its own kind
     /// alone. One beside a write of another kind is settled with it
     /// ([`stands`](Self::stands)).
-    pub fn settle<'a, I>(claims: I, asserted: &'a Value, lens: Option<ValueDataType>) -> Settled
+    pub fn settle<'a, I>(claims: I, asserted: &Value, lens: Option<ValueDataType>) -> Settled
     where
         I: IntoIterator<Item = Contender<'a>> + Clone,
     {
-        let alone = Written {
-            value: asserted,
-            cardinality: Some(Cardinality::One),
-            lens,
-        };
-        let stands = Self::stands(claims.clone(), [alone]);
-        Self::settle_beside(claims, asserted, lens, stands)
+        match Self::settle_beside(claims.clone(), asserted, lens, true) {
+            Settled::Held(held) if lens.is_none() && Self::One.elect(claims) != Some(held) => {
+                Settled::Renews(held)
+            }
+            settled => settled,
+        }
     }
 
     /// Whether what a cell holding `claims` holds of `writes`, those one commit
