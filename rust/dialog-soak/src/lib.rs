@@ -71,6 +71,8 @@ mod stored_pick_tests;
 pub mod sweep;
 pub mod syncs;
 pub mod writer;
+#[cfg(test)]
+mod zz_cold_stack_tests;
 
 pub use compare::{Against, Comparison, Row, Verdict, compare_dirs};
 pub use report::{PhaseReport, Report, TallyRows};
