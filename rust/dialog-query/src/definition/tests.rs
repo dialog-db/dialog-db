@@ -6,6 +6,7 @@ use std::mem::take;
 
 mod names;
 mod numbers;
+mod pinned;
 
 pub(super) use super::text::value;
 use super::text::{list, symbol};
