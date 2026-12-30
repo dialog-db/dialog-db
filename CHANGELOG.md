@@ -701,6 +701,37 @@ did not define. With one view the page and a read agree, and the warning says
 how to get there. A program that defines one of the views is still told
 nothing, and the difference itself is not cured (#2149).
 
+### A secret's context can be taken from bytes
+
+[#2673](https://github.com/dialog-db/dialog-db/pull/2673).
+
+`secret::Context` separates what one identity seals, or derives, for one use
+from what it does for another. Its label had to be a constant of the program.
+`Context::from_bytes` takes one that is known only when the program runs, for
+a host that lets the code it runs name its own contexts.
+
+What this changes for you:
+
+- `Context::from_bytes(&label)` gives a context that binds as a constant of
+  the same bytes does, so a secret sealed under the one opens under the other.
+- It refuses a label that holds the byte `0x00` or `0x01`, with the new
+  `SecretError::InvalidContext`. A `match` over `SecretError` needs an arm
+  for it.
+- `Context` has a lifetime, that of its bytes. A constant is still written
+  `const VAULT: Context = Context::new("…")`; elsewhere write `Context<'_>`
+  or `Context<'static>`.
+- `Context::as_str` is `Context::as_bytes`, since a label need not be text.
+
+Why: Sapling conceals and derives under labels its guests hand it. A seal
+ends its label with `0x00` and a derivation with `0x01`, so a label that
+holds either could stand for another context; it is refused where it is made,
+and not left for each host to check.
+
+#### Compatibility and migration
+
+- Nothing stored or synced changes: what was sealed or derived under a
+  constant label opens as before.
+
 ### Breaking: a list or a record a rule builds reads alike on every device
 
 For [#2314](https://github.com/dialog-db/dialog-db/issues/2314),
