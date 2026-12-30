@@ -614,11 +614,19 @@ async fn elects_alike<E: Writer>(mut notebook: Notebook<E>) -> Result<()> {
             found.push(["a:1", "a:2"].map(|of| rows.iter().any(|row| row.contains(of))));
         }
         assert_eq!(found[0], [true, true], "{word}/v is read");
+        // An integer read takes either number as 1 (#1592).
+        assert_eq!(found[1], [true, true], "{word}/v 1");
+        // Read as any number, the cell says which of the two it holds.
+        let (rows, said) = notebook
+            .submit(&format!("(select (?p :{word}/a 1.5))"))
+            .await?;
+        assert!(said.iter().all(|said| said.refusal.is_none()), "{said:?}");
+        let held = ["a:1", "a:2"].map(|of| rows.iter().any(|row| row.contains(of)));
         match word {
             // One rule gives both cells, which hold the numbers swapped.
-            "v" => assert_ne!(found[1][0], found[1][1], "{word}/v 1, swapped"),
+            "v" => assert_ne!(held[0], held[1], "{word}/a 1.5, swapped"),
             // The stored number is read: 1 of `a:1`, 1.5 of `a:2`.
-            _ => assert_eq!(found[1], [true, false], "{word}/v 1, swapped"),
+            _ => assert_eq!(held, [false, true], "{word}/a 1.5, swapped"),
         }
     }
     // And for two numbers that no type reads as one: the stored 2 of `a:4`
