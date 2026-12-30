@@ -95,12 +95,6 @@ is read in both formats until the last of them is.
 
 #### Compatibility and migration
 
-- A rule with one fact of several relations under `unless`
-  ([#1615](https://github.com/dialog-db/dialog-db/pull/1615)): no release takes
-  the spelling, so no released replica holds one, and nothing is rewritten. A
-  branch written by a pre-release may hold such a rule, stored as an `unless`
-  for each relation, and it goes on answering so. Written again it is another
-  rule beside the first, so retract the first one.
 - Nothing stored is rewritten, and there is nothing to run. An older release
   reading such a mix still answers as it did.
 ### Another view's markup is refused as an attribute's value
@@ -24784,6 +24778,12 @@ and names the rule.
 
 ### Compatibility and migration
 
+- A rule with one fact of several relations under `unless`
+  ([#1615](https://github.com/dialog-db/dialog-db/pull/1615)): no release takes
+  the spelling, so no released replica holds one, and nothing is rewritten. A
+  branch written by a pre-release may hold such a rule, stored as an `unless`
+  for each relation, and it goes on answering so. Written again it is another
+  rule beside the first, so retract the first one.
 - **A rule or an effect over a whole keyed collection** (#2453) that 0.5.0
   stored with several values to an entry is rewritten by
   `Branch::upgrade_rules`, as every other rule is. A replica upgraded by an
