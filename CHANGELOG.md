@@ -759,6 +759,29 @@ Why: what a program knew of a rule decided what the same facts and rules answere
 - Nothing is stored differently and nothing is rewritten. An older build reads
   what this one stores, and answers as it did for the rules it knows.
 
+### A rule over a list reads the list once, however many fields are asked
+
+For [#2680](https://github.com/dialog-db/dialog-db/issues/2680).
+
+A rule that joins each entry of a keyed collection to the fields of what it
+holds was evaluated once for each field of its head, and the fields were joined
+afterwards. It is now evaluated once for all of them, where every field but one
+follows from the entity the row is about. The one that may not is a field that
+keeps many values, as the key of the entry does.
+
+What this changes for you:
+
+- A window of 99 messages with three fields reads 396 rows from the store, where
+  it read 1,188. The more fields a head has, the more this saves.
+- The rows are the same, and so is what a rule further up picks from them.
+- Nothing changes for a rule that concludes one relation, or whose head has two
+  fields that each keep many values.
+
+Why: the entry of a list can name one thing twice, so the rule's body has
+several rows for one entity, and a read of several fields took only a body of
+one row for an entity as its answer. The work is Chris Joel's, from the branch
+Sapling runs on.
+
 ### A rule that adds to a number it reads gets a warning
 
 [#2377](https://github.com/dialog-db/dialog-db/pull/2377), for [#2184](https://github.com/dialog-db/dialog-db/issues/2184).
