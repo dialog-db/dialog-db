@@ -464,7 +464,7 @@ fn node(
 /// capitals comes from the branch as that text. A handler is not named so,
 /// `"on/Click"`: no page fires an event with capitals, and none is stored. Any
 /// other keyword or value names none.
-fn attribute_name(key: &Syntax) -> Option<&str> {
+pub(crate) fn attribute_name(key: &Syntax) -> Option<&str> {
     match key {
         Syntax::Reference(name) => Some(name),
         Syntax::Constant(Value::String(name)) => {
