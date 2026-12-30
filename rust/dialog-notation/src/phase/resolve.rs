@@ -268,6 +268,8 @@ pub(crate) fn resolve_written_whole(
 
 /// [`resolve`], where every fact `core` asserts names its entity.
 fn resolve_given(core: &Core, relations: &Relations, judge: Judged) -> Result<Resolved, Refusals> {
+    let narrowed = narrowed_records(core, relations);
+    let core = narrowed.as_ref().unwrap_or(core);
     let mut uses = Vec::new();
     let mut primitive = Definition {
         kind: core.kind,
@@ -370,7 +372,7 @@ fn resolve_given(core: &Core, relations: &Relations, judge: Judged) -> Result<Re
         ("retract", &core.retract, &mut primitive.retract),
     ] {
         for (at, member) in members.iter().enumerate() {
-            match concluded(core, set, member, role, relations) {
+            match concluded(core, set, member, role, relations, &demanded) {
                 Ok((fact, used)) => {
                     uses.extend(used.map(|used| Use {
                         produced: (set.into(), at),
@@ -563,6 +565,7 @@ fn concluded(
     member: &Member,
     role: Role,
     relations: &Relations,
+    demanded: &Demands,
 ) -> Result<(Fact, Option<Use>), Refusal> {
     if let Some(mut fact) = primitive_fact(member)? {
         if matches!(role, Role::Write | Role::Retract) && fact.layer == Syntax::Blank {
@@ -627,6 +630,15 @@ fn concluded(
         fact.is = picking(fact.is, &claim.value);
     }
     placed(&fact, member)?;
+    if !demanded.met.classes.is_empty() {
+        // An entry names its key apart, so what it holds is a value.
+        let kind = match (&fact.the, &claim.value) {
+            (The::Entry { .. }, Type::Keyed { value, .. }) => value.as_ref(),
+            (_, kind) => kind,
+        };
+        fact.is =
+            typed_head(&fact.is, kind, demanded).map_err(|error| (member.written(&[]), error))?;
+    }
     if set == "assert" {
         conclusion_layer(&mut fact, member, core.kind)?;
     }
@@ -1170,34 +1182,39 @@ fn read_untyped(write: &ClaimedWrite, premises: &[Syntax], relations: &Relations
     })
 }
 
+/// Each variable of `value` with the type written on it there, `{:a (text ?a)}`.
+fn types_said(value: &Syntax, found: &mut Vec<(String, Type)>) {
+    let value = option(value).unwrap_or(value);
+    match value {
+        Syntax::Map(entries) => {
+            return entries
+                .iter()
+                .for_each(|(_, value)| types_said(value, found));
+        }
+        Syntax::Tuple(items) => return items.iter().for_each(|item| types_said(item, found)),
+        _ => {}
+    }
+    if let Some((kind, Syntax::Variable(name))) = super::stating(value) {
+        found.push((name.clone(), kind));
+    } else if let Some((word, Syntax::Variable(name))) = written_type(value)
+        && word != "any"
+        && let Ok(kind) = Type::read(&Syntax::Reference(word.into()))
+    {
+        found.push((name.clone(), kind));
+    }
+}
+
 /// What each premise written as a primitive fact reads each variable as:
 /// the type written on it, `(text ?x)`, or, where none is, the one type every
 /// claim of its relation gives it.
 pub(crate) fn primitive_reads(premises: &[Syntax], relations: &Relations) -> Vec<(String, Type)> {
-    fn typed(value: &Syntax, found: &mut Vec<(String, Type)>) {
-        let value = option(value).unwrap_or(value);
-        if let Syntax::Map(entries) = value {
-            entries.iter().for_each(|(_, value)| typed(value, found));
-            return;
-        }
-        if listing(value).is_some() {
-            found.extend(listings(value));
-            return;
-        }
-        if let Some((word, Syntax::Variable(name))) = written_type(value)
-            && word != "any"
-            && let Ok(kind) = Type::read(&Syntax::Reference(word.into()))
-        {
-            found.push((name.clone(), kind));
-        }
-    }
     let mut read = Vec::new();
     for premise in premises {
         let Ok(Some(fact)) = Fact::read(premise) else {
             continue;
         };
         let mut said = Vec::new();
-        typed(&fact.is, &mut said);
+        types_said(&fact.is, &mut said);
         let mut claimed: Option<Vec<(String, &Type)>> = None;
         let claims = claims_of(&fact, relations);
         for (claim, value) in &claims {
@@ -1227,6 +1244,213 @@ pub(crate) fn primitive_reads(premises: &[Syntax], relations: &Relations) -> Vec
         read.extend(said);
     }
     read
+}
+
+/// `core` with each read of a value it writes whole, into a claim of a record,
+/// typed by that record where the read says less, `(?x :s/x* ({:a text} ?v))`:
+/// what is stored of another type is then no match, as it is of a member
+/// written by its name ([`narrowed`]). It is what an author may write, so what
+/// is judged and stored of the rule is as if they had.
+///
+/// `None` where every write fits as it is read, or one doesn't fit so either:
+/// the rule is then judged as it is written. What the writes ask of one variable
+/// is asked together, so no order of them says which rule it is.
+fn narrowed_records(core: &Core, relations: &Relations) -> Option<Core> {
+    let mut writes = claimed_writes(&core.assert, relations);
+    let primitive = claimed_primitives(core, relations).into_iter();
+    writes.extend(primitive.map(|(member, value, claim)| ClaimedWrite {
+        member,
+        value,
+        claim,
+    }));
+    // No member of a record is typed as a record, so a write asks one of the
+    // whole of what it writes alone.
+    let found: Vec<(&str, &Type)> = writes
+        .iter()
+        .filter_map(|write| match option(&write.value).unwrap_or(&write.value) {
+            Syntax::Variable(name) if matches!(write.claim.written(), Type::Record(_)) => {
+                Some((name.as_str(), write.claim.written()))
+            }
+            _ => None,
+        })
+        .collect();
+    if found.is_empty() {
+        return None;
+    }
+    let forms = |core: &Core| -> Vec<Syntax> {
+        core.when.iter().map(|member| member.form.clone()).collect()
+    };
+    let refused = |premises: &[Syntax]| {
+        let types = super::view::types_checked(premises, relations, Claim::written);
+        let read = super::whole::Read::new(premises, &types, relations);
+        writes.iter().any(|write| {
+            let form = &write.member.form;
+            unheld(
+                &form.to_string(),
+                &write.value,
+                &write.claim.value,
+                &types,
+                premises,
+                relations,
+            )
+            .is_some()
+                || super::whole::misfit(form, &write.value, write.claim, false, &read).is_some()
+        })
+    };
+    let premises = forms(core);
+    if !refused(&premises) {
+        return None;
+    }
+    // Each variable's asks are met before any read is typed.
+    let mut asked: std::collections::BTreeMap<String, Type> = Default::default();
+    let mut open: Vec<(String, Type)> = found
+        .into_iter()
+        .map(|(name, kind)| (name.to_string(), kind.clone()))
+        .collect();
+    while let Some((name, kind)) = open.pop() {
+        for name in tied_to(&name, &premises) {
+            let kind = match asked.get(name) {
+                Some(beside) => super::claim::both(beside, &kind)?,
+                None => kind.clone(),
+            };
+            if asked.get(name) == Some(&kind) {
+                continue;
+            }
+            for premise in &premises {
+                match formula_parts(premise) {
+                    // A record written out: each of its members is asked.
+                    Some((Syntax::Variable(whole), "=", Syntax::Map(entries)))
+                    | Some((Syntax::Map(entries), "=", Syntax::Variable(whole)))
+                        if whole == name =>
+                    {
+                        let Type::Record(members) = &kind else {
+                            continue;
+                        };
+                        for (key, value) in entries {
+                            let field = super::member(key)
+                                .and_then(|name| members.iter().find(|(known, _)| known == name));
+                            if let (Some((_, field)), Syntax::Variable(name)) =
+                                (field, option(value).unwrap_or(value))
+                                && field.kind != Type::Any
+                            {
+                                open.push((name.clone(), field.kind.clone()));
+                            }
+                        }
+                    }
+                    // What it gives is its source, where that is there. A
+                    // fallback is not asked: a read of it typed so takes away
+                    // the rows whose source is there.
+                    Some((_, "coalesce", _)) => {
+                        if let Some((Syntax::Variable(source), _, result)) = coalesced(premise)
+                            && result == name
+                        {
+                            open.push((source.clone(), kind.clone()));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            asked.insert(name.to_string(), kind);
+        }
+    }
+    let mut read = Vec::new();
+    for premise in premises.iter().filter(|premise| is_fact(premise)) {
+        premise.variables(&mut read);
+    }
+    // What an equality takes out with a type already is not narrowed, as a read
+    // of another type than `any` is not.
+    let types = super::view::types_checked(&premises, relations, Claim::written);
+    read.extend(
+        taken_out(&premises, &types)
+            .into_iter()
+            .map(|(name, _)| name),
+    );
+    let mut typed = core.clone();
+    for member in &mut typed.when {
+        // What no fact reads, an equality takes out of what one does.
+        if let Some((whole, Syntax::Map(entries))) = taken_apart(&member.form)
+            && !asked.contains_key(whole)
+        {
+            let entries = entries
+                .iter()
+                .map(|(key, value)| {
+                    let kind = match option(value).unwrap_or(value) {
+                        Syntax::Variable(name) if !read.contains(name) => asked.get(name),
+                        _ => None,
+                    };
+                    let typed = match (kind, option(value)) {
+                        (Some(kind), Some(inner)) => {
+                            super::apply("option", vec![super::stated(kind, inner.clone())])
+                        }
+                        (Some(kind), None) => super::stated(kind, value.clone()),
+                        (None, _) => value.clone(),
+                    };
+                    (key.clone(), typed)
+                })
+                .collect();
+            let apart = Syntax::Map(entries);
+            member.form = super::apply_parts(Syntax::Variable(whole.clone()), "=", apart);
+        }
+        for (name, kind) in &asked {
+            if let Some(form) = typed_read(&member.form, name, kind, relations) {
+                member.form = form;
+            }
+        }
+    }
+    let premises = forms(&typed);
+    (typed.when != core.when && !refused(&premises)).then_some(typed)
+}
+
+/// `premise`, a fact read through a claim an author wrote, with `name` typed
+/// where it is read as `any`, itself or a member of it, so that what it takes is
+/// of `kind` there ([`super::claim::asked_of`]); `None` where it is not read so.
+fn typed_read(premise: &Syntax, name: &str, kind: &Type, relations: &Relations) -> Option<Syntax> {
+    fn read(value: &Syntax, name: &str, held: &Type, kind: &Type) -> Option<Syntax> {
+        if let Some(inner) = option(value) {
+            return Some(super::apply("option", vec![read(inner, name, held, kind)?]));
+        }
+        match value {
+            Syntax::Variable(known) if known == name => {
+                let typed = super::claim::asked_of(held, kind);
+                (typed != *held).then(|| super::stated(&typed, value.clone()))
+            }
+            Syntax::Map(entries) => {
+                let mut found = false;
+                let entries = entries
+                    .iter()
+                    .map(|(key, value)| {
+                        let field = match held {
+                            Type::Record(members) => member(key)
+                                .and_then(|name| members.iter().find(|(known, _)| known == name))
+                                .map(|(_, field)| &field.kind),
+                            Type::Any => Some(held),
+                            _ => None,
+                        };
+                        let typed = field.and_then(|held| read(value, name, held, kind));
+                        found |= typed.is_some();
+                        (key.clone(), typed.unwrap_or_else(|| value.clone()))
+                    })
+                    .collect();
+                found.then_some(Syntax::Map(entries))
+            }
+            _ => None,
+        }
+    }
+    let (_, _, value) = fact_parts(premise)?;
+    let claim = claim_of(premise, relations).filter(|claim| !claim.concept)?;
+    let typed = read(&value, name, claim.written(), kind)?;
+    replaced(premise, &value, &typed)
+}
+
+/// `premise`, a fact, with `typed` where it reads `value`.
+fn replaced(premise: &Syntax, value: &Syntax, typed: &Syntax) -> Option<Syntax> {
+    let Syntax::Application(operator, operand) = premise else {
+        return None;
+    };
+    let mut operand = operand.clone();
+    let read = operand.items.get_mut(1).filter(|read| *read == value)?;
+    *read = typed.clone();
+    Some(Syntax::Application(operator.clone(), operand))
 }
 
 /// The first write of `asserted` (or retracted) whose value, or a
@@ -1517,6 +1741,39 @@ struct Demands {
     always: Asks,
     /// Those a read or a formula binds, narrowed there where at all.
     bound: std::collections::BTreeSet<String>,
+    /// Those the premises meet in.
+    met: Met,
+}
+
+/// The variables more than one premise gives a value, itself or through what
+/// `=` ties to them, and the head writes. Where that is a number, a read of
+/// `any` reads it as it is stored, and the head's variable is typed in its
+/// place ([`typed_head`]): the type a write asks sees what the premises meet
+/// in, and has no say in whether they do (#1807).
+#[derive(Default)]
+struct Met {
+    /// Each of them, and the one name of all that `=` ties to it.
+    classes: std::collections::BTreeMap<String, String>,
+    /// The classes a read was left as it is stored of. The head's variable is
+    /// typed for these alone: any other rule is as it was.
+    left: std::cell::RefCell<std::collections::BTreeSet<String>>,
+}
+
+impl Met {
+    /// Whether the read of `name` is left as it is stored.
+    fn leaves(&self, name: &str) -> bool {
+        let class = self.classes.get(name);
+        class.is_some_and(|class| {
+            self.left.borrow_mut().insert(class.clone());
+            true
+        })
+    }
+
+    /// Whether a read that gives `name` was left as it is stored.
+    fn left(&self, name: &str) -> bool {
+        let class = self.classes.get(name);
+        class.is_some_and(|class| self.left.borrow().contains(class))
+    }
 }
 
 /// The types `core`'s writes demand of the variables they write
@@ -1564,7 +1821,119 @@ fn demands(core: &Core, relations: &Relations) -> Demands {
         }
         demanded.bound.extend(bound);
     }
+    if !demanded.always.is_empty() {
+        demanded.met = met(core, relations);
+    }
     demanded
+}
+
+/// The variables more than one read, formula or pattern of `core` gives a
+/// value, those `=` ties taken as one, and one under `unless` counted: it is
+/// met with what the others give. One no head of `core` writes, a handler
+/// sends it, is not among them: there is no head to type.
+fn met(core: &Core, relations: &Relations) -> Met {
+    let root = super::view::tied_classes(core.when.iter().map(|member| &member.form));
+    let mut given: std::collections::BTreeMap<String, (usize, Vec<String>)> = Default::default();
+    for member in core.when.iter().chain(&core.unless) {
+        let mut names = Vec::new();
+        match (taken_apart(&member.form), formula_parts(&member.form)) {
+            (Some((_, pattern)), _) => pattern.variables(&mut names),
+            (None, Some((_, "=" | "<" | "<=" | ">" | ">=" | "starts-with", _))) => {}
+            (None, Some((_, _, output))) => output.variables(&mut names),
+            (None, None) => member.form.variables(&mut names),
+        }
+        for name in names {
+            let (times, of) = given
+                .entry(super::view::class_of(&root, &name))
+                .or_default();
+            *times += 1;
+            of.push(name);
+        }
+    }
+    let mut written: std::collections::BTreeMap<String, Vec<String>> = Default::default();
+    for member in core.assert.iter().chain(&core.retract) {
+        if !matches!(primitive_fact(member), Ok(None)) {
+            continue;
+        }
+        let Some((value, kind)) = asked_of(&member.form, relations) else {
+            continue;
+        };
+        let mut found = Vec::new();
+        typed_parts(&value, &kind, &mut found);
+        for (part, _) in found {
+            if let Syntax::Variable(name) = option(part).unwrap_or(part) {
+                let class = super::view::class_of(&root, name);
+                written.entry(class).or_default().push(name.clone());
+            }
+        }
+    }
+    let classes = given
+        .into_iter()
+        .filter(|(_, (times, _))| *times > 1)
+        .filter_map(|(class, (_, of))| {
+            let heads = written.get(&class)?.iter().cloned();
+            Some((class, of.into_iter().chain(heads).collect::<Vec<_>>()))
+        })
+        .flat_map(|(class, of)| of.into_iter().map(move |name| (name, class.clone())))
+        .collect();
+    Met {
+        classes,
+        ..Met::default()
+    }
+}
+
+/// What the fact `write` writes, and the type its claim gives it. `None`
+/// where no one claim is its own.
+fn asked_of(write: &Syntax, relations: &Relations) -> Option<(Syntax, Type)> {
+    let (subject, relation, value) = fact_parts(write)?;
+    let subject = subject.cloned().unwrap_or(Syntax::Blank);
+    let name = relation.as_label()?;
+    let claim = relations.fitting(name, &subject, &value, false).ok()?;
+    Some((value, claim.value.clone()))
+}
+
+/// `is`, what a head writes where a value of `kind` stands, each variable
+/// that is a number the premises meet in ([`Met`]) typed as what the
+/// writes ask of it: the reads that give it are not, so the head is what
+/// keeps out a text, and sees a stored `3.5` as the integer `3`.
+fn typed_head(is: &Syntax, kind: &Type, demanded: &Demands) -> Result<Syntax, Error> {
+    if let Some(inner) = option(is) {
+        return Ok(super::apply(
+            "option",
+            vec![typed_head(inner, kind, demanded)?],
+        ));
+    }
+    Ok(match (is, kind) {
+        (Syntax::Map(entries), Type::Record(members)) => Syntax::Map(
+            entries
+                .iter()
+                .map(|(key, value)| {
+                    let field = member(key)
+                        .and_then(|name| members.iter().find(|(known, _)| known == name))
+                        .map(|(_, field)| field.kind.clone());
+                    match field {
+                        Some(field) => Ok((key.clone(), typed_head(value, &field, demanded)?)),
+                        None => Ok((key.clone(), value.clone())),
+                    }
+                })
+                .collect::<Result<_, Error>>()?,
+        ),
+        (Syntax::Map(entries), Type::Keyed { value: kind, .. }) => Syntax::Map(
+            entries
+                .iter()
+                .map(|(key, value)| Ok((key.clone(), typed_head(value, kind, demanded)?)))
+                .collect::<Result<_, Error>>()?,
+        ),
+        (Syntax::Variable(name), kind)
+            if demanded.met.left(name) && kind.word().is_some_and(super::claim::number) =>
+        {
+            match narrowing(name, &demanded.always)? {
+                Some(word) => super::apply(&word, vec![is.clone()]),
+                None => is.clone(),
+            }
+        }
+        _ => is.clone(),
+    })
 }
 
 /// What `core`'s own writes, its head's handlers and `sent`, handlers its
@@ -1583,17 +1952,10 @@ fn written_types(core: &Core, sent: &[&Syntax], relations: &Relations) -> Demand
         .copied()
         .chain(written.map(|member| &member.form))
     {
-        let Some((subject, relation, value)) = fact_parts(write) else {
+        let Some((value, kind)) = asked_of(write, relations) else {
             continue;
         };
-        let subject = subject.cloned().unwrap_or(Syntax::Blank);
-        let Some(claim) = relation
-            .as_label()
-            .and_then(|name| relations.fitting(name, &subject, &value, false).ok())
-        else {
-            continue;
-        };
-        demanded.ask(write, &value, &claim.value);
+        demanded.ask(write, &value, &kind);
     }
     for (member, value, claim) in claimed_primitives(core, relations) {
         demanded.ask(&member.form, &value, &claim.value);
@@ -1759,7 +2121,7 @@ fn guarded(
     guards: &std::collections::BTreeMap<String, std::collections::BTreeSet<String>>,
     of: Guard,
 ) -> Syntax {
-    if guards.is_empty() || listing(is).is_some() {
+    if guards.is_empty() || super::stating(is).is_some() {
         return is.clone();
     }
     for word in ["option", "distinct"] {
@@ -1987,21 +2349,28 @@ fn narrowing(name: &str, demanded: &Asks) -> Result<Option<String>, Error> {
 /// that takes a value of `any` apart, typed as what the writes ask of it in
 /// every row, `always` ([`Demands`], [`narrowing`]): the engine reads a typed
 /// variable only where the value stored is of its type, so a row whose value
-/// is of another type is no match.
-fn narrowed(is: &Syntax, kind: &Type, always: &Asks) -> Result<Syntax, Error> {
+/// is of another type is no match. A number `met` by another premise's is not
+/// typed ([`Met`]).
+fn narrowed(is: &Syntax, kind: &Type, always: &Asks, met: &Met) -> Result<Syntax, Error> {
     for word in ["option", "distinct"] {
         if let Some(inner) = super::wrapped(is, word) {
-            return Ok(super::apply(word, vec![narrowed(inner, kind, always)?]));
+            return Ok(super::apply(
+                word,
+                vec![narrowed(inner, kind, always, met)?],
+            ));
         }
     }
-    // One read as a listing is of less than any type written asks.
-    if listing(is).is_some() {
+    // One read as a listing, or as a record, is of less than any type
+    // written asks.
+    if super::stating(is).is_some() {
         return Ok(is.clone());
     }
     Ok(match (is, kind) {
         (Syntax::Variable(name), Type::Any) => match narrowing(name, always)? {
-            Some(word) => super::apply(&word, vec![is.clone()]),
-            None => is.clone(),
+            Some(word) if !(super::claim::number(&word) && met.leaves(name)) => {
+                super::apply(&word, vec![is.clone()])
+            }
+            _ => is.clone(),
         },
         (Syntax::Map(entries), Type::Record(members)) => Syntax::Map(
             entries
@@ -2011,7 +2380,7 @@ fn narrowed(is: &Syntax, kind: &Type, always: &Asks) -> Result<Syntax, Error> {
                         .and_then(|name| members.iter().find(|(known, _)| known == name))
                         .map(|(_, field)| field.kind.clone());
                     match field {
-                        Some(field) => Ok((key.clone(), narrowed(value, &field, always)?)),
+                        Some(field) => Ok((key.clone(), narrowed(value, &field, always, met)?)),
                         None => Ok((key.clone(), value.clone())),
                     }
                 })
@@ -2022,13 +2391,13 @@ fn narrowed(is: &Syntax, kind: &Type, always: &Asks) -> Result<Syntax, Error> {
         (Syntax::Map(entries), Type::Any) => Syntax::Map(
             entries
                 .iter()
-                .map(|(key, value)| Ok((key.clone(), narrowed(value, kind, always)?)))
+                .map(|(key, value)| Ok((key.clone(), narrowed(value, kind, always, met)?)))
                 .collect::<Result<_, Error>>()?,
         ),
         (Syntax::Tuple(items), Type::Any) => Syntax::Tuple(
             items
                 .iter()
-                .map(|item| narrowed(item, kind, always))
+                .map(|item| narrowed(item, kind, always, met))
                 .collect::<Result<_, Error>>()?,
         ),
         (form, Type::Any) if form.applies() == Some(QUASIQUOTE) => narrowed_form(form, always)?,
@@ -2125,7 +2494,12 @@ pub(crate) fn taken_out(
         patterns.entry(class).or_default().push(pattern);
     }
     let mut asked: std::collections::BTreeMap<String, Vec<Type>> = Default::default();
+    // A type written on what a pattern takes out is that variable's, whatever
+    // is said of the record.
     let mut found = Vec::new();
+    for pattern in patterns.values().flatten() {
+        types_said(pattern, &mut found);
+    }
     while let Some((class, kind)) = open.pop() {
         let Some(patterns) = patterns.get(&class) else {
             continue;
@@ -2175,7 +2549,7 @@ fn narrowed_equality(
         Some(super::view::Bound::Typed(kind)) => kind,
         _ => &Type::Any,
     };
-    let typed = narrowed(pattern, held, &open)?;
+    let typed = narrowed(pattern, held, &open, &demanded.met)?;
     if typed == *pattern {
         return Ok(None);
     }
@@ -2293,8 +2667,8 @@ fn narrowed_premise(
         Type::Keyed { value, .. } => value.as_ref(),
         kind => kind,
     };
-    fact.is =
-        narrowed(&fact.is, kind, &demanded.always).map_err(|error| (member.written(&[]), error))?;
+    fact.is = narrowed(&fact.is, kind, &demanded.always, &demanded.met)
+        .map_err(|error| (member.written(&[]), error))?;
     let read = kind.clone();
     Ok((Premise::Fact(Box::new(fact)), Some(used), Some(read)))
 }
@@ -3677,7 +4051,7 @@ fn derivation(
     };
     let derived = super::claim::invocation(
         &claim.the,
-        &annotate(payload, &claim.value, Role::Write),
+        &annotate(payload, &claim.value, false, Role::Write),
         output,
     );
     Ok((derived, Some(used)))
@@ -4013,12 +4387,12 @@ fn resolved(
                         false => crate::primitive::Keyed::Name,
                     },
                 },
-                declared(annotate(entry, kind, role), kind, role),
+                declared(annotate(entry, kind, !claim.concept, role), kind, role),
             )
         }
         kind => (
             The::Attribute(claim.the.clone()),
-            declared(annotate(value, kind, role), kind, role),
+            declared(annotate(value, kind, !claim.concept, role), kind, role),
         ),
     };
     let fact = Fact {
@@ -4106,11 +4480,17 @@ fn written(form: &Syntax, name: &str, value: &Syntax, claim: &Claim) -> Result<(
 /// read of a record holds members it does not name, `... _`. A write's
 /// value, and a constant, is as written, but for a number written out
 /// where a float stands, which is the float nearest it ([`nearest`]).
-fn annotate(value: &Syntax, kind: &Type, role: Role) -> Syntax {
+///
+/// One read whole is of the record or the listing a claim `states`, and a
+/// listed member a pattern names is of its cases; a member it doesn't name is
+/// held to nothing. The type found of a concept no claim is written for is not stated: it is
+/// that of the definitions held so far, so a rule that said it would be
+/// another rule in another order of arrival.
+fn annotate(value: &Syntax, kind: &Type, states: bool, role: Role) -> Syntax {
     // A value that may be missing is typed wherever it stands: the
     // engine tells a member that may be missing by its type.
     if let Some(inner) = option(value) {
-        return super::apply("option", vec![annotate(inner, kind, Role::Read)]);
+        return super::apply("option", vec![annotate(inner, kind, states, Role::Read)]);
     }
     if role != Role::Read {
         return match (value, kind) {
@@ -4124,7 +4504,7 @@ fn annotate(value: &Syntax, kind: &Type, role: Role) -> Syntax {
                             .unwrap_or(Type::Any);
                         // A member is written as the field it is in is
                         // ([`declared`]).
-                        let written = annotate(member_value, &field, role);
+                        let written = annotate(member_value, &field, false, role);
                         let written = match written {
                             Syntax::Variable(_) => declared(written, &field, role),
                             written => written,
@@ -4137,9 +4517,17 @@ fn annotate(value: &Syntax, kind: &Type, role: Role) -> Syntax {
         };
     }
     if let Some(inner) = super::wrapped(value, "distinct") {
-        return super::apply("distinct", vec![annotate(inner, kind, role)]);
+        return super::apply("distinct", vec![annotate(inner, kind, states, role)]);
     }
     match (value, kind) {
+        (Syntax::Variable(_) | Syntax::Blank, Type::Enum(_)) if states => {
+            super::stated(kind, value.clone())
+        }
+        (Syntax::Variable(_) | Syntax::Blank, Type::Record(members))
+            if states && !members.is_empty() =>
+        {
+            super::stated(kind, value.clone())
+        }
         (Syntax::Variable(_) | Syntax::Blank, kind) => match kind.word() {
             Some(word) => super::apply(word, vec![value.clone()]),
             None => value.clone(),
@@ -4169,7 +4557,7 @@ fn annotate(value: &Syntax, kind: &Type, role: Role) -> Syntax {
                                 _ => (key.clone(), near),
                             }
                         }
-                        (false, _) => (key.clone(), annotate(member_value, &field, role)),
+                        (false, _) => (key.clone(), annotate(member_value, &field, states, role)),
                     }
                 })
                 .collect();
@@ -4835,9 +5223,10 @@ pub(crate) fn read_as_disjoint_types(
             root.insert(this, is);
         }
     }
-    // The listings written on each value, which no case may be in all of,
-    // and the first read of it in the order the reads are written in, not
-    // the premises.
+    // The listings each value is read by, written on the read or said by the
+    // concept it is read through, which no case may be in all of, and the
+    // first read of it in the order the reads are written in, not the
+    // premises.
     let mut listed: std::collections::BTreeMap<String, Vec<(Syntax, String, Type, usize)>> =
         Default::default();
     for (at, premise) in premises.iter().enumerate() {
@@ -4847,7 +5236,12 @@ pub(crate) fn read_as_disjoint_types(
             let Some((_, _, value)) = fact_parts(&member.form) else {
                 continue;
             };
-            for (name, kind) in listings(&value) {
+            // One that may be missing matches where every read of it is.
+            let said = claimed(std::slice::from_ref(member), relations, Claim::value);
+            let said = said.into_iter().filter_map(|(name, kind, optional)| {
+                (!optional && matches!(kind, Type::Enum(_))).then_some((name, kind))
+            });
+            for (name, kind) in listings(&value).into_iter().chain(said) {
                 let read = (member.form.clone(), format!("?{name}"), kind, at);
                 listed.entry(find(&root, &name)).or_default().push(read);
             }
@@ -5373,8 +5767,8 @@ fn keyed_by_no_key(kind: &Type, value: &Syntax) -> Option<String> {
 /// by its variable.
 fn untyped(value: &Syntax, types: &mut Vec<(String, Type)>) -> Syntax {
     if let Some((word, variable @ Syntax::Variable(name))) = written_type(value) {
-        let kind = match (listing(value), word) {
-            (Some((cases, _)), _) => Type::Enum(cases.into_iter().map(str::to_string).collect()),
+        let kind = match (super::stating(value), word) {
+            (Some((said, _)), _) => said,
             (None, "keyword") => Type::Keyword,
             (None, "any") => Type::Any,
             (None, word) => Type::Word(word.to_string()),
@@ -5610,11 +6004,10 @@ fn claimed(
         if let Some(inner) = option(value) {
             return bind(inner, kind, true, known);
         }
-        // One read as a listing is one of its cases, whatever the claim
-        // it is read by holds.
-        if let Some((cases, inner)) = listing(value) {
-            let cases = Type::Enum(cases.into_iter().map(str::to_string).collect());
-            return bind(inner, &cases, optional, known);
+        // One read as a listing is one of its cases, and one read as a record
+        // is one, whatever the claim it is read by holds.
+        if let Some((said, inner)) = super::stating(value) {
+            return bind(inner, &said, optional, known);
         }
         if let Some((_, inner)) = written_type(value) {
             // Where the claim gives no type, the one written is it, and
@@ -5735,9 +6128,8 @@ fn typed_members(
         if let Some(inner) = option(value) {
             return learn(inner, true, known);
         }
-        if let Some((cases, Syntax::Variable(name))) = listing(value) {
-            let cases = cases.into_iter().map(str::to_string).collect();
-            known.push((name.clone(), Type::Enum(cases), optional));
+        if let Some((said, Syntax::Variable(name))) = super::stating(value) {
+            known.push((name.clone(), said, optional));
         } else if let Some((word, Syntax::Variable(name))) = typed(value) {
             known.push((name.clone(), Type::Word(word.to_string()), optional));
         }

@@ -412,6 +412,7 @@ async fn it_posts_a_bang_send_from_a_handler() -> Result<()> {
         .fired(&dialog_html::Fired {
             binding: 0,
             data: Vec::new(),
+            command: None,
         })?
         .text()?;
     assert_eq!(sent, r#"(:demo/ping! {:n "a"})"#);

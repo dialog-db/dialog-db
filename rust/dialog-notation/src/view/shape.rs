@@ -2553,12 +2553,26 @@ pub(crate) fn apart(
     })
 }
 
+/// What a premise reads, as [`read_of`] takes it apart.
+pub(crate) struct Read<'a> {
+    /// `domain/name`.
+    pub(crate) relation: String,
+    pub(crate) subject: &'a Syntax,
+    pub(crate) term: &'a Syntax,
+    /// The layer it names, where it names one.
+    pub(crate) layer: Option<&'a Syntax>,
+    /// The record it says its value is, where it says one.
+    pub(crate) said: Option<&'a Syntax>,
+}
+
 /// The read `(domain {:of subject :name term})` as the analyzer writes one: its
 /// relation, `domain/name`, its subject and its term, the cardinality
 /// and type wrappers around it, `(:one …)`, taken off, and the layer it
 /// is read in, `(:in {:of … :at :session})`, taken off and given beside it
-/// where it names one.
-fn read_of(tree: &Syntax) -> Option<(String, &Syntax, &Syntax, Option<&Syntax>)> {
+/// where it names one. The record the read says its value is, `(:only {:of …
+/// :cases {…}})`, is given beside it too: what a shape comes to is that
+/// record only where [`stored::fits`](super::stored::fits) says so.
+fn read_of(tree: &Syntax) -> Option<Read<'_>> {
     let Syntax::Application(operator, operand) = tree else {
         return None;
     };
@@ -2574,6 +2588,7 @@ fn read_of(tree: &Syntax) -> Option<(String, &Syntax, &Syntax, Option<&Syntax>)>
     };
     let mut term = term;
     let mut layer = None;
+    let mut said = None;
     while let Syntax::Application(wrapper, inner) = term
         && let Syntax::Constant(Value::Entity(label)) = &**wrapper
         && let Some(word) = label.as_str().strip_suffix(':')
@@ -2586,17 +2601,31 @@ fn read_of(tree: &Syntax) -> Option<(String, &Syntax, &Syntax, Option<&Syntax>)>
             (crate::primitive::CHANNEL, None) if inner.terms.is_empty() && layer.is_none() => {
                 layer = Some(wrapper);
             }
+            (crate::primitive::ONLY, None) if inner.terms.len() == 1 && said.is_none() => {
+                said = Some(
+                    inner
+                        .terms
+                        .get("cases")
+                        .filter(|said| matches!(said, Syntax::Map(_)))?,
+                );
+            }
             _ if inner.terms.is_empty() => {}
             _ => break,
         }
         term = one;
     }
-    Some((format!("{domain}/{name}"), subject, term, layer))
+    Some(Read {
+        relation: format!("{domain}/{name}"),
+        subject,
+        term,
+        layer,
+        said,
+    })
 }
 
 /// What a select of one read reads, as [`read_of`] gives it: `tree` as the
 /// analyzer writes one, `(rule (report READ) READ)`.
-pub(crate) fn selected(tree: &Syntax) -> Option<(String, &Syntax, &Syntax, Option<&Syntax>)> {
+pub(crate) fn selected(tree: &Syntax) -> Option<Read<'_>> {
     if tree.applies() != Some("rule") {
         return None;
     }
@@ -2627,7 +2656,14 @@ fn spoken(premise: &Syntax) -> String {
         let negated: Vec<String> = negated.items.iter().map(spoken).collect();
         return format!("(unless {})", negated.join(" "));
     }
-    let Some((relation, subject, term, layer)) = read_of(premise) else {
+    let Some(Read {
+        relation,
+        subject,
+        term,
+        layer,
+        ..
+    }) = read_of(premise)
+    else {
         return premise.to_string();
     };
     let whole = premise
@@ -2674,7 +2710,7 @@ pub(crate) fn calls(
     shapes: &BTreeMap<String, Shaped>,
     asked: impl Fn(&Shaped) -> bool,
 ) -> BTreeSet<usize> {
-    let of = |premise: &Syntax| shapes.get(&read_of(premise)?.0);
+    let of = |premise: &Syntax| shapes.get(&read_of(premise)?.relation);
     let premises = premises.iter().enumerate();
     premises
         .filter(|(_, premise)| of(premise).is_some_and(&asked))
@@ -2943,14 +2979,15 @@ impl Subscription {
     /// a record, `{:tui …}` too, is read as any
     /// relation is, from what its rule is stored as: a value asserted under its
     /// name, or another rule of it, is held against it then, on the device of
-    /// its author as on every other (#2314). [`Self::edits`] gives the
+    /// its author as on every other (#2314). So is a view the select says is a
+    /// record it is not known to be. [`Self::edits`] gives the
     /// subscription of one.
     pub(crate) fn of(
         tree: &Syntax,
         shapes: &BTreeMap<String, Shaped>,
     ) -> Result<Option<Self>, ShapeError> {
         let view = selected(tree)
-            .and_then(|(relation, ..)| shapes.get(&relation))
+            .and_then(|read| shapes.get(&read.relation))
             .is_some_and(|shaped| is_view(&shaped.value));
         match view {
             true => Self::read(tree, shapes).transpose(),
@@ -3004,8 +3041,17 @@ impl Subscription {
 
     /// [`Self::of`], `None` where `tree` is no such select.
     fn read(tree: &Syntax, shapes: &BTreeMap<String, Shaped>) -> Option<Result<Self, ShapeError>> {
-        let (relation, subject, value, layer) = selected(tree)?;
+        let Read {
+            relation,
+            subject,
+            term: value,
+            layer,
+            said,
+        } = selected(tree)?;
         let shaped = shapes.get(&relation)?;
+        if said.is_some_and(|said| !super::stored::fits(shaped, said)) {
+            return None;
+        }
         if let Some(layer) = layer.filter(|layer| !everywhere(layer)) {
             return Some(Err(ShapeError::InNoLayer {
                 relation,
@@ -3227,8 +3273,18 @@ pub(crate) fn called(
     let mut calls = 0;
     for (at, premise) in premises.iter().enumerate() {
         let read = read_of(premise).filter(|_| !held.contains(&at));
-        let call = read.and_then(|(relation, subject, term, layer)| {
+        let call = read.and_then(|read| {
+            let Read {
+                relation,
+                subject,
+                term,
+                layer,
+                said,
+            } = read;
             let callee = shapes.get(&relation)?;
+            if said.is_some_and(|said| !super::stored::fits(callee, said)) {
+                return None;
+            }
             let placed = names(term);
             // A record asked by constants alone, `{:name "Home"}`, is a
             // call too: its subject or nothing.

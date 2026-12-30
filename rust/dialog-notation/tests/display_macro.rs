@@ -583,6 +583,7 @@ async fn a_handler_a_rule_about_syntax_writes_into_a_view_draws_and_fires() -> R
         .fired(&dialog_html::Fired {
             binding: 0,
             data: Vec::new(),
+            command: None,
         })?
         .text()?;
     assert_eq!(sent, "(:app/open! {:page app:main})");
@@ -624,6 +625,7 @@ async fn a_view_posts_a_command_the_same_expansion_declares() -> Result<()> {
         .fired(&dialog_html::Fired {
             binding: 0,
             data: Vec::new(),
+            command: None,
         })?
         .text()?;
     assert_eq!(sent, "(:app/go! {:page app:main})");
@@ -863,6 +865,7 @@ async fn a_claim_a_document_rule_writes_as_a_command_is_a_command() -> Result<()
         .fired(&dialog_html::Fired {
             binding: 0,
             data: Vec::new(),
+            command: None,
         })?
         .text()?;
     assert_eq!(sent, "(:app/go! {:page app:main})");
