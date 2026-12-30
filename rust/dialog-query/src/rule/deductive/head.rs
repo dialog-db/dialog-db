@@ -313,6 +313,49 @@ impl DeductiveRule {
         })
     }
 
+    /// The text that a premise of this rule equates `key` with, the key a head
+    /// or a read names an entry by, and `key` itself where none does: 0.5
+    /// stored a head that names its key (`{"a" ?t}`) as one of a variable,
+    /// beside `?key == "a"`.
+    pub(crate) fn text_of<'a>(&'a self, key: &'a Term<Any>) -> &'a Term<Any> {
+        let Some(name) = key.name() else {
+            return key;
+        };
+        let text = self.analysis().premises().find_map(|premise| {
+            let Premise::Assert(Proposition::Constraint(Constraint::Equality(equality))) = premise
+            else {
+                return None;
+            };
+            let sides = [
+                (&equality.this, &equality.is),
+                (&equality.is, &equality.this),
+            ];
+            sides.into_iter().find_map(|sides| match sides {
+                (Pattern::Term(one), Pattern::Term(text @ Term::Constant(Value::String(_))))
+                    if one.name() == Some(name) =>
+                {
+                    Some(text)
+                }
+                _ => None,
+            })
+        });
+        text.unwrap_or(key)
+    }
+
+    /// The key this rule, a head of one, concludes its collection's entry at:
+    /// a text, or a variable where it may be any. `None` for a head of no
+    /// keyed collection.
+    pub(crate) fn concluded_key(&self) -> Option<Term<Any>> {
+        if let Some(origin) = self.origin() {
+            return origin.key.clone();
+        }
+        let (_, field) = self.conclusion().attribute_field()?;
+        matches!(field.the(), The::Collection { .. }).then(|| {
+            let key = Term::var(The::key_operand(ConceptDescriptor::VALUE));
+            self.text_of(&key).clone()
+        })
+    }
+
     /// The head concluding the write at `at` of this rule's writes: the
     /// rule concluding the write's attribute concept from this rule's
     /// body, its entity renamed `this`, its value `is` and its key
@@ -407,41 +450,13 @@ impl DeductiveRule {
                     at,
                     entity: write.of.clone(),
                     value: write.value().clone(),
-                    key: write.key.as_ref().map(|key| equal_text(key, premises)),
+                    key: write.key.as_ref().map(|key| self.text_of(key).clone()),
                 }),
             })),
             Err(TypeError::RequiredHeadFromOptional { .. }) if write.optional => Ok(None),
             Err(error) => Err(error),
         }
     }
-}
-
-/// The text `key`, a head's key, is by a premise that equates it with one,
-/// and `key` itself where none does: 0.5 stored a head that names its key
-/// (`{"a" ?t}`) as one of a variable, beside `?key == "a"`.
-fn equal_text(key: &Term<Any>, premises: &[Premise]) -> Term<Any> {
-    let Some(name) = key.name() else {
-        return key.clone();
-    };
-    let text = premises.iter().find_map(|premise| {
-        let Premise::Assert(Proposition::Constraint(Constraint::Equality(equality))) = premise
-        else {
-            return None;
-        };
-        let sides = [
-            (&equality.this, &equality.is),
-            (&equality.is, &equality.this),
-        ];
-        sides.into_iter().find_map(|sides| match sides {
-            (Pattern::Term(one), Pattern::Term(text @ Term::Constant(Value::String(_))))
-                if one.name() == Some(name) =>
-            {
-                Some(text)
-            }
-            _ => None,
-        })
-    });
-    text.unwrap_or(key).clone()
 }
 
 #[cfg(test)]
