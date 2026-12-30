@@ -28,11 +28,12 @@ What this changes for you:
 
 - A live concept query and a live `select` follow a change into other entities in
   fewer round trips. On a replica that holds none of what they read, a changed
-  title that 200 of 2,000 documents link to took ten, in 0.5.1 too, and now takes
-  three, for the same blocks: what 256 of the entities hold is asked for at once.
-- A subscription to an attribute query now reports the rows that moved. A new subscription over
-  the same branch always answered right, and so did one to a concept or to a
-  `PremiseQuery`, which is what a notation `select` runs.
+  title that 200 of 2,000 documents link to took ten, and now takes three, for
+  the same blocks: what 256 of the entities hold is asked for at once. In 0.5.1
+  the concept query took ten as well.
+- A subscription to an attribute query now reports the rows that moved. A new
+  subscription over the same branch always answered right, and so did one to a
+  concept or to a `PremiseQuery`, which is what a notation `select` runs.
 - `Application` has a new method, `alone`, with a default. A query type of your
   own that implements `restrict` and gives neither `concept` nor `body` should
   give it: otherwise a rule that reads other entities is not followed for it.
