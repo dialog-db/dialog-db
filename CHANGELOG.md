@@ -14,6 +14,25 @@ says how to cut a release.
 
 ## Unreleased
 
+### A fact about a keyword is accepted in a later document
+
+For [#2526](https://github.com/dialog-db/dialog-db/issues/2526).
+
+`(assert (:home/list :todo/title "home"))` was refused, as if no concept
+declared `:todo/title`, unless the same document declared it. A fact about any
+other entity was accepted.
+
+What this changes for you:
+
+- A document may read and write facts about a keyword by the concepts the branch
+  holds. So may what a macro expands to.
+- A name that no concept declares is refused as before.
+
+Why: a form headed by a keyword was taken for a command alone, and the names
+after the keyword were not looked up.
+
+Compatibility and migration: nothing stored changes.
+
 ### In a loop of rules, a head that names a type concludes that type alone
 
 [#2427](https://github.com/dialog-db/dialog-db/pull/2427), for [#2334](https://github.com/dialog-db/dialog-db/issues/2334).
