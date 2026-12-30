@@ -19805,7 +19805,8 @@ What this changes for you:
 - It applies to a query for one relation that gives neither the entity nor
   the value, and to one for the entry of a collection that a written-out key
   names. A query of a relation's layer, of a range of its values, or of a
-  concept of several fields asks as before.
+  concept of several fields asks as before. A read written in notation with
+  no `:in` is one of a layer, `:memory`, so it asks as before too.
 
 Why: which names an application gives its entities decided whether the two
 came in one block, so the same query took longer over some names than over
