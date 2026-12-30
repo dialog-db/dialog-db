@@ -560,7 +560,9 @@ pub(crate) async fn prepare_upstream<'a, Env: ResolveEnv>(
 
         // No release can use the head. Anyone who may write to the remote can
         // put such a head there, so it must not stop this branch: the
-        // pull goes on as if the upstream had not moved, and says so.
+        // pull goes on as if the upstream had not moved, and says so. One that
+        // has never held a head of the upstream has nothing to go on from.
+        let unheld = upstream.tree().is_none();
         let set_aside = |upstream: Target, version, damage, reason: String| {
             warn!(
                 ?upstream,
@@ -578,6 +580,7 @@ pub(crate) async fn prepare_upstream<'a, Env: ResolveEnv>(
                     reason,
                 }),
                 mended: None,
+                unheld,
             }))
         };
         let (upstream_revision, version) = match examined {
@@ -624,6 +627,7 @@ pub(crate) async fn prepare_upstream<'a, Env: ResolveEnv>(
                 upstream: target,
                 aside: None,
                 mended: None,
+                unheld,
             })));
         }
         Ok(prepared)
@@ -2325,7 +2329,9 @@ pub enum PreparedPull<'a> {
     /// The upstream's head is one this release cannot use, so nothing is
     /// pulled: `commit` notes it on the branch
     /// ([`Branch::heads_set_aside`]) and returns `Ok(None)`, or this branch's
-    /// head where that had to be mended. Or a sound head
+    /// head where that had to be mended. Where this branch never held a sound
+    /// head of the upstream, `commit` notes it too and fails with
+    /// [`PullError::DamagedHead`]. Or a sound head
     /// that brings nothing stands where one was set aside, and `commit`
     /// clears the note.
     Aside(Box<Aside<'a>>),
@@ -2340,6 +2346,8 @@ pub struct Aside<'a> {
     /// The head this branch goes on under, where its own was no sounder than
     /// the one set aside.
     mended: Option<Mended>,
+    /// Whether this branch never synced with a sound head of the upstream.
+    unheld: bool,
 }
 
 /// A head minted on top of one whose context is malformed, with a sound one.
@@ -2585,10 +2593,22 @@ impl PreparedPull<'_> {
                     upstream,
                     aside,
                     mended,
+                    unheld,
                 } = *note;
+                let refused = match &aside {
+                    Some(aside) if unheld && mended.is_none() => Some(PullError::DamagedHead {
+                        branch: branch.name().to_string(),
+                        upstream: upstream.clone(),
+                        reason: aside.reason.clone(),
+                    }),
+                    _ => None,
+                };
                 branch
                     .record_aside::<_, PullError>(&upstream, aside, env)
                     .await?;
+                if let Some(refused) = refused {
+                    return Err(refused);
+                }
                 let Some(Mended {
                     head,
                     revision,
