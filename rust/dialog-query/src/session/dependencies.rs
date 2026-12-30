@@ -5101,8 +5101,8 @@ mod tests {
 
     /// Program (a): `x/v` an integer from `x/n` (I1) and from `y/w` (I2),
     /// `y/w` from `x/v` as an integer (R), `x/v` as text from `x/s` (T),
-    /// `y/w` from `x/v` as text (R2). Its cycle types `x/v` twice: in
-    /// whatever order the rules are registered, those that give the
+    /// `y/w` from `x/v` as text (R2). Its cycle concludes `x/v` under two
+    /// types: in whatever order the rules are registered, those that give the
     /// relation a second type beside the ones registered before are set
     /// aside, each as `TypedRecursion` naming `x/v` and its two types, and
     /// every other rule is kept. Without R2 and T it is one type, and
@@ -5126,15 +5126,15 @@ mod tests {
         };
         for (order, last) in [
             // The cycle is of integers before a rule of text comes.
-            (vec![&i1, &i2, &r, &t, &r2], vec![&t, &r2]),
-            (vec![&i2, &r, &r2, &i1, &t], vec![&r2, &t]),
+            (vec![&i1, &i2, &r, &t, &r2], vec![&t]),
+            (vec![&i2, &r, &r2, &i1, &t], vec![&t]),
             // R closes the cycle over both T and I2, and I1 is no more
             // than I2: without R they type no cycle.
             (vec![&t, &i1, &i2, &r], vec![&r]),
-            // The cycle R2 and I2 would close has both types; without R2
-            // it is R's, of integers, and then T is one too many.
-            (vec![&i2, &r2, &r, &i1, &t], vec![&r2, &t]),
-            // T, then the cycle: R2 closes none, and R is the first to.
+            // R2 closes a cycle that concludes integers alone: that it reads
+            // texts gives the relation no second type, and T does.
+            (vec![&i2, &r2, &r, &i1, &t], vec![&t]),
+            // T, then the cycle: I2 closes it, through R2 and through R.
             (vec![&r2, &t, &r, &i1, &i2], vec![&i2]),
         ] {
             let quarantined = set_aside(&order);
@@ -5161,11 +5161,14 @@ mod tests {
         let words = copy("z/b", None, "x/v", Some("text:"));
         assert!(set_aside(&[&i1, &t, &numbers, &words]).is_empty());
 
-        // An integer and a float on one cycle are two types.
+        // What a premise reads gives the relation no type.
         let float = copy("y/w", None, "x/v", Some("float:"));
-        let quarantined = set_aside(&[&i2, &r, &float]);
+        assert!(set_aside(&[&i2, &r, &r2, &float]).is_empty());
+        // An integer and a float on one cycle are two types.
+        let floats = copy("x/v", Some("float:"), "x/f", Some("float:"));
+        let quarantined = set_aside(&[&i2, &r, &floats]);
         let found: Vec<Entity> = quarantined.iter().map(|q| q.rule.clone()).collect();
-        assert_eq!(found, vec![float.this()]);
+        assert_eq!(found, vec![floats.this()]);
         assert!(
             quarantined.iter().any(|q| matches!(
                 &q.reason,
