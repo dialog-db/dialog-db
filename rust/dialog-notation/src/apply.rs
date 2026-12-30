@@ -588,7 +588,7 @@ async fn staged<T: Stage + Read<E>, E: Reader>(
         })
         .collect();
     claims.sort_by_key(|(at, _)| *at);
-    let standing = crate::names::standing(checked, &transaction, env).await;
+    let standing = crate::names::standing(checked, owed, &transaction, env).await;
     let mut claims = claims.into_iter().peekable();
     // The claims up to a form are stored before what the form comes to, so
     // one retracted and then claimed again stands.
