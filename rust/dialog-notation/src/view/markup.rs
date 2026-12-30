@@ -461,8 +461,8 @@ fn node(
 ///
 /// SVG spells some with capitals, `:viewBox`. A form that is stored keeps the
 /// name as text, and only a lowercase one is read back as a name, so one with
-/// capitals comes from the branch, or from what a rule about syntax makes, as
-/// that text. Any other keyword or value names none.
+/// capitals comes from the branch as that text. Any other keyword or value
+/// names none.
 fn attribute_name(key: &Syntax) -> Option<&str> {
     match key {
         Syntax::Reference(name) => Some(name),

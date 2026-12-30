@@ -223,7 +223,7 @@ async fn draws_a_view_as_changed<E: Writer>(space: Space<'_, E>) -> Result<()> {
 
 /// A view that holds a drawing is drawn in an app that has just started: an
 /// attribute SVG spells with capitals, `viewBox`, is read back as it was
-/// written, in the view's own text and in what a word of mine makes.
+/// written, in a view and in one that a word of mine makes.
 async fn draws_a_stored_drawing<E: Writer>(space: Space<'_, E>) -> Result<()> {
     let page = "(concept :task/page :the app.task/page :as {:html any})";
     space.submit(&format!("{NAMES} {page}")).await?;
@@ -243,13 +243,13 @@ async fn draws_a_stored_drawing<E: Writer>(space: Space<'_, E>) -> Result<()> {
 
     space
         .submit(
-            "(rule (deduce (?form :syntax-expansion* [:svg {:viewBox ?box} [:path {:d ?line}]]))
+            "(rule (deduce (?form :syntax-expansion*
+                       `(view/html (?t :task/page [:li [:svg {:viewBox ?box} [:path {:d ?line}]]])
+                          (?t :task/name _))))
                (?form :syntax-form `(app/icon ?box ?line)))",
         )
         .await?;
-    space
-        .submit(&view(r#"(app/icon "0 0 9 9" "M0 0h9")"#))
-        .await?;
+    space.submit(r#"(app/icon "0 0 9 9" "M0 0h9")"#).await?;
     assert_eq!(
         space.page().await?,
         r#"<li><svg viewBox="0 0 9 9"><path d="M0 0h9"></path></svg></li>"#

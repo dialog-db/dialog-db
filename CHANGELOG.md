@@ -26,8 +26,8 @@ What this changes for you:
 
 - Such a view is drawn by every app that reads the branch. One stored by an
   earlier build of 0.6 is drawn as well: nothing has to be applied again.
-- A word of yours may make a drawing: a `:syntax-expansion*` that holds
-  `[:svg {:viewBox ?box} …]` was refused where the word was used.
+- An attribute's name with capitals may be written as text too,
+  `{"viewBox" ?box}`. It is stored as the same value.
 
 Why: a stored form keeps the name of an attribute as text, and only a lowercase
 one was read back as a name.
