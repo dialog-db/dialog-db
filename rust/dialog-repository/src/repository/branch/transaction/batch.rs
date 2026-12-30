@@ -273,6 +273,7 @@ impl TransactionBatch {
         let view = View::at(Live::Branch(branch), Some(&tip));
         let composite = Composite::of(view.to_source());
         let declarations = Declarations::none();
+        let nothing = Changes::new();
         let reads = Reads {
             composite: &composite,
             durables: &[],
@@ -280,6 +281,7 @@ impl TransactionBatch {
             state: None,
             asleep: &[],
             declarations: &declarations,
+            sent: &nothing,
             restates: true,
             report: None,
             firing: Firing::Lag,

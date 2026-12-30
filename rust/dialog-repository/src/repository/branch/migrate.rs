@@ -881,7 +881,7 @@ impl EndMigration {
         let wrote = batch.migrating.iter().flat_map(|held| held.touched.iter());
         let own = wrote.filter(|(the, _)| *the == source_attr());
         let own: BTreeSet<Entity> = own.map(|(_, of)| of.clone()).collect();
-        let (mut batch, mut rules, concepts) = Box::pin(convert(batch, env)).await?;
+        let (batch, mut rules, concepts) = Box::pin(convert(batch, env)).await?;
         let said = batch.migrating.iter().flat_map(|held| held.renamed.iter());
         // A rule whose entity held several names none of them by itself: what
         // names that entity is left as it is.

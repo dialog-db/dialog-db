@@ -2281,7 +2281,7 @@ no reason for it to be true of fewer.
 - One stored before stays in force under its own name and answers what it did.
   Applied again from the same text, the new ones stand beside it, and together
   they answer each conclusion's rows. Uninstall the old one to be rid of it.
-- `Branch::upgrade_rules` moves a rule stored by 0.5 as the one rule it is,
+- `Branch::migrate` moves a rule stored by 0.5 as the one rule it is,
   under the same entity on every replica. It does not read the notation, so it
   makes no two of one.
 
@@ -6830,7 +6830,7 @@ once its rules about syntax are rewritten.
 A rule may be stored a second time under another entity, by a peer or by a later
 release that names it otherwise. Uninstalling or retracting the rule took such a
 copy only where `dialog.rule/conclusion`, or `dialog.rule/induces` for an effect,
-was stored beside it. Without that the copy stayed, `Branch::upgrade_rules`
+was stored beside it. Without that the copy stayed, an upgrade
 installed it again, and the rule answered once more.
 
 What this changes for you:
@@ -6842,7 +6842,7 @@ What this changes for you:
 - An uninstall reads the other rules of the same concept together, and waits less
   where there are many.
 - Not found is a copy in the bytes of an earlier release with nothing stored
-  beside it that says what it concludes. The next `Branch::upgrade_rules` still
+  beside it that says what it concludes. The next `Branch::migrate` still
   installs that one again: run it before you retract such a rule.
 
 Why: what is uninstalled has to stay out of force.
