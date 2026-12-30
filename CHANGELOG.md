@@ -1753,6 +1753,23 @@ Why: such a rule was meant to be kept, and was where it reads a concept.
 - A stored rule on a cycle over a relation read by several types, or both as `:x`
   and as `:x*`, can conclude what an older release does not from the same facts.
 
+### A live query says at once that a rule was set aside
+
+[#2536](https://github.com/dialog-db/dialog-db/pull/2536), for [#2119](https://github.com/dialog-db/dialog-db/issues/2119).
+
+A rule that closes a cycle no answer can be given for is set aside, and a query
+says so in `left_out()`. A live query could go on without saying it, for many
+commits, where it had not yet read the relation the rule concludes: no fact
+matched the part of the body before it.
+
+What this changes for you:
+
+- The poll after the commit that brings such a rule names it, as a query asked
+  anew does. The poll after the commit that takes it back no longer does.
+- No row changes, and a poll where only the report changed still tells no rows.
+
+Why: a program that watches a query has to learn that a rule does not count.
+
 ### Breaking: a view, and a rule with a count, a set or a list in its value, are stored and synced
 
 [#2138](https://github.com/dialog-db/dialog-db/pull/2138), for [#2041](https://github.com/dialog-db/dialog-db/issues/2041).
