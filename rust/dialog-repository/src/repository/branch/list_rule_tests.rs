@@ -2,7 +2,7 @@
 //! not take the other, and the two rules are stored apart. Builds of 0.6
 //! from before wrote a tuple's pattern under the word a list's has now: a
 //! body one of them wrote, as a peer's, is set aside and reported, and
-//! `Branch::upgrade_rules` does not install it as the rule it now reads as.
+//! `Branch::migrate` does not install it as the rule it now reads as.
 //! Run on the volatile and the filesystem providers.
 
 #[cfg(target_arch = "wasm32")]
@@ -182,7 +182,7 @@ async fn apart<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Resu
             vec![taken],
             "{said:?}: a rule over a {kind} takes a {kind} alone"
         );
-        let upgraded = branch.upgrade_rules().perform(session).await?;
+        let upgraded = branch.migrate().perform(session).await?.rules;
         assert_eq!(
             upgraded.revision, None,
             "{said:?} {kind}: it is stored as itself"
@@ -305,7 +305,7 @@ async fn arrived_saying<S: PeerSpace>(
     let before = branch.revision();
     for upgraded in [false, true] {
         if upgraded {
-            let report = branch.upgrade_rules().perform(session).await?;
+            let report = branch.migrate().perform(session).await?.rules;
             assert_eq!(report.undecodable, vec![rule.this()], "{report:?}");
             assert!(report.reinstalled.is_empty(), "{report:?}");
             assert_eq!(branch.revision(), before, "nothing is written");

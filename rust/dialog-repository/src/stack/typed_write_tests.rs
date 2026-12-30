@@ -12,7 +12,7 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 use std::slice::from_ref;
 
 use anyhow::Result;
-use dialog_corpus::{Cardinality, Changes, Entity, Update as _, Value};
+use dialog_corpus::{Cardinality, Changes, Entity, Update as _, Value, ValueDataType};
 use dialog_peer::helpers::test_session_with_peer;
 use dialog_peer::{Peer, PeerSpace, Session};
 use dialog_query::attribute::Relation;
@@ -28,7 +28,7 @@ use serde_json::json;
 use crate::helpers::filesystem_session_with_peer;
 use crate::helpers::test_repo;
 use crate::stack::Subscriber;
-use crate::{LayerDeclaration, LayerType, Stack};
+use crate::{Branch, Download, LayerDeclaration, LayerType, Stack};
 
 /// The layers beside the primary, which answer as it does.
 const LAYERS: [&str; 3] = ["memory:notes", "session:", "session:state"];
@@ -172,10 +172,10 @@ fn programs() -> Vec<(Vec<Write>, [Vec<Value>; 5])> {
                 vec![int(-5)],
             ],
         ),
-        // A number the cell reads as already is written again: nothing is,
-        // so the text added since is still the last. Another number beside
-        // it, near enough that the written one's type reads it as that, is
-        // no holder of it (#1145).
+        // A number the cell holds already is written again after a text: it
+        // is the last (#1542). Another number beside it, near enough that
+        // the written one's type reads it as that, is no holder of it
+        // (#1145).
         (
             vec![Add(float(4.3)), Add(int(4)), Add(text("w")), Put(int(4))],
             [
@@ -183,12 +183,56 @@ fn programs() -> Vec<(Vec<Write>, [Vec<Value>; 5])> {
                 vec![int(4)],
                 vec![float(4.0)],
                 none(),
-                vec![text("w")],
+                vec![int(4)],
+            ],
+        ),
+        // So is any value written again after one of another type.
+        (
+            vec![Put(int(-7)), Put(text("v")), Put(int(-7))],
+            [
+                vec![text("v")],
+                vec![int(-7)],
+                vec![float(-7.0)],
+                none(),
+                vec![int(-7)],
+            ],
+        ),
+        (
+            vec![Put(text("v")), Put(int(-7)), Put(text("v"))],
+            [
+                vec![text("v")],
+                vec![int(-7)],
+                vec![float(-7.0)],
+                none(),
+                vec![text("v")],
+            ],
+        ),
+        (
+            vec![Put(case("case:a")), Put(text("v")), Put(case("case:a"))],
+            [
+                vec![text("v")],
+                none(),
+                none(),
+                vec![case("case:a")],
+                vec![case("case:a")],
+            ],
+        ),
+        (
+            vec![Put(int(-7)), Put(text("v")), Put(int(-7)), Put(text("v"))],
+            [
+                vec![text("v")],
+                vec![int(-7)],
+                vec![float(-7.0)],
+                none(),
+                vec![text("v")],
             ],
         ),
     ];
     // Two rows that hold the one number, added in either order, and it
-    // written as either.
+    // written as either. A read of `any` answers what was written last, the
+    // 4.0 where that is a 4.0: the write succeeds the row it finds, whichever
+    // of the two that is, as any write of a cell of one value does, and does
+    // not leave the older spelling to answer for it.
     for (first, second) in [(float(4.0), int(4)), (int(4), float(4.0))] {
         for again in [&first, &second] {
             programs.push((
@@ -203,7 +247,7 @@ fn programs() -> Vec<(Vec<Write>, [Vec<Value>; 5])> {
                     vec![int(4)],
                     vec![float(4.0)],
                     none(),
-                    vec![text("w")],
+                    vec![again.clone()],
                 ],
             ));
         }
@@ -229,8 +273,10 @@ fn programs() -> Vec<(Vec<Write>, [Vec<Value>; 5])> {
 
 /// What `program` leaves where a rule makes its writes, which says the type
 /// it writes through: an integer reads the -4.5 as -5 already, so a -5
-/// written through it changes nothing (#1510). A commit's own write says
-/// none, and leaves what [`programs`] says.
+/// written through it changes nothing (#1510), and nor does a number its type
+/// reads already under a newer text, which it does not see. A commit's own
+/// write says none, and leaves what [`programs`] says. So does a rule's write
+/// of a text or an entity: a type is kept with a number alone.
 fn by_rule(program: &[Write]) -> Option<[Vec<Value>; 5]> {
     let int = |number: i64| Value::SignedInt(number.into());
     match program {
@@ -240,6 +286,28 @@ fn by_rule(program: &[Write]) -> Option<[Vec<Value>; 5]> {
             vec![Value::Float(-4.5)],
             Vec::new(),
             vec![Value::Float(-4.5)],
+        ]),
+        [
+            Put(held @ Value::SignedInt(_)),
+            Put(over @ Value::String(_)),
+            Put(number),
+        ] if held == number => Some([
+            vec![over.clone()],
+            vec![int(-7)],
+            vec![Value::Float(-7.0)],
+            Vec::new(),
+            vec![over.clone()],
+        ]),
+        [
+            ..,
+            Add(over @ Value::String(_)),
+            Put(Value::SignedInt(_) | Value::Float(_)),
+        ] => Some([
+            vec![over.clone()],
+            vec![int(4)],
+            vec![Value::Float(4.0)],
+            Vec::new(),
+            vec![over.clone()],
         ]),
         _ => None,
     }
@@ -274,6 +342,24 @@ fn values(rows: &[PremiseRow]) -> Vec<Value> {
     rows.iter()
         .filter_map(|row| row.get("value").cloned())
         .collect()
+}
+
+/// Whether `answers`, one read of each of [`TYPES`], are `expected`. A read of
+/// `any` names no type for a number, and the primary answers 4 for a stored
+/// 4.0 where a session layer answers 4.0 (#1394): it is compared as the number
+/// it is, the others as they are written.
+fn alike(answers: &[Vec<Value>], expected: &[Vec<Value>]) -> bool {
+    let (Some((any, typed)), Some((expected_any, expected_typed))) =
+        (answers.split_last(), expected.split_last())
+    else {
+        return false;
+    };
+    typed == expected_typed
+        && any.len() == expected_any.len()
+        && any
+            .iter()
+            .zip(expected_any)
+            .all(|(one, other)| one.reads_as(other))
 }
 
 /// `write` of the cell in `layer`, added to `changes`.
@@ -530,7 +616,10 @@ async fn writes_alike<S: PeerSpace>(peers: &(Peer<S, Session>, Peer<S>)) -> Resu
                 let expected = by_rule(&program)
                     .filter(|_| writer != Writer::Commit)
                     .unwrap_or_else(|| expected.clone());
-                assert_eq!(answers, expected, "{program:?} in {layer} by {writer:?}");
+                assert!(
+                    alike(&answers, &expected),
+                    "{program:?} in {layer} by {writer:?}: {answers:?}, not {expected:?}"
+                );
             }
         }
     }
@@ -684,8 +773,10 @@ async fn reads_across_held_cells<S: PeerSpace>(
                         .iter()
                         .rposition(|(_, held)| is_text(held) == is_text(value))
                         .filter(|_| matches!(write, Put(_)));
-                    // What the layer reads already is not written.
-                    if newest.is_none_or(|at| rows[at].1 != *value) {
+                    // What the layer reads already is not written. Under a
+                    // newer value of another type it does not read it.
+                    let last = rows.len();
+                    if newest.is_none_or(|at| rows[at].1 != *value || at + 1 != last) {
                         newest.map(|at| rows.remove(at));
                         rows.retain(|(_, held)| held != value);
                         rows.push((at, value.clone()));
@@ -781,7 +872,10 @@ async fn writes_at_once<S: PeerSpace>(peers: &(Peer<S, Session>, Peer<S>)) -> Re
             }
             for layer in ["session:a", "session:b"] {
                 let answers = answers(&stack, env, Some(layer)).await?;
-                assert_eq!(answers, expected, "{program:?} in {layer}");
+                assert!(
+                    alike(&answers, &expected),
+                    "{program:?} in {layer}: {answers:?}, not {expected:?}"
+                );
             }
         }
         Ok(())
@@ -789,6 +883,258 @@ async fn writes_at_once<S: PeerSpace>(peers: &(Peer<S, Session>, Peer<S>)) -> Re
     let reversed = programs().into_iter().rev().collect();
     futures_util::try_join!(run(programs()), run(reversed))?;
     Ok(())
+}
+
+/// A value saved again over one of another type that a peer wrote in between
+/// and a pull brought is what each of them reads next (#1542).
+async fn writes_over_a_peers<S: PeerSpace>(peers: &(Peer<S, Session>, Peer<S>)) -> Result<()> {
+    let env = &peers.0;
+    let seven = Value::SignedInt((-7i64).into());
+    for (one, other) in [
+        (seven.clone(), text("v")),
+        (text("v"), seven),
+        (Value::Entity(entity("case:a")), text("v")),
+    ] {
+        let repo = test_repo(env, &peers.1).await;
+        let theirs = repo.branch("theirs").open().perform(env).await?;
+        let ours = repo.branch("ours").open().perform(env).await?;
+        for (branch, value) in [(&theirs, &one), (&theirs, &other), (&ours, &one)] {
+            if branch.name() == ours.name() {
+                ours.set_upstream(&theirs).perform(env).await?;
+                ours.pull(Download::MinimalRanges).perform(env).await?;
+            }
+            let mut changes = Changes::new();
+            put(&mut changes, &Put(value.clone()), "memory:")?;
+            branch
+                .transaction()
+                .assert(changes)
+                .commit()
+                .publish()
+                .perform(env)
+                .await?;
+        }
+        ours.push().perform(env).await?;
+        theirs.refresh(env).await?;
+        for branch in [&ours, &theirs] {
+            let query = branch.query();
+            let read = query.select(read("any", None)?).perform(env);
+            let rows: Vec<PremiseRow> = read.try_vec().await?;
+            assert_eq!(values(&rows), from_ref(&one), "over {other:?}");
+        }
+    }
+    Ok(())
+}
+
+/// A form of several values of one cell, each with the number type it is
+/// written through, if any.
+type Form = Vec<(Value, Option<ValueDataType>)>;
+
+/// The forms saved over and over below: every two of a text, a number and an
+/// entity whose hashes fall either way, all three, and numbers written through
+/// their type.
+fn forms() -> Vec<Form> {
+    let natural = |number: u64| Value::UnsignedInt(number.into());
+    let case = || (Value::Entity(entity("e:1")), None);
+    let mut forms = Vec::new();
+    for tag in ["a", "b", "c", "d"] {
+        let tag = || (text(tag), None);
+        let through = (natural(3), Some(ValueDataType::UnsignedInt));
+        forms.push(vec![tag(), case()]);
+        forms.push(vec![tag(), (natural(3), None)]);
+        forms.push(vec![tag(), through.clone()]);
+        forms.push(vec![tag(), through, case()]);
+    }
+    forms
+}
+
+/// `form` written into the cell in `layer`, in one commit.
+fn save(form: &Form, layer: &str) -> Result<Changes> {
+    let mut changes = Changes::new();
+    for (value, lens) in form.clone() {
+        let (the, of, one) = ("p/x".parse()?, entity("t:0"), Cardinality::One);
+        match layer {
+            "memory:" => changes.associate_through(the, of, value, one, lens),
+            _ => changes.associate_through_in(entity(layer), the, of, value, one, lens),
+        }
+    }
+    Ok(changes)
+}
+
+/// The place of `value` in what [`answers`] answers: the read of its type.
+fn typed(answers: &[Vec<Value>], value: &Value) -> bool {
+    answers
+        .iter()
+        .take(4)
+        .any(|answer| alike(from_ref(answer), &[vec![value.clone()]]))
+}
+
+/// A form of values of several types over one cell, saved again as it is,
+/// changes nothing: each type and a read of any answer as after the first
+/// save, in every layer, whichever way round the form names its fields, and
+/// the primary's head stays where it is. That holds of a form over values
+/// saved one by one before too: a read of any answers the last of them. Over
+/// one of another type written since, a read of any answers one of the form's
+/// again, and goes on to. Saved with one field changed, a read of any answers
+/// that field, and each type its own.
+async fn saves_again<S: PeerSpace>(peers: &(Peer<S, Session>, Peer<S>)) -> Result<()> {
+    let env = &peers.0;
+    for form in forms() {
+        let swapped: Form = form.iter().rev().cloned().collect();
+        let once = |field: &(Value, Option<ValueDataType>)| vec![field.clone()];
+        let one_by_one: Vec<Form> = form.iter().map(once).collect();
+        let reversed: Vec<Form> = swapped.iter().map(once).collect();
+        let over = vec![form.clone(), vec![(Value::Boolean(true), None)]];
+        for (before, last) in [
+            (Vec::new(), None),
+            (one_by_one, form.last()),
+            (reversed, form.first()),
+            (over, None),
+        ] {
+            let mut said: Option<Vec<Vec<Value>>> = None;
+            for layer in ["memory:"].iter().chain(&LAYERS) {
+                let stack = stack(peers).await?;
+                for field in &before {
+                    stack.assert(save(field, layer)?).perform(env).await?;
+                }
+                let mut head = None;
+                for form in [&form, &form, &swapped, &form] {
+                    stack.assert(save(form, layer)?).perform(env).await?;
+                    let answers = answers(&stack, env, Some(layer)).await?;
+                    let expected = said.get_or_insert_with(|| answers.clone());
+                    let context = format!("{form:?} in {layer} after {before:?}: {answers:?}");
+                    assert!(alike(&answers, expected), "{context}, not {expected:?}");
+                    let any = from_ref(&answers[4]);
+                    match last {
+                        Some((last, _)) => assert!(alike(any, &[vec![last.clone()]]), "{context}"),
+                        None => assert!(
+                            form.iter().any(|(is, _)| alike(any, &[vec![is.clone()]])),
+                            "{context}"
+                        ),
+                    }
+                    let now = stack.primary().revision();
+                    let head = head.get_or_insert_with(|| now.clone());
+                    assert_eq!(*head, now, "{context}");
+                }
+            }
+        }
+        for at in 0..form.len() {
+            let mut changed = form.clone();
+            changed[at].0 = match &form[at].0 {
+                Value::String(_) => text("z"),
+                Value::Entity(_) => Value::Entity(entity("e:2")),
+                _ => Value::UnsignedInt(5),
+            };
+            for layer in ["memory:"].iter().chain(&LAYERS) {
+                let stack = stack(peers).await?;
+                for form in [&form, &form, &changed, &changed] {
+                    stack.assert(save(form, layer)?).perform(env).await?;
+                }
+                let answers = answers(&stack, env, Some(layer)).await?;
+                let context = format!("{form:?} then {changed:?} in {layer}: {answers:?}");
+                let any = from_ref(&answers[4]);
+                assert!(alike(any, &[vec![changed[at].0.clone()]]), "{context}");
+                for (field, _) in &changed {
+                    assert!(typed(&answers, field), "{context}");
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Two replicas hold a form, and each edits other fields of it at once: one
+/// saves its fields by themselves, the other the whole form. Every edit is
+/// read by its type once they have synced, and after a sync more, whichever
+/// of them saves the form, whichever syncs first, and whichever wins a read
+/// of any.
+async fn edits_two_fields_at_once<S: PeerSpace>(peers: &(Peer<S, Session>, Peer<S>)) -> Result<()> {
+    let env = &peers.0;
+    let land = async |branch: &Branch, form: &Form| -> Result<()> {
+        let write = branch.transaction().assert(save(form, "memory:")?);
+        write.commit().publish().perform(env).await?;
+        Ok(())
+    };
+    for form in forms() {
+        for edited in ["x", "y", "z"] {
+            // The form as edited in its text, and the other fields' edits.
+            let mut whole = form.clone();
+            whole[0].0 = text(edited);
+            let mut fields: Form = form[1..].to_vec();
+            for (value, _) in &mut fields {
+                *value = match value {
+                    Value::Entity(_) => Value::Entity(entity("e:7")),
+                    _ => Value::UnsignedInt(5),
+                };
+            }
+            for flip in [false, true] {
+                let repo = test_repo(env, &peers.1).await;
+                let theirs = repo.branch("theirs").open().perform(env).await?;
+                let ours = repo.branch("ours").open().perform(env).await?;
+                land(&theirs, &form).await?;
+                ours.set_upstream(&theirs).perform(env).await?;
+                ours.pull(Download::MinimalRanges).perform(env).await?;
+                let (saves, edits) = match flip {
+                    false => (&ours, &theirs),
+                    true => (&theirs, &ours),
+                };
+                land(saves, &whole).await?;
+                for field in &fields {
+                    land(edits, &vec![field.clone()]).await?;
+                }
+                for sync in 0..2 {
+                    ours.pull(Download::MinimalRanges).perform(env).await?;
+                    ours.push().perform(env).await?;
+                    theirs.refresh(env).await?;
+                    for branch in [&ours, &theirs] {
+                        let stack = branch.clone().stack().perform(env).await?;
+                        let answers = answers(&stack, env, None).await?;
+                        for (field, _) in whole[..1].iter().chain(&fields) {
+                            assert!(
+                                typed(&answers, field),
+                                "{form:?}, {field:?} on {}, flip {flip}, sync {sync}: {answers:?}",
+                                branch.name()
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_keeps_the_edits_two_replicas_make_to_two_fields() -> Result<()> {
+    edits_two_fields_at_once(&test_session_with_peer().await).await
+}
+
+#[dialog_common::test]
+async fn it_changes_nothing_where_a_form_of_several_types_is_saved_again() -> Result<()> {
+    saves_again(&test_session_with_peer().await).await
+}
+
+/// Two commands of one commit that write a cell a text and an entity by a
+/// rule, sent over and over, leave what the first two left.
+#[dialog_common::test]
+async fn it_reads_two_types_a_rule_writes_again_as_the_first_time() -> Result<()> {
+    let peers = test_session_with_peer().await;
+    for tag in ["a", "b", "c", "d"] {
+        let pair = [Put(text(tag)), Put(Value::Entity(entity("e:1")))];
+        for writer in [Writer::Commit, Writer::Command, Writer::Message] {
+            let once = written(&peers, &[&pair], "memory:", writer).await?;
+            for times in 2..5 {
+                let batches: Vec<&[Write]> = vec![&pair; times];
+                let answers = written(&peers, &batches, "memory:", writer).await?;
+                assert_eq!(answers, once, "{pair:?} {times} times by {writer:?}");
+            }
+        }
+    }
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_writes_a_value_again_over_one_of_another_type_a_peer_wrote() -> Result<()> {
+    writes_over_a_peers(&test_session_with_peer().await).await
 }
 
 /// Two links of one chain are two commits: what the second writes is the
@@ -874,7 +1220,10 @@ async fn it_keeps_the_last_written_through_a_backup() -> Result<()> {
                 .perform(env)
                 .await?;
             let answers = answers(&restored, env, Some(layer)).await?;
-            assert_eq!(answers, expected, "{program:?} in {layer}");
+            assert!(
+                alike(&answers, &expected),
+                "{program:?} in {layer}: {answers:?}, not {expected:?}"
+            );
         }
     }
     Ok(())
@@ -891,15 +1240,20 @@ async fn overlays_alike<S: PeerSpace>(peers: &(Peer<S, Session>, Peer<S>)) -> Re
             put(&mut changes, write, "memory:")?;
             branch.overlay().apply(changes)?;
         }
-        for (at, kind) in TYPES.iter().enumerate() {
+        let mut answers = Vec::new();
+        for kind in TYPES {
             let rows: Vec<PremiseRow> = branch
                 .query()
                 .select(read(kind, None)?)
                 .perform(env)
                 .try_vec()
                 .await?;
-            assert_eq!(values(&rows), expected[at], "{program:?} as {kind}");
+            answers.push(values(&rows));
         }
+        assert!(
+            alike(&answers, &expected),
+            "{program:?}: {answers:?}, not {expected:?}"
+        );
     }
     Ok(())
 }
@@ -989,5 +1343,8 @@ async fn it_replaces_a_value_of_the_written_type_alone_on_the_filesystem() -> Re
     reads_across_held_cells(&peers, 10).await?;
     reads_the_last_across_layers(&peers).await?;
     writes_at_once(&peers).await?;
+    writes_over_a_peers(&peers).await?;
+    saves_again(&peers).await?;
+    edits_two_fields_at_once(&peers).await?;
     overlays_alike(&peers).await
 }

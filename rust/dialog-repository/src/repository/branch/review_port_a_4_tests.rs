@@ -642,7 +642,7 @@ async fn upgrade_mix_scenario<S: PeerSpace>(
     }
     branch.refresh(operator).await?;
 
-    let upgraded = branch.upgrade_rules().perform(operator).await?;
+    let upgraded = branch.migrate().perform(operator).await?.rules;
     let mut set_aside = upgraded.set_aside.clone();
     set_aside.sort();
     let mut expected = vec![report.this(), into_text.this(), into_channel.this()];

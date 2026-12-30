@@ -35,6 +35,8 @@ mod withdraw;
 pub(in crate::repository::branch) use batch::refuse_unwritable_value;
 pub use batch::*;
 use batch::{apply_shares, mint_link, retract_from_overlay};
+use induce::Firing;
+pub(crate) use induce::{Replacing, awaits_migration};
 pub use query::{TransactionQuery, TransactionSelectQuery};
 pub use retractions::{Retraction, RetractionOutcome, Retractions};
 pub(crate) use succession::ReadSettlement;
@@ -672,6 +674,7 @@ impl TransactionCommit<&Snapshot> {
             None,
             // A snapshot has nowhere to note what it did not look at.
             false,
+            Firing::Lag,
             env,
         ))
         .await?;
@@ -691,7 +694,7 @@ impl TransactionCommit<&Snapshot> {
                 // context memo answers the successor's context without
                 // an ancestry walk.
                 let version = revision.version();
-                snapshot.caches().records.insert(version, record);
+                snapshot.caches().records.insert(version, Arc::new(record));
                 if let Some(context) = context {
                     snapshot.caches().contexts.insert(version, context);
                 }

@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::Did;
 
-use super::{Entity, Fields, MINTS, READS_UP_TO};
+use super::{Entity, Fields, MINTS};
 use crate::history::{
     Context, Edition, HistoryError, Origin, Version, Watermark, ed25519_key_of,
     verify_issuer_signature,
@@ -497,9 +497,9 @@ impl Revision {
         if !self.format.is_empty() {
             return None;
         }
-        (1..=READS_UP_TO)
-            .map(|level| Self {
-                format: Fields::at_level(level),
+        Fields::every_stated()
+            .map(|format| Self {
+                format,
                 ..self.clone()
             })
             .find(|head| head.verify().is_ok())
@@ -703,6 +703,7 @@ mod tests {
 
     use super::*;
     use crate::history::{Origin, Version};
+    use crate::identity::READS_UP_TO;
 
     fn key(seed: u8) -> ed25519_dalek::SigningKey {
         ed25519_dalek::SigningKey::from_bytes(&[seed; 32])
@@ -763,6 +764,15 @@ mod tests {
             let head = signed_head(&key(1), |head| head.format = Fields::at_level(level));
             assert_eq!(read(&stripped(&head)).unwrap(), head, "level {level}");
         }
+        for format in Fields::every_stated() {
+            let head = signed_head(&key(1), |head| head.format = format.clone());
+            assert_eq!(read(&stripped(&head)).unwrap(), head, "{format:?}");
+        }
+        // One minted over a head of 0.5.0 says that a migration is due.
+        let due = Fields::minted([&Fields::default()]).unwrap();
+        let head = signed_head(&key(1), |head| head.format = due.clone());
+        let kept = read(&stripped(&head)).unwrap().format;
+        assert!(kept.await_migration() && kept == due, "{kept:?}");
 
         let sent = stripped(&signed_head(&key(1), |_| {}));
 

@@ -148,6 +148,7 @@ use crate::repository::branch::context::{
 use crate::repository::branch::induction::{Missed, Missing};
 use crate::repository::branch::repair::repaired;
 use crate::repository::branch::session::Erased;
+use crate::repository::branch::twin::Doubted;
 use crate::repository::source::{Caches, Live, Source, Unreadable, View};
 use crate::rules::{source_attr, transient_attr};
 use crate::{Branch, CommitError, RemoteSite, Revision, Snapshot, TreeReference, origin_of};
@@ -223,7 +224,25 @@ pub(crate) async fn claims(
     of: Option<&Entity>,
     store: &dyn TreeEnv,
 ) -> Result<Vec<(Entity, Value, Vec<Version>)>, DialogCorpusError> {
-    within(archive, root, AttributeKey::claims(the, of), store).await
+    let claims = within(archive, root, AttributeKey::claims(the, of), store).await?;
+    let claims = claims.into_iter();
+    Ok(claims
+        .map(|(fact, versions)| (fact.of, fact.is, versions))
+        .collect())
+}
+
+/// Every fact `root` holds of `of`: one range of the entity index.
+pub(crate) async fn facts_of(
+    archive: &ArchiveScope,
+    root: &TreeReference,
+    of: &Entity,
+    store: &dyn TreeEnv,
+) -> Result<Vec<Fact>, DialogCorpusError> {
+    let bound = |key: EntityKey<Key>| key.set_entity(EntityKeyPart::from(of)).into_key();
+    let range = bound(<EntityKey<Key> as dialog_corpus::KeyViewConstruct>::min())
+        ..=bound(<EntityKey<Key> as dialog_corpus::KeyViewConstruct>::max());
+    let held = within(archive, root, range, store).await?;
+    Ok(held.into_iter().map(|(fact, _)| fact).collect())
 }
 
 /// What `root` holds of `the` on `of`, read in its entity index: where a
@@ -245,17 +264,18 @@ pub(crate) async fn on_entity(
     Ok(within(archive, root, range, store)
         .await?
         .into_iter()
-        .map(|(_, value, _)| value)
+        .map(|(fact, _)| fact.is)
         .collect())
 }
 
-/// The claims of `root` whose keys lie in `range`.
+/// The claims of `root` whose keys lie in `range`, each with the versions of
+/// the commits that wrote it.
 async fn within(
     archive: &ArchiveScope,
     root: &TreeReference,
     range: RangeInclusive<Key>,
     store: &dyn TreeEnv,
-) -> Result<Vec<(Entity, Value, Vec<Version>)>, DialogCorpusError> {
+) -> Result<Vec<(Fact, Vec<Version>)>, DialogCorpusError> {
     let tree = Index::at(
         Subject::from(archive.subject().clone()),
         NodeHash::from(*root.hash()),
@@ -279,7 +299,7 @@ async fn within(
                 }
                 Err(error) => return Err(error),
             };
-            claims.push((fact.of, fact.is, datum.versions().copied().collect()));
+            claims.push((fact, datum.versions().copied().collect()));
         }
     }
     Ok(claims)
@@ -2762,7 +2782,7 @@ pub(crate) async fn integrate_difference(
             (base, theirs, local),
             ours_context.clone(),
             false,
-            None,
+            Doubted::default(),
             archive.clone(),
             store,
         )
@@ -2827,7 +2847,7 @@ async fn merge_two<Env: MintEnv + TreeEnv>(
                 (Some(&empty), &upstream, local),
                 ours_context.context.clone(),
                 strangers,
-                None,
+                Doubted::default(),
                 durables.archive(),
                 store,
             )

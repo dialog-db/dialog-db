@@ -39,7 +39,7 @@ async fn indexes_of<S: PeerSpace>(
 /// retracts `alike` and installs the `channel:` reader. `alike`'s body
 /// goes; the `channel:` reader's `main` body stays under the entity with
 /// the indexes it writes, and the reader is installed under its
-/// identity. `alike` derives nothing. `upgrade_rules` moves the body
+/// identity. `alike` derives nothing. `migrate` moves the body
 /// left under the entity to the reader's identity, which already holds
 /// exactly its install, and leaves nothing under the entity; a second
 /// upgrade finds nothing.
@@ -107,7 +107,7 @@ async fn retracted_beside_an_installed_reader_scenario<S: PeerSpace>(
         "{case}: the retracted rule derives nothing"
     );
 
-    branch.upgrade_rules().perform(session).await?;
+    branch.migrate().perform(session).await?;
     let branch = repo.branch("main").load().perform(session).await?;
     assert_eq!(
         rule_facts(&branch, session, &entity).await?,
@@ -119,7 +119,7 @@ async fn retracted_beside_an_installed_reader_scenario<S: PeerSpace>(
         reader,
         "{case}: and exactly the reader's install under its identity"
     );
-    let again = branch.upgrade_rules().perform(session).await?;
+    let again = branch.migrate().perform(session).await?.rules;
     assert_eq!(
         again.revision, None,
         "{case}: a second upgrade finds nothing: {again:?}"
@@ -284,13 +284,12 @@ async fn it_settles_an_entity_whose_last_body_this_release_cannot_read_on_a_file
 /// A rule is installed under its identity, which also holds the body of
 /// the rule reading `p/c` in `channel:` with the indexes that rule
 /// writes, as a release that gave the reader that entity stored it.
-/// Retracting the reader, on the branch or, when `stacked`, through a
-/// stack, withdraws its body there: the rule keeps exactly what
-/// installing it writes and fires, and `upgrade_rules` finds nothing.
+/// Withdrawing the reader in the migration withdraws its body there: the rule
+/// keeps exactly what installing it writes and fires, and `migrate` finds
+/// nothing after.
 async fn beside_a_moved_body_scenario<S: PeerSpace>(
     session: &Peer<S, Session>,
     peer: &Peer<S>,
-    stacked: bool,
 ) -> Result<()> {
     let any = rule()?;
     let channel = rule_reading(Some("channel:"))?;
@@ -305,43 +304,26 @@ async fn beside_a_moved_body_scenario<S: PeerSpace>(
         .perform(session)
         .await?;
     branch.refresh(session).await?;
-    if stacked {
-        let stack = branch.stack().perform(session).await?;
-        stack
-            .transaction()
-            .retract(&channel)
-            .commit()
-            .publish()
-            .perform(session)
-            .await?;
-    } else {
-        branch
-            .transaction()
-            .retract(&channel)
-            .commit()
-            .publish()
-            .perform(session)
-            .await?;
-    }
+    withdraw_stored(&branch, session, &any.this()).await?;
 
     let branch = repo.branch("main").load().perform(session).await?;
     assert_eq!(
         rule_facts(&branch, session, &any.this()).await?,
         installed(&repo, session, &any).await?,
-        "stacked {stacked}: the rule keeps exactly what installing it writes"
+        "the rule keeps exactly what installing it writes"
     );
     let (this, x) = seed(&branch, session).await?;
     assert!(
         derived(&repo, session, &any)
             .await?
             .contains(&(this, Value::Entity(x))),
-        "stacked {stacked}: the rule fires"
+        "the rule fires"
     );
     let branch = repo.branch("main").load().perform(session).await?;
-    let upgraded = branch.upgrade_rules().perform(session).await?;
+    let upgraded = branch.migrate().perform(session).await?.rules;
     assert_eq!(
         upgraded.revision, None,
-        "stacked {stacked}: the upgrade finds nothing: {upgraded:?}"
+        "the upgrade finds nothing: {upgraded:?}"
     );
     Ok(())
 }
@@ -349,11 +331,8 @@ async fn beside_a_moved_body_scenario<S: PeerSpace>(
 #[dialog_common::test]
 async fn it_keeps_a_rule_installed_where_another_rules_moved_body_is_withdrawn_on_a_volatile_branch()
 -> Result<()> {
-    for stacked in [false, true] {
-        let (session, peer) = test_session_with_peer().await;
-        beside_a_moved_body_scenario(&session, &peer, stacked).await?;
-    }
-    Ok(())
+    let (session, peer) = test_session_with_peer().await;
+    beside_a_moved_body_scenario(&session, &peer).await
 }
 
 /// Native only: the filesystem provider is the native one. The web run
@@ -363,10 +342,7 @@ async fn it_keeps_a_rule_installed_where_another_rules_moved_body_is_withdrawn_o
 #[dialog_common::test]
 async fn it_keeps_a_rule_installed_where_another_rules_moved_body_is_withdrawn_on_a_filesystem_branch()
 -> Result<()> {
-    for stacked in [false, true] {
-        let root = tempfile::tempdir()?;
-        let (session, peer) = filesystem_session_with_peer(root.path()).await?;
-        beside_a_moved_body_scenario(&session, &peer, stacked).await?;
-    }
-    Ok(())
+    let root = tempfile::tempdir()?;
+    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+    beside_a_moved_body_scenario(&session, &peer).await
 }

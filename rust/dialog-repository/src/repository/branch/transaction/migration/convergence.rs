@@ -38,7 +38,7 @@ async fn upgraded<S: PeerSpace>(
     branch: &Branch,
     session: &Peer<S, Session>,
 ) -> Result<crate::RulesUpgraded> {
-    let upgraded = branch.upgrade_rules().perform(session).await?;
+    let upgraded = branch.migrate().perform(session).await?.rules;
     branch.refresh(session).await?;
     Ok(upgraded)
 }
