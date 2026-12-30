@@ -1042,7 +1042,7 @@ async fn it_sends_a_payload_bound_whole() -> Result<()> {
         .replace("?invocation[0]", "?invocation"),
         core_form(
             r#"(induce
-                 {:when   #{(:memory claim-many {:the :demo.grocery/request :of ?request :is ?payload})
+                 {:when   #{(:memory claim-many {:the :demo.grocery/request :of ?request :is ({:item entity} ?payload)})
                             ({:relation :demo.grocery/toggle :payload ?payload}
                              entity-from ?invocation)}
                   :assert #{(:channel claim-one
