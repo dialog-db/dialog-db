@@ -33,6 +33,7 @@ pub(crate) fn outcomes(space: &Space, names: &Names, naming: &BTreeSet<String>) 
         });
     }
     let mut rules: BTreeMap<String, Vec<Form>> = BTreeMap::new();
+    let mut unanswered: BTreeMap<String, Vec<Note>> = BTreeMap::new();
     let mut plain = Vec::new();
     for (address, rule) in &space.rules {
         if space.library.contains(address) {
@@ -48,10 +49,21 @@ pub(crate) fn outcomes(space: &Space, names: &Names, naming: &BTreeSet<String>) 
             // Another command that has what the rule asks for is one it
             // answers as well.
             for other in alike(rule, names).difference(&reads) {
-                let reads = commands(rule, names, Some(other));
-                let last = reads.last().unwrap_or(other).clone();
-                if let Ok(form) = converted(address, rule, names, Some(other)) {
-                    rules.entry(last).or_default().push((address, Ok(form)));
+                match converted(address, rule, names, Some(other)) {
+                    Ok(form) => {
+                        let reads = commands(rule, names, Some(other));
+                        let last = reads.last().unwrap_or(other).clone();
+                        rules.entry(last).or_default().push((address, Ok(form)));
+                    }
+                    Err(_) => {
+                        let command = names.commands[other].as_ref();
+                        let command = command.map_or(other.as_str(), |now| &now.full);
+                        let note = Note::Earlier {
+                            rule: address.clone(),
+                            command: format!(":{command}"),
+                        };
+                        unanswered.entry(last.clone()).or_default().push(note);
+                    }
                 }
             }
         } else if naming.contains(address) {
@@ -103,7 +115,8 @@ pub(crate) fn outcomes(space: &Space, names: &Names, naming: &BTreeSet<String>) 
                 command: format!(":{}", now.full),
             })
         });
-        let notes = earlier.collect();
+        let other = unanswered.remove(address).unwrap_or_default();
+        let notes = earlier.chain(other).collect();
         out.push(Outcome {
             of,
             result: Ok(Converted {

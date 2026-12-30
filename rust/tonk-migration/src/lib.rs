@@ -262,7 +262,8 @@ pub enum Note {
     },
     /// A rule that goes on reading this command as it was before a person
     /// changed it: the command by that name has no longer what it asks for,
-    /// so the rule does not answer it. It did not in 0.5 either.
+    /// so the rule does not answer it. It did not in 0.5 either. Or a rule that
+    /// answered this command beside another, and has no text that says so.
     Earlier {
         /// The rule's address in 0.5.
         rule: String,
