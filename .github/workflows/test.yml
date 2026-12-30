@@ -353,6 +353,12 @@ jobs:
       group: tests-${{ matrix.configuration }}-${{ github.event_name == 'push' && github.ref == 'refs/heads/feat/notation-integration' && github.ref || github.run_id }}
       cancel-in-progress: ${{ github.event_name == 'push' && github.ref == 'refs/heads/feat/notation-integration' }}
     strategy:
+      # A run started by hand tests a batch of pull requests at once, so it
+      # goes on past a failure: each configuration finishes whatever another
+      # does, and each runs every test (`--no-fail-fast` below). One run then
+      # shows all that is red. Every other run stops at its first failure, to
+      # give its runners back.
+      fail-fast: ${{ github.event_name != 'workflow_dispatch' }}
       matrix:
         # A draft pull request runs the first alone: see `on.pull_request`
         # above.
@@ -417,7 +423,7 @@ jobs:
             --accept-flake-config \
             --set-env-var TMPDIR /nix/tmp \
             --set-env-var CARGO_HOME /nix/cargo \
-            --command ${{ matrix.configuration }}
+            --command ${{ matrix.configuration }} ${{ github.event_name == 'workflow_dispatch' && '--no-fail-fast' || '' }}
       - name: 'Report memory and swap'
         if: always()
         shell: bash

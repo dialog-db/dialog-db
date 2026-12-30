@@ -28,6 +28,8 @@ use dialog_storage::provider::FileSystem;
 use dialog_storage::provider::storage::VolatileSpace;
 use dialog_storage::resource::Resource as _;
 use futures_util::FutureExt as _;
+use futures_util::future::join;
+use tokio::sync::oneshot;
 
 use super::merge_history_tests::notes;
 #[cfg(not(target_arch = "wasm32"))]
@@ -577,7 +579,9 @@ async fn it_loses_no_write_that_lands_upstream_during_a_sync() -> Result<()> {
         let env = Interposing::new(session.clone());
         let (racing, writer) = (upstream.clone(), operator.clone());
         // The sync may give up the read this runs under. The other replica
-        // does not notice, and goes on. Answers whether the remote took it.
+        // does not notice, and goes on beside the sync: held still, it would
+        // read on from a file the sync has since replaced, which a browser
+        // refuses. Answers whether the remote took it.
         let published = async move {
             match write(&racing, noted(["racing".into()]), &writer).await {
                 Ok(()) => true,
@@ -589,20 +593,33 @@ async fn it_loses_no_write_that_lands_upstream_during_a_sync() -> Result<()> {
         }
         .shared();
         let publishing = published.clone();
+        let (begin, begun) = oneshot::channel();
         env.under(Under::NodeRead, at, move |_| {
             Box::pin(async move {
+                let _ = begin.send(());
                 publishing.await;
             })
         });
-        let synced = stack.sync(Download::MinimalRanges).perform(&env).await;
-        if !env.fired() {
+        // The action is dropped unrun where the sync takes fewer reads.
+        let other = async {
+            match begun.await {
+                Ok(()) => Some(published.await),
+                Err(_) => None,
+            }
+        };
+        let sync = async {
+            let synced = stack.sync(Download::MinimalRanges).perform(&env).await;
+            env.disarm();
+            synced
+        };
+        let (synced, published) = join(sync, other).await;
+        let Some(published) = published else {
             break;
-        }
-        let given_up = published.peek().is_none();
-        if !published.await {
+        };
+        if !published {
             // This sync landed before the other replica pushed, which has to
             // sync then.
-            assert!(given_up && synced.is_ok(), "read {at}: {synced:?}");
+            assert!(synced.is_ok(), "read {at}: {synced:?}");
             let other = upstream.stack().perform(operator).await?;
             other
                 .sync(Download::MinimalRanges)
