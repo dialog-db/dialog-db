@@ -1217,6 +1217,10 @@ impl ConceptQuery {
         Env: crate::Scope<'a>,
     {
         let app = self;
+        // An entry of a collection others of which are on a cycle evaluates
+        // as any relation, by the rules of the type it is read under. Told
+        // here, as the stream would hold the rules twice.
+        let rules = app.off_every_cycle(rules);
 
         try_stream! {
             let mut selection = selection;
@@ -1235,9 +1239,6 @@ impl ConceptQuery {
             // does not hold the layers its fields are in.
             let several = app.predicate.attribute_field().is_none();
             let binds = several && LayersRead::of(&app.predicate, None).binds();
-            // An entry of a collection others of which are on a cycle evaluates
-            // as any relation, by the rules of the type it is read under.
-            let rules = app.off_every_cycle(rules);
             if let Some(analysis) = rules.recursion().filter(|_| !binds) {
                 // Boxed, as the relation below is. The caller boxes this
                 // stream, and a stream has room for the largest thing each
@@ -1511,7 +1512,11 @@ impl ConceptQuery {
                     entry_named(answer).is_some_and(|key| analysis.yields(root, key, on))
                 });
             }
-            table.extend(rows);
+            // Most reads are of one cycle, whose rows are not copied.
+            match table.is_empty() {
+                true => table = rows,
+                false => table.extend(rows),
+            }
         }
         Ok(table)
     }
