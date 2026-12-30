@@ -1,0 +1,224 @@
+concept!: &box
+  with:
+    owner: { description: "Field o", the: xyz.changed.box/owner, as: text }
+    count: { description: "Field c", the: xyz.changed.box/count, as: natural }
+
+command!: &cmd-a
+  description: Command a
+  with:
+    box: { description: "Field b", the: xyz.changed.cmd-a/box, as: entity }
+    by: { description: "Field n", the: xyz.changed.cmd-a/by, as: natural }
+
+rule!:
+  assert!: box
+  when:
+    - assert: cmd-a
+      where: { box: ?this, by: ?by }
+    - assert: box
+      where: { this: ?this, owner: ?owner, count: ?old }
+    - assert: math/sum
+      where: { of: ?old, with: ?by, is: ?count }
+
+command!: &cmd-b
+  description: Command b
+  with:
+    box: { description: "Field b", the: xyz.changed.cmd-b/box, as: entity }
+    by: { description: "Field n", the: xyz.changed.cmd-b/by, as: natural }
+
+rule!:
+  assert!: box
+  when:
+    - assert: cmd-b
+      where: { box: ?this, by: ?by }
+    - assert: box
+      where: { this: ?this, owner: ?owner, count: ?old }
+    - assert: math/sum
+      where: { of: ?old, with: ?by, is: ?count }
+
+command!: &cmd-c
+  description: Command c
+  with:
+    box: { description: "Field b", the: xyz.changed.cmd-c/box, as: entity }
+    by: { description: "Field n", the: xyz.changed.cmd-c/by, as: natural }
+
+rule!:
+  assert!: box
+  when:
+    - assert: cmd-c
+      where: { box: ?this, by: ?by }
+    - assert: box
+      where: { this: ?this, owner: ?owner, count: ?old }
+    - assert: math/sum
+      where: { of: ?old, with: ?by, is: ?count }
+
+command!: &cmd-d
+  description: Command d
+  with:
+    box: { description: "Field b", the: xyz.changed.cmd-d/box, as: entity }
+    by: { description: "Field n", the: xyz.changed.cmd-d/by, as: natural }
+
+rule!:
+  assert!: box
+  when:
+    - assert: cmd-d
+      where: { box: ?this, by: ?by }
+    - assert: box
+      where: { this: ?this, owner: ?owner, count: ?old }
+    - assert: math/sum
+      where: { of: ?old, with: ?by, is: ?count }
+
+command!: &cmd-e
+  description: Command e
+  with:
+    box: { description: "Field b", the: xyz.changed.cmd-e/box, as: entity }
+    by: { description: "Field n", the: xyz.changed.cmd-e/by, as: natural }
+
+rule!:
+  assert!: box
+  when:
+    - assert: cmd-e
+      where: { box: ?this, by: ?by }
+    - assert: box
+      where: { this: ?this, owner: ?owner, count: ?old }
+    - assert: math/sum
+      where: { of: ?old, with: ?by, is: ?count }
+
+command!: &cmd-f
+  description: Command f
+  with:
+    box: { description: "Field b", the: xyz.changed.cmd-f/box, as: entity }
+    by: { description: "Field n", the: xyz.changed.cmd-f/by, as: natural }
+
+rule!:
+  assert!: box
+  when:
+    - assert: cmd-f
+      where: { box: ?this, by: ?by }
+    - assert: box
+      where: { this: ?this, owner: ?owner, count: ?old }
+    - assert: math/sum
+      where: { of: ?old, with: ?by, is: ?count }
+
+concept!: &full
+  with:
+    word: { description: "Field w", the: xyz.changed.full/word, as: text }
+
+concept!: &part
+  with:
+    name: { description: "Field n", the: xyz.changed.part/name, as: text }
+    size: { description: "Field s", the: xyz.changed.part/size, as: natural }
+
+rule!:
+  assert: full
+  when:
+    - assert: part
+      where: { this: ?this, name: "big" }
+    - assert: ==
+      where: { this: ?word, is: "yes" }
+
+concept!: &tag
+  with:
+    label: { description: "Field l", the: xyz.changed.tag/label, as: text }
+
+concept!: &made
+  with:
+    kind: { description: "Field k", the: xyz.changed.made/kind, as: text }
+
+rule!:
+  assert: made
+  when:
+    - assert: tag
+      where: { this: ?this, label: ?kind }
+
+concept!: &gauge
+  with:
+    level: { description: "How high", the: xyz.changed.gauge/level, as: natural }
+
+concept!: &high
+  with:
+    says: { description: "What", the: xyz.changed.high/says, as: text }
+
+rule!:
+  assert: high
+  when:
+    - assert: gauge
+      where: { this: ?this, level: ?level }
+    - assert: ">"
+      where: { of: ?level, with: 5 }
+    - assert: ==
+      where: { this: ?says, is: "high" }
+
+concept!: &src
+  with:
+    name: { description: "Name", the: xyz.changed.src/name, as: text }
+
+concept!: &out
+  with:
+    title: { description: "Title", the: xyz.changed.out/title, as: text }
+
+rule!:
+  assert: out
+  when:
+    - assert: src
+      where: { this: ?this, name: ?title }
+
+command!: &press
+  with:
+    what: { description: "Of", the: xyz.changed.press/what, as: entity }
+
+rule!:
+  assert!: gauge
+  when:
+    - assert: press
+      where: { what: ?this }
+    - assert: ==
+      where: { this: ?level, is: 9 }
+
+event!: &on/cmd-a
+  type: "click"
+  where:
+    box: "{this}"
+    by: .currentTarget.dataset.by
+event!: &on/cmd-d
+  type: "click"
+  where:
+    box: "{this}"
+    by: .currentTarget.dataset.by
+
+event!: &on/press
+  type: "click"
+  where:
+    what: "{this}"
+
+view!:
+  this: box
+  show:
+    ui: |
+      <p>{owner} <b>{count}</b> <button on:cmd-a=cmd-a data-by="1">A</button> <button on:cmd-d=cmd-d data-by="1">D</button></p>
+---
+view!:
+  this: part
+  show:
+    ui: |
+      <p>{name} <b>{size}</b></p>
+---
+view!:
+  this: tag
+  show:
+    ui: |
+      <p>{label}</p>
+    directory: |
+      <ul><li subject={this}>{label}</li></ul>
+---
+view!:
+  this: src
+  show:
+    ui: |
+      <p>{name} <button on:press=press>Press</button></p>
+---
+
+box!: { this: id:box/1, owner: "Ann", count: 0 }
+part!: { this: id:part/1, name: "big", size: 3 }
+tag!: { this: id:tag/1, label: "red" }
+gauge!: { this: id:gauge/1, level: 7 }
+src!: { this: id:src/1, name: "One" }

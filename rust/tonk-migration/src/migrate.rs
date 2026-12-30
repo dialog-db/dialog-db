@@ -294,10 +294,8 @@ fn opened(page: &Entity, path: &Value) -> String {
 /// called otherwise once a changed one has its name.
 /// Of one that was converted once there is none, whatever it is called by now.
 ///
-/// The text of a concept or a command says more than what a person changed: a
-/// move takes away the rules that it converts, and the text of a command is
-/// without them on the next device. So there it is the name, of `names`, that
-/// tells.
+/// The text of a concept or a command says more than what a person changed, so
+/// there it is the name, of `names`, that tells.
 fn outdated<'a>(
     outcome: &Outcome,
     names: &BTreeMap<String, String>,
@@ -1293,6 +1291,20 @@ impl Mark {
             let says = Says::Converted;
             return Some(Self { of, says, said });
         }
+        // A move takes away the rules that it converts, and the text of a
+        // command is without them on the next device: its declaration, which
+        // is said first, is what was made of it.
+        let text = match of {
+            Origin::Command(_) => {
+                let mut lines = text.split_inclusive('\n').scan(0, |end, line| {
+                    *end += line.len();
+                    Some((*end, line))
+                });
+                let declared = lines.find(|(_, line)| line.starts_with("(concept "));
+                declared.map_or(text, |(end, _)| &text[..end])
+            }
+            _ => text,
+        };
         let sum = Sha256::digest(text.as_bytes());
         let sum: String = sum[..16].iter().map(|byte| format!("{byte:02x}")).collect();
         Self::on(of, Says::Converted, |part| format!("{part}{sum}"))

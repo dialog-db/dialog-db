@@ -139,6 +139,16 @@ impl Field {
     pub fn many(&self) -> bool {
         self.pick == Pick::All
     }
+
+    /// Whether a rule of 0.5 that asks for a value of `kind` reads this one.
+    /// What an upload stored was an entity there.
+    fn takes(&self, kind: Option<&str>) -> bool {
+        let held = match self.picture {
+            Picture::Alone => "entity",
+            _ => &self.kind,
+        };
+        kind.is_none_or(|kind| kind == held)
+    }
 }
 
 /// What a concept or a command is called, and what it holds.
@@ -196,6 +206,9 @@ pub(crate) struct Names {
     /// The full name of each of those that a person gave a field of their
     /// own: what names it by its address means the library's.
     shared: BTreeMap<String, String>,
+    /// The addresses that a name leads to: a definition that was changed is
+    /// still there under its earlier address, and has no name any more.
+    named: BTreeSet<String>,
     /// The relations that the library of 0.6 declares, and those that are
     /// fields of a command of a person's own.
     known: BTreeSet<String>,
@@ -203,7 +216,10 @@ pub(crate) struct Names {
 
 impl Names {
     pub fn of(space: &Space) -> Self {
-        let mut names = Names::default();
+        let mut names = Names {
+            named: space.names.values().cloned().collect(),
+            ..Names::default()
+        };
         let library: Library =
             serde_json::from_str(include_str!("library.json")).unwrap_or_default();
         let known: BTreeMap<&String, &Known> = space
@@ -311,7 +327,9 @@ impl Names {
                         None => continue,
                     },
                 };
-                if names.claims.contains_key(&relation) || names.command(&[&relation]).is_some() {
+                if names.claims.contains_key(&relation)
+                    || names.command(&[(&relation, None)]).is_some()
+                {
                     continue;
                 }
                 let kind = attribute["as"].as_str().unwrap_or_default();
@@ -601,18 +619,41 @@ impl Names {
             .flatten()
     }
 
-    /// The command that has all of `relations`, and its field of each. The
-    /// one with the fewest fields where several do.
-    pub fn command(&self, relations: &[&str]) -> Option<(&String, &Record)> {
+    /// The command that a rule reads which asks for `relations`, each with its
+    /// type where the rule says one.
+    ///
+    /// A rule of 0.5 reads whatever has these relations with these types, so
+    /// it goes on answering a command that was changed since and still has
+    /// them. Of several that do, it is one that has a name, and of those the
+    /// one with the fewest fields.
+    pub fn command(&self, relations: &[(&str, Option<String>)]) -> Option<(&String, &Record)> {
         self.commands
             .iter()
             .filter_map(|(address, record)| Some((address, record.as_ref().ok()?)))
             .filter(|(_, record)| {
-                relations
-                    .iter()
-                    .all(|relation| record.label(relation).is_some())
+                relations.iter().all(|(relation, kind)| {
+                    let mut fields = record.fields.values();
+                    fields.any(|field| field.relation == *relation && field.takes(kind.as_deref()))
+                })
             })
-            .min_by_key(|(_, record)| record.fields.len())
+            .min_by_key(|(address, record)| (!self.named.contains(*address), record.fields.len()))
+    }
+
+    /// What the command at `address` is called now, where it was changed: the
+    /// one with a name that has a relation of it.
+    pub fn changed_to(&self, address: &str) -> Option<&Record> {
+        if self.named.contains(address) {
+            return None;
+        }
+        let earlier = self.commands.get(address)?.as_ref().ok()?;
+        self.commands
+            .iter()
+            .filter(|(address, _)| self.named.contains(*address))
+            .filter_map(|(_, record)| record.as_ref().ok())
+            .find(|record| {
+                let mut fields = earlier.fields.values();
+                fields.any(|field| record.label(&field.relation).is_some())
+            })
     }
 
     /// Whether tonk's own library declares `relation`, or a command of the
@@ -623,7 +664,7 @@ impl Names {
 
     /// Whether some command has `relation` and no concept does.
     pub fn sent(&self, relation: &str) -> bool {
-        !self.claims.contains_key(relation) && self.command(&[relation]).is_some()
+        !self.claims.contains_key(relation) && self.command(&[(relation, None)]).is_some()
     }
 }
 

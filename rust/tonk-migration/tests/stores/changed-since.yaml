@@ -1,0 +1,70 @@
+command!: &cmd-a
+  description: Command a
+  with:
+    box: { description: "Field b", the: xyz.changed.cmd-a/box, as: entity }
+    by: { description: "Field n", the: xyz.changed.cmd-a/by, as: natural }
+  maybe:
+    note: { description: "Field w", the: xyz.changed.cmd-a/note, as: text }
+
+command!: &cmd-b
+  description: Command b
+  with:
+    box: { description: "Field b", the: xyz.changed.cmd-b/box, as: entity }
+    by: { description: "Field n", the: xyz.changed.cmd-b/by, as: natural }
+    note: { description: "Field w", the: xyz.changed.cmd-b/note, as: text }
+
+command!: &cmd-c
+  description: Command c
+  with:
+    target: { description: "Field b", the: xyz.changed.cmd-c/box, as: entity }
+    by: { description: "Field n", the: xyz.changed.cmd-c/by, as: natural }
+
+command!: &cmd-d
+  description: Command d
+  with:
+    box: { description: "Field b", the: xyz.changed.cmd-d/box, as: entity }
+    by: { description: "Field n", the: xyz.changed.cmd-d/by, as: text }
+
+command!: &cmd-e
+  description: Command e
+  with:
+    box: { description: "Field b", the: xyz.changed.cmd-e/box, as: entity }
+
+command!: &cmd-f
+  description: Command f
+  with:
+    box: { description: "Field b", the: xyz.changed.cmd-f/box, as: entity }
+    by: { description: "Field n", the: xyz.changed.cmd-f/amount, as: natural }
+
+concept!: &part
+  with:
+    name: { description: "Field n", the: xyz.changed.part/name, as: text }
+    size: { description: "Field s", the: xyz.changed.part/size, as: natural }
+  maybe:
+    note: { description: "Field w", the: xyz.changed.part/note, as: text }
+
+concept!: &tag
+  with:
+    label: { description: "Field l", the: xyz.changed.tag/label, as: text }
+    shade: { description: "Field s", the: xyz.changed.tag/shade, as: text }
+
+concept!: &gauge
+  with:
+    level: { description: "How high", the: xyz.changed.gauge/level, as: text }
+
+concept!: &out
+  with:
+    title: { description: "Title", the: xyz.changed.out/title, as: text }
+  maybe:
+    note: { description: "Note", the: xyz.changed.out/note, as: text }
+
+command!: &press
+  with:
+    what: { description: "Of", the: xyz.changed.press/what, as: entity }
+  maybe:
+    hard: { description: "How", the: xyz.changed.press/hard, as: text }
+---
+tag!: { this: id:tag/2, label: "blue", shade: "dark" }
+part!: { this: id:part/2, name: "big", size: 4, note: "new" }
+gauge!: { this: id:gauge/2, level: "8" }
+src!: { this: id:src/2, name: "Two" }

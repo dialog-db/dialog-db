@@ -260,6 +260,15 @@ pub enum Note {
         /// `copy-label`.
         name: String,
     },
+    /// A rule that goes on reading this command as it was before a person
+    /// changed it: the command by that name has no longer what it asks for,
+    /// so the rule does not answer it. It did not in 0.5 either.
+    Earlier {
+        /// The rule's address in 0.5.
+        rule: String,
+        /// What the changed command is called.
+        command: String,
+    },
 }
 
 /// Why something has no text. It stays stored as it is.
@@ -310,6 +319,9 @@ impl fmt::Display for Note {
             Note::Style(Some(name)) => write!(f, "the style {name}"),
             Note::Font(name) => write!(f, "the font {name}"),
             Note::Attribute { element, name } => write!(f, "{name} of {element}"),
+            Note::Earlier { rule, command } => {
+                write!(f, "an answer to {command} as it is now, by the rule {rule}")
+            }
         }
     }
 }

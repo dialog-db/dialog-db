@@ -216,3 +216,20 @@ fn it_names_a_page_with_an_address_of_its_own() {
     space.library.insert("id:notes/page".into());
     assert!(!moved(&space).contains_key("id:notes/page"));
 }
+
+/// Tonk's new library has concepts by these names, and a page of 0.5 has them
+/// in its address: a person's own is called another way, so that both stand.
+#[test]
+fn it_leaves_the_names_of_tonks_pages_to_the_library() {
+    for name in ["issue", "table", "notebook"] {
+        let space: Space = serde_json::from_value(json!({
+            "names": {name: "concept:own"},
+            "concepts": {"concept:own": {"fields": {"note": "the:note"}}},
+            "attributes": {"the:note": {"id": format!("xyz.tonk.{name}/note"), "kind": "text"}},
+        }))
+        .expect("a space");
+        let own = format!(":xyz.tonk/{name}-own");
+        assert_eq!(moved(&space)["concept:own"], own);
+        assert!(text(&space).contains(&format!(" :the {} ", &own[1..])));
+    }
+}

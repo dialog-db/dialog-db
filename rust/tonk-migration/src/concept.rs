@@ -4,8 +4,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Map, Value};
 
-use crate::names::{Claim, Names, Pick, Picture, Record, body, many, stored};
-use crate::{Converted, Kept, Origin, Outcome, Rule, Space};
+use crate::names::{Claim, Names, Pick, Picture, Record, body, kind, many, stored};
+use crate::{Converted, Kept, Note, Origin, Outcome, Rule, Space};
 
 /// A rule by its address, and what became of it.
 type Form<'a> = (&'a String, Result<String, Kept>);
@@ -86,11 +86,21 @@ pub(crate) fn outcomes(space: &Space, names: &Names, naming: &BTreeSet<String>) 
             out.extend(kept);
             continue;
         }
+        // What it says of a rule is for whoever changed the command since.
+        let changed = names.changed_to(address);
+        let earlier = changed.into_iter().flat_map(|now| {
+            replaces.iter().map(|rule| Note::Earlier {
+                rule: rule.clone(),
+                command: format!(":{}", now.full),
+            })
+        });
+        let notes = earlier.collect();
         out.push(Outcome {
             of,
             result: Ok(Converted {
                 text,
                 replaces,
+                notes,
                 ..Converted::default()
             }),
         });
@@ -301,16 +311,26 @@ fn relation(attribute: &Value) -> Result<&str, Kept> {
         })
 }
 
+/// The relation of an attribute that a rule reads, and its type where the
+/// attribute is no collection.
+fn asked(attribute: &Value) -> Result<(&str, Option<String>), Kept> {
+    let said = attribute["the"].is_string().then_some(&attribute["as"]);
+    let kind = said
+        .and_then(Value::as_str)
+        .and_then(|said| kind(said).ok());
+    Ok((relation(attribute)?, kind))
+}
+
 /// The commands `rule` reads, by their address.
 fn commands(rule: &Rule, names: &Names) -> BTreeSet<String> {
     let body = body(&rule.source);
     premises(&body, "when")
         .chain(premises(&body, "unless"))
         .filter_map(|premise| {
-            let read: Vec<&str> = attributes(&premise["assert"])
-                .filter_map(|(_, attribute)| relation(attribute).ok())
+            let read: Vec<_> = attributes(&premise["assert"])
+                .filter_map(|(_, attribute)| asked(attribute).ok())
                 .collect();
-            let sent = read.iter().any(|relation| names.sent(relation));
+            let sent = read.iter().any(|(relation, _)| names.sent(relation));
             names.command(&read).filter(|_| sent)
         })
         .map(|(address, _)| address.clone())
@@ -552,8 +572,8 @@ fn read(premise: &Value, names: &Names, variables: &mut Variables) -> Result<Vec
         return Ok(vec![applied(formula, terms, variables)?]);
     }
     let concept = &premise["assert"];
-    let read: Vec<&str> = attributes(concept)
-        .map(|(_, attribute)| relation(attribute))
+    let read: Vec<_> = attributes(concept)
+        .map(|(_, attribute)| asked(attribute))
         .collect::<Result<_, _>>()?;
     if read.is_empty() {
         return Err(unreadable());
@@ -564,12 +584,12 @@ fn read(premise: &Value, names: &Names, variables: &mut Variables) -> Result<Vec
     };
     // Several forms are of one subject only where it has a name.
     let this = match this.as_str() {
-        "_" if read.len() > 1 && !read.iter().any(|relation| names.sent(relation)) => {
+        "_" if read.len() > 1 && !read.iter().any(|(relation, _)| names.sent(relation)) => {
             variables.fresh("subject")
         }
         _ => this,
     };
-    if read.iter().any(|relation| names.sent(relation)) {
+    if read.iter().any(|(relation, _)| names.sent(relation)) {
         let (_, command) = names.command(&read).ok_or_else(unreadable)?;
         let mut fields = Vec::new();
         let mut there = Vec::new();
