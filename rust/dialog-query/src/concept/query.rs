@@ -30,7 +30,7 @@ use std::fmt;
 use std::iter;
 
 use crate::attribute::layer::{HeadLayer, layer_slot};
-use crate::attribute::query::all::{pushes_interval, read_kind};
+use crate::attribute::query::all::{pushes_interval, read_kind, selects_value_range};
 use crate::attribute::{LayersRead, The};
 use crate::concept::descriptor::{ConceptDescriptor, ConceptFieldDescriptor};
 use crate::corpus::{CorpusRelation, Type, Value};
@@ -69,7 +69,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, hash_map};
 use std::fmt::Display;
 use std::future;
 use std::mem;
-use std::pin::Pin;
+use std::pin::{Pin, pin};
 use std::ptr;
 use std::slice;
 use std::sync::Arc;
@@ -1064,7 +1064,17 @@ impl ConceptQuery {
             let Some(query) = app.as_ref() else {
                 return;
             };
-            let mut rules = Provider::<SelectRules>::execute(env, query.predicate.clone()).await?;
+            let asking = Provider::<SelectRules>::execute(env, query.predicate.clone());
+            // The claims stored under the relation are read whatever its rules
+            // are, so the first of them is asked for beside the rules.
+            let whole = match descent.rooted() || ranges.is_some() || narrowing.is_some() {
+                true => None,
+                false => query.whole_relation(&first),
+            };
+            let mut rules = match whole {
+                Some(relation) => while_waiting(asking, || reach(relation, env)).await?,
+                None => asking.await?,
+            };
             let Some(query) = app.as_ref() else {
                 return;
             };
@@ -1192,6 +1202,30 @@ impl ConceptQuery {
                     yield row?;
                 }
             }
+        }
+    }
+
+    /// The relation whose stored claims this reads from the first on,
+    /// whatever rules derive it too: that of an attribute concept in no layer
+    /// by name, where `row` leaves the entity and the value free and nothing
+    /// bounds the value.
+    fn whole_relation(&self, row: &Match) -> Option<CorpusRelation> {
+        let (name, field) = self.predicate.attribute_field()?;
+        let free = |name: &str| match self.terms.get(name) {
+            Some(Term::Constant(_)) => false,
+            Some(term) => !row.contains(term) && !selects_value_range(term),
+            None => true,
+        };
+        match field.the() {
+            The::Relation(relation)
+                if field.descriptor().layer().is_none()
+                    && !self.terms.has_shapes()
+                    && free("this")
+                    && free(name) =>
+            {
+                Some(relation.into())
+            }
+            _ => None,
         }
     }
 
@@ -3167,6 +3201,45 @@ impl ConceptQuery {
             predicate: ConceptDescriptor::try_from(fields)?,
             terms: self.terms.rekeyed(named),
         })
+    }
+}
+
+/// `main`, with what `ahead` makes polled beside it once `main` waits for
+/// something. `main` never waits for it, and where it is done first what is
+/// left of the other is dropped.
+async fn while_waiting<T, Ahead: Future<Output = ()>>(
+    main: impl Future<Output = T>,
+    ahead: impl FnOnce() -> Ahead,
+) -> T {
+    let mut main = pin!(main);
+    let (mut ahead, mut reading) = (Some(ahead), None);
+    future::poll_fn(|context| {
+        let polled = main.as_mut().poll(context);
+        if polled.is_pending() {
+            if let Some(ahead) = ahead.take() {
+                reading = Some(Box::pin(ahead()));
+            }
+            if let Some(ahead) = &mut reading
+                && ahead.as_mut().poll(context).is_ready()
+            {
+                reading = None;
+            }
+        }
+        polled
+    })
+    .await
+}
+
+/// Read the first claim stored under `relation`, for what it fetches: a
+/// replica that lacks its block asks for it here. What fails is read again,
+/// and reported, by the evaluation.
+async fn reach<'a, Env>(relation: CorpusRelation, env: &'a Env)
+where
+    Env: crate::Scope<'a>,
+{
+    let selector = dialog_corpus::Selector::new().the(relation);
+    if let Ok(mut rows) = Provider::<dialog_corpus::Select<'_>>::execute(env, selector).await {
+        let _ = rows.next().await;
     }
 }
 
