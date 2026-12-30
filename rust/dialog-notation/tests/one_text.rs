@@ -392,3 +392,64 @@ async fn it_answers_a_rule_edited_to_read_itself_as_any_program_does() -> Result
     }
     Ok(())
 }
+
+/// Every fact of the rules stored, as it is written.
+async fn rule_facts<E: dialog_notation::apply::Writer>(
+    notebook: &Notebook<E>,
+) -> Result<BTreeSet<String>> {
+    let mut facts = BTreeSet::new();
+    for rule in rules(notebook).await? {
+        let claims = Selector::new().of(rule.parse()?);
+        let claims = notebook.branch.claims().select(claims);
+        let found = claims.perform(&notebook.operator).await?;
+        let found: Vec<_> = found.try_collect().await?;
+        for fact in found {
+            let fact = fact.to_owned()?;
+            facts.insert(format!("{} {} {:?}", fact.of, fact.the, fact.is));
+        }
+    }
+    Ok(facts)
+}
+
+/// A rule with a variable of it renamed is the same rule: a program that saves
+/// it over the one it knows leaves what is stored as a program started again
+/// does, and the rule answers.
+#[dialog_common::test]
+async fn it_keeps_a_rule_whose_variable_is_renamed() -> Result<()> {
+    for [before, after] in [
+        ["{:r [... (distinct ?t)]}", "{:r [... (distinct ?title)]}"],
+        ["{:r (distinct ?t)}", "{:r (distinct ?title)}"],
+        [
+            "{:html [:ul ... (distinct [:li ?t])]}",
+            "{:html [:ul ... (distinct [:li ?title])]}",
+        ],
+    ] {
+        let renamed = building(after).replace(":item/title ?t)", ":item/title ?title)");
+        let mut left = Vec::new();
+        for again in [false, true] {
+            let mut notebook = Notebook::open().await?;
+            notebook.submit(CLAIMS).await?;
+            notebook
+                .submit("(assert (l:1 :list/name \"Corner\")) (assert (i:1 :item/list l:1 :item/title \"Milk\"))")
+                .await?;
+            notebook.submit(&building(before)).await?;
+            let stored = rules(&notebook).await?;
+            assert!(!stored.is_empty());
+            if again {
+                notebook.reopen(&[CLAIMS])?;
+            }
+            notebook.submit(&renamed).await?;
+            assert_eq!(
+                rules(&notebook).await?,
+                stored,
+                "{after}, started again: {again}"
+            );
+            let select = "(select (l:1 :list/shape ?v))";
+            let (rows, _) = notebook.submit(select).await?;
+            assert_eq!(rows.len(), 1, "{after}, started again: {again}");
+            left.push((rule_facts(&notebook).await?, rows));
+        }
+        assert_eq!(left[0], left[1], "{after}");
+    }
+    Ok(())
+}
