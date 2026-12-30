@@ -14,17 +14,21 @@ mod reach;
 
 use std::collections::{BTreeSet, HashSet};
 
-use anyhow::Result;
+use anyhow::{Context as _, Result};
 use dialog_common::Blake3Hash;
-use dialog_corpus::{Cardinality, Changes, Entity, Statement as _, Update as _, Value};
+use dialog_corpus::{
+    Cardinality, Changes, Entity, Fact, Instruction, Statement as _, Update as _, Value,
+};
 use dialog_credentials::Credential;
 use dialog_peer::helpers::test_session_with_peer;
 use dialog_peer::{Peer, PeerSpace, Session};
 use dialog_query::query::Output as _;
 use dialog_query::rule::canonical::Label;
+use dialog_query::rule::statement::Reach;
 use dialog_query::{ConceptConclusion, ConceptQuery, InductiveRule, Parameters, Term};
 use serde_json::{Value as Json, json};
 
+use super::{Stimulus, Trigger};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::helpers::filesystem_session_with_peer;
 use crate::helpers::{Failing, Fault, arrive, reachable_blocks, test_repo};
@@ -487,4 +491,34 @@ on_both_providers! {
     at_the_commit_the_layer_reads_again:
         it_fires_at_the_commit_the_layer_reads_again_on_a_volatile_replica,
         it_fires_at_the_commit_the_layer_reads_again_on_a_filesystem_replica;
+}
+
+/// What an effect on a derived relation is taken to read of the entities a
+/// pull brought grows with the rows alone, not with the relations they are
+/// of: a peer chooses both, and a pull of a thousand relations asked for
+/// every pair of a relation and an entity.
+#[dialog_common::test]
+fn it_reads_ahead_as_many_cells_as_rows_arrive() -> Result<()> {
+    let rule = effect(None, None)?;
+    let trigger = Trigger::of(&rule).context("an effect")?;
+    let derived = [Reach::Relation("cmd/done".parse()?)].into();
+    let cells = |rows: usize| -> Result<HashSet<_>> {
+        let mut changes = Changes::new();
+        for n in 0..rows {
+            let (the, of) = (format!("doc/field{n}"), format!("doc:{n}"));
+            changes.merge(write(PRIMARY, &the, &of, "a")?);
+        }
+        let mut stimulus = Stimulus::default();
+        stimulus.land(changes.into_instructions());
+        let arrived = stimulus.rows.iter().filter_map(Instruction::asserted);
+        let arrived: Vec<Fact> = arrived.cloned().collect();
+        assert_eq!(arrived.len(), rows);
+        Ok(trigger.cells(&rule, &arrived, &stimulus, &derived))
+    };
+    let named = trigger.beside().len() + trigger.replaces(&rule).len();
+    for rows in [1, 10, 300] {
+        assert_eq!(cells(rows)?.len(), rows * (1 + named), "{rows} rows");
+    }
+    assert!(named > 0, "the effect names a relation of the entity");
+    Ok(())
 }

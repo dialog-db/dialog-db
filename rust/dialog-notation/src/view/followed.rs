@@ -3,9 +3,10 @@
 //! [`Live::watch`] keeps a select by one view, the one it was checked with.
 //! Views are stored and synced as every rule is, so another device may add
 //! one, define it again or take it away while the page is open. A
-//! [`Followed`] select watches the rules that conclude the relations it is
-//! drawn by. When they change it is checked again, and where it comes to
-//! another view the page is told to draw anew ([`Shown::Drawn`]).
+//! [`Followed`] select watches the rules that a read of each relation it is
+//! drawn by is answered by. Which they are the engine says, so one that is set
+//! aside is as one taken away. When they change it is checked again, and where
+//! it comes to another view the page is told to draw anew ([`Shown::Drawn`]).
 //!
 //! What the branch holds decides, also where the page's own program defines
 //! the view: of several the one stored last is drawn, the program's own among
@@ -16,12 +17,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use dialog_corpus::{Entity, Relation};
-use dialog_query::attribute::query::DynamicAttributeQuery;
-use dialog_query::rule::statement::{derives_attr, on_entity};
-use dialog_query::{Any, Cardinality, Term};
 use dialog_repository::Subscription;
 use futures_util::future::{join, try_join_all};
 
+use super::answering::Answering;
 use super::leveled::Leveled;
 use super::mount::Frame;
 use super::places::Places;
@@ -68,10 +67,10 @@ enum Told {
     Rows(Option<Vec<Syntax>>),
 }
 
-/// The rules that conclude one relation.
+/// The rules a read of one relation is answered by.
 struct Watched {
     /// `None` for a relation no rule can say it concludes.
-    feed: Option<Subscription<DynamicAttributeQuery>>,
+    feed: Option<Subscription<Answering>>,
     /// Whether it was read yet.
     read: bool,
 }
@@ -198,7 +197,7 @@ impl Watched {
             return Ok(false);
         };
         let first = !std::mem::replace(&mut self.read, true);
-        let rules: BTreeSet<Entity> = delta.asserted.into_iter().map(|rule| rule.of).collect();
+        let rules: BTreeSet<Entity> = delta.asserted.into_iter().map(|rule| rule.0).collect();
         Ok(!first || warned || !rules.iter().eq(drawn))
     }
 }
@@ -214,17 +213,8 @@ impl Followed {
                 continue;
             }
             let on = relation.parse::<Relation>().ok();
-            let on = on.and_then(|relation| on_entity(&relation));
-            let feed = on.map(|on| {
-                let concluding = DynamicAttributeQuery::new(
-                    Term::from(dialog_query::Relation::from(derives_attr())),
-                    Term::var("rule"),
-                    Term::<Any>::constant(on),
-                    Term::var("cause"),
-                    Some(Cardinality::Many),
-                );
-                self.live.branch().subscribe(concluding)
-            });
+            let answering = on.and_then(|relation| Answering::of(&relation).ok());
+            let feed = answering.map(|answering| self.live.branch().subscribe(answering));
             let watched = Watched { feed, read: false };
             self.watched.insert(relation.clone(), watched);
         }
@@ -239,8 +229,8 @@ impl Followed {
 
     /// What changed since the last poll. The first tells the whole of it.
     ///
-    /// A poll that fails loses nothing: the next one that does not tells what
-    /// changed since.
+    /// A poll that fails, or that is dropped before it ends, loses nothing: the
+    /// next one that does neither tells what changed since.
     pub async fn poll<E: Reader>(&mut self, env: &E) -> Result<Shown, LiveError> {
         let views = &self.views;
         let warned = !self.said.is_empty();
@@ -248,20 +238,17 @@ impl Followed {
             let drawn = views.get(relation).and_then(Option::as_ref);
             watched.poll(drawn, warned, env)
         });
+        // What tells of a change tells it once. Stale until each has been
+        // heard, so that a poll dropped before has the next one look again.
+        let stale = std::mem::replace(&mut self.stale, true);
         // Side by side: a page waits for its rows alone.
         let (moved, polled) = join(
             try_join_all(watching),
             Box::pin(self.kept.poll(&mut self.told, env)),
         )
         .await;
-        match moved {
-            Ok(moved) => self.stale |= moved.contains(&true),
-            // Some may have told of a change that is not told again.
-            Err(error) => {
-                self.stale = true;
-                return Err(error);
-            }
-        }
+        // Where one failed, another may have told of a change.
+        self.stale = stale | moved?.contains(&true);
         polled?;
         if self.stale {
             self.look(env).await?;
