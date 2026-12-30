@@ -278,10 +278,11 @@ pub enum QuarantineReason {
         /// aside over: which rule tests what, and how.
         tested: Option<Tested>,
     },
-    /// The rule concludes or reads a relation on a cycle of rules that
-    /// the cycle concludes or reads under two types. A cycle's rules are
-    /// evaluated together, one table a relation, so a relation on a
-    /// cycle takes one type. The rules are taken in the order they were
+    /// The rule concludes a relation on a cycle of rules that the cycle
+    /// concludes under two types. A cycle's rules are evaluated together,
+    /// one table a relation, so a relation on a cycle takes one type. A
+    /// premise that reads it under another gives it none: it takes the
+    /// values of the table its type reads. The rules are taken in the order they were
     /// installed ([`Installed`]), those of one install in the order of
     /// their identities, and each that gives such a relation a second type
     /// beside those kept before it is set aside: a rule that answered is
@@ -290,10 +291,7 @@ pub enum QuarantineReason {
     /// rules sets aside the same ones, whatever order they arrived in.
     ///
     /// The limit counts every rule concluding into the cycle's relation,
-    /// one reading nothing on the cycle included: the fixpoint's join
-    /// binds a member table's rows without checking their type, so a row
-    /// of another type would reach a read of this one unconverted. Issue
-    /// #1200 (type-check the recursive fixpoint's join) lifts it.
+    /// one reading nothing on the cycle included. Issue #1200 is to lift it.
     TypedRecursion {
         /// The relation the cycle types twice.
         relation: Entity,
@@ -499,33 +497,6 @@ fn rule_edges(rule: &DeductiveRule) -> Vec<Edge> {
         })
         .flatten()
         .collect()
-}
-
-/// The concepts the edges of `rule` lead to ([`rule_edges`]) that a premise
-/// reads under a type, each with the type.
-fn typed_reads(rule: &DeductiveRule) -> Vec<(Entity, Type)> {
-    let mut reads = Vec::new();
-    let mut read = |target: &ConceptDescriptor| {
-        if let Some(kind) = read_type(target) {
-            reads.push((ProgramAnalysis::node(target), kind));
-        }
-    };
-    for premise in rule.analysis().premises() {
-        let query = match premise {
-            Premise::Assert(Proposition::Concept(query))
-            | Premise::Unless(Negation(Proposition::Concept(query))) => {
-                read(&query.predicate);
-                continue;
-            }
-            Premise::Assert(Proposition::Attribute(query))
-            | Premise::Unless(Negation(Proposition::Attribute(query))) => query,
-            Premise::Assert(Proposition::OptionalAttribute(query)) => query.query(),
-            _ => continue,
-        };
-        let edges = attribute_edges(query, Polarity::Positive);
-        edges.iter().flatten().for_each(|(target, ..)| read(target));
-    }
-    reads
 }
 
 /// The edges of an attribute premise, read under `polarity`: one to its
@@ -1273,12 +1244,10 @@ struct RuleEdges<'a> {
     /// or the keyed collection whose entry `concept` is.
     bundle: Entity,
     edges: Vec<(Node, Polarity)>,
-    /// The rule itself, where the edges are one rule's: what it
-    /// concludes and reads under a type is read from it where its node
-    /// is on a cycle ([`Graph::typed_recursion`]).
+    /// The rule itself, where the edges are one rule's: the type it
+    /// concludes under is read from it where its node is on a cycle
+    /// ([`Graph::typed_recursion`]).
     source: Option<&'a DeductiveRule>,
-    /// What [`read_types`](RuleEdges::read_types) answers, once asked.
-    read_under: OnceCell<Vec<(Node, Type)>>,
 }
 
 impl RuleEdges<'_> {
@@ -1301,24 +1270,6 @@ impl RuleEdges<'_> {
         self.source
             .and_then(concluded_type)
             .filter(|_| self.rule().is_some())
-    }
-
-    /// Each relation the rule reads under a type, with the type. A read
-    /// whose edge is left out of the graph is none here.
-    fn read_types(&self) -> &[(Node, Type)] {
-        self.read_under.get_or_init(|| {
-            let Some(source) = self.source else {
-                return Vec::new();
-            };
-            typed_reads(source)
-                .into_iter()
-                .filter_map(|(target, kind)| {
-                    let node = Node::Concept(target);
-                    let drawn = self.edges.iter().any(|(read, _)| *read == node);
-                    drawn.then_some((node, kind))
-                })
-                .collect()
-        })
     }
 }
 
@@ -1572,7 +1523,6 @@ impl Entries {
             .map(|(whole, (entries, any))| RuleEdges {
                 of_installed: false,
                 identity: OnceCell::new(),
-                read_under: OnceCell::new(),
                 installed: Installed::Builtin,
                 held: &[],
                 concept: Node::Concept(whole.clone()),
@@ -1851,14 +1801,11 @@ impl Graph {
                 let index = self.index_of.get(node).copied();
                 index.filter(|index| self.component[*index] == component)
             };
-            let typed = rule.read_types().iter();
             let added = Added {
                 concludes,
                 under: rule.concluded_type(),
                 reads: rule.edges.iter().filter_map(|(to, _)| near(to)).collect(),
-                typed: typed
-                    .filter_map(|(to, kind)| Some((near(to)?, *kind)))
-                    .collect(),
+                typed: Vec::new(),
             };
             match place(rule, rules, &first) {
                 Some(place) => taken.entry(place).or_default().push(added),
@@ -1987,10 +1934,10 @@ impl Graph {
     }
 
     /// Each type a relation on a cycle is given, by the place of its node:
-    /// by each rule concluding it under one, and
-    /// by each premise reading it under one in a rule, or a concept's
-    /// selecting read, on the same cycle. A rule `set_aside` names is left
-    /// out.
+    /// by each rule concluding it under one, and by a concept's selecting
+    /// read on the same cycle. A premise reading it under a type gives it
+    /// none: the cycle holds each value as it was concluded, and the premise
+    /// takes those its type reads. A rule `set_aside` names is left out.
     fn given_on_cycles(
         &self,
         rules: &[RuleEdges<'_>],
@@ -2014,15 +1961,8 @@ impl Graph {
             if !cyclic(at) || set_aside(rule) {
                 continue;
             }
-            let component = self.component[at];
             if let Some(kind) = rule.concluded_type() {
                 given.entry(at).or_default().push(kind);
-            }
-            for (node, kind) in rule.read_types() {
-                let to = self.index_of.get(node).copied();
-                if let Some(to) = to.filter(|to| self.component[*to] == component) {
-                    given.entry(to).or_default().push(*kind);
-                }
             }
         }
         for (from, target, kind) in selecting_typed {
@@ -2485,7 +2425,6 @@ impl<'a> Edges<'a> {
                     rules.push(RuleEdges {
                         of_installed: position >= implicit,
                         identity: OnceCell::new(),
-                        read_under: OnceCell::new(),
                         installed,
                         held,
                         concept: node,
@@ -2530,7 +2469,6 @@ impl<'a> Edges<'a> {
                     rules.push(RuleEdges {
                         of_installed: position >= implicit,
                         identity: OnceCell::new(),
-                        read_under: OnceCell::new(),
                         installed,
                         held,
                         concept: node.clone(),
