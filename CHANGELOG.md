@@ -14,24 +14,44 @@ says how to cut a release.
 
 ## Unreleased
 
-### A fact about a keyword is accepted in a later document
+### Branches of two storage formats read together answer the newest claim
 
-[#2528](https://github.com/dialog-db/dialog-db/pull/2528), for [#2526](https://github.com/dialog-db/dialog-db/issues/2526).
+[#2436](https://github.com/dialog-db/dialog-db/pull/2436), for
+[#1282](https://github.com/dialog-db/dialog-db/issues/1282).
 
-`(assert (:home/list :todo/title "home"))` was refused, as if no concept
-declared `:todo/title`, unless the same document declared it. A fact about any
-other entity was accepted.
+A read over a branch v0.2.0 or an earlier release wrote, not yet migrated,
+and one in the format every release since v0.3.0 writes could keep an
+older copy of a claim and drop the newer one, so a relation of one value
+answered a value that had been replaced. The two formats order the numbers
+of a cell differently, and the merge compared copies as if both ran in one
+order.
 
 What this changes for you:
 
-- A document may read and write facts about a keyword by the concepts the branch
-  holds. So may what a macro expands to.
-- A name that no concept declares is refused as before.
+- A query over joined branches, or over the layers of a stack, answers the
+  same whichever of them is migrated and in whichever order they are
+  joined. `5` and `5.0`, two claims of the older format, are one in such a
+  read, as they are once the branch is migrated. Before, that depended on
+  which branch came first. One case still differs until then: a retraction
+  laid over the read and not committed hides a claim of a branch in the
+  older format only by the number type it is stored in, so one of `5.0`
+  leaves a stored `5`.
+- The numbers, symbols and records of one cell of a branch in the older
+  format are held in memory while they are put in order, so a read that
+  stops within them has read all of them. Where nothing of it is held, the
+  first page of a list on such a branch that is longer than a leaf, some
+  500 to 700 small numbers, takes one round trip more, and that one
+  fetches the whole list, 64 blocks at a time. `Branch::migrate_storage`
+  ends both. Text and entities, reads of a
+  collection's greatest keys, and branches of one format are as before.
 
-Why: a form headed by a keyword was taken for a command alone, and the names
-after the keyword were not looked up.
+Why: branches are migrated one at a time, so a space from v0.2.0 or before
+is read in both formats until the last of them is.
 
-Compatibility and migration: nothing stored changes.
+#### Compatibility and migration
+
+- Nothing stored is rewritten, and there is nothing to run. An older release
+  reading such a mix still answers as it did.
 
 ### In a loop of rules, a head that names a type concludes that type alone
 
@@ -460,6 +480,51 @@ said so. The mark says it, as it does in a condition, a record and a head.
   attribute or a handler is stored as other rules than before.
 - Facts are not touched.
 
+### Breaking: a row of a list that may be missing says so
+
+[#2494](https://github.com/dialog-db/dialog-db/pull/2494), for [#2211](https://github.com/dialog-db/dialog-db/issues/2211).
+
+`[... (distinct ?note)]` was taken where only `(option ?note)` reads the note,
+and left out each row without one. A page refused it already.
+
+What this changes for you:
+
+- A plain `?note` that may be missing is refused as the whole row of a list, in
+  `... (distinct ?note)` and `... {?at ?note}`, with `Error::WritesUnmarked`.
+  Write `... (distinct (option ?note))`, which leaves the row out where there is
+  none, or add the premise `(text ?note)`.
+
+Why: reading the rule tells which rows it leaves out, as in the parts of a list
+and the members of a record.
+
+#### Compatibility and migration
+
+- Nothing is rewritten. A stored rule with a plain row runs on and answers as
+  before.
+
+### Breaking: a type inside `[... PATTERN]` or `#{... PATTERN}` is refused
+
+[#2482](https://github.com/dialog-db/dialog-db/pull/2482), for [#2199](https://github.com/dialog-db/dialog-db/issues/2199).
+
+`(?t :k/m [... {:a (text ?x)}])` also found the list `[{:a 4}]`, and
+`#{... {:a (text ?x)}}` the set `#{{:a 4}}`: the type was dropped, and nothing
+said so.
+
+What this changes for you:
+
+- A type on a variable or on `_` in what every item of a list or a set matches is
+  refused in a select and in a rule, with `CollectedError::MemberTyped`. The error says
+  how to read the items one at a time, `(?all collection-member {:a (text ?x)})`,
+  where the type holds.
+- Types elsewhere are asked as before: `[{:a (text ?x)}]`.
+
+Why: a rule stored with a type that is not asked would conclude less once it is,
+and two releases side by side would disagree. Types there come later.
+
+#### Compatibility and migration
+
+- Nothing is rewritten. A stored rule with such a type runs on without asking it.
+
 ### Breaking: a list of rows inside a list stays a list
 
 [#2428](https://github.com/dialog-db/dialog-db/pull/2428), for [#2420](https://github.com/dialog-db/dialog-db/issues/2420).
@@ -779,6 +844,25 @@ What this changes for you:
   value would be.
 
 Why: what a rule answers does not depend on which program wrote it.
+
+### A fact about a keyword is accepted in a later document
+
+[#2528](https://github.com/dialog-db/dialog-db/pull/2528), for [#2526](https://github.com/dialog-db/dialog-db/issues/2526).
+
+`(assert (:home/list :todo/title "home"))` was refused, as if no concept
+declared `:todo/title`, unless the same document declared it. A fact about any
+other entity was accepted.
+
+What this changes for you:
+
+- A document may read and write facts about a keyword by the concepts the branch
+  holds. So may what a macro expands to.
+- A name that no concept declares is refused as before.
+
+Why: a form headed by a keyword was taken for a command alone, and the names
+after the keyword were not looked up.
+
+Compatibility and migration: nothing stored changes.
 
 ### Breaking: a view with no concept of its own is asked for by its name on every device
 
@@ -3049,6 +3133,23 @@ What this changes for you:
   is compiled today.
 
 Why: a rule is to be stored as its definition, and what is stored has to run.
+
+### A view refuses an `unless` over a key that no entry can have
+
+[#2484](https://github.com/dialog-db/dialog-db/pull/2484), for [#2090](https://github.com/dialog-db/dialog-db/issues/2090).
+`(unless (?n :n/k* {?k _})) (?k = 3)` leaves nothing out, as a key is text or a keyword.
+A select, a rule and an effect refused it, and a view took it.
+
+What this changes for you:
+
+- A view with such an `unless` is refused by the check, which names the key. Take the
+  `unless` out, or correct the key.
+
+Why: an `unless` that never leaves anything out is a mistake, whichever form it stands in.
+
+#### Compatibility and migration
+
+- Nothing is rewritten, and a view stored before is read as before.
 
 ### Breaking: a peer whose directory was moved or copied opens its own spaces
 

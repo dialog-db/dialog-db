@@ -78,14 +78,22 @@ export function mount(root, fire) {
   // data says the control holds, and is applied whole even where the
   // element is focused, so what was typed or ticked does not outlive an
   // event that changed nothing. Only while the control still holds what
-  // was sent: what was typed after the event is the person's. The entry
-  // goes once the event's answer has been applied, whatever it held, so
-  // it never makes a later Set clobber typing.
+  // was sent: what was typed after the event is the person's. An event
+  // fired before the one before it was answered waits behind it: a Set is
+  // then the answer to the first, and what the control holds is of the
+  // last. Each goes once its answer has been applied, whatever it held,
+  // so it never makes a later Set clobber typing.
   const answering = new Map();
 
   /** What a control holds now, as an answering Set compares it. */
   function held(element) {
     return { value: element.value, checked: element.checked };
+  }
+
+  function forget(element, entry) {
+    const left = (answering.get(element) || []).filter((each) => each !== entry);
+    if (left.length > 0) answering.set(element, left);
+    else answering.delete(element);
   }
 
   function bind(id, element, events) {
@@ -99,17 +107,16 @@ export function mount(root, fire) {
         // A binding that posts nothing only prevents or stops the event.
         if (!binding.posts) return;
         const entry = { sent: held(element) };
-        answering.set(element, entry);
+        answering.set(element, [...(answering.get(element) || []), entry]);
         const answered = fire({
           binding: binding.binding,
           data: binding.reads.map((each) => datum(read(event, each))),
         });
+        entry.waits = !!answered && typeof answered.then === "function";
         // The page's `fire` gives back what settles once the event's
         // answer was applied; one that gives back nothing is answered at
         // once, by the ops that follow in this turn or none.
-        const done = () => {
-          if (answering.get(element) === entry) answering.delete(element);
-        };
+        const done = () => forget(element, entry);
         Promise.resolve(answered).then(done, done);
       };
       element.addEventListener(binding.kind, listener);
@@ -123,10 +130,14 @@ export function mount(root, fire) {
       if (value === null) element.removeAttribute(name);
       else element.setAttribute(name, value);
     }
-    const entry = answering.get(element);
-    if (entry) answering.delete(element);
+    const [entry, ...later] = answering.get(element) || [];
+    const last = !!entry && !entry.applied && later.length === 0;
+    if (entry) {
+      entry.applied = true;
+      if (!entry.waits) forget(element, entry);
+    }
     const unchanged =
-      !!entry && entry.sent.value === element.value && entry.sent.checked === element.checked;
+      last && entry.sent.value === element.value && entry.sent.checked === element.checked;
     if (!unchanged && focused(element)) return;
     const tag = element.tagName;
     const has = (name) => given.some(([held, value]) => held === name && value !== null);
