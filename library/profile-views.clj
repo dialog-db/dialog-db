@@ -208,7 +208,7 @@
 (concept :join-failure-view/ui :the xyz.tonk.join.failure.view/ui :as {:html any})
 
 (view/html (?this :join-failure-view/ui ?view)
-  (?this :join/failure {:kind ?kind})
+  (?this :join/failure {:kind ?kind :reason ?reason})
   (?view = [:section {:class "fabb-task tonk-task join-closed"
                       :data-id ?this
                       :data-kind ?kind
@@ -222,6 +222,11 @@
                              :data-link-closed ""
                              :tabindex "-1"}
                "Whoever shared it turned it off, so it can’t be used to join. Ask them for a new one."]
+             [:tonk-message {:kind "error"
+                             :heading "this space didn’t open"
+                             :data-link-failed ""
+                             :tabindex "-1"}
+               ?reason]
              [:div {:class "fabb-actions"} [:a {:href "/"} "your spaces"]]]))
 
 ; YAML 1823, `ui`.

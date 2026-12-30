@@ -115,17 +115,13 @@
 ; Why it failed, in words a person can be shown; empty when it did not.
 (concept :space-removal/detail :the xyz.tonk.space-removal/detail :as text)
 
-; What the palette does with a field of a command, `role:` of the YAML. A command
-; here is one record and its fields are no attributes, so the role stands on the
-; attribute the intent carries the value on.
-(concept :attribute/role :the tonk.dialog.intent.attribute/role :as text)
-
-(assert (:xyz.tonk.command.rename-repository/name :attribute/role "goal"))
-
-; The target space DID.
-(concept :rename-space/space :the xyz.tonk.rename-repository/space :as entity)
-
-(assert (:xyz.tonk.rename-repository/space :attribute/role "object"))
+; What the palette does with a member of a command's record, on the command
+; itself.
+;   :member - The member's name.
+;   :role - The part it plays in what is typed: "object", "goal", "source",
+;     "location", "instrument", "format", "modifier" or "alias". "now" is not
+;     typed: it is the moment the command is run.
+(concept :action/role :the tonk.dialog.intent.action/role :as {:member text :role text})
 
 ; Rename a space from the profile Hub.
 ;   :space - The target space DID.
@@ -144,6 +140,9 @@
 (assert (:xyz.tonk/rename-repository :action/name* "rename"))
 
 (assert (:xyz.tonk/rename-repository :action/name* "rename space"))
+
+(assert (:xyz.tonk/rename-repository :action/role* {:member "space" :role "object"}))
+(assert (:xyz.tonk/rename-repository :action/role* {:member "name" :role "goal"}))
 
 ; Stamp the requesting tab's site for its current path on this branch.
 ;   :path - The route path the tab is at, matched against the route table.
@@ -209,13 +208,6 @@
   (?this :seed/source ?source)
   (?this :seed/replaces ?replaces))
 
-(assert (:xyz.tonk.command.pause-sync/time :attribute/role "now"))
-
-; The target space DID — the replica whose auto-sync is flipped.
-(concept :pause-sync/space :the xyz.tonk.pause-sync/space :as entity)
-
-(assert (:xyz.tonk.pause-sync/space :attribute/role "object"))
-
 ; Toggle auto-sync (pause ⇄ resume) for a space.
 ;   :time - The click's timestamp; makes each dispatch a distinct transient.
 ;   :space - The target space DID — the replica whose auto-sync is flipped.
@@ -225,12 +217,8 @@
 
 (assert (:xyz.tonk/pause-sync :action/name* "resume sync"))
 
-; The space to make readable by anyone.
-(concept :publish/space :the xyz.tonk.publish/space :as entity)
-
-(assert (:xyz.tonk.publish/space :attribute/role "object"))
-
-(assert (:xyz.tonk.publish/time :attribute/role "now"))
+(assert (:xyz.tonk/pause-sync :action/role* {:member "space" :role "object"}))
+(assert (:xyz.tonk/pause-sync :action/role* {:member "time" :role "now"}))
 
 ; Make a space readable by anyone who opens its address.
 ;   :space - The space to make readable by anyone.
@@ -241,12 +229,8 @@
 
 (assert (:xyz.tonk.space/publish :action/name* "publish space"))
 
-; The space to make private again.
-(concept :unpublish/space :the xyz.tonk.unpublish/space :as entity)
-
-(assert (:xyz.tonk.unpublish/space :attribute/role "object"))
-
-(assert (:xyz.tonk.unpublish/time :attribute/role "now"))
+(assert (:xyz.tonk.space/publish :action/role* {:member "space" :role "object"}))
+(assert (:xyz.tonk.space/publish :action/role* {:member "time" :role "now"}))
 
 ; Make a published space private again, and stop its readers reading.
 ;   :space - The space to make private again.
@@ -257,17 +241,8 @@
 
 (assert (:xyz.tonk.space/unpublish :action/name* "unpublish space"))
 
-; The agent to let in, by its agent space's DID.
-(concept :invite-agent/agent :the xyz.tonk.invite-agent/agent :as entity)
-
-(assert (:xyz.tonk.invite-agent/agent :attribute/role "object"))
-
-; The space to let it into.
-(concept :invite-agent/space :the xyz.tonk.invite-agent/space :as entity)
-
-(assert (:xyz.tonk.invite-agent/space :attribute/role "goal"))
-
-(assert (:xyz.tonk.invite-agent/time :attribute/role "now"))
+(assert (:xyz.tonk.space/unpublish :action/role* {:member "space" :role "object"}))
+(assert (:xyz.tonk.space/unpublish :action/role* {:member "time" :role "now"}))
 
 ; Let one of your agents read and write a space.
 ;   :agent - The agent to let in, by its agent space's DID.
@@ -279,21 +254,16 @@
 
 (assert (:xyz.tonk.space/invite-agent :action/name* "invite agent"))
 
+(assert (:xyz.tonk.space/invite-agent :action/role* {:member "agent" :role "object"}))
+(assert (:xyz.tonk.space/invite-agent :action/role* {:member "space" :role "goal"}))
+(assert (:xyz.tonk.space/invite-agent :action/role* {:member "time" :role "now"}))
+
 ; Give one of your agents a chosen level of access to a space. A command of its
 ; own, apart from `space/invite-agent`, whose handler always lets the agent write.
 ;   :agent - The agent, by its agent space's DID.
 ;   :space - The space.
 ;   :access - "read", "write" or "share".
 (concept :agent/grant-access :the xyz.tonk.agent/grant-access :as {:agent entity :space entity :access text})
-
-(assert (:xyz.tonk.invite-email/email :attribute/role "object"))
-
-; The space to let it into.
-(concept :invite-email/space :the xyz.tonk.invite-email/space :as entity)
-
-(assert (:xyz.tonk.invite-email/space :attribute/role "goal"))
-
-(assert (:xyz.tonk.invite-email/time :attribute/role "now"))
 
 ; Let the account registered under an email address read and write a space.
 ;   :email - The address of the account to let in.
@@ -304,6 +274,10 @@
 (assert (:xyz.tonk.space/invite-email :action/name* "invite"))
 
 (assert (:xyz.tonk.space/invite-email :action/name* "invite by email"))
+
+(assert (:xyz.tonk.space/invite-email :action/role* {:member "email" :role "object"}))
+(assert (:xyz.tonk.space/invite-email :action/role* {:member "space" :role "goal"}))
+(assert (:xyz.tonk.space/invite-email :action/role* {:member "time" :role "now"}))
 
 ; Email someone an invitation to a space, from its people pane.
 ;   :id - Names the invitation, so that a retry sends the same one. Whoever holds it can claim the invitation.
@@ -379,8 +353,6 @@
 ;   :email - The address; empty for the account's own.
 (concept :tonk/enroll :the xyz.tonk/enroll :as {:email text})
 
-(assert (:xyz.tonk.command.home/time :attribute/role "now"))
-
 ; Take the page back to the hub.
 ;   :time - The moment it was asked; makes each dispatch a distinct transient.
 (concept :tonk/home :the xyz.tonk/home :as {:time float})
@@ -391,7 +363,7 @@
 
 (assert (:xyz.tonk/home :action/name* "go to tonk home"))
 
-(assert (:xyz.tonk.command.add-account/time :attribute/role "now"))
+(assert (:xyz.tonk/home :action/role* {:member "time" :role "now"}))
 
 ; Start adding an account to this profile, from the bar.
 ;   :time - When it was asked, so asking again re-fires.
@@ -399,7 +371,7 @@
 
 (assert (:xyz.tonk.account/add :action/name* "add an account"))
 
-(assert (:xyz.tonk.command.share-link/time :attribute/role "now"))
+(assert (:xyz.tonk.account/add :action/role* {:member "time" :role "now"}))
 
 ; Copy a link that invites someone into this space, from the bar.
 ;   :time - When it was asked, so asking again re-fires.
@@ -409,7 +381,7 @@
 
 (assert (:xyz.tonk.space/share-link :action/name* "share"))
 
-(assert (:xyz.tonk.command.view-members/time :attribute/role "now"))
+(assert (:xyz.tonk.space/share-link :action/role* {:member "time" :role "now"}))
 
 ; Show who is in this space, in the bar.
 ;   :time - When it was asked, so asking again re-fires.
@@ -419,7 +391,7 @@
 
 (assert (:xyz.tonk.space/view-members :action/name* "members"))
 
-(assert (:xyz.tonk.command.connect-agent/time :attribute/role "now"))
+(assert (:xyz.tonk.space/view-members :action/role* {:member "time" :role "now"}))
 
 ; Invite an agent to work in this space, from the bar.
 ;   :time - When it was asked, so asking again re-fires.
@@ -429,7 +401,7 @@
 
 (assert (:xyz.tonk.agent/connect :action/name* "copy agent link"))
 
-(assert (:xyz.tonk.command.connect-space/time :attribute/role "now"))
+(assert (:xyz.tonk.agent/connect :action/role* {:member "time" :role "now"}))
 
 ; Connect this space, or confirm the email that would, from the bar.
 ;   :time - When it was asked, so asking again re-fires.
@@ -439,7 +411,7 @@
 
 (assert (:xyz.tonk.space/connect :action/name* "confirm your email"))
 
-(assert (:xyz.tonk.command.inspect/time :attribute/role "now"))
+(assert (:xyz.tonk.space/connect :action/role* {:member "time" :role "now"}))
 
 ; Pick something on this page and look inside it.
 ;   :time - When it was asked, so asking again re-fires.
@@ -450,6 +422,8 @@
 (assert (:xyz.tonk.devtools/inspect :action/name* "inspect this page"))
 
 (assert (:xyz.tonk.devtools/inspect :action/name* "devtools"))
+
+(assert (:xyz.tonk.devtools/inspect :action/role* {:member "time" :role "now"}))
 
 ; The fallback corner restored on the next page load.
 (concept :fab/dock :the xyz.tonk.fab/dock :as entity)
@@ -468,7 +442,7 @@
 ; Human-readable failure message.
 (concept :join/reason :the xyz.tonk.join/reason :as text)
 
-; The failure class: malformed, audience-mismatch, expired, revoked, unavailable, refused, or claim-failed.
+; The failure class: malformed, audience-mismatch, expired, revoked, unavailable, refused, claim-failed, private, or trial.
 (concept :join/kind :the xyz.tonk.join/kind :as text)
 
 ; Why a join attempt failed (overlay-only).
@@ -1319,7 +1293,7 @@
 ; The input extended by this reading, when it extends it.
 (concept :reading/completion :the tonk.dialog.intent.reading/completion :as text)
 
-; The transact request that runs it, as JSON, once nothing is missing.
+; The invocation that runs it, `{"command", "record"}` as JSON, once nothing is missing.
 (concept :reading/claim :the tonk.dialog.intent.reading/claim :as text)
 
 ; One reading of what was typed, as `intent/suggest` answered it. Session facts, best first by rank.
@@ -1338,20 +1312,31 @@
   (?this :reading/completion (option ?completion) :in :session)
   (?this :reading/claim (option ?claim) :in :session))
 
+; What a member of a command can be, where the palette was opened: rules derive
+; them onto the command's intent. An entity member takes no typed text, so only
+; what is derived here can be named.
+;   :member - The member's name.
+;   :is - The entity.
+;   :label - What a person calls it; its entity is shown where it has none.
+(concept :intent/value :the tonk.dialog.intent/value :as {:member text :is entity :label (option text)})
+
 ; A space on this account is one "pause sync" from the palette can name.
-(rule (deduce (?intent :pause-sync/space* ?named))
+(rule (deduce (?intent :intent/value* {:member "space" :is ?named :label (option ?name)}))
   (?intent :tonk/intent {:command :xyz.tonk/pause-sync})
-  (?named :space/subject _))
+  (?named :space/subject _)
+  (?named :space/name (option ?name)))
 
 ; A space on this account is one "make space public" from the palette can name.
-(rule (deduce (?intent :publish/space* ?named))
+(rule (deduce (?intent :intent/value* {:member "space" :is ?named :label (option ?name)}))
   (?intent :tonk/intent {:command :xyz.tonk.space/publish})
-  (?named :space/subject _))
+  (?named :space/subject _)
+  (?named :space/name (option ?name)))
 
 ; A space on this account is one "make space private" from the palette can name.
-(rule (deduce (?intent :unpublish/space* ?named))
+(rule (deduce (?intent :intent/value* {:member "space" :is ?named :label (option ?name)}))
   (?intent :tonk/intent {:command :xyz.tonk.space/unpublish})
-  (?named :space/subject _))
+  (?named :space/subject _)
+  (?named :space/name (option ?name)))
 
 ; A space on this account whose main branch syncs through an upstream.
 (concept :space/synced :the xyz.tonk.space/synced :as {:home-address text})
@@ -1364,7 +1349,7 @@
 ; Whether this device syncs a replica, or has paused it.
 (concept :replica/sync-enabled :the xyz.tonk.replica/sync-enabled :as {:enabled boolean})
 (rule (deduce (?this :replica/sync-enabled {:enabled ?enabled}))
-  (?this :sync/enabled ?enabled :in :session))
+  (?this :sync/enabled ?enabled))
 
 ; `space/sync`: the claim `:space/sync` above is the concept.
 
@@ -1396,16 +1381,18 @@
   (?replica :sync/enabled false))
 
 ; A space on this account that syncs is one "invite" from the palette can let an agent into.
-(rule (deduce (?intent :invite-agent/space* ?named))
+(rule (deduce (?intent :intent/value* {:member "space" :is ?named :label (option ?name)}))
   (?intent :tonk/intent {:command :xyz.tonk.space/invite-agent})
   (?named :space/subject _)
-  (?named :space/home-address _))
+  (?named :space/home-address _)
+  (?named :space/name (option ?name)))
 
 ; A space on this account that syncs is one "invite" from the palette can let an account into.
-(rule (deduce (?intent :invite-email/space* ?named))
+(rule (deduce (?intent :intent/value* {:member "space" :is ?named :label (option ?name)}))
   (?intent :tonk/intent {:command :xyz.tonk.space/invite-email})
   (?named :space/subject _)
-  (?named :space/home-address _))
+  (?named :space/home-address _)
+  (?named :space/name (option ?name)))
 
 ; What kind of space this is — `case:agent` for an agent space.
 (concept :repo/kind :the xyz.tonk.repo/kind :as entity)
@@ -1431,14 +1418,15 @@
   ({:source ?named :fallback "Unnamed agent"} coalesce ?name))
 
 ; An agent of this account is one "invite" from the palette can name.
-(rule (deduce (?intent :invite-agent/agent* ?named))
+(rule (deduce (?intent :intent/value* {:member "agent" :is ?named :label ?name}))
   (?intent :tonk/intent {:command :xyz.tonk.space/invite-agent})
-  (?named :agent/name _))
+  (?named :agent/name ?name))
 
 ; A space on this account is one "rename space" from the palette can name.
-(rule (deduce (?intent :rename-space/space* ?named))
+(rule (deduce (?intent :intent/value* {:member "space" :is ?named :label (option ?name)}))
   (?intent :tonk/intent {:command :xyz.tonk/rename-repository})
-  (?named :space/subject _))
+  (?named :space/subject _)
+  (?named :space/name (option ?name)))
 
 ; When the invoker ran it, in milliseconds since the epoch, by its own clock.
 (concept :command/invoked-at :the xyz.tonk.command/invoked-at :as float)

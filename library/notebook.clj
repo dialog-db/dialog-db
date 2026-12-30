@@ -24,6 +24,12 @@
 ; The notebook's title.
 (concept :notebook/title :the xyz.tonk.notebook/title :as text)
 
+; A notebook. A cell that asks for this is shown each as its document, where
+; `:notebook/title` is a plain fact and shown as text.
+(concept :tonk/notebook :the xyz.tonk/notebook :as {:title text})
+(rule (deduce (?notebook :tonk/notebook {:title ?title}))
+  (?notebook :notebook/title ?title))
+
 ; The notebook's blocks, in document order: a positional relation, each
 ; block under its position, `xyz.tonk.notebook/<position>`. `pick: :all`
 ; per entry in the YAML (line 55), so the renderer iterates the entries.
@@ -318,23 +324,18 @@
   :as {:subject entity :title text})
 
 ; Said from the command palette on a notebook's page, "rename to Plans"
-; renames that notebook: the notebook the page shows is derived onto the
-; retitle's intent as its subject, a named attribute the palette reads to
-; fill the command.
-
-; The notebook entity a retitle's intent renames.
-(concept :retitle/subject :the xyz.tonk.notebook.retitle/subject :as entity)
-
-; The notebook a page shows is the one a retitle from its palette renames.
+; renames that notebook: the notebook the page shows is what a retitle's intent
+; can name.
 (assert (:xyz.tonk.notebook/retitle :action/name* "rename"))
 (assert (:xyz.tonk.notebook/retitle :action/name* "retitle"))
-(assert (:xyz.tonk.notebook.retitle/subject :attribute/role "object"))
-(deduce {:when #{(?i :intent/command :xyz.tonk.notebook/retitle :in :session)
-  (?i :intent/expression ?e :in :session)
+(assert (:xyz.tonk.notebook/retitle :action/role* {:member "subject" :role "object"}))
+(assert (:xyz.tonk.notebook/retitle :action/role* {:member "title" :role "goal"}))
+(rule (deduce (?i :intent/value* {:member "subject" :is ?n :label (option ?title)}))
+  (?i :tonk/intent {:expression ?e :command :xyz.tonk.notebook/retitle})
   (?e :expression/site ?site :in :session)
   (?site :site/concept :xyz.tonk.notebook/route :in :session)
-  (?site :site/entity ?n :in :session)}
-         :assert #{(?i :retitle/subject ?n)}})
+  (?site :site/entity ?n :in :session)
+  (?n :notebook/title (option ?title)))
 
 ; A retitle someone follows (the command palette) gets the notebook it
 ; renamed as its output, so they are told it took. Its claim is in

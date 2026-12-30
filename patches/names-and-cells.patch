@@ -1,0 +1,429 @@
+diff --git a/rust/tonk-cli/src/rows/tests.rs b/rust/tonk-cli/src/rows/tests.rs
+index 12cf7998..875b2117 100644
+--- a/rust/tonk-cli/src/rows/tests.rs
++++ b/rust/tonk-cli/src/rows/tests.rs
+@@ -11,6 +11,7 @@ use crate::shape::{NewField, Shape, declare, find};
+ fn block(label: &str, rows: &[&str]) -> Match {
+     let row = |row: &&str| Row {
+         text: row.to_string(),
++        relation: None,
+         transient: false,
+         sends: Vec::new(),
+     };
+diff --git a/rust/tonk-core/assets/library/issue.clj b/rust/tonk-core/assets/library/issue.clj
+index f28c2df8..45f13c4b 100644
+--- a/rust/tonk-core/assets/library/issue.clj
++++ b/rust/tonk-core/assets/library/issue.clj
+@@ -46,3 +46,12 @@
+           :issue/type ?type
+           :issue/priority ?priority
+           :issue/status ?status))
++
++; An issue by the name an address and a cell call it: `/issue`,
++; `i:1@issue`, `(select (?issue :tonk/issue {:title ?title}))`.
++(concept :tonk/issue :the xyz.tonk/issue
++  :as {:title text :description text :type entity :priority entity :status entity})
++(rule (deduce (?issue :tonk/issue {:title ?title :description ?description :type ?type
++                                   :priority ?priority :status ?status}))
++  (?issue :issue/item {:title ?title :description ?description :type ?type
++                       :priority ?priority :status ?status}))
+diff --git a/rust/tonk-core/assets/library/notebook.clj b/rust/tonk-core/assets/library/notebook.clj
+index e66f92e0..700b2288 100644
+--- a/rust/tonk-core/assets/library/notebook.clj
++++ b/rust/tonk-core/assets/library/notebook.clj
+@@ -24,6 +24,12 @@
+ ; The notebook's title.
+ (concept :notebook/title :the xyz.tonk.notebook/title :as text)
+ 
++; A notebook. A cell that asks for this is shown each as its document, where
++; `:notebook/title` is a plain fact and shown as text.
++(concept :tonk/notebook :the xyz.tonk/notebook :as {:title text})
++(rule (deduce (?notebook :tonk/notebook {:title ?title}))
++  (?notebook :notebook/title ?title))
++
+ ; The notebook's blocks, in document order: a positional relation, each
+ ; block under its position, `xyz.tonk.notebook/<position>`. `pick: :all`
+ ; per entry in the YAML (line 55), so the renderer iterates the entries.
+diff --git a/rust/tonk-core/assets/library/table.clj b/rust/tonk-core/assets/library/table.clj
+index e5dc3019..0513ec43 100644
+--- a/rust/tonk-core/assets/library/table.clj
++++ b/rust/tonk-core/assets/library/table.clj
+@@ -31,6 +31,11 @@
+ ; The workbook's display name.
+ (concept :table/name :the xyz.tonk.table/name :as text)
+ 
++; A workbook. A cell that asks for this is shown each as its grid, where
++; `:table/name` is a plain fact and shown as text.
++(concept :tonk/table :the xyz.tonk/table :as {:name text})
++(rule (deduce (?table :tonk/table {:name ?name})) (?table :table/name ?name))
++
+ ; The workbook a sheet belongs to. YAML 25.
+ (concept :sheet/table :the xyz.tonk.table.sheet/table :as entity)
+ 
+diff --git a/rust/tonk-document/src/lib.rs b/rust/tonk-document/src/lib.rs
+index cca109e9..2a426d50 100644
+--- a/rust/tonk-document/src/lib.rs
++++ b/rust/tonk-document/src/lib.rs
+@@ -288,11 +288,12 @@ impl Document {
+             .forms
+             .into_iter()
+             .peekable();
++        let names = report::Names::of(&self.checked);
+         let forms = self.forms.iter().enumerate();
+         forms
+             .map(|(at, form)| {
+                 let answered = answers.next_if(|answer| answer.form == at);
+-                report::matched(at, form, answered.map(|answer| answer.answered))
++                report::matched(at, form, answered.map(|answer| answer.answered), &names)
+             })
+             .collect()
+     }
+@@ -345,9 +346,10 @@ impl Document {
+         let pending = preview::Staged::new(transaction, stack);
+         let before = self.stands(stack, env).await;
+         let mut blocks = self.ask(&pending, env).await;
++        let names = report::Names::of(&self.checked);
+         for form in (0..self.forms.len()).filter(|form| !self.asks(*form)) {
+             let did = &report.forms[form].did;
+-            (_, blocks[form].results) = report::rows(&self.forms[form], did);
++            (_, blocks[form].results) = report::rows(&self.forms[form], did, &names);
+         }
+         Ok(Preview {
+             before,
+@@ -512,9 +514,10 @@ impl Document {
+         E: Reader,
+     {
+         let mut after = self.ask(store, env).await;
++        let names = report::Names::of(&self.checked);
+         for form in (0..self.forms.len()).filter(|form| !self.asks(*form)) {
+             let did = &report.forms[form].did;
+-            let (was, is) = report::rows(&self.forms[form], did);
++            let (was, is) = report::rows(&self.forms[form], did, &names);
+             // A document that moved nothing wrote what was there already.
+             let kept = self.head.as_ref() == Some(&revision);
+             // What was retracted is told by the commit, which knows.
+diff --git a/rust/tonk-document/src/names.rs b/rust/tonk-document/src/names.rs
+index feeeb155..6bc5afb5 100644
+--- a/rust/tonk-document/src/names.rs
++++ b/rust/tonk-document/src/names.rs
+@@ -229,7 +229,7 @@ fn called(
+ }
+ 
+ /// The concept `text` writes.
+-fn read(text: &str) -> Option<Claim> {
++pub(crate) fn read(text: &str) -> Option<Claim> {
+     Claim::read(parse(text).ok()?.first()?).ok()
+ }
+ 
+diff --git a/rust/tonk-document/src/report.rs b/rust/tonk-document/src/report.rs
+index a4773ee0..55f1ad01 100644
+--- a/rust/tonk-document/src/report.rs
++++ b/rust/tonk-document/src/report.rs
+@@ -3,10 +3,11 @@
+ 
+ use std::collections::BTreeMap;
+ 
++use crate::names;
+ use dialog_corpus::{Entity, Value};
+ use dialog_notation::apply::{Did, DocumentReport};
+ use dialog_notation::live::LiveError;
+-use dialog_notation::{Diagnostic, Parameters, Point, Syntax, Written};
++use dialog_notation::{Checked, Declaration, Diagnostic, Parameters, Point, Syntax, Written};
+ use dialog_query::concept::descriptor::ConceptStatement;
+ use tonk_worker_api::{Commits, Match, Place, Range, Row, Said, Sends, Severity};
+ 
+@@ -41,11 +42,46 @@ fn place(text: &str, point: Point) -> Place {
+     }
+ }
+ 
++/// What a document's names are of: the relation of each concept it declares or
++/// took from the branch, by the name it uses.
++pub(crate) struct Names(BTreeMap<String, String>);
++
++impl Names {
++    pub fn of(checked: &Checked) -> Names {
++        let taken = checked.taken().iter().filter_map(|taken| {
++            let claim = names::read(&taken.claim)?;
++            Some((taken.name.clone(), claim.the))
++        });
++        let declared = checked.declarations().iter().filter_map(|one| match one {
++            Declaration::Claim(one) => Some((one.claim.name.clone(), one.claim.the.clone())),
++            Declaration::Concept(_) => None,
++        });
++        Names(taken.chain(declared).collect())
++    }
++
++    /// The relation of `row`, where it is one fact of one entity.
++    fn relation(&self, row: &Syntax) -> Option<String> {
++        let Syntax::Application(of, said) = row else {
++            return None;
++        };
++        // The fact, and after it the layer it is kept in where it says one.
++        let [name, _, rest @ ..] = &said.items[..] else {
++            return None;
++        };
++        let alone = rest.is_empty() || rest[0].as_label() == Some("in");
++        let name = name.as_label()?.trim_end_matches('*');
++        (alone && matches!(**of, Syntax::Constant(_)))
++            .then(|| self.0.get(name).cloned())
++            .flatten()
++    }
++}
++
+ /// The block of `form`, the one at `at`, with what it answered.
+ pub(crate) fn matched(
+     at: usize,
+     form: &Syntax,
+     answered: Option<Result<Vec<Syntax>, LiveError>>,
++    names: &Names,
+ ) -> Match {
+     let (rows, error) = match answered {
+         Some(Ok(rows)) => (rows, None),
+@@ -54,6 +90,7 @@ pub(crate) fn matched(
+     };
+     let row = |row: Syntax| Row {
+         text: row.to_string(),
++        relation: names.relation(&row),
+         transient: false,
+         sends: Vec::new(),
+     };
+@@ -78,10 +115,11 @@ fn label(form: &Syntax) -> Option<String> {
+ 
+ /// The rows of `form`, which writes: those that were there before it was
+ /// applied, and those there are after.
+-pub(crate) fn rows(form: &Syntax, did: &[Did]) -> (Vec<Row>, Vec<Row>) {
++pub(crate) fn rows(form: &Syntax, did: &[Did], names: &Names) -> (Vec<Row>, Vec<Row>) {
+     let sends: Vec<Sends> = did.iter().filter_map(sends).flatten().collect();
+     let row = |text: &Syntax| Row {
+         text: text.to_string(),
++        relation: names.relation(text),
+         transient: !sends.is_empty(),
+         sends: sends.clone(),
+     };
+@@ -103,12 +141,12 @@ pub(crate) fn rows(form: &Syntax, did: &[Did]) -> (Vec<Row>, Vec<Row>) {
+     match word {
+         Some(("assert", fact)) => {
+             match sends.is_empty() {
+-                true => (Vec::new(), each(fact, written)),
++                true => (Vec::new(), each(fact, written, names)),
+                 // A command may be sent as a fact of the entity it is known by.
+                 false => (Vec::new(), vec![row(fact)]),
+             }
+         }
+-        Some(("retract", fact)) => (each(fact, taken), Vec::new()),
++        Some(("retract", fact)) => (each(fact, taken, names), Vec::new()),
+         Some(("uninstall", fact)) => {
+             let took = |did: &Did| matches!(did, Did::Uninstalled(_));
+             match did.iter().any(took) {
+@@ -118,7 +156,7 @@ pub(crate) fn rows(form: &Syntax, did: &[Did]) -> (Vec<Row>, Vec<Row>) {
+         }
+         // A form of a syntax the space made says nothing of what it writes.
+         _ if sends.is_empty() && (written.clone().chain(taken.clone())).next().is_some() => {
+-            (each(form, taken), each(form, written))
++            (each(form, taken, names), each(form, written, names))
+         }
+         _ => {
+             let made = |did: &Did| matches!(did, Did::Installed(..) | Did::Claimed(_));
+@@ -135,9 +173,14 @@ pub(crate) fn rows(form: &Syntax, did: &[Did]) -> (Vec<Row>, Vec<Row>) {
+ /// says them whole, and else a row for each entity they are of. A value a
+ /// retraction leaves open is one it does not say, and so is all that a form
+ /// of the space's own syntax comes to.
+-fn each<'a>(fact: &Syntax, facts: impl Iterator<Item = &'a ConceptStatement>) -> Vec<Row> {
++fn each<'a>(
++    fact: &Syntax,
++    facts: impl Iterator<Item = &'a ConceptStatement>,
++    names: &Names,
++) -> Vec<Row> {
+     let row = |text: &Syntax| Row {
+         text: text.to_string(),
++        relation: names.relation(text),
+         transient: false,
+         sends: Vec::new(),
+     };
+diff --git a/rust/tonk-document/src/tests.rs b/rust/tonk-document/src/tests.rs
+index 7354d9f0..fcbfc6c4 100644
+--- a/rust/tonk-document/src/tests.rs
++++ b/rust/tonk-document/src/tests.rs
+@@ -158,6 +158,49 @@ async fn it_defines_a_concept_and_asks_of_it_in_one_document() {
+     assert_eq!(later.unwrap().after[0].results.len(), 1);
+ }
+ 
++/// A row calls its concept by the document's name for it. What draws the row
++/// asks by the relation, which only the document can say: another branch, or
++/// a later document, may call something else so.
++#[dialog_common::test]
++async fn it_says_the_relation_each_row_is_of() {
++    let (stack, env) = holding(TODO).await;
++    let relations = |blocks: &[Match]| -> Vec<Option<String>> {
++        let rows = blocks.iter().flat_map(|block| &block.results);
++        rows.map(|row| row.relation.clone()).collect()
++    };
++    let text = r#"(assert (todo:1 :todo/card {:title "Milk" :size 2}))
++(concept :mine/card :the my.own/thing :as {:title text})
++(assert (mine:1 :mine/card {:title "Mine"}))
++(select (?t :todo/card {:title ?title}))
++(select (?m :mine/card {:title ?title}))
++(select (?t :todo/card* {:title ?title}))
++(select (todo:1 :todo/title ?title))"#;
++    let done = run(&stack, text, &env).await.unwrap();
++    let (todo, mine) = (Some("app.todo/card".into()), Some("my.own/thing".into()));
++    assert_eq!(
++        relations(&done.after),
++        [
++            todo.clone(),
++            None,
++            mine.clone(),
++            todo.clone(),
++            mine.clone(),
++            todo.clone()
++        ]
++    );
++    // Asked alone, it is told by what the branch declares.
++    let asked = "(select (?m :mine/card {:title ?title}))";
++    let later = run(&stack, asked, &env).await.unwrap();
++    assert_eq!(relations(&later.after), [mine]);
++    // A row of two facts is a row of neither concept.
++    run(&stack, r#"(assert (todo:1 :todo/title "Milk"))"#, &env)
++        .await
++        .unwrap();
++    let both = "(select (?t :todo/title ?title :todo/card ?card))";
++    let both = run(&stack, both, &env).await.unwrap();
++    assert_eq!(relations(&both.after), [None]);
++}
++
+ #[dialog_common::test]
+ async fn it_sends_a_command_which_a_rule_reads() {
+     let (stack, env) = holding(TODO).await;
+@@ -858,3 +901,38 @@ async fn it_draws_the_librarys_members() {
+     let said = serde_json::to_string(&drawn).unwrap();
+     assert!(said.contains("roster") && said.contains("Alice"), "{said}");
+ }
++
++/// An issue, a table and a notebook go by the names today's addresses and
++/// cells give them, each by the relation its views are of.
++#[dialog_common::test]
++async fn it_finds_an_issue_a_table_and_a_notebook_by_name() {
++    let files = [
++        tonk_library::SPACE,
++        &["issue.clj", "table.clj", "notebook.clj"],
++    ];
++    let facts = r#"
++(assert (issue:1 :issue/title "Gate" :issue/description "Shut" :issue/type bug:.
++                 :issue/priority high:. :issue/status open:.))
++(assert (table:1 :table/name "Budget"))
++(assert (note:1 :notebook/title "Seeds"))"#;
++    let text = format!("{}\n{facts}", library(&files.concat()).await);
++    let (stack, env) = holding(&text).await;
++    for (name, asked) in [
++        ("issue", "(select (issue:1 :tonk/issue {:title ?title}))"),
++        ("table", "(select (table:1 :tonk/table {:name ?name}))"),
++        (
++            "notebook",
++            "(select (note:1 :tonk/notebook {:title ?title}))",
++        ),
++    ] {
++        let relation = format!("xyz.tonk/{name}");
++        let done = run(&stack, asked, &env).await.unwrap();
++        let [row] = &done.after[0].results[..] else {
++            panic!("one row: {:?}", done.after);
++        };
++        assert_eq!(row.relation.as_ref(), Some(&relation));
++        let linked = names::linked(&stack, tonk_library::declares, name, &env).await;
++        assert_eq!(linked.unwrap(), relation);
++        assert!(names::declares(&stack, &relation, &env).await.unwrap());
++    }
++}
+diff --git a/rust/tonk-inspector/src/cell_output.rs b/rust/tonk-inspector/src/cell_output.rs
+index f578effc..e8145352 100644
+--- a/rust/tonk-inspector/src/cell_output.rs
++++ b/rust/tonk-inspector/src/cell_output.rs
+@@ -138,7 +138,8 @@ fn render_block(block: &QueryMatchBlock, with: &str) -> String {
+ /// re-reading it would find nothing.
+ fn render_card(result: &QueryResult, with: &str) -> String {
+     let row = Row::read(&result.text).filter(|row| row.record && !result.transient);
+-    let Some((row, this)) = row.and_then(|row| Some((row.clone(), row.this?))) else {
++    let card = row.and_then(|row| Some((row.this.clone()?, row)));
++    let Some(((this, row), relation)) = card.zip(result.relation.as_deref()) else {
+         return format!(
+             "<div class=\"nb-card nb-card--notation\">{}</div>",
+             notation(&result.text)
+@@ -156,7 +157,7 @@ fn render_card(result: &QueryResult, with: &str) -> String {
+            <div class=\"nb-card__title\">{named}<span class=\"nb-card__entity\">{this}</span></div>\
+            <tonk-display entity=\"{this}\" model=\"{}\" with=\"{}\"></tonk-display>\
+          </div>",
+-        esc(row.relation.trim_end_matches('*')),
++        esc(relation),
+         esc(with),
+         named = named.unwrap_or_default(),
+         this = esc(&this),
+@@ -182,6 +183,7 @@ mod tests {
+     fn result(text: &str) -> QueryResult {
+         QueryResult {
+             text: text.to_owned(),
++            relation: None,
+             transient: false,
+         }
+     }
+@@ -258,10 +260,12 @@ mod tests {
+     /// context resolution reads an element's own `with`.
+     #[dialog_common::test]
+     fn it_hands_a_concept_to_a_display() {
+-        let html = render_card(&result(r#"(id:alice :person/card* {:name "Alice"})"#), WITH);
++        let mut alice = result(r#"(id:alice :person/card* {:name "Alice"})"#);
++        alice.relation = Some("app.crm.person/card".into());
++        let html = render_card(&alice, WITH);
+         assert!(html.contains("<tonk-display"), "{html}");
+         assert!(html.contains("entity=\"id:alice\""), "{html}");
+-        assert!(html.contains("model=\"person/card\""), "{html}");
++        assert!(html.contains("model=\"app.crm.person/card\""), "{html}");
+         assert!(html.contains("with=\"main@id:repo\""), "{html}");
+         // Among many results each says which it is, with its name.
+         assert!(html.contains("nb-card__name\">Alice<"), "{html}");
+@@ -275,6 +279,8 @@ mod tests {
+         for text in [
+             "(id:alice :person/name \"A & B </script>\")",
+             "(concept :person/name :the app.person/name :as text)",
++            // No relation came with it, and its name is none.
++            "(id:alice :person/card {:name \"</script>\"})",
+         ] {
+             let html = render_card(&result(text), WITH);
+             assert!(!html.contains("<tonk-display"), "{html}");
+diff --git a/rust/tonk-inspector/src/response.rs b/rust/tonk-inspector/src/response.rs
+index 3d806d5a..6916cd69 100644
+--- a/rust/tonk-inspector/src/response.rs
++++ b/rust/tonk-inspector/src/response.rs
+@@ -86,6 +86,10 @@ pub struct QueryMatchBlock {
+ pub struct QueryResult {
+     /// The row as notation: `(todo:1 :todo/title "Milk")`.
+     pub text: String,
++    /// The relation it is stored under, `app.todo/title`, which a view is
++    /// asked for by: `text` says a name.
++    #[serde(default)]
++    pub relation: Option<String>,
+     /// A command: in the response but never written to the branch, so it
+     /// cannot be re-read from the store and has to be drawn from `text`.
+     #[serde(default)]
+@@ -108,6 +112,7 @@ mod tests {
+             label: "todo/add!".into(),
+             results: vec![api::Row {
+                 text: "(:todo/add! {:n 1})".into(),
++                relation: Some("app.todo/add".into()),
+                 transient: true,
+                 sends: Vec::new(),
+             }],
+diff --git a/rust/tonk-worker-api/src/evaluate.rs b/rust/tonk-worker-api/src/evaluate.rs
+index 35fdcd67..cbbf213e 100644
+--- a/rust/tonk-worker-api/src/evaluate.rs
++++ b/rust/tonk-worker-api/src/evaluate.rs
+@@ -55,6 +55,11 @@ pub struct Match {
+ pub struct Row {
+     /// The row as notation: `(todo:1 :todo/title "Milk")`.
+     pub text: String,
++    /// The relation the fact is stored under, `app.todo/title`, where `text`
++    /// is one fact of a concept. `text` calls it by the name it has in the
++    /// document, and what asks for more of the row asks by this.
++    #[serde(default, skip_serializing_if = "Option::is_none")]
++    pub relation: Option<String>,
+     /// A command: it holds for the commit alone, so no read finds it after.
+     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+     pub transient: bool,

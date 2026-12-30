@@ -46,3 +46,12 @@
           :issue/type ?type
           :issue/priority ?priority
           :issue/status ?status))
+
+; An issue by the name an address and a cell call it: `/issue`,
+; `i:1@issue`, `(select (?issue :tonk/issue {:title ?title}))`.
+(concept :tonk/issue :the xyz.tonk/issue
+  :as {:title text :description text :type entity :priority entity :status entity})
+(rule (deduce (?issue :tonk/issue {:title ?title :description ?description :type ?type
+                                   :priority ?priority :status ?status}))
+  (?issue :issue/item {:title ?title :description ?description :type ?type
+                       :priority ?priority :status ?status}))

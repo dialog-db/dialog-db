@@ -31,6 +31,11 @@
 ; The workbook's display name.
 (concept :table/name :the xyz.tonk.table/name :as text)
 
+; A workbook. A cell that asks for this is shown each as its grid, where
+; `:table/name` is a plain fact and shown as text.
+(concept :tonk/table :the xyz.tonk/table :as {:name text})
+(rule (deduce (?table :tonk/table {:name ?name})) (?table :table/name ?name))
+
 ; The workbook a sheet belongs to. YAML 25.
 (concept :sheet/table :the xyz.tonk.table.sheet/table :as entity)
 

@@ -38,6 +38,7 @@
 (assert (tonk:element/hub-collection :element/method {"words" "@include ./profile/hub-collection/words.js"}))
 (assert (tonk:element/hub-collection :element/method {"unfold" "@include ./profile/hub-collection/unfold.js"}))
 (assert (tonk:element/hub-collection :element/method {"fold" "@include ./profile/hub-collection/fold.js"}))
+(assert (tonk:element/hub-collection :element/method {"say" "@include ./profile/hub-collection/say.js"}))
 (assert (tonk:element/hub-collection :element/method {"section" "@include ./profile/hub-collection/section.js"}))
 (assert (tonk:element/hub-collection :element/method {"details" "@include ./profile/hub-collection/details.js"}))
 (assert (tonk:element/hub-collection :element/method {"arrange" "@include ./profile/hub-collection/arrange.js"}))
