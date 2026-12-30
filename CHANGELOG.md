@@ -5869,6 +5869,9 @@ What this changes for you:
 - Two reads of one thing alone take the round trips they did.
 - Where few things have the relation a rule reads first, a rule that also
   computes may fetch one block more than it did, in no more round trips.
+- A concept with an optional field may, seldom, take one round trip more: 6 of
+  1,380 random ones did, each with two required fields or more that not the same
+  things have. 655 took fewer.
 - A rule that compares with a constant, `(?x < 4000)`, and one that computes
   beside a relation another rule derives, read as before.
 - The rows are the same, and may come in another order.
