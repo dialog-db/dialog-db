@@ -1,0 +1,16 @@
+--- a/rust/dialog-query/src/planner/conjunction.rs
++++ b/rust/dialog-query/src/planner/conjunction.rs
+@@ -868,7 +868,12 @@
+                     && !self.edges_at_hand(row, env).await
+                 {
+                     let number = self.asks_a_number(row);
+-                    let mut narrow = !number && self.is_narrow(row, env).await;
++                    // Several required reads and an optional one: the loop
++                    // looks up from its first rows, whatever the first read
++                    // spans, and begun after the choice it does so a trip late.
++                    let several = self.steps.iter().filter(|step| matches!(step, Plan::Scan(..))).count() > 1
++                        && self.steps.iter().any(|step| matches!(step, Plan::OptionalScan(..)));
++                    let mut narrow = !number && (several || self.is_narrow(row, env).await);
+                     if !narrow {
+                         let begun = first.clone().evaluate_boxed_within(
+                             row.clone().seed(),
