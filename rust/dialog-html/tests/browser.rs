@@ -2633,6 +2633,104 @@ async fn it_keeps_the_text_of_a_form_that_was_refused() -> Result<(), JsValue> {
     Ok(())
 }
 
+/// Text that no event sent is not judged by one: someone types on in a field
+/// while the key event of what is around it waits, and a drawing in between.
+#[wasm_bindgen_test]
+async fn it_leaves_text_that_an_event_does_not_send() -> Result<(), JsValue> {
+    for done in [true, false] {
+        let page = Answered::new()?;
+        let mut around = bound("div", serde_json::json!([]), 0, "Value");
+        around["Element"]["events"][0]["kind"] = "keydown".into();
+        around["Element"]["events"][0]["reads"] = serde_json::json!(["Time"]);
+        let field = |title: &str| {
+            let given = serde_json::json!([["title", title], ["value", "old"]]);
+            element("input", given)
+        };
+        page.apply(serde_json::json!([
+            { "Begin": { "version": 5 } },
+            { "Create": { "id": 0, "node": around } },
+            { "Create": { "id": 1, "node": field("one") } },
+            { "Place": { "id": 1, "parent": 0, "before": null } },
+            { "Place": { "id": 0, "parent": null, "before": null } },
+        ]))?;
+        let input: HtmlInputElement = page.at("input")?.dyn_into()?;
+        input.focus()?;
+        input.set_value("half a sent");
+        input.dispatch_event(&plain("keydown"))?;
+        page.apply(serde_json::json!([{ "Set": { "id": 1, "node": field("two") } }]))?;
+        page.settle(done).await?;
+        assert_eq!(input.value(), "half a sent", "done: {done}");
+        assert_eq!(input.title(), "two");
+    }
+    Ok(())
+}
+
+/// A form, one row, whose one field is read.
+fn form_of(field: &serde_json::Value) -> serde_json::Value {
+    let mut form = bound("form", serde_json::json!([]), 0, "Value");
+    form["Element"]["events"][0]["kind"] = "submit".into();
+    form["Element"]["events"][0]["reads"] = serde_json::json!([{ "Control": "title" }]);
+    serde_json::json!([
+        { "Begin": { "version": 5 } },
+        { "Create": { "id": 0, "node": form, "row": "a" } },
+        { "Create": { "id": 1, "node": field } },
+        { "Place": { "id": 1, "parent": 0, "before": null } },
+        { "Place": { "id": 0, "parent": null, "before": null } },
+    ])
+}
+
+fn title_field(value: &str) -> serde_json::Value {
+    let given = serde_json::json!([["name", "title"], ["value", value]]);
+    element("input", given)
+}
+
+/// A field of a refused form that nobody typed in follows the data, so that
+/// the form sent again writes nothing old over someone else's change. One that
+/// was typed back to what the data says is no longer marked, either.
+#[wasm_bindgen_test]
+async fn it_keeps_no_text_that_nobody_typed() -> Result<(), JsValue> {
+    let page = Answered::new()?;
+    page.apply(form_of(&title_field("old")))?;
+    let set = |value: &str| serde_json::json!([{ "Set": { "id": 1, "node": title_field(value) } }]);
+    let (form, title) = (page.at("form")?, page.at("input")?);
+    let title: HtmlInputElement = title.dyn_into()?;
+    form.dispatch_event(&plain("submit"))?;
+    page.apply(set("theirs"))?;
+    page.settle(false).await?;
+    assert_eq!(title.value(), "theirs");
+    assert!(!title.has_attribute("data-unsaved"));
+
+    title.set_value("mine");
+    form.dispatch_event(&plain("submit"))?;
+    page.settle(false).await?;
+    assert!(title.has_attribute("data-unsaved"));
+    title.set_value("theirs");
+    form.dispatch_event(&plain("submit"))?;
+    page.settle(true).await?;
+    assert!(!title.has_attribute("data-unsaved"));
+    page.apply(set("later"))?;
+    assert_eq!(title.value(), "later");
+    Ok(())
+}
+
+/// A form is sent, the host starts over with what it stored in its answer:
+/// the field shows that, not what was typed.
+#[wasm_bindgen_test]
+async fn it_shows_what_was_stored_of_a_form_over_a_restart() -> Result<(), JsValue> {
+    let page = Answered::new()?;
+    page.apply(form_of(&title_field("")))?;
+    let title: HtmlInputElement = page.at("input")?.dyn_into()?;
+    title.focus()?;
+    title.set_value("milk");
+    page.at("form")?.dispatch_event(&plain("submit"))?;
+    page.apply(form_of(&title_field("Milk")))?;
+    page.settle(true).await?;
+    let title: HtmlInputElement = page.at("input")?.dyn_into()?;
+    assert_eq!(title.value(), "Milk");
+    assert!(!title.has_attribute("data-unsaved"));
+    Ok(())
+}
+
 /// Someone fills in a form after a pause: a title is typed, and the next one
 /// begun while the first is on its way. The host was stopped, so the answer is a
 /// whole new stream with the first title in it. The second keeps its text,

@@ -54,7 +54,8 @@ What this changes for you:
 - The text stays, also where the stored value changed meanwhile, and the field
   has `data-unsaved` until the person types again or it is saved. The same goes
   for the fields of a form that was sent, and where no answer came.
-- A tick or a choice goes back as before: it takes one click to make again.
+- A tick or a choice that sends itself goes back as before: it takes one click
+  to make again. One in a form that was refused stays as it was made.
 - A page that calls the applier's `mount` itself gives `fire` a promise that
   settles with `false` where the event was refused. `fire` gets the event as its
   third argument.
