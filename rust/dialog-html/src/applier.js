@@ -77,7 +77,8 @@ function focused(element) {
  * then: a `fire` that sends it later says which stream that was, as `connect`
  * does. A host of another stream knows it by `command`, what it posts. It is
  * also told whether the event says anything the person entered, a text or a
- * tick: one that doesn't may do another thing the second time.
+ * tick: one that doesn't may do another thing the second time. Last it is given
+ * the event itself, for a page that shows on the page what becomes of it.
  *
  * `fire` gives back what settles once the event's answer was applied. Until
  * then its control keeps what it holds, over a stream that starts again too:
@@ -159,7 +160,7 @@ export function mount(root, fire) {
           binding: binding.binding,
           data: binding.reads.map((each) => datum(read(event, each))),
           command: binding.command,
-        }, binding.reads.some((each) => typeof each === "object"));
+        }, binding.reads.some((each) => typeof each === "object"), event);
         entry.waits = !!answered && typeof answered.then === "function";
         // The page's `fire` gives back what settles once the event's
         // answer was applied; one that gives back nothing is answered at

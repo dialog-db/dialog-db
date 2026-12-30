@@ -2613,8 +2613,14 @@ async fn it_keeps_the_text_of_a_form_that_was_refused() -> Result<(), JsValue> {
     let theirs = serde_json::json!([{ "Set": { "id": 1, "node": field("theirs") } }]);
     title.set_value("mine");
     urgent.set_checked(true);
-    form.dispatch_event(&plain("submit"))?;
-    page.apply(theirs.clone())?;
+    let submit = plain("submit");
+    form.dispatch_event(&submit)?;
+    assert_eq!(
+        *page.event.borrow(),
+        JsValue::from(submit),
+        "the event itself"
+    );
+    page.apply(theirs)?;
     assert_eq!(title.value(), "mine", "not judged yet");
     page.settle(false).await?;
     assert_eq!(title.value(), "mine");
@@ -3139,11 +3145,15 @@ impl Applied {
     }
 }
 
+type Fire = wasm_bindgen::closure::Closure<dyn FnMut(JsValue, bool, JsValue) -> js_sys::Promise>;
+
 /// An applier whose events a test answers.
 struct Answered {
     page: Applied,
     settle: std::rc::Rc<std::cell::RefCell<Option<js_sys::Function>>>,
-    _fire: wasm_bindgen::closure::Closure<dyn FnMut(JsValue) -> js_sys::Promise>,
+    /// The event the last was read off.
+    event: std::rc::Rc<std::cell::RefCell<JsValue>>,
+    _fire: Fire,
 }
 
 impl std::ops::Deref for Answered {
@@ -3158,14 +3168,17 @@ impl Answered {
     fn new() -> Result<Self, JsValue> {
         let mut page = Applied::new()?;
         let settle = std::rc::Rc::<std::cell::RefCell<_>>::default();
-        let keep = settle.clone();
-        let fire = wasm_bindgen::closure::Closure::<dyn FnMut(JsValue) -> js_sys::Promise>::new(
-            move |_| js_sys::Promise::new(&mut |done, _| *keep.borrow_mut() = Some(done)),
-        );
+        let event = std::rc::Rc::new(std::cell::RefCell::new(JsValue::NULL));
+        let (keep, seen) = (settle.clone(), event.clone());
+        let fire = Fire::new(move |_, _, event| {
+            *seen.borrow_mut() = event;
+            js_sys::Promise::new(&mut |done, _| *keep.borrow_mut() = Some(done))
+        });
         page.applier = mount_applier(&page.root, fire.as_ref().unchecked_ref());
         Ok(Answered {
             page,
             settle,
+            event,
             _fire: fire,
         })
     }
