@@ -1535,8 +1535,12 @@ as the rule `Branch::migrate` makes of it.
 What this changes for you:
 
 - A file of a space that 0.5 wrote makes the space a migration of the original
-  makes, but for what the migration's run of the rules writes: an import still
-  runs none.
+  makes, but for what the migration's run of the rules writes.
+- An import still runs no rule, and a file does not say what its space had yet to
+  run them over: what came from another device after the last save there. The
+  rules never write anything for that, not at the next save either, until it is
+  written again. Save something on that device before the export, and they have
+  run. What a person edited is never written over.
 - A rule goes in under the entity it has now. What the file says of the rule, its
   name say, goes with it, and a fact that names the rule or the concept it
   concludes names it as it is now. So does the mark of a command.

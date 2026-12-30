@@ -16,6 +16,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Cursor, Error as IoError};
 use std::mem::take;
 use std::pin::Pin;
+use std::slice::from_ref;
 use std::sync::Arc;
 use std::task::{Context, Poll};
 
@@ -1331,11 +1332,13 @@ async fn it_makes_of_a_file_what_the_migration_makes_of_the_space() -> Result<()
     Ok(())
 }
 
-/// An effect of a file an earlier release wrote runs from the next commit on,
-/// for what is written then, and writes over nothing a person edited before.
+/// An effect of a file an earlier release wrote runs for what is written after
+/// the import. It writes over nothing a person edited before, and nothing for
+/// `user:bob`, whose name had come from another device and whom no rule had
+/// run over when the file was made: a file does not say so.
 #[cfg(not(target_arch = "wasm32"))]
 #[dialog_common::test]
-async fn it_keeps_an_edit_over_what_an_older_effect_wrote() -> Result<()> {
+async fn it_runs_an_older_effect_for_what_is_written_after_the_import() -> Result<()> {
     let store = Store::open(DEVICES).await?;
     let file = exported(&store.branch("main").await?, &store.session).await?;
     let (session, peer) = test_session_with_peer().await;
@@ -1345,10 +1348,11 @@ async fn it_keeps_an_edit_over_what_an_older_effect_wrote() -> Result<()> {
     copy.refresh(&session).await?;
     let label = async || texts(&copy, &session, "app.out/label").await;
     let ann = ("user:ann".to_string(), "Edited".to_string());
-    assert_eq!(label().await?, [ann.clone()]);
-    let other = Facts(vec![fact("doc/title", "doc:1", text("One"))?]);
-    commit(&copy, &session, other).await?;
-    assert!(label().await?.contains(&ann), "{:?}", label().await?);
+    assert_eq!(label().await?, from_ref(&ann));
+    let named = Facts(vec![fact("app.user/name", "user:cat", text("Cat"))?]);
+    commit(&copy, &session, named).await?;
+    let cat = ("user:cat".to_string(), "Cat".to_string());
+    assert_eq!(label().await?, [ann, cat]);
     Ok(())
 }
 
