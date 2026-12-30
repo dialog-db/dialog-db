@@ -10,17 +10,19 @@ use crate::formula::conversions::{self, ParseFloat, ParseSignedInteger, ParseUns
 use crate::formula::logic::{And, Not, Or};
 use crate::formula::math::{Difference, Floor, Modulo, Product, Quotient, Round, Sum, Truncate};
 use crate::formula::number::Numeric;
+use crate::formula::registered::{self, ApplicationFormula, ApplicationFormulaQuery};
 use crate::formula::string::{Concatenate, Length, Like, Lowercase, Uppercase};
+use crate::rule::body;
 use crate::selection::{Match, Selection};
 use crate::supplied::{
     self, EXPAND, EXPAND_CELLS, READ, READ_CELLS, SyntaxExpandQuery, SyntaxReadQuery,
 };
-use crate::term::Term;
+use crate::term::{Term, buffer};
 use crate::types::Any;
 use crate::unmade::ValueLimit;
 use crate::{Binding, Environment, Formula, Parameters, Requirement, Schema, Value, try_stream};
 use dialog_common::{ConditionalSend, Holds};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 use std::collections::HashMap;
 use std::fmt::Display;
 use std::sync::Arc;
@@ -52,8 +54,10 @@ macro_rules! define_formulas {
         // planning values, never bulk-stored, so boxing per variant
         // would cost more indirection than the size skew costs memory.
         #[allow(clippy::large_enum_variant)]
+        // Read and written through the impls below, which ask an
+        // application's formulas too.
         #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-        #[serde(tag = "assert", content = "where")]
+        #[serde(tag = "assert", content = "where", remote = "Self")]
         pub enum FormulaQuery {
             $(
                 #[doc = concat!("Formula `", $name, "`")]
@@ -70,6 +74,11 @@ macro_rules! define_formulas {
             /// ([`crate::supplied`]). No rule may hold it.
             #[serde(rename = "syntax/expand")]
             SyntaxExpand(SyntaxExpandQuery),
+            /// A formula an application registered
+            /// ([`crate::formula::registered`]). A rule may hold it, and is
+            /// not stored.
+            #[serde(skip)]
+            Application(ApplicationFormulaQuery),
         }
 
         impl FormulaQuery {
@@ -78,7 +87,7 @@ macro_rules! define_formulas {
 
             /// Returns the formal notation name (e.g. `"math/sum"`).
             pub fn name(&self) -> &'static str {
-                match self { $( Self::$variant(_) => $name, )* Self::SyntaxRead(_) => READ, Self::SyntaxExpand(_) => EXPAND }
+                match self { $( Self::$variant(_) => $name, )* Self::SyntaxRead(_) => READ, Self::SyntaxExpand(_) => EXPAND, Self::Application(query) => query.name() }
             }
 
             /// Every formula a rule can hold, by its formal name, with
@@ -86,6 +95,16 @@ macro_rules! define_formulas {
             /// `notation/read`, which no rule may hold, is not in it.
             pub fn registered() -> Vec<(&'static str, Schema)> {
                 vec![ $( ($name, <$ty>::cells().into()), )* ]
+            }
+
+            /// The schema of the formula `name`, the engine's own or one an
+            /// application registered: `None` where a rule can hold none
+            /// of the name.
+            pub fn schema_of(name: &str) -> Option<Schema> {
+                match name {
+                    $( $name => Some(<$ty>::cells().into()), )*
+                    _ => registered::find(name).map(|formula| (formula.cells)().into()),
+                }
             }
 
             /// The formula `name` of `terms`: `None` where a rule can hold
@@ -96,19 +115,21 @@ macro_rules! define_formulas {
             ) -> Option<Result<Self, crate::error::TypeError>> {
                 match name {
                     $( $name => Some(<$ty>::apply(terms).map(Self::$variant)), )*
-                    _ => None,
+                    _ => registered::find(name)
+                        .map(|formula| formula.applied(terms).map(Self::Application)),
                 }
             }
 
             /// Returns the static cell definitions for this formula.
             pub(crate) fn cells(&self) -> &'static Cells {
-                match self { $( Self::$variant(_) => <$ty>::cells(), )* Self::SyntaxRead(_) => &READ_CELLS, Self::SyntaxExpand(_) => &EXPAND_CELLS }
+                match self { $( Self::$variant(_) => <$ty>::cells(), )* Self::SyntaxRead(_) => &READ_CELLS, Self::SyntaxExpand(_) => &EXPAND_CELLS, Self::Application(query) => query.cells() }
             }
 
             /// Runs the formula's resolve logic against the given bindings.
             fn resolve(&self, bindings: &mut Bindings) -> Result<Vec<Match>, EvaluationError> {
                 match self {
                     $( Self::$variant(_) => <$ty>::resolve(bindings), )*
+                    Self::Application(query) => query.resolve(bindings),
                     // Asked of its implementation, which only the
                     // environment holds: `evaluate` finds it there.
                     Self::SyntaxRead(_) | Self::SyntaxExpand(_) => Err(EvaluationError::Unsupplied {
@@ -126,6 +147,7 @@ macro_rules! define_formulas {
             ) -> Result<Vec<Match>, EvaluationError> {
                 match self {
                     $( Self::$variant(_) => <$ty>::resolve_with(bindings, cache), )*
+                    Self::Application(query) => query.resolve_with(bindings, cache),
                     Self::SyntaxRead(_) | Self::SyntaxExpand(_) => Err(EvaluationError::Unsupplied {
                         formula: self.name().into(),
                     }),
@@ -134,12 +156,12 @@ macro_rules! define_formulas {
 
             /// Returns the base cost of evaluating this formula.
             pub fn cost(&self) -> usize {
-                match self { $( Self::$variant(_) => <$ty>::cost(), )* Self::SyntaxRead(_) => SyntaxReadQuery::cost(), Self::SyntaxExpand(_) => SyntaxExpandQuery::cost() }
+                match self { $( Self::$variant(_) => <$ty>::cost(), )* Self::SyntaxRead(_) => SyntaxReadQuery::cost(), Self::SyntaxExpand(_) => SyntaxExpandQuery::cost(), Self::Application(query) => query.cost() }
             }
 
             /// Returns the parameters for this formula application.
             pub fn parameters(&self) -> Parameters {
-                match self { $( Self::$variant(q) => q.clone().into(), )* Self::SyntaxRead(q) => q.terms().clone(), Self::SyntaxExpand(q) => q.terms().clone() }
+                match self { $( Self::$variant(q) => q.clone().into(), )* Self::SyntaxRead(q) => q.terms().clone(), Self::SyntaxExpand(q) => q.terms().clone(), Self::Application(q) => q.terms().clone() }
             }
 
             /// This formula applied to `terms` instead of its own: the
@@ -152,6 +174,9 @@ macro_rules! define_formulas {
                     }
                     Self::SyntaxExpand(_) => {
                         Ok(Self::SyntaxExpand(SyntaxExpandQuery::new(terms)?))
+                    }
+                    Self::Application(query) => {
+                        Ok(Self::Application(query.with_parameters(terms)?))
                     }
                 }
             }
@@ -376,12 +401,22 @@ impl FormulaQuery {
         self.expand_with(matched, &FormulaCache::with_capacity(1))
     }
 
-    /// Whether this formula makes text of what it reads.
+    /// Whether this formula makes text of what it reads. An application's
+    /// may, where a cell it gives holds one or anything.
     pub(crate) fn makes_text(&self) -> bool {
-        matches!(
-            self,
-            FormulaQuery::Concatenate(_) | FormulaQuery::Uppercase(_) | FormulaQuery::Lowercase(_)
-        )
+        match self {
+            FormulaQuery::Concatenate(_)
+            | FormulaQuery::Uppercase(_)
+            | FormulaQuery::Lowercase(_) => true,
+            FormulaQuery::Application(query) => query.cells().iter().any(|(_, cell)| {
+                !cell.requirement().is_required()
+                    && cell
+                        .content_type()
+                        .as_ref()
+                        .is_none_or(|kind| kind.admits(&Value::String(String::new())))
+            }),
+            _ => false,
+        }
     }
 
     /// [`expand`](Self::expand), through `cache`: a formula derived with
@@ -511,6 +546,63 @@ enum Held {
     Builtin,
     Read(Option<Arc<dyn supplied::SyntaxRead>>),
     Expand(Option<Arc<dyn supplied::SyntaxExpand>>),
+}
+
+/// The engine's own formulas alone, read as [`FormulaQuery`] derives it: what
+/// says why a cell of one does not fit.
+struct Builtin(FormulaQuery);
+
+impl<'de> Deserialize<'de> for Builtin {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        FormulaQuery::deserialize(deserializer).map(Self)
+    }
+}
+
+/// An application's formula as it is written.
+#[derive(Deserialize)]
+struct Written {
+    #[serde(rename = "assert")]
+    _name: String,
+    #[serde(rename = "where")]
+    terms: Parameters,
+}
+
+impl FormulaQuery {
+    /// The formula `raw` spells, the engine's or one an application
+    /// registered.
+    pub(crate) fn read(raw: serde_json::Value) -> Result<Self, serde_json::Error> {
+        let name = raw.get("assert").and_then(serde_json::Value::as_str);
+        match name.and_then(registered::find) {
+            Some(formula) => {
+                let written: Written = body::from_value(raw)?;
+                formula
+                    .applied(written.terms)
+                    .map(Self::Application)
+                    .map_err(de::Error::custom)
+            }
+            None => body::from_value::<Builtin>(raw).map(|Builtin(formula)| formula),
+        }
+    }
+
+    /// The premise `query` of `F`, a formula of an application's.
+    pub fn application<F: ApplicationFormula>(query: F::Application) -> Self {
+        Self::Application(ApplicationFormulaQuery::of::<F>(query))
+    }
+}
+
+impl Serialize for FormulaQuery {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::Application(query) => query.serialize(serializer),
+            builtin => Self::serialize(builtin, serializer),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for FormulaQuery {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Self::read(buffer(deserializer)?).map_err(de::Error::custom)
+    }
 }
 
 impl Display for FormulaQuery {

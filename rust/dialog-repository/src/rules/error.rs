@@ -93,6 +93,14 @@ pub enum RuleError {
         /// The attribute it concludes.
         attribute: String,
     },
+    /// The rule asks a formula an application registered
+    /// ([`dialog_query::formula::registered`]): it runs laid over a query,
+    /// and is not stored. A device without the application, or with another
+    /// version of it, would answer otherwise from the same facts.
+    ApplicationFormula {
+        /// The formula's name.
+        formula: String,
+    },
     /// A deduction names a channel as the destination of a conclusion.
     ChannelConclusion {
         /// The channel named by the head.
@@ -378,6 +386,7 @@ impl RuleError {
         matches!(
             self,
             RuleError::Reserved { .. }
+                | RuleError::ApplicationFormula { .. }
                 | RuleError::ChannelConclusion { .. }
                 | RuleError::Placed { .. }
                 | RuleError::NotAboutSyntax
@@ -413,6 +422,7 @@ impl RuleError {
             RuleError::Undecodable { .. } => "undecodable",
             RuleError::IllTyped { .. } => "ill-typed",
             RuleError::Reserved { .. } => "reserved",
+            RuleError::ApplicationFormula { .. } => "application-formula",
             RuleError::ChannelConclusion { .. } => "channel-conclusion",
             RuleError::Placed { .. } => "placed",
             RuleError::Needs { .. } => "needs",
@@ -744,6 +754,12 @@ impl Display for RuleError {
                 f,
                 "the rule concludes {attribute}, which Dialog-DB keeps for itself, so it answers \
                  nothing"
+            ),
+            RuleError::ApplicationFormula { formula } => write!(
+                f,
+                "the rule asks {formula}, a formula of an application's and not of Dialog-DB's: a \
+                 device without the application could not run it, so no rule that is stored may \
+                 ask it; lay the rule over a query"
             ),
             RuleError::ChannelConclusion { layer } => {
                 write!(f, "the rule concludes a fact in {layer}, a channel")
@@ -1087,11 +1103,23 @@ fn attribute_of(the: &The) -> String {
 
 /// What a body stored on a branch is, given what [`judge`] found and, for
 /// a deductive rule, what it concludes of the notation's laid relations:
-/// no rule where it concludes one ([`RuleError::Reserved`]).
+/// no rule where it concludes one ([`RuleError::Reserved`]). Nor is a rule of
+/// either kind that asks a formula an application registered
+/// ([`RuleError::ApplicationFormula`]).
 pub(crate) fn stored_as(
     judged: Result<Hydrated, RuleError>,
     laid: impl FnOnce(&DeductiveRule) -> Laid,
 ) -> Result<Hydrated, RuleError> {
+    let asked = match &judged {
+        Ok(Hydrated::Deductive(rule)) => rule.application_formula(),
+        Ok(Hydrated::Inductive(rule)) => rule.application_formula(),
+        Err(_) => None,
+    };
+    if let Some(formula) = asked {
+        return Err(RuleError::ApplicationFormula {
+            formula: formula.to_string(),
+        });
+    }
     match judged {
         Ok(Hydrated::Deductive(rule)) => match laid(&rule) {
             Laid::Not => Ok(Hydrated::Deductive(rule)),

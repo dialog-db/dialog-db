@@ -233,7 +233,7 @@ impl<'de> Deserialize<'de> for Proposition {
                 } else if shaped::holds_cells(&raw) {
                     shaped::formula_from(raw).map_err(de::Error::custom)
                 } else {
-                    let fq: FormulaQuery = body::from_value(raw).map_err(de::Error::custom)?;
+                    let fq = FormulaQuery::read(raw).map_err(de::Error::custom)?;
                     Ok(Proposition::Formula(fq))
                 }
             }

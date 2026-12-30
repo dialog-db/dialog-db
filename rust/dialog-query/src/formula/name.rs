@@ -12,9 +12,12 @@
 //! | `dialog/position` | `dialog/position` | `position` |
 //! | `coalesce` | `dialog/coalesce` | `coalesce` |
 //!
-//! The resolvers (`tree/node`) are named the same way.
+//! The resolvers (`tree/node`) are named the same way. A formula an
+//! application registered ([`registered`](super::registered)) has one name,
+//! `shop/kind`, in all three places.
 
 use super::query::FormulaQuery;
+use super::registered::registered_name;
 use crate::resolver::ResolverQuery;
 use crate::supplied::{EXPAND, READ};
 use std::sync::LazyLock;
@@ -41,11 +44,17 @@ static NAMES: LazyLock<Vec<(&'static str, String)>> = LazyLock::new(|| {
 
 /// The short name of the engine's `engine`: `math-sum` of `math/sum`.
 pub fn short_of(engine: &str) -> String {
+    if let Some(name) = registered_name(engine) {
+        return name.to_string();
+    }
     short(engine).replacen('/', "-", 1)
 }
 
 /// The full name of the engine's `engine`: `dialog/math-sum` of `math/sum`.
 pub fn full_of(engine: &str) -> String {
+    if let Some(name) = registered_name(engine) {
+        return name.to_string();
+    }
     format!("{NAMESPACE}{}", short_of(engine))
 }
 
@@ -62,6 +71,7 @@ pub fn engine(name: &str) -> Option<&'static str> {
     NAMES
         .iter()
         .find_map(|(engine, short)| (short == name).then_some(*engine))
+        .or_else(|| registered_name(name))
 }
 
 /// The short name of what was written `name` before a formula had one:

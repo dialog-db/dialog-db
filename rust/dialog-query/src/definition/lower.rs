@@ -1044,12 +1044,7 @@ impl Body {
         let schema = match &resolver {
             Some(resolver) => resolver.schema(),
             None => {
-                let registered = FormulaQuery::registered().into_iter();
-                registered
-                    .filter(|(known, _)| *known == name)
-                    .map(|(_, schema)| schema)
-                    .next()
-                    .ok_or_else(|| LowerError::UnknownFormula(said()))?
+                FormulaQuery::schema_of(name).ok_or_else(|| LowerError::UnknownFormula(said()))?
             }
         };
         let known = || schema.iter().map(|(cell, _)| cell.as_str());

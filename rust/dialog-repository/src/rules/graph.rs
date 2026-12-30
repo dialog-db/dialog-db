@@ -147,6 +147,7 @@ impl RuleEdit {
             | Err(
                 RuleError::Forged
                 | RuleError::Reserved { .. }
+                | RuleError::ApplicationFormula { .. }
                 | RuleError::ChannelConclusion { .. }
                 | RuleError::Placed { .. },
             ) => None,

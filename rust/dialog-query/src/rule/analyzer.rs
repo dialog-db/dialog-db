@@ -398,6 +398,19 @@ impl AnalyzedRule {
         self.premises.iter()
     }
 
+    /// The name of a formula an application registered
+    /// ([`registered`](crate::formula::registered)) that a premise of the
+    /// rule asks, under `unless` too.
+    pub fn application_formula(&self) -> Option<&'static str> {
+        self.premises.iter().find_map(|premise| {
+            let (Premise::Assert(proposition) | Premise::Unless(Negation(proposition))) = premise;
+            match proposition {
+                Proposition::Formula(FormulaQuery::Application(query)) => Some(query.name()),
+                _ => None,
+            }
+        })
+    }
+
     /// Look up a variable's inferred type by name.
     pub fn type_of(&self, name: &str) -> Option<&Kind> {
         self.types.get(name)

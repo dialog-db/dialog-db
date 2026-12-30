@@ -372,9 +372,7 @@ fn same(left: &Premise, right: &Premise) -> bool {
         return false;
     };
     let kind = match (this, that) {
-        (Proposition::Formula(this), Proposition::Formula(that)) => {
-            discriminant(this) == discriminant(that)
-        }
+        (Proposition::Formula(this), Proposition::Formula(that)) => this.name() == that.name(),
         _ => discriminant(this) == discriminant(that),
     };
     let spelled = |premise: &Premise| -> Vec<(String, Option<String>, Option<_>)> {

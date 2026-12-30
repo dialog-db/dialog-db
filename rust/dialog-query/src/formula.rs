@@ -48,6 +48,8 @@ pub mod attribute;
 pub mod key;
 /// Fractional-position formulas for ordered relations
 pub mod position;
+/// Formulas an application adds to these
+pub mod registered;
 /// Version-control revision record projections (revision, revision-parent)
 pub mod revision;
 

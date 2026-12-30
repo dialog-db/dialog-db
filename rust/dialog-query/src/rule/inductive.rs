@@ -114,6 +114,13 @@ impl InductiveRule {
         &self.analysis.conclusion
     }
 
+    /// The name of a formula an application registered
+    /// ([`registered`](crate::formula::registered)) that the rule asks. A
+    /// rule that asks one may be laid over a query, and is not stored.
+    pub fn application_formula(&self) -> Option<&'static str> {
+        self.analysis.application_formula()
+    }
+
     /// Returns this rule's analysis (narrowed premises, inferred
     /// types, dependency graph).
     pub fn analysis(&self) -> &AnalyzedRule {

@@ -125,6 +125,9 @@ pub fn derive(input: TokenStream) -> TokenStream {
     // the same inputs are computed once for as long as the environment's
     // formula cache remembers them.
     let mut cached = false;
+    // `#[formula(name = "shop/kind")]` makes it a formula an application
+    // registers under the name (`dialog_query::formula::registered`).
+    let mut registered: Option<syn::LitStr> = None;
     for attribute in input
         .attrs
         .iter()
@@ -134,8 +137,11 @@ pub fn derive(input: TokenStream) -> TokenStream {
             if meta.path.is_ident("cached") {
                 cached = true;
                 Ok(())
+            } else if meta.path.is_ident("name") {
+                registered = Some(meta.value()?.parse()?);
+                Ok(())
             } else {
-                Err(meta.error("unknown formula option; expected `cached`"))
+                Err(meta.error("unknown formula option; expected `cached` or `name`"))
             }
         });
         if let Err(error) = parsed {
@@ -408,7 +414,23 @@ pub fn derive(input: TokenStream) -> TokenStream {
         quote! {}
     };
 
+    let application = registered.map(|name| {
+        quote! {
+            impl #impl_generics dialog_query::formula::registered::ApplicationFormula for #struct_name #ty_generics #fq_where {
+                const NAME: &'static str = #name;
+            }
+
+            impl #impl_generics ::std::convert::From<#query_name #ty_generics> for dialog_query::FormulaQuery #where_clause {
+                fn from(query: #query_name #ty_generics) -> Self {
+                    dialog_query::FormulaQuery::application::<#struct_name #ty_generics>(query)
+                }
+            }
+        }
+    });
+
     let expanded = quote! {
+            #application
+
             /// Input structure for #struct_name formula
             ///
             /// Contains only the required (non-output) fields that must be provided

@@ -761,7 +761,7 @@ pub(super) fn formula_from(mut raw: serde_json::Value) -> Result<Proposition, St
         terms.insert(cell.clone(), whole);
         shapes.push((cell, pattern));
     }
-    let formula: FormulaQuery = body::from_value(raw).map_err(|error| error.to_string())?;
+    let formula = FormulaQuery::read(raw).map_err(|error| error.to_string())?;
     Shaped::formula(formula, shapes).map_err(|error| error.to_string())
 }
 
