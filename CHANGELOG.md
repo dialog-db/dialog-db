@@ -1916,6 +1916,34 @@ retraction that named another was the one use that did not.
 - An older release runs the same rule as it did, so two replicas of different
   releases that fire one effect may retract differently.
 
+### A rule over a collection of many values that 0.5.1 stored goes on answering
+
+[#2559](https://github.com/dialog-db/dialog-db/pull/2559), for [#2552](https://github.com/dialog-db/dialog-db/issues/2552).
+
+The upgrade did not move a stored rule that reads or writes the entries of a
+dictionary or a sequence of many values. It listed it as undecodable, and the
+rule answered nothing. It moves it now, as one over a relation of many values.
+
+What this changes for you:
+
+- `Branch::upgrade_rules` moves a rule that names such a collection in a
+  premise, in its head, under `unless`, in an effect's trigger or in what an
+  effect writes. The rule answers what it answered on 0.5.1.
+- One that reads a collection under `max`, `min` or `top` is still not moved, as
+  each entry is a claim of its own here. It is listed under
+  `RulesUpgraded::unmapped` with the collection's domain, and no longer under
+  `undecodable`, which gives no reason.
+
+Why: 0.5.1 stores such a read as `pick: "all:"`, and the upgrade looked for a
+pick only beside the name of a relation.
+
+#### Compatibility and migration
+
+- A replica that ran the upgrade before still holds the rule as 0.5.1 stored it
+  ([#2559](https://github.com/dialog-db/dialog-db/pull/2559)). Run
+  `Branch::upgrade_rules` once more and it answers. 0.5.1 does not read the
+  moved rule, as with every rule the upgrade moves.
+
 ### A view draws bytes as an answer writes them
 
 [#2099](https://github.com/dialog-db/dialog-db/pull/2099), for [#1428](https://github.com/dialog-db/dialog-db/issues/1428).
