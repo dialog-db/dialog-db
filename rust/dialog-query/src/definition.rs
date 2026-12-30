@@ -10,10 +10,12 @@
 //!             |  (induce {:when set :assert set? :retract set? :on attribute?})
 //! member     ::= premise | (unless premise) | (unless #{fact fact …})
 //! premise    ::= fact | gathered | formula | constraint | (type term) | (node term)
-//! fact       ::= (layer pick {:the relation :of term :is shape :deduced term?})
+//! fact       ::= (layer pick {:the relation :of term :is shape :deduced term? :among listed?})
+//! listed     ::= [constant ...]              of a read, under claim-max or claim-min
 //! gathered   ::= (layer pick {:the relation :of term :is (count ?0)})
 //!             |  (layer pick {:the relation :of term :is (distinct ?0)})
-//! write      ::= (layer pick {:the relation :of term :is shape})
+//! write      ::= (layer pick {:the relation :of term :is shape :among listed?})
+//!                                            :among in an `induce` alone
 //!             |  (layer pick {:the relation :of term :is fold})    under :assert
 //! layer      ::= entity | _ | ?0
 //! pick       ::= dialog/claim-one | dialog/claim-many | dialog/claim-max | dialog/claim-min
@@ -260,7 +262,7 @@ pub enum Premise {
     },
 }
 
-/// `(layer pick {:the … :of … :is … :deduced …})`: a read.
+/// `(layer pick {:the … :of … :is … :deduced … :among …})`: a read.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Fact {
     /// The layer it reads.
@@ -276,6 +278,10 @@ pub struct Fact {
     /// `:deduced`: whether the fact is one a rule concluded. Left out where
     /// the read takes both.
     pub deduced: Option<Term>,
+    /// `:among`: the values a [`Pick::Max`] or a [`Pick::Min`] ranks by, least
+    /// first; one that is not listed ranks below each that is. Empty and left
+    /// out where the values rank by themselves.
+    pub among: Vec<Value>,
 }
 
 /// `(layer pick {:the … :of … :is (distinct ?0)})`: a read of every value of a
@@ -310,6 +316,10 @@ pub struct Write {
     pub of: Term,
     /// `:is`: the value.
     pub is: Written,
+    /// `:among`: the values the relation lists where an effect writes it, least
+    /// first; empty and left out where it lists none. A command is known by the
+    /// claim it is written through, which its list is a part of.
+    pub among: Vec<Value>,
 }
 
 /// The value of a [`Write`].

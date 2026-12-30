@@ -79,6 +79,7 @@ fn it_reads_the_effect_of_the_guide() {
             TypeWord::new(ValueType::Boolean).map(Kind::Type)
         )),
         deduced: None,
+        among: Vec::new(),
     }))));
     assert!(rule.when.contains(&Member::Holds(Premise::Formula(Formula {
         input: Shape::Term(variable("1", None)),
@@ -93,6 +94,7 @@ fn it_reads_the_effect_of_the_guide() {
             the: done(),
             of: variable("0", None),
             is: Written::Each(Shape::Term(variable("2", None))),
+            among: Vec::new(),
         }]
     );
     assert_eq!(
@@ -1004,10 +1006,11 @@ fn canonical_of(premises: &str, names: &[String]) -> Value {
     canonical
 }
 
-/// A write says no type of a variable that a fact gives, since the fact gives
-/// no value of another type. A type nothing else gives stays.
+/// A deduction's write keeps the type it says, also where a fact gives its
+/// variable the same one: that is the type the rule concludes, which reads find
+/// it by and which two rules of one cycle must agree on.
 #[dialog_common::test]
-fn it_says_the_type_a_fact_gives_once() {
+fn it_keeps_the_type_a_conclusion_says() {
     let canonical = |read: &str, written: &str| {
         let rule = value(&format!(
             "(deduce {{:when #{{(memory: dialog/claim-one {{:the :a/b :of ?0 :is {read}}})}} \
@@ -1017,21 +1020,25 @@ fn it_says_the_type_a_fact_gives_once() {
         definition.canonical().expect("a canonical value")
     };
     let typed = "(natural8 ?1)";
-    assert_eq!(canonical(typed, typed), canonical(typed, "?1"));
-    // The premise keeps it, so the rule says its type whatever is claimed.
-    assert_ne!(canonical(typed, "?1"), canonical("?1", "?1"));
-    assert_ne!(canonical("?1", typed), canonical("?1", "?1"));
-    assert_ne!(
+    let rules = [
+        canonical(typed, typed),
+        canonical(typed, "?1"),
+        canonical("?1", typed),
+        canonical("?1", "?1"),
         canonical("(natural ?1)", typed),
-        canonical("(natural ?1)", "?1")
-    );
+        canonical("(natural ?1)", "?1"),
+    ];
+    for (at, one) in rules.iter().enumerate() {
+        for other in &rules[..at] {
+            assert_ne!(one, other);
+        }
+    }
 }
 
-/// An effect's write says its type of numbers though a fact gives it, since that
-/// is what the write reads its relation through: a retraction of an `integer`
-/// finds a stored `4.3`. Any other type it says once.
+/// An effect's write keeps the type it says too: a command is found by it, and a
+/// retraction of an `integer` finds a stored `4.3` through it.
 #[dialog_common::test]
-fn it_says_the_number_type_of_an_effect_s_write() {
+fn it_keeps_the_type_an_effect_writes() {
     let canonical = |kind: &str, writes: &str, written: &str| {
         let rule = value(&format!(
             "(induce {{:when #{{(memory: dialog/claim-one {{:the :a/b :of ?0 :is ({kind} ?1)}})}} \
@@ -1041,10 +1048,13 @@ fn it_says_the_number_type_of_an_effect_s_write() {
         definition.canonical().expect("a canonical value")
     };
     for writes in ["assert", "retract"] {
-        let said = |kind: &str| canonical(kind, writes, &format!("({kind} ?1)"));
-        assert_ne!(said("integer"), canonical("integer", writes, "?1"));
-        assert_ne!(said("float"), canonical("float", writes, "?1"));
-        assert_eq!(said("text"), canonical("text", writes, "?1"));
+        for kind in ["integer", "float", "text"] {
+            assert_ne!(
+                canonical(kind, writes, &format!("({kind} ?1)")),
+                canonical(kind, writes, "?1"),
+                "{writes} {kind}"
+            );
+        }
     }
 }
 
@@ -2068,7 +2078,7 @@ fn it_gives_random_rules_the_names_it_gave() {
         [
             (
                 2_070,
-                "dc4dae54863f86559ed3ba1a96ffa85d5fcfc173ab23f1bb22846b77ed084956".into()
+                "d62b7d1c9e70a3205ca8bced303648999ce905622a2a7677c27b2da476d52d92".into()
             ),
             (
                 1_077,

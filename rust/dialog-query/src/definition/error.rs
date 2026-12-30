@@ -37,6 +37,8 @@ pub enum Part {
     Fold,
     /// What stands under `:names`.
     Names,
+    /// What stands under `:among`.
+    Listed,
 }
 
 impl fmt::Display for Part {
@@ -62,6 +64,7 @@ impl fmt::Display for Part {
             }
             Part::Key => "a key of a record, a constant that is no composite, or one variable or `_` under a quasiquote",
             Part::Rest => "`...` before the last item, with a variable or `_` after it, or `{?0 ?1}` in a map under a quasiquote",
+            Part::Listed => "the values a relation lists, `[:low :high]`: at least one, each a constant, in a read by `dialog/claim-max` or `dialog/claim-min` or in a write of an `induce`",
             Part::Names => "what the names of a rule mean, `{:app/name #{{:the … :many … :type …}}}`: a map of at least one name, with no `*` and no `!`, to the set of its claims, and left out where there is none",
             Part::Fold => {
                 "a fold of a variable, `(count ?0)`, `(distinct ?0)`, `(max ?0)`, `(min ?0)`, `(max ?0 \
@@ -352,9 +355,6 @@ pub enum Unsayable {
     /// An `unless` of what holds in every match.
     #[error("it always holds, so an `unless` of it never does")]
     Always,
-    /// The greatest or the least by an order the attribute lists.
-    #[error("it takes one value by the order its attribute lists them in")]
-    ListedOrder,
     /// A fold but `count`, `distinct`, `list`, `max` and `min` of a variable.
     #[error(
         "it folds with `{0}`, and a rule writes a `count`, a `distinct`, a `list`, a `max` or a `min` \

@@ -2,7 +2,7 @@ use super::*;
 use crate::attribute::AttributeStatement;
 use crate::corpus::CorpusRelation;
 use crate::definition::tests::{collect, replaced, value};
-use crate::definition::{BuildError, Claimed, Names, TypeWord, Unsayable};
+use crate::definition::{BuildError, Claimed, Names, Part, ReadError, TypeWord, Unsayable};
 use crate::premise::Premise as EnginePremise;
 use crate::query::{Application as _, Output as _};
 use crate::session::RuleRegistry;
@@ -2350,4 +2350,138 @@ fn it_reads_the_facts_an_effect_has_of_one_entity_together() {
         let rule = deduced(&concluding(&when, "?2"));
         assert_eq!(fields(&rule.analysis().premises), [1, 1, 1], "{when}");
     }
+}
+
+/// A read of an attribute that lists its values takes the first or the last of
+/// them that is held, and its definition says the list. `top` is `min` over it,
+/// so the two are one rule; the other order, or the other end, is another.
+#[dialog_common::test]
+fn it_says_the_values_a_read_ranks_by() -> anyhow::Result<()> {
+    let reading = |listed: Json, pick: &str, denied: bool| -> anyhow::Result<DeductiveRule> {
+        let read = json!({
+            "assert": { "with": { "v": { "the": "in/v", "as": listed, "pick": pick } } },
+            "where": { "this": var("this"), "v": if denied { json!("a") } else { var("v") } },
+        });
+        let every = json!({
+            "assert": { "with": { "v": { "the": "in/w" } } },
+            "where": { "this": var("this"), "v": var("v") },
+        });
+        let head = json!({ "with": { "v": { "the": "out/v" } } });
+        Ok(serde_json::from_value(match denied {
+            true => json!({ "deduce": head, "when": [every], "unless": [read] }),
+            false => json!({ "deduce": head, "when": [read] }),
+        })?)
+    };
+    for denied in [false, true] {
+        let first = reading(json!(["a", "b"]), "min", denied)?;
+        let rules = [
+            first.this(),
+            reading(json!(["a", "b"]), "max", denied)?.this(),
+            reading(json!(["b", "a"]), "min", denied)?.this(),
+            reading(json!("text:"), "min", denied)?.this(),
+        ];
+        assert_eq!(rules.iter().collect::<BTreeSet<_>>().len(), rules.len());
+        assert_eq!(
+            first.this(),
+            reading(json!(["a", "b"]), "top", denied)?.this()
+        );
+        let restored = DeductiveRule::restore(&first.stored())?;
+        assert_eq!(restored.this(), first.this());
+    }
+    let said = |body: &str, pick: &str| {
+        let rule = value(&format!(
+            "(deduce {{:when #{{(memory: dialog/claim-{pick} {{:the :in/v :of ?0 :is ?1 {body}}})}} \
+             :assert #{{(_ dialog/claim-one {{:the :out/v :of ?0 :is ?1}})}}}})"
+        ));
+        Definition::read(&rule).map(|definition| definition.write() == Ok(rule))
+    };
+    for pick in ["min", "max"] {
+        assert_eq!(said(r#":among ["b" "a"]"#, pick), Ok(true));
+        for wrong in [":among []", ":among ?1", ":among [?1]", r#":among "a""#] {
+            let refused = said(wrong, pick);
+            assert!(
+                matches!(
+                    &refused,
+                    Err(ReadError::Expected {
+                        expected: Part::Listed,
+                        ..
+                    })
+                ),
+                "{wrong}: {refused:?}"
+            );
+        }
+    }
+    let refused = said(r#":among ["b" "a"]"#, "one");
+    assert!(
+        matches!(
+            &refused,
+            Err(ReadError::Expected {
+                expected: Part::Listed,
+                ..
+            })
+        ),
+        "{refused:?}"
+    );
+    Ok(())
+}
+
+/// A command is known by the claim it is written through, which the values the
+/// claim lists are a part of, so an effect says them. What a rule concludes is
+/// found by its relation and type, whatever a claim lists.
+#[dialog_common::test]
+fn it_says_the_values_an_effect_writes_among() -> anyhow::Result<()> {
+    let rule = |kind: &str, listed: Json| {
+        json!({
+            kind: { "with": { "v": { "the": "out/v", "as": listed } } },
+            "when": [{
+                "assert": { "with": { "v": { "the": "in/v", "as": "text:" } } },
+                "where": { "this": var("this"), "v": var("v") },
+            }],
+        })
+    };
+    let lists = [json!("text:"), json!(["a", "b"]), json!(["b", "a"])];
+    let mut effects = BTreeSet::new();
+    for kind in ["assert!", "retract!"] {
+        for listed in &lists {
+            let effect: InductiveRule = serde_json::from_value(rule(kind, listed.clone()))?;
+            let restored = InductiveRule::restore(&effect.stored())?;
+            assert_eq!(restored.conclusion().this(), effect.conclusion().this());
+            assert_eq!(restored.this(), effect.this());
+            effects.insert(effect.this());
+        }
+    }
+    assert_eq!(effects.len(), 6);
+    let mut deductions = BTreeSet::new();
+    for listed in &lists {
+        let deduction: DeductiveRule = serde_json::from_value(rule("deduce", listed.clone()))?;
+        deductions.insert(deduction.this());
+    }
+    assert_eq!(deductions.len(), 1);
+    Ok(())
+}
+
+/// A field read in each layer, with the layer bound to nothing, is said with a
+/// variable of its own: `_` would read what rules conclude too.
+#[dialog_common::test]
+fn it_names_the_layer_a_read_of_each_layer_leaves_unbound() -> anyhow::Result<()> {
+    let reading = |layer: Option<&str>| -> anyhow::Result<DeductiveRule> {
+        let mut read = json!({
+            "assert": { "with": { "v": { "the": "in/v", "in": var("where") } } },
+            "where": { "this": var("this"), "v": var("v") },
+        });
+        if let Some(layer) = layer {
+            read["where"]["where"] = var(layer);
+        }
+        Ok(serde_json::from_value(json!({
+            "deduce": { "with": { "v": { "the": "out/v" } } },
+            "when": [read],
+        }))?)
+    };
+    let unbound = reading(None)?;
+    assert_eq!(unbound.this(), reading(Some("l"))?.this());
+    assert_eq!(
+        DeductiveRule::restore(&unbound.stored())?.this(),
+        unbound.this()
+    );
+    Ok(())
 }

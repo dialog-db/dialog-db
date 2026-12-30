@@ -1057,6 +1057,7 @@ impl Body {
             the,
             cardinality,
             pick,
+            among: &fact.among,
             layer: read_in(&fact.layer),
             is: &fact.is,
             key,
@@ -1142,7 +1143,7 @@ impl Body {
         Ok(Shaped::read(Read {
             the,
             cardinality,
-            pick: pick.map(|pick| Ranking::new(pick, Vec::new())),
+            pick: pick.map(|pick| Ranking::new(pick, fact.among.clone())),
             optional,
             of: entity(&fact.of)?,
             is: pattern(is, Sets::Parted)?,
@@ -1637,6 +1638,9 @@ impl Body {
             }
         };
         let mut attribute = AttributeDescriptor::over(the, "", cardinality, kind);
+        if !write.among.is_empty() {
+            attribute = attribute.with_domain(write.among.clone());
+        }
         if let Some(layer) = layer {
             attribute = attribute.in_layer(layer);
         }
@@ -1845,6 +1849,7 @@ struct Field<'a> {
     the: Attribute,
     cardinality: Cardinality,
     pick: Option<Selective>,
+    among: &'a [Value],
     layer: EngineTerm<Entity>,
     is: &'a Shape,
     key: Option<EngineTerm<Any>>,
@@ -1881,6 +1886,9 @@ fn concept_of(of: EngineTerm<Entity>, fields: Vec<Field<'_>>) -> Result<Proposit
             None => field.cardinality,
         };
         let mut attribute = AttributeDescriptor::over(field.the, "", cardinality, kind);
+        if !field.among.is_empty() {
+            attribute = attribute.with_domain(field.among.to_vec());
+        }
         match field.layer {
             EngineTerm::Variable { name: None, .. } => {}
             EngineTerm::Variable { .. } => {
