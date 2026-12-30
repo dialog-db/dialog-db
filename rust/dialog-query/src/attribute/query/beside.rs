@@ -195,16 +195,14 @@ where
 }
 
 /// Whether `selection` has ended, as far as can be told without waiting, and
-/// the row taken to find out, which is to be read before the rest.
-pub(crate) async fn at_end<M>(selection: &mut Fuse<M>) -> (bool, Option<Row>)
-where
-    M: Selection + Unpin,
-{
-    let next = poll_fn(|context| Poll::Ready(selection.poll_next_unpin(context))).await;
+/// the selection, with the row that was taken to find out.
+pub(crate) async fn at_end<'a>(mut selection: Rows<'a>) -> (bool, Rows<'a>) {
+    let next = poll_fn(|context| Poll::Ready(selection.as_mut().poll_next(context))).await;
     match next {
-        Poll::Ready(None) => (true, None),
-        Poll::Ready(row) => (false, row),
-        Poll::Pending => (false, None),
+        // It is not asked again.
+        Poll::Ready(None) => (true, Box::pin(stream::empty())),
+        Poll::Ready(Some(row)) => (false, Box::pin(stream::iter([row]).chain(selection))),
+        Poll::Pending => (false, selection),
     }
 }
 
@@ -447,20 +445,19 @@ mod tests {
     #[dialog_common::test]
     async fn it_tells_the_end_of_a_selection_and_loses_no_row() {
         for count in [0, 1, 3] {
-            let mut selection = rows(count, &Arc::default()).fuse();
-            let (ended, row) = at_end(&mut selection).await;
+            let (ended, rest) = at_end(Box::pin(rows(count, &Arc::default()))).await;
             assert_eq!(ended, count == 0);
-            assert_eq!(usize::from(row.is_some()) + selection.count().await, count);
+            assert_eq!(rest.count().await, count);
         }
         let (arrive, waited) = oneshot::channel::<()>();
         let waiting = Box::pin(stream::once(async move {
             let _ = waited.await;
             Ok(Match::new())
         }));
-        let mut selection = waiting.fuse();
-        assert!(matches!(at_end(&mut selection).await, (false, None)));
+        let (ended, rest) = at_end(waiting).await;
+        assert!(!ended);
         let _ = arrive.send(());
-        assert_eq!(selection.count().await, 1);
+        assert_eq!(rest.count().await, 1);
     }
 
     /// The rows of the same read wait for the one under way, and those of

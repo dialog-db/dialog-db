@@ -1170,12 +1170,10 @@ impl ConceptQuery {
             let alone = !descent.rooted() && !derived;
             // Where nothing derives what is read and the first row is the
             // only one, the read that set out is the same one.
-            let mut selection = selection.fuse();
-            let (same, second) = match under_way.is_some() && !derived {
-                true => at_end(&mut selection).await,
-                false => (false, None),
+            let (same, selection) = match under_way.is_some() && !derived {
+                true => Box::pin(at_end(selection)).await,
+                false => (false, selection),
             };
-            let selection = stream::iter(second).chain(selection);
             let (identity, descent, input): (_, _, Pin<Box<dyn Selection + 'a>>) = if alone {
                 (
                     None,
