@@ -305,8 +305,10 @@ impl StackPublish<&Branch> {
     /// [`InvocationReport`] of the publish. See
     /// [`StackBatchPublish::perform`].
     pub async fn perform<Env: StackEnv>(self, env: &Env) -> Result<InvocationReport, CommitError> {
-        let batch = Box::pin(self.commit.perform(env)).await?;
-        let publishing: Untyped<'_, _> = Box::pin(batch.publish().perform(env));
+        let StackCommit { commit, stack } = self.commit;
+        let staging: Untyped<'_, _> = Box::pin(commit.stage_to_publish(env));
+        let batch = staging.await?;
+        let publishing: Untyped<'_, _> = Box::pin(InvocationReport::publish(stack, batch, env));
         publishing.await
     }
 }
