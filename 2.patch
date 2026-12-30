@@ -1,0 +1,81 @@
+From b246fc21ea6f030d6ae2f0ecc053616cf9d249ee Mon Sep 17 00:00:00 2001
+From: "R. Daneel Olivaw" <rdaneel@gozala.io>
+Date: Wed, 30 Dec 2026 11:13:06 +0000
+Subject: [PATCH 2/3] fix(library): a space's row stays open to a screen reader
+ after a rename
+
+The view writes the row's button again when the name changes, as closed.
+Refs dialog-db/dialog-db#2604
+---
+ rust/tonk-core/assets/library/profile-elements.clj  |  1 +
+ .../library/profile/hub-collection/details.js       |  3 +++
+ .../assets/library/profile/hub-collection/fold.js   |  6 +-----
+ .../assets/library/profile/hub-collection/say.js    | 13 +++++++++++++
+ 4 files changed, 18 insertions(+), 5 deletions(-)
+ create mode 100644 rust/tonk-core/assets/library/profile/hub-collection/say.js
+
+diff --git a/rust/tonk-core/assets/library/profile-elements.clj b/rust/tonk-core/assets/library/profile-elements.clj
+index 0c7f42d..26227f9 100644
+--- a/rust/tonk-core/assets/library/profile-elements.clj
++++ b/rust/tonk-core/assets/library/profile-elements.clj
+@@ -38,6 +38,7 @@
+ (assert (tonk:element/hub-collection :element/method {"words" "@include ./profile/hub-collection/words.js"}))
+ (assert (tonk:element/hub-collection :element/method {"unfold" "@include ./profile/hub-collection/unfold.js"}))
+ (assert (tonk:element/hub-collection :element/method {"fold" "@include ./profile/hub-collection/fold.js"}))
++(assert (tonk:element/hub-collection :element/method {"say" "@include ./profile/hub-collection/say.js"}))
+ (assert (tonk:element/hub-collection :element/method {"section" "@include ./profile/hub-collection/section.js"}))
+ (assert (tonk:element/hub-collection :element/method {"details" "@include ./profile/hub-collection/details.js"}))
+ (assert (tonk:element/hub-collection :element/method {"arrange" "@include ./profile/hub-collection/arrange.js"}))
+diff --git a/rust/tonk-core/assets/library/profile/hub-collection/details.js b/rust/tonk-core/assets/library/profile/hub-collection/details.js
+index f035775..2aff068 100644
+--- a/rust/tonk-core/assets/library/profile/hub-collection/details.js
++++ b/rust/tonk-core/assets/library/profile/hub-collection/details.js
+@@ -14,5 +14,8 @@
+     }
+     const open = self._open === row.dataset.spaceSubject;
+     if (open !== row.hasAttribute('data-open')) self.fold(row, open);
++    // A row drawn again, as after a rename, has its button as the view writes
++    // it, which is closed.
++    else self.say(row, open);
+   }
+ }
+diff --git a/rust/tonk-core/assets/library/profile/hub-collection/fold.js b/rust/tonk-core/assets/library/profile/hub-collection/fold.js
+index 46d5fc9..9b75e15 100644
+--- a/rust/tonk-core/assets/library/profile/hub-collection/fold.js
++++ b/rust/tonk-core/assets/library/profile/hub-collection/fold.js
+@@ -1,12 +1,8 @@
+ (self, row, open) => {
+-  const toggle = row.querySelector('.hub-toggle');
+   const body = row.querySelector('.hub-body');
+   if (open) row.setAttribute('data-open', ''); else row.removeAttribute('data-open');
+-  toggle?.setAttribute('aria-expanded', String(open));
+   if (body) body.inert = !open;
+-  const label = open ? 'Collapse' : 'Manage';
+-  toggle.querySelector('[data-manage-label]').textContent = label;
+-  toggle.setAttribute('aria-label', label + ' ' + row.querySelector('.hub-name').textContent);
++  self.say(row, open);
+   if (open) {
+     const target = row.querySelector('space-access')._requested;
+     self.section(row, target && target !== 'people' ? 'sharing' : 'members');
+diff --git a/rust/tonk-core/assets/library/profile/hub-collection/say.js b/rust/tonk-core/assets/library/profile/hub-collection/say.js
+new file mode 100644
+index 0000000..db53d71
+--- /dev/null
++++ b/rust/tonk-core/assets/library/profile/hub-collection/say.js
+@@ -0,0 +1,13 @@
++(self, row, open) => {
++  const toggle = row.querySelector('.hub-toggle');
++  const label = open ? 'Collapse' : 'Manage';
++  const says = {
++    'aria-expanded': String(open),
++    'aria-label': label + ' ' + row.querySelector('.hub-name').textContent,
++  };
++  for (const [name, value] of Object.entries(says)) {
++    if (toggle.getAttribute(name) !== value) toggle.setAttribute(name, value);
++  }
++  const word = toggle.querySelector('[data-manage-label]');
++  if (word.textContent !== label) word.textContent = label;
++}
+-- 
+2.43.0
+

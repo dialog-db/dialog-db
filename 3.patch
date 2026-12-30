@@ -1,0 +1,110 @@
+From 6e40fbeec69dd9704561db892d630f2e4507bfc7 Mon Sep 17 00:00:00 2001
+From: "R. Daneel Olivaw" <rdaneel@gozala.io>
+Date: Wed, 30 Dec 2026 11:13:06 +0000
+Subject: [PATCH 3/3] feat(worker): a rule finds an uploaded picture by the
+ address its event says
+
+An upload stores its own address as the text `:asset/address`, which is what
+`.detail.blob` says: a page reads no entity off an event.
+Refs dialog-db/dialog-db#2604
+---
+ rust/tonk-core/assets/library/core.clj |  3 +++
+ rust/tonk-display/src/upload.rs        |  4 +++-
+ rust/tonk-worker/src/router/blob.rs    | 24 ++++++++++++++++++++++--
+ 3 files changed, 28 insertions(+), 3 deletions(-)
+
+diff --git a/rust/tonk-core/assets/library/core.clj b/rust/tonk-core/assets/library/core.clj
+index 2996128..e7f4297 100644
+--- a/rust/tonk-core/assets/library/core.clj
++++ b/rust/tonk-core/assets/library/core.clj
+@@ -720,6 +720,9 @@
+ ; Human-readable file name
+ (concept :asset/name :the tonk.dialog.asset/name :as text)
+ 
++; The asset's own address as text. An upload's event says it as `.detail.blob`: a rule finds by it the asset that was uploaded, since a page reads no entity off an event.
++(concept :asset/address :the tonk.dialog.asset/address :as text)
++
+ ; A content-addressed asset (image, file, media) with its media type and name
+ (concept :tonk/asset :the xyz.tonk/asset :as {:media-type text :name text})
+ (rule (deduce (?this :tonk/asset {:media-type ?media-type :name ?name}))
+diff --git a/rust/tonk-display/src/upload.rs b/rust/tonk-display/src/upload.rs
+index cda050d..9d63fff 100644
+--- a/rust/tonk-display/src/upload.rs
++++ b/rust/tonk-display/src/upload.rs
+@@ -6,7 +6,9 @@
+ //! reflected `data-state` attribute. Bytes are ingested through the worker
+ //! `POST …/blob` route (relayed by the guest's `window.fetch`), and a
+ //! successful upload dispatches a bubbling `tonk-upload` CustomEvent carrying
+-//! the resulting `blob:<hash>`.
++//! the address of what it stored as the text `.detail.blob`. A page reads no entity
++//! off an event, so its command takes that text, and a rule finds the asset
++//! by its `:asset/address`.
+ 
+ use std::cell::RefCell;
+ use std::rc::Rc;
+diff --git a/rust/tonk-worker/src/router/blob.rs b/rust/tonk-worker/src/router/blob.rs
+index 566ed17..b53820c 100644
+--- a/rust/tonk-worker/src/router/blob.rs
++++ b/rust/tonk-worker/src/router/blob.rs
+@@ -133,6 +133,10 @@ pub struct BlobUploadResponse {
+ const MEDIA_TYPE: &str = "tonk.dialog.asset/media-type";
+ /// The asset name attribute every writer records (`tonk:asset`).
+ const NAME: &str = "tonk.dialog.asset/name";
++/// The asset's own address as a text: what `<tonk-upload>` says in its event
++/// as `.detail.blob`. A page reads no entity off an event, so a rule finds the
++/// asset that was uploaded by this (`:asset/address`).
++const ADDRESS: &str = "tonk.dialog.asset/address";
+ /// The media type blobs were described with before `tonk:asset`, which
+ /// older blobs and templates writing `tonk:blob` themselves still carry.
+ const LEGACY_CONTENT_TYPE: &str = "xyz.tonk.blob/content-type";
+@@ -190,8 +194,8 @@ async fn migrate_once(tonk: &TonkState, repo: &str, branch: &str) -> Result<(),
+ /// Handler for `POST /api/repository/{repo}/branch/{branch}/blob`.
+ ///
+ /// Buffers the request body, writes it into the branch's content-addressed
+-/// blob store, and asserts the asset's `tonk.dialog.asset/media-type` and
+-/// `tonk.dialog.asset/name` facts — the name fact is always asserted, defaulting
++/// blob store, and asserts the asset's `tonk.dialog.asset/address`,
++/// `tonk.dialog.asset/media-type` and `tonk.dialog.asset/name` facts — the name fact is always asserted, defaulting
+ /// to an existing fact (on a headerless re-upload) or the entity string when
+ /// the `X-Tonk-Blob-Name` header is absent — so the read route (`serve`, above) and
+ /// `<tonk-display model=tonk:blob>` work immediately. Idempotent by content
+@@ -274,6 +278,9 @@ pub async fn upload(
+     let name_attr: Relation = NAME
+         .parse()
+         .map_err(|e| TonkWorkerError::Internal(format!("bad attribute: {e}")))?;
++    let address_attr: Relation = ADDRESS
++        .parse()
++        .map_err(|e| TonkWorkerError::Internal(format!("bad attribute: {e}")))?;
+ 
+     // Effective name: an explicit header wins; otherwise an already-
+     // asserted name fact is preserved, current or legacy (a raw re-upload
+@@ -307,6 +314,12 @@ pub async fn upload(
+             of: entity.clone(),
+             is: Value::String(name.clone()),
+             policy: dialog_corpus::Cardinality::One,
++        })
++        .assert(RawClaim {
++            the: address_attr,
++            of: entity.clone(),
++            is: Value::String(entity.to_string()),
++            policy: dialog_corpus::Cardinality::One,
+         });
+     tx.commit()
+         .perform(&tonk.operator)
+@@ -433,6 +446,13 @@ mod tests {
+                 .as_deref(),
+             Some("new.png")
+         );
++        assert_eq!(
++            fact(&app_state, &repo, super::ADDRESS, entity)
++                .await
++                .as_deref(),
++            Some(entity),
++            "a rule finds it by what the upload's event says"
++        );
+         assert_eq!(
+             fact(&app_state, &repo, super::LEGACY_CONTENT_TYPE, entity).await,
+             None
+-- 
+2.43.0
+

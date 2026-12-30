@@ -1,0 +1,71 @@
+From c8c8337680ce59e7f58f2f84a43ff88d78d09ccc Mon Sep 17 00:00:00 2001
+From: "R. Daneel Olivaw" <rdaneel@gozala.io>
+Date: Wed, 30 Dec 2026 11:13:06 +0000
+Subject: [PATCH 1/3] fix(worker): a link opens a model by the full name 0.5
+ gave it
+
+`tonk:prose` is tonk's own `prose`, whatever the space calls so.
+Refs dialog-db/dialog-db#2604
+---
+ rust/tonk-document/src/names.rs | 12 ++++++++++--
+ rust/tonk-document/src/tests.rs |  7 +++++++
+ 2 files changed, 17 insertions(+), 2 deletions(-)
+
+diff --git a/rust/tonk-document/src/names.rs b/rust/tonk-document/src/names.rs
+index 9a2cd58..57c40bd 100644
+--- a/rust/tonk-document/src/names.rs
++++ b/rust/tonk-document/src/names.rs
+@@ -110,8 +110,9 @@ pub async fn declares<S: Read<E>, E: Reader>(
+ /// A link that a person kept says a short name, `table`, `crm/person`, and may
+ /// be older than the relations: first what a space of 0.5 called so is meant
+ /// ([`moved`]), then what the space itself calls so now, then what `library`
+-/// says is tonk's own. A relation is answered as it is, and so is a name that
+-/// is two things in the space.
++/// says is tonk's own. `tonk:table` is what 0.5 called tonk's own `table`, and
++/// never what the space calls so. A relation is answered as it is, and so is a
++/// name that is two things in the space.
+ pub async fn linked<S: Read<E>, E: Reader>(
+     store: &S,
+     library: impl Fn(&str) -> bool,
+@@ -125,6 +126,13 @@ pub async fn linked<S: Read<E>, E: Reader>(
+     if let Some(moved) = moved(store, name, env).await? {
+         return Ok(moved);
+     }
++    if let Some(name) = name.strip_prefix("tonk:") {
++        // Said even where it is not there yet, as in `called`.
++        return Ok(match name.rsplit_once('/') {
++            Some((at, name)) => format!("xyz.tonk.{}/{name}", at.replace('/', ".")),
++            None => format!("xyz.tonk/{name}"),
++        });
++    }
+     Ok(called(&concepts(store, env).await?, library, name))
+ }
+ 
+diff --git a/rust/tonk-document/src/tests.rs b/rust/tonk-document/src/tests.rs
+index 478fb3c..aa51378 100644
+--- a/rust/tonk-document/src/tests.rs
++++ b/rust/tonk-document/src/tests.rs
+@@ -452,6 +452,8 @@ async fn it_finds_the_model_a_link_names() {
+ (assert (concept:board :old/became "xyz.mine/board"))
+ (assert (id:garden-task :old/name concept:task))
+ (assert (concept:task :old/became "xyz.garden.task/garden-task"))
++(assert (id:tonk:mine :old/name concept:mine))
++(assert (concept:mine :old/became "xyz.mine/mine"))
+ (assert (id:crm/person :old/name concept:unmoved))"#,
+     )
+     .await;
+@@ -472,6 +474,11 @@ async fn it_finds_the_model_a_link_names() {
+     assert_eq!(linked("table/sheet").await, "xyz.tonk.table/sheet");
+     // One the space does not hold may come later.
+     assert_eq!(linked("inspector").await, "xyz.tonk/inspector");
++    // 0.5's own name of a model of tonk's is that one, whatever the space has.
++    assert_eq!(linked("tonk:table").await, "xyz.tonk/table");
++    assert_eq!(linked("tonk:table/sheet").await, "xyz.tonk.table/sheet");
++    assert_eq!(linked("tonk:inspector").await, "xyz.tonk/inspector");
++    assert_eq!(linked("tonk:mine").await, "xyz.mine/mine");
+     // Which of two is meant is not guessed, and a relation says itself.
+     assert_eq!(linked("plan").await, "plan");
+     assert_eq!(linked("xyz.tonk/table").await, "xyz.tonk/table");
+-- 
+2.43.0
+
