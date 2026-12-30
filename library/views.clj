@@ -52,13 +52,13 @@
                        :data-invite-action "account activation" :hidden true}
                "create an account or sign in"]
              [:button {:class "connection-invite-new" :data-invite-action "retry" :hidden true
-                       :onclick (:tonk/new-agent-invite! {:time .timeStamp :fresh "new"})}
+                       :onclick (:tonk/new-agent-invite! {:time .timeStamp})}
                "try again"]
              [:button {:class "connection-invite-new" :data-invite-action "new" :hidden true
-                       :onclick (:tonk/new-agent-invite! {:time .timeStamp :fresh "new"})}
+                       :onclick (:tonk/new-agent-invite! {:time .timeStamp})}
                "new invite"]
              [:button {:class "connection-invite-new" :data-invite-action "sync" :hidden true
-                       :onclick (:tonk/new-agent-invite! {:time .timeStamp :fresh "new"})}
+                       :onclick (:tonk/new-agent-invite! {:time .timeStamp})}
                "turn on sync"]]))
 
 ; How far an agent's invitation is, and the controls where there are some.
@@ -91,7 +91,7 @@
                    "this tool link is no longer supported. reload tonk, then create a new link and use "
                    [:code "tonk join"] "."]
                  [:button {:class "agent-prompt__new"
-                           :onclick (:tonk/new-agent-invite! {:time .timeStamp :fresh "new"})}
+                           :onclick (:tonk/new-agent-invite! {:time .timeStamp})}
                    "new link"]]
                [:div {:data-agent-mode "scoped" :hidden true}
                  [:p "copy the prompt and give it to your tool. then tell it what you want to build."]
@@ -154,7 +154,7 @@ Then run `npx --yes @tonk/cli --space NAME status` and `npx --yes @tonk/cli help
   (?view = [:inline-editable {:class "workspace__title-input"
                               :value ?name
                               :data-subject ?this
-                              :onchange (:tonk/rename-repository! {:subject ?this :name .currentTarget.value})
+                              :onchange (:tonk/rename-repository! {:space ?this :name .currentTarget.value})
                               :aria-label "Space name"}]))
 
 ; GAP: a label is words with no element around them. A view's markup is an

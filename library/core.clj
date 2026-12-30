@@ -22,14 +22,9 @@
 (rule (deduce (?this :tonk/blank {:subject ?subject}))
   (?this :replica/subject ?subject :in :session))
 
-; A request to attach a sync remote to the current space.
-;   :name - The space's local repository name, stamped into the hidden `name` input
-;   :remote - The sync URL, read from the form's `remote` input on submit
-(concept :space/enable-sync :the xyz.tonk.space/enable-sync :as {:name text :remote text})
-
 ; Mint a repo invite — generates a membership keypair and delegation.
-;   :time - The activation's timestamp; makes each dispatch distinct so a repeat click reliably re-fires the handler and rotates the credential. It used to be accompanied by a marker field read from a `data-invite` attribute, whose whole job was to stop a `tonk:pause-sync` transient — an identical {this, time} otherwise — from also decoding as an invite. Each command now owns its attribute namespace, so the two are disjoint and the marker is gone.
-(concept :tonk/invite :the xyz.tonk/invite :as {:time float})
+;   :time - The activation's timestamp; makes each dispatch distinct so a repeat click reliably re-fires the handler and rotates the credential.
+(concept :tonk/invite :the xyz.tonk/invite :as {:space (option entity) :time float})
 
 ; Stamp the requesting tab's site for its current path on this branch.
 ;   :path - The route path the tab is at, matched against the route table.
@@ -67,7 +62,7 @@
   (?this :authorization/remote ?remote)
   (?this :credential/seed ?code :in :session))
 
-; Request an agent invitation scoped to the current browser account.
+; Request an agent invitation to this space, scoped to the current browser account.
 ;   :time - The time this handoff was requested.
 (concept :tonk/agent-handoff :the xyz.tonk/agent-handoff :as {:time float})
 
@@ -89,8 +84,7 @@
 
 ; Create a separate agent invitation when the user asks for one.
 ;   :time - The time a separate invitation was explicitly requested.
-;   :fresh - Explicit new-invitation marker; absent from automatic mounts.
-(concept :tonk/new-agent-invite :the xyz.tonk/new-agent-invite :as {:time float :fresh text})
+(concept :tonk/new-agent-invite :the xyz.tonk/new-agent-invite :as {:time float})
 
 ; Marker emitted only by the scoped invitation adapter.
 (concept :agent-handoff/mode :the xyz.tonk.agent-handoff/mode :as text)
@@ -254,12 +248,12 @@
   (?this :agent-session/reason ?reason))
 
 ; Rename the repository.
-;   :subject - The repository being renamed.
+;   :space - The repository being renamed, by its subject.
 ;   :name - The new name.
-(concept :tonk/rename-repository :the xyz.tonk/rename-repository :as {:subject entity :name text})
+(concept :tonk/rename-repository :the xyz.tonk/rename-repository :as {:space entity :name text})
 
 ; Renames the repository from a rename-repository command
-(induce {:when   #{(_ :tonk/rename-repository! {:subject ?this :name ?name})}
+(induce {:when   #{(_ :tonk/rename-repository! {:space ?this :name ?name})}
          :assert #{(?this :repo/name ?name)}})
 
 ; The self profile DID (feeds the sigil glyph).

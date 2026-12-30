@@ -87,12 +87,13 @@
 
 ; A request to create a new space.
 ;   :name - The space name supplied by the Hub creation dialog. Legacy callers may send "Untitled", which the worker uniquifies against existing space labels ("Untitled", "Untitled 2", …).
-;   :open - Whether to navigate into the space once it exists. Absent means create only — the space appears in the Hub and the person stays where they are; the Hub's create control passes `true` because that IS what clicking "create new space" asks for. Creating and opening are separate wants: an agent or script creating a space in the background must not yank the page out from under whoever is using it.
+;   :open - Whether to navigate into the space once it exists. "false" creates only: the space appears in the Hub and the person stays where they are. An agent or a script that creates a space in the background says so, as it must not yank the page out from under whoever is using it.
 ;   :description - The optional short description to persist with the space.
 ;   :copy-from - Duplicate the current main-branch content of this space into a fresh identity. Source metadata, membership, grants and history are omitted. Cannot be combined with seed.
 ;   :template - A published template catalog URL with the selected slug as its fragment. Required source files are fetched and verified before creation.
 ;   :seed - The URL of a notation document to evaluate into the new space, on top of the standard library. It is parsed at that URL, so what it `!include`s resolves beside it. The worker fetches and checks it before creating anything, and a seed it cannot use fails the create. A page that submits one shows where the definitions come from and asks first: a seed is somebody else's content, often code.
-(concept :space/create :the xyz.tonk.space/create :as {:name text :open text :description (option text) :copy-from (option entity) :template (option text) :seed (option text)})
+;   :remote - The server the space syncs with, where it isn't the account's.
+(concept :space/create :the xyz.tonk.space/create :as {:name text :open (option text) :description (option text) :copy-from (option entity) :template (option text) :seed (option text) :remote (option text)})
 
 ; How `space/create` went: "created" or "failed". A session fact on the command's own entity.
 (concept :space-creation/status :the xyz.tonk.space-creation/status :as text)
@@ -127,9 +128,9 @@
 (assert (:xyz.tonk.rename-repository/space :attribute/role "object"))
 
 ; Rename a space from the profile Hub.
-;   :name - The new repository name.
 ;   :space - The target space DID.
-(concept :tonk/rename-repository :the xyz.tonk/rename-repository :as {:name text :space entity})
+;   :name - The new repository name.
+(concept :tonk/rename-repository :the xyz.tonk/rename-repository :as {:space entity :name text})
 
 ; How `tonk/rename-repository` went: "renamed" or "failed". A session fact on the command's own entity.
 (concept :repository-rename/status :the xyz.tonk.repository-rename/status :as text)
@@ -330,13 +331,53 @@
 ; Turn on sync for a space.
 ;   :space - The space.
 ;   :time - When it was asked, so asking again re-fires.
-(concept :tonk/enable-sync :the xyz.tonk/enable-sync :as {:space entity :time float})
+;   :remote - The server to attach, where it isn't the one this account syncs with.
+;   :share - Whether to make an invite once it is attached.
+(concept :tonk/enable-sync :the xyz.tonk/enable-sync :as {:space entity :time float :remote (option text) :share (option boolean)})
 
-; Create an agent invitation for a space, from the hub. In the space's own pages
-; it is `:tonk/new-agent-invite`, in `core.clj`, which names no space.
+; Make an invite to a space, from the bar.
 ;   :space - The space.
 ;   :time - When it was asked, so asking again re-fires.
-(concept :space/new-agent-invite :the xyz.tonk.space/new-agent-invite :as {:space entity :time float})
+(concept :tonk/invite :the xyz.tonk/invite :as {:space (option entity) :time float})
+
+; Drop the invite the session holds for a space.
+;   :space - The space.
+;   :time - When it was asked, so asking again re-fires.
+(concept :tonk/forget-invite :the xyz.tonk/forget-invite :as {:space entity :time float})
+
+; Ask for an agent's invitation to a space, from the bar: the session's own where
+; it has one.
+;   :space - The space.
+;   :time - When it was asked, so asking again re-fires.
+(concept :tonk/agent-handoff :the xyz.tonk/agent-handoff :as {:space entity :time float})
+
+; Make another agent's invitation to a space, from the hub or the bar.
+;   :space - The space.
+;   :time - When it was asked, so asking again re-fires.
+(concept :tonk/new-agent-invite :the xyz.tonk/new-agent-invite :as {:space entity :time float})
+
+; Make a member of a space its owner.
+;   :member - The member's own DID.
+;   :space - The space.
+;   :chain - The delegation to the member the page signed, base58.
+(concept :member/promote :the xyz.tonk.member/promote :as {:member entity :space entity :chain text})
+
+; Take up an invitation mailed to this account.
+;   :id - The invitation.
+;   :account - The account that takes it up.
+(concept :tonk/claim-email-invitation :the xyz.tonk/claim-email-invitation :as {:id text :account entity})
+
+; Look up whether an address has an account, as it is typed.
+;   :email - The address.
+(concept :tonk/check-email :the xyz.tonk/check-email :as {:email text})
+
+; Create the account of an address, once the lookup said it is free.
+;   :email - The address.
+(concept :tonk/register-account :the xyz.tonk/register-account :as {:email text})
+
+; Tell the account's service of its address, so that it activates it.
+;   :email - The address; empty for the account's own.
+(concept :tonk/enroll :the xyz.tonk/enroll :as {:email text})
 
 (assert (:xyz.tonk.command.home/time :attribute/role "now"))
 

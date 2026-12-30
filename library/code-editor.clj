@@ -21,10 +21,9 @@
 (assert (tonk:code-editor/language/yaml :language/word* "yaml"))
 (assert (tonk:code-editor/language/yaml :language/word* "yml"))
 
-(assert (tonk:code-editor/language/dialog-yaml :language/name "Dialog YAML"))
-(assert (tonk:code-editor/language/dialog-yaml :language/source "@include ./code-editor/language/dialog-yaml.js"))
-(assert (tonk:code-editor/language/dialog-yaml :language/word* "dialog-yaml"))
-(assert (tonk:code-editor/language/dialog-yaml :language/word* "dialog"))
+(assert (tonk:code-editor/language/dialog :language/name "Dialog"))
+(assert (tonk:code-editor/language/dialog :language/source "@include ./code-editor/language/dialog.js"))
+(assert (tonk:code-editor/language/dialog :language/word* "dialog"))
 
 (assert (tonk:library/language/c :component/name "language/c"))
 (assert (tonk:library/language/cpp :component/name "language/cpp"))

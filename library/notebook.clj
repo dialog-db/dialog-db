@@ -1,4 +1,4 @@
-; notebook: a <tonk-notebook> document whose ```dialog-yaml fences are live
+; notebook: a <tonk-notebook> document whose ```dialog fences are live
 ; cells, ported from tonk's rust/tonk-core/assets/library/notebook.yaml at
 ; 1d7b904, form by form and in its order, in the agreed spelling
 ; (design/notation-integration.md), with a struct's keys as keywords.
@@ -573,11 +573,12 @@
 (assert (id:notebook/scratch/1 :block/notebook id:notebook/scratch
                           :block/source "# Scratch
 
-A `dialog-yaml` fence is a live cell: it evaluates against this branch and renders its results underneath."))
+A `dialog` fence is a live cell: it evaluates against this branch and renders its results underneath."))
 
 (assert (id:notebook/scratch/2 :block/notebook id:notebook/scratch
-                          :block/source "```dialog-yaml
-concept:
+                          :block/source "```dialog
+(concept :notebook/title :the xyz.tonk.notebook/title :as text)
+(select (?notebook :notebook/title ?title))
 ```"))
 
 (assert (id:notebook/scratch/3 :block/notebook id:notebook/scratch
