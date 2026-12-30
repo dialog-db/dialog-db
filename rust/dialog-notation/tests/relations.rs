@@ -156,7 +156,7 @@ fn it_compiles_a_rule_in_the_agreed_spelling_to_the_rule_of_its_primitive_form()
     let agreed_deduce = "(rule (deduce (?i :grocery/tag* \"done\")) (?i :grocery/done true))";
     let older = rules(CLAIMS, older_deduce)?;
     assert_eq!(older.len(), 1, "{older:?}");
-    assert!(older[0].starts_with("deduce rule:"), "{older:?}");
+    assert!(older[0].starts_with("deduce deduce:1:"), "{older:?}");
     assert_eq!(rules(CLAIMS, agreed_deduce)?, older);
     Ok(())
 }
