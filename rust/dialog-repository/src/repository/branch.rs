@@ -389,6 +389,10 @@ mod variable_relation_tests;
 mod waiting_key_tests;
 #[cfg(test)]
 mod whole_cycle_tests;
+#[cfg(test)]
+mod zz_random_tests;
+#[cfg(test)]
+mod zz_stored_tests;
 
 /// Type alias for the search tree index.
 pub type Index = dialog_corpus::Index;

@@ -675,9 +675,18 @@ async fn zz_turns_its_own_value() -> Result<()> {
         "(select (?p :k/s {\"c\" \"open\"}))",
     ];
     for (name, rule) in [
-        ("any", "(rule (deduce (?p :k/s {?k \"yes\"})) (?p :k/s {?k \"open\"}))"),
-        ("named", "(rule (deduce (?p :k/s {\"c\" \"yes\"})) (?p :k/s {\"c\" \"open\"}))"),
-        ("relation", "(rule (deduce (?p :n/c \"yes\")) (?p :n/c \"open\"))"),
+        (
+            "any",
+            "(rule (deduce (?p :k/s {?k \"yes\"})) (?p :k/s {?k \"open\"}))",
+        ),
+        (
+            "named",
+            "(rule (deduce (?p :k/s {\"c\" \"yes\"})) (?p :k/s {\"c\" \"open\"}))",
+        ),
+        (
+            "relation",
+            "(rule (deduce (?p :n/c \"yes\")) (?p :n/c \"open\"))",
+        ),
     ] {
         for fact_last in [false, true] {
             for first in 0..asks.len() {
@@ -700,15 +709,410 @@ async fn zz_turns_its_own_value() -> Result<()> {
                 if !own {
                     if first == 0 {
                         let rows = book.submit("(select (?p :n/c ?t))").await?;
-                        println!("ZZ TURN {name} fact last {fact_last}: {rows:?} aside {}", aside(&mut book).await?);
+                        println!(
+                            "ZZ TURN {name} fact last {fact_last}: {rows:?} aside {}",
+                            aside(&mut book).await?
+                        );
                     }
                     continue;
                 }
                 let one = book.submit(asks[first]).await?;
                 let after = aside(&mut book).await?;
                 let two = book.submit(asks[first]).await?.0;
-                println!("ZZ TURN {name} fact last {fact_last} {}: {:?} said {} aside {after} again {two:?}", asks[first], one.0, one.1.len());
+                println!(
+                    "ZZ TURN {name} fact last {fact_last} {}: {:?} said {} aside {after} again {two:?}",
+                    asks[first],
+                    one.0,
+                    one.1.len()
+                );
             }
+        }
+    }
+    Ok(())
+}
+
+/// The candidates of each entry, `over` being those that may hold: an entry
+/// read by one of one value stands where nothing in `over` competes with it,
+/// and an absence holds where nothing in `over` could stand.
+fn least(rules: &[(Rule, Option<usize>)], facts: &BTreeSet<Fact>, over: &Rows, one: bool) -> Rows {
+    let stored = |p: usize, k: usize| {
+        facts.iter().find_map(|fact| match fact {
+            Fact::Entry(a, b, v) if (*a, *b) == (p, k) => Some(*v),
+            _ => None,
+        })
+    };
+    let stands = |held: &Rows, beside: &Rows, p: usize, k: usize, v: usize| {
+        held.contains(&(p, k, v))
+            && (!one
+                || match stored(p, k) {
+                    Some(own) => own == v,
+                    None => (0..3).all(|w| w == v || !beside.contains(&(p, k, w))),
+                })
+    };
+    let mut held: Rows = BTreeSet::new();
+    for fact in facts {
+        if let Fact::Entry(p, k, v) = fact {
+            held.insert((*p, *k, *v));
+        }
+    }
+    loop {
+        let before = held.len();
+        for (rule, key) in rules {
+            let K::Named(head) = rule.head.0 else {
+                continue;
+            };
+            for p in 0..WHO {
+                for u in 0..WHO {
+                    for t in 0..3 {
+                        let holds = rule.body.iter().all(|atom| {
+                            let who = |up: &Up| if *up { u } else { p };
+                            let is = |v: &V| if let V::Is(v) = v { *v } else { t };
+                            let named = |k: &K| match k {
+                                K::Named(k) => *k,
+                                K::Bound => unreachable!(),
+                            };
+                            match atom {
+                                Atom::Up => facts.contains(&Fact::Up(p, u)),
+                                Atom::From(up) => facts.contains(&Fact::From(who(up), t)),
+                                Atom::Key(up) => facts.contains(&Fact::Key(who(up), key.unwrap())),
+                                Atom::Entry(up, k, v) => {
+                                    stands(&held, over, who(up), named(k), is(v))
+                                }
+                                // Nothing that may hold may stand there either.
+                                Atom::Unless(up, k, v) => {
+                                    !stands(over, &BTreeSet::new(), who(up), named(k), is(v))
+                                }
+                            }
+                        });
+                        if holds {
+                            let v = if let V::Is(v) = rule.head.1 { v } else { t };
+                            held.insert((p, head, v));
+                        }
+                    }
+                }
+            }
+        }
+        if held.len() == before {
+            return held;
+        }
+    }
+}
+
+/// The rows that hold whatever order rules are run in, those that may, and
+/// whether two rules conclude different values of one entry (well-founded).
+fn founded(rules: &[Rule], facts: &BTreeSet<Fact>, one: bool) -> (Rows, Rows, bool) {
+    let rules: Vec<(Rule, Option<usize>)> = rules.iter().flat_map(Rule::grounded).collect();
+    let mut lower: Rows = BTreeSet::new();
+    let mut upper;
+    loop {
+        upper = least(&rules, facts, &lower, one);
+        let next = least(&rules, facts, &upper, one);
+        if next == lower {
+            break;
+        }
+        lower = next;
+    }
+    let stored: BTreeMap<(usize, usize), usize> = (facts.iter())
+        .filter_map(|fact| match fact {
+            Fact::Entry(p, k, v) => Some(((*p, *k), *v)),
+            _ => None,
+        })
+        .collect();
+    if !one {
+        return (lower, upper, false);
+    }
+    let of = |rows: &Rows, p: usize, k: usize| {
+        rows.iter().filter(|(a, b, _)| (*a, *b) == (p, k)).count()
+    };
+    let tie = lower
+        .iter()
+        .any(|(p, k, _)| !stored.contains_key(&(*p, *k)) && of(&lower, *p, *k) > 1);
+    let shown = |rows: &Rows, beside: &Rows| -> Rows {
+        rows.iter()
+            .filter(|(p, k, v)| match stored.get(&(*p, *k)) {
+                Some(own) => own == v,
+                None => of(beside, *p, *k) == 1,
+            })
+            .copied()
+            .collect()
+    };
+    let sure = shown(&lower, &upper);
+    let may = upper
+        .iter()
+        .filter(|(p, k, v)| stored.get(&(*p, *k)).is_none_or(|own| own == v))
+        .copied()
+        .collect();
+    (sure, may, tie)
+}
+
+/// The program `seed` of [`zz_kept_answers`]: rules of three keys, and facts.
+fn few_keys(seed: u64) -> (&'static str, Vec<Rule>, BTreeSet<Fact>) {
+    let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+    for _ in 0..5 {
+        rng.below(2);
+    }
+    let star = if seed % 3 == 0 { "*" } else { "" };
+    let few = |k: K| match k {
+        K::Named(k) => K::Named(k % 3),
+        k => k,
+    };
+    let rules: Vec<Rule> = (0..2 + rng.below(3))
+        .map(|_| Rule::random(&mut rng, true))
+        .map(|rule| Rule {
+            head: (few(rule.head.0), rule.head.1),
+            body: (rule.body.iter())
+                .map(|atom| match *atom {
+                    Atom::Entry(up, k, v) => Atom::Entry(up, few(k), v),
+                    Atom::Unless(up, k, v) => Atom::Unless(up, few(k), v),
+                    other => other,
+                })
+                .collect(),
+        })
+        .collect();
+    let mut facts: BTreeSet<Fact> = BTreeSet::new();
+    for p in 0..WHO {
+        if p > 0 && !rng.one(4) {
+            facts.insert(Fact::Up(p, rng.below(p)));
+        }
+        if rng.one(2) {
+            facts.insert(Fact::From(p, rng.below(3)));
+        }
+        if rng.one(2) {
+            facts.insert(Fact::Key(p, rng.below(3)));
+        }
+    }
+    let mut taken = BTreeSet::new();
+    for _ in 0..2 + rng.below(4) {
+        let (p, k, v) = (rng.below(WHO), rng.below(3), rng.below(3));
+        if taken.insert((p, k)) {
+            facts.insert(Fact::Entry(p, k, v));
+        }
+    }
+    (star, rules, facts)
+}
+
+/// What entries answer beside what holds in any order: a line a program and
+/// change, to compare two versions by.
+#[tokio::test(flavor = "multi_thread")]
+async fn zz_kept_answers() -> Result<()> {
+    let Ok(list) = std::env::var("ZZ_LIST") else {
+        return Ok(());
+    };
+    let env = |name: &str, or: u64| {
+        std::env::var(name)
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(or)
+    };
+    let mut out = String::new();
+    let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
+    for seed in env("ZZ_FROM", 1)..=env("ZZ_TO", 200) {
+        let (star, rules, facts) = few_keys(seed);
+        let mut book = opened(true).await?;
+        for fact in &facts {
+            book.submit(&format!("(assert {})", fact.text(true, star)))
+                .await?;
+        }
+        let texts: Vec<String> = rules
+            .iter()
+            .map(|rule| rule.written(true, star, None))
+            .collect();
+        let mut held = Vec::new();
+        let mut said = "all".to_string();
+        for (rule, text) in rules.iter().zip(&texts) {
+            match book.submit(text).await {
+                Ok(_) => held.push(rule.clone()),
+                Err(_) => said = "refused".into(),
+            }
+        }
+        let mut rows: Rows = BTreeSet::new();
+        for k in 0..5 {
+            let select = format!("(select {})", entry(true, star, "?p", K::Named(k), "?t"));
+            let found = book.submit(&select).await?.0;
+            rows.extend(found.iter().map(|row| parsed(row, Some(k), None)));
+        }
+        let left = aside(&mut book).await?;
+        let (sure, may, tie) = founded(&held, &facts, star.is_empty());
+        let lost: Vec<_> = sure.difference(&rows).collect();
+        let wrong: Vec<_> = rows.difference(&may).collect();
+        *counts
+            .entry(if tie { "tie" } else { "judged" })
+            .or_default() += 1;
+        if !tie {
+            for (name, is) in [
+                ("aside", left > 0),
+                ("lost", !lost.is_empty()),
+                ("wrong", !wrong.is_empty()),
+                ("lost, none aside", !lost.is_empty() && left == 0),
+            ] {
+                *counts.entry(name).or_default() += usize::from(is);
+            }
+        }
+        out += &format!(
+            "{seed}\t{said}\t{tie}\t{left}\t{lost:?}\t{wrong:?}\t{rows:?}\t{sure:?}\t{}\t{facts:?}\n",
+            texts.join(" ")
+        );
+    }
+    std::fs::write(list, out)?;
+    println!("ZZ KEPT {counts:?}");
+    Ok(())
+}
+
+/// Loops of two entries of which one is decided by a value of the other, as
+/// entries and as relations: what each entry answers, and how many rules are
+/// set aside.
+#[tokio::test(flavor = "multi_thread")]
+async fn zz_decides() -> Result<()> {
+    let programs: &[(&str, &[&str], &[&str])] = &[
+        (
+            "theirs",
+            &["(p:1 @a \"open\")", "(p:1 @c \"shut\")"],
+            &[
+                "(rule (deduce (?p @a ?t)) (?p @b ?t))",
+                "(rule (deduce (?p @b \"yes\")) (?p @a \"open\"))",
+            ],
+        ),
+        (
+            "theirs, turned",
+            &["(p:1 @a \"open\")", "(p:1 @c \"shut\")"],
+            &[
+                "(rule (deduce (?p @b \"yes\")) (?p @a \"open\"))",
+                "(rule (deduce (?p @a ?t)) (?p @b ?t))",
+            ],
+        ),
+        (
+            "nothing stored",
+            &["(p:1 @c \"open\")"],
+            &[
+                "(rule (deduce (?p @a ?t)) (?p @c ?t))",
+                "(rule (deduce (?p @b \"yes\")) (?p @a \"open\"))",
+                "(rule (deduce (?p @a ?t)) (?p @b ?t))",
+            ],
+        ),
+        (
+            "of the parent",
+            &["(p:1 @a \"open\")", "(p:2 :r/up p:1)", "(p:3 :r/up p:2)"],
+            &[
+                "(rule (deduce (?p @b \"yes\")) (?p :r/up ?u) (?u @a \"open\"))",
+                "(rule (deduce (?p @a \"open\")) (?p @b \"yes\"))",
+            ],
+        ),
+        (
+            "both named",
+            &["(p:1 @a \"open\")", "(p:2 @b \"yes\")"],
+            &[
+                "(rule (deduce (?p @b \"yes\")) (?p @a \"open\"))",
+                "(rule (deduce (?p @a \"open\")) (?p @b \"yes\"))",
+            ],
+        ),
+        (
+            "a value handed on",
+            &["(p:1 @a \"open\")", "(p:2 @b \"yes\")"],
+            &[
+                "(rule (deduce (?p @b ?t)) (?p @a ?t))",
+                "(rule (deduce (?p @a ?t)) (?p @b ?t))",
+            ],
+        ),
+        (
+            "unless",
+            &["(p:1 @a \"open\")", "(p:2 @c \"open\")"],
+            &[
+                "(rule (deduce (?p @b \"yes\")) (?p @c ?t) (unless (?p @a ?t)))",
+                "(rule (deduce (?p @c ?t)) (?p @b ?t))",
+            ],
+        ),
+        (
+            "status of a task",
+            &["(p:1 @a \"open\")", "(p:2 @a \"shut\")", "(p:3 :r/up p:1)"],
+            &[
+                "(rule (deduce (?p @b \"shut\")) (?p @a \"open\"))",
+                "(rule (deduce (?p @a \"shut\")) (?p :r/up ?u) (?u @b \"shut\"))",
+            ],
+        ),
+    ];
+    for (name, facts, rules) in programs {
+        for star in ["", "*"] {
+            for entries in [true, false] {
+                let spelled = |form: &str| {
+                    KEYS.iter().fold(form.to_string(), |form, key| {
+                        let mut out = String::new();
+                        let mut rest = form.as_str();
+                        let mark = format!("@{key} ");
+                        while let Some(at) = rest.find(&mark) {
+                            out += &rest[..at];
+                            rest = &rest[at + mark.len()..];
+                            let end = rest.find(')').expect("closed");
+                            out += &match entries {
+                                true => format!(":k/s{star} {{\"{key}\" {}}}", &rest[..end]),
+                                false => format!(":n/{key}{star} {}", &rest[..end]),
+                            };
+                            rest = &rest[end..];
+                        }
+                        out + rest
+                    })
+                };
+                let mut book = opened(entries).await?;
+                for fact in *facts {
+                    book.submit(&spelled(&format!("(assert {fact})"))).await?;
+                }
+                let mut refused = 0;
+                for rule in *rules {
+                    refused += usize::from(book.submit(&spelled(rule)).await.is_err());
+                }
+                let mut rows = Vec::new();
+                for (k, key) in KEYS.iter().enumerate() {
+                    let select =
+                        format!("(select {})", entry(entries, star, "?p", K::Named(k), "?t"));
+                    let found = book.submit(&select).await?.0;
+                    rows.extend(found.iter().map(|row| {
+                        let (p, _, v) = parsed(row, Some(k), None);
+                        format!("p{p} {key} {}", VALS[v])
+                    }));
+                }
+                rows.sort();
+                println!(
+                    "ZZ DEC {name}{star} entries {entries}: refused {refused} aside {} {rows:?}",
+                    aside(&mut book).await?
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The programs `ZZ_SEEDS` of [`zz_kept_answers`] as entries and as a relation
+/// for each: what they answer, and why a rule is set aside.
+#[tokio::test(flavor = "multi_thread")]
+async fn zz_beside_relations() -> Result<()> {
+    let Ok(list) = std::env::var("ZZ_PROGRAMS") else {
+        return Ok(());
+    };
+    for line in std::fs::read_to_string(list)?.lines() {
+        let seed: u64 = line.trim().parse()?;
+        let (star, rules, facts) = few_keys(seed);
+        for entries in [true, false] {
+            let mut book = opened(entries).await?;
+            for fact in &facts {
+                book.submit(&format!("(assert {})", fact.text(entries, star)))
+                    .await?;
+            }
+            for rule in &rules {
+                for text in rule.spelled(entries, star) {
+                    if book.submit(&text).await.is_err() {
+                        println!("ZZ REL {seed} refused {text}");
+                    }
+                }
+            }
+            let mut rows: Rows = BTreeSet::new();
+            for k in 0..5 {
+                let select = format!("(select {})", entry(entries, star, "?p", K::Named(k), "?t"));
+                let found = book.submit(&select).await?.0;
+                rows.extend(found.iter().map(|row| parsed(row, Some(k), None)));
+            }
+            println!(
+                "ZZ REL {seed} entries {entries} aside {} {rows:?}",
+                aside(&mut book).await?
+            );
         }
     }
     Ok(())
