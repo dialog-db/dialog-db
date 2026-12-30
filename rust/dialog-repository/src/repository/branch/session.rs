@@ -37,6 +37,7 @@ use dialog_query::error::EvaluationError;
 use dialog_query::planner::Conjunction;
 use dialog_query::query::{Application, Output};
 use dialog_query::recall::{BodyMemo, Memo};
+use dialog_query::rule::deductive::together::Source as FactSource;
 use dialog_query::rule::statement::{Reach, derives_entities, finding_attrs, on_entity};
 use dialog_query::rule::warning::Warning;
 use dialog_query::selection::Match;
@@ -4623,6 +4624,7 @@ impl QueryEnv<'_> {
             .program_of(input, every.as_deref().unwrap_or(&bundle))
             .await?;
         let node = program.root();
+        let sources = program.sources();
         let analysis = program.analysis();
         analysis.check_from(&node, input)?;
         // A read of a relation on a cycle evaluates the cycle's rules of
@@ -4643,6 +4645,15 @@ impl QueryEnv<'_> {
             }));
         }
         let bundle = bundle.without(analysis.quarantined());
+        // Off a cycle, what one source gives together is read together.
+        let bundle = match analysis.is_recursive(&node) {
+            true => bundle,
+            false => bundle.reading_together(&|field| {
+                let read = ProgramAnalysis::node(&ConceptDescriptor::of_attribute(field));
+                let source = sources.get(&read)?;
+                (!analysis.is_recursive(&read)).then(|| source.clone())
+            }),
+        };
         // The rules set aside as reads went round cycles through them
         // that the analysis did not see.
         let learned = self.learned_at(key, at);
@@ -7968,6 +7979,26 @@ impl Program {
     /// The node of the concept the rules were walked from first.
     fn root(&self) -> Entity {
         self.entries[0].0.clone()
+    }
+
+    /// What gives the facts of each relation, by its node, where that is one
+    /// rule alone or none.
+    fn sources(&self) -> HashMap<Entity, FactSource> {
+        let sources = self
+            .entries
+            .iter()
+            .filter_map(|(node, descriptor, bundle)| {
+                descriptor.attribute_field()?;
+                let source = match (bundle.exact(), bundle.installed()) {
+                    (None, []) => FactSource::Written,
+                    (Some(_), [head, ..]) => {
+                        FactSource::Rule(Box::new(head.origin()?.rule.clone()))
+                    }
+                    _ => return None,
+                };
+                Some((node.clone(), source))
+            });
+        sources.collect()
     }
 
     /// The program analysis of these rules.

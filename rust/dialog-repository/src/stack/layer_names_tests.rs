@@ -1907,6 +1907,10 @@ async fn control_rename_scenario<S: PeerSpace>(
             vec![marked.clone()],
             "format 3 {format_3}: {upgraded:?}"
         );
+        let why = match format_3 {
+            true => "it concludes a fact in a channel",
+            false => "control: is no layer",
+        };
         for attribute in ["dialog.rule/invalid", "dialog.rule/error"] {
             let mut terms = Parameters::new();
             terms.insert("this".into(), Term::var("this"));
@@ -1929,7 +1933,7 @@ async fn control_rename_scenario<S: PeerSpace>(
                 .collect();
             assert!(
                 matches!(reported.as_slice(), [(rule, Value::String(reason))]
-                    if *rule == marked && reason.contains("it concludes a fact in a channel")),
+                    if *rule == marked && reason.contains(why)),
                 "format 3 {format_3}: {attribute} reports the set-aside rule alone: {reported:?}"
             );
         }

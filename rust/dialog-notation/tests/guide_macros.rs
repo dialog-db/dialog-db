@@ -400,7 +400,10 @@ async fn it_mends_the_rule_by_a_new_one_and_a_retraction() -> Result<()> {
 #[dialog_common::test]
 async fn it_keeps_an_effect_that_a_retracted_rule_made() -> Result<()> {
     let (by_hand, _) = defined(&format!("{LIST} {COPIED}")).await?;
-    assert!(by_hand.iter().any(|effect| effect == OLD_EFFECT));
+    assert!(
+        by_hand.iter().any(|effect| effect == OLD_EFFECT),
+        "{by_hand:?}"
+    );
 
     let mut notebook = Notebook::open().await?;
     run(&mut notebook, &format!("{LIST} {TOGGLE} {LINE}")).await?;

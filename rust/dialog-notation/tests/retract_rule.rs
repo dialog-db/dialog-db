@@ -505,27 +505,26 @@ async fn retracts_a_rule_stored_in_an_earlier_format<E: Writer>(
         })
         .ok_or_else(|| anyhow::anyhow!("no deductive rule"))?;
     assert_eq!(compiled.this().to_string(), rule);
-    let current = compiled.encode();
-    let earlier = in_format_4(&compiled)?;
+    let current = compiled.stored();
+    let earlier = Value::Bytes(in_format_4(&compiled)?);
     assert_ne!(earlier, current);
-    // The body as the earlier release's engine stored it: no application
-    // writes a rule's storage (R39).
-    let source = |bytes: Vec<u8>| dialog_query::rule::statement::RuleFact {
-        the: dialog_query::rule::statement::source_attr(),
-        of: compiled.this(),
-        is: Value::Bytes(bytes),
+    // The body arrives as the earlier release's engine stored it: no
+    // application writes a rule's storage (R39), and no commit stores a body
+    // of that release.
+    let source = dialog_query::rule::statement::source_attr();
+    let instead = || {
+        let mut changes = Changes::new();
+        changes.dissociate(source.clone(), compiled.this(), current.clone());
+        changes.associate(
+            source.clone(),
+            compiled.this(),
+            earlier.clone(),
+            Cardinality::Many,
+        );
+        changes
     };
-    branch
-        .transact(|transaction| {
-            let (current, earlier) = (current.clone(), earlier.clone());
-            async move {
-                Ok::<_, dialog_repository::CommitError>(
-                    transaction.retract(source(current)).assert(source(earlier)),
-                )
-            }
-        })
-        .perform(operator)
-        .await?;
+    dialog_repository::helpers::arrive(branch, operator, instead()).await?;
+    branch.refresh(operator).await?;
     let held = stored(&mut analyzer, branch, operator, &rule).await?;
     assert_eq!(
         held.iter().filter(|row| row.starts_with("source:")).count(),
@@ -551,17 +550,18 @@ async fn retracts_a_rule_stored_in_an_earlier_format<E: Writer>(
 
     // Uninstalled, the rule leaves no body an upgrade would write anew, which
     // would put it back in force, and the rule derives nothing after it.
-    branch
-        .transact(|transaction| {
-            let (current, earlier) = (current.clone(), earlier.clone());
-            let compiled = compiled.clone();
-            async move {
-                let written = transaction.assert(compiled).retract(source(current));
-                Ok::<_, dialog_repository::CommitError>(written.assert(source(earlier)))
-            }
-        })
-        .perform(operator)
-        .await?;
+    let install = async || {
+        branch
+            .transact(|transaction| {
+                let compiled = compiled.clone();
+                async move { Ok::<_, dialog_repository::CommitError>(transaction.assert(compiled)) }
+            })
+            .perform(operator)
+            .await
+    };
+    install().await?;
+    dialog_repository::helpers::arrive(branch, operator, instead()).await?;
+    branch.refresh(operator).await?;
     submit(
         &mut analyzer,
         branch,
@@ -576,16 +576,16 @@ async fn retracts_a_rule_stored_in_an_earlier_format<E: Writer>(
 
     // Beside the body this release writes, the earlier one goes and that one
     // stays, which no upgrade installs.
-    branch
-        .transact(|transaction| {
-            let (compiled, earlier) = (compiled.clone(), earlier.clone());
-            async move {
-                let written = transaction.assert(compiled).assert(source(earlier));
-                Ok::<_, dialog_repository::CommitError>(written)
-            }
-        })
-        .perform(operator)
-        .await?;
+    install().await?;
+    let mut beside = Changes::new();
+    beside.associate(
+        source.clone(),
+        compiled.this(),
+        earlier.clone(),
+        Cardinality::Many,
+    );
+    dialog_repository::helpers::arrive(branch, operator, beside).await?;
+    branch.refresh(operator).await?;
     submit(
         &mut analyzer,
         branch,

@@ -4,9 +4,7 @@
 //!
 //! Each case here is written with a constant in place and tied by `=`,
 //! either side first, its premises in every order and its variables
-//! renamed, in each form a rule is written in. What is still several rules
-//! is listed in [`APART`], and a case that becomes one fails until it is
-//! taken off that list.
+//! renamed, in each form a rule is written in.
 //!
 //! [`WHOLE`] lists rules whose spellings differ in more than that: the row
 //! beside the map, a layer, a name, a `retract`. [`MACROS`] lists rules
@@ -178,28 +176,6 @@ const CASES: &[Case] = &[
             ("?b", &[B, "(?t :c/n ?n)", "(?n = 3)"]),
         ],
     ),
-];
-
-/// Every form.
-const EVERY: &[&str] = &[
-    "assert",
-    "assert, a record",
-    "deduce, core",
-    "effect",
-    "induce, core",
-];
-
-/// Every form but `assert`, the one that lifts a number tied in its body.
-const NUMBERS: &[&str] = &["deduce, core", "effect", "induce, core"];
-
-/// What is several rules, by case and form. That an `assert` makes one
-/// already of a number concluded is #1281. A number read is one in every
-/// form, for it is seen through the claim's type however it is written
-/// (#1592).
-const APART: &[(&str, &[&str])] = &[
-    ("an order turned", EVERY),
-    ("an order of two reads turned", EVERY),
-    ("a number concluded", NUMBERS),
 ];
 
 /// The entity of the rule `text` is, beside [`CLAIMS`].
@@ -607,8 +583,8 @@ fn it_stores_a_rule_as_one_in_the_row_and_the_map() -> Result<()> {
     Ok(())
 }
 
-/// Every spelling of a rule is one entity in every form, but where
-/// [`APART`] says that it is several.
+/// Every spelling of a rule is one entity in every form, but for a number a
+/// `deduce` concludes (#1281).
 #[dialog_common::test]
 fn it_stores_every_spelling_of_a_rule_as_one() -> Result<()> {
     let mut wrong = Vec::new();
@@ -625,13 +601,11 @@ fn it_stores_every_spelling_of_a_rule_as_one() -> Result<()> {
                     }
                 }
             }
-            let apart = APART
-                .iter()
-                .any(|(listed, forms)| listed == case && forms.contains(&form));
-            match (entities.len(), apart) {
-                (1, false) | (2.., true) => {}
-                (1, true) => wrong.push(format!("{case}, {form}: one now, take it off the list")),
-                (count, _) => wrong.push(format!("{case}, {form}: {count} entities")),
+            // What a variable tied to a number concludes is that number read as
+            // the variable is, and the number written in its place is itself.
+            let several = *case == "a number concluded" && form == "deduce, core";
+            if (entities.len() == 1) == several {
+                wrong.push(format!("{case}, {form}: {} entities", entities.len()));
             }
         }
     }

@@ -1,6 +1,6 @@
 //! A commit pays nothing for the effects its branch holds and nobody
-//! triggers: with a thousand held it reads the blocks it reads with none,
-//! and fetches none.
+//! triggers: with a thousand held it reads the blocks it reads with three
+//! hundred, a block more than with none as the tree is deeper, and fetches none.
 //!
 //! The first commit after a pull is the exception: it learns what the
 //! branch's rules watch by a scan that grows with them (#1489), so what
@@ -204,13 +204,25 @@ where
             .all(|(read, fetched)| *read > 0 && *fetched == 0),
         "a commit reads the paths it writes, all of them held: {none:?}"
     );
-    let one_trigger = reads_of_commits(Holds::OneTrigger(1_000), peers().await?).await?;
-    let own_triggers = reads_of_commits(Holds::OwnTriggers(1_000), peers().await?).await?;
-    assert_eq!(
-        [&one_trigger, &own_triggers],
-        [&none; 2],
-        "blocks read and fetched by each commit beside 1,000 effects, on one trigger and on one each, as with no effect"
-    );
+    // An effect is a few rows of the tree a commit reads its way into, and a
+    // larger tree is deeper.
+    for holds in [Holds::OneTrigger, Holds::OwnTriggers] {
+        let some = reads_of_commits(holds(300), peers().await?).await?;
+        let many = reads_of_commits(holds(1_000), peers().await?).await?;
+        assert_eq!(
+            many,
+            some,
+            "{:?}: blocks read and fetched by each commit, as with 300",
+            holds(1_000)
+        );
+        assert!(
+            many.iter()
+                .zip(&none)
+                .all(|(it, bare)| it.0 <= bare.0 + 1 && it.1 == 0),
+            "{:?}: {many:?}, a block more than with none: {none:?}",
+            holds(1_000)
+        );
+    }
     Ok(())
 }
 

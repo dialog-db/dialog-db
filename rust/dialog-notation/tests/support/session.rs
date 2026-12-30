@@ -71,8 +71,15 @@ pub fn leaks(message: &str) -> Vec<String> {
                 .take_while(char::is_ascii_alphanumeric)
                 .collect();
             // A rule is retracted by its identity, `(uninstall deduce:1:…)`, and by
-            // nothing else, so a message may say that form.
-            let retracted = marker != "concept:" && rest[..at].ends_with("(uninstall ");
+            // nothing else, so a message may say that form. So are two rules
+            // about syntax approved, `(assert (deduce:1:… :syntax-approved-with*
+            // deduce:1:…))`.
+            let before = &rest[..at];
+            let after = &tail[id.len()..];
+            let retracted = marker != "concept:"
+                && (before.ends_with("(uninstall ")
+                    || before.ends_with(":syntax-approved-with* ")
+                    || after.starts_with(" :syntax-approved-with* "));
             if id.len() >= 32 && !retracted {
                 found.push(format!("{marker}{id}"));
             }

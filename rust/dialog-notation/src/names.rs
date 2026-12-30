@@ -67,9 +67,10 @@ use crate::diagnostic::Diagnostic;
 use crate::live::Reader;
 use crate::parse::parse_document;
 use crate::phase::claim::{Claim, attribute_shape, bare, dialogs};
+use crate::phase::primitive::Definition;
 use crate::phase::primitive::{Fact, The};
 use crate::store::Read;
-use crate::supplied::stored::{shown, tidy};
+use crate::supplied::stored::{stored_form, tidy};
 use crate::syntax::Syntax;
 use crate::syntax_rules::{StoredRules, check, check_forms, is_marked};
 use crate::view::shape::is_view;
@@ -818,7 +819,9 @@ async fn competing<S: Read<E>, E: Reader>(
                     Term::var("cause"),
                 );
                 let bodies = store.read(source, &[], env).await.ok()?.rows;
-                let mut shown = bodies.iter().filter_map(|fact| shown(&rule, &fact.is).ok());
+                let mut shown = (bodies.iter())
+                    .filter_map(|fact| stored_form(&rule, &fact.is).ok())
+                    .filter_map(|form| Definition::read(&form).ok());
                 shown.next().map(tidy).map(settled)
             });
         Some((the, join_all(bodies).await))

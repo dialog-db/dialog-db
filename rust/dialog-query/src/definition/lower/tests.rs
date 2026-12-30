@@ -2502,3 +2502,21 @@ fn it_names_the_layer_a_read_of_each_layer_leaves_unbound() -> anyhow::Result<()
     );
     Ok(())
 }
+
+/// An effect that needs two commands is listed by each once its stored
+/// definition is read again, whichever of the two it says it fires on.
+#[dialog_common::test]
+fn it_is_listed_by_each_command_it_needs() -> anyhow::Result<()> {
+    for on in ["a/go", "a/rename"] {
+        let named = super::super::text::named(&format!(
+            "(induce {{:on :{on}
+                      :when #{{(:channel dialog/claim-one {{:the :a/go :of _ :is (entity ?0)}})
+                              (:channel dialog/claim-one {{:the :a/rename :of ?0 :is (text ?1)}})}}
+                      :assert #{{(:memory dialog/claim-one {{:the :a/title :of ?0 :is (text ?1)}})}}}})"
+        ));
+        let rule = InductiveRule::restore(named.value())?;
+        let listed: BTreeSet<&str> = rule.triggers().collect();
+        assert_eq!(listed, BTreeSet::from(["a/go", "a/rename"]), "on {on}");
+    }
+    Ok(())
+}

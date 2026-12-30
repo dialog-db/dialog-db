@@ -404,7 +404,7 @@ fn unreadable() -> Result<[(&'static str, DeductiveRule); 3]> {
             reading(json!({ "n": { "the": "doc/n", "as": "natural:", "pick": "max" } }))?,
         ),
         (
-            "stored",
+            "no definition",
             reading(json!({ "state": {
                 "the": "doc/state",
                 "as": [{ "text:": "final" }, { "text:": "draft" }],

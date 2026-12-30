@@ -352,9 +352,12 @@ async fn identity_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer
             for of in [None, Some(&rule)] {
                 let error = ("dialog.rule/error", "text:");
                 let (errors, _) = read::<_, String>(&branch, session, error, of).await?;
+                // The rule concluding [`NEEDED`] is none a branch may hold, so
+                // it is reported too.
                 let named: Vec<(Entity, &str)> = errors
                     .iter()
                     .map(|(of, why)| (of.clone(), why.split(':').next().unwrap_or_default()))
+                    .filter(|(_, why)| kind != "needs-unlisted" || *why != "reserved")
                     .collect();
                 if named != [(rule.clone(), reason(kind))] {
                     wrong.push(format!("{name}: errors of {of:?} are {errors:?}"));

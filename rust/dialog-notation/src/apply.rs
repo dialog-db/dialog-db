@@ -914,10 +914,12 @@ fn is_newer(entity: &Entity, claim: &dialog_query::Claim) -> bool {
 fn is_rule(entity: &Entity, claim: &dialog_query::Claim) -> bool {
     match &claim.is {
         Value::Bytes(body) => {
+            // One of an earlier release, under the name it had there or the one
+            // it has now.
             let deduces = dialog_query::DeductiveRule::decode(body);
             let writes = dialog_query::InductiveRule::decode(body);
-            deduces.is_ok_and(|rule| rule.earlier_identity() == *entity)
-                || writes.is_ok_and(|rule| rule.earlier_identity() == *entity)
+            deduces.is_ok_and(|rule| [rule.this(), rule.earlier_identity()].contains(entity))
+                || writes.is_ok_and(|rule| [rule.this(), rule.earlier_identity()].contains(entity))
         }
         body => {
             dialog_query::DeductiveRule::restore(body).is_ok_and(|rule| rule.this() == *entity)

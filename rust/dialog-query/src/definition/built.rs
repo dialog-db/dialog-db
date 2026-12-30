@@ -1035,7 +1035,11 @@ fn said(kind: Option<&EngineType>) -> Said<(Option<Kind>, bool)> {
         return Ok((None, absent));
     }
     let Some(refined) = held.refinement() else {
-        let one = held.primitive_part().as_singleton();
+        let numbers = held == EngineType::from(ValueType::Number);
+        let one = match numbers {
+            true => Some(ValueType::Number),
+            false => held.primitive_part().as_singleton(),
+        };
         let word = one.and_then(TypeWord::new).ok_or_else(unsaid)?;
         return Ok((Some(Kind::Type(word)), absent));
     };

@@ -194,14 +194,9 @@ fn it_lowers_the_definition_of_a_rule_to_the_rule() {
          (concept :c/case :the xyz.c/case :as [:low :mid]) (concept :c/outr :the xyz.c/outr :as {:k natural :m text})
          (concept :c/n8 :the xyz.c/n8 :as natural8) (concept :c/i8 :the xyz.c/i8 :as integer8)
          (concept :c/out8 :the xyz.c/out8 :as integer8) (concept :c/outn :the xyz.c/outn :as natural)";
-    // The compile says the type of `?t` where it is written as well as where it
-    // is read, and a definition says it once: this one is another rule to the
-    // engine, of the same definition.
-    const TYPED_TWICE: &str =
-        "(rule (deduce (?p :c/r {:k ?n :m (option ?t)})) (?p :c/n ?n) (?p :c/t (option ?t)))";
     let mut moved = Vec::new();
     for body in [
-        TYPED_TWICE,
+        "(rule (deduce (?p :c/r {:k ?n :m (option ?t)})) (?p :c/n ?n) (?p :c/t (option ?t)))",
         "(rule (deduce (?p :c/out ?n)) (?p :c/n ?n))",
         "(rule (deduce (?p :c/out ?n :in :session)) (?p :c/n ?n))",
         "(rule (deduce (?p :c/out ?n :in ?l)) (?p :c/n ?n :in ?l))",
@@ -254,7 +249,7 @@ fn it_lowers_the_definition_of_a_rule_to_the_rule() {
             Ok(Lowered::Deduce(lowered)) => {
                 let again = Definition::try_from(lowered.as_ref()).expect("a definition");
                 let same = again.canonical().expect("a value") == value;
-                if (lowered.this() == rule.this()) == (body == TYPED_TWICE) || !same {
+                if lowered.this() != rule.this() || !same {
                     moved.push(format!("{body}\n  {canonical:?}"));
                 }
             }

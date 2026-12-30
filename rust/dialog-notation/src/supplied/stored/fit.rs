@@ -152,8 +152,9 @@ impl Said {
             _ => {}
         }
         // The distinct values are several, marked so or not.
-        if wrapped(&self.is, "distinct").is_some() && !marked('*') {
-            fact.marks = fact.marks.replace('*', "");
+        if wrapped(&self.is, "distinct").is_some() {
+            let star = if marked('*') { "*" } else { "" };
+            fact.marks = format!("{star}{}", fact.marks.replace('*', ""));
         }
         fact.fact(name, is, layer.is_some() || !self.unsaid)
     }

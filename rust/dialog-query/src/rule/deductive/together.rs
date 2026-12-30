@@ -1,0 +1,380 @@
+//! Reading together what one rule derives together.
+//!
+//! A stored rule reads each fact by itself, so that whether a cycle of rules
+//! settles can be judged by the relation each premise reads. Two facts of one
+//! entity that one rule concludes from one row of its body are then two reads
+//! of that body for each entity. A rule on no cycle reads them as the one
+//! concept they are, whose rows are the rows of the body. So does it the facts
+//! no rule derives, where no other premise could be read between them.
+
+use std::collections::BTreeSet;
+use std::slice;
+
+use super::rename::variables;
+use super::{DeductiveRule, compile_selective, compile_writes_internal};
+use crate::attribute::The;
+use crate::concept::descriptor::{ConceptDescriptor, ConceptFieldDescriptor};
+use crate::concept::query::ConceptQuery;
+use crate::corpus::Entity;
+use crate::parameters::Parameters;
+use crate::premise::Premise;
+use crate::proposition::Proposition;
+use crate::reduce::ReduceSpec;
+use crate::term::Term;
+use crate::types::Any;
+
+/// What gives the facts of a relation, all there are.
+#[derive(Clone, Debug)]
+pub enum Source {
+    /// They are written: no rule derives one.
+    Written,
+    /// One rule derives them.
+    Rule(Box<DeductiveRule>),
+}
+
+impl Source {
+    fn same(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Source::Written, Source::Written) => true,
+            (Source::Rule(one), Source::Rule(other)) => one.same(other),
+            _ => false,
+        }
+    }
+
+    /// What tells it from another.
+    pub(crate) fn key(&self) -> SourceKey {
+        match self {
+            Source::Written => SourceKey::Written,
+            Source::Rule(rule) => SourceKey::Rule(rule.this()),
+        }
+    }
+}
+
+/// A premise that reads one fact, and no more of it than its value.
+struct Fact<'a> {
+    /// The entity the fact is of.
+    of: &'a Term<Any>,
+    query: &'a ConceptQuery,
+    /// What the concept of the fact calls its value.
+    name: &'a str,
+    field: &'a ConceptFieldDescriptor,
+}
+
+impl<'a> Fact<'a> {
+    fn of(premise: &'a Premise) -> Option<Self> {
+        let Premise::Assert(Proposition::Concept(query)) = premise else {
+            return None;
+        };
+        let mut fields = query.predicate.with().iter();
+        let (Some((name, field)), None) = (fields.next(), fields.next()) else {
+            return None;
+        };
+        let is_plain = !field.is_optional()
+            && field.conforms().is_none()
+            && field.ranking().is_none()
+            && field.descriptor().layer().is_none()
+            && matches!(field.the(), The::Relation(_));
+        let of = query.terms.get("this").filter(|_| is_plain)?;
+        if of.is_blank() {
+            return None;
+        }
+        Some(Self {
+            of,
+            query,
+            name,
+            field,
+        })
+    }
+}
+
+/// The facts of one entity that one source gives.
+struct Together<'a> {
+    source: Source,
+    /// Each fact, with its place in the body.
+    facts: Vec<(usize, Fact<'a>)>,
+}
+
+impl Together<'_> {
+    /// The one premise that reads them all, in place of theirs in `premises`.
+    ///
+    /// Where one rule derives them it answers it as it answers each: every fact
+    /// of it from one row for an entity. Facts that are written are read so
+    /// where none of the other premises has to be free to be read between them.
+    fn premise(&self, premises: &[Premise]) -> Option<Premise> {
+        let one_row = match &self.source {
+            Source::Written => !self.is_joined(premises),
+            Source::Rule(rule) => rule.single_valued(),
+        };
+        if self.facts.len() < 2 || !one_row {
+            return None;
+        }
+        let mut terms = Parameters::new();
+        let mut with = Vec::with_capacity(self.facts.len());
+        for (at, (_, fact)) in self.facts.iter().enumerate() {
+            if at == 0 {
+                terms.insert("this".into(), fact.query.terms.get("this")?.clone());
+            }
+            let name = format!("value-{at}");
+            terms.set(name.clone(), fact.query.terms.pattern(fact.name)?);
+            with.push((name, fact.field.clone()));
+        }
+        let predicate = ConceptDescriptor::try_from(with).ok()?;
+        if let Source::Rule(rule) = &self.source {
+            rule.covering(&predicate)?;
+        }
+        let query = ConceptQuery { predicate, terms };
+        Some(Premise::Assert(Proposition::Concept(query)))
+    }
+
+    /// Whether another of `premises` reads facts by a value of one of these, or
+    /// reads the entity they are of as a value.
+    fn is_joined(&self, premises: &[Premise]) -> bool {
+        let of = self.facts.first().and_then(|(_, fact)| fact.of.name());
+        // Of an entity that is known each is a look-up.
+        if of.is_none() {
+            return false;
+        }
+        let own: BTreeSet<String> = (self.facts.iter())
+            .flat_map(|(at, _)| variables(slice::from_ref(&premises[*at])))
+            .collect();
+        premises.iter().enumerate().any(|(at, premise)| {
+            let entity = match premise {
+                Premise::Assert(Proposition::Concept(query)) => {
+                    query.terms.get("this").and_then(Term::name)
+                }
+                Premise::Assert(Proposition::Attribute(query)) => query.of().name(),
+                Premise::Assert(Proposition::Constraint(_)) | Premise::Unless(_) => return false,
+                Premise::Assert(_) => None,
+            };
+            let entity = entity.filter(|name| Some(*name) == of);
+            self.facts.iter().all(|(own, _)| *own != at)
+                && (variables(slice::from_ref(premise)).iter())
+                    .any(|name| own.contains(name) && Some(name.as_str()) != entity)
+        })
+    }
+}
+
+impl DeductiveRule {
+    /// The rule whose body this one's rows are of.
+    fn body_of(&self) -> &DeductiveRule {
+        self.origin().map_or(self, |origin| &origin.rule)
+    }
+
+    /// The facts this rule reads that stand beside another of the same
+    /// entity: those that [`reading_together`](Self::reading_together) asks
+    /// the source of.
+    pub fn beside(&self) -> Vec<&ConceptFieldDescriptor> {
+        let premises = &self.body_of().analysis.premises;
+        let facts: Vec<Fact<'_>> = premises.iter().filter_map(Fact::of).collect();
+        let several = |of| facts.iter().filter(|fact| fact.of == of).nth(1).is_some();
+        let beside = facts.iter().filter(|fact| several(fact.of));
+        beside.map(|fact| fact.field).collect()
+    }
+
+    /// This rule reading the facts of one entity that one source gives as the
+    /// one concept they are, where `source` gives the source of a fact, if there
+    /// is one alone. `None` where no two are so, and where the rule read so does not
+    /// compile: this is a shortcut, and the rule as it is answers the same.
+    ///
+    /// It goes by the name this rule goes by, where that is a definition's.
+    pub fn reading_together(
+        &self,
+        source: &dyn Fn(&ConceptFieldDescriptor) -> Option<Source>,
+    ) -> Option<Self> {
+        if let Some(origin) = self.origin() {
+            let heads = origin.rule.reading_together(source)?.heads().ok()?;
+            let is_it = |head: &DeductiveRule| head.origin().is_some_and(|it| it.at == origin.at);
+            return heads.into_iter().map(|head| head.rule).find(is_it);
+        }
+        let mut groups: Vec<Together<'_>> = Vec::new();
+        for (at, premise) in self.analysis.premises.iter().enumerate() {
+            let Some(fact) = Fact::of(premise) else {
+                continue;
+            };
+            let Some(source) = source(fact.field) else {
+                continue;
+            };
+            let with = groups.iter_mut().find(|group| {
+                group.source.same(&source)
+                    && group.facts[0].1.of == fact.of
+                    // Two reads of one relation are two of its values.
+                    && (group.facts.iter()).all(|(_, other)| other.field.the() != fact.field.the())
+            });
+            match with {
+                Some(group) => group.facts.push((at, fact)),
+                None => groups.push(Together {
+                    source,
+                    facts: vec![(at, fact)],
+                }),
+            }
+        }
+        let mut read: Vec<Option<Premise>> =
+            self.analysis.premises.iter().cloned().map(Some).collect();
+        let mut rewritten = false;
+        for group in &groups {
+            let Some(premise) = group.premise(&self.analysis.premises) else {
+                continue;
+            };
+            rewritten = true;
+            group.facts.iter().for_each(|(at, _)| read[*at] = None);
+            read[group.facts[0].0] = Some(premise);
+        }
+        if !rewritten {
+            return None;
+        }
+        let premises: Vec<Premise> = read.into_iter().flatten().collect();
+        let rule = match self.writes().filter(|_| !self.is_shaped()) {
+            Some(writes) => compile_writes_internal::<Self>(writes.clone(), premises),
+            None => {
+                let reduce = self.analysis.reduce.iter();
+                let reduce = reduce.map(|entry| (entry.field.clone(), ReduceSpec::from(entry)));
+                compile_selective::<Self>(self.conclusion().clone(), premises, reduce.collect())
+            }
+        };
+        let rule = rule.ok()?;
+        Some(match &self.analysis.definition {
+            Some(definition) => rule.defined_as(definition.clone()),
+            None => rule,
+        })
+    }
+}
+
+/// What the way a rule reads together depends on: the source of each fact it
+/// asks one of, then the rule it is a head of and its own name.
+pub(crate) type Sources = Vec<Option<SourceKey>>;
+
+/// What tells one [`Source`] from another, and one rule from another.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum SourceKey {
+    Written,
+    Rule(Entity),
+}
+
+#[cfg(test)]
+mod tests {
+    #[cfg(target_arch = "wasm32")]
+    wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
+
+    use super::*;
+    use crate::definition::text::named;
+
+    /// `out/v` of `?0` is `?1`, where `when`.
+    fn rule(when: &str) -> DeductiveRule {
+        let text = format!(
+            "(deduce {{:when #{{{when}}}
+                       :assert #{{(_ dialog/claim-one {{:the :out/v :of ?0 :is (text ?1)}})}}}})"
+        );
+        DeductiveRule::restore(named(&text).value()).expect("a rule")
+    }
+
+    fn read(the: &str, of: &str, is: &str) -> String {
+        format!("(_ dialog/claim-one {{:the :{the} :of {of} :is {is}}})")
+    }
+
+    /// The relations each premise of `rule` reads, where `item/a` and `item/b`
+    /// are what one rule derives, `item/c` what another does, and nothing says
+    /// what gives an `unknown/…`.
+    fn together(rule: &DeductiveRule) -> Option<Vec<Vec<String>>> {
+        let deriving = |names: [&str; 2]| {
+            let facts = |domain: &str| {
+                let facts = names.iter().enumerate();
+                let facts = facts.map(|(at, name)| {
+                    read(
+                        &format!("{domain}/{name}"),
+                        "?0",
+                        &format!("(text ?{})", at + 1),
+                    )
+                });
+                facts.collect::<Vec<_>>().join(" ")
+            };
+            let text = format!(
+                "(deduce {{:when #{{{}}} :assert #{{{}}}}})",
+                facts("stored"),
+                facts("item")
+            );
+            DeductiveRule::restore(named(&text).value()).expect("a rule")
+        };
+        let (one, other) = (deriving(["a", "b"]), deriving(["c", "d"]));
+        let source = |field: &ConceptFieldDescriptor| {
+            let the = field.the().to_string();
+            match the.split_once('/')? {
+                ("unknown", _) => None,
+                ("item", "a" | "b") => Some(Source::Rule(Box::new(one.clone()))),
+                ("item", _) => Some(Source::Rule(Box::new(other.clone()))),
+                _ => Some(Source::Written),
+            }
+        };
+        let rewritten = rule.reading_together(&source)?;
+        assert_eq!(rewritten.this(), rule.this(), "it goes by the same name");
+        let premises = rewritten.analysis().premises().filter_map(|premise| {
+            let Premise::Assert(Proposition::Concept(query)) = premise else {
+                return None;
+            };
+            let fields = query.predicate.with().iter();
+            let mut read: Vec<String> = fields.map(|(_, field)| field.the().to_string()).collect();
+            read.sort();
+            Some(read)
+        });
+        let mut premises: Vec<Vec<String>> = premises.collect();
+        premises.sort();
+        Some(premises)
+    }
+
+    #[dialog_common::test]
+    fn it_reads_together_what_one_rule_derives() {
+        let body = [
+            read("item/a", "?0", "(text ?1)"),
+            read("item/b", "?0", "a:list"),
+            read("item/c", "?0", "?2"),
+            read("s/body", "?0", "?3"),
+        ];
+        assert_eq!(
+            together(&rule(&body.join(" "))),
+            Some(vec![
+                vec!["item/a".to_string(), "item/b".into()],
+                vec!["item/c".into()],
+                vec!["s/body".into()],
+            ])
+        );
+        // Of two entities, of one relation twice, and beside a source unknown.
+        for body in [
+            [
+                read("item/a", "?0", "(text ?1)"),
+                read("item/b", "?2", "?0"),
+            ],
+            [
+                read("item/a", "?0", "(text ?1)"),
+                read("item/a", "?0", "?2"),
+            ],
+            [
+                read("item/a", "?0", "(text ?1)"),
+                read("unknown/b", "?0", "?2"),
+            ],
+        ] {
+            assert_eq!(together(&rule(&body.join(" "))), None, "{body:?}");
+        }
+    }
+
+    /// Written facts are, but not where a premise that joins by one of them
+    /// may have to be read before the other.
+    #[dialog_common::test]
+    fn it_reads_together_written_facts_that_no_premise_joins() {
+        let two = [read("s/a", "?0", "(text ?1)"), read("s/b", "?0", "?2")].join(" ");
+        let both = vec!["s/a".to_string(), "s/b".into()];
+        assert_eq!(together(&rule(&two)), Some(vec![both.clone()]));
+        let compared = format!("{two} (?1 dialog/> \"a\")");
+        assert_eq!(together(&rule(&compared)), Some(vec![both.clone()]));
+        for joined in [read("s/c", "?2", "_"), read("s/c", "?3", "?0")] {
+            assert_eq!(together(&rule(&format!("{two} {joined}"))), None);
+        }
+        // Of an entity that is known both are look-ups.
+        let known = [
+            read("s/a", "a:window", "?2"),
+            read("s/b", "a:window", "?3"),
+            read("s/c", "?0", "(text ?1)"),
+            read("t/d", "?0", "?2"),
+        ];
+        let known = together(&rule(&known.join(" "))).expect("rewritten");
+        assert!(known.contains(&both), "{known:?}");
+    }
+}

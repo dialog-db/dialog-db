@@ -4,6 +4,8 @@ pub mod descriptor;
 pub mod head;
 /// Renaming a body's variables.
 pub(crate) mod rename;
+/// Reading together what one rule derives together.
+pub mod together;
 
 pub use head::Head;
 
@@ -13,8 +15,8 @@ use crate::attribute::{AttributeDescriptor, Relation, The};
 pub use crate::concept::descriptor::ConceptDescriptor;
 use crate::concept::descriptor::ConceptFieldDescriptor;
 use crate::concept::query::ConceptQuery;
-use crate::constraint::{Constraint, Equality};
-use crate::corpus::Entity;
+use crate::constraint::{Constraint, Equality, TypeOf};
+use crate::corpus::{Entity, Type as ValueType};
 use crate::definition::{Definition, Lowered, NamedDefinition};
 use crate::error::TypeError;
 use crate::formula::attribute::AttributeParts;
@@ -1584,8 +1586,8 @@ impl DeductiveRule {
     /// Whether the body binds at most one row per `this`. Every premise
     /// it asserts reads a concept of an entity already determined (`this`,
     /// or a value an earlier such read bound) under cardinality one for
-    /// every field, so each read yields one row. A negation and a
-    /// comparison only remove rows. An equality with one side determined
+    /// every field, so each read yields one row. A negation, a comparison
+    /// and a type said of a value only remove rows. An equality with one side determined
     /// adds none, and determines its other side. Anything else (a formula,
     /// a many read, a read keyed by another variable, an equality with
     /// neither side determined) may yield several, and the body is not
@@ -1599,12 +1601,12 @@ impl DeductiveRule {
                 Premise::Assert(Proposition::Concept(query)) => pending.push(query),
                 Premise::Assert(Proposition::Constraint(constraint)) => match constraint {
                     Constraint::Equality(equality) => equalities.push(equality),
-                    Constraint::LessThan(_)
+                    Constraint::TypeOf(_)
+                    | Constraint::LessThan(_)
                     | Constraint::AtMost(_)
                     | Constraint::GreaterThan(_)
                     | Constraint::AtLeast(_) => {}
                     Constraint::Coalesce(_)
-                    | Constraint::TypeOf(_)
                     | Constraint::StartsWith(_)
                     | Constraint::Partition(_) => {
                         return false;
@@ -1678,7 +1680,8 @@ impl DeductiveRule {
     /// them. `None` when the heads share no attribute, when the fields
     /// over a relation the rule derives do not pair up one to one (two
     /// fields over one relation, on either side, or one read under another
-    /// type or cardinality than it is written), when a shared field is
+    /// type or cardinality than it is written; one read under no type is
+    /// answered by a head of a type that holds no number), when a shared field is
     /// optional on either side (an optional concept field admits entities
     /// the rule derives nothing for), or when the rule folds.
     ///
@@ -1733,6 +1736,8 @@ impl DeductiveRule {
         let mut kept: BTreeSet<String> = BTreeSet::from(["this".to_string()]);
         // The head fields a concept field stands for already.
         let mut paired: BTreeSet<&str> = BTreeSet::new();
+        // The fields read under no type, each with the type of the head's.
+        let mut typed: Vec<(&str, ValueType)> = Vec::new();
         let heads: Vec<(&str, &ConceptFieldDescriptor, Reach)> = self
             .conclusion()
             .with()
@@ -1753,8 +1758,27 @@ impl DeductiveRule {
             // and one read under another type or cardinality than the
             // rule writes is not the head's field at all. The concept
             // selects each attribute of such a read instead.
-            if deriving.next().is_some() || !same_attribute(head, field) || !paired.insert(mine) {
+            let whole = |kind: &ValueType| {
+                use ValueType::{Boolean, Bytes, Entity, String, Symbol};
+                matches!(kind, Boolean | Bytes | Entity | String | Symbol)
+            };
+            let narrowed = match field.content_type() {
+                None => head.content_type().filter(whole),
+                Some(_) => None,
+            };
+            let same = same_attribute(head, field)
+                || (narrowed.is_some()
+                    && head.the() == field.the()
+                    && head.cardinality() == field.cardinality());
+            if deriving.next().is_some() || !same || !paired.insert(mine) {
                 return None;
+            }
+            // Read under no type, it answers every value there is, and the
+            // rule's are those of the head's type. A number, and what may hold
+            // one, is left out: the head gives one as its type has it, which
+            // its body does not.
+            if let Some(kind) = narrowed {
+                typed.push((name, kind));
             }
             // A concept field the rule derives is exact only when it is
             // required: an optional one admits entities the rule derives
@@ -1789,6 +1813,12 @@ impl DeductiveRule {
         }
 
         let mut body = rename_premises(&premises, &map).ok()?;
+        for (name, kind) in typed {
+            let kind = Kind::from(kind).required();
+            body.push(Premise::Assert(Proposition::Constraint(
+                Constraint::TypeOf(TypeOf::new(Term::<Any>::var(name), kind)),
+            )));
+        }
         for (name, field) in concept.with().iter() {
             if shared.contains(&name) {
                 if let Some(target) = field.conforms() {
@@ -1888,8 +1918,8 @@ mod tests {
     /// A rule covers a concept only where the fields over the relations it
     /// derives pair up one to one: not where the concept reads one of them
     /// twice, where the rule writes one twice, or where a field reads one
-    /// under another type or cardinality than the rule writes, in either
-    /// order of the names.
+    /// under another cardinality than the rule writes or another type, in
+    /// either order of the names.
     #[dialog_common::test]
     fn it_covers_a_concept_only_where_the_fields_pair_up() {
         use serde_json::{Value as Json, json};
@@ -1903,7 +1933,9 @@ mod tests {
             let mut terms = serde_json::Map::new();
             terms.insert("this".into(), json!({ "?": { "name": "this" } }));
             for name in names {
-                read.insert(name.clone(), text(&format!("x/{name}")));
+                let mut from = head[name].clone();
+                from["the"] = json!(format!("x/{name}"));
+                read.insert(name.clone(), from);
                 terms.insert(name.clone(), json!({ "?": { "name": name } }));
             }
             let descriptor: DeductiveRuleDescriptor = serde_json::from_value(json!({
@@ -1936,6 +1968,11 @@ mod tests {
         ));
         assert!(!covers(two(), json!({ "p": text("y/v") })));
         assert!(!covers(two(), two()));
+        // Read under no type, a head of a type that holds no number answers it.
+        let number = json!({ "the": "y/v", "as": "integer:", "cardinality": "many" });
+        assert!(covers(v(), json!({ "p": any("y/v") })));
+        assert!(!covers(json!({ "v": number }), json!({ "p": any("y/v") })));
+        assert!(!covers(json!({ "v": any("y/v") }), v()));
         for other in [one("y/v"), any("y/v")] {
             assert!(!covers(v(), json!({ "p": text("y/v"), "q": other })));
             assert!(!covers(v(), json!({ "p": other, "q": text("y/v") })));
