@@ -35,3 +35,9 @@ Put the device program at `$TOOLS/bin/<name>` and run
     TOOLS=<dir> python3 three.py <name> on 300
 
 `again2.py` is the same by hand, with two devices.
+
+`same.py` compares two heads program by program, every read and whether the
+head moved: `A=<name> ONE=1 TOOLS=<dir> python3 same.py`, with the later head as
+`bin/dev-again` and integration's rule as `bin/dev-again-1`. Without `ONE=1`
+there are two devices, whose keys are new in each run and decide a tie, so a
+head then differs from itself too.
