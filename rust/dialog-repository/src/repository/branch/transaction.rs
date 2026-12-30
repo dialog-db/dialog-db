@@ -51,6 +51,7 @@ use crate::origin_of;
 use crate::placement::{Observed, channel_layer, is_layer, layer_type_attr, session_layer};
 use crate::repository::branch::commit::{Minted, Outcome};
 use crate::repository::branch::context::begin_successor;
+use crate::repository::branch::induction::Outstanding;
 use crate::repository::branch::session::Composite;
 use crate::repository::source::{Live, View};
 use crate::rules::{SharedRuleCache, TriggerFootprint, is_rule_attribute, on_attr, reads_attr};
@@ -669,7 +670,7 @@ impl TransactionCommit<&Snapshot> {
             None,
             None,
             Vec::new(),
-            &[],
+            &Outstanding::default(),
             self.tell,
             None,
             Firing::Lag,
