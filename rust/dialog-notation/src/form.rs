@@ -707,13 +707,18 @@ fn tag_name(token: &str) -> Option<&str> {
     if matches!(name, "route" | "text") {
         return Some(name);
     }
-    (name.contains('/')
+    application_tag(name).then_some(name)
+}
+
+/// Application tags also exclude Dialog's own operators under `dialog/`.
+pub(crate) fn application_tag(name: &str) -> bool {
+    name.contains('/')
+        && !name.starts_with("dialog/")
         && !name.contains(['#', '?', '@', '\'', '`'])
         && matches!(
             crate::syntax::named(name),
             crate::syntax::Named::Declarable | crate::syntax::Named::Attribute
-        ))
-    .then_some(name)
+        )
 }
 
 /// A tag takes one form. Adjacent forms constitute a single quoted tuple.
