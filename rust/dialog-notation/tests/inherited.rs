@@ -151,10 +151,11 @@ async fn it_sets_aside_a_rule_that_decides_on_the_value() -> Result<()> {
     Ok(())
 }
 
-/// A rule that counts up from the value it reads may do so without end,
-/// about itself or round a loop of parents: it is set aside, and the
-/// relation answers without it. One that puts the value in a record is
-/// refused when it is saved (#1563), and the relation answers as before.
+/// A rule that counts up from the value it reads does so without end about
+/// itself or round a loop of parents. Whether it ends is up to the facts, so
+/// the read finds out: it leaves the rule out, answers without it, and the rule
+/// is reported (#1482). One that puts the value in a record is refused when it
+/// is saved (#1563), and the relation answers as before.
 #[dialog_common::test]
 async fn it_sets_aside_a_rule_that_makes_a_value_of_the_one_it_reads() -> Result<()> {
     let loops = "(assert (p:1 :p/lo 3)) (assert (p:1 :p/up p:2)) (assert (p:2 :p/up p:1))";
@@ -188,10 +189,14 @@ async fn it_sets_aside_a_rule_that_makes_a_value_of_the_one_it_reads() -> Result
                 "{step}: {refused:#}"
             ),
         }
-        let (errors, _) = notebook.submit(ERRORS).await?;
-        assert_eq!(errors.len(), aside, "{step}: {errors:?}");
         let (rows, _) = notebook.submit(VALUES).await?;
         assert_eq!(rows, ["(p:1 :k/a 3)"], "{step}");
+        let (errors, _) = notebook.submit(ERRORS).await?;
+        assert_eq!(errors.len(), aside, "{step}: {errors:?}");
+        assert!(
+            errors.iter().all(|error| error.contains("unsettled: ")),
+            "{step}: {errors:?}"
+        );
     }
     Ok(())
 }
@@ -264,9 +269,10 @@ fn orders<'a>(rules: &[&'a str]) -> Vec<Vec<&'a str>> {
 }
 
 /// Rules that make another value of the one they read, and one that passes it
-/// along, over one relation: one that counts is set aside, and one that puts
-/// the value in a record refused (#1563), and no other, in every order they
-/// are saved. In one document as well, where a refusal saves none of it.
+/// along, over one relation: one that counts up a chain that ends is kept, and
+/// counts the 3 of `p:2` to a 4, and one that puts the value in a record is
+/// refused (#1563), and no other, in every order they are saved. In one
+/// document as well, where a refusal saves none of it.
 #[dialog_common::test]
 async fn it_keeps_a_rule_beside_one_that_makes_a_value() -> Result<()> {
     let record = "(rule (deduce (?p :k/a {:at ?t})) (?p :p/w ?q) (?q :k/a ?t))";
@@ -301,16 +307,19 @@ async fn it_keeps_a_rule_beside_one_that_makes_a_value() -> Result<()> {
                     }
                 }
                 notebook.submit(facts).await?;
-                let aside = if kind == "any" { 0 } else { making.len() };
-                let (errors, _) = notebook.submit(ERRORS).await?;
-                assert_eq!(errors.len(), aside, "{documents:?}: {errors:?}");
-                let answered: &[&str] = if whole { &[] } else { &["p:1", "p:2", "p:4"] };
+                let answered: &[(&str, u8)] = match (whole, kind) {
+                    (true, _) => &[],
+                    (_, "any") => &[("p:1", 3), ("p:2", 3), ("p:4", 3)],
+                    _ => &[("p:1", 3), ("p:2", 3), ("p:3", 4), ("p:4", 3)],
+                };
                 let answered: Vec<String> = answered
                     .iter()
-                    .map(|thing| format!("({thing} :k/a 3)"))
+                    .map(|(thing, value)| format!("({thing} :k/a {value})"))
                     .collect();
                 let (rows, _) = notebook.submit(VALUES).await?;
                 assert_eq!(rows, answered, "{documents:?}");
+                let (errors, _) = notebook.submit(ERRORS).await?;
+                assert!(errors.is_empty(), "{documents:?}: {errors:?}");
             }
         }
     }
