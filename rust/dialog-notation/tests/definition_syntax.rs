@@ -359,7 +359,7 @@ async fn tells_one_absent_fact_from_two<E: Writer>(desk: Desk<'_, E>) -> Result<
         let found = desk
             .entities(&format!("`(rule (deduce _) {pattern} ... _)"))
             .await?;
-        assert_eq!(found, std::slice::from_ref(&expected), "{pattern}");
+        assert_eq!(found, std::slice::from_ref(expected), "{pattern}");
     }
     for pattern in [
         "(unless (_ :item/price 5 :item/bought true))",
