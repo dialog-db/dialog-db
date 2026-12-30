@@ -14,6 +14,25 @@ says how to cut a release.
 
 ## Unreleased
 
+### A text that was not saved stays in its field
+
+[#2617](https://github.com/dialog-db/dialog-db/pull/2617), for [#2318](https://github.com/dialog-db/dialog-db/issues/2318).
+
+Where a host refused what someone typed, the field went back to the stored
+value and the text was gone.
+
+What this changes for you:
+
+- The text stays, also where the stored value changed meanwhile, and the field
+  has `data-unsaved` until the person types again or it is saved. The same goes
+  for the fields of a form that was sent, and where no answer came.
+- A tick or a choice goes back as before: it takes one click to make again.
+- A page that calls the applier's `mount` itself gives `fire` a promise that
+  settles with `false` where the event was refused. `fire` gets the event as its
+  third argument.
+
+Why: a form that was refused could be sent again only by typing it all again.
+
 ### Two revisions of a layer that each claim the other no longer stop a sync
 
 [#2485](https://github.com/dialog-db/dialog-db/pull/2485), for [#2408](https://github.com/dialog-db/dialog-db/issues/2408).
