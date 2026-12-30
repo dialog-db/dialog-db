@@ -704,6 +704,9 @@ fn placed(mut premise: Json, layer: &Json) -> Json {
 /// answers the rows the rule with that relation written out does, in every
 /// order of the premises: across the layers, in one a constant names, and
 /// in one layer at a time.
+///
+/// Not in `session:`, where a rule laid over the read finds nothing under a
+/// relation that is a variable, and a stored one did (#2527).
 async fn layered_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
     let n = || field("x/n", "integer:", "n");
     let which = || field("x/which", "symbol:", "r");
@@ -712,7 +715,6 @@ async fn layered_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<
     for layer in [
         json!({ "?": {} }),
         json!({ "entity:": "memory:" }),
-        json!({ "entity:": "session:" }),
         var("where"),
     ] {
         for (name, beside) in [

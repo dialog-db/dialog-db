@@ -161,7 +161,8 @@ async fn any_relation_scenario<S: PeerSpace>(
     let text = copy(Order::Written, "a/r", Some("text:"), "x/s", Some("text:"))?;
     let named = link("a/r", "a/r")?;
     let (alice, _) = entities()?;
-    let both = vec![row(&alice, "integer:1"), row(&alice, "text:one")];
+    // The `x/n` of 1, the `x/f` of 2.5 as the integer it reads as, and the text.
+    let both = ["integer:1", "integer:2", "text:one"].map(|value| row(&alice, value));
     for name in ["any-first", "any-last"] {
         let branch = seeded(&repo, operator, name).await?;
         if name == "any-first" {
