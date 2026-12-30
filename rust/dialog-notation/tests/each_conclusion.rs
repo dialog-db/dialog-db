@@ -180,6 +180,31 @@ async fn it_gives_each_of_any_two_its_own_rows() -> Result<()> {
     Ok(())
 }
 
+/// A rule an older release stored from the same text, one with the read typed
+/// by the narrowest conclusion, stands beside the new ones, and they answer
+/// together what the new ones do.
+#[dialog_common::test]
+async fn it_answers_beside_the_rule_an_older_release_stored() -> Result<()> {
+    let both = [conclusion("w", "a"), conclusion("w", "b")];
+    let older = deduce("(?p :n/any* (natural8 ?n))", &both);
+    let text = deduce("(?p :n/any* ?n)", &both);
+    assert_eq!(stored(&older)?.len(), 1);
+    let mut answered = Vec::new();
+    for rules in [text.clone(), format!("{older} {text}")] {
+        let mut notebook = Notebook::open().await?;
+        notebook
+            .submit(&format!("{READ} {} {rules}", concluded("w")))
+            .await?;
+        let selects = "(select (?p :w/a* ?v)) (select (?p :w/b* ?v))";
+        let (mut rows, _) = notebook.submit(selects).await?;
+        rows.sort();
+        answered.push(rows);
+    }
+    assert_eq!(answered[0].len(), 5);
+    assert_eq!(answered[0], answered[1]);
+    Ok(())
+}
+
 /// A `deduce` whose conclusions agree on the body is the one rule it was, with
 /// the read typed for all of them, and one whose conclusions do not is the
 /// rules they are alone, no other.
@@ -204,6 +229,11 @@ async fn it_stores_a_rule_for_each_body_and_no_new_kind() -> Result<()> {
     alone.sort();
     together.sort();
     assert_eq!(together, alone);
+    // A number met in by two reads is typed where it is concluded, not where
+    // it is read (#1807).
+    let met = "(?p :n/any* ?n) (?q :k/any* ?n)";
+    assert_eq!(of(met, &["a", "b"])?.len(), 2);
+    assert_eq!(of(met, &["any", "one"])?.len(), 1);
     // One conclusion is one rule, whatever its members take a value as.
     let record = deduce(any, &["(?p :w/pair* {:x ?n :y ?n})".into()]);
     assert_eq!(stored(&record)?.len(), 1);
@@ -232,7 +262,7 @@ fn it_refuses_a_conclusion_for_itself() -> Result<()> {
     let greater = "(?p :n/any* ?n) (?n > 4)";
     let alone = refusals(&deduce(greater, std::slice::from_ref(&text)))?;
     assert!(
-        matches!(alone.as_slice(), [Error::Mistyped(why)] if why.write == text),
+        matches!(alone.as_slice(), [Error::Refused(why)] if why.contains("?n has conflicting")),
         "{alone:?}"
     );
     let both = [conclusion("w", "b"), text.clone()];

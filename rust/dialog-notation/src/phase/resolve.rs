@@ -283,21 +283,29 @@ pub(crate) fn apart(core: &Core, relations: &Relations, judged: Judged) -> Vec<C
         return vec![core.clone()];
     }
     let given = super::subject::given(&super::optional::present(core)).core;
-    let when: Vec<Syntax> = given
-        .when
-        .iter()
-        .map(|member| member.form.clone())
-        .collect();
-    let bound = super::view::bound_types(&when, relations);
     let mut groups: Vec<(Option<Body>, Core)> = Vec::new();
     for (written, conclusion) in core.assert.iter().zip(&given.assert) {
         let alone = Core {
             assert: vec![conclusion.clone()],
             ..given.clone()
         };
-        let body = resolve_given(&alone, relations, judged)
-            .ok()
-            .map(|resolved| (resolved.primitive.when, resolved.primitive.unless));
+        let body =
+            resolve_given(&alone, relations, judged)
+                .ok()
+                .map(|Resolved { primitive, .. }| {
+                    let (mut read, mut seen) = (Vec::new(), Vec::new());
+                    for premise in &primitive.when {
+                        if let Premise::Fact(fact) = premise {
+                            numbers_seen(&fact.is, &mut read);
+                        }
+                    }
+                    for fact in &primitive.assert {
+                        numbers_seen(&fact.is, &mut seen);
+                    }
+                    // What a premise reads as the type is one already.
+                    seen.retain(|number| !read.contains(number));
+                    (primitive.when, primitive.unless, seen)
+                });
         let same = groups
             .iter_mut()
             .find(|(other, _)| body.is_some() && *other == body);
@@ -313,6 +321,27 @@ pub(crate) fn apart(core: &Core, relations: &Relations, judged: Judged) -> Vec<C
         }
     }
     groups.into_iter().map(|(_, group)| group).collect()
+}
+
+/// What a conclusion is concluded of: its premises, those under `unless`, and
+/// each number they meet in that it sees as a type of its own
+/// ([`typed_head`]), of which a row that is not one concludes nothing.
+type Body = (Vec<Premise>, Vec<Premise>, Vec<Syntax>);
+
+/// The parts of `is`, what a fact holds, that see a variable as a number of a
+/// type, `(natural8 ?n)`.
+fn numbers_seen(is: &Syntax, found: &mut Vec<Syntax>) {
+    match is {
+        Syntax::Map(entries) => (entries.iter()).for_each(|(_, value)| numbers_seen(value, found)),
+        Syntax::Tuple(items) => items.iter().for_each(|item| numbers_seen(item, found)),
+        Syntax::Application(_, operand) => match (is.applies(), operand.items.as_slice()) {
+            (Some(word), [Syntax::Variable(_)]) if super::claim::number(word) => {
+                found.push(is.clone());
+            }
+            _ => (operand.items.iter()).for_each(|item| numbers_seen(item, found)),
+        },
+        _ => {}
+    }
 }
 
 /// [`resolve`], where every fact `core` asserts names its entity.

@@ -2130,16 +2130,18 @@ Both conclusions were left with what the narrower type holds, so `:w/whole` had
 
 What this changes for you:
 
-- Each conclusion answers what a rule of it alone does, in either order, with or
-  without an `=` between the read and the conclusions. That holds beside a
-  conclusion that writes a constant or another variable, too.
+- Each conclusion answers what a rule of it alone does, in either order and
+  whatever the body does with the value: compares it, joins by it or excludes it.
+  So does one beside a conclusion that writes a constant or another variable, or
+  that takes the value as one of the cases its concept lists.
+- Such a `deduce` is stored as a rule for each group of conclusions that are of
+  one body, as a `rule` with several `deduce`s is one for each. What is applied is
+  told as all of them, the comment above goes with each, and each is uninstalled
+  by its own entity.
 - Conclusions that take the value as an `integer` and as a `float`, or as a text
-  and as a number, are taken. They were refused.
-- Two forms are refused where rows went missing: a value read of `any` that one
-  conclusion takes as one of the cases its concept lists, `[:done :todo]`, or as
-  a typed member of a record, and another conclusion does not. The message names
-  the two and says to write a rule for each.
-- A rule with one conclusion, one whose conclusions agree on the type, and a
+  and as a number, are taken. They were refused. A conclusion that is refused
+  alone is refused beside others too, for the same reason.
+- A rule with one conclusion, one whose conclusions agree on the body, and a
   rule that writes are as before.
 
 Why: a conclusion says what is true of a match. Another conclusion beside it is
@@ -2147,11 +2149,15 @@ no reason for it to be true of fewer.
 
 #### Compatibility and migration
 
-- Such a rule is stored with its read as wide as it is written, so it has
-  another name. One an older release stored stays in force under its own name and
-  goes on answering what it did. Installed again from the same text, the new one
-  stands beside it, and the two together answer each conclusion's rows. Nothing
-  has to be run.
+- A `deduce` whose conclusions do not agree has other names than it had. The
+  others keep theirs. No new kind of rule is stored: each is the rule its
+  conclusions would be written alone.
+- One stored before stays in force under its own name and answers what it did.
+  Applied again from the same text, the new ones stand beside it, and together
+  they answer each conclusion's rows. Uninstall the old one to be rid of it.
+- `Branch::upgrade_rules` moves a rule stored by 0.5 as the one rule it is,
+  under the same entity on every replica. It does not read the notation, so it
+  makes no two of one.
 
 ### Breaking: a retraction through a plain name takes the last value alone
 
